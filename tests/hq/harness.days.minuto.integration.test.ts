@@ -152,11 +152,14 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     const [claimed] = await db.sql<Array<{ id: string; lease_token: string; kind: string }>>`SELECT id, lease_token, kind FROM harness.claim_job('test', 60)`;
     expect(claimed!.kind).toBe('round_plan');
     const easy = goals.filter((g) => g.tier === 'easy');
-    const plan = [
+    // Refused on their own (in one call with the valid goals, which duplicate of a key is kept would be up to Postgres).
+    const refused = [
       { subject: 'A footballer', subject_key: 'arlanmoss', difficulty: 'easy', hint: 'an old worker would name a footballer' },
       { subject: 'wrong tier', subject_key: keyOf(easy[0]!), difficulty: 'hard', hint: '' },
-      ...goals.map((g) => ({ subject: g.scorer.name.en, subject_key: keyOf(g), difficulty: g.tier, hint: '' })),
     ];
+    const [{ n: none }] = await db.sql<Array<{ n: number }>>`SELECT harness.rounds_planned(${claimed!.id}, ${claimed!.lease_token}, ${db.sql.json(refused as never)}, 'day-builder') AS n`;
+    expect(none).toBe(0);
+    const plan = goals.map((g) => ({ subject: g.scorer.name.en, subject_key: keyOf(g), difficulty: g.tier, hint: '' }));
     const [{ n }] = await db.sql<Array<{ n: number }>>`SELECT harness.rounds_planned(${claimed!.id}, ${claimed!.lease_token}, ${db.sql.json(plan as never)}, 'day-builder') AS n`;
     // 12 easy, 12 medium and 6 hard were asked for: the footballer and the wrong difficulty are not saved.
     expect(n).toBe(30);

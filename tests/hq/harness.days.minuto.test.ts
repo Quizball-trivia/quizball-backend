@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { candidateItem, checkedOf, inventedGoal, keyOf, localizedOf, type Tier } from './minuto-hq.fixtures.js';
 
-const { minutoGoal, pickMinutoDay, poolShort, possibleDays, parseCandidates, goalLine, withSubstitutes, MINUTO_PATTERN, MINUTO_PER_DAY, MINUTO_POOL_MIN } = await import('../../src/modules/harness/harness.days.minuto.js');
+const { minutoGoal, pickMinutoDay, searchMinutoDay, daysNeed, poolShort, possibleDays, parseCandidates, goalLine, withSubstitutes, MINUTO_PATTERN, MINUTO_PER_DAY, MINUTO_POOL_MIN } = await import('../../src/modules/harness/harness.days.minuto.js');
 const { roundsToOrder } = await import('../../src/modules/harness/harness.days.js');
 const { parseDayFile } = await import('../../src/modules/minuto/minuto.seed.js');
 const { dayNumber } = await import('../../src/modules/minuto/minuto.days.js');
@@ -95,14 +95,37 @@ describe('day builder: Minuto', () => {
     expect(pickMinutoDay(usable(mixed))!.filter((p) => p.goal.comp === 'CL').length).toBeLessThanOrEqual(5);
   });
 
+  it('finds a day when one exists, without spending its steps on orderings of the same goals', () => {
+    // Six easy, twelve medium, two hard; the two hard goals are by the scorers of the two oldest easy goals.
+    const goals = [
+      ...Array.from({ length: 6 }, (_, i) => inventedGoal(i, 'easy')),
+      ...Array.from({ length: 12 }, (_, i) => inventedGoal(20 + i, 'medium')),
+      inventedGoal(40, 'hard', { scorer: 0 }), inventedGoal(41, 'hard', { scorer: 1 }),
+    ];
+    const found = searchMinutoDay(usable(goals));
+    expect(found.exhausted).toBe(false);
+    expect(found.picks!.map((p) => p.goal.tier)).toEqual([...MINUTO_PATTERN]);
+    expect(found.picks!.slice(0, 4).map((p) => p.age)).toEqual([2, 3, 4, 5]);
+    // No day at all is a plain "no", not a stopped search.
+    expect(searchMinutoDay(usable(goals.slice(0, 17)))).toEqual({ picks: null, exhausted: false });
+  });
+
+  it('gives the easy places easy goals cannot fill to medium goals, and only those', () => {
+    expect(daysNeed(3, 12)).toEqual({ easy: 12, medium: 12, hard: 6 });
+    expect(daysNeed(3, 5)).toEqual({ easy: 5, medium: 19, hard: 6 });
+    expect(daysNeed(3, 0)).toEqual({ easy: 0, medium: 24, hard: 6 });
+    expect(daysNeed(0, 0)).toEqual({ easy: 0, medium: 0, hard: 0 });
+  });
+
   it('lets medium goals take easy places once easy has run out, after every easy goal, never twice', () => {
     const goals = mix({ easy: 2, medium: 7, hard: 2 });
     expect(pickMinutoDay(usable(goals))).toBeNull();
     const picks = pickMinutoDay(withSubstitutes(usable(goals), true))!;
     expect(picks.map((p) => p.goal.tier)).toEqual(['easy', 'easy', 'medium', 'medium', 'medium', 'medium', 'medium', 'medium', 'hard', 'hard']);
     expect(new Set(picks.map((p) => p.row.id)).size).toBe(10);
-    // The two easy goals come first; the medium ones in easy places are the oldest medium goals.
-    expect(picks.slice(0, 4).map((p) => p.age)).toEqual([0, 1, 2, 3]);
+    // The two easy goals come first in the easy places; medium goals take the other two.
+    expect(picks.slice(0, 2).map((p) => p.age)).toEqual([0, 1]);
+    expect(picks.slice(2, 4).every((p) => p.goal.tier === 'medium')).toBe(true);
     // Without the switch nothing changes.
     expect(withSubstitutes(usable(goals), false).get('easy')).toHaveLength(2);
     // Too few medium goals for both their own places and the easy ones: no day.
@@ -145,6 +168,8 @@ describe('day builder: Minuto', () => {
     expect(bad((it) => { delete (it as { official?: unknown }).official; })).toThrow('item 1: no official minute equal to the goal\'s');
     expect(bad((it) => { it.official.source = 'http://example.org'; })).toThrow('item 1: the official minute has no page');
     expect(bad((it) => { it.key = 'other'; })).toThrow('item 1: key must be the goal id without hyphens');
+    expect(bad((it) => { it.checks = ['wikipedia_en']; })).toThrow('item 1: checks must name the two sources that agree on the goal');
+    expect(bad((it) => { it.sources = []; })).toThrow('item 1: sources must give at least one page');
     expect(bad((it) => Object.assign(it, candidateItem(goals[0]!)))).toThrow('item 1: the same goal twice');
     expect(bad((it) => { (it.goal as { minute: unknown }).minute = { base: 140, added: 0 }; })).toThrow(/^item 1: invalid/);
     expect(() => parseCandidates({ game: 'pistas', items: [] }, { minFame: 0 })).toThrow('candidates file game must be "minuto"');

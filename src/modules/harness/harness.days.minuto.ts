@@ -95,25 +95,59 @@ const clash = (a: MinutoGoal, b: MinutoGoal) => matchOf(a) === matchOf(b) || sco
 
 /**
  * Pure: ten goals for one day in the day's order of difficulty, the oldest that fit: no two from the same match or by
- * the same scorer, at most five from one competition. Null when no such ten exist. Earlier choices are taken back when
- * they leave a later place with no goal (within a bounded number of steps).
+ * the same scorer, at most `sameCompetitionMax` from one competition. `exhausted`: the search stopped at its step limit
+ * before it could tell (then nothing may be concluded, and no goal is dropped for it).
+ *
+ * Places of one difficulty are filled as combinations (oldest first), never as orderings of the same goals, and the
+ * difficulty with the fewest goals for its places is filled first, so a conflict is met early.
  */
+export function searchMinutoDay(
+  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, pattern: readonly Difficulty[] = MINUTO_PATTERN, sameCompetitionMax = SAME_COMPETITION_MAX,
+): { picks: GoalCandidate[] | null; exhausted: boolean } {
+  const places = DIFFICULTIES.map((d) => ({ d, n: pattern.filter((p) => p === d).length, list: usable.get(d) ?? [] }))
+    .filter((p) => p.n > 0)
+    .sort((a, b) => a.list.length / a.n - b.list.length / b.n);
+  let steps = 0;
+  let exhausted = false;
+  const chosen = new Map<Difficulty, GoalCandidate[]>();
+  const fits = (all: GoalCandidate[], c: GoalCandidate) =>
+    !all.includes(c) && !all.some((p) => clash(p.goal, c.goal)) && all.filter((p) => p.goal.comp === c.goal.comp).length < sameCompetitionMax;
+  const fill = (k: number, from: number, picked: GoalCandidate[], all: GoalCandidate[]): boolean => {
+    if (k === places.length) return true;
+    const place = places[k]!;
+    if (picked.length === place.n) {
+      chosen.set(place.d, picked);
+      if (fill(k + 1, 0, [], all)) return true;
+      chosen.delete(place.d);
+      return false;
+    }
+    for (let i = from; i <= place.list.length - (place.n - picked.length); i++) {
+      if (++steps > 200_000) {
+        exhausted = true;
+        return false;
+      }
+      const c = place.list[i]!;
+      if (!fits(all, c)) continue;
+      if (fill(k, i + 1, [...picked, c], [...all, c])) return true;
+      if (exhausted) return false;
+    }
+    return false;
+  };
+  if (!fill(0, 0, [], [])) return { picks: null, exhausted };
+  const taking = new Map<Difficulty, number>();
+  const picks = pattern.map((d) => {
+    const i = taking.get(d) ?? 0;
+    taking.set(d, i + 1);
+    return chosen.get(d)![i]!;
+  });
+  return { picks, exhausted: false };
+}
+
+/** Pure: the ten goals of searchMinutoDay, or null (no day, or none found within the step limit). */
 export function pickMinutoDay(
   usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, pattern: readonly Difficulty[] = MINUTO_PATTERN, sameCompetitionMax = SAME_COMPETITION_MAX,
 ): GoalCandidate[] | null {
-  let steps = 0;
-  const place = (picks: GoalCandidate[]): GoalCandidate[] | null => {
-    if (picks.length === pattern.length) return picks;
-    for (const c of usable.get(pattern[picks.length]!) ?? []) {
-      if (++steps > 50_000) return null;
-      if (picks.includes(c) || picks.some((p) => clash(p.goal, c.goal))) continue;
-      if (picks.filter((p) => p.goal.comp === c.goal.comp).length >= sameCompetitionMax) continue;
-      const done = place([...picks, c]);
-      if (done) return done;
-    }
-    return null;
-  };
-  return place([]);
+  return searchMinutoDay(usable, pattern, sameCompetitionMax).picks;
 }
 
 /** Every goal published on either side, now or ever (ledger, stored days, the pool), by id and by fingerprint. */
@@ -195,7 +229,14 @@ export async function minutoDay(
     // Once easy has run out, medium goals may fill the easy places (after every easy goal still waiting).
     const places = withSubstitutes(usable, opts.substitute === true);
     // The competition mix is a preference: when it is all that stands in the way of a day, it gives way.
-    const picks = pickMinutoDay(places) ?? pickMinutoDay(places, MINUTO_PATTERN, MINUTO_PATTERN.length);
+    const first = searchMinutoDay(places);
+    const second = first.picks ? first : searchMinutoDay(places, MINUTO_PATTERN, MINUTO_PATTERN.length);
+    const picks = second.picks;
+    // A search that ran out of steps proves nothing: no goal is dropped for it, the day waits for the next round.
+    if (!picks && (first.exhausted || second.exhausted)) {
+      logger.warn({ day: next }, 'Minuto day search stopped at its step limit');
+      return null;
+    }
     if (!picks) {
       const count = (d: Difficulty) => usable.get(d)!.length;
       const short = opts.substitute
@@ -255,6 +296,16 @@ export function withSubstitutes(usable: ReadonlyMap<Difficulty, readonly GoalCan
   const out = new Map<Difficulty, GoalCandidate[]>(DIFFICULTIES.map((d) => [d, [...(usable.get(d) ?? [])]]));
   if (substitute) out.set('easy', [...(usable.get('easy') ?? []), ...(usable.get('medium') ?? [])]);
   return out;
+}
+
+/**
+ * Pure: what the days still to be built need of each difficulty, `days` of them: easy places beyond the easy goals there
+ * are (`easyAvailable`: on their way plus unplanned) go to medium goals, which take them once easy runs out.
+ */
+export function daysNeed(days: number, easyAvailable: number, perDay: Record<Difficulty, number> = MINUTO_PER_DAY): Record<Difficulty, number> {
+  const need = { easy: days * perDay.easy, medium: days * perDay.medium, hard: days * perDay.hard };
+  const short = Math.max(0, need.easy - Math.max(0, easyAvailable));
+  return { easy: need.easy - short, medium: need.medium + short, hard: need.hard };
 }
 
 /** Pure: how many goals of each difficulty the enabled pool lacks against its minimum. */
@@ -399,6 +450,9 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
     const fame = typeof it.fame === 'number' && Number.isFinite(it.fame) ? it.fame : fail('fame must be a number');
     const sources = Array.isArray(it.sources) && it.sources.every((s) => typeof s === 'string' && /^https:\/\/\S+$/.test(s) && s.length <= 1000) ? (it.sources as string[]) : fail('sources must be https pages');
     const checks = Array.isArray(it.checks) && it.checks.every((s) => typeof s === 'string' && /^[a-z_]{2,40}$/.test(s)) ? (it.checks as string[]) : fail('checks must be source names');
+    // A candidate is a goal two sources agree on: the file names them.
+    if (new Set(checks).size < 2) fail('checks must name the two sources that agree on the goal');
+    if (sources.length === 0) fail('sources must give at least one page');
     // Two sources were wrong together on ~0.4% of the goals checked officially: a candidate needs the official minute.
     const o = (it.official ?? {}) as { minute?: { base?: unknown; added?: unknown }; source?: unknown; data?: unknown; method?: unknown };
     if (!sameMinute(o.minute, goal.minute)) fail('no official minute equal to the goal\'s');

@@ -7,7 +7,7 @@ import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
-  candidatesLeft, goalLine, minutoDay, minutoPoolTopUp, minuteText, MINUTO_PER_DAY, MINUTO_POOL_MIN, planCandidates, poolCounts, poolShort, possibleDays, type GoalRow,
+  candidatesLeft, daysNeed, goalLine, minutoDay, minutoPoolTopUp, minuteText, MINUTO_PER_DAY, MINUTO_POOL_MIN, planCandidates, poolCounts, poolShort, possibleDays, type GoalRow,
 } from './harness.days.minuto.js';
 import { dailyRunway } from './harness.runway.js';
 
@@ -403,11 +403,10 @@ async function topUpPool(): Promise<number> {
   const reserve = { easy: 0, medium: 0, hard: 0 };
   if (await storing('minuto')) {
     const missing = Math.max(0, (await policyNumber('days.minuto.ahead', 21)) - (await daysLeft('minuto')));
-    const substitute = (await candidatesLeft(sql)).easy === 0;
-    const days = Math.min(missing, possibleDays(await openGoals(sql), await candidatesLeft(sql), MINUTO_PER_DAY, substitute));
-    for (const d of DIFFICULTIES) reserve[d] = days * MINUTO_PER_DAY[d];
-    // Medium goals that will take easy places are kept for the days too.
-    if (substitute) reserve.medium += days * MINUTO_PER_DAY.easy;
+    const [open, left] = [await openGoals(sql), await candidatesLeft(sql)];
+    // Medium goals take easy places once easy runs out: those are kept for the days too.
+    const days = Math.min(missing, possibleDays(open, left, MINUTO_PER_DAY, true));
+    Object.assign(reserve, daysNeed(days, open.easy + left.easy));
   }
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
@@ -435,11 +434,16 @@ async function order(game: DayGame, by: string): Promise<number> {
   const maxOpen = await policyNumber(`days.${game}.max_open_rounds`, DAY_GAMES[game].maxOpen);
   const short = Math.max(0, ahead - (await daysLeft(game)));
   let missing = short;
-  // Minuto: only the days its candidates can still make are ordered for (with no easy goals left, medium and hard ones
-  // for days would only wait); it also orders for its duel pool, when that is switched on and below its minimum.
+  // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
+  // once easy runs out (the last easy candidates are still ordered first); it also orders for its duel pool, when that
+  // is switched on and below its minimum.
+  let minutoDays: Record<PistasDifficulty, number> | null = null;
   if (game === 'minuto') {
-    const left = await candidatesLeft(sql);
-    missing = Math.min(missing, possibleDays(await openGoals(sql), left, MINUTO_PER_DAY, left.easy === 0));
+    const [open, left] = [await openGoals(sql), await candidatesLeft(sql)];
+    missing = Math.min(missing, possibleDays(open, left, MINUTO_PER_DAY, true));
+    // What those days need of each difficulty: the easy places easy goals cannot fill are medium's. Only the days' need
+    // moves; the pool's stays in its own difficulty.
+    minutoDays = daysNeed(missing, open.easy + left.easy);
   }
   const pool = game === 'minuto' ? await poolPolicy() : null;
   const poolNeed = pool?.storing ? poolShort(await poolCounts(sql), pool.min) : { easy: 0, medium: 0, hard: 0 };
@@ -455,7 +459,11 @@ async function order(game: DayGame, by: string): Promise<number> {
       SELECT difficulty, count(*)::int AS n FROM harness.day_rounds WHERE game = ${game} AND status IN ('planned', 'written', 'checked', 'localized', 'ready') GROUP BY 1`;
     const open = { easy: 0, medium: 0, hard: 0 };
     for (const c of counts) open[c.difficulty] = c.n;
-    const want = roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay, poolNeed);
+    // Minuto: one "day" of exactly what the days need, so the room each difficulty gets follows the real mix (with
+    // medium in easy places), and the open-round limit applies to it as ordered.
+    const want = minutoDays && missing > 0
+      ? roundsToOrder(1, open, maxOpen, minutoDays, poolNeed)
+      : roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay, poolNeed);
     if (game === 'minuto') return orderGoals(tx, want, short, ahead, by);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
@@ -480,13 +488,9 @@ async function order(game: DayGame, by: string): Promise<number> {
  * is asked for is cut to what is on offer; with no candidates left of a difficulty, none of it is asked for.
  */
 async function orderGoals(tx: Db, asked: Record<PistasDifficulty, number>, missing: number, ahead: number, by: string): Promise<number> {
-  // Easy places the candidates cannot fill are asked of medium (they take easy places once easy has run out).
-  const shifted = { ...asked };
-  const easyOffer = (await planCandidates(tx, { easy: asked.easy, medium: 0, hard: 0 })).easy.length;
-  if (easyOffer < asked.easy) shifted.medium += asked.easy - easyOffer;
-  const offer = await planCandidates(tx, shifted);
+  const offer = await planCandidates(tx, asked);
   const want = { easy: 0, medium: 0, hard: 0 };
-  for (const d of DIFFICULTIES) want[d] = Math.min(shifted[d], offer[d].length);
+  for (const d of DIFFICULTIES) want[d] = Math.min(asked[d], offer[d].length);
   const total = want.easy + want.medium + want.hard;
   if (total <= 0) return 0;
   const candidates = DIFFICULTIES.flatMap((d) => (want[d] > 0 ? offer[d] : []));

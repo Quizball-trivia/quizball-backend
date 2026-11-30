@@ -7,6 +7,7 @@ import {
   createGameChangeBodySchema,
   createIdeaBodySchema,
   refuseIdeaBodySchema,
+  setEngTaskBodySchema,
   scoutIdeasBodySchema,
   createReportBodySchema,
   dayGameParamSchema,
@@ -73,6 +74,8 @@ router.post('/ideas', validate({ body: createIdeaBodySchema }), harnessControlle
 router.post('/ideas/scout', validate({ body: scoutIdeasBodySchema }), harnessController.scoutIdeas);
 router.post('/ideas/:id/accept', validate({ params: idParamSchema }), harnessController.acceptIdea);
 router.post('/ideas/:id/refuse', validate({ params: idParamSchema, body: refuseIdeaBodySchema }), harnessController.refuseIdea);
+router.get('/engineering', harnessController.engineering);
+router.post('/engineering/:id/status', validate({ params: idParamSchema, body: setEngTaskBodySchema }), harnessController.setEngTask);
 router.post('/asks', validate({ body: createAskBodySchema }), harnessController.createAsk);
 router.post('/asks/:id/apply', validate({ params: idParamSchema, body: applyAskBodySchema }), harnessController.applyAsk);
 router.post('/asks/:id/dismiss', validate({ params: idParamSchema }), harnessController.dismissAsk);

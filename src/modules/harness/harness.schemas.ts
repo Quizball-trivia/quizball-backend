@@ -196,8 +196,15 @@ export type ScoutIdeasBody = z.infer<typeof scoutIdeasBodySchema>;
 export const ideaActionSchema = z.discriminatedUnion('type', [
   ...askActionSchema.options,
   z.object({ type: z.literal('category'), name: z.string().trim().min(2).max(80), why: z.string().trim().max(1000).default(''), target: z.number().int().min(10).max(100).default(30) }),
+  // Work on the game itself: puts a task, with a brief for Claude Code, on the Engineering list. People build it.
+  z.object({ type: z.literal('engineering'), title: z.string().trim().min(3).max(140), what: z.string().trim().min(10).max(1000), prompt: z.string().trim().min(40).max(6000) }),
 ]);
 export type IdeaAction = z.infer<typeof ideaActionSchema>;
+
+// ── engineering tasks ──
+
+export const setEngTaskBodySchema = z.object({ status: z.enum(['open', 'doing', 'done', 'dropped']) });
+export type SetEngTaskBody = z.infer<typeof setEngTaskBodySchema>;
 
 // ── day builder ──
 

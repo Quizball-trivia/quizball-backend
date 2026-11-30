@@ -213,8 +213,9 @@ export const ideas = {
 
   /** Takes an open idea for accepting: one person, once. */
   async claim(id: string, by: string) {
-    const [row] = await sql<Array<{ number: number; market: MarketOrAll; actions: unknown }>>`
-      UPDATE harness.ideas SET status = 'accepted', decided_by = ${by}, updated_at = now() WHERE id = ${id} AND status = 'open' RETURNING number, market, actions`;
+    const [row] = await sql<Array<{ number: number; market: MarketOrAll; actions: unknown; source: 'person' | 'agent'; created_by: string | null; title: string; detail: string }>>`
+      UPDATE harness.ideas SET status = 'accepted', decided_by = ${by}, updated_at = now() WHERE id = ${id} AND status = 'open'
+      RETURNING number, market, actions, source, created_by, title, detail`;
     return row ?? null;
   },
 

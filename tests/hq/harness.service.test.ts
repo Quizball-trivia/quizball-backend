@@ -5,6 +5,7 @@ const repo = vi.hoisted(() => ({
   settings: vi.fn(),
   updateSettings: vi.fn(),
   accounts: vi.fn(),
+  queueNow: vi.fn(async () => ({ ready: '3', waiting: '2', next_at: null, claims_today: '10' })),
   agents: vi.fn(),
   classicHealth: vi.fn(),
   classicCap: vi.fn(),
@@ -34,11 +35,30 @@ const repo = vi.hoisted(() => ({
   createEvent: vi.fn(),
   claimAsk: vi.fn(),
   recordAskApplied: vi.fn(),
+  categoryMarkets: vi.fn(async () => [{ category_id: 'c1', market: 'uk', market_only: false }]),
+  setCategoryMarket: vi.fn(),
+  createProposal: vi.fn(async () => ({ id: 'p1', categoryId: 'c9', slug: 'dinamo-tbilisi' })),
+  note: vi.fn(async () => undefined),
+}));
+const ideasMock = vi.hoisted(() => ({
+  rows: vi.fn(async () => [] as unknown[]),
+  scouting: vi.fn(async () => null as { market: string } | null),
+  create: vi.fn(async () => ({ id: 'i9', number: 9, status: 'planning' })),
+  scout: vi.fn(async () => ({ started: true, market: 'ge' })),
+  claim: vi.fn(),
+  recordApplied: vi.fn(),
+  refuse: vi.fn(),
 }));
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
 vi.mock('../../src/modules/harness/harness.repo.js', () => ({ harnessRepo: repo }));
+vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
+const engMock = vi.hoisted(() => ({ list: vi.fn(async () => ({ tasks: [] as unknown[] })), create: vi.fn(async () => ({ id: 't1', number: 1 })), setStatus: vi.fn(async () => ({ id: 't1', status: 'doing' })) }));
+vi.mock('../../src/modules/harness/harness.engineering.js', async (orig) => ({ ...(await orig<object>()), engineering: engMock }));
+vi.mock('../../src/modules/harness/harness.show.js', () => ({
+  showPacks: { state: async () => ({ eventDate: '2027-01-04', episode: 307, showAt: '2027-01-04T18:00:00.000Z', loaded: false, loadedIsThisPack: false, pack: null }) },
+}));
 vi.mock('../../src/modules/harness/harness.runway.js', () => ({
   dailyRunway: vi.fn(async () => [{ key: 'dato-falso', label: 'Dato Falso', storedThrough: '2026-12-05', calendarEnds: '2026-12-05', endsOn: '2026-12-05', daysLeft: 9, limitedBy: 'both' }]),
 }));
@@ -59,7 +79,7 @@ describe('harness service (CMS Content tab)', () => {
     acting.member = { is_founder: true, kind: 'human', status: 'active', name: 'Nika' };
     repo.settings.mockResolvedValue({ paused: true, paused_reason: 'new', max_concurrent_runs: 3, daily_run_limit: 1500, updated_at: NOW });
     repo.accounts.mockResolvedValue([
-      { id: 'claude-people', provider: 'claude', label: 'people', secret_ref: 'HARNESS_NEVER_USED', status: 'disabled', reserved_for_people: true, soft_pct: 90, state: 'ok', blocked_until: null, windows: {}, last_error: null },
+      { id: 'claude-people', provider: 'claude', label: 'people', secret_ref: 'HARNESS_NEVER_USED', status: 'disabled', reserved_for_people: true, soft_pct: 90, state: 'ok', blocked_until: null, windows: {}, last_error: null, max_parallel: 2, running: '1', runs_today: '7' },
     ]);
     repo.agents.mockResolvedValue([
       { slug: 'question-maker', name: 'Question Maker', team: 'making', description: '', provider: 'claude', model: 'claude-opus-5-5', effort: null, primary_account: 'claude-premium-1', fallback_accounts: ['claude-premium-2'], status: 'active', runs_today: '4', cost_cents_today: '120', last_run_at: NOW },
@@ -100,10 +120,12 @@ describe('harness service (CMS Content tab)', () => {
 
   it('summarises the Classic gap, numbers as numbers', async () => {
     const o = await harnessService.overview();
+    expect(o.queue).toEqual({ running: 1, ready: 3, waiting: 2, nextAt: null, dailyLimitReached: false });
+    expect(o.accounts[0]).toMatchObject({ maxParallel: 2, running: 1, runsToday: 7 });
     expect(o.classic).toMatchObject({ viewCap: 100, shortCategories: 1, totalShortage: 103 });
     expect(o.classic.categories[0]).toEqual({
       categoryId: 'c1', slug: 'manchester-united', views30d: 12129, pool: 19, inPipeline: 0, needed: 122, shortage: 103,
-      name: 'Manchester United', priority: 'boost', direction: 'more 90s', liveLast7d: 14,
+      name: 'Manchester United', priority: 'boost', market: 'uk', marketOnly: false, direction: 'more 90s', liveLast7d: 14,
     });
     expect(o.classic.categories[1]).toMatchObject({ name: 'world-cup', priority: 'normal', direction: '', liveLast7d: 0 });
     expect(o.today).toEqual({ runs: 12, costCents: 340, failed: 1, live: 5 });
@@ -162,7 +184,7 @@ describe('harness service (CMS Content tab)', () => {
 
     it('lists every active category for orders, and refuses impossible deadlines', async () => {
       const o = await harnessService.overview();
-      expect(o.allCategories).toEqual([{ id: 'c1', name: 'Manchester United' }, { id: 'c7', name: 'Inter Miami' }]);
+      expect(o.allCategories).toEqual([{ id: 'c1', name: 'Manchester United', market: 'uk', marketOnly: false }, { id: 'c7', name: 'Inter Miami', market: 'all', marketOnly: false }]);
       repo.categoryExists.mockResolvedValue(true);
       await expect(harnessService.createRequest({ categoryId: 'c1', difficulty: 'easy', count: 5, topic: 'finals', deadline: '2026-02-30' }, 'u1')).rejects.toThrow(/Invalid deadline/);
       expect(repo.createRequest).not.toHaveBeenCalled();
@@ -224,6 +246,166 @@ describe('harness service (CMS Content tab)', () => {
       expect(repo.recordAskApplied).toHaveBeenCalledWith('a1', r.results);
       repo.claimAsk.mockResolvedValue(null);
       await expect(harnessService.applyAsk('a1', [0], 'u1')).rejects.toThrow(/already applied/);
+    });
+  });
+
+  describe('markets and ideas', () => {
+    const CAT = '11111111-1111-4111-8111-111111111111';
+    const idea = (over: Record<string, unknown> = {}) => ({
+      id: 'i1', number: 3, source: 'agent', agent_slug: 'market-scout', agent_name: 'Market Scout', created_by: null, market: 'ge', kind: 'category',
+      title: 'A Dinamo Tbilisi category', detail: 'Georgia has no category of its own.', source_url: null, status: 'open', plan: null,
+      actions: [{ type: 'category', name: 'Dinamo Tbilisi', why: 'The biggest Georgian club', target: 30 }, { type: 'priority', categoryId: CAT, priority: 'boost' }, { type: 'nonsense' }],
+      applied: [], decided_by: null, refuse_reason: null, error: null, created_at: NOW, updated_at: NOW, ...over,
+    });
+
+    it('says which market each category is made for, and lists the markets', async () => {
+      const o = await harnessService.overview();
+      expect(o.markets.map((m) => m.key)).toEqual(['ge', 'tr', 'ar', 'uk', 'es']);
+      expect(o.classic.categories.map((c) => [c.slug, c.market])).toEqual([['manchester-united', 'uk'], ['world-cup', 'all']]);
+      expect(o.scouting).toBeNull();
+    });
+
+    it('says which categories are only for their market', async () => {
+      repo.categoryMarkets.mockResolvedValueOnce([{ category_id: 'c1', market: 'uk', market_only: true }]);
+      const o = await harnessService.overview();
+      expect(o.classic.categories.map((c) => [c.slug, c.marketOnly])).toEqual([['manchester-united', true], ['world-cup', false]]);
+    });
+
+    it('moves a category to a market without touching its priority', async () => {
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setCategoryMarket.mockResolvedValueOnce({ market: 'ge', market_only: false });
+      expect(await harnessService.setSteering('c1', { market: 'ge' }, 'u1')).toEqual({ categoryId: 'c1', market: 'ge', marketOnly: false });
+      expect(repo.setCategoryMarket).toHaveBeenCalledWith('c1', { market: 'ge', only: undefined });
+      expect(repo.setSteering).not.toHaveBeenCalled();
+    });
+
+    it('makes a category only for its market, and reports what the game now holds', async () => {
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setCategoryMarket.mockResolvedValueOnce({ market: 'uk', market_only: true });
+      expect(await harnessService.setSteering('c1', { marketOnly: true }, 'u1')).toEqual({ categoryId: 'c1', market: 'uk', marketOnly: true });
+      expect(repo.setCategoryMarket).toHaveBeenCalledWith('c1', { market: undefined, only: true });
+    });
+
+    it('still saves the rest of the change when the activity note cannot be written', async () => {
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setCategoryMarket.mockResolvedValueOnce({ market: 'ge', market_only: false });
+      repo.note.mockRejectedValueOnce(new Error('log is away'));
+      repo.setSteering.mockResolvedValueOnce({ category_id: 'c1', priority: 'boost', direction: '', updated_at: new Date('2026-11-27T10:00:00Z') });
+      const saved = await harnessService.setSteering('c1', { market: 'ge', priority: 'boost' }, 'u1');
+      expect(saved).toMatchObject({ categoryId: 'c1', market: 'ge', marketOnly: false, priority: 'boost' });
+    });
+
+    it('reports a category put back to all markets', async () => {
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setCategoryMarket.mockResolvedValueOnce({ market: null, market_only: false });
+      expect(await harnessService.setSteering('c1', { market: 'all' }, 'u1')).toEqual({ categoryId: 'c1', market: 'all', marketOnly: false });
+    });
+
+    it('refuses to make a category for all markets market-only', async () => {
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setCategoryMarket.mockResolvedValueOnce(undefined);
+      await expect(harnessService.setSteering('c2', { marketOnly: true }, 'u1')).rejects.toThrow(/Pick a market first/);
+    });
+
+    it('shows an idea with its actions in plain words', async () => {
+      ideasMock.rows.mockResolvedValueOnce([idea()]);
+      repo.categoryNames.mockResolvedValue([{ id: CAT, name: 'Georgia' }]);
+      const o = await harnessService.overview();
+      expect(o.ideas[0]).toMatchObject({ number: 3, market: 'ge', agentName: 'Market Scout' });
+      expect(o.ideas[0]!.actions.map((a) => [a.valid, a.summary])).toEqual([
+        [true, 'Start a new category: Dinamo Tbilisi (30 questions first, hidden from players until you put it live)'],
+        [true, 'Boost: Georgia'],
+        [false, 'An action that could not be read'],
+      ]);
+    });
+
+    it('accepting does everything the idea proposes, for its market, once', async () => {
+      ideasMock.claim.mockResolvedValueOnce({ number: 3, market: 'ge', actions: idea().actions });
+      repo.categoryExists.mockResolvedValue(true);
+      repo.setSteering.mockResolvedValue({ category_id: CAT, priority: 'boost', direction: '', updated_at: NOW });
+      const r = await harnessService.acceptIdea('i1', 'u1');
+      expect(repo.createProposal).toHaveBeenCalledWith({ name: 'Dinamo Tbilisi', why: 'The biggest Georgian club', target: 30, market: 'ge', by: 'Nika' });
+      expect(r.results).toEqual([{ index: 0, ok: true }, { index: 1, ok: true }, { index: 2, ok: false, error: 'not a valid action' }]);
+      // Recorded after every step, so a stop halfway still shows what was done.
+      expect(ideasMock.recordApplied).toHaveBeenCalledTimes(3);
+      expect(ideasMock.recordApplied).toHaveBeenLastCalledWith('i1', r.results);
+      // Someone else was faster: nothing is applied twice.
+      ideasMock.claim.mockResolvedValueOnce(null);
+      await expect(harnessService.acceptIdea('i1', 'u1')).rejects.toThrow(/already accepted or refused/);
+      expect(repo.createProposal).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepting with changes hands the changes to the claim and does the steps that come back', async () => {
+      const changed = [{ type: 'category', name: 'FC Dinamo Tbilisi', why: '', target: 50 }];
+      ideasMock.claim.mockResolvedValueOnce({ number: 3, market: 'ge', actions: changed, source: 'agent', created_by: null, title: 'T', detail: 'D' });
+      const edits = [{ type: 'category', name: 'FC Dinamo Tbilisi', target: 50 }, null, null];
+      const r = await harnessService.acceptIdea('i1', 'u1', edits);
+      expect(ideasMock.claim).toHaveBeenLastCalledWith('i1', 'Nika', edits);
+      expect(repo.createProposal).toHaveBeenLastCalledWith({ name: 'FC Dinamo Tbilisi', why: '', target: 50, market: 'ge', by: 'Nika' });
+      expect(r.results).toEqual([{ index: 0, ok: true }]);
+      expect(repo.note).toHaveBeenLastCalledWith('idea', 'Idea 3 accepted with changes by Nika');
+      // A change that cannot be saved leaves the idea open and does nothing.
+      ideasMock.claim.mockRejectedValueOnce(new Error('Step 1 cannot be saved: count too big.'));
+      await expect(harnessService.acceptIdea('i1', 'u1', edits)).rejects.toThrow(/Step 1 cannot be saved/);
+      expect(repo.createProposal).toHaveBeenCalledTimes(1);
+    });
+
+    it('an acceptance stands even when the log line cannot be written', async () => {
+      ideasMock.claim.mockResolvedValueOnce({ number: 5, market: 'all', actions: [] });
+      repo.note.mockRejectedValueOnce(new Error('log down'));
+      expect(await harnessService.acceptIdea('i5', 'u1')).toEqual({ id: 'i5', status: 'accepted', results: [] });
+    });
+
+    it('an event from an accepted idea carries the idea\'s market', async () => {
+      ideasMock.claim.mockResolvedValueOnce({ number: 4, market: 'es', actions: [{ type: 'event', title: 'El Clasico', happensOn: '2026-12-14', categoryIds: [CAT], perCategory: 10 }] });
+      repo.categoryExists.mockResolvedValue(true);
+      repo.createEvent.mockResolvedValue('e1');
+      await harnessService.acceptIdea('i2', 'u1');
+      expect(repo.createEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'El Clasico', market: 'es', by: 'Nika' }));
+    });
+
+    it('an idea that needs the game changed puts a task on the Engineering list, with the idea in the team\'s own words', async () => {
+      const task = { type: 'engineering', title: 'A penalty shoot-out mode', what: 'Two players take turns answering; first to miss loses.', prompt: `Goal\n${'A new mode. '.repeat(6)}` };
+      ideasMock.rows.mockResolvedValueOnce([idea({ actions: [task] })]);
+      const o = await harnessService.overview();
+      expect(o.ideas[0]!.actions[0]).toMatchObject({ valid: true, summary: 'Put a task on the Engineering list: A penalty shoot-out mode (built by hand by the engineers; no agent builds it and it has no date)' });
+
+      ideasMock.claim.mockResolvedValueOnce({ number: 8, market: 'all', actions: [task], source: 'person', created_by: 'Tato', title: 'A penalty mode', detail: 'A penalty mode, like a shoot-out.' });
+      const r = await harnessService.acceptIdea('i8', 'u1');
+      expect(r.results).toEqual([{ index: 0, ok: true }]);
+      expect(engMock.create).toHaveBeenCalledWith(
+        { title: 'A penalty shoot-out mode', what: task.what, brief: task.prompt.trim(), by: 'Nika' },
+        { ideaId: 'i8', number: 8, text: 'A penalty mode, like a shoot-out.', by: 'Tato' },
+      );
+      // The idea already has a task: the step is reported, nothing else breaks.
+      ideasMock.claim.mockResolvedValueOnce({ number: 8, market: 'all', actions: [task], source: 'agent', created_by: null, title: 'T', detail: 'D' });
+      engMock.create.mockRejectedValueOnce(new Error('This idea already has a task on the Engineering list.'));
+      expect((await harnessService.acceptIdea('i8', 'u1')).results).toEqual([{ index: 0, ok: false, error: 'This idea already has a task on the Engineering list.' }]);
+      expect(engMock.create).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: 'T\nD', by: null }));
+    });
+
+    it('lets a team member take an engineering task, and keeps agents out', async () => {
+      expect(await harnessService.setEngTask('t1', 'doing', 'u1')).toEqual({ id: 't1', status: 'doing' });
+      expect(engMock.setStatus).toHaveBeenCalledWith('t1', 'doing', 'Nika');
+      acting.member = { is_founder: false, kind: 'agent', status: 'active', name: 'Bot' };
+      await expect(harnessService.setEngTask('t1', 'done', 'u1')).rejects.toThrow(/Only active team members/);
+      expect(engMock.setStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps agents and archived members out of ideas', async () => {
+      acting.member = { is_founder: false, kind: 'agent', status: 'active', name: 'Bot' };
+      await expect(harnessService.createIdea({ text: 'A week of Maradona', market: 'ar', kind: 'event' }, 'u1')).rejects.toThrow(/Only active team members/);
+      await expect(harnessService.acceptIdea('i1', 'u1')).rejects.toThrow(/Only active team members/);
+      await expect(harnessService.refuseIdea('i1', '', 'u1')).rejects.toThrow(/Only active team members/);
+      await expect(harnessService.scoutIdeas('ge', 'u1')).rejects.toThrow(/Only active team members/);
+      expect(ideasMock.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses once, with the reason kept for the scout', async () => {
+      ideasMock.refuse.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      expect(await harnessService.refuseIdea('i1', 'We did this in October', 'u1')).toEqual({ id: 'i1', status: 'refused' });
+      expect(ideasMock.refuse).toHaveBeenCalledWith('i1', 'We did this in October', 'Nika');
+      await expect(harnessService.refuseIdea('i1', '', 'u1')).rejects.toThrow(/already accepted or refused/);
     });
   });
 });

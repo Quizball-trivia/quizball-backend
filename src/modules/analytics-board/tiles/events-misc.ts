@@ -152,16 +152,17 @@ export const eventsMiscTiles: TileDef[] = [
       return tx`
         WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, false)},
         starters AS (
-          SELECT DISTINCT ON (pe.person) pe.person, pe.browser FROM pe
+          SELECT DISTINCT ON (pe.person) pe.person, pe.browser, pe.ts FROM pe
            WHERE pe.ts >= now() - interval '30 days'
            ORDER BY pe.person, pe.ts),
         onboarded AS (
-          SELECT u.id::text AS person FROM users u
+          SELECT u.id::text AS person, u.created_at FROM users u
            WHERE NOT u.is_guest AND u.onboarding_complete AND u.created_at >= now() - interval '30 days')
         SELECT coalesce(s.browser, 'Unknown') AS browser, count(*)::int AS started_auth,
                count(o.person)::int AS reached_onboarding,
                round(100.0 * count(o.person) / count(*), 1)::float AS success_pct
-          FROM starters s LEFT JOIN onboarded o ON o.person = s.person
+          -- A returning sign-in is not a signup: the account must be created after the tap (10 min web clock slack).
+          FROM starters s LEFT JOIN onboarded o ON o.person = s.person AND o.created_at >= s.ts - interval '10 minutes'
          GROUP BY 1 HAVING count(*) >= 5
          ORDER BY 2 DESC, 1`;
     },

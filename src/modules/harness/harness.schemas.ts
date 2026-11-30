@@ -17,6 +17,13 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // What the desk agents are told about the company.
+  'company.profile': z.string().trim().min(20).max(4000),
+  // The Day Builder: how many days ahead Football Clues should be stored, and whether finished rounds become days.
+  'days.pistas.ahead': z.number().int().min(0).max(90),
+  'days.pistas.store': z.boolean(),
+  'days.ultimo.ahead': z.number().int().min(0).max(90),
+  'days.ultimo.store': z.boolean(),
 } as const;
 
 export const policyKeyParamSchema = z.object({
@@ -31,12 +38,31 @@ export type SetPolicyBody = z.infer<typeof setPolicyBodySchema>;
 
 export const STEERING_PRIORITIES = ['boost', 'normal', 'hold'] as const;
 
+/**
+ * The markets content can be made for; 'all' = for all markets. These are the game's own markets (public.markets):
+ * a category with a home market is offered more often to players there, and one that is market-only is offered to nobody else.
+ */
+export const MARKETS = ['ge', 'tr', 'ar', 'uk', 'es'] as const;
+export type Market = (typeof MARKETS)[number];
+export const MARKET_NAMES: Record<Market, string> = { ge: 'Georgia', tr: 'Turkey', ar: 'Argentina', uk: 'the UK', es: 'Spain' };
+const marketOrAll = z.enum(['all', ...MARKETS]);
+export type MarketOrAll = z.infer<typeof marketOrAll>;
+
 export const categoryParamSchema = z.object({ categoryId: z.string().uuid() });
 export type CategoryParam = z.infer<typeof categoryParamSchema>;
 
 export const setSteeringBodySchema = z
-  .object({ priority: z.enum(STEERING_PRIORITIES).optional(), direction: z.string().trim().max(1000).optional() })
-  .refine((b) => b.priority !== undefined || b.direction !== undefined, { message: 'provide priority or direction' });
+  .object({
+    priority: z.enum(STEERING_PRIORITIES).optional(),
+    direction: z.string().trim().max(1000).optional(),
+    market: marketOrAll.optional(),
+    /** Only players in the category's market are offered it. Sent with or without `market`. */
+    marketOnly: z.boolean().optional(),
+  })
+  .refine((b) => b.priority !== undefined || b.direction !== undefined || b.market !== undefined || b.marketOnly !== undefined, {
+    message: 'provide priority, direction or market',
+  })
+  .refine((b) => !(b.market === 'all' && b.marketOnly), { message: 'a category for all markets cannot be market-only', path: ['marketOnly'] });
 export type SetSteeringBody = z.infer<typeof setSteeringBodySchema>;
 
 export const setDirectionBodySchema = z.object({ direction: z.string().trim().max(1000) });
@@ -71,6 +97,11 @@ export type ItemActionBody = z.infer<typeof itemActionBodySchema>;
 // ── phase 2: events, new categories, Ask HQ ──────────────────────────────────
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
+export const isCalendarDate = (d: string) => {
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
+};
 const difficultyOrMixed = z.enum(['easy', 'medium', 'hard', 'mixed']);
 
 export const createEventBodySchema = z.object({
@@ -80,6 +111,7 @@ export const createEventBodySchema = z.object({
   categoryIds: z.array(z.string().uuid()).min(1).max(6),
   perCategory: z.number().int().min(1).max(20),
   difficulty: difficultyOrMixed.default('mixed'),
+  market: marketOrAll.default('all'),
 });
 export type CreateEventBody = z.infer<typeof createEventBodySchema>;
 
@@ -87,11 +119,40 @@ export const createProposalBodySchema = z.object({
   name: z.string().trim().min(2).max(80),
   why: z.string().trim().max(1000).default(''),
   target: z.number().int().min(10).max(100).default(30),
+  market: marketOrAll.default('all'),
 });
 export type CreateProposalBody = z.infer<typeof createProposalBodySchema>;
 
 export const idParamSchema = z.object({ id: z.string().uuid() });
 export type IdParam = z.infer<typeof idParamSchema>;
+
+export const swapShowQuestionBodySchema = z.object({ index: z.number().int().min(0).max(359), seen: z.string().datetime() });
+export type SwapShowQuestionBody = z.infer<typeof swapShowQuestionBodySchema>;
+
+export const approveShowPackBodySchema = z.object({ seen: z.string().datetime() });
+export type ApproveShowPackBody = z.infer<typeof approveShowPackBodySchema>;
+
+/** Trimmed text between `min` and `max` characters, counted as the database counts them (an emoji is one, not two). */
+const chars = (min: number, max: number) =>
+  z.string().trim().refine((v) => { const n = [...v].length; return n >= min && n <= max; }, `must be ${min} to ${max} characters`);
+export const createGameChangeBodySchema = z.object({
+  gameKey: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/),
+  title: chars(3, 140),
+  request: chars(10, 6000),
+});
+export type CreateGameChangeBody = z.infer<typeof createGameChangeBodySchema>;
+// ── reports (desk agents) ──
+
+export const createReportBodySchema = z.object({ agent: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/) });
+export type CreateReportBody = z.infer<typeof createReportBodySchema>;
+
+export const replanGameChangeBodySchema = z.object({ request: chars(10, 6000) });
+export type ReplanGameChangeBody = z.infer<typeof replanGameChangeBodySchema>;
+
+/** The commit of each built part as the page showed it, so an approval is for the code the person looked at. */
+const commitSha = z.string().regex(/^[a-f0-9]{40}$/);
+export const mergeGameChangeBodySchema = z.object({ seen: z.object({ web: commitSha.optional(), backend: commitSha.optional() }).strict() });
+export type MergeGameChangeBody = z.infer<typeof mergeGameChangeBodySchema>;
 
 export const createAskBodySchema = z.object({ message: z.string().trim().min(2).max(2000) });
 export type CreateAskBody = z.infer<typeof createAskBodySchema>;
@@ -122,3 +183,38 @@ export const askActionSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type AskAction = z.infer<typeof askActionSchema>;
+
+// ── ideas ────────────────────────────────────────────────────────────────────
+
+export const IDEA_KINDS = ['category', 'event', 'questions', 'other'] as const;
+
+export const createIdeaBodySchema = z.object({ text: chars(10, 2000), market: marketOrAll.default('all'), kind: z.enum(IDEA_KINDS).default('other') });
+export type CreateIdeaBody = z.infer<typeof createIdeaBodySchema>;
+
+/** Accepting with changes: one entry per step of the idea, in the idea's order. null leaves that step out. Without `actions` the idea is accepted as it is. */
+export const acceptIdeaBodySchema = z.object({ actions: z.array(z.unknown()).max(20).optional() });
+export type AcceptIdeaBody = z.infer<typeof acceptIdeaBodySchema>;
+
+export const refuseIdeaBodySchema = z.object({ reason: z.string().trim().max(500).default('') });
+export type RefuseIdeaBody = z.infer<typeof refuseIdeaBodySchema>;
+
+export const scoutIdeasBodySchema = z.object({ market: marketOrAll.default('all') });
+export type ScoutIdeasBody = z.infer<typeof scoutIdeasBodySchema>;
+
+/** What accepting an idea may do: the Content tab's own controls, and starting a new category. */
+export const ideaActionSchema = z.discriminatedUnion('type', [
+  ...askActionSchema.options,
+  z.object({ type: z.literal('category'), name: z.string().trim().min(2).max(80), why: z.string().trim().max(1000).default(''), target: z.number().int().min(10).max(100).default(30) }),
+  // Work on the game itself: puts a task, with a brief for Claude Code, on the Engineering list. People build it.
+  z.object({ type: z.literal('engineering'), title: z.string().trim().min(3).max(140), what: z.string().trim().min(10).max(1000), prompt: z.string().trim().min(40).max(6000) }),
+]);
+export type IdeaAction = z.infer<typeof ideaActionSchema>;
+
+// ── engineering tasks ──
+
+export const setEngTaskBodySchema = z.object({ status: z.enum(['open', 'doing', 'done', 'dropped']) });
+export type SetEngTaskBody = z.infer<typeof setEngTaskBodySchema>;
+
+// ── day builder ──
+
+export const dayGameParamSchema = z.object({ game: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/) });

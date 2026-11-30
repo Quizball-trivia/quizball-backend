@@ -42,15 +42,31 @@ export const harnessRepo = {
   async accounts() {
     // secret_ref is only the name of an environment variable on the worker, never the secret.
     return sql<
-      Array<{ id: string; provider: string; label: string; secret_ref: string; status: string; reserved_for_people: boolean; soft_pct: number; state: string; blocked_until: Date | null; windows: unknown; last_error: string | null }>
-    >`SELECT id, provider, label, secret_ref, status, reserved_for_people, soft_pct, state, blocked_until, windows, last_error FROM harness.accounts ORDER BY reserved_for_people, id`;
+      Array<{ id: string; provider: string; label: string; secret_ref: string; status: string; reserved_for_people: boolean; soft_pct: number; state: string; blocked_until: Date | null; windows: unknown; last_error: string | null; max_parallel: number; running: string; runs_today: string }>
+    >`
+      SELECT a.id, a.provider, a.label, a.secret_ref, a.status, a.reserved_for_people, a.soft_pct, a.state, a.blocked_until, a.windows, a.last_error, a.max_parallel,
+             -- A run older than 15 minutes is a leftover, not a live one (the same rule the seat limit uses).
+             (SELECT count(*) FROM harness.runs r WHERE r.account_id = a.id AND r.status = 'running' AND r.started_at > now() - interval '15 minutes') AS running,
+             (SELECT count(*) FROM harness.runs r WHERE r.account_id = a.id
+                AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi') AS runs_today
+        FROM harness.accounts a ORDER BY a.reserved_for_people, a.id`;
+  },
+
+  /** What the queue is doing right now: jobs ready to run, jobs waiting for a later time, and today's claims against the daily limit. */
+  async queueNow() {
+    const [row] = await sql<Array<{ ready: string; waiting: string; next_at: Date | null; claims_today: string }>>`
+      SELECT (SELECT count(*) FROM harness.jobs WHERE status = 'queued' AND not_before <= now()) AS ready,
+             (SELECT count(*) FROM harness.jobs WHERE status = 'queued' AND not_before > now()) AS waiting,
+             (SELECT min(not_before) FROM harness.jobs WHERE status = 'queued' AND not_before > now()) AS next_at,
+             coalesce((SELECT n FROM harness.daily_claims WHERE day = (now() AT TIME ZONE 'Asia/Tbilisi')::date), 0) AS claims_today`;
+    return row!;
   },
 
   async agents() {
     return sql<
-      Array<{ slug: string; name: string; team: string; description: string; provider: string; model: string; effort: string | null; primary_account: string; fallback_accounts: string[]; status: string; runs_today: string; cost_cents_today: string | null; last_run_at: Date | null }>
+      Array<{ slug: string; name: string; team: string; description: string; provider: string; model: string; effort: string | null; primary_account: string; fallback_accounts: string[]; status: string; runs_today: string; cost_cents_today: string | null; last_run_at: Date | null; alt_provider: string | null; alt_model: string | null }>
     >`
-      SELECT a.slug, a.name, a.team, a.description, a.provider, a.model, a.effort, a.primary_account, a.fallback_accounts, a.status,
+      SELECT a.slug, a.name, a.team, a.description, a.provider, a.model, a.effort, a.primary_account, a.fallback_accounts, a.status, a.alt_provider, a.alt_model,
              count(r.id) FILTER (WHERE r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi') AS runs_today,
              sum(r.cost_cents) FILTER (WHERE r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi') AS cost_cents_today,
              (SELECT max(lr.started_at) FROM harness.runs lr WHERE lr.agent_slug = a.slug) AS last_run_at
@@ -123,6 +139,48 @@ export const harnessRepo = {
   async steering() {
     return sql<Array<{ category_id: string; priority: string; direction: string; updated_by: string | null; updated_at: Date }>>`
       SELECT category_id, priority, direction, updated_by, updated_at FROM harness.steering`;
+  },
+
+  /** One line in the HQ activity log. */
+  async note(type: string, message: string) {
+    await sql`INSERT INTO harness.events (type, level, message) VALUES (${type}, 'info', ${message.slice(0, 1000)})`;
+  },
+
+  /**
+   * The home market of each category that has one (the game's own fields: categories.market and
+   * categories.market_only). A category not listed here is for all markets.
+   */
+  async categoryMarkets() {
+    return sql<Array<{ category_id: string; market: string; market_only: boolean }>>`
+      SELECT id AS category_id, market, market_only FROM public.categories WHERE market IS NOT NULL`;
+  },
+
+  /**
+   * Changes a category's home market, whether it is market-only, or both, in one statement so two people changing
+   * different halves cannot undo each other. `market` 'all' = for all markets again (and then never market-only);
+   * a field left out keeps its value. Returns the result, or nothing when the change would make a category for all
+   * markets market-only (or the category is gone).
+   */
+  async setCategoryMarket(categoryId: string, change: { market?: string; only?: boolean }) {
+    const setMarket = change.market !== undefined;
+    const home = change.market === undefined || change.market === 'all' ? null : change.market;
+    const setOnly = change.only !== undefined;
+    const only = change.only ?? false;
+    const [row] = await sql<Array<{ market: string | null; market_only: boolean }>>`
+      UPDATE public.categories c
+      SET market = next.market,
+          market_only = next.market IS NOT NULL AND next.only,
+          updated_at = now()
+      FROM (
+        SELECT id,
+               CASE WHEN ${setMarket} THEN ${home}::text ELSE market END AS market,
+               CASE WHEN ${setOnly} THEN ${only} ELSE market_only END AS only
+        FROM public.categories WHERE id = ${categoryId} FOR UPDATE
+      ) next
+      WHERE c.id = next.id
+        AND NOT (${setOnly && only} AND next.market IS NULL)
+      RETURNING c.market, c.market_only`;
+    return row;
   },
 
   async setSteering(categoryId: string, patch: { priority?: string; direction?: string }, by: string) {
@@ -266,8 +324,8 @@ export const harnessRepo = {
   // ── phase 2: events, new categories, Ask HQ ────────────────────────────────
 
   async contentEvents(limit = 20) {
-    return sql<Array<{ id: string; title: string; happens_on: string; notes: string; category_ids: string[]; per_category: number; difficulty: string; status: string; created_by: string | null; created_at: Date; live: string; working: string; dropped: string }>>`
-      SELECT e.id, e.title, e.happens_on::text AS happens_on, e.notes, e.category_ids, e.per_category, e.difficulty, e.status, e.created_by, e.created_at,
+    return sql<Array<{ id: string; title: string; happens_on: string; notes: string; category_ids: string[]; per_category: number; difficulty: string; status: string; created_by: string | null; created_at: Date; market: string; live: string; working: string; dropped: string }>>`
+      SELECT e.id, e.title, e.happens_on::text AS happens_on, e.notes, e.category_ids, e.per_category, e.difficulty, e.status, e.created_by, e.created_at, e.market,
              count(i.id) FILTER (WHERE i.stage = 'live') AS live,
              count(i.id) FILTER (WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved')) AS working,
              count(i.id) FILTER (WHERE i.stage IN ('rejected', 'escalated', 'retired')) AS dropped
@@ -279,14 +337,14 @@ export const harnessRepo = {
   },
 
   /** An event becomes deadline briefs, one per category and difficulty, due the day before. */
-  async createEvent(e: { title: string; happensOn: string; notes: string; categoryIds: string[]; perCategory: number; difficulty: string; by: string }) {
+  async createEvent(e: { title: string; happensOn: string; notes: string; categoryIds: string[]; perCategory: number; difficulty: string; market?: string; by: string }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
       if (!contract) throw new Error('no active classic contract');
       const [ev] = await tx<Array<{ id: string }>>`
-        INSERT INTO harness.content_events (title, happens_on, notes, category_ids, per_category, difficulty, created_by)
-        VALUES (${e.title}, ${e.happensOn}, ${e.notes}, ${e.categoryIds}::uuid[], ${e.perCategory}, ${e.difficulty}, ${e.by})
+        INSERT INTO harness.content_events (title, happens_on, notes, category_ids, per_category, difficulty, market, created_by)
+        VALUES (${e.title}, ${e.happensOn}, ${e.notes}, ${e.categoryIds}::uuid[], ${e.perCategory}, ${e.difficulty}, ${e.market ?? 'all'}, ${e.by})
         RETURNING id`;
       const topic = `${e.title} (on ${e.happensOn})${e.notes ? `: ${e.notes}` : ''}`.slice(0, 300);
       for (const categoryId of e.categoryIds) {
@@ -334,7 +392,7 @@ export const harnessRepo = {
    * A new category: created hidden (not in the game), given the team's note as
    * its direction, and filled with a starter set. A person puts it live.
    */
-  async createProposal(p: { name: string; why: string; target: number; by: string }) {
+  async createProposal(p: { name: string; why: string; target: number; market?: string; by: string }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
@@ -348,7 +406,8 @@ export const harnessRepo = {
       let slug = base;
       for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
       const [cat] = await tx<Array<{ id: string }>>`
-        INSERT INTO public.categories (slug, name, is_active) VALUES (${slug}, ${tx.json({ en: p.name })}, false) RETURNING id`;
+        INSERT INTO public.categories (slug, name, is_active, market)
+        VALUES (${slug}, ${tx.json({ en: p.name })}, false, ${p.market && p.market !== 'all' ? p.market : null}) RETURNING id`;
       const [prop] = await tx<Array<{ id: string }>>`
         INSERT INTO harness.category_proposals (name, why, category_id, target, proposed_by)
         VALUES (${p.name}, ${p.why}, ${cat.id}, ${p.target}, ${p.by}) RETURNING id`;

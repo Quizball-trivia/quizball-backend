@@ -243,7 +243,8 @@ describe.skipIf(!isolated && !adminTarget)('partner quiz-board on real Postgres'
     }
     expect(start.status).toBe(200);
     const control = traced.queries.filter((q) => /^(begin|commit|rollback)\b/i.test(q));
-    const statements = traced.queries.filter((q) => !control.includes(q));
+    // trackEvent's background user lookup (analytics, cached per user) is not part of the start's own work.
+    const statements = traced.queries.filter((q) => !control.includes(q) && !/^SELECT is_ai, is_guest, partner_slug, role FROM users\b/.test(q));
     expect(control.filter((q) => /^begin/i.test(q))).toHaveLength(1);
     expect(statements.filter((q) => /INSERT INTO partner_quiz_board_tiles/.test(q))).toHaveLength(1);
     expect(statements.length).toBeLessThanOrEqual(18);

@@ -344,11 +344,13 @@ async function table(tx: Tx, ctx: Ctx, from: string, t: Table): Promise<TileRow[
   const agg = t.math === 'total' ? tx`count(*)::float8`
     : t.math === 'dau' ? tx`count(DISTINCT x.person)::float8`
     : tx`round((percentile_cont(0.75) WITHIN GROUP (ORDER BY x.v))::numeric, ${t.digits ?? 0}::int)::float8`;
+  // A percentile only uses the values that parsed; say how many those were.
+  const samples = t.math === 'total' || t.math === 'dau' ? tx`count(*)` : tx`count(x.v)`;
   const out = await tx<{ label: string; value: number | null; samples: number }[]>`
     WITH x AS (SELECT coalesce(t.label, 'None') AS label, t.person, t.v FROM (${tracked(tx, ctx, from, georgiaToday(), [t], t)}) t),
          g AS (SELECT x.label, ${agg} AS value FROM x GROUP BY x.label),
          r AS (SELECT label, row_number() OVER (ORDER BY value DESC NULLS LAST, label)::int AS rk FROM g)
-    SELECT CASE WHEN r.rk <= ${t.limit} THEN x.label ELSE 'Other' END AS label, ${agg} AS value, count(*)::int AS samples
+    SELECT CASE WHEN r.rk <= ${t.limit} THEN x.label ELSE 'Other' END AS label, ${agg} AS value, ${samples}::int AS samples
       FROM x JOIN r USING (label)
      GROUP BY 1
      ORDER BY min(r.rk) > ${t.limit}, 2 DESC NULLS LAST, 1`;

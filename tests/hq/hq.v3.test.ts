@@ -791,12 +791,14 @@ describe('round 3', () => {
     });
 
     it('runs the queries sequentially and shares one computation between concurrent requests', async () => {
+      // Games first (it refreshes the hq.games_days rollup the snapshot reads), then the snapshot, one at a time.
       let release!: () => void;
-      goalsRepo.analyticsSnapshot.mockImplementation(() => new Promise((r) => { release = () => r(snapshot); }));
+      goalsRepo.analyticsSnapshot.mockResolvedValue(snapshot);
+      stats.gamesPerDay.mockImplementation(() => new Promise((r) => { release = () => r([]); }));
       const a = hqAnalyticsService.analytics(30);
       const b = hqAnalyticsService.analytics(30);
       await Promise.resolve();
-      expect(stats.gamesPerDay).not.toHaveBeenCalled(); // waits for the snapshot query
+      expect(goalsRepo.analyticsSnapshot).not.toHaveBeenCalled(); // waits for the games query
       release();
       const [ra, rb] = await Promise.all([a, b]);
       expect(ra).toBe(rb);

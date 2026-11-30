@@ -5,7 +5,7 @@ import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
 import { harnessRepo } from './harness.repo.js';
 import { periodStart } from './harness.reports.js';
 import { dailyRunway } from './harness.runway.js';
-import { MARKETS, MARKET_NAMES, ideaActionSchema, type CreateIdeaBody, type IdeaAction, type MarketOrAll } from './harness.schemas.js';
+import { MARKETS, MARKET_NAMES, ideaActionSchema, isCalendarDate, type CreateIdeaBody, type IdeaAction, type MarketOrAll } from './harness.schemas.js';
 
 // Ideas (table harness.ideas): one thing worth doing in the content. The Market
 // Scout suggests them (job kind idea_scout); a person writes their own, which
@@ -84,6 +84,9 @@ export function editedIdeaActions(original: unknown, edits: unknown[]): IdeaActi
     }
     if (now.data.type !== was.data.type) throw new ValidationError(`Step ${i + 1} cannot be turned into another kind of step.`);
     if (stepCategories(now.data).join() !== stepCategories(was.data).join()) throw new ValidationError(`Step ${i + 1}: the category cannot be changed here.`);
+    // Checked here, while the idea is still open: once accepted, a step that fails cannot be corrected and tried again.
+    const date = now.data.type === 'event' ? now.data.happensOn : now.data.type === 'order' ? now.data.deadline : null;
+    if (date && !isCalendarDate(date)) throw new ValidationError(`Step ${i + 1}: ${date} is not a real date.`);
     kept.push(now.data);
   });
   if (kept.length === 0) throw new ValidationError('Every step is switched off, so there is nothing to do. Refuse the idea instead.');

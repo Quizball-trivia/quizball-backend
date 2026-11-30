@@ -17,6 +17,7 @@ import {
   askActionSchema,
   EDITABLE_POLICIES,
   ideaActionSchema,
+  isCalendarDate,
   MARKETS,
   MARKET_NAMES,
   type CreateEventBody,
@@ -52,11 +53,6 @@ async function steeringMember(userId: string | null | undefined, what: string): 
   if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError(`Only active team members can ${what}.`);
   return me;
 }
-/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
-const isCalendarDate = (d: string) => {
-  const t = Date.parse(`${d}T00:00:00Z`);
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
-};
 /** An Assistant proposal as the CMS shows it: the raw action plus one line in plain words. */
 function describeAction(raw: unknown, catName: (id: string | null) => string | null) {
   const parsed = ideaActionSchema.safeParse(raw);

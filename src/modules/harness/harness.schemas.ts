@@ -97,6 +97,11 @@ export type ItemActionBody = z.infer<typeof itemActionBodySchema>;
 // ── phase 2: events, new categories, Ask HQ ──────────────────────────────────
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
+export const isCalendarDate = (d: string) => {
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
+};
 const difficultyOrMixed = z.enum(['easy', 'medium', 'hard', 'mixed']);
 
 export const createEventBodySchema = z.object({

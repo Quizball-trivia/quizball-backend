@@ -66,6 +66,9 @@ describe('ideas', () => {
     expect(() => editedIdeaActions([order], [{ type: 'priority', categoryId: CAT, priority: 'hold' }])).toThrow(/another kind of step/);
     expect(() => editedIdeaActions([order], [{ ...order, categoryId: OTHER }])).toThrow(/category cannot be changed/);
     expect(() => editedIdeaActions([event], [{ ...event, categoryIds: [CAT] }])).toThrow(/category cannot be changed/);
+    expect(() => editedIdeaActions([event], [{ ...event, happensOn: '2026-02-30' }])).toThrow(/Step 1: 2026-02-30 is not a real date/);
+    expect(() => editedIdeaActions([order], [{ ...order, deadline: '2026-13-01' }])).toThrow(/not a real date/);
+    expect(editedIdeaActions([order], [{ ...order, deadline: '2026-12-31' }])[0]).toMatchObject({ deadline: '2026-12-31' });
     expect(() => editedIdeaActions([category, order], [null, null])).toThrow(/Refuse the idea instead/);
     expect(() => editedIdeaActions(null, [])).toThrow(/Refuse the idea instead/);
     // The request: a list, or nothing at all.

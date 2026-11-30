@@ -253,64 +253,51 @@ const PLAY_IDENTITIES = (interval: string) => sql`
 
 // ── hq.games_days rollup ────────────────────────────────────────────────────
 // Counting games re-reads every play table (121k matches a month, each checked for a real player), so finished
-// days are counted once into hq.games_days and only yesterday and today are recounted, at most once a minute — the
-// same pattern as hq.ensure_activity_days. The count is exactly gamesInRange's, so the numbers do not change.
+// days are counted once into hq.games_days and only the last days are recounted, at most once a minute — the same
+// pattern as hq.ensure_activity_days. The count is exactly gamesInRange's, so the numbers do not change.
+// The rollup never makes a reader fail: when it cannot be brought up to date (another replica holds the lock on a
+// window not covered yet, or an error), the reader gets the raw count as before.
 
 const GAMES_FRESH_MS = 60_000;
-// One statement may count up to a few months of play on a first backfill.
-const GAMES_ROLLUP_STATEMENT_MS = 60_000;
+const GAMES_STATEMENT_MS = 30_000;
+const GAMES_CHUNK_DAYS = 31;
 const GAMES_ROLLUP_MAX_DAYS = 400;
+// Late rows for a finished day (a game recorded after midnight under the day it started) are caught by recounting
+// the two days before today on every refresh, not only yesterday.
+const GAMES_REOPEN_DAYS = 2;
 const GAMES_LOCK = 'hq.games_days';
 
 interface GamesRollupState { computed_from: string | null; complete_through: string | null; fresh: boolean }
+type GamesRollup = 'ready' | 'stale' | 'unavailable';
 
-let gamesRollupRun: { from: string; done: Promise<void> } | null = null;
-
-/** Makes hq.games_days cover [from, today] with today and yesterday at most a minute old. Never throws for staleness. */
-export function ensureGamesDays(from: string): Promise<void> {
-  const running = gamesRollupRun;
-  // A run in this process that already covers the window is joined instead of queueing another.
-  if (running && running.from <= from) return running.done;
-  const done = (running ? running.done.catch(() => {}) : Promise.resolve())
-    .then(() => refreshGamesDays(from))
-    .finally(() => { if (gamesRollupRun?.done === done) gamesRollupRun = null; });
-  gamesRollupRun = { from, done };
-  return done;
+async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollupState> {
+  const fresh = `${GAMES_FRESH_MS} milliseconds`;
+  const [st] = lock
+    ? await tx<GamesRollupState[]>`
+        SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh
+          FROM hq.games_rollup_state WHERE id FOR UPDATE`
+    : await tx<GamesRollupState[]>`
+        SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh
+          FROM hq.games_rollup_state WHERE id`;
+  return { computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null, fresh: st?.fresh === true };
 }
 
-async function refreshGamesDays(requestedFrom: string): Promise<void> {
-  const today = tbilisiDay(new Date());
-  const from = requestedFrom < addDays(today, -GAMES_ROLLUP_MAX_DAYS) ? addDays(today, -GAMES_ROLLUP_MAX_DAYS) : requestedFrom;
-  const readState = async (tx: typeof sql, lock = false): Promise<GamesRollupState> => {
-    const [st] = lock
-      ? await tx<GamesRollupState[]>`
-          SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${`${GAMES_FRESH_MS} milliseconds`}::interval AS fresh
-            FROM hq.games_rollup_state WHERE id FOR UPDATE`
-      : await tx<GamesRollupState[]>`
-          SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${`${GAMES_FRESH_MS} milliseconds`}::interval AS fresh
-            FROM hq.games_rollup_state WHERE id`;
-    return { computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null, fresh: st?.fresh === true };
-  };
-  const covered = (st: GamesRollupState) =>
-    st.computed_from !== null && st.computed_from <= from && st.complete_through !== null && st.complete_through >= addDays(today, -1);
+function gamesCovered(st: GamesRollupState, from: string, today: string): boolean {
+  return st.computed_from !== null && st.computed_from <= from
+    && st.complete_through !== null && st.complete_through >= addDays(today, -1);
+}
 
-  // Common path: covered and fresh — one cheap read, no lock, no write.
-  const first = await readState(sql);
-  if (covered(first) && first.fresh) return;
-
-  const started = Date.now();
-  await withStatementTimeout(async (t) => {
+/**
+ * One committed step towards covering [from, today]: the newest days first, then older chunks, each in its own
+ * short transaction so a slow backfill never loses finished work. Returns false when another replica holds the lock.
+ */
+async function gamesRollupStep(from: string, today: string): Promise<boolean> {
+  return withStatementTimeout(async (t) => {
     const tx = t as unknown as typeof sql;
-    if (covered(first)) {
-      // Only today's freshness is at stake: never wait behind another replica's refresh.
-      const [got] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext(${GAMES_LOCK})) AS ok`;
-      if (!got?.ok) return;
-    } else {
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${GAMES_LOCK}))`;
-    }
-    const st = await readState(tx, true);
-    if (covered(st) && st.fresh) return;
-
+    const [got] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext(${GAMES_LOCK})) AS ok`;
+    if (!got?.ok) return false;
+    const st = await readGamesState(tx, true);
+    if (gamesCovered(st, from, today) && st.fresh) return true;
     const recount = async (a: string, b: string) => {
       await tx`DELETE FROM hq.games_days WHERE day BETWEEN ${a}::date AND ${b}::date`;
       await tx`
@@ -318,27 +305,65 @@ async function refreshGamesDays(requestedFrom: string): Promise<void> {
         SELECT (at AT TIME ZONE ${TZ})::date, mode, count(*)::int
           FROM (${gamesInRange({ from: a, to: b })}) games GROUP BY 1, 2`;
     };
-    let computedFrom = st.computed_from;
-    if (computedFrom === null) {
-      await recount(from, today);
-      computedFrom = from;
+    const latest = async (start: string) => {
+      await recount(start, today);
+      await tx`
+        UPDATE hq.games_rollup_state
+           SET computed_from = LEAST(coalesce(computed_from, ${start}::date), ${start}::date),
+               complete_through = ${addDays(today, -1)}::date, refreshed_at = now()
+         WHERE id`;
+    };
+    if (st.computed_from === null) {
+      const start = from > addDays(today, -(GAMES_CHUNK_DAYS - 1)) ? from : addDays(today, -(GAMES_CHUNK_DAYS - 1));
+      await latest(start);
+    } else if (!gamesCovered(st, st.computed_from, today) || !st.fresh) {
+      const reopen = addDays(today, -GAMES_REOPEN_DAYS);
+      const next = st.complete_through === null ? reopen : addDays(st.complete_through, 1);
+      const start = [next, reopen].sort()[0]!;
+      await latest(start < st.computed_from ? st.computed_from : start);
     } else {
-      if (from < computedFrom) {
-        await recount(from, addDays(computedFrom, -1));
-        computedFrom = from;
-      }
-      // Yesterday is always recounted with today, so late rows for it land before it is final.
-      const next = st.complete_through === null ? addDays(today, -1) : addDays(st.complete_through, 1);
-      const start = [next, addDays(today, -1)].sort()[0]!;
-      await recount(start < computedFrom ? computedFrom : start, today);
+      // Recent days are current: extend the rollup backwards by one chunk.
+      const end = addDays(st.computed_from, -1);
+      const chunkStart = addDays(st.computed_from, -GAMES_CHUNK_DAYS);
+      const start = from > chunkStart ? from : chunkStart;
+      await recount(start, end);
+      await tx`UPDATE hq.games_rollup_state SET computed_from = ${start}::date WHERE id`;
     }
-    await tx`
-      UPDATE hq.games_rollup_state
-         SET computed_from = ${computedFrom}::date, complete_through = ${addDays(today, -1)}::date, refreshed_at = now()
-       WHERE id`;
-  }, GAMES_ROLLUP_STATEMENT_MS);
-  const ms = Date.now() - started;
-  if (ms > 5_000) logger.info({ ms, from }, 'hq.games_days refreshed');
+    return true;
+  }, GAMES_STATEMENT_MS);
+}
+
+const gamesRollupRuns = new Map<string, Promise<GamesRollup>>();
+
+/**
+ * Brings hq.games_days to cover [from, today] (today and the reopened days at most a minute old). 'stale' = covered
+ * but another replica is refreshing right now; 'unavailable' = not covered (lock held elsewhere or an error).
+ * Concurrent callers in this process with the same window share one run.
+ */
+export function ensureGamesDays(from: string, today: string): Promise<GamesRollup> {
+  const key = `${from}:${today}`;
+  const running = gamesRollupRuns.get(key);
+  if (running) return running;
+  const run = (async (): Promise<GamesRollup> => {
+    const started = Date.now();
+    try {
+      for (let step = 0; step < Math.ceil(GAMES_ROLLUP_MAX_DAYS / GAMES_CHUNK_DAYS) + 2; step += 1) {
+        const st = await readGamesState(sql);
+        if (gamesCovered(st, from, today) && st.fresh) return 'ready';
+        if (!(await gamesRollupStep(from, today))) return gamesCovered(st, from, today) ? 'stale' : 'unavailable';
+      }
+      return 'unavailable';
+    } catch (err) {
+      logger.warn({ err, from }, 'hq.games_days refresh failed; reading what is there or the raw count');
+      const st = await readGamesState(sql).catch(() => null);
+      return st && gamesCovered(st, from, today) ? 'stale' : 'unavailable';
+    } finally {
+      const ms = Date.now() - started;
+      if (ms > 5_000) logger.info({ ms, from }, 'hq.games_days refreshed');
+    }
+  })().finally(() => gamesRollupRuns.delete(key));
+  gamesRollupRuns.set(key, run);
+  return run;
 }
 
 export const adminStatsRepo = {
@@ -399,14 +424,20 @@ export const adminStatsRepo = {
   },
 
   /** Games played per Tbilisi day per mode. A match counts once however many humans sat in it. */
-  /** Games per Tbilisi day and mode for today and the days-1 before it, from the hq.games_days rollup. */
+  /** Games per Tbilisi day and mode for today and the days-1 before it (whole days), from the hq.games_days rollup. */
   async gamesPerDay(days: number): Promise<GamesPerDayRow[]> {
-    const from = addDays(tbilisiDay(new Date()), -(days - 1));
-    await ensureGamesDays(from);
+    const today = tbilisiDay(new Date());
+    const from = addDays(today, -(days - 1));
+    if (from >= addDays(today, -GAMES_ROLLUP_MAX_DAYS) && (await ensureGamesDays(from, today)) !== 'unavailable') {
+      return sql<GamesPerDayRow[]>`
+        SELECT to_char(day, 'YYYY-MM-DD') AS day, mode, games
+          FROM hq.games_days WHERE day BETWEEN ${from}::date AND ${today}::date
+         ORDER BY 1, 2
+      `;
+    }
     return sql<GamesPerDayRow[]>`
-      SELECT to_char(day, 'YYYY-MM-DD') AS day, mode, games
-        FROM hq.games_days WHERE day >= ${from}::date
-       ORDER BY 1, 2
+      SELECT to_char((at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day, mode, count(*)::int AS games
+      FROM (${gamesInRange({ from, to: today })}) games GROUP BY 1, 2 ORDER BY 1, 2
     `;
   },
 

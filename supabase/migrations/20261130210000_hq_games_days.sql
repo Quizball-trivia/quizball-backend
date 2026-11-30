@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS hq.games_rollup_state (
 INSERT INTO hq.games_rollup_state (id) VALUES (true) ON CONFLICT (id) DO NOTHING;
 
 REVOKE ALL ON hq.games_days, hq.games_rollup_state FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    EXECUTE 'GRANT ALL ON hq.games_days, hq.games_rollup_state TO service_role';
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION hq.analytics_snapshot(p_days integer DEFAULT 30)
  RETURNS jsonb

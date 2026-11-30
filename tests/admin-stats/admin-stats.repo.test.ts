@@ -6,10 +6,16 @@ import '../setup.js';
 const db = vi.hoisted(() => {
   const queries: string[] = [];
   const params: unknown[] = [];
+  // hq.games_days rollup state the fake returns; null = no state row (as before the first refresh).
+  const rollup: { state: Record<string, unknown> | null; lock: boolean; failOn: string | null } = { state: null, lock: false, failOn: null };
   class Frag {
     constructor(public text: string) {}
-    then(resolve: (rows: unknown[]) => unknown) {
-      queries.push(this.text.replace(/\s+/g, ' ').trim());
+    then(resolve: (rows: unknown[]) => unknown, reject?: (e: unknown) => unknown) {
+      const text = this.text.replace(/\s+/g, ' ').trim();
+      queries.push(text);
+      if (rollup.failOn && text.startsWith(rollup.failOn)) return Promise.reject(new Error('boom')).then(resolve, reject);
+      if (text.includes('FROM hq.games_rollup_state')) return Promise.resolve(rollup.state ? [rollup.state] : []).then(resolve);
+      if (text.includes('pg_try_advisory_xact_lock')) return Promise.resolve([{ ok: rollup.lock }]).then(resolve);
       return Promise.resolve([{ n: 0, dau: 0, wau: 0, mau: 0 }]).then(resolve);
     }
   }
@@ -29,7 +35,7 @@ const db = vi.hoisted(() => {
     }
     return { __ident: first };
   };
-  return { sql, queries, params };
+  return { sql, queries, params, rollup };
 });
 
 vi.mock('../../src/db/index.js', () => ({
@@ -196,12 +202,49 @@ describe('30-day windows are Tbilisi calendar days', () => {
 });
 
 describe('hq.games_days rollup', () => {
-  it('gamesPerDay counts days into the rollup with the gamesInRange query, then reads whole Tbilisi days from it', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const isRollupRead = (q: string) => /^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days WHERE day BETWEEN/.test(q);
+  beforeEach(() => { db.rollup.state = null; db.rollup.lock = false; db.rollup.failOn = null; });
+
+  it('reads a covered, fresh rollup without locking or counting', async () => {
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: true };
     await adminStatsRepo.gamesPerDay(30);
-    const insert = db.queries.find((q) => q.startsWith('INSERT INTO hq.games_days'));
+    expect(db.queries.some((q) => q.includes('advisory'))).toBe(false);
+    expect(db.queries.some((q) => q.startsWith('INSERT INTO hq.games_days'))).toBe(false);
+    expect(isRollupRead(db.queries.at(-1)!)).toBe(true);
+  });
+
+  it('fills a cold rollup with the gamesInRange count under a try-lock, newest days first', async () => {
+    db.rollup.lock = true;
+    await adminStatsRepo.gamesPerDay(30);
+    const insert = db.queries.find((q) => q.startsWith('INSERT INTO hq.games_days'))!;
     expect(insert).toContain("SELECT wg.at, 'weekend_league'");
-    expect(db.queries.some((q) => q.startsWith('SELECT pg_advisory_xact_lock') || q.startsWith('SELECT pg_try_advisory_xact_lock'))).toBe(true);
+    expect(db.queries.some((q) => q.startsWith('SELECT pg_advisory_xact_lock'))).toBe(false); // never waits
     expect(db.queries.some((q) => q.startsWith('UPDATE hq.games_rollup_state'))).toBe(true);
-    expect(db.queries.at(-1)).toMatch(/^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days WHERE day >= \$\d+::date/);
+    // The fake never reports coverage, so after its bounded steps the reader gets the raw count, not a partial rollup.
+    expect(isRollupRead(db.queries.at(-1)!)).toBe(false);
+    expect(db.queries.at(-1)).toContain("'weekend_league'");
+  });
+
+  it('serves the raw count when another replica holds the lock on an uncovered window', async () => {
+    db.rollup.lock = false;
+    await adminStatsRepo.gamesPerDay(30);
+    expect(db.queries.some((q) => q.startsWith('INSERT INTO hq.games_days'))).toBe(false);
+    expect(db.queries.at(-1)).toContain("'weekend_league'");
+  });
+
+  it('serves a covered but stale rollup when another replica is refreshing it', async () => {
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false };
+    db.rollup.lock = false;
+    await adminStatsRepo.gamesPerDay(30);
+    expect(isRollupRead(db.queries.at(-1)!)).toBe(true);
+  });
+
+  it('a failing refresh never fails the reader', async () => {
+    db.rollup.lock = true;
+    db.rollup.failOn = 'INSERT INTO hq.games_days';
+    await expect(adminStatsRepo.gamesPerDay(30)).resolves.toBeDefined();
+    expect(db.queries.at(-1)).toContain("'weekend_league'");
+    expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });

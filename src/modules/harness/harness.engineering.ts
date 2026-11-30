@@ -62,7 +62,7 @@ export function engTaskView(r: EngTaskRow) {
 export function engTaskPrompt(task: { number: number; title: string; brief: string }, origin?: EngTaskOrigin | null): string {
   const asked = origin?.text.trim();
   return [
-    'You are working in the QuizBall workspace: the website (web/, Next.js), the server (quizball-backend/, NestJS) and the mobile app (quizball-mobile/, Expo). ' +
+    'You are working in the QuizBall workspace: the website (web/, Next.js), the server (quizball-backend/, Node with Express) and the mobile app (quizball-mobile/, Expo). ' +
       'Follow the CLAUDE.md in the workspace and in each repository.',
     `This is engineering task #${task.number} from QuizBall HQ: ${task.title}`,
     'The brief below was written by an agent that has not seen the code. Before you write anything, find the code it touches and check each assumption in the brief against it. ' +

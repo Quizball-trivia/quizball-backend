@@ -5,6 +5,8 @@ DO $$
 BEGIN
   -- The table is looked at only once it is known to exist, so running this twice is not an error.
   IF to_regclass('harness.eng_tasks') IS NOT NULL THEN
+    -- Nothing is written between the copy and the drop: the lock is held until this rollback's transaction ends.
+    LOCK TABLE harness.eng_tasks IN ACCESS EXCLUSIVE MODE;
     IF EXISTS (SELECT 1 FROM harness.eng_tasks) THEN
       IF to_regclass('harness.eng_tasks_kept') IS NULL THEN
         CREATE TABLE harness.eng_tasks_kept AS SELECT * FROM harness.eng_tasks;

@@ -161,12 +161,12 @@ const ACQ_CHANNEL = `CASE
   WHEN ft.utm IN ('fb', 'facebook') THEN 'facebook'
   WHEN ft.utm ~ '^[a-z0-9_.-]{1,40}$' THEN ft.utm
   WHEN ft.utm <> '' THEN 'other campaign'
-  WHEN ft.ref LIKE '%facebook%' THEN 'facebook'
-  WHEN ft.ref LIKE '%instagram%' THEN 'instagram'
-  WHEN ft.ref LIKE '%youtube%' THEN 'youtube'
-  WHEN ft.ref LIKE '%tiktok%' THEN 'tiktok'
-  WHEN ft.ref LIKE '%google%' AND ft.ref NOT LIKE '%accounts%' THEN 'google organic'
-  WHEN ft.ref LIKE '%bing%' OR ft.ref LIKE '%duckduckgo%' OR ft.ref LIKE '%yahoo%' THEN 'other search'
+  WHEN ft.ref ~ '(^|\\.)(facebook\\.com|fb\\.com|fb\\.me)$' THEN 'facebook'
+  WHEN ft.ref ~ '(^|\\.)instagram\\.com$' THEN 'instagram'
+  WHEN ft.ref ~ '(^|\\.)(youtube\\.com|youtu\\.be)$' THEN 'youtube'
+  WHEN ft.ref ~ '(^|\\.)tiktok\\.com$' THEN 'tiktok'
+  WHEN ft.ref ~ '(^|\\.)google(\\.[a-z]{2,3}){1,2}$' AND ft.ref !~ '^accounts\\.' THEN 'google organic'
+  WHEN ft.ref ~ '(^|\\.)(bing\\.com|duckduckgo\\.com|yahoo(\\.[a-z]{2,3}){1,2})$' THEN 'other search'
   WHEN ft.ref = '' OR ft.ref = '$direct' THEN 'direct'
   ELSE 'other referral' END`;
 
@@ -262,7 +262,7 @@ export const extraDbTiles: TileDef[] = [
       const f = tracked31();
       return tx`
         WITH mm AS (
-          SELECT DISTINCT ON (person) person, uid, props->>'method' AS method
+          SELECT DISTINCT ON (person) person, uid, ts, props->>'method' AS method
             FROM (${personEvents(tx, ctx, ['auth_started'], f, t, true)}) pe
            WHERE props->>'method' IN ('google', 'facebook', 'email')
            ORDER BY person, ts)
@@ -270,6 +270,8 @@ export const extraDbTiles: TileDef[] = [
                round(100.0 * count(u.id) / count(*), 1)::float8 AS success_pct
           FROM mm
           LEFT JOIN users u ON u.id = mm.uid AND NOT u.is_guest AND u.onboarding_complete AND ${range(tx, 'u.created_at', f, t)}
+                           -- A returning sign-in is intent only; web clocks get 10 minutes of slack.
+                           AND u.created_at >= mm.ts - interval '10 minutes'
          GROUP BY mm.method ORDER BY auth_intent_users DESC, mm.method`;
     },
   },
@@ -332,9 +334,9 @@ export const extraDbTiles: TileDef[] = [
       return tx`
         WITH ms AS (
           SELECT count(*) AS n FROM matches m
-            JOIN match_players mp ON mp.match_id = m.id
-            JOIN users u ON u.id = mp.user_id
-           WHERE NOT m.is_dev AND ${range(tx, 'm.started_at', f, t)} AND ${realIdentity(tx, 'u', ctx)}),
+           WHERE NOT m.is_dev AND ${range(tx, 'm.started_at', f, t)}
+             AND EXISTS (SELECT 1 FROM match_players mp JOIN users u ON u.id = mp.user_id
+                          WHERE mp.match_id = m.id AND ${realIdentity(tx, 'u', ctx)})),
         dc AS (SELECT count(*) AS n FROM (${personEvents(tx, ctx, ['match_disconnected'], f, t, true)}) pe)
         SELECT round(100.0 * dc.n / nullif(ms.n, 0), 2)::float8 AS disconnect_rate_pct,
                dc.n::int AS disconnects, ms.n::int AS matches_started

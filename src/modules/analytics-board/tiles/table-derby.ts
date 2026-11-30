@@ -31,7 +31,7 @@ export const tableDerbyTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last30();
       return tx`
-        SELECT to_char(d::date, 'YYYY-MM-DD') AS day, coalesce(s.new_users, 0)::int AS new_users
+        SELECT to_char(d::date, 'YYYY-MM-DD') AS day, s.new_users
           FROM generate_series(${f}::date, ${t}::date, interval '1 day') d
           LEFT JOIN partner_daily_stats s ON s.partner = 'table-derby' AND s.day = d::date
          ORDER BY d`;
@@ -59,7 +59,7 @@ export const tableDerbyTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last30();
       return tx`
-        SELECT to_char(d::date, 'YYYY-MM-DD') AS day, coalesce(s.matches, 0)::int AS matches
+        SELECT to_char(d::date, 'YYYY-MM-DD') AS day, s.matches
           FROM generate_series(${f}::date, ${t}::date, interval '1 day') d
           LEFT JOIN partner_daily_stats s ON s.partner = 'table-derby' AND s.day = d::date
          ORDER BY d`;

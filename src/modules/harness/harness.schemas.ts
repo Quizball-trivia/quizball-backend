@@ -24,6 +24,11 @@ export const EDITABLE_POLICIES = {
   'days.pistas.store': z.boolean(),
   'days.ultimo.ahead': z.number().int().min(0).max(90),
   'days.ultimo.store': z.boolean(),
+  'days.minuto.ahead': z.number().int().min(0).max(90),
+  'days.minuto.store': z.boolean(),
+  // Minuto's duel pool: whether ready goals top it up, and the fewest enabled goals of each difficulty it keeps.
+  'days.minuto.pool_store': z.boolean(),
+  'days.minuto.pool_min': z.object({ easy: z.number().int().min(0).max(2000), medium: z.number().int().min(0).max(2000), hard: z.number().int().min(0).max(2000) }).strict(),
 } as const;
 
 export const policyKeyParamSchema = z.object({

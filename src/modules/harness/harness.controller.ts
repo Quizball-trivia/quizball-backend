@@ -6,6 +6,7 @@ import type {
   CreateGameChangeBody,
   CreateIdeaBody,
   RefuseIdeaBody,
+  SetEngTaskBody,
   ScoutIdeasBody,
   CreateReportBody,
   ReplanGameChangeBody,
@@ -89,6 +90,13 @@ export const harnessController = {
   },
   async refuseIdea(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.refuseIdea((req.validated.params as IdParam).id, (req.validated.body as RefuseIdeaBody).reason, userId(req)));
+  },
+  /** Work on the game that the engineers build by hand. */
+  async engineering(_req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.engineering());
+  },
+  async setEngTask(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.setEngTask((req.validated.params as IdParam).id, (req.validated.body as SetEngTaskBody).status, userId(req)));
   },
   async buildGameChange(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.buildGameChange((req.validated.params as IdParam).id, userId(req)));

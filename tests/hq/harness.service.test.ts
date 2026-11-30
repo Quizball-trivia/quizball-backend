@@ -54,6 +54,8 @@ const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', st
 
 vi.mock('../../src/modules/harness/harness.repo.js', () => ({ harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
+const engMock = vi.hoisted(() => ({ list: vi.fn(async () => ({ tasks: [] as unknown[] })), create: vi.fn(async () => ({ id: 't1', number: 1 })), setStatus: vi.fn(async () => ({ id: 't1', status: 'doing' })) }));
+vi.mock('../../src/modules/harness/harness.engineering.js', async (orig) => ({ ...(await orig<object>()), engineering: engMock }));
 vi.mock('../../src/modules/harness/harness.show.js', () => ({
   showPacks: { state: async () => ({ eventDate: '2027-01-04', episode: 307, showAt: '2027-01-04T18:00:00.000Z', loaded: false, loadedIsThisPack: false, pack: null }) },
 }));
@@ -345,6 +347,34 @@ describe('harness service (CMS Content tab)', () => {
       repo.createEvent.mockResolvedValue('e1');
       await harnessService.acceptIdea('i2', 'u1');
       expect(repo.createEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'El Clasico', market: 'es', by: 'Nika' }));
+    });
+
+    it('an idea that needs the game changed puts a task on the Engineering list, with the idea in the team\'s own words', async () => {
+      const task = { type: 'engineering', title: 'A penalty shoot-out mode', what: 'Two players take turns answering; first to miss loses.', prompt: `Goal\n${'A new mode. '.repeat(6)}` };
+      ideasMock.rows.mockResolvedValueOnce([idea({ actions: [task] })]);
+      const o = await harnessService.overview();
+      expect(o.ideas[0]!.actions[0]).toMatchObject({ valid: true, summary: 'Put a task on the Engineering list: A penalty shoot-out mode (built by hand by the engineers; no agent builds it and it has no date)' });
+
+      ideasMock.claim.mockResolvedValueOnce({ number: 8, market: 'all', actions: [task], source: 'person', created_by: 'Tato', title: 'A penalty mode', detail: 'A penalty mode, like a shoot-out.' });
+      const r = await harnessService.acceptIdea('i8', 'u1');
+      expect(r.results).toEqual([{ index: 0, ok: true }]);
+      expect(engMock.create).toHaveBeenCalledWith(
+        { title: 'A penalty shoot-out mode', what: task.what, brief: task.prompt.trim(), by: 'Nika' },
+        { ideaId: 'i8', number: 8, text: 'A penalty mode, like a shoot-out.', by: 'Tato' },
+      );
+      // The idea already has a task: the step is reported, nothing else breaks.
+      ideasMock.claim.mockResolvedValueOnce({ number: 8, market: 'all', actions: [task], source: 'agent', created_by: null, title: 'T', detail: 'D' });
+      engMock.create.mockRejectedValueOnce(new Error('This idea already has a task on the Engineering list.'));
+      expect((await harnessService.acceptIdea('i8', 'u1')).results).toEqual([{ index: 0, ok: false, error: 'This idea already has a task on the Engineering list.' }]);
+      expect(engMock.create).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: 'T\nD', by: null }));
+    });
+
+    it('lets a team member take an engineering task, and keeps agents out', async () => {
+      expect(await harnessService.setEngTask('t1', 'doing', 'u1')).toEqual({ id: 't1', status: 'doing' });
+      expect(engMock.setStatus).toHaveBeenCalledWith('t1', 'doing', 'Nika');
+      acting.member = { is_founder: false, kind: 'agent', status: 'active', name: 'Bot' };
+      await expect(harnessService.setEngTask('t1', 'done', 'u1')).rejects.toThrow(/Only active team members/);
+      expect(engMock.setStatus).toHaveBeenCalledTimes(1);
     });
 
     it('keeps agents and archived members out of ideas', async () => {

@@ -7,6 +7,7 @@ import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
 import { ideas, ideaView } from './harness.ideas.js';
+import { engineering, type EngTaskOrigin, type EngTaskStatus } from './harness.engineering.js';
 import { reports } from './harness.reports.js';
 import { buildingConnected, gameBuilds } from './harness.game-builds.js';
 import { feedbackInbox } from './harness.feedback.js';
@@ -65,6 +66,8 @@ function describeAction(raw: unknown, catName: (id: string | null) => string | n
   const summary =
     a.type === 'category'
       ? `Start a new category: ${a.name} (${a.target} questions first, hidden from players until you put it live)`
+      : a.type === 'engineering'
+      ? `Put a task on the Engineering list: ${a.title} (built by hand by the engineers; no agent builds it and it has no date)`
       : a.type === 'priority'
       ? `${a.priority === 'boost' ? 'Boost' : a.priority === 'hold' ? 'Hold' : 'Set to normal'}: ${cat(a.categoryId)}`
       : a.type === 'direction'
@@ -139,7 +142,7 @@ export const harnessService = {
     for (const i of ideaRows)
       for (const x of Array.isArray(i.actions) ? i.actions : []) {
         const p = ideaActionSchema.safeParse(x);
-        if (!p.success || p.data.type === 'category') continue;
+        if (!p.success || p.data.type === 'category' || p.data.type === 'engineering') continue;
         for (const c of p.data.type === 'event' ? p.data.categoryIds : p.data.categoryId ? [p.data.categoryId] : []) ids.add(c);
       }
     // Every active category is named, so Ask HQ proposals for any of them read right.
@@ -572,6 +575,8 @@ export const harnessService = {
     market: MarketOrAll,
     /** Called after every action with the results so far, so what was done is on record even if the rest never runs. */
     onStep?: (results: Array<{ index: number; ok: boolean; error?: string }>) => Promise<void>,
+    /** The idea these actions belong to, for a task that goes to the engineers. */
+    idea?: EngTaskOrigin,
   ) {
     const results: Array<{ index: number; ok: boolean; error?: string }> = [];
     for (const index of [...new Set(indexes)].sort((a, b) => a - b)) {
@@ -590,6 +595,7 @@ export const harnessService = {
         } else if (a.type === 'order')
           await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId);
         else if (a.type === 'category') await harnessRepo.createProposal({ name: a.name, why: a.why, target: a.target, market, by: who(me) });
+        else if (a.type === 'engineering') await engineering.create({ title: a.title, what: a.what, brief: a.prompt, by: who(me) }, idea);
         else await this.placeEvent({ ...a, market }, who(me));
         results.push({ index, ok: true });
       } catch (e) {
@@ -620,7 +626,13 @@ export const harnessService = {
     const actions = Array.isArray(claimed.actions) ? claimed.actions : [];
     // Recorded step by step: if the server stops halfway, the idea shows which steps were done and which were not,
     // and nothing is ever run a second time (an accepted idea cannot be accepted again).
-    const results = await this.applyActions(actions, actions.map((_, i) => i), userId, me, claimed.market, (soFar) => ideas.recordApplied(id, soFar));
+    const results = await this.applyActions(actions, actions.map((_, i) => i), userId, me, claimed.market, (soFar) => ideas.recordApplied(id, soFar), {
+      ideaId: id,
+      number: claimed.number,
+      // A person's idea is their own words; an agent's is its title and its reason.
+      text: claimed.source === 'person' ? claimed.detail : [claimed.title, claimed.detail].filter(Boolean).join('\n'),
+      by: claimed.source === 'person' ? claimed.created_by : null,
+    });
     // The log line is a courtesy: the idea is accepted and recorded whether or not it is written.
     try {
       await harnessRepo.note('idea', `Idea ${claimed.number} accepted by ${who(me)}`);
@@ -628,6 +640,15 @@ export const harnessService = {
       // Not written: nothing depends on it.
     }
     return { id, status: 'accepted', results };
+  },
+
+  // ── engineering tasks ──
+
+  engineering: () => engineering.list(),
+
+  async setEngTask(id: string, status: EngTaskStatus, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'update engineering tasks');
+    return engineering.setStatus(id, status, who(me));
   },
 
   async refuseIdea(id: string, reason: string, userId: string | null | undefined) {

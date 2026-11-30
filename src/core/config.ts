@@ -61,6 +61,24 @@ const configSchema = z.object({
   // Database
   DATABASE_URL: z.string().optional(),
   STAGING_DATABASE_URL: z.string().optional(),
+  // Table Derby's database as its read-only td_stats_reader role (pooler URL). Unset = no partner-stats sync.
+  TD_STATS_DATABASE_URL: z.string().optional(),
+  // PEM of the Table Derby project's Supabase CA (dashboard → Database → SSL): the pooler's certificate is verified
+  // against it. Required for a non-local TD_STATS_DATABASE_URL.
+  TD_STATS_DATABASE_CA: z.string().optional(),
+  // The Table Derby Supabase project ref this environment must read (staging → TD staging, prod → TD prod); the
+  // URL's user has to be td_stats_reader.<this ref>.
+  TD_STATS_PROJECT_REF: z.string().optional(),
+  // Local prototyping only (ignored unless NODE_ENV=local): CMS Analytics tiles read this database instead,
+  // always inside a READ ONLY transaction, so a local backend can show production numbers.
+  ANALYTICS_READ_DATABASE_URL: z.string().optional(),
+  // Comma-separated emails of team/test accounts left out of CMS Analytics ("filter out internal users").
+  ANALYTICS_INTERNAL_EMAILS: z.string().optional(),
+  // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
+  ANALYTICS_EVENTS_ENABLED: z.string().optional()
+    .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Shared secret of the web relay (x-qb-relay-secret on POST /api/v1/e). Unset = the relay answers 404.
+  ANALYTICS_RELAY_SECRET: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
   // Per-process budget. Aggregate this across all application replicas and
   // leave headroom for Supabase services and operational connections.
   DB_POOL_MAX: z.coerce.number().int().min(1).max(30).default(12),

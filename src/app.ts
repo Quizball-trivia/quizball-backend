@@ -20,6 +20,7 @@ import {
   notFoundHandler,
 } from './http/middleware/index.js';
 import { routes } from './http/routes/index.js';
+import { analyticsRelayRoutes } from './http/routes/analytics-relay.routes.js';
 import { mountRouteBodyParsers } from './http/route-body-parsers.js';
 
 export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
@@ -133,6 +134,10 @@ export function createApp(): Express {
   if (storeStripe && config.STRIPE_WEBHOOK_SECRET) {
     app.use(createStoreWebhookRouter(storeStripe));
   }
+
+  // Web analytics relay: before the per-IP /api/v1 limiter (all its traffic comes from a few relay IPs; it limits per
+  // visitor itself) and before the app-wide body parsers (its own 64 kB parser).
+  app.use('/api/v1/e', analyticsRelayRoutes);
 
   // Rate Limiting (disabled in development)
   if (process.env.NODE_ENV !== 'development') {

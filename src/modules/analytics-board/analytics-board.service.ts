@@ -1,0 +1,86 @@
+import { config } from '../../core/config.js';
+import { AppError, ErrorCode } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
+import { georgiaToday } from './analytics-board.days.js';
+import { internalEmails, readOnly } from './analytics-board.db.js';
+import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
+import type { TileDef, TileResult, TileRow } from './analytics-board.types.js';
+import { activeUsersTiles } from './tiles/active-users.js';
+import { eventsMiscTiles } from './tiles/events-misc.js';
+import { extraDbTiles } from './tiles/extra-db.js';
+import { freecrocoTiles } from './tiles/freecroco.js';
+import { journeysTiles } from './tiles/journeys.js';
+import { matchesTiles } from './tiles/matches.js';
+import { monitoringTiles } from './tiles/monitoring.js';
+import { playersTiles } from './tiles/players.js';
+import { seoTiles } from './tiles/seo.js';
+import { tableDerbyTiles } from './tiles/table-derby.js';
+
+const TILES = new Map<string, TileDef>([...activeUsersTiles, ...freecrocoTiles, ...journeysTiles, ...matchesTiles, ...playersTiles, ...monitoringTiles, ...eventsMiscTiles, ...extraDbTiles, ...tableDerbyTiles, ...seoTiles].map((t) => [t.id, t]));
+
+const CACHE_MS = 5 * 60_000;
+const cache = new Map<string, { at: number; day: string; value: Promise<TileResult> }>();
+/** A Refresh joins a computation already running for the tile instead of queueing another. */
+const inFlight = new Set<string>();
+
+let warnedNoInternal = false;
+
+async function compute(def: TileDef): Promise<TileResult> {
+  const internal = internalEmails();
+  if (internal.length === 0 && config.NODE_ENV !== 'local' && !warnedNoInternal) {
+    warnedNoInternal = true;
+    logger.warn('ANALYTICS_INTERNAL_EMAILS is not set: team accounts on personal emails are counted as players');
+  }
+  let read: { rows: TileRow[]; uncounted: number };
+  try {
+    read = await readOnly(async (tx) => {
+    const r = [...(await def.run(tx, { internal }))];
+    if (!def.from) return { rows: r, uncounted: 0 };
+    // Past days the audience worker has not finalised (never refreshed, or reopened for a recount) can read low;
+    // today is always partial and refreshed every 10 minutes, so it is not flagged.
+    const today = georgiaToday();
+    const [c] = await tx<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM generate_series(${def.from()}::date, ${today}::date - 1, interval '1 day') d
+       WHERE NOT EXISTS (SELECT 1 FROM audience.refresh_state s WHERE s.day = d::date AND s.complete)`;
+    return { rows: r, uncounted: c?.n ?? 0 };
+  });
+  } catch (error) {
+    // A table a release has not created yet (analytics.events before its migration) must read as "no data", not 500.
+    if ((error as { code?: string })?.code !== '42P01') throw error;
+    read = { rows: [], uncounted: 0 };
+  }
+  const { rows, uncounted } = read;
+  const notes = [def.note, uncounted > 0 ? `${uncounted} past day(s) in this range are still being counted and may read low.` : null];
+  return {
+    id: def.id,
+    columns: rows[0] ? Object.keys(rows[0]) : [],
+    rows,
+    note: notes.filter(Boolean).join(' ') || null,
+    computedAt: new Date().toISOString(),
+  };
+}
+
+export const analyticsBoardService = {
+  tileIds(): string[] {
+    return [...TILES.keys()];
+  },
+
+  /** One tile's rows; cached for five minutes per tile so a dashboard full of admins doesn't re-run every query. */
+  async tile(id: string, fresh = false): Promise<TileResult> {
+    const def = TILES.get(id);
+    if (!def) throw new AppError('Tile not available yet', 404, ErrorCode.NOT_FOUND, { reason: 'not_ported' });
+    const hit = cache.get(id);
+    // A result from before Georgia midnight answers "today" for the wrong day.
+    const day = georgiaToday();
+    if (hit && hit.day === day && (inFlight.has(id) || (!fresh && Date.now() - hit.at < CACHE_MS))) return hit.value;
+    const value = compute(def);
+    cache.set(id, { at: Date.now(), day, value });
+    inFlight.add(id);
+    value.catch(() => cache.delete(id)).finally(() => inFlight.delete(id));
+    return value;
+  },
+
+  persons(q: PersonsQuery): Promise<PersonsPage> {
+    return readOnly((tx) => personsRepo.list(tx, q, { internal: internalEmails() }));
+  },
+};

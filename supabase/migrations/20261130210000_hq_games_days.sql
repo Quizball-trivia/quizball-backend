@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS hq.games_days (
 CREATE TABLE IF NOT EXISTS hq.games_rollup_state (
   id                boolean PRIMARY KEY DEFAULT true CHECK (id),
   computed_from     date,          -- earliest day present in hq.games_days
-  complete_through  date,          -- days <= this were recomputed after they ended (final)
+  complete_through  date,          -- days <= this were recounted once at least two days old (final)
   refreshed_at      timestamptz
 );
 INSERT INTO hq.games_rollup_state (id) VALUES (true) ON CONFLICT (id) DO NOTHING;
@@ -42,9 +42,11 @@ DECLARE
   v_first date := v_today - (LEAST(GREATEST(p_days, 1), 90) - 1);
   v_rollup boolean;
 BEGIN
-  -- The rollup answers only when it covers the window and yesterday is final; otherwise (first minutes after the
-  -- deploy, or a caller that did not refresh it) the raw count below answers, as it did before.
-  SELECT coalesce(st.computed_from <= v_first AND st.complete_through >= v_today - 1, false) INTO v_rollup
+  -- The rollup answers only when it covers the window, is final up to two days ago and was refreshed in the last
+  -- 15 minutes; otherwise (first minutes after the deploy, or a caller that did not refresh it) the raw count below
+  -- answers, as it did before.
+  SELECT coalesce(st.computed_from <= v_first AND st.complete_through >= v_today - 2
+                  AND st.refreshed_at > now() - interval '15 minutes', false) INTO v_rollup
     FROM hq.games_rollup_state st WHERE st.id;
   v_rollup := coalesce(v_rollup, false);
   PERFORM hq.ensure_activity_days(LEAST(v_first, v_today - 29));

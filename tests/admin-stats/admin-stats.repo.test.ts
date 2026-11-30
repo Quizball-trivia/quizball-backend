@@ -234,7 +234,7 @@ describe('hq.games_days rollup', () => {
   });
 
   it('serves a covered but stale rollup when another replica is refreshing it', async () => {
-    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false };
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false, recent: true };
     db.rollup.lock = false;
     await adminStatsRepo.gamesPerDay(30);
     expect(isRollupRead(db.queries.at(-1)!)).toBe(true);

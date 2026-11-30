@@ -1,4 +1,6 @@
-import { sql } from '../../db/index.js';
+import { sql, withStatementTimeout } from '../../db/index.js';
+import { logger } from '../../core/logger.js';
+import { addDays, tbilisiDay } from '../partner-stats/partner-days.js';
 
 /** All stats run in Asia/Tbilisi days — the convention every Quizball report uses. */
 const TZ = 'Asia/Tbilisi';
@@ -249,6 +251,96 @@ const PLAY_IDENTITIES = (interval: string) => sql`
   ${dualRunIdentityUnions(interval)}
 `;
 
+// ── hq.games_days rollup ────────────────────────────────────────────────────
+// Counting games re-reads every play table (121k matches a month, each checked for a real player), so finished
+// days are counted once into hq.games_days and only yesterday and today are recounted, at most once a minute — the
+// same pattern as hq.ensure_activity_days. The count is exactly gamesInRange's, so the numbers do not change.
+
+const GAMES_FRESH_MS = 60_000;
+// One statement may count up to a few months of play on a first backfill.
+const GAMES_ROLLUP_STATEMENT_MS = 60_000;
+const GAMES_ROLLUP_MAX_DAYS = 400;
+const GAMES_LOCK = 'hq.games_days';
+
+interface GamesRollupState { computed_from: string | null; complete_through: string | null; fresh: boolean }
+
+let gamesRollupRun: { from: string; done: Promise<void> } | null = null;
+
+/** Makes hq.games_days cover [from, today] with today and yesterday at most a minute old. Never throws for staleness. */
+export function ensureGamesDays(from: string): Promise<void> {
+  const running = gamesRollupRun;
+  // A run in this process that already covers the window is joined instead of queueing another.
+  if (running && running.from <= from) return running.done;
+  const done = (running ? running.done.catch(() => {}) : Promise.resolve())
+    .then(() => refreshGamesDays(from))
+    .finally(() => { if (gamesRollupRun?.done === done) gamesRollupRun = null; });
+  gamesRollupRun = { from, done };
+  return done;
+}
+
+async function refreshGamesDays(requestedFrom: string): Promise<void> {
+  const today = tbilisiDay(new Date());
+  const from = requestedFrom < addDays(today, -GAMES_ROLLUP_MAX_DAYS) ? addDays(today, -GAMES_ROLLUP_MAX_DAYS) : requestedFrom;
+  const readState = async (tx: typeof sql, lock = false): Promise<GamesRollupState> => {
+    const [st] = lock
+      ? await tx<GamesRollupState[]>`
+          SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${`${GAMES_FRESH_MS} milliseconds`}::interval AS fresh
+            FROM hq.games_rollup_state WHERE id FOR UPDATE`
+      : await tx<GamesRollupState[]>`
+          SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${`${GAMES_FRESH_MS} milliseconds`}::interval AS fresh
+            FROM hq.games_rollup_state WHERE id`;
+    return { computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null, fresh: st?.fresh === true };
+  };
+  const covered = (st: GamesRollupState) =>
+    st.computed_from !== null && st.computed_from <= from && st.complete_through !== null && st.complete_through >= addDays(today, -1);
+
+  // Common path: covered and fresh — one cheap read, no lock, no write.
+  const first = await readState(sql);
+  if (covered(first) && first.fresh) return;
+
+  const started = Date.now();
+  await withStatementTimeout(async (t) => {
+    const tx = t as unknown as typeof sql;
+    if (covered(first)) {
+      // Only today's freshness is at stake: never wait behind another replica's refresh.
+      const [got] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext(${GAMES_LOCK})) AS ok`;
+      if (!got?.ok) return;
+    } else {
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${GAMES_LOCK}))`;
+    }
+    const st = await readState(tx, true);
+    if (covered(st) && st.fresh) return;
+
+    const recount = async (a: string, b: string) => {
+      await tx`DELETE FROM hq.games_days WHERE day BETWEEN ${a}::date AND ${b}::date`;
+      await tx`
+        INSERT INTO hq.games_days (day, mode, games)
+        SELECT (at AT TIME ZONE ${TZ})::date, mode, count(*)::int
+          FROM (${gamesInRange({ from: a, to: b })}) games GROUP BY 1, 2`;
+    };
+    let computedFrom = st.computed_from;
+    if (computedFrom === null) {
+      await recount(from, today);
+      computedFrom = from;
+    } else {
+      if (from < computedFrom) {
+        await recount(from, addDays(computedFrom, -1));
+        computedFrom = from;
+      }
+      // Yesterday is always recounted with today, so late rows for it land before it is final.
+      const next = st.complete_through === null ? addDays(today, -1) : addDays(st.complete_through, 1);
+      const start = [next, addDays(today, -1)].sort()[0]!;
+      await recount(start < computedFrom ? computedFrom : start, today);
+    }
+    await tx`
+      UPDATE hq.games_rollup_state
+         SET computed_from = ${computedFrom}::date, complete_through = ${addDays(today, -1)}::date, refreshed_at = now()
+       WHERE id`;
+  }, GAMES_ROLLUP_STATEMENT_MS);
+  const ms = Date.now() - started;
+  if (ms > 5_000) logger.info({ ms, from }, 'hq.games_days refreshed');
+}
+
 export const adminStatsRepo = {
   /** Registered + played-guest totals with 30d conversion, same definitions as the PostHog tiles. */
   async totals(): Promise<AnalyticsTotalsRow> {
@@ -307,10 +399,14 @@ export const adminStatsRepo = {
   },
 
   /** Games played per Tbilisi day per mode. A match counts once however many humans sat in it. */
+  /** Games per Tbilisi day and mode for today and the days-1 before it, from the hq.games_days rollup. */
   async gamesPerDay(days: number): Promise<GamesPerDayRow[]> {
+    const from = addDays(tbilisiDay(new Date()), -(days - 1));
+    await ensureGamesDays(from);
     return sql<GamesPerDayRow[]>`
-      SELECT to_char((at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day, mode, count(*)::int AS games
-      FROM (${gamesInRange({ days })}) games GROUP BY 1, 2 ORDER BY 1, 2
+      SELECT to_char(day, 'YYYY-MM-DD') AS day, mode, games
+        FROM hq.games_days WHERE day >= ${from}::date
+       ORDER BY 1, 2
     `;
   },
 

@@ -159,8 +159,9 @@ async function computeAnalytics(days: number): Promise<Analytics> {
   // retention read the hq.activity_days rollup (refreshed incrementally inside
   // the functions), so only games-per-mode still touches raw play tables —
   // through created_at indexes.
-  const snapshot = await hqGoalsRepo.analyticsSnapshot(days);
+  // Games first: it brings the hq.games_days rollup up to date, which the snapshot reads its match counts from.
   const games = await adminStatsRepo.gamesPerDay(days);
+  const snapshot = await hqGoalsRepo.analyticsSnapshot(days);
   // D30 needs cohort_start + 6 + 59 days to elapse (~10 weeks), so 16
   // weekly cohorts always include ~6 with a mature D30.
   const retention = await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS);

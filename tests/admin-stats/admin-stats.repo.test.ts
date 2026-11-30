@@ -32,7 +32,13 @@ const db = vi.hoisted(() => {
   return { sql, queries, params };
 });
 
-vi.mock('../../src/db/index.js', () => ({ sql: db.sql }));
+vi.mock('../../src/db/index.js', () => ({
+  sql: db.sql,
+  withStatementTimeout: (fn: (tx: unknown) => unknown) => fn(db.sql),
+}));
+
+// gamesPerDay counts games while refreshing the hq.games_days rollup, then reads the rollup: find the counting query.
+const countingQuery = () => [...db.queries].reverse().find((q) => q.includes('UNION ALL') && q.includes("'friendly'"))!;
 
 const { adminStatsRepo, adminPersonsRepo, dailyRunType } = await import('../../src/modules/admin-stats/admin-stats.repo.js');
 
@@ -53,7 +59,7 @@ describe('Weekend League games', () => {
     ['gamesBetween', () => adminStatsRepo.gamesBetween('2026-10-01', '2026-10-31')],
   ])('%s counts one row per WL game (tournament_id, game_index) and skips test tournaments', async (_name, run) => {
     await run();
-    const q = db.queries.at(-1)!;
+    const q = countingQuery();
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
     expect(q).toContain("SELECT wg.at, 'weekend_league' FROM ( SELECT min(a.created_at) AS at FROM wl_answers a");
     expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
@@ -117,7 +123,7 @@ describe('duels count as play', () => {
     ['gamesBetween', () => adminStatsRepo.gamesBetween('2026-10-01', '2026-10-31')],
   ])('%s counts each started duel once (with a real human)', async (_name, run) => {
     await run();
-    const q = db.queries.at(-1)!;
+    const q = countingQuery();
     expect(q).toContain("SELECT dm.started_at, 'duel' FROM duel_matches dm WHERE");
     expect(q).toContain('EXISTS (SELECT 1 FROM duel_participants dp JOIN real_users ru ON ru.id = dp.user_id WHERE dp.match_id = dm.id)');
   });
@@ -159,7 +165,7 @@ describe('friend-room play counts', () => {
     ['gamesBetween', () => adminStatsRepo.gamesBetween('2026-10-01', '2026-10-31')],
   ])('%s counts each started room match once, per room game, with an admitted real human', async (_name, run) => {
     await run();
-    const q = db.queries.at(-1)!;
+    const q = countingQuery();
     expect(q).toContain("SELECT rm.started_at, 'room_' || rm.game FROM room_matches rm WHERE");
     expect(q).toContain(
       'EXISTS (SELECT 1 FROM room_seats rs JOIN real_users ru ON ru.id = rs.user_id WHERE rs.match_id = rm.id AND rs.admitted)'
@@ -186,5 +192,16 @@ describe('30-day windows are Tbilisi calendar days', () => {
     expect(db.queries.at(-1)).toMatch(/WHERE \(at AT TIME ZONE \$\d+\)::date > \(now\(\) AT TIME ZONE \$\d+\)::date - \$\d+::int/);
     await adminStatsRepo.signupsPerDay(30);
     expect(db.queries.at(-1)).toMatch(/created_at >= \(\(\(now\(\) AT TIME ZONE \$\d+\)::date - \$\d+::int \+ 1\)::timestamp AT TIME ZONE/);
+  });
+});
+
+describe('hq.games_days rollup', () => {
+  it('gamesPerDay counts days into the rollup with the gamesInRange query, then reads whole Tbilisi days from it', async () => {
+    await adminStatsRepo.gamesPerDay(30);
+    const insert = db.queries.find((q) => q.startsWith('INSERT INTO hq.games_days'));
+    expect(insert).toContain("SELECT wg.at, 'weekend_league'");
+    expect(db.queries.some((q) => q.startsWith('SELECT pg_advisory_xact_lock') || q.startsWith('SELECT pg_try_advisory_xact_lock'))).toBe(true);
+    expect(db.queries.some((q) => q.startsWith('UPDATE hq.games_rollup_state'))).toBe(true);
+    expect(db.queries.at(-1)).toMatch(/^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days WHERE day >= \$\d+::date/);
   });
 });

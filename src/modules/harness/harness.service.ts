@@ -526,7 +526,14 @@ export const harnessService = {
   async swapShowQuestion(id: string, body: SwapShowQuestionBody, userId: string | null | undefined) {
     const me = await steeringMember(userId, 'change the show pack');
     await showPacks.swap(id, body.index, body.seen, who(me));
-    return { id, status: 'checking' };
+    return { id, status: 'changed' };
+  },
+
+  /** Sends the changed questions to the checker. */
+  async checkShowPack(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'change the show pack');
+    const sent = await showPacks.check(id, who(me));
+    return { id, status: 'checking', sent };
   },
 
   /** Builds the pack again from scratch. */

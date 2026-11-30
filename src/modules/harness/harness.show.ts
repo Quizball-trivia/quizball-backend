@@ -328,6 +328,16 @@ export function swapRefusal(status: PackRow['status']): string | null {
   return status === 'flagged' ? 'The checker flagged a question and it is being swapped right now. Try again in a couple of minutes.' : null;
 }
 
+/** Pure: where a pack stands once a person has swapped a question: waiting for them, unless the checker is at work on it. */
+export function afterSwap(status: PackRow['status']): 'checking' | 'ready' {
+  return status === 'checking' ? 'checking' : 'ready';
+}
+
+/** Pure: the places of the questions no check has been asked for or finished yet. */
+export function uncheckedIndexes(questions: ReadonlyArray<{ check: ShowCheck }>): number[] {
+  return questions.flatMap((m, i) => (m.check === 'unchecked' ? [i] : []));
+}
+
 /** The Monday of the next show that can still happen (the orchestrator's own rule; Mondays cancelled ahead are skipped). */
 export async function nextShowDate(now: number = Date.now()): Promise<string> {
   const finished = await sql<Array<{ d: string | null }>>`
@@ -388,9 +398,9 @@ export const showPacks = {
   },
 
   /**
-   * A person swaps one question for a fresh one; the new one is checked before the pack is ready again. Works on an
-   * approved pack too (it then needs approving again) and while other questions are still being checked: a check
-   * result only lands on the question it was made for.
+   * A person swaps one question for a fresh one. The new one stays unchecked until they ask for the check
+   * (`check`), and the pack cannot be approved before that. Works on an approved pack too (it then needs approving
+   * again) and while other questions are still being checked: a check result only lands on the question it was made for.
    */
   async swap(id: string, index: number, seen: string, by: string): Promise<void> {
     await sql.begin(async (t) => {
@@ -416,10 +426,27 @@ export const showPacks = {
       await tx`
         UPDATE harness.show_packs
            SET pack = ${sql.json(row.pack as never)}, questions = ${sql.json(row.questions as never)},
-               dropped = ${sql.json(row.dropped as never)}, status = 'checking', updated_at = now()
+               dropped = ${sql.json(row.dropped as never)}, status = ${afterSwap(row.status)}, updated_at = now()
          WHERE id = ${id}`;
-      await enqueueChecks(tx, id, row.questions, replaced);
+      // The new question waits unchecked until the person asks for the check, so they can change several first.
+      // Only a pack the checker is already working on takes it along at once: it would otherwise never finish.
+      if (row.status === 'checking') await enqueueChecks(tx, id, row.questions, replaced);
       await note(tx, `Show pack for ${row.event_date}: ${by} swapped question ${index + 1}${row.status === 'approved' ? ' after it was approved; the show keeps the earlier version until it is approved again' : ''}`, { eventDate: row.event_date });
+    });
+  },
+
+  /** Sends the questions a person changed (still unchecked) to the checker. */
+  async check(id: string, by: string): Promise<number> {
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const row = await lockPack(tx, id);
+      if (row.status !== 'ready') throw new ConflictError(row.status === 'approved' ? 'This pack is already approved.' : 'The pack is already being checked.');
+      const waiting = uncheckedIndexes(row.questions);
+      if (!waiting.length) throw new ConflictError('Every question of this pack has been checked already.');
+      await tx`UPDATE harness.show_packs SET status = 'checking', updated_at = now() WHERE id = ${id}`;
+      await enqueueChecks(tx, id, row.questions, waiting);
+      await note(tx, `Show pack for ${row.event_date}: ${by} sent ${waiting.length} changed question${waiting.length === 1 ? '' : 's'} to the checker`, { eventDate: row.event_date });
+      return waiting.length;
     });
   },
 
@@ -459,6 +486,7 @@ export const showPacks = {
       // `seen` is the pack as the person read it: a pack that changed since is never approved unread.
       if (new Date(row.updated_at).getTime() !== Date.parse(seen)) throw new ConflictError('The pack changed since you opened it. Read it again before approving.');
       if (row.status !== 'ready') throw new ConflictError(row.status === 'approved' ? 'This pack is already approved.' : 'The pack is still being checked. Try again in a few minutes.');
+      if (uncheckedIndexes(row.questions).length) throw new ConflictError('Some changed questions have not been checked yet. Check them first.');
       const parsed = showPackSchema.safeParse(row.pack);
       if (!parsed.success || parsed.data.eventDate !== row.event_date) {
         throw new ValidationError('This pack no longer passes the show checks. Ask for a new pack.', parsed.success ? null : redactedIssues(parsed.error.issues));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { toShowQuestion, packUsage, sameQuestionKey, showState, swapRefusal, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
+const { toShowQuestion, packUsage, sameQuestionKey, showState, swapRefusal, afterSwap, uncheckedIndexes, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
 const { showPackSchema } = await import('../../src/modules/weekend-league/show-packs/show-pack.js');
 
 const t = (en: string) => ({ en, ka: `ქართ ${en}` });
@@ -94,5 +94,12 @@ describe('changing a question of a show pack', () => {
     expect(swapRefusal('approved')).toBeNull();
     expect(swapRefusal('checking')).toBeNull();
     expect(swapRefusal('flagged')).toMatch(/Try again/);
+  });
+
+  it('leaves a changed question unchecked until the person asks, unless the checker is already at work', () => {
+    expect(afterSwap('ready')).toBe('ready');
+    expect(afterSwap('approved')).toBe('ready');
+    expect(afterSwap('checking')).toBe('checking');
+    expect(uncheckedIndexes([{ check: 'ok' }, { check: 'unchecked' }, { check: 'skipped' }, { check: 'unchecked' }])).toEqual([1, 3]);
   });
 });

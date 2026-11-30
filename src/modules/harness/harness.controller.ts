@@ -160,6 +160,9 @@ export const harnessController = {
   async swapShowQuestion(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.swapShowQuestion((req.validated.params as IdParam).id, req.validated.body as SwapShowQuestionBody, userId(req)));
   },
+  async checkShowPack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.checkShowPack((req.validated.params as IdParam).id, userId(req)));
+  },
   async newShowPack(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.newShowPack((req.validated.params as IdParam).id, userId(req)));
   },

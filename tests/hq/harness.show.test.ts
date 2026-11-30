@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { toShowQuestion, packUsage, sameQuestionKey, showState, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
+const { toShowQuestion, packUsage, sameQuestionKey, showState, swapRefusal, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
 const { showPackSchema } = await import('../../src/modules/weekend-league/show-packs/show-pack.js');
 
 const t = (en: string) => ({ en, ka: `ქართ ${en}` });
@@ -85,5 +85,14 @@ describe('show pack bookkeeping', () => {
     expect(s.pack!.counts).toEqual({ total: 2, ok: 1, flagged: 1, notChecked: 0, checking: 0 });
     expect(s.pack!.rounds[0]!.questions.map((q) => [q.index, q.check, q.note])).toEqual([[0, 'ok', ''], [1, 'flagged', 'Out of date']]);
     expect(showState('2027-01-04', null, pack)).toMatchObject({ loaded: true, loadedIsThisPack: false, pack: null });
+  });
+});
+
+describe('changing a question of a show pack', () => {
+  it('is allowed before and after approval and while other questions are checked, not while flagged ones are being swapped', () => {
+    expect(swapRefusal('ready')).toBeNull();
+    expect(swapRefusal('approved')).toBeNull();
+    expect(swapRefusal('checking')).toBeNull();
+    expect(swapRefusal('flagged')).toMatch(/Try again/);
   });
 });

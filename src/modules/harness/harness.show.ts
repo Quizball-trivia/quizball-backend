@@ -279,7 +279,7 @@ async function note(tx: Db, message: string, data: Record<string, unknown> = {})
   await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('show_pack', 'info', ${message.slice(0, 1000)}, ${sql.json(data as never)})`;
 }
 
-interface PackRow {
+export interface PackRow {
   id: string;
   event_date: string;
   status: 'checking' | 'flagged' | 'ready' | 'approved';
@@ -320,6 +320,12 @@ async function replaceQuestions(tx: Db, row: PackRow, indexes: number[], by: 'ch
     replaced.push(i);
   }
   return replaced;
+}
+
+/** Pure: why a person cannot swap a question of a pack in this state right now; null when they can. */
+export function swapRefusal(status: PackRow['status']): string | null {
+  // Flagged questions are about to be swapped by the backend itself (within a couple of minutes); the two would cross.
+  return status === 'flagged' ? 'The checker flagged a question and it is being swapped right now. Try again in a couple of minutes.' : null;
 }
 
 /** The Monday of the next show that can still happen (the orchestrator's own rule; Mondays cancelled ahead are skipped). */
@@ -381,7 +387,11 @@ export const showPacks = {
     return settled;
   },
 
-  /** A person swaps one question for a fresh one; the new one is checked before the pack is ready again. */
+  /**
+   * A person swaps one question for a fresh one; the new one is checked before the pack is ready again. Works on an
+   * approved pack too (it then needs approving again) and while other questions are still being checked: a check
+   * result only lands on the question it was made for.
+   */
   async swap(id: string, index: number, seen: string, by: string): Promise<void> {
     await sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -389,8 +399,16 @@ export const showPacks = {
       const row = await lockPack(tx, id);
       // `seen` is the pack as the person read it: the question at this place may be another one by now.
       if (new Date(row.updated_at).getTime() !== Date.parse(seen)) throw new ConflictError('The pack changed since you opened it. Look again before swapping.');
-      if (row.status !== 'ready') throw new ConflictError(row.status === 'approved' ? 'This pack is already approved.' : 'The pack is still being checked. Try again in a few minutes.');
+      const refusal = swapRefusal(row.status);
+      if (refusal) throw new ConflictError(refusal);
       if (!row.questions[index]) throw new ValidationError('That question is not in the pack.');
+      // A pack that was approved goes back to waiting for a person. Until it is approved again the show keeps the
+      // version loaded earlier, so there is no point changing it once the show has begun.
+      const [event] = await tx<Array<{ status: string; started: boolean }>>`
+        SELECT status, qualifier_starts_at IS NOT NULL AS started FROM wl_tournaments
+        WHERE is_test = true AND config->>'event_slug' = ${SLUG} AND config->>'event_date' = ${row.event_date}`;
+      if (event?.started) throw new ConflictError('That show has already started; its questions can no longer change.');
+      if (event && ['completed', 'cancelled', 'voided'].includes(event.status)) throw new ConflictError(`That show is ${event.status}; its questions can no longer change.`);
       const replaced = await replaceQuestions(tx, row, [index], 'person');
       if (!replaced.length) throw new ConflictError('No other question of that kind is left in the bank.');
       await tx`
@@ -399,7 +417,7 @@ export const showPacks = {
                dropped = ${sql.json(row.dropped as never)}, status = 'checking', updated_at = now()
          WHERE id = ${id}`;
       await enqueueChecks(tx, id, row.questions, replaced);
-      await note(tx, `Show pack for ${row.event_date}: ${by} swapped question ${index + 1}`, { eventDate: row.event_date });
+      await note(tx, `Show pack for ${row.event_date}: ${by} swapped question ${index + 1}${row.status === 'approved' ? ' after it was approved; the show keeps the earlier version until it is approved again' : ''}`, { eventDate: row.event_date });
     });
   },
 

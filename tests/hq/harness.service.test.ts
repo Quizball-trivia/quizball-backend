@@ -335,6 +335,21 @@ describe('harness service (CMS Content tab)', () => {
       expect(repo.createProposal).toHaveBeenCalledTimes(1);
     });
 
+    it('accepting with changes hands the changes to the claim and does the steps that come back', async () => {
+      const changed = [{ type: 'category', name: 'FC Dinamo Tbilisi', why: '', target: 50 }];
+      ideasMock.claim.mockResolvedValueOnce({ number: 3, market: 'ge', actions: changed, source: 'agent', created_by: null, title: 'T', detail: 'D' });
+      const edits = [{ type: 'category', name: 'FC Dinamo Tbilisi', target: 50 }, null, null];
+      const r = await harnessService.acceptIdea('i1', 'u1', edits);
+      expect(ideasMock.claim).toHaveBeenLastCalledWith('i1', 'Nika', edits);
+      expect(repo.createProposal).toHaveBeenLastCalledWith({ name: 'FC Dinamo Tbilisi', why: '', target: 50, market: 'ge', by: 'Nika' });
+      expect(r.results).toEqual([{ index: 0, ok: true }]);
+      expect(repo.note).toHaveBeenLastCalledWith('idea', 'Idea 3 accepted with changes by Nika');
+      // A change that cannot be saved leaves the idea open and does nothing.
+      ideasMock.claim.mockRejectedValueOnce(new Error('Step 1 cannot be saved: count too big.'));
+      await expect(harnessService.acceptIdea('i1', 'u1', edits)).rejects.toThrow(/Step 1 cannot be saved/);
+      expect(repo.createProposal).toHaveBeenCalledTimes(1);
+    });
+
     it('an acceptance stands even when the log line cannot be written', async () => {
       ideasMock.claim.mockResolvedValueOnce({ number: 5, market: 'all', actions: [] });
       repo.note.mockRejectedValueOnce(new Error('log down'));

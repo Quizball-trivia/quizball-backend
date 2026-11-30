@@ -186,6 +186,10 @@ export const IDEA_KINDS = ['category', 'event', 'questions', 'other'] as const;
 export const createIdeaBodySchema = z.object({ text: chars(10, 2000), market: marketOrAll.default('all'), kind: z.enum(IDEA_KINDS).default('other') });
 export type CreateIdeaBody = z.infer<typeof createIdeaBodySchema>;
 
+/** Accepting with changes: one entry per step of the idea, in the idea's order. null leaves that step out. Without `actions` the idea is accepted as it is. */
+export const acceptIdeaBodySchema = z.object({ actions: z.array(z.unknown()).max(20).optional() });
+export type AcceptIdeaBody = z.infer<typeof acceptIdeaBodySchema>;
+
 export const refuseIdeaBodySchema = z.object({ reason: z.string().trim().max(500).default('') });
 export type RefuseIdeaBody = z.infer<typeof refuseIdeaBodySchema>;
 

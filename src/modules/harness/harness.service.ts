@@ -619,9 +619,9 @@ export const harnessService = {
   },
 
   /** Accepting does everything the idea proposes; the idea is claimed first, so it happens once. */
-  async acceptIdea(id: string, userId: string | null | undefined) {
+  async acceptIdea(id: string, userId: string | null | undefined, edits?: unknown[]) {
     const me = await steeringMember(userId, 'accept ideas');
-    const claimed = await ideas.claim(id, who(me));
+    const claimed = await ideas.claim(id, who(me), edits);
     if (!claimed) throw new ConflictError('This idea was already accepted or refused, or its plan is not ready yet.');
     const actions = Array.isArray(claimed.actions) ? claimed.actions : [];
     // Recorded step by step: if the server stops halfway, the idea shows which steps were done and which were not,
@@ -635,7 +635,7 @@ export const harnessService = {
     });
     // The log line is a courtesy: the idea is accepted and recorded whether or not it is written.
     try {
-      await harnessRepo.note('idea', `Idea ${claimed.number} accepted by ${who(me)}`);
+      await harnessRepo.note('idea', `Idea ${claimed.number} accepted${edits ? ' with changes' : ''} by ${who(me)}`);
     } catch {
       // Not written: nothing depends on it.
     }

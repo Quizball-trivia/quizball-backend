@@ -17,6 +17,7 @@ import {
   askActionSchema,
   EDITABLE_POLICIES,
   ideaActionSchema,
+  isCalendarDate,
   MARKETS,
   MARKET_NAMES,
   type CreateEventBody,
@@ -52,11 +53,6 @@ async function steeringMember(userId: string | null | undefined, what: string): 
   if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError(`Only active team members can ${what}.`);
   return me;
 }
-/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
-const isCalendarDate = (d: string) => {
-  const t = Date.parse(`${d}T00:00:00Z`);
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
-};
 /** An Assistant proposal as the CMS shows it: the raw action plus one line in plain words. */
 function describeAction(raw: unknown, catName: (id: string | null) => string | null) {
   const parsed = ideaActionSchema.safeParse(raw);
@@ -619,9 +615,9 @@ export const harnessService = {
   },
 
   /** Accepting does everything the idea proposes; the idea is claimed first, so it happens once. */
-  async acceptIdea(id: string, userId: string | null | undefined) {
+  async acceptIdea(id: string, userId: string | null | undefined, edits?: unknown[]) {
     const me = await steeringMember(userId, 'accept ideas');
-    const claimed = await ideas.claim(id, who(me));
+    const claimed = await ideas.claim(id, who(me), edits);
     if (!claimed) throw new ConflictError('This idea was already accepted or refused, or its plan is not ready yet.');
     const actions = Array.isArray(claimed.actions) ? claimed.actions : [];
     // Recorded step by step: if the server stops halfway, the idea shows which steps were done and which were not,
@@ -635,7 +631,7 @@ export const harnessService = {
     });
     // The log line is a courtesy: the idea is accepted and recorded whether or not it is written.
     try {
-      await harnessRepo.note('idea', `Idea ${claimed.number} accepted by ${who(me)}`);
+      await harnessRepo.note('idea', `Idea ${claimed.number} accepted${edits ? ' with changes' : ''} by ${who(me)}`);
     } catch {
       // Not written: nothing depends on it.
     }

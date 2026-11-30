@@ -97,6 +97,11 @@ export type ItemActionBody = z.infer<typeof itemActionBodySchema>;
 // ── phase 2: events, new categories, Ask HQ ──────────────────────────────────
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
+export const isCalendarDate = (d: string) => {
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
+};
 const difficultyOrMixed = z.enum(['easy', 'medium', 'hard', 'mixed']);
 
 export const createEventBodySchema = z.object({
@@ -185,6 +190,10 @@ export const IDEA_KINDS = ['category', 'event', 'questions', 'other'] as const;
 
 export const createIdeaBodySchema = z.object({ text: chars(10, 2000), market: marketOrAll.default('all'), kind: z.enum(IDEA_KINDS).default('other') });
 export type CreateIdeaBody = z.infer<typeof createIdeaBodySchema>;
+
+/** Accepting with changes: one entry per step of the idea, in the idea's order. null leaves that step out. Without `actions` the idea is accepted as it is. */
+export const acceptIdeaBodySchema = z.object({ actions: z.array(z.unknown()).max(20).optional() });
+export type AcceptIdeaBody = z.infer<typeof acceptIdeaBodySchema>;
 
 export const refuseIdeaBodySchema = z.object({ reason: z.string().trim().max(500).default('') });
 export type RefuseIdeaBody = z.infer<typeof refuseIdeaBodySchema>;

@@ -4,6 +4,7 @@ import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
   CreateGameChangeBody,
+  AcceptIdeaBody,
   CreateIdeaBody,
   RefuseIdeaBody,
   SetEngTaskBody,
@@ -86,7 +87,7 @@ export const harnessController = {
     res.status(202).json(await harnessService.scoutIdeas((req.validated.body as ScoutIdeasBody).market, userId(req)));
   },
   async acceptIdea(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.acceptIdea((req.validated.params as IdParam).id, userId(req)));
+    res.json(await harnessService.acceptIdea((req.validated.params as IdParam).id, userId(req), (req.validated.body as AcceptIdeaBody | undefined)?.actions));
   },
   async refuseIdea(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.refuseIdea((req.validated.params as IdParam).id, (req.validated.body as RefuseIdeaBody).reason, userId(req)));

@@ -1,11 +1,11 @@
-import { ConflictError, NotFoundError } from '../../core/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
 import { harnessRepo } from './harness.repo.js';
 import { periodStart } from './harness.reports.js';
 import { dailyRunway } from './harness.runway.js';
-import { MARKETS, MARKET_NAMES, type CreateIdeaBody, type MarketOrAll } from './harness.schemas.js';
+import { MARKETS, MARKET_NAMES, ideaActionSchema, isCalendarDate, type CreateIdeaBody, type IdeaAction, type MarketOrAll } from './harness.schemas.js';
 
 // Ideas (table harness.ideas): one thing worth doing in the content. The Market
 // Scout suggests them (job kind idea_scout); a person writes their own, which
@@ -54,6 +54,43 @@ export function ideaTitle(text: string): string {
   const cut = chars.slice(0, 117).join('');
   const at = cut.lastIndexOf(' ');
   return `${at > 60 ? cut.slice(0, at) : cut}…`;
+}
+
+/** The categories a step is about: they are part of what was suggested, and stay as they are when a step is edited. */
+function stepCategories(a: IdeaAction): string[] {
+  if (a.type === 'event') return [...a.categoryIds].sort();
+  if (a.type === 'priority' || a.type === 'order') return [a.categoryId];
+  if (a.type === 'direction') return a.categoryId ? [a.categoryId] : [];
+  return [];
+}
+
+/**
+ * Pure: the steps of an idea as a person changed them before accepting. `edits` has one entry per step, in the
+ * idea's order: the step with its new values, or null to leave it out. A step keeps its kind and its categories;
+ * everything else in it (a name, how many questions, a topic, a date, the brief for the engineers) may change.
+ * A step that could not be read in the first place is left out whatever was sent for it.
+ */
+export function editedIdeaActions(original: unknown, edits: unknown[]): IdeaAction[] {
+  const steps = Array.isArray(original) ? original : [];
+  if (edits.length !== steps.length) throw new ValidationError('This idea is not the one you were editing. Reload the page and try again.');
+  const kept: IdeaAction[] = [];
+  steps.forEach((raw, i) => {
+    const was = ideaActionSchema.safeParse(raw);
+    if (edits[i] === null || edits[i] === undefined || !was.success) return;
+    const now = ideaActionSchema.safeParse(edits[i]);
+    if (!now.success) {
+      const first = now.error.issues[0];
+      throw new ValidationError(`Step ${i + 1} cannot be saved${first ? `: ${first.path.filter((p) => p !== 'type').join('.') || 'it'} ${first.message.toLowerCase()}` : ''}.`);
+    }
+    if (now.data.type !== was.data.type) throw new ValidationError(`Step ${i + 1} cannot be turned into another kind of step.`);
+    if (stepCategories(now.data).join() !== stepCategories(was.data).join()) throw new ValidationError(`Step ${i + 1}: the category cannot be changed here.`);
+    // Checked here, while the idea is still open: once accepted, a step that fails cannot be corrected and tried again.
+    const date = now.data.type === 'event' ? now.data.happensOn : now.data.type === 'order' ? now.data.deadline : null;
+    if (date && !isCalendarDate(date)) throw new ValidationError(`Step ${i + 1}: ${date} is not a real date.`);
+    kept.push(now.data);
+  });
+  if (kept.length === 0) throw new ValidationError('Every step is switched off, so there is nothing to do. Refuse the idea instead.');
+  return kept;
 }
 
 /** Pure: an idea as HQ shows it. `describe` puts one action into plain words. */
@@ -211,12 +248,29 @@ export const ideas = {
     });
   },
 
-  /** Takes an open idea for accepting: one person, once. */
-  async claim(id: string, by: string) {
-    const [row] = await sql<Array<{ number: number; market: MarketOrAll; actions: unknown; source: 'person' | 'agent'; created_by: string | null; title: string; detail: string }>>`
-      UPDATE harness.ideas SET status = 'accepted', decided_by = ${by}, updated_at = now() WHERE id = ${id} AND status = 'open'
-      RETURNING number, market, actions, source, created_by, title, detail`;
-    return row ?? null;
+  /**
+   * Takes an open idea for accepting: one person, once. With `edits` (see editedIdeaActions) the idea's steps are
+   * replaced by the changed ones first, so the idea then shows what was really done.
+   */
+  async claim(id: string, by: string, edits?: unknown[]) {
+    type Claimed = { number: number; market: MarketOrAll; actions: unknown; source: 'person' | 'agent'; created_by: string | null; title: string; detail: string };
+    if (!edits) {
+      const [row] = await sql<Claimed[]>`
+        UPDATE harness.ideas SET status = 'accepted', decided_by = ${by}, updated_at = now() WHERE id = ${id} AND status = 'open'
+        RETURNING number, market, actions, source, created_by, title, detail`;
+      return row ?? null;
+    }
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const [open] = await tx<Array<{ actions: unknown }>>`SELECT actions FROM harness.ideas WHERE id = ${id} AND status = 'open' FOR UPDATE`;
+      if (!open) return null;
+      // A change that cannot be saved throws here: the idea stays open, as it was.
+      const actions = editedIdeaActions(open.actions, edits);
+      const [row] = await tx<Claimed[]>`
+        UPDATE harness.ideas SET status = 'accepted', decided_by = ${by}, updated_at = now(), actions = ${sql.json(actions as never)} WHERE id = ${id}
+        RETURNING number, market, actions, source, created_by, title, detail`;
+      return row ?? null;
+    });
   },
 
   async recordApplied(id: string, applied: unknown) {

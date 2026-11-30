@@ -389,7 +389,7 @@ describe('buildAnalytics', () => {
     expect(a.modesByDay[0].other).toBe(3 + 4);
     expect(a.modesByDay[1]).toMatchObject({ ranked: 0, other: 0 });
     expect(a.modesByDay[2].ranked).toBe(5);
-    expect(a.modeLabels).toMatchObject({ ranked: 'Ranked', grid: 'Football Grid', other: 'Other' });
+    expect(a.modeLabels).toMatchObject({ ranked: 'Kickoff', grid: 'Football Grid', other: 'Other' });
     expect(a.countries.map((c) => c.country)).toEqual(['TR', 'GE', 'unknown']);
     expect(a.retention).toEqual([{ cohortStart: '2026-10-26', size: 4, d1: 0.25, d7: null, d30: null }]);
     expect(a.generatedAt).toBe('2026-11-04T08:00:00.000Z');

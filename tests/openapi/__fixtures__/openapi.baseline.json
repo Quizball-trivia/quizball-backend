@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8001",
+      "url": "http://localhost:8000",
       "description": "Local development"
     }
   ],
@@ -922,6 +922,116 @@
                 "total"
               ]
             }
+          },
+          "breakdown": {
+            "type": "object",
+            "properties": {
+              "quizball": {
+                "type": "object",
+                "properties": {
+                  "totalUsers": {
+                    "type": "integer"
+                  },
+                  "dau": {
+                    "type": "integer"
+                  },
+                  "wau": {
+                    "type": "integer"
+                  },
+                  "mau": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "totalUsers",
+                  "dau",
+                  "wau",
+                  "mau"
+                ]
+              },
+              "tableDerby": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  },
+                  "updatedAt": {
+                    "type": "string"
+                  },
+                  "totalUsers": {
+                    "type": "integer"
+                  },
+                  "newUsers": {
+                    "type": "integer"
+                  },
+                  "dau": {
+                    "type": "integer"
+                  },
+                  "wau": {
+                    "type": "integer"
+                  },
+                  "mau": {
+                    "type": "integer"
+                  },
+                  "matches": {
+                    "type": "integer"
+                  },
+                  "dauSeries": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "day": {
+                          "type": "string"
+                        },
+                        "count": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "day",
+                        "count"
+                      ]
+                    }
+                  },
+                  "signupsPerDay": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "day": {
+                          "type": "string"
+                        },
+                        "count": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "day",
+                        "count"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "day",
+                  "updatedAt",
+                  "totalUsers",
+                  "newUsers",
+                  "dau",
+                  "wau",
+                  "mau",
+                  "matches",
+                  "dauSeries",
+                  "signupsPerDay"
+                ]
+              }
+            },
+            "required": [
+              "quizball",
+              "tableDerby"
+            ]
           },
           "generatedAt": {
             "type": "string"
@@ -3655,6 +3765,10 @@
             "minimum": 0
           },
           "converters": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tableDerby": {
             "type": "integer",
             "minimum": 0
           },
@@ -15616,6 +15730,116 @@
                         ]
                       }
                     },
+                    "breakdown": {
+                      "type": "object",
+                      "properties": {
+                        "quizball": {
+                          "type": "object",
+                          "properties": {
+                            "totalUsers": {
+                              "type": "integer"
+                            },
+                            "dau": {
+                              "type": "integer"
+                            },
+                            "wau": {
+                              "type": "integer"
+                            },
+                            "mau": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "totalUsers",
+                            "dau",
+                            "wau",
+                            "mau"
+                          ]
+                        },
+                        "tableDerby": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "day": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            },
+                            "totalUsers": {
+                              "type": "integer"
+                            },
+                            "newUsers": {
+                              "type": "integer"
+                            },
+                            "dau": {
+                              "type": "integer"
+                            },
+                            "wau": {
+                              "type": "integer"
+                            },
+                            "mau": {
+                              "type": "integer"
+                            },
+                            "matches": {
+                              "type": "integer"
+                            },
+                            "dauSeries": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "day": {
+                                    "type": "string"
+                                  },
+                                  "count": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "day",
+                                  "count"
+                                ]
+                              }
+                            },
+                            "signupsPerDay": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "day": {
+                                    "type": "string"
+                                  },
+                                  "count": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "day",
+                                  "count"
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "day",
+                            "updatedAt",
+                            "totalUsers",
+                            "newUsers",
+                            "dau",
+                            "wau",
+                            "mau",
+                            "matches",
+                            "dauSeries",
+                            "signupsPerDay"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "quizball",
+                        "tableDerby"
+                      ]
+                    },
                     "generatedAt": {
                       "type": "string"
                     },
@@ -16090,6 +16314,366 @@
                     "coverage",
                     "generatedAt",
                     "timezone"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/tiles": {
+      "get": {
+        "summary": "Dashboard tiles the database can answer (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tile ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "ids"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/tiles/{id}": {
+      "get": {
+        "summary": "One dashboard tile's rows, Georgia days (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:\\d{1,12}|td-[a-z-]{1,40})$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "required": false,
+            "name": "fresh",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rows named like the PostHog query the tile replaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "columns": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "nullable": true
+                            },
+                            {
+                              "nullable": true
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "note": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "computedAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "columns",
+                    "rows",
+                    "note",
+                    "computedAt"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tile not ported yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/persons": {
+      "get": {
+        "summary": "Persons catalog: members, playing guests or Freecroco players (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "member",
+                "guest",
+                "freecroco"
+              ],
+              "default": "member"
+            },
+            "required": false,
+            "name": "kind",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "required": false,
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "true"
+            },
+            "required": false,
+            "name": "hideInternal",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "newest",
+                "oldest"
+              ],
+              "default": "newest"
+            },
+            "required": false,
+            "name": "sort",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "nullable": true,
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            },
+            "required": false,
+            "name": "offset",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page plus the total count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "number"
+                    },
+                    "persons": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "member",
+                              "guest",
+                              "freecroco"
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "email": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "country": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "firstSeen": {
+                            "type": "string"
+                          },
+                          "lastSeen": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "lastSeenIsDay": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "id",
+                          "name",
+                          "email",
+                          "country",
+                          "firstSeen",
+                          "lastSeen",
+                          "lastSeenIsDay"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "total",
+                    "persons"
                   ]
                 }
               }

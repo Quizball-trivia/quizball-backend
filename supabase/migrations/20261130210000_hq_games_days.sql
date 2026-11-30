@@ -34,7 +34,13 @@ DECLARE
   v_days integer := LEAST(GREATEST(p_days, 1), 90);
   v_today date := (now() AT TIME ZONE 'Asia/Tbilisi')::date;
   v_first date := v_today - (LEAST(GREATEST(p_days, 1), 90) - 1);
+  v_rollup boolean;
 BEGIN
+  -- The rollup answers only when it covers the window and yesterday is final; otherwise (first minutes after the
+  -- deploy, or a caller that did not refresh it) the raw count below answers, as it did before.
+  SELECT coalesce(st.computed_from <= v_first AND st.complete_through >= v_today - 1, false) INTO v_rollup
+    FROM hq.games_rollup_state st WHERE st.id;
+  v_rollup := coalesce(v_rollup, false);
   PERFORM hq.ensure_activity_days(LEAST(v_first, v_today - 29));
   PERFORM hq.assert_activity_covered(LEAST(v_first, v_today - 29));
   RETURN (
@@ -53,12 +59,27 @@ BEGIN
        WHERE ad.day >= LEAST(v_first, v_today - 29)
          AND (ad.user_id IS NULL OR ru.id IS NOT NULL)
     ),
-    -- Matches with a real registered player, per Tbilisi day and mode, from the hq.games_days rollup (the
-    -- backend refreshes it before calling this; see admin-stats gamesPerDay). Same rule and buckets as before.
+    -- Matches with a real registered player, per Tbilisi day and mode: from the hq.games_days rollup (the backend
+    -- refreshes it before calling this; see admin-stats gamesPerDay), else from the raw tables. Same rule and buckets.
     human_matches AS (
       SELECT g.day, g.mode, g.games AS n
         FROM hq.games_days g
-       WHERE g.day >= v_first AND g.mode IN ('grid', 'party_quiz', 'auction', 'ranked', 'friendly')
+       WHERE v_rollup AND g.day >= v_first AND g.mode IN ('grid', 'party_quiz', 'auction', 'ranked', 'friendly')
+      UNION ALL
+      SELECT (m.started_at AT TIME ZONE 'Asia/Tbilisi')::date,
+             CASE
+               WHEN m.game_variant = 'football_grid' THEN 'grid'
+               WHEN m.game_variant = 'friendly_party_quiz' THEN 'party_quiz'
+               WHEN m.mode = 'auction' THEN 'auction'
+               WHEN m.mode = 'ranked' THEN 'ranked'
+               ELSE 'friendly'
+             END,
+             1
+        FROM public.matches m
+       WHERE NOT v_rollup AND NOT m.is_dev
+         AND m.started_at >= (v_first::timestamp AT TIME ZONE 'Asia/Tbilisi')
+         AND EXISTS (SELECT 1 FROM public.match_players mp JOIN real_users ru ON ru.id = mp.user_id
+                      WHERE mp.match_id = m.id)
     ),
     days AS (SELECT generate_series(v_first, v_today, interval '1 day')::date AS day),
     new_by_day AS (

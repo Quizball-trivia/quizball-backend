@@ -403,10 +403,12 @@ export const showPacks = {
       if (refusal) throw new ConflictError(refusal);
       if (!row.questions[index]) throw new ValidationError('That question is not in the pack.');
       // A pack that was approved goes back to waiting for a person. Until it is approved again the show keeps the
-      // version loaded earlier, so there is no point changing it once the show has begun.
+      // version loaded earlier, so there is no point changing it once the show has begun. The row lock is the one the
+      // host's Start holds: a swap that meets a Start waits for it and is then refused.
       const [event] = await tx<Array<{ status: string; started: boolean }>>`
         SELECT status, qualifier_starts_at IS NOT NULL AS started FROM wl_tournaments
-        WHERE is_test = true AND config->>'event_slug' = ${SLUG} AND config->>'event_date' = ${row.event_date}`;
+        WHERE is_test = true AND config->>'event_slug' = ${SLUG} AND config->>'event_date' = ${row.event_date}
+        FOR UPDATE`;
       if (event?.started) throw new ConflictError('That show has already started; its questions can no longer change.');
       if (event && ['completed', 'cancelled', 'voided'].includes(event.status)) throw new ConflictError(`That show is ${event.status}; its questions can no longer change.`);
       const replaced = await replaceQuestions(tx, row, [index], 'person');

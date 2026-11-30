@@ -105,8 +105,10 @@ export const engineering = {
   async setStatus(id: string, status: EngTaskStatus, by: string) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [before] = await tx<Array<{ status: EngTaskStatus; number: number }>>`SELECT status, number FROM harness.eng_tasks WHERE id = ${id} FOR UPDATE`;
+      const [before] = await tx<Array<{ status: EngTaskStatus; number: number; status_by: string | null }>>`SELECT status, number, status_by FROM harness.eng_tasks WHERE id = ${id} FOR UPDATE`;
       if (!before) throw new NotFoundError('That task no longer exists.');
+      // Two people pressed "I am doing it": the second is told, so the same thing is not built twice.
+      if (status === 'doing' && before.status === 'doing' && before.status_by !== by) throw new ConflictError(`${before.status_by ?? 'Someone else'} already took this task.`);
       if (before.status !== status) {
         // Back on the list, it is nobody's.
         await tx`UPDATE harness.eng_tasks SET status = ${status}, status_by = ${status === 'open' ? null : by}, updated_at = now() WHERE id = ${id}`;

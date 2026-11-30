@@ -55,9 +55,9 @@ const daily = (key: string, name: string, what: string, route: string, opts: { p
 
 export const GAMES: readonly GameDef[] = [
   // ── the match ──
-  { key: 'ranked', name: 'Ranked match', group: 'match', what: 'The main 1v1 football quiz match: two halves of questions, goals for right answers, penalties on a draw.', route: '/game', preview: { kind: 'demo', slug: 'match' }, modes: ['ranked'], state: on },
-  { key: 'friendly', name: 'Friendly match', group: 'match', what: 'The same match against a friend, with no ranking points.', route: '/play/friend', preview: { kind: 'demo', slug: 'match' }, modes: ['friendly'], state: on },
-  { key: 'zone-match', name: 'Ranked 2.0 (zone match)', group: 'match', what: 'The next version of the match, played over zones of the pitch. In beta.', route: '/ranked2', preview: null, modes: ['room_zone_match'], state: () => (roomOff('zone_match') ? 'off' : 'beta') },
+  { key: 'ranked', name: 'Kickoff', group: 'match', what: 'The main 1v1 football quiz match: two halves of questions, goals for right answers, penalties on a draw.', route: '/game', preview: { kind: 'demo', slug: 'match' }, modes: ['ranked'], state: on },
+  { key: 'friendly', name: 'Friendly Kickoff', group: 'match', what: 'The same match against a friend, with no ranking points.', route: '/play/friend', preview: { kind: 'demo', slug: 'match' }, modes: ['friendly'], state: on },
+  { key: 'zone-match', name: 'Kickoff 2.0 (zone match)', group: 'match', what: 'The next version of Kickoff, played over zones of the pitch. In beta.', route: '/ranked2', preview: null, modes: ['room_zone_match'], state: () => (roomOff('zone_match') ? 'off' : 'beta') },
   { key: 'football-grid', name: 'Football Tic Tac Toe', group: 'match', what: 'A 3×3 grid: name a player who fits both the row and the column, three in a row wins.', route: '/tic-tac-toe', preview: { kind: 'demo', slug: 'mini-football-grid' }, modes: ['grid'],
     // Playable when its boards are on and there is a way in: the queue or a friend lobby.
     state: () => flag(config.FOOTBALL_GRID_CONTENT_ENABLED && (config.FOOTBALL_GRID_QUEUE_ENABLED || config.FOOTBALL_GRID_LOBBY_ENABLED)) },
@@ -99,7 +99,7 @@ export const GAMES: readonly GameDef[] = [
   { key: 'weekend-league', name: 'Weekend League', group: 'live', what: 'The weekend tournament with qualifiers and a final. Paused for now.', route: '/weekend-league', preview: { kind: 'demo', slug: 'weekend-league' }, modes: ['weekend_league'], state: () => (config.WL_PAUSED ? 'paused' : 'on') },
 
   // ── partners ──
-  { key: 'partner-games', name: 'Partner games (Freecroco)', group: 'partner', what: 'Twelve games built for the partner’s own site: ranked, countdown, true or false, pick’em, career path, higher or lower and more.', route: null, preview: null, state: on },
+  { key: 'partner-games', name: 'Partner games (Freecroco)', group: 'partner', what: 'Twelve games built for the partner’s own site: Kickoff, countdown, true or false, pick’em, career path, higher or lower and more.', route: null, preview: null, state: on },
 ];
 
 /** A count over the last 7 whole days and over the 7 before. */

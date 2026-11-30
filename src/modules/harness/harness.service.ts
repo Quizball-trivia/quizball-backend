@@ -444,9 +444,9 @@ export const harnessService = {
   async proposalGoLive(id: string, userId: string | null | undefined) {
     const me = await steeringMember(userId, 'put categories live');
     const r = await harnessRepo.proposalGoLive(id, who(me));
-    if (r === 'missing_mcq') throw new ConflictError('Ranked needs more ready multiple-choice questions in this category first. Wait for the agents to finish the starter set.');
+    if (r === 'missing_mcq') throw new ConflictError('Kickoff needs more ready multiple-choice questions in this category first. Wait for the agents to finish the starter set.');
     if (r === 'missing_special')
-      throw new ConflictError('Ranked needs at least one put-in-order and one clue-chain question in this category first. Add them under Questions.');
+      throw new ConflictError('Kickoff needs at least one put-in-order and one clue-chain question in this category first. Add them under Questions.');
     if (!r) throw new ConflictError('This category is already live or was dropped.');
     return { id, status: 'live' };
   },

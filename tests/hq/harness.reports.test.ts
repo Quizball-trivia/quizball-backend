@@ -17,7 +17,7 @@ const analytics = (n = 90) =>
     generatedAt: '2026-11-27T06:00:00Z', days: n, series: series(n),
     actives: { dau: 213, wau: 10616, mau: 40934 }, totals: { registeredUsers: 25167 },
     modes: [{ mode: 'ranked', matches: 9000, share: 0.4 }, { mode: 'daily', matches: 6000, share: 0.27 }],
-    modesByDay: [], modeLabels: { ranked: 'Ranked', daily: 'Daily games' },
+    modesByDay: [], modeLabels: { ranked: 'Kickoff', daily: 'Daily games' },
     countries: Array.from({ length: 12 }, (_, i) => ({ country: `C${i}`, players: 1000 - i, registered: 500 - i })),
     countriesTotalPlayers: 11000, countriesTotalRegistered: 5000,
     // Oldest first, as the source hands them over: 16 weekly cohorts ending with the week of 23 Nov.
@@ -26,7 +26,7 @@ const analytics = (n = 90) =>
 const games = {
   generatedAt: '2026-11-27T06:00:00Z',
   games: [
-    { key: 'ranked', name: 'Ranked match', group: 'match', what: '', state: 'on', route: null, preview: null, stats: { started: null, finished: null, played: { now: 9450, before: 10800 } } },
+    { key: 'ranked', name: 'Kickoff', group: 'match', what: '', state: 'on', route: null, preview: null, stats: { started: null, finished: null, played: { now: 9450, before: 10800 } } },
     { key: 'pistas', name: 'Football Clues', group: 'daily', what: '', state: 'on', route: null, preview: null, stats: { started: { now: 956, before: 1103 }, finished: { now: 278, before: 295 }, played: null } },
     { key: 'old', name: 'Road to Goal', group: 'solo', what: '', state: 'retired', route: null, preview: null, stats: { started: null, finished: null, played: { now: 0, before: 3 } } },
   ],
@@ -68,10 +68,10 @@ describe('reports', () => {
     expect(growth.last7DaysAgainstThe7Before.now.newPlayers).toBe(140);
     // Only games players can play; a daily game by players, the others by games played.
     expect(growth.games).toEqual([
-      { name: 'Ranked match', kind: 'match', played: { now: 9450, before: 10800 } },
+      { name: 'Kickoff', kind: 'match', played: { now: 9450, before: 10800 } },
       { name: 'Football Clues', kind: 'daily', playersStarted: { now: 956, before: 1103 }, playersFinished: { now: 278, before: 295 } },
     ]);
-    expect(growth.shareOfGamesByMode[0]).toEqual({ mode: 'Ranked', share: 0.4 });
+    expect(growth.shareOfGamesByMode[0]).toEqual({ mode: 'Kickoff', share: 0.4 });
     expect(REPORT_AGENTS[0]!.title('2026-11-27')).toBe('Growth read, week to 2026-11-27');
     expect(REPORT_AGENTS[2]!.title('2026-11-27')).toBe('Investor update draft, November 2026');
     const update = REPORT_AGENTS[2]!.input(s) as Record<string, any>;
@@ -80,7 +80,7 @@ describe('reports', () => {
     const scout = REPORT_AGENTS[3]!.input(s) as Record<string, any>;
     // The Game Scout sees every playable game with what it is, the ones switched off, and what was already asked for.
     const gameScout = REPORT_AGENTS[1]!.input(s) as Record<string, any>;
-    expect(gameScout.games.map((g: any) => g.name)).toEqual(['Ranked match', 'Football Clues']);
+    expect(gameScout.games.map((g: any) => g.name)).toEqual(['Kickoff', 'Football Clues']);
     expect(gameScout.games[1]).toMatchObject({ kind: 'daily', whatItIs: '', playersStarted: { now: 956, before: 1103 } });
     expect(gameScout.switchedOff).toEqual([{ name: 'Road to Goal', state: 'retired' }]);
     expect(gameScout.changesAlreadyAskedFor).toEqual([{ game: 'Football Clues', title: 'More players should finish the day' }]);

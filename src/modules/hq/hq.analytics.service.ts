@@ -13,8 +13,8 @@ import type { Analytics, PosthogAnalytics } from './hq.schemas.js';
 
 /** Friendly names for the game keys admin-stats buckets games into. */
 export const MODE_LABELS: Record<string, string> = {
-  ranked: 'Ranked',
-  friendly: 'Friendly',
+  ranked: 'Kickoff',
+  friendly: 'Friendly Kickoff',
   grid: 'Football Grid',
   party_quiz: 'Party Quiz',
   auction: 'Auction',

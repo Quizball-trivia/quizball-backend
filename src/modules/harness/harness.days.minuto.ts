@@ -308,6 +308,25 @@ export function daysNeed(days: number, easyAvailable: number, perDay: Record<Dif
   return { easy: need.easy - short, medium: need.medium + short, hard: need.hard };
 }
 
+/**
+ * Pure: `want` cut to the room left under the open-round limit (`room` = the limit minus every round on its way), in the
+ * same proportions; places freed by rounding go to whoever was cut most.
+ */
+export function capToRoom(want: Record<Difficulty, number>, room: number): Record<Difficulty, number> {
+  const total = DIFFICULTIES.reduce((n, d) => n + want[d], 0);
+  const left = Math.max(0, Math.floor(room));
+  if (total <= left) return { ...want };
+  const out = { easy: 0, medium: 0, hard: 0 };
+  for (const d of DIFFICULTIES) out[d] = Math.floor((want[d] * left) / total);
+  let spare = left - DIFFICULTIES.reduce((n, d) => n + out[d], 0);
+  while (spare > 0) {
+    const d = [...DIFFICULTIES].sort((a, b) => (want[b] - out[b]) - (want[a] - out[a]))[0]!;
+    out[d]++;
+    spare--;
+  }
+  return out;
+}
+
 /** Pure: how many goals of each difficulty the enabled pool lacks against its minimum. */
 export function poolShort(enabled: Partial<Record<Difficulty, number>>, min: Partial<Record<Difficulty, number>>): Record<Difficulty, number> {
   const out = { easy: 0, medium: 0, hard: 0 };

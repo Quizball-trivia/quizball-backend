@@ -7,7 +7,7 @@ import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
-  candidatesLeft, daysNeed, goalLine, minutoDay, minutoPoolTopUp, minuteText, MINUTO_PER_DAY, MINUTO_POOL_MIN, planCandidates, poolCounts, poolShort, possibleDays, type GoalRow,
+  candidatesLeft, capToRoom, daysNeed, goalLine, minutoDay, minutoPoolTopUp, minuteText, MINUTO_PER_DAY, MINUTO_POOL_MIN, planCandidates, poolCounts, poolShort, possibleDays, type GoalRow,
 } from './harness.days.minuto.js';
 import { dailyRunway } from './harness.runway.js';
 
@@ -464,7 +464,8 @@ async function order(game: DayGame, by: string): Promise<number> {
     const want = minutoDays && missing > 0
       ? roundsToOrder(1, open, maxOpen, minutoDays, poolNeed)
       : roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay, poolNeed);
-    if (game === 'minuto') return orderGoals(tx, want, short, ahead, by);
+    // Each difficulty's share is rounded up on its own: the total is held to the room left under the limit.
+    if (game === 'minuto') return orderGoals(tx, capToRoom(want, maxOpen - (open.easy + open.medium + open.hard)), short, ahead, by);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
     // Everyone a new round may not be about: stored answers, duel pool players, and every round planned before

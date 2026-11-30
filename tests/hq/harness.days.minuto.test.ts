@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { candidateItem, checkedOf, inventedGoal, keyOf, localizedOf, type Tier } from './minuto-hq.fixtures.js';
 
-const { minutoGoal, pickMinutoDay, searchMinutoDay, daysNeed, poolShort, possibleDays, parseCandidates, goalLine, withSubstitutes, MINUTO_PATTERN, MINUTO_PER_DAY, MINUTO_POOL_MIN } = await import('../../src/modules/harness/harness.days.minuto.js');
+const { minutoGoal, pickMinutoDay, searchMinutoDay, daysNeed, capToRoom, poolShort, possibleDays, parseCandidates, goalLine, withSubstitutes, MINUTO_PATTERN, MINUTO_PER_DAY, MINUTO_POOL_MIN } = await import('../../src/modules/harness/harness.days.minuto.js');
 const { roundsToOrder } = await import('../../src/modules/harness/harness.days.js');
 const { parseDayFile } = await import('../../src/modules/minuto/minuto.seed.js');
 const { dayNumber } = await import('../../src/modules/minuto/minuto.days.js');
@@ -108,6 +108,21 @@ describe('day builder: Minuto', () => {
     expect(found.picks!.slice(0, 4).map((p) => p.age)).toEqual([2, 3, 4, 5]);
     // No day at all is a plain "no", not a stopped search.
     expect(searchMinutoDay(usable(goals.slice(0, 17)))).toEqual({ picks: null, exhausted: false });
+  });
+
+  it('never orders past the open-round limit, however the shares round', () => {
+    // Three days missing, no easy goals left, the pool one medium short, room for 40.
+    const need = daysNeed(3, 0);
+    const extra = { easy: 0, medium: 1, hard: 0 };
+    const first = capToRoom(roundsToOrder(1, { easy: 0, medium: 0, hard: 0 }, 40, need, extra), 40);
+    expect(first).toEqual({ easy: 0, medium: 25, hard: 5 });
+    const second = roundsToOrder(1, first, 40, need, extra);
+    // Rounded up on their own, the shares would take 41 places.
+    expect(second.medium + second.hard + 30).toBeGreaterThan(40);
+    const capped = capToRoom(second, 40 - 30);
+    expect(capped.easy + capped.medium + capped.hard).toBe(10);
+    expect(capToRoom({ easy: 2, medium: 2, hard: 1 }, 40)).toEqual({ easy: 2, medium: 2, hard: 1 });
+    expect(capToRoom({ easy: 2, medium: 2, hard: 1 }, -3)).toEqual({ easy: 0, medium: 0, hard: 0 });
   });
 
   it('gives the easy places easy goals cannot fill to medium goals, and only those', () => {

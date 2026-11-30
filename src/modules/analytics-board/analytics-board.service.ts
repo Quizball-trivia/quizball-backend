@@ -19,9 +19,8 @@ import { tableDerbyTiles } from './tiles/table-derby.js';
 const TILES = new Map<string, TileDef>([...activeUsersTiles, ...freecrocoTiles, ...journeysTiles, ...matchesTiles, ...playersTiles, ...monitoringTiles, ...eventsMiscTiles, ...extraDbTiles, ...tableDerbyTiles, ...seoTiles].map((t) => [t.id, t]));
 
 const CACHE_MS = 5 * 60_000;
-const cache = new Map<string, { at: number; day: string; value: Promise<TileResult> }>();
-/** A Refresh joins a computation already running for the tile instead of queueing another. */
-const inFlight = new Set<string>();
+// pending: a Refresh joins a computation already running for the tile instead of queueing another.
+const cache = new Map<string, { at: number; day: string; value: Promise<TileResult>; pending: boolean }>();
 
 let warnedNoInternal = false;
 
@@ -72,11 +71,12 @@ export const analyticsBoardService = {
     const hit = cache.get(id);
     // A result from before Georgia midnight answers "today" for the wrong day.
     const day = georgiaToday();
-    if (hit && hit.day === day && (inFlight.has(id) || (!fresh && Date.now() - hit.at < CACHE_MS))) return hit.value;
+    if (hit && hit.day === day && (hit.pending || (!fresh && Date.now() - hit.at < CACHE_MS))) return hit.value;
     const value = compute(def);
-    cache.set(id, { at: Date.now(), day, value });
-    inFlight.add(id);
-    value.catch(() => cache.delete(id)).finally(() => inFlight.delete(id));
+    const entry = { at: Date.now(), day, value, pending: true };
+    cache.set(id, entry);
+    // Settle only this entry: a calculation from before midnight must not clear the one that replaced it.
+    value.then(() => { entry.pending = false; }, () => { if (cache.get(id) === entry) cache.delete(id); });
     return value;
   },
 

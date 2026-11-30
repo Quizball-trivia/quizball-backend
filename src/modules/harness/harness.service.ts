@@ -3,16 +3,33 @@ import { AuthorizationError, ConflictError, NotFoundError, ValidationError } fro
 import { ttlCache } from '../hq/hq.cache.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo } from './harness.repo.js';
+import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
 import { dailyRunway } from './harness.runway.js';
+import { gameChanges } from './harness.game-changes.js';
+import { ideas, ideaView } from './harness.ideas.js';
+import { engineering, type EngTaskOrigin, type EngTaskStatus } from './harness.engineering.js';
+import { reports } from './harness.reports.js';
+import { buildingConnected, gameBuilds } from './harness.game-builds.js';
+import { feedbackInbox } from './harness.feedback.js';
+import { dayBuilder } from './harness.days.js';
+import { showPacks } from './harness.show.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
+  ideaActionSchema,
+  isCalendarDate,
+  MARKETS,
+  MARKET_NAMES,
   type CreateEventBody,
+  type CreateIdeaBody,
+  type MarketOrAll,
+  type CreateGameChangeBody,
   type CreateProposalBody,
   type CreateRequestBody,
   type ItemActionBody,
   type PolicyKeyParam,
   type SetSteeringBody,
+  type SwapShowQuestionBody,
   type UpdateHarnessSettingsBody,
 } from './harness.schemas.js';
 
@@ -36,19 +53,18 @@ async function steeringMember(userId: string | null | undefined, what: string): 
   if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError(`Only active team members can ${what}.`);
   return me;
 }
-/** A real YYYY-MM-DD day: 2026-02-30 is not one, though Date.parse would roll it into March. */
-const isCalendarDate = (d: string) => {
-  const t = Date.parse(`${d}T00:00:00Z`);
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d;
-};
 /** An Assistant proposal as the CMS shows it: the raw action plus one line in plain words. */
 function describeAction(raw: unknown, catName: (id: string | null) => string | null) {
-  const parsed = askActionSchema.safeParse(raw);
+  const parsed = ideaActionSchema.safeParse(raw);
   if (!parsed.success) return { valid: false, summary: 'An action that could not be read', action: raw };
   const a = parsed.data;
   const cat = (id: string | null) => (id ? (catName(id) as string) : 'every category');
   const summary =
-    a.type === 'priority'
+    a.type === 'category'
+      ? `Start a new category: ${a.name} (${a.target} questions first, hidden from players until you put it live)`
+      : a.type === 'engineering'
+      ? `Put a task on the Engineering list: ${a.title} (built by hand by the engineers; no agent builds it and it has no date)`
+      : a.type === 'priority'
       ? `${a.priority === 'boost' ? 'Boost' : a.priority === 'hold' ? 'Hold' : 'Set to normal'}: ${cat(a.categoryId)}`
       : a.type === 'direction'
         ? a.text
@@ -77,7 +93,7 @@ const issuesView = (v: unknown) =>
 export const harnessService = {
   async overview() {
     const cap = await harnessRepo.classicCap();
-    const [settings, accounts, agents, health, stages, jobs, runs, events, policies, today, steering, live7d, liveToday, needsYou, recentLive, requests, activeCategories, contentEvents, proposals, asks, runway] = await Promise.all([
+    const [settings, accounts, agents, health, stages, jobs, runs, events, policies, today, steering, live7d, liveToday, needsYou, recentLive, requests, activeCategories, contentEvents, proposals, asks, runway, show, queue] = await Promise.all([
       harnessRepo.settings(),
       harnessRepo.accounts(),
       harnessRepo.agents(),
@@ -99,7 +115,14 @@ export const harnessService = {
       harnessRepo.proposals(),
       harnessRepo.asks(),
       runwayCache.get('daily', () => dailyRunway()),
+      showPacks.state(),
+      harnessRepo.queueNow(),
     ]);
+    // After the batch above, not inside it: the database lets only so many reads of one request wait at once
+    // (12 running, 12 queued), and that batch is already close to it.
+    const [markets, ideaRows, scouting] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting()]);
+    const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
+    const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
     const rate = new Map(live7d.map((r) => [r.category_id, num(r.n)]));
     const ids = new Set<string>(health.map((h) => h.category_id));
@@ -110,6 +133,12 @@ export const harnessService = {
       for (const x of Array.isArray(a.actions) ? a.actions : []) {
         const p = askActionSchema.safeParse(x);
         if (!p.success) continue;
+        for (const c of p.data.type === 'event' ? p.data.categoryIds : p.data.categoryId ? [p.data.categoryId] : []) ids.add(c);
+      }
+    for (const i of ideaRows)
+      for (const x of Array.isArray(i.actions) ? i.actions : []) {
+        const p = ideaActionSchema.safeParse(x);
+        if (!p.success || p.data.type === 'category' || p.data.type === 'engineering') continue;
         for (const c of p.data.type === 'event' ? p.data.categoryIds : p.data.categoryId ? [p.data.categoryId] : []) ids.add(c);
       }
     // Every active category is named, so Ask HQ proposals for any of them read right.
@@ -129,6 +158,10 @@ export const harnessService = {
       priority: (steer.get(h.category_id)?.priority ?? 'normal') as 'boost' | 'normal' | 'hold',
       direction: steer.get(h.category_id)?.direction ?? '',
       liveLast7d: rate.get(h.category_id) ?? 0,
+      /** Its home market; 'all' = for all markets. Players in the home market are offered it more often. */
+      market: marketOf.get(h.category_id) ?? 'all',
+      /** true = only players in the home market are offered it. */
+      marketOnly: marketOnly.has(h.category_id),
     }));
     const directionPolicy = policies.find((p) => p.key === 'content.direction');
     return {
@@ -142,9 +175,16 @@ export const harnessService = {
       today: { runs: num(today?.runs), costCents: num(today?.cost_cents), failed: num(today?.failed), live: liveToday },
       /** Days of content left per daily game, shortest first. */
       runway,
+      /** The next ორშაბათობა show night and the pack prepared for it. */
+      show,
       direction: typeof directionPolicy?.value === 'string' ? directionPolicy.value : '',
       /** Every active category, for ordering questions (also ones with no ranked play yet). */
-      allCategories: activeCategories.map((c) => ({ id: c.id, name: c.name })),
+      allCategories: activeCategories.map((c) => ({ id: c.id, name: c.name, market: marketOf.get(c.id) ?? 'all', marketOnly: marketOnly.has(c.id) })),
+      /** The game's markets. A player's market comes from their country. */
+      markets: MARKETS.map((m) => ({ key: m, name: MARKET_NAMES[m] })),
+      ideas: ideaRows.map((r) => ideaView(r, (x) => describeAction(x, catName))),
+      /** Set while the Market Scout is looking for ideas. */
+      scouting,
       contentEvents: contentEvents.map((e) => ({
         id: e.id,
         title: e.title,
@@ -154,6 +194,7 @@ export const harnessService = {
         perCategory: e.per_category,
         difficulty: e.difficulty,
         status: e.status,
+        market: e.market as MarketOrAll,
         createdBy: e.created_by,
         live: num(e.live),
         working: num(e.working),
@@ -165,6 +206,7 @@ export const harnessService = {
         why: p.why,
         target: p.target,
         status: p.status,
+        market: (p.category_id ? marketOf.get(p.category_id) : undefined) ?? 'all',
         proposedBy: p.proposed_by,
         inGame: p.is_active === true,
         live: num(p.live),
@@ -214,6 +256,7 @@ export const harnessService = {
         deadline: r.deadline,
         requestedBy: r.requested_by,
         status: r.status,
+        market: (r.category_id ? marketOf.get(r.category_id) : undefined) ?? 'all',
         live: num(r.live),
         working: num(r.working),
         dropped: num(r.dropped),
@@ -239,7 +282,19 @@ export const harnessService = {
         blockedUntil: iso(a.blocked_until),
         windows: a.windows,
         lastError: a.last_error,
+        /** Runs this seat takes at once, and how many it is running now. */
+        maxParallel: a.max_parallel,
+        running: num(a.running),
+        runsToday: num(a.runs_today),
       })),
+      /** The queue right now, so the page can say why agents are quiet. */
+      queue: {
+        running: accounts.reduce((n, a) => n + num(a.running), 0),
+        ready: num(queue.ready),
+        waiting: num(queue.waiting),
+        nextAt: iso(queue.next_at),
+        dailyLimitReached: num(queue.claims_today) >= settings.daily_run_limit,
+      },
       agents: agents.map((a) => ({
         slug: a.slug,
         name: a.name,
@@ -250,6 +305,9 @@ export const harnessService = {
         effort: a.effort,
         primaryAccount: a.primary_account,
         fallbackAccounts: a.fallback_accounts,
+        /** A second AI the agent overflows to when its own seats are busy or at their limit. */
+        altProvider: a.alt_provider,
+        altModel: a.alt_model,
         status: a.status,
         runsToday: num(a.runs_today),
         costCentsToday: num(a.cost_cents_today),
@@ -309,8 +367,23 @@ export const harnessService = {
   async setSteering(categoryId: string, body: SetSteeringBody, userId: string | null | undefined) {
     const me = await steeringMember(userId, 'steer the content');
     if (!(await harnessRepo.categoryExists(categoryId))) throw new NotFoundError('Category not found');
+    let scope: { market: MarketOrAll; marketOnly: boolean } | undefined;
+    if (body.market !== undefined || body.marketOnly !== undefined) {
+      const set = await harnessRepo.setCategoryMarket(categoryId, { market: body.market, only: body.marketOnly });
+      if (!set) throw new ValidationError('Pick a market first: a category for all markets cannot be market-only', { field: 'marketOnly' });
+      const market = (set.market ?? 'all') as MarketOrAll;
+      const marketOnly = set.market_only;
+      // The match pools cache each category's market fields.
+      invalidateCategoryCache();
+      // The activity line is a courtesy: the change is saved, so a failed note must not fail the request or stop the rest of it.
+      await harnessRepo
+        .note('steering', `${who(me)} set a category's market: ${market === 'all' ? 'all markets' : `${MARKET_NAMES[market]}${marketOnly ? ' only' : ' (home market)'}`}`)
+        .catch(() => undefined);
+      scope = { market, marketOnly };
+    }
+    if (body.priority === undefined && body.direction === undefined) return { categoryId, ...scope };
     const row = await harnessRepo.setSteering(categoryId, body, who(me));
-    return { categoryId: row.category_id, priority: row.priority, direction: row.direction, updatedAt: iso(row.updated_at) };
+    return { categoryId: row.category_id, priority: row.priority, direction: row.direction, ...scope, updatedAt: iso(row.updated_at) };
   },
 
   async setDirection(direction: string, userId: string | null | undefined) {
@@ -350,7 +423,7 @@ export const harnessService = {
     return { id: await this.placeEvent(body, who(me)) };
   },
 
-  async placeEvent(body: CreateEventBody, by: string) {
+  async placeEvent(body: Omit<CreateEventBody, 'market'> & { market?: MarketOrAll }, by: string) {
     if (!isCalendarDate(body.happensOn)) throw new ValidationError('Invalid date', { field: 'happensOn' });
     const unique = [...new Set(body.categoryIds)];
     for (const c of unique) if (!(await harnessRepo.categoryExists(c))) throw new NotFoundError('Category not found');
@@ -389,6 +462,93 @@ export const harnessService = {
     return { id: await harnessRepo.createAsk(message, who(me)) };
   },
 
+  /** Changes to games: anyone on the team may ask for one; reading is open to every admin. */
+  gameChanges: () => gameChanges.list(),
+  /** Whether HQ can build at all (it needs access to GitHub). */
+  buildingConnected,
+  async buildGameChange(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'build a change');
+    return gameBuilds.build(id, who(me));
+  },
+  async mergeGameChange(id: string, seen: Record<string, string>, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'approve a change');
+    return gameBuilds.merge(id, seen, who(me));
+  },
+  async discardGameChange(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'drop a change');
+    return gameBuilds.discard(id, who(me));
+  },
+  async createGameChange(body: CreateGameChangeBody, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'ask for a change to a game');
+    return gameChanges.create(body, who(me));
+  },
+  async replanGameChange(id: string, request: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'change a request');
+    return gameChanges.replan(id, request, who(me));
+  },
+  async cancelGameChange(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'cancel a change');
+    return gameChanges.cancel(id, who(me));
+  },
+
+  /** Reports by the desk agents: anyone on the team may ask for one or put one away; reading is open to every admin. */
+  reports: () => reports.list(),
+  async createReport(agent: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'ask an agent for a report');
+    return reports.create(agent, who(me));
+  },
+  async archiveReport(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'put a report away');
+    return reports.archive(id, who(me));
+  },
+
+  /** The Day Builder: where each daily game it builds stands. Reading is open to every admin; starting a round now is for the team. */
+  days: () => dayBuilder.status(),
+  dayRounds: (game: string) => dayBuilder.rounds(game),
+  async buildDays(game: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'start the Day Builder');
+    return dayBuilder.build(game, who(me));
+  },
+
+  /** What players wrote to us. Reading is open to every admin; asking for a fresh read or for past emails is for the team. */
+  feedback: () => feedbackInbox.list(),
+  async readFeedback(userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'ask for a feedback recap');
+    return feedbackInbox.read(who(me));
+  },
+  async importFeedbackEmails(userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'bring in past feedback emails');
+    return feedbackInbox.importPastEmails(who(me));
+  },
+
+  // The show actions answer with what was done, not with a fresh read: a change that was saved is never reported
+  // as failed because the read after it failed (the CMS refreshes by itself).
+  async swapShowQuestion(id: string, body: SwapShowQuestionBody, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'change the show pack');
+    await showPacks.swap(id, body.index, body.seen, who(me));
+    return { id, status: 'changed' };
+  },
+
+  /** Sends the changed questions to the checker. */
+  async checkShowPack(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'change the show pack');
+    const sent = await showPacks.check(id, who(me));
+    return { id, status: 'checking', sent };
+  },
+
+  /** Builds the pack again from scratch. */
+  async newShowPack(id: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'change the show pack');
+    await showPacks.rebuild(id, who(me));
+    return { id, status: 'checking' };
+  },
+
+  async approveShowPack(id: string, seen: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'approve the show pack');
+    await showPacks.approve(id, seen, who(me));
+    return { id, status: 'approved' };
+  },
+
   async dismissAsk(id: string, userId: string | null | undefined) {
     await steeringMember(userId, 'ask HQ');
     if (!(await harnessRepo.dismissAsk(id))) throw new ConflictError('This answer was already applied or dismissed.');
@@ -404,11 +564,29 @@ export const harnessService = {
     const claimed = await harnessRepo.claimAsk(id, who(me));
     if (!claimed) throw new ConflictError('This answer was already applied or dismissed.');
     const actions = Array.isArray(claimed.actions) ? claimed.actions : [];
+    const results = await this.applyActions(actions, indexes, userId, me, 'all');
+    await harnessRepo.recordAskApplied(id, results);
+    return { id, results };
+  },
+
+  /** Runs the chosen actions one by one through the same checks as the buttons. One that fails does not stop the rest. */
+  async applyActions(
+    actions: unknown[],
+    indexes: number[],
+    userId: string | null | undefined,
+    me: Member,
+    market: MarketOrAll,
+    /** Called after every action with the results so far, so what was done is on record even if the rest never runs. */
+    onStep?: (results: Array<{ index: number; ok: boolean; error?: string }>) => Promise<void>,
+    /** The idea these actions belong to, for a task that goes to the engineers. */
+    idea?: EngTaskOrigin,
+  ) {
     const results: Array<{ index: number; ok: boolean; error?: string }> = [];
     for (const index of [...new Set(indexes)].sort((a, b) => a - b)) {
-      const parsed = askActionSchema.safeParse(actions[index]);
+      const parsed = ideaActionSchema.safeParse(actions[index]);
       if (!parsed.success) {
         results.push({ index, ok: false, error: 'not a valid action' });
+        await onStep?.(results);
         continue;
       }
       const a = parsed.data;
@@ -419,13 +597,66 @@ export const harnessService = {
           else await this.setDirection(a.text, userId);
         } else if (a.type === 'order')
           await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId);
-        else await this.placeEvent(a, who(me));
+        else if (a.type === 'category') await harnessRepo.createProposal({ name: a.name, why: a.why, target: a.target, market, by: who(me) });
+        else if (a.type === 'engineering') await engineering.create({ title: a.title, what: a.what, brief: a.prompt, by: who(me) }, idea);
+        else await this.placeEvent({ ...a, market }, who(me));
         results.push({ index, ok: true });
       } catch (e) {
         results.push({ index, ok: false, error: e instanceof Error ? e.message.slice(0, 200) : 'failed' });
       }
+      await onStep?.(results);
     }
-    await harnessRepo.recordAskApplied(id, results);
-    return { id, results };
+    return results;
+  },
+
+  // ── ideas ──
+
+  async createIdea(body: CreateIdeaBody, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'send ideas');
+    return ideas.create(body, who(me));
+  },
+
+  async scoutIdeas(market: MarketOrAll, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'ask the scout for ideas');
+    return (await ideas.scout(market, who(me)))!;
+  },
+
+  /** Accepting does everything the idea proposes; the idea is claimed first, so it happens once. */
+  async acceptIdea(id: string, userId: string | null | undefined, edits?: unknown[]) {
+    const me = await steeringMember(userId, 'accept ideas');
+    const claimed = await ideas.claim(id, who(me), edits);
+    if (!claimed) throw new ConflictError('This idea was already accepted or refused, or its plan is not ready yet.');
+    const actions = Array.isArray(claimed.actions) ? claimed.actions : [];
+    // Recorded step by step: if the server stops halfway, the idea shows which steps were done and which were not,
+    // and nothing is ever run a second time (an accepted idea cannot be accepted again).
+    const results = await this.applyActions(actions, actions.map((_, i) => i), userId, me, claimed.market, (soFar) => ideas.recordApplied(id, soFar), {
+      ideaId: id,
+      number: claimed.number,
+      // A person's idea is their own words; an agent's is its title and its reason.
+      text: claimed.source === 'person' ? claimed.detail : [claimed.title, claimed.detail].filter(Boolean).join('\n'),
+      by: claimed.source === 'person' ? claimed.created_by : null,
+    });
+    // The log line is a courtesy: the idea is accepted and recorded whether or not it is written.
+    try {
+      await harnessRepo.note('idea', `Idea ${claimed.number} accepted${edits ? ' with changes' : ''} by ${who(me)}`);
+    } catch {
+      // Not written: nothing depends on it.
+    }
+    return { id, status: 'accepted', results };
+  },
+
+  // ── engineering tasks ──
+
+  engineering: () => engineering.list(),
+
+  async setEngTask(id: string, status: EngTaskStatus, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'update engineering tasks');
+    return engineering.setStatus(id, status, who(me));
+  },
+
+  async refuseIdea(id: string, reason: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'refuse ideas');
+    if (!(await ideas.refuse(id, reason, who(me)))) throw new ConflictError('This idea was already accepted or refused.');
+    return { id, status: 'refused' };
   },
 };

@@ -323,7 +323,10 @@ function schedule(): void {
 
 /** Callers skip their own pre-work (user lookups) when the queue could not take the event anyway. */
 export function analyticsQueueHasRoom(): boolean {
-  return !stopped && queue.length < MAX_QUEUE;
+  if (stopped) return false;
+  if (queue.length < MAX_QUEUE) return true;
+  countOverflow(1);
+  return false;
 }
 
 export function analyticsEventsEnabled(): boolean {

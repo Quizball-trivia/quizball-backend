@@ -280,7 +280,7 @@ export const freecrocoTiles: TileDef[] = [
     id: '12691741', // Freecroco players per game, by day (last 14 days)
     async run(tx) {
       const t = georgiaToday();
-      const f = addDays(t, -14);
+      const f = addDays(t, -13);
       const rows = await tx<Long[]>`
         SELECT to_char(p.partner_day, 'YYYY-MM-DD') AS day, p.game_id AS key, count(DISTINCT p.player_id)::int AS n
           FROM partner_plays p WHERE ${fc(tx, 'p')} AND p.partner_day BETWEEN ${f}::date AND ${t}::date

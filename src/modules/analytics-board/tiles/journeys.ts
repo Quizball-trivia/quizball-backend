@@ -217,7 +217,9 @@ export const journeysTiles: TileDef[] = [
       const f = last31();
       return tx`
         WITH x AS (
-          SELECT (j.linked_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*)::int AS n
+          -- Several guest browsers can link to the same member on one day: count the member once.
+          SELECT (j.linked_at AT TIME ZONE 'Asia/Tbilisi')::date AS day,
+                 count(DISTINCT coalesce(j.linked_user_id::text, j.guest_id::text))::int AS n
             FROM guest_journeys j LEFT JOIN users u ON u.id = j.linked_user_id
            WHERE j.link_type = 'existing_member' AND ${range(tx, 'j.linked_at', f, t)}
              AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))

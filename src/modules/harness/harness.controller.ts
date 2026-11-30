@@ -1,7 +1,17 @@
 import type { Request, Response } from 'express';
+import { gamesHub } from './harness.games.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
+  CreateGameChangeBody,
+  AcceptIdeaBody,
+  CreateIdeaBody,
+  RefuseIdeaBody,
+  SetEngTaskBody,
+  ScoutIdeasBody,
+  CreateReportBody,
+  ReplanGameChangeBody,
+  ApproveShowPackBody,
   BriefParam,
   CreateAskBody,
   CreateEventBody,
@@ -13,14 +23,91 @@ import type {
   ItemParam,
   PolicyKeyParam,
   SetDirectionBody,
+  MergeGameChangeBody,
   SetPolicyBody,
   SetSteeringBody,
+  SwapShowQuestionBody,
   UpdateHarnessSettingsBody,
 } from './harness.schemas.js';
 
 const userId = (req: Request) => req.user?.id ?? null;
 
 export const harnessController = {
+  /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
+  async games(_req: Request, res: Response): Promise<void> {
+    res.json(await gamesHub.overview());
+  },
+  async gameChanges(_req: Request, res: Response): Promise<void> {
+    res.json({ items: await harnessService.gameChanges(), building: { connected: harnessService.buildingConnected() } });
+  },
+  async createGameChange(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await harnessService.createGameChange(req.validated.body as CreateGameChangeBody, userId(req)));
+  },
+  async replanGameChange(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.replanGameChange((req.validated.params as IdParam).id, (req.validated.body as ReplanGameChangeBody).request, userId(req)));
+  },
+  async cancelGameChange(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.cancelGameChange((req.validated.params as IdParam).id, userId(req)));
+  },
+
+  /** Reports written by the desk agents (Growth Analyst, Investor Scout, ...). */
+  async reports(_req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.reports());
+  },
+  async createReport(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await harnessService.createReport((req.validated.body as CreateReportBody).agent, userId(req)));
+  },
+  async archiveReport(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.archiveReport((req.validated.params as IdParam).id, userId(req)));
+  },
+  /** The Day Builder: days ahead and rounds on their way, per daily game. */
+  async days(_req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.days());
+  },
+  async dayRounds(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.dayRounds((req.validated.params as { game: string }).game));
+  },
+  async buildDays(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.buildDays((req.validated.params as { game: string }).game, userId(req)));
+  },
+  /** What players wrote to us, with the Feedback Reader's recap. */
+  async feedback(_req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.feedback());
+  },
+  async readFeedback(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.readFeedback(userId(req)));
+  },
+  async importFeedbackEmails(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.importFeedbackEmails(userId(req)));
+  },
+  async createIdea(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await harnessService.createIdea(req.validated.body as CreateIdeaBody, userId(req)));
+  },
+  async scoutIdeas(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.scoutIdeas((req.validated.body as ScoutIdeasBody).market, userId(req)));
+  },
+  async acceptIdea(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.acceptIdea((req.validated.params as IdParam).id, userId(req), (req.validated.body as AcceptIdeaBody | undefined)?.actions));
+  },
+  async refuseIdea(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.refuseIdea((req.validated.params as IdParam).id, (req.validated.body as RefuseIdeaBody).reason, userId(req)));
+  },
+  /** Work on the game that the engineers build by hand. */
+  async engineering(_req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.engineering());
+  },
+  async setEngTask(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.setEngTask((req.validated.params as IdParam).id, (req.validated.body as SetEngTaskBody).status, userId(req)));
+  },
+  async buildGameChange(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.buildGameChange((req.validated.params as IdParam).id, userId(req)));
+  },
+  async mergeGameChange(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.mergeGameChange((req.validated.params as IdParam).id, (req.validated.body as MergeGameChangeBody).seen, userId(req)));
+  },
+  async discardGameChange(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.discardGameChange((req.validated.params as IdParam).id, userId(req)));
+  },
   async overview(_req: Request, res: Response): Promise<void> {
     res.json(await harnessService.overview());
   },
@@ -69,6 +156,18 @@ export const harnessController = {
   },
   async applyAsk(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.applyAsk((req.validated.params as IdParam).id, (req.validated.body as ApplyAskBody).indexes, userId(req)));
+  },
+  async swapShowQuestion(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.swapShowQuestion((req.validated.params as IdParam).id, req.validated.body as SwapShowQuestionBody, userId(req)));
+  },
+  async checkShowPack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.checkShowPack((req.validated.params as IdParam).id, userId(req)));
+  },
+  async newShowPack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.newShowPack((req.validated.params as IdParam).id, userId(req)));
+  },
+  async approveShowPack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.approveShowPack((req.validated.params as IdParam).id, (req.validated.body as ApproveShowPackBody).seen, userId(req)));
   },
   async dismissAsk(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.dismissAsk((req.validated.params as IdParam).id, userId(req)));

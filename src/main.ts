@@ -8,6 +8,7 @@ import { startRegisteredMemberCountWorker, stopRegisteredMemberCountWorker } fro
 import { startAudienceWorker, stopAudienceWorker } from './modules/audience/index.js';
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
+import { startGameBuildLoop, startReportsLoop, startShowPackLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop } from './modules/harness/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
@@ -105,6 +106,9 @@ startAudienceWorker();
 // Idle until TD_STATS_DATABASE_URL is set: Table Derby's player counts into partner_daily_stats.
 startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
+startShowPackLoop();
+startReportsLoop();
+startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
 startQuizBoardSweeper();
@@ -202,6 +206,9 @@ const shutdown = async (signal: string) => {
   // Stop responder ticks immediately (server.close waits for open connections,
   // during which the interval could still fire) and drain the in-flight tick
   // before the DB pool closes so a mid-tick accept never hits a closing pool.
+  stopShowPackLoop();
+  stopReportsLoop();
+  stopGameBuildLoop();
   const responderStopped = Promise.all([
     stopAiFriendResponder(),
     stopGuestSweeper(),

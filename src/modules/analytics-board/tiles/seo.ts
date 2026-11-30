@@ -190,7 +190,7 @@ const prop = (tx: Tx, key: string, value: string) => tx`e.props->>${key} = ${val
 const propSet = (tx: Tx, key: string) => tx`e.props->>${key} IS NOT NULL`;
 /** A numeric property; PostHog ignores non-numeric values in math and numeric filters. */
 const num = (tx: Tx, key: string) =>
-  tx`(CASE WHEN e.props->>${key} ~ '^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN (e.props->>${key})::float8 END)`;
+  tx`(CASE WHEN e.props->>${key} ~ '^-?[0-9]{1,15}(\\.[0-9]{1,15})?$' THEN (e.props->>${key})::float8 END)`;
 
 const prodHuman = (tx: Tx) => and(tx, prodHost(tx), regular(tx));
 const campaign = (tx: Tx) => and(tx, prodHost(tx), prop(tx, 'quiz_type', 'campaign'));

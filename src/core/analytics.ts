@@ -1,8 +1,16 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { PostHog } from 'posthog-node';
 import { logger } from './logger.js';
 import { sql } from '../db/index.js';
 import { DISABLED_ANALYTICS_EVENTS } from './analytics/disabled-events.js';
+import {
+  analyticsEventsEnabled,
+  analyticsQueueHasRoom,
+  buildServerEventRow,
+  enqueueAnalyticsEvent,
+  isFirstPartyEvent,
+  stopAnalyticsEvents,
+} from './analytics/first-party.js';
 import { parseClientPlatform, type ClientPlatform } from './client-platform.js';
 import {
   campaignAttributionProperties,
@@ -155,9 +163,10 @@ export function trackEvent(
     occurredAt?: string | Date;
   },
 ): void {
-  if (DISABLED_ANALYTICS_EVENTS.has(eventName)) return;
-  const client = getPostHogClient();
-  if (!client) return;
+  const client = DISABLED_ANALYTICS_EVENTS.has(eventName) ? null : getPostHogClient();
+  // The first-party mirror has its own allowlist: some events PostHog no longer receives are kept here.
+  const mirror = isFirstPartyEvent(eventName) && analyticsEventsEnabled() && analyticsQueueHasRoom();
+  if (!client && !mirror) return;
 
   // Stamp the time the event actually occurred (now), BEFORE the async AI
   // lookup — otherwise a slow DB lookup would skew $timestamp later.
@@ -177,27 +186,65 @@ export function trackEvent(
       const audience = aiCache.get(distinctId);
       const fresh = audience && audience.expiresAt > Date.now() ? audience : null;
       const accessType = fresh?.accessType ?? 'unknown';
-      client.capture({
-        distinctId,
-        event: eventName,
-        ...(delivery?.uuid ? { uuid: delivery.uuid } : {}),
-        timestamp: occurredAt,
-        properties: {
-          ...properties,
-          access_type: accessType,
-          ...(fresh?.partnerSlug ? { partner_slug: fresh.partnerSlug } : {}),
-          // Server SDK captures identified events by default. Guest/unknown
-          // gameplay must remain measurable without creating a PostHog person.
-          ...(accessType === 'member' ? {} : { $process_person_profile: false }),
-          event_source: 'server',
-          $timestamp: occurredAt.toISOString(),
-          environment: process.env.NODE_ENV || 'development',
-        },
-      });
+      const serverProperties = {
+        access_type: accessType,
+        ...(fresh?.partnerSlug ? { partner_slug: fresh.partnerSlug } : {}),
+      };
+      if (client) {
+        try {
+          client.capture({
+            distinctId,
+            event: eventName,
+            ...(delivery?.uuid ? { uuid: delivery.uuid } : {}),
+            timestamp: occurredAt,
+            properties: {
+              ...properties,
+              ...serverProperties,
+              // Server SDK captures identified events by default. Guest/unknown
+              // gameplay must remain measurable without creating a PostHog person.
+              ...(accessType === 'member' ? {} : { $process_person_profile: false }),
+              event_source: 'server',
+              $timestamp: occurredAt.toISOString(),
+              environment: process.env.NODE_ENV || 'development',
+            },
+          });
+        } catch (error) {
+          logger.error({ error }, 'Failed to track PostHog event');
+        }
+      }
+      if (mirror) {
+        enqueueAnalyticsEvent(buildServerEventRow({
+          id: delivery?.uuid && isUuid(delivery.uuid) ? delivery.uuid : randomUUID(),
+          event: eventName,
+          distinctId,
+          userId: isUuid(distinctId) && fresh && fresh.accessType !== 'unknown' ? distinctId.toLowerCase() : null,
+          occurredAt,
+          properties: {
+            ...properties,
+            ...serverProperties,
+            event_source: 'server',
+            environment: process.env.NODE_ENV || 'development',
+          },
+        }));
+      }
     } catch (error) {
-      logger.error({ error }, 'Failed to track PostHog event');
+      logger.error({ error }, 'Failed to track analytics event');
     }
   });
+}
+
+/**
+ * Shutdown, before the DB pool closes: let deferred trackEvent calls (behind the
+ * AI lookup) reach the first-party queue, then drain it.
+ */
+export async function shutdownAnalyticsEvents(): Promise<void> {
+  if (pendingAnalytics.size > 0) {
+    await Promise.race([
+      Promise.allSettled([...pendingAnalytics]),
+      new Promise((resolve) => setTimeout(resolve, 2_000).unref()),
+    ]);
+  }
+  await stopAnalyticsEvents();
 }
 
 /**

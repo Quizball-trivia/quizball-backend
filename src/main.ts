@@ -58,7 +58,7 @@ import {
 import { DbWatchdog } from './db/watchdog.js';
 import { initSocketServer, stopPartnerRankedRealtime } from './realtime/socket-server.js';
 import { closeRedisClients } from './realtime/redis.js';
-import { shutdownPostHog } from './core/analytics.js';
+import { shutdownAnalyticsEvents, shutdownPostHog } from './core/analytics.js';
 import { startAiFriendResponder, stopAiFriendResponder } from './modules/friends/ai-friend-responder.service.js';
 import {
   startBotChallengeResponder,
@@ -239,8 +239,8 @@ const shutdown = async (signal: string) => {
   io.close();
   server.close(async () => {
     await responderStopped;
-    // Requests are done: drain the content-gap buffer (bounded) and let a running sweep finish, before the pool closes.
-    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper()]);
+    // Requests are done: drain the content-gap and analytics-event buffers (bounded) and let a running sweep finish, before the pool closes.
+    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), shutdownAnalyticsEvents()]);
     const results = await Promise.allSettled([
       closeRedisClients(),
       shutdownPostHog(),

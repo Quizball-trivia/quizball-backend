@@ -14,6 +14,7 @@ import { isNicknameAllowed } from '../moderation/text-moderation.js';
 import { sha256Hex, type PartnerConfig } from './partner-config.js';
 import { PartnerError } from './partner-errors.js';
 import { emitPartnerPlayerBlocked, type PartnerPlayerBlockedEvent } from './partner-events.js';
+import { isSupportedIsoCountryCode } from '../../core/country.js';
 import { partnerBegin, recordPartnerEvent } from './partner-analytics.js';
 import {
   ACCESS_TTL_S,
@@ -287,10 +288,11 @@ async function accessFor(
 
 /**
  * Fills a partner player's country from the redeem request (see redeemBodySchema.country). Only an empty country is
- * filled; callers run it after answering, so it never delays the game. 'XX' (unknown) and Vercel's T1 (Tor) are skipped.
+ * filled; callers run it after answering, so it never delays the game.
  */
 export async function recordPartnerPlayerCountry(config: PartnerConfig, playerId: string, country: string | null | undefined): Promise<void> {
-  if (!country || !/^[A-Z]{2}$/.test(country) || country === 'XX') return;
+  // Only codes users.country accepts (its ISO check constraint); XX (unknown) and made-up codes are skipped.
+  if (!country || !isSupportedIsoCountryCode(country)) return;
   await sql`
     UPDATE users u SET country = ${country}
       FROM partner_players p

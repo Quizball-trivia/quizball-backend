@@ -32,6 +32,7 @@ describe('partner player country', () => {
     await recordPartnerPlayerCountry(config, PLAYER, 'XXL');
     await recordPartnerPlayerCountry(config, PLAYER, 'ge');
     await recordPartnerPlayerCountry(config, PLAYER, 'XX');
+    await recordPartnerPlayerCountry(config, PLAYER, 'ZZ');
     await recordPartnerPlayerCountry(config, PLAYER, undefined);
     expect(db.queries).toHaveLength(0);
   });

@@ -69,7 +69,7 @@ describe('Weekend League games', () => {
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
     // ორშაბათობა show nights are test tournaments but real play, counted as their own mode.
     expect(q).toContain("SELECT wg.at, wg.mode FROM ( SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode FROM wl_answers a");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     // never one row per answer any more
     expect(q).not.toMatch(/SELECT a\.created_at, 'weekend_league' FROM wl_answers/);
@@ -84,7 +84,7 @@ describe('WL test tournaments are not player activity', () => {
     await run();
     const q = db.queries.at(-1)!;
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
-    expect(wl.slice(0, 200)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
+    expect(wl.slice(0, 300)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
   });
 });
 
@@ -142,7 +142,7 @@ describe('registered timeline: Weekend League per game, duels', () => {
     const q = db.queries.at(-1)!;
     const wl = q.slice(q.indexOf('SELECT min(a.created_at), CASE'), q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
     expect(wl).toContain("SELECT min(a.created_at), CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
     expect(wl).toContain('WHERE a.user_id = $');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     expect(q).toContain("SELECT dm.started_at, 'duel'");

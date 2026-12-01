@@ -70,16 +70,19 @@ describe('personRepo', () => {
     expect(d!.mergedInto).toBe(MEMBER);
   });
 
-  it('never scans a retired guest account twice (as an account and as a browser)', async () => {
+  it('never takes a browser slot with a retired guest account (it is already an account scan)', async () => {
     const RETIRED = '00000000-0000-4000-8000-0000000000cc';
     const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
       : t.includes('FROM users WHERE id') ? [{ id: MEMBER }]
       : t.includes('FROM guest_journeys WHERE linked_user_id') ? [{ guest_id: GUEST, guest_user_id: null }]
-      : t.includes('FROM audience.guest_accounts') ? [{ user_id: RETIRED }]
-      : t.includes("event = '$identify'") ? [{ anon: RETIRED.toUpperCase() }] : []));
+      : t.includes('FROM audience.guest_accounts') ? [{ user_id: RETIRED }] : []));
     await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 10 });
-    expect(queries.filter((q) => q.startsWith('e.user_id = ?::uuid'))).toHaveLength(2);
-    expect(queries.some((q) => q.includes('e.distinct_id = ?'))).toBe(false);
+    // Accounts are resolved first and excluded inside the browser query, before its 50-browser limit.
+    const accounts = queries.findIndex((q) => q.includes('FROM audience.guest_accounts'));
+    const browsers = queries.findIndex((q) => q.includes("event = '$identify'"));
+    expect(accounts).toBeGreaterThanOrEqual(0);
+    expect(browsers).toBeGreaterThan(accounts);
+    expect(queries[browsers]).toContain('lower(m.anon) <> ALL(?::text[])');
   });
 
   it('keeps browsers another account also signed in from out of the history', async () => {

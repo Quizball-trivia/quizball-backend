@@ -165,7 +165,7 @@ function gamesInRange(range: PlayRange) {
       SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode
       FROM wl_answers a
       JOIN real_users ru ON ru.id = a.user_id
-      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
+      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
       WHERE ${inRangeWidened('a.created_at', range)}
       GROUP BY a.tournament_id, a.game_index
     ) wg
@@ -234,7 +234,7 @@ const PLAY_IDENTITIES = (interval: string) => sql`
   UNION ALL
   SELECT 'u:' || a.user_id, a.created_at
   FROM wl_answers a JOIN real_users ru ON ru.id = a.user_id
-  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
+  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
   WHERE a.created_at > now() - ${interval}::interval
   UNION ALL
   SELECT 'u:' || dp.user_id, dm.started_at
@@ -591,7 +591,7 @@ export const adminPersonsRepo = {
           'tournament_id', a.tournament_id, 'game', a.game_index,
           'answers', count(*), 'correct', count(*) FILTER (WHERE a.correct), 'points', sum(a.points))
         FROM wl_answers a
-        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
+        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
         WHERE a.user_id = ${userId}
         GROUP BY a.tournament_id, a.game_index
         UNION ALL

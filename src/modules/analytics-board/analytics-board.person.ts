@@ -132,12 +132,14 @@ async function resolve(tx: Tx, p: PersonParams, tracked: boolean): Promise<Ident
        ORDER BY created_at DESC, guest_id LIMIT ${MAX_JOURNEYS + 1}`;
     const kept = journeys.slice(0, MAX_JOURNEYS);
     const browsers = tracked ? await linkedBrowsers(tx, p.id) : { aliases: [], more: false };
+    const userIds = [p.id, ...(await guestAccounts(tx, kept)).filter((x) => x !== p.id)];
     return {
       kind: 'registered',
-      userIds: [p.id, ...(await guestAccounts(tx, kept)).filter((x) => x !== p.id)],
+      userIds,
       idents: [`u:${p.id}`, ...kept.map((j) => `g:${j.guest_id}`)],
       guestIds: kept.map((j) => j.guest_id),
-      aliases: browsers.aliases,
+      // A retired guest account (users row gone, still in audience.guest_accounts) is already an account scan.
+      aliases: browsers.aliases.filter((a) => !userIds.includes(a.toLowerCase())),
       truncated: journeys.length > MAX_JOURNEYS || browsers.more,
     };
   }
@@ -301,9 +303,9 @@ type Edge = {
 async function webProfile(tx: Tx, who: Identity) {
   // Lifetime web counts read only this person's index ranges (account ids, linked browsers); web rows only.
   const counts = identityScans(tx, who, (where) => tx`
-    SELECT e.event, e.session_id, e.ts FROM analytics.events e WHERE ${where} AND e.source = 'web'`);
+    SELECT e.id, e.event, e.session_id, e.ts FROM analytics.events e WHERE ${where} AND e.source = 'web'`);
   const [w] = await tx<{ pageviews: number; sessions: number; last: Date | null }[]>`
-    SELECT count(*) FILTER (WHERE event = '$pageview')::int AS pageviews, count(DISTINCT session_id)::int AS sessions,
+    SELECT count(DISTINCT id) FILTER (WHERE event = '$pageview')::int AS pageviews, count(DISTINCT session_id)::int AS sessions,
            max(ts) AS last
       FROM (${unionAll(tx, counts)}) x`;
   const edge = async (dir: 'ASC' | 'DESC') => {

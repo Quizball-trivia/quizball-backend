@@ -16806,9 +16806,6 @@
                             "type": "boolean"
                           },
                           {
-                            "nullable": true
-                          },
-                          {
                             "type": "array",
                             "items": {
                               "type": "object",
@@ -16895,9 +16892,6 @@
                           },
                           {
                             "nullable": true
-                          },
-                          {
-                            "nullable": true
                           }
                         ]
                       }
@@ -16946,6 +16940,16 @@
           },
           "404": {
             "description": "No such person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid kind, id or cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -17079,9 +17083,6 @@
                                 },
                                 {
                                   "nullable": true
-                                },
-                                {
-                                  "nullable": true
                                 }
                               ]
                             }
@@ -17141,6 +17142,16 @@
           },
           "404": {
             "description": "No such person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid kind, id or cursor",
             "content": {
               "application/json": {
                 "schema": {

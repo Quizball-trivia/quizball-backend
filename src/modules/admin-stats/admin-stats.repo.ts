@@ -161,8 +161,8 @@ function gamesInRange(range: PlayRange) {
     -- lasts minutes, so scanning one extra day back finds it), then filtered by
     -- that time: a game crossing midnight counts on exactly one day, whatever
     -- window is asked for.
-    SELECT wg.at, 'weekend_league' FROM (
-      SELECT min(a.created_at) AS at
+    SELECT wg.at, wg.mode FROM (
+      SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode
       FROM wl_answers a
       JOIN real_users ru ON ru.id = a.user_id
       JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
@@ -268,8 +268,15 @@ const GAMES_ROLLUP_MAX_DAYS = 400;
 // midnight under the day it started) are always caught; days after complete_through are recounted on every refresh.
 const GAMES_FINAL_LAG_DAYS = 2;
 const GAMES_LOCK = 'hq.games_days';
+// Bumped when the games query changes what it counts; a rollup written under an older version is recounted from
+// GAMES_RECOUNT_FROM once, by this code, so a replica still running the old query can never leave old counts final.
+// 2: ორშაბათობა show games (from the first show night).
+const GAMES_ROLLUP_VERSION = 2;
+const GAMES_RECOUNT_FROM = '2026-11-23';
 
-interface GamesRollupState { computed_from: string | null; complete_through: string | null; fresh: boolean; recent: boolean }
+interface GamesRollupState {
+  computed_from: string | null; complete_through: string | null; fresh: boolean; recent: boolean; version: number;
+}
 type GamesRollup = 'ready' | 'stale' | 'unavailable';
 
 async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollupState> {
@@ -278,20 +285,20 @@ async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollup
   const [st] = lock
     ? await tx<GamesRollupState[]>`
         SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
-               refreshed_at > now() - ${recent}::interval AS recent
+               refreshed_at > now() - ${recent}::interval AS recent, version
           FROM hq.games_rollup_state WHERE id FOR UPDATE`
     : await tx<GamesRollupState[]>`
         SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
-               refreshed_at > now() - ${recent}::interval AS recent
+               refreshed_at > now() - ${recent}::interval AS recent, version
           FROM hq.games_rollup_state WHERE id`;
   return {
     computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null,
-    fresh: st?.fresh === true, recent: st?.recent === true,
+    fresh: st?.fresh === true, recent: st?.recent === true, version: Number(st?.version ?? 1),
   };
 }
 
 function gamesCovered(st: GamesRollupState, from: string, today: string): boolean {
-  return st.computed_from !== null && st.computed_from <= from
+  return st.version >= GAMES_ROLLUP_VERSION && st.computed_from !== null && st.computed_from <= from
     && st.complete_through !== null && st.complete_through >= addDays(today, -GAMES_FINAL_LAG_DAYS);
 }
 
@@ -327,11 +334,14 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
         UPDATE hq.games_rollup_state
            SET computed_from = LEAST(coalesce(computed_from, ${start}::date), ${start}::date),
                complete_through = GREATEST(coalesce(complete_through, ${finalThrough}::date), ${finalThrough}::date),
-               refreshed_at = now()
+               refreshed_at = now(), version = ${GAMES_ROLLUP_VERSION}
          WHERE id`;
     };
     if (st.computed_from === null) {
       await recountLatest(maxDay(from, chunkFloor));
+    } else if (st.version < GAMES_ROLLUP_VERSION) {
+      // Counted under an older query: recount the days it changes, through today, then mark the new version.
+      await recountLatest(maxDay(st.computed_from, GAMES_RECOUNT_FROM));
     } else if (!gamesCovered(st, st.computed_from, today) || !st.fresh) {
       const start = maxDay(st.complete_through === null ? finalThrough : addDays(st.complete_through, 1), st.computed_from);
       if (start < chunkFloor) {
@@ -585,7 +595,7 @@ export const adminPersonsRepo = {
         ${dailyRunTimeline('user_id', userId)}
         UNION ALL
         -- Weekend League: one entry per game played (non-test tournaments and ორშაბათობა shows), at its first answer.
-        SELECT min(a.created_at), 'weekend_league', jsonb_build_object(
+        SELECT min(a.created_at), CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END, jsonb_build_object(
           'tournament_id', a.tournament_id, 'game', a.game_index,
           'answers', count(*), 'correct', count(*) FILTER (WHERE a.correct), 'points', sum(a.points))
         FROM wl_answers a

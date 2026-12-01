@@ -2,6 +2,7 @@
 -- is_test tournaments. Same function as 20261114100000 with show answers counted; the show nights so far are re-rolled
 -- under the rollup lock its writers take.
 
+SET LOCAL lock_timeout = '5s';
 SELECT pg_advisory_xact_lock(hashtext('hq.activity_days'));
 
 CREATE OR REPLACE FUNCTION hq.activity_source_linked(p_from timestamptz, p_to timestamptz)
@@ -146,13 +147,9 @@ SELECT hq.refresh_activity_days(d, d)
   FROM (SELECT DISTINCT (a.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS d
           FROM public.wl_answers a JOIN public.wl_tournaments wt ON wt.id = a.tournament_id
          WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba') days
- WHERE d >= (SELECT min(day) FROM hq.activity_days);
+ WHERE d >= (SELECT computed_from FROM hq.activity_rollup_state WHERE id);
 
--- hq.games_days (HQ games per day, admin-stats gamesInRange) also skipped the shows, and days older than two are final.
--- Pull its finality back to the day before the first show night; the backend recounts from there with the new query.
-UPDATE hq.games_rollup_state
-   SET complete_through = LEAST(complete_through,
-         (SELECT min((a.created_at AT TIME ZONE 'Asia/Tbilisi')::date) - 1
-            FROM public.wl_answers a JOIN public.wl_tournaments wt ON wt.id = a.tournament_id
-           WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba'))
- WHERE id;
+-- hq.games_days (HQ games per day) also skipped the shows and its days older than two are final. The backend recounts it
+-- from the first show night when the stored version is older than its own (admin-stats.repo GAMES_ROLLUP_VERSION), so a
+-- replica still running the old query during the deploy can't leave old counts final. Existing rows are version 1.
+ALTER TABLE hq.games_rollup_state ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;

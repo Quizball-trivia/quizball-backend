@@ -34,7 +34,7 @@ const SCHEMA = `
   CREATE TABLE daily_challenge_completions (user_id uuid, completed_at timestamptz);
   CREATE TABLE guest_daily_completions (guest_id uuid, created_at timestamptz);
   CREATE TABLE guess_the_goal_sessions (user_id uuid, guest_id uuid, created_at timestamptz);
-  CREATE TABLE wl_tournaments (id uuid PRIMARY KEY, is_test boolean NOT NULL DEFAULT false);
+  CREATE TABLE wl_tournaments (id uuid PRIMARY KEY, is_test boolean NOT NULL DEFAULT false, config jsonb NOT NULL DEFAULT '{}');
   CREATE TABLE wl_answers (user_id uuid, tournament_id uuid, game_index int NOT NULL DEFAULT 0, created_at timestamptz);
   CREATE TABLE duel_matches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), started_at timestamptz);
   CREATE TABLE duel_participants (match_id uuid, user_id uuid);

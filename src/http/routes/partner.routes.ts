@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Router, type Request, type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { resolveTrustedClientIp } from '../client-ip.js';
+import { logger } from '../../core/logger.js';
 import {
   invalidInputError,
   parsePartnerInput,
@@ -16,6 +17,7 @@ import {
   initBodySchema,
   initSession,
   PARTNER_IDENTIFIER,
+  recordPartnerPlayerCountry,
   playerStatusBodySchema,
   redeemBodySchema,
   redeemSession,
@@ -127,8 +129,12 @@ v1.get('/status', ...partnerMachineAuth, async (_req, res) => {
 v1.post('/sessions/redeem', ...redeemLimiters, async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   const config = requirePartnerConfig();
-  const { token } = parsePartnerInput(redeemBodySchema, req.body);
-  res.json(await redeemSession(config, token));
+  const { token, country } = parsePartnerInput(redeemBodySchema, req.body);
+  const session = await redeemSession(config, token);
+  res.json(session);
+  // After answering: the country never delays or fails the launch.
+  void recordPartnerPlayerCountry(config, session.player.id, country)
+    .catch((err: unknown) => logger.warn({ err }, 'partner player country not recorded'));
 });
 
 v1.use(['/sessions/refresh', '/me', '/games'], playerLimiter);

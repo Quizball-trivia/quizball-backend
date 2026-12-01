@@ -14,6 +14,9 @@ export type Reaction = (typeof REACTIONS)[number];
 
 /** How many of his earlier sets he is shown, and HQ lists. */
 const EARLIER = 14;
+/** How many of the players' newest messages he is handed, and how much of each. */
+const FEEDBACK = 40;
+const FEEDBACK_CHARS = 400;
 
 interface Body {
   summary?: unknown;
@@ -74,7 +77,7 @@ async function sets(userId: string | null) {
 
 /** What only the comedian is handed, on top of the numbers every desk agent gets. */
 export async function comedianSources() {
-  const [{ name, notes, voice }, earlier, [runs], byAgent, [live], updates] = [
+  const [{ name, notes, voice }, earlier, [runs], byAgent, [live], updates, said, saidCounts] = [
     await policies(),
     await sets(null),
     // Yesterday in Tbilisi, whole: what the agents did.
@@ -105,6 +108,19 @@ export async function comedianSources() {
          AND e.created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
          AND e.created_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
        ORDER BY e.created_at DESC LIMIT 20`,
+    // What players wrote in the last 30 days, newest first: the words only, never who wrote them (as for the
+    // Feedback Reader, harness.feedback.ts). English where the reader translated it.
+    await sql<Array<{ category: string; game: string | null; rating: number | null; words: string; day: string }>>`
+      SELECT category, game, rating, left(coalesce(english, message), ${FEEDBACK_CHARS}) AS words,
+             to_char(received_at AT TIME ZONE 'Asia/Tbilisi', 'YYYY-MM-DD') AS day
+        FROM harness.feedback
+       WHERE received_at >= now() - interval '30 days'
+       ORDER BY received_at DESC LIMIT ${FEEDBACK}`,
+    await sql<Array<{ category: string; week: string; month: string }>>`
+      SELECT category, count(*) FILTER (WHERE received_at >= now() - interval '7 days') AS week, count(*) AS month
+        FROM harness.feedback
+       WHERE received_at >= now() - interval '30 days'
+       GROUP BY 1 ORDER BY count(*) DESC`,
   ] as const;
   return {
     stageName: name,
@@ -115,6 +131,11 @@ export async function comedianSources() {
     earlierSets: earlier.map((s) => ({ day: s.day, lines: s.lines, laughed: s.laughed, crickets: s.crickets })),
     // Game changes approved yesterday and merged into staging; the game is still its key here (harness.reports.ts gives it its name).
     updatesYesterday: updates.map((u) => ({ gameKey: u.game_key, title: u.title, state: 'approved, merged into staging, not yet with players' as const })),
+    // Bugs, complaints, ideas and ratings from players. `said` is the newest of them, not all: the counts are the whole.
+    playerFeedback: {
+      countsByKind: saidCounts.map((c) => ({ kind: c.category, last7Days: Number(c.week), last30Days: Number(c.month) })),
+      newest: said.map((f) => ({ day: f.day, kind: f.category, ...(f.game ? { game: f.game } : {}), ...(f.rating ? { stars: f.rating } : {}), words: f.words })),
+    },
     agentsYesterday: {
       runs: Number(runs?.runs ?? 0),
       failed: Number(runs?.failed ?? 0),

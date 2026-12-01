@@ -49,7 +49,7 @@ interface Sources {
   games: Games;
   /** Changes to games that are asked for and not finished, so nobody proposes them twice. */
   openChanges: Array<{ game: string; title: string }>;
-  /** What only the comedian is handed: his name, the owners' notes, his earlier sets, what the agents did yesterday. */
+  /** What only the comedian is handed: his name, the owners' notes, his earlier sets, what the agents did yesterday, the game changes approved yesterday and what players wrote. */
   comedian: ComedianSources;
 }
 
@@ -186,6 +186,7 @@ export const REPORT_AGENTS: ReportAgent[] = [
         shareOfGamesByMode: s.analytics.modes.slice(0, 8).map((m) => ({ mode: s.analytics.modeLabels[m.mode] ?? m.mode, share: m.share })),
         games: gamesTable(s.games),
         updatesYesterday: s.comedian.updatesYesterday.map((u) => ({ game: s.games.games.find((g) => g.key === u.gameKey)?.name ?? u.gameKey, title: u.title, state: u.state })),
+        playerFeedback: s.comedian.playerFeedback,
         agentsYesterday: s.comedian.agentsYesterday,
         earlierSets: s.comedian.earlierSets,
       };

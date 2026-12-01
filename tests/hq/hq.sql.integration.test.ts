@@ -44,7 +44,7 @@ CREATE TABLE public.game_feedback (id uuid DEFAULT gen_random_uuid(), user_id uu
   locale text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
 CREATE TABLE public.daily_challenge_completions (user_id uuid, challenge_type text, completed_at timestamptz, score int);
 CREATE TABLE public.guest_daily_completions (guest_id text, challenge_type text, completed_at timestamptz, created_at timestamptz);
-CREATE TABLE public.wl_tournaments (id uuid, is_test boolean DEFAULT false, starts_at timestamptz);
+CREATE TABLE public.wl_tournaments (id uuid, is_test boolean DEFAULT false, starts_at timestamptz, config jsonb NOT NULL DEFAULT '{}');
 CREATE TABLE public.wl_answers (tournament_id uuid, user_id uuid, answered_at timestamptz, created_at timestamptz);
 CREATE TABLE public.duel_matches (id uuid, started_at timestamptz, created_at timestamptz, game text);
 CREATE TABLE public.duel_participants (match_id uuid, user_id uuid);

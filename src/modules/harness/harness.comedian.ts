@@ -1,4 +1,6 @@
+import { config } from '../../core/config.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { withoutContacts } from './harness.feedback.js';
 
@@ -22,6 +24,57 @@ const FEEDBACK_CHARS = 400;
 interface Body {
   summary?: unknown;
   sections?: Array<{ heading?: unknown; points?: unknown }>;
+  /** His recording, once the worker has made it: where it is kept, and when in it each sentence begins. */
+  audio?: unknown;
+}
+
+/** When a sentence of the roast begins in its recording (seconds), and when he starts laughing after a punchline. */
+export interface VoiceMark {
+  at: number;
+  laughAt?: number;
+}
+
+/** Pure: a roast's recording as the worker saved it, or null when there is none or it is not well formed. */
+export function recordingOf(body: unknown): { path: string; beats: VoiceMark[] } | null {
+  const a = ((body ?? {}) as Body).audio as { path?: unknown; beats?: unknown } | null | undefined;
+  if (!a || typeof a.path !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.mp3$/i.test(a.path) || !Array.isArray(a.beats) || !a.beats.length) return null;
+  const beats: VoiceMark[] = [];
+  for (const b of a.beats as Array<{ at?: unknown; laughAt?: unknown }>) {
+    if (typeof b?.at !== 'number' || !Number.isFinite(b.at) || b.at < 0) return null;
+    // A laugh can only come after its sentence has begun; anything else is left out and the sentence stays.
+    beats.push(typeof b.laughAt === 'number' && Number.isFinite(b.laughAt) && b.laughAt >= b.at ? { at: b.at, laughAt: b.laughAt } : { at: b.at });
+  }
+  return { path: a.path, beats };
+}
+
+// The recordings are private (Supabase Storage, bucket made by the worker). The page gets a link that works for a few
+// hours; links are kept here while they still have an hour left, so reading the home page does not sign one each time.
+const VOICE_BUCKET = 'hq-comedian';
+const LINK_SECONDS = 6 * 3600;
+const links = new Map<string, { url: string; until: number }>();
+
+async function linkTo(path: string): Promise<string | null> {
+  const kept = links.get(path);
+  if (kept && kept.until - Date.now() > 3600_000) return kept.url;
+  if (!config.SUPABASE_URL || !config.SUPABASE_SERVICE_ROLE_KEY) return null;
+  try {
+    const base = config.SUPABASE_URL.replace(/\/$/, '');
+    const res = await fetch(`${base}/storage/v1/object/sign/${VOICE_BUCKET}/${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expiresIn: LINK_SECONDS }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const json = (await res.json().catch(() => null)) as { signedURL?: string } | null;
+    if (!res.ok || !json?.signedURL) throw new Error(`storage answered ${res.status}`);
+    const url = `${base}/storage/v1${json.signedURL}`;
+    links.set(path, { url, until: Date.now() + LINK_SECONDS * 1000 });
+    return url;
+  } catch (err) {
+    // A roast without its voice is still a roast: the page shows it silent.
+    logger.warn({ err, path }, 'comedian: no link to the recording');
+    return null;
+  }
 }
 
 /** Pure: the lines and the facts of a saved set, or null when the report is not a set (no lines). */
@@ -52,7 +105,7 @@ interface SetRow {
 export function setView(r: SetRow) {
   const parts = setParts(r.body);
   if (!parts) return null;
-  return { id: r.id, day: r.day, ...parts, laughed: Number(r.laughed), crickets: Number(r.crickets), laughedBy: r.laughed_by ?? [], cricketsBy: r.crickets_by ?? [], mine: r.mine };
+  return { id: r.id, day: r.day, ...parts, laughed: Number(r.laughed), crickets: Number(r.crickets), laughedBy: r.laughed_by ?? [], cricketsBy: r.crickets_by ?? [], mine: r.mine, recording: recordingOf(r.body) };
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -169,13 +222,20 @@ export const comedian = {
       await sql<Array<{ status: string; error: string | null }>>`SELECT status, error FROM harness.reports WHERE agent_slug = ${COMEDIAN} ORDER BY created_at DESC LIMIT 1`,
       await sets(userId),
     ] as const;
+    // Each roast that was recorded gets a link the page can play; the place it is kept stays here.
+    const voiced = await Promise.all(
+      items.map(async ({ recording, ...set }) => {
+        const url = recording ? await linkTo(recording.path) : null;
+        return { ...set, audio: recording && url ? { url, beats: recording.beats } : null };
+      }),
+    );
     return {
       name,
       // null: the agent is not set up on this server.
       status: agent ? (agent.status === 'active' ? ('on' as const) : ('paused' as const)) : null,
       writing: !!open,
       failed: last?.status === 'failed' ? (last.error ?? 'It did not work.') : null,
-      sets: items,
+      sets: voiced,
     };
   },
 

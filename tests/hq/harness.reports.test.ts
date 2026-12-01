@@ -3,7 +3,7 @@ import '../setup.js';
 
 const { windows, traction, periodStart, daysBefore, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
 const { createReportBodySchema, comedianReactionBodySchema, EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
-const { setParts, setView } = await import('../../src/modules/harness/harness.comedian.js');
+const { recordingOf, setParts, setView } = await import('../../src/modules/harness/harness.comedian.js');
 
 // Oldest first, ending today (27 Nov): the last row is the unfinished day.
 const series = (n: number) =>
@@ -160,6 +160,16 @@ describe('reports', () => {
     expect(setParts(null)).toBeNull();
     expect(setView({ id: 'r1', body, day: '2026-12-01', laughed: '3', crickets: 0, laughed_by: ['Nika', 'Tazi', 'Tato'], crickets_by: null, mine: 'laughed' })).toMatchObject({ id: 'r1', day: '2026-12-01', laughedBy: ['Nika', 'Tazi', 'Tato'], cricketsBy: [], lines: ['პირველი.', 'მეორე.'], laughed: 3, crickets: 0, mine: 'laughed' });
     expect(setView({ id: 'r2', body: {}, day: '2026-12-01', laughed: 0, crickets: 0, laughed_by: null, crickets_by: null, mine: null })).toBeNull();
+    // A roast that was recorded says where its recording is and when each sentence begins; anything malformed is no recording.
+    const audio = { path: '11111111-1111-4111-8111-111111111111.mp3', seconds: 9, beats: [{ at: 0 }, { at: 2.5, laughAt: 4 }] };
+    expect(recordingOf({ ...body, audio })).toEqual({ path: audio.path, beats: [{ at: 0 }, { at: 2.5, laughAt: 4 }] });
+    expect(setView({ id: 'r1', body: { ...body, audio }, day: '2026-12-01', laughed: 0, crickets: 0, laughed_by: null, crickets_by: null, mine: null })!.recording).toEqual({ path: audio.path, beats: audio.beats });
+    expect(recordingOf(body)).toBeNull();
+    expect(recordingOf({ audio: { ...audio, path: '../secrets.mp3' } })).toBeNull();
+    expect(recordingOf({ audio: { ...audio, beats: [] } })).toBeNull();
+    expect(recordingOf({ audio: { ...audio, path: `${'-'.repeat(36)}.mp3` } })).toBeNull();
+    expect(recordingOf({ audio: { ...audio, beats: [{ at: 3, laughAt: -1 }, { at: 5, laughAt: 4 }] } })!.beats).toEqual([{ at: 3 }, { at: 5 }]);
+    expect(recordingOf({ audio: { ...audio, beats: [{ at: 'soon' }] } })).toBeNull();
   });
 
   it('takes a mark on a set, or null to take it back, and the comedian\'s name and notes', () => {

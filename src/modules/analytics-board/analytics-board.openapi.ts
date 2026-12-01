@@ -19,7 +19,7 @@ const value = z.union([z.string().nullable(), z.number(), z.boolean()]);
 const personDetailSchema = z.object({
   kind: z.enum(['registered', 'guest']), id: z.string(), name: z.string().nullable(), email: z.string().nullable(),
   country: z.string().nullable(), avatarUrl: z.string().nullable(), createdAt: z.string().nullable(), distinctIds: z.array(z.string()),
-  linkedGuests: z.array(z.string()), identityTruncated: z.boolean(), tracked: z.boolean(),
+  linkedGuests: z.array(z.string()), identityTruncated: z.boolean(), mergedInto: z.string().nullable(), tracked: z.boolean(),
   stats: z.record(z.string(), z.union([value, z.array(z.object({ currency: z.string(), cents: z.number() }))])),
   games: z.array(z.object({ mode: z.string(), plays: z.number(), days: z.number(), lastDay: z.string() })),
   matchModes: z.array(z.object({ mode: z.string(), matches: z.number(), wins: z.number() })),

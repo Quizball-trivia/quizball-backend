@@ -45,6 +45,11 @@ export interface PersonDetail {
   linkedGuests: string[];
   /** True when the person has more linked journeys or browsers than one page reads, so totals are a lower bound. */
   identityTruncated: boolean;
+  /**
+   * Guest only: the member this guest became. Their play is counted under the member since the link, so the guest's
+   * own counters are not their history any more; the CMS opens the member instead.
+   */
+  mergedInto: string | null;
   /** False when our own event tracking can't be attributed here: web numbers are then unknown, not zero. */
   tracked: boolean;
   stats: {
@@ -405,6 +410,7 @@ async function registered(tx: Tx, id: string, who: Identity, tracked: boolean): 
     distinctIds: [...who.userIds, ...who.aliases],
     linkedGuests: who.guestIds,
     identityTruncated: who.truncated,
+    mergedInto: null,
     tracked,
     stats: {
       firstSeen: u!.created_day,
@@ -441,10 +447,15 @@ async function guest(tx: Tx, guestId: string, who: Identity): Promise<PersonDeta
     SELECT guest_id::text, created_at, to_char((created_at AT TIME ZONE 'Asia/Tbilisi')::date, 'YYYY-MM-DD') AS created_day,
            country, locale, first_play_at, first_mode, linked_user_id::text, linked_at, link_type, first_play_platform
       FROM guest_journeys WHERE guest_id = ${guestId}::uuid`;
+  const [member] = g!.linked_user_id ? await tx<{ id: string }[]>`
+    SELECT id::text FROM users
+     WHERE id = ${g!.linked_user_id}::uuid AND NOT is_guest AND NOT is_ai AND NOT is_seed AND NOT is_deleted
+       AND deleted_at IS NULL AND partner_slug IS NULL` : [];
   const { days, games, matchModes } = await playStats(tx, who);
   return {
     kind: 'guest',
     id: g!.guest_id,
+    mergedInto: member?.id ?? null,
     name: null,
     email: null,
     country: g!.country,

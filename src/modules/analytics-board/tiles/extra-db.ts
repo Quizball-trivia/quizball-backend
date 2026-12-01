@@ -413,7 +413,7 @@ export const extraDbTiles: TileDef[] = [
     note: 'Every ორშაბათობა show night, newest first, real people only (bots, staff, the host and deleted accounts '
       + 'left out). Joined = signed up for the night; played = answered at least one question. Returning = played an '
       + 'earlier show that ran (not cancelled); new accounts = joined and created in the 7 Georgia days up to the show. An upcoming show counts '
-      + 'sign-ups so far. The last row counts each person once over the nights that ran. Cancelled nights nobody joined are '
+      + 'sign-ups so far. The last row counts each person once over the nights that have taken place. Cancelled nights nobody joined are '
       + 'hidden.',
     async run(tx, ctx) {
       const rows = await tx<{
@@ -421,12 +421,14 @@ export const extraDbTiles: TileDef[] = [
       }[]>`
         WITH shows AS (
           SELECT DISTINCT ON (config->>'event_date') id, (config->>'event_date')::date AS show_date, status,
-                 status NOT IN ('cancelled', 'voided') AS ran, lower(config->>'host_email') AS host_email
+                 status NOT IN ('cancelled', 'voided') AS ran,
+                 status NOT IN ('cancelled', 'voided') AND status <> ALL(${[...SHOW_UPCOMING]}::text[]) AS started,
+                 lower(config->>'host_email') AS host_email
             FROM wl_tournaments
            WHERE config->>'event_slug' = ${SHOW_PACK_SLUGS[0]} AND pg_input_is_valid(config->>'event_date', 'date')
            ORDER BY config->>'event_date', created_at DESC),
         p AS (
-          SELECT s.show_date, s.ran, e.user_id, u.created_at,
+          SELECT s.show_date, s.ran, s.started, e.user_id, u.created_at,
                  EXISTS (SELECT 1 FROM wl_answers a WHERE a.tournament_id = s.id AND a.user_id = e.user_id) AS played
             FROM shows s JOIN wl_entries e ON e.tournament_id = s.id
             JOIN users u ON u.id = e.user_id AND ${eligible(tx, 'u', ctx)} AND u.pending_deletion_at IS NULL
@@ -444,7 +446,7 @@ export const extraDbTiles: TileDef[] = [
          WHERE s.ran OR per.joined > 0
         UNION ALL
         SELECT NULL, NULL, count(DISTINCT user_id)::int, count(DISTINCT user_id) FILTER (WHERE played)::int, NULL, NULL
-          FROM p WHERE ran
+          FROM p WHERE started
          ORDER BY show_date DESC NULLS LAST`;
       return rows.map((r) => r.show_date == null
         ? { show: 'All shows (unique people)', joined: r.joined, played: r.played, first_show: null, returning_players: null, new_accounts: null }

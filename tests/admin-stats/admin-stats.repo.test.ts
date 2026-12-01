@@ -67,7 +67,8 @@ describe('Weekend League games', () => {
     await run();
     const q = countingQuery();
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
-    expect(q).toContain("SELECT wg.at, 'weekend_league' FROM ( SELECT min(a.created_at) AS at FROM wl_answers a");
+    // ორშაბათობა show nights are test tournaments but real play, counted as their own mode.
+    expect(q).toContain("SELECT wg.at, wg.mode FROM ( SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode FROM wl_answers a");
     expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     // never one row per answer any more
@@ -139,8 +140,8 @@ describe('registered timeline: Weekend League per game, duels', () => {
   it('groups WL answers into one entry per (tournament_id, game_index), non-test only', async () => {
     await adminPersonsRepo.registeredActivity('11111111-1111-4111-8111-111111111111', 50);
     const q = db.queries.at(-1)!;
-    const wl = q.slice(q.indexOf("'weekend_league'") - 40, q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
-    expect(wl).toContain("SELECT min(a.created_at), 'weekend_league'");
+    const wl = q.slice(q.indexOf('SELECT min(a.created_at), CASE'), q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
+    expect(wl).toContain("SELECT min(a.created_at), CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END");
     expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
     expect(wl).toContain('WHERE a.user_id = $');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
@@ -207,7 +208,7 @@ describe('hq.games_days rollup', () => {
   beforeEach(() => { db.rollup.state = null; db.rollup.lock = false; db.rollup.failOn = null; });
 
   it('reads a covered, fresh rollup without locking or counting', async () => {
-    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: true };
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: true, version: 2 };
     await adminStatsRepo.gamesPerDay(30);
     expect(db.queries.some((q) => q.includes('advisory'))).toBe(false);
     expect(db.queries.some((q) => q.startsWith('INSERT INTO hq.games_days'))).toBe(false);
@@ -218,7 +219,7 @@ describe('hq.games_days rollup', () => {
     db.rollup.lock = true;
     await adminStatsRepo.gamesPerDay(30);
     const insert = db.queries.find((q) => q.startsWith('INSERT INTO hq.games_days'))!;
-    expect(insert).toContain("SELECT wg.at, 'weekend_league'");
+    expect(insert).toContain('SELECT wg.at, wg.mode');
     expect(db.queries.some((q) => q.startsWith('SELECT pg_advisory_xact_lock'))).toBe(false); // never waits
     expect(db.queries.some((q) => q.startsWith('UPDATE hq.games_rollup_state'))).toBe(true);
     // The fake never reports coverage, so after its bounded steps the reader gets the raw count, not a partial rollup.
@@ -234,10 +235,20 @@ describe('hq.games_days rollup', () => {
   });
 
   it('serves a covered but stale rollup when another replica is refreshing it', async () => {
-    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false, recent: true };
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false, recent: true, version: 2 };
     db.rollup.lock = false;
     await adminStatsRepo.gamesPerDay(30);
     expect(isRollupRead(db.queries.at(-1)!)).toBe(true);
+  });
+
+  it('recounts a rollup written by an older query version from the first show night, then marks the new version', async () => {
+    db.rollup.state = { computed_from: '2026-11-01', complete_through: '2999-01-01', fresh: true, version: 1 };
+    db.rollup.lock = true;
+    await adminStatsRepo.gamesPerDay(30);
+    expect(db.queries.some((q) => q.startsWith('DELETE FROM hq.games_days'))).toBe(true);
+    expect(db.params).toContain('2026-11-23');
+    const update = db.queries.find((q) => q.startsWith('UPDATE hq.games_rollup_state'))!;
+    expect(update).toContain('version = $');
   });
 
   it('a failing refresh never fails the reader', async () => {

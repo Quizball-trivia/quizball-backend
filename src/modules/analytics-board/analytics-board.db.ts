@@ -44,8 +44,9 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Every Analytics read runs in a READ ONLY transaction with its own statement budget. */
-export async function readOnly<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return slot(() => reader().begin('read only', async (tx) => {
+/** snapshot: one repeatable-read snapshot for every statement (reads that must agree with each other). */
+export async function readOnly<T>(fn: (tx: Tx) => Promise<T>, opts: { snapshot?: boolean } = {}): Promise<T> {
+  return slot(() => reader().begin(opts.snapshot ? 'isolation level repeatable read read only' : 'read only', async (tx) => {
     await tx.unsafe('SET LOCAL statement_timeout = 25000');
     return fn(tx as unknown as Tx);
   }) as Promise<T>);

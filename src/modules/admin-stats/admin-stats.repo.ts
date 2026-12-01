@@ -604,7 +604,8 @@ export const adminPersonsRepo = {
         WHERE rs.user_id = ${userId} AND rs.admitted AND rm.started_at IS NOT NULL
         UNION ALL
         SELECT l.created_at, 'coins', jsonb_build_object(
-          'event', l.event_type, 'delta', l.coins_delta, 'reason', l.reason)
+          -- coins_delta is truncated to whole coins; the minor-unit delta keeps fractions (25.75).
+          'event', l.event_type, 'delta', coalesce(l.coins_delta_minor / 100.0, l.coins_delta), 'reason', l.reason)
         FROM store_transaction_logs l WHERE l.user_id = ${userId} AND l.outcome = 'success'
       ) activity
       ORDER BY at DESC
@@ -632,6 +633,16 @@ export const adminPersonsRepo = {
           'points', s.points, 'correct', s.guess_correct)
         FROM guess_the_goal_sessions s WHERE s.guest_id = ${guestId}
         ${dailyRunTimeline('guest_id', guestId)}
+        UNION ALL
+        -- Matches the guest played under a guest account (friend lobbies), kept after guest cleanup.
+        SELECT m.started_at, 'match', jsonb_build_object(
+          'mode', m.mode, 'variant', m.game_variant,
+          'placement', mp.placement, 'points', mp.total_points)
+        FROM match_players mp JOIN matches m ON m.id = mp.match_id
+        WHERE m.is_dev = false AND mp.user_id IN (
+          SELECT g.guest_user_id FROM guest_journeys g WHERE g.guest_id = ${guestId} AND g.guest_user_id IS NOT NULL
+          UNION SELECT ui.user_id FROM user_identities ui WHERE ui.provider = 'guest' AND ui.subject = ${guestId}::text
+          UNION SELECT ga.user_id FROM audience.guest_accounts ga WHERE ga.guest_id = ${guestId}::text)
       ) activity
       ORDER BY at DESC
       LIMIT ${limit}

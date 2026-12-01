@@ -152,6 +152,8 @@ describe('registered timeline: Weekend League per game, duels', () => {
     const q = db.queries.at(-1)!;
     expect(q).not.toContain('wl_answers');
     expect(q).not.toContain('duel_');
+    // Lobby matches under the guest's account, also after guest cleanup removed the identity.
+    expect(q).toContain('FROM audience.guest_accounts ga WHERE ga.guest_id = $');
   });
 });
 

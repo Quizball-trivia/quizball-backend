@@ -147,3 +147,12 @@ SELECT hq.refresh_activity_days(d, d)
           FROM public.wl_answers a JOIN public.wl_tournaments wt ON wt.id = a.tournament_id
          WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba') days
  WHERE d >= (SELECT min(day) FROM hq.activity_days);
+
+-- hq.games_days (HQ games per day, admin-stats gamesInRange) also skipped the shows, and days older than two are final.
+-- Pull its finality back to the day before the first show night; the backend recounts from there with the new query.
+UPDATE hq.games_rollup_state
+   SET complete_through = LEAST(complete_through,
+         (SELECT min((a.created_at AT TIME ZONE 'Asia/Tbilisi')::date) - 1
+            FROM public.wl_answers a JOIN public.wl_tournaments wt ON wt.id = a.tournament_id
+           WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba'))
+ WHERE id;

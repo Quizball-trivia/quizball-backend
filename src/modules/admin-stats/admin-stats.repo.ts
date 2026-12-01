@@ -267,16 +267,11 @@ const GAMES_ROLLUP_MAX_DAYS = 400;
 // A day becomes final only once it is two days old and recounted after that, so late rows (a game recorded after
 // midnight under the day it started) are always caught; days after complete_through are recounted on every refresh.
 const GAMES_FINAL_LAG_DAYS = 2;
-const GAMES_LOCK = 'hq.games_days';
-// Bumped when the games query changes what it counts; a rollup written under an older version is recounted from
-// GAMES_RECOUNT_FROM once, by this code, so a replica still running the old query can never leave old counts final.
-// 2: ორშაბათობა show games (from the first show night).
-const GAMES_ROLLUP_VERSION = 2;
-const GAMES_RECOUNT_FROM = '2026-11-23';
+// _v2 since the games query counts ორშაბათობა show games: a replica still running the old query during a deploy keeps
+// writing the old tables, which nothing reads, so it can never leave old counts here.
+const GAMES_LOCK = 'hq.games_days_v2';
 
-interface GamesRollupState {
-  computed_from: string | null; complete_through: string | null; fresh: boolean; recent: boolean; version: number;
-}
+interface GamesRollupState { computed_from: string | null; complete_through: string | null; fresh: boolean; recent: boolean }
 type GamesRollup = 'ready' | 'stale' | 'unavailable';
 
 async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollupState> {
@@ -285,20 +280,20 @@ async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollup
   const [st] = lock
     ? await tx<GamesRollupState[]>`
         SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
-               refreshed_at > now() - ${recent}::interval AS recent, version
-          FROM hq.games_rollup_state WHERE id FOR UPDATE`
+               refreshed_at > now() - ${recent}::interval AS recent
+          FROM hq.games_rollup_state_v2 WHERE id FOR UPDATE`
     : await tx<GamesRollupState[]>`
         SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
-               refreshed_at > now() - ${recent}::interval AS recent, version
-          FROM hq.games_rollup_state WHERE id`;
+               refreshed_at > now() - ${recent}::interval AS recent
+          FROM hq.games_rollup_state_v2 WHERE id`;
   return {
     computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null,
-    fresh: st?.fresh === true, recent: st?.recent === true, version: Number(st?.version ?? 1),
+    fresh: st?.fresh === true, recent: st?.recent === true,
   };
 }
 
 function gamesCovered(st: GamesRollupState, from: string, today: string): boolean {
-  return st.version >= GAMES_ROLLUP_VERSION && st.computed_from !== null && st.computed_from <= from
+  return st.computed_from !== null && st.computed_from <= from
     && st.complete_through !== null && st.complete_through >= addDays(today, -GAMES_FINAL_LAG_DAYS);
 }
 
@@ -318,9 +313,9 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
     const st = await readGamesState(tx, true);
     if (gamesCovered(st, from, today) && st.fresh) return true;
     const recount = async (a: string, b: string) => {
-      await tx`DELETE FROM hq.games_days WHERE day BETWEEN ${a}::date AND ${b}::date`;
+      await tx`DELETE FROM hq.games_days_v2 WHERE day BETWEEN ${a}::date AND ${b}::date`;
       await tx`
-        INSERT INTO hq.games_days (day, mode, games)
+        INSERT INTO hq.games_days_v2 (day, mode, games)
         SELECT (at AT TIME ZONE ${TZ})::date, mode, count(*)::int
           FROM (${gamesInRange({ from: a, to: b })}) games GROUP BY 1, 2`;
     };
@@ -331,21 +326,14 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
     const recountLatest = async (start: string) => {
       await recount(start, today);
       await tx`
-        UPDATE hq.games_rollup_state
+        UPDATE hq.games_rollup_state_v2
            SET computed_from = LEAST(coalesce(computed_from, ${start}::date), ${start}::date),
                complete_through = GREATEST(coalesce(complete_through, ${finalThrough}::date), ${finalThrough}::date),
-               refreshed_at = now(), version = ${GAMES_ROLLUP_VERSION}
+               refreshed_at = now()
          WHERE id`;
     };
-    // While the version is new, this code (never an old replica) counts every day from GAMES_RECOUNT_FROM: an old
-    // replica extending the rollup backwards then only writes days before it, where both queries agree.
-    const transition = GAMES_RECOUNT_FROM >= chunkFloor;
     if (st.computed_from === null) {
-      const start = maxDay(from, chunkFloor);
-      await recountLatest(transition ? minDay(start, GAMES_RECOUNT_FROM) : start);
-    } else if (st.version < GAMES_ROLLUP_VERSION) {
-      // Counted under an older query: recount from the first day it changes, through today, then mark the new version.
-      await recountLatest(transition ? GAMES_RECOUNT_FROM : maxDay(st.computed_from, chunkFloor));
+      await recountLatest(maxDay(from, chunkFloor));
     } else if (!gamesCovered(st, st.computed_from, today) || !st.fresh) {
       const start = maxDay(st.complete_through === null ? finalThrough : addDays(st.complete_through, 1), st.computed_from);
       if (start < chunkFloor) {
@@ -353,7 +341,7 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
         const end = addDays(start, GAMES_CHUNK_DAYS - 1);
         await recount(start, end);
         await tx`
-          UPDATE hq.games_rollup_state
+          UPDATE hq.games_rollup_state_v2
              SET complete_through = GREATEST(coalesce(complete_through, ${end}::date), ${minDay(end, finalThrough)}::date)
            WHERE id`;
       } else {
@@ -363,7 +351,7 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
       const end = addDays(st.computed_from, -1);
       const start = maxDay(from, addDays(st.computed_from, -GAMES_CHUNK_DAYS));
       await recount(start, end);
-      await tx`UPDATE hq.games_rollup_state SET computed_from = LEAST(computed_from, ${start}::date) WHERE id`;
+      await tx`UPDATE hq.games_rollup_state_v2 SET computed_from = LEAST(computed_from, ${start}::date) WHERE id`;
     }
     return true;
   }, GAMES_STATEMENT_MS);
@@ -396,7 +384,7 @@ async function readGamesPerDay(from: string, today: string): Promise<GamesPerDay
   if (from >= addDays(today, -GAMES_ROLLUP_MAX_DAYS) && (await settleGamesDays(from, today)) !== 'unavailable') {
     return sql<GamesPerDayRow[]>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, mode, games
-        FROM hq.games_days WHERE day BETWEEN ${from}::date AND ${today}::date
+        FROM hq.games_days_v2 WHERE day BETWEEN ${from}::date AND ${today}::date
        ORDER BY 1, 2
     `;
   }

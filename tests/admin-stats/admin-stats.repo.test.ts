@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 // Renders the repo's real SQL through a recording fake of the postgres.js tag,
@@ -204,11 +204,11 @@ describe('30-day windows are Tbilisi calendar days', () => {
 
 describe('hq.games_days rollup', () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const isRollupRead = (q: string) => /^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days WHERE day BETWEEN/.test(q);
+  const isRollupRead = (q: string) => /^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days_v2 WHERE day BETWEEN/.test(q);
   beforeEach(() => { db.rollup.state = null; db.rollup.lock = false; db.rollup.failOn = null; });
 
   it('reads a covered, fresh rollup without locking or counting', async () => {
-    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: true, version: 2 };
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: true };
     await adminStatsRepo.gamesPerDay(30);
     expect(db.queries.some((q) => q.includes('advisory'))).toBe(false);
     expect(db.queries.some((q) => q.startsWith('INSERT INTO hq.games_days'))).toBe(false);
@@ -235,31 +235,18 @@ describe('hq.games_days rollup', () => {
   });
 
   it('serves a covered but stale rollup when another replica is refreshing it', async () => {
-    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false, recent: true, version: 2 };
+    db.rollup.state = { computed_from: '2000-01-01', complete_through: '2999-01-01', fresh: false, recent: true };
     db.rollup.lock = false;
     await adminStatsRepo.gamesPerDay(30);
     expect(isRollupRead(db.queries.at(-1)!)).toBe(true);
   });
 
-  describe('during the switch to rollup version 2 (show games)', () => {
-    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-01T10:00:00Z')); });
-    afterEach(() => { vi.useRealTimers(); });
-
-    it('recounts a rollup written by an older query version from the first show night, then marks the new version', async () => {
-      db.rollup.state = { computed_from: '2026-11-25', complete_through: '2999-01-01', fresh: true, version: 1 };
-      db.rollup.lock = true;
-      await adminStatsRepo.gamesPerDay(7);
-      expect(db.queries.some((q) => q.startsWith('DELETE FROM hq.games_days'))).toBe(true);
-      expect(db.params).toContain('2026-11-23');
-      const update = db.queries.find((q) => q.startsWith('UPDATE hq.games_rollup_state'))!;
-      expect(update).toContain('version = $');
-    });
-
-    it('a first fill for a short window still starts at the first show night, so an old replica only writes days before it', async () => {
-      db.rollup.lock = true;
-      await adminStatsRepo.gamesPerDay(7);
-      expect(db.params).toContain('2026-11-23');
-    });
+  it('reads and writes only the _v2 rollup (an old replica during a deploy writes the old tables)', async () => {
+    db.rollup.lock = true;
+    await adminStatsRepo.gamesPerDay(30);
+    const touched = db.queries.filter((q) => /hq\.games_(days|rollup_state)/.test(q));
+    expect(touched.length).toBeGreaterThan(0);
+    expect(touched.every((q) => !/hq\.games_(days|rollup_state)(?!_v2)/.test(q))).toBe(true);
   });
 
   it('a failing refresh never fails the reader', async () => {

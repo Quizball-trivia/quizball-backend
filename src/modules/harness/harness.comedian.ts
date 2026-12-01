@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
+import { withoutContacts } from './harness.feedback.js';
 
 // The Comedian: a grumpy stand-up who opens the HQ home page. He is a desk
 // agent (see harness.reports.ts): once a day the backend hands him yesterday's
@@ -109,9 +110,10 @@ export async function comedianSources() {
          AND e.created_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
        ORDER BY e.created_at DESC LIMIT 20`,
     // What players wrote in the last 30 days, newest first: the words only, never who wrote them (as for the
-    // Feedback Reader, harness.feedback.ts). English where the reader translated it.
+    // Feedback Reader, harness.feedback.ts), and with any address or number typed into the message blanked before
+    // it is cut. English where the reader translated it.
     await sql<Array<{ category: string; game: string | null; rating: number | null; words: string; day: string }>>`
-      SELECT category, game, rating, left(coalesce(english, message), ${FEEDBACK_CHARS}) AS words,
+      SELECT category, game, rating, coalesce(english, message) AS words,
              to_char(received_at AT TIME ZONE 'Asia/Tbilisi', 'YYYY-MM-DD') AS day
         FROM harness.feedback
        WHERE received_at >= now() - interval '30 days'
@@ -134,7 +136,7 @@ export async function comedianSources() {
     // Bugs, complaints, ideas and ratings from players. `said` is the newest of them, not all: the counts are the whole.
     playerFeedback: {
       countsByKind: saidCounts.map((c) => ({ kind: c.category, last7Days: Number(c.week), last30Days: Number(c.month) })),
-      newest: said.map((f) => ({ day: f.day, kind: f.category, ...(f.game ? { game: f.game } : {}), ...(f.rating ? { stars: f.rating } : {}), words: f.words })),
+      newest: said.map((f) => ({ day: f.day, kind: f.category, ...(f.game ? { game: f.game } : {}), ...(f.rating ? { stars: f.rating } : {}), words: withoutContacts(f.words).slice(0, FEEDBACK_CHARS) })),
     },
     agentsYesterday: {
       runs: Number(runs?.runs ?? 0),

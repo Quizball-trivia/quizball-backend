@@ -5,6 +5,7 @@ import { errorResponseSchema } from '../../http/openapi/common-schemas.js';
 import { registerEndpoint } from '../../http/openapi/register-endpoint.js';
 import { tileParamsSchema, tileQuerySchema } from './analytics-board.controller.js';
 import { personsPageSchema, personsQuerySchema } from './analytics-board.persons.js';
+import { personEventsQuerySchema, personParamsSchema } from './analytics-board.person.js';
 
 const tileResultSchema = z.object({
   id: z.string(),
@@ -12,6 +13,22 @@ const tileResultSchema = z.object({
   rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))),
   note: z.string().nullable(),
   computedAt: z.string(),
+});
+
+const value = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const personDetailSchema = z.object({
+  kind: z.enum(['registered', 'guest']), id: z.string(), name: z.string().nullable(), email: z.string().nullable(),
+  country: z.string().nullable(), avatarUrl: z.string().nullable(), createdAt: z.string().nullable(), distinctIds: z.array(z.string()),
+  linkedGuests: z.array(z.string()), identityTruncated: z.boolean(), tracked: z.boolean(),
+  stats: z.record(z.string(), z.union([value, z.array(z.object({ currency: z.string(), cents: z.number() }))])),
+  games: z.array(z.object({ mode: z.string(), plays: z.number(), days: z.number(), lastDay: z.string() })),
+  matchModes: z.array(z.object({ mode: z.string(), matches: z.number(), wins: z.number() })),
+  properties: z.record(z.string(), value),
+});
+const personEventSchema = z.object({
+  id: z.string(), at: z.string(), event: z.string(), source: z.enum(['web', 'server']), path: z.string().nullable(),
+  host: z.string().nullable(), country: z.string().nullable(), browser: z.string().nullable(), os: z.string().nullable(),
+  deviceType: z.string().nullable(), props: z.record(z.string(), value),
 });
 
 const denied = {
@@ -39,5 +56,23 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     summary: 'Persons catalog: members, playing guests or Freecroco players (admin)', tags: ['Admin Analytics'],
     security: [{ bearerAuth: [] }], query: personsQuerySchema,
     responses: { 200: { description: 'One page plus the total count', schema: personsPageSchema }, ...denied },
+  });
+  registerEndpoint(registry, {
+    method: 'get', path: '/api/v1/admin/analytics/persons/{kind}/{id}',
+    summary: 'One person: profile, stats, games and properties (admin)', tags: ['Admin Analytics'],
+    security: [{ bearerAuth: [] }], pathParams: personParamsSchema,
+    responses: {
+      200: { description: 'The person', schema: personDetailSchema },
+      404: { description: 'No such person', schema: errorResponseSchema }, ...denied,
+    },
+  });
+  registerEndpoint(registry, {
+    method: 'get', path: '/api/v1/admin/analytics/persons/{kind}/{id}/events',
+    summary: "One person's tracked events, newest first (admin)", tags: ['Admin Analytics'],
+    security: [{ bearerAuth: [] }], pathParams: personParamsSchema, query: personEventsQuerySchema,
+    responses: {
+      200: { description: 'A page of events and the cursor for the next', schema: z.object({ events: z.array(personEventSchema), nextBefore: z.string().nullable(), tracked: z.boolean() }) },
+      404: { description: 'No such person', schema: errorResponseSchema }, ...denied,
+    },
   });
 }

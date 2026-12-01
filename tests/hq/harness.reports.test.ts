@@ -105,6 +105,12 @@ describe('reports', () => {
     expect(empty.yesterday).toBeNull();
     // Just after midnight the numbers may be the ones read before it (their last row is the 27th): yesterday is still the 27th.
     const afterMidnight = REPORT_AGENTS[4]!.input({ ...s, today: '2026-11-28' }) as Record<string, any>;
+    // He does not start by himself on numbers read before midnight: they miss the end of his day.
+    expect(REPORT_AGENTS[4]!.ready!(s)).toBe(true);
+    expect(REPORT_AGENTS[4]!.ready!({ ...s, today: '2026-11-28' })).toBe(false);
+    // And his week ends on that yesterday, not on the day before it.
+    expect(afterMidnight.last7DaysAgainstThe7Before.now.to).toBe('2026-11-27');
+    expect(standUp.last7DaysAgainstThe7Before.now.to).toBe('2026-11-26');
     expect(afterMidnight.yesterday.date).toBe('2026-11-27');
     expect(afterMidnight.theDayBefore.date).toBe('2026-11-26');
     expect(afterMidnight.sameDayLastWeek.date).toBe('2026-11-20');

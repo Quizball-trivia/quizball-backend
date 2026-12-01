@@ -39,6 +39,8 @@ interface ReportAgent {
   /** When it is due by itself: 'day' = once per day, 'week' = once per week from Monday, 'month' = once per calendar month, null = only when asked. */
   every: 'day' | 'week' | 'month' | null;
   input: (sources: Sources) => Record<string, unknown>;
+  /** A scheduled start waits while this says no (the next round asks again). Starting it by hand does not ask. */
+  ready?: (sources: Sources) => boolean;
 }
 
 interface Sources {
@@ -57,8 +59,10 @@ type Day = Analytics['series'][number];
 const sum = (rows: Day[], pick: (d: Day) => number) => rows.reduce((n, d) => n + pick(d), 0);
 
 /** Pure: whole days only (today is not over), as two back-to-back windows of `days`. Null when there are too few days. */
-export function windows(series: Analytics['series'], days: number) {
-  const whole = series.slice(0, -1);
+export function windows(series: Analytics['series'], days: number, today?: string) {
+  // Given the day it is, the whole days are the ones before it, wherever the series happens to end: just after
+  // midnight it may still end on yesterday, and dropping its last row would lose a whole day.
+  const whole = today ? series.filter((d) => d.date < today) : series.slice(0, -1);
   if (whole.length < days * 2) return null;
   const now = whole.slice(-days);
   const before = whole.slice(-days * 2, -days);
@@ -164,6 +168,9 @@ export const REPORT_AGENTS: ReportAgent[] = [
     department: 'home',
     title: (today) => `Stand-up, ${today}`,
     every: 'day',
+    // His day is yesterday, whole. Numbers read before midnight (they are kept for a while) still miss its last
+    // hours, so he waits for a reading taken today.
+    ready: (s) => tbilisiDay(new Date(s.analytics.generatedAt)) >= s.today,
     input: (s) => {
       // Whole days, found by their date and not by their place: just after midnight the numbers may still be the
       // ones read before it, whose last row is yesterday, and a set must never call the day before "yesterday".
@@ -180,8 +187,8 @@ export const REPORT_AGENTS: ReportAgent[] = [
         yesterday: back(1),
         theDayBefore: back(2),
         sameDayLastWeek: back(8),
-        last7DaysAgainstThe7Before: windows(s.analytics.series, 7),
-        last30DaysAgainstThe30Before: windows(s.analytics.series, 30),
+        last7DaysAgainstThe7Before: windows(s.analytics.series, 7, s.today),
+        last30DaysAgainstThe30Before: windows(s.analytics.series, 30, s.today),
         ...traction(s.analytics),
         shareOfGamesByMode: s.analytics.modes.slice(0, 8).map((m) => ({ mode: s.analytics.modeLabels[m.mode] ?? m.mode, share: m.share })),
         games: gamesTable(s.games),
@@ -257,6 +264,8 @@ async function profile(): Promise<string> {
 }
 
 async function sources(): Promise<Sources> {
+  // The day is read once, before anything else: a round that crosses midnight must not call two different days "today".
+  const today = tbilisiDay();
   // One after the other: both are heavy reads on the same small pool.
   const analytics = await hqAnalyticsService.analytics(90);
   const games = await gamesHub.overview();
@@ -264,7 +273,7 @@ async function sources(): Promise<Sources> {
   const changes = await sql<Array<{ game_key: string; title: string }>>`
     SELECT game_key, title FROM harness.game_changes WHERE status IN ('suggested', 'planning', 'planned', 'building', 'ready') ORDER BY created_at DESC LIMIT 400`;
   const nameOf = new Map(games.games.map((g) => [g.key, g.name]));
-  return { today: tbilisiDay(), profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })), comedian: await comedianSources() };
+  return { today, profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })), comedian: await comedianSources(today) };
 }
 
 /** Whether a scheduled report is still owed for the period starting `since`. A failed one is tried again, but once a day. */
@@ -343,6 +352,7 @@ export const reports = {
       if (!(await owed(sql, agent.slug, since, today))) continue;
       try {
         s ??= await sources();
+        if (agent.ready && !agent.ready(s)) continue;
         if (await start(agent, 'schedule', s, { since, today })) started.push(agent.slug);
       } catch (err) {
         // Paused, already writing, or the numbers could not be read: the next round tries again.

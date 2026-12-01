@@ -82,27 +82,31 @@ async function sets(userId: string | null) {
 }
 
 /** What only the comedian is handed, on top of the numbers every desk agent gets. */
-export async function comedianSources() {
+/** `today`: the Tbilisi day (YYYY-MM-DD) the round is for. "Yesterday" is the whole day before it, whenever this runs. */
+export async function comedianSources(today: string) {
+  // Yesterday in Tbilisi, from its first moment to the first moment of today.
+  const from = sql`((${today}::date - 1)::timestamp AT TIME ZONE 'Asia/Tbilisi')`;
+  const to = sql`(${today}::date::timestamp AT TIME ZONE 'Asia/Tbilisi')`;
   const [{ name, notes, voice }, earlier, [runs], byAgent, [live], updates, said, saidCounts] = [
     await policies(),
     await sets(null),
-    // Yesterday in Tbilisi, whole: what the agents did.
+    // What the agents did yesterday.
     await sql<Array<{ runs: string; failed: string }>>`
       SELECT count(*) AS runs, count(*) FILTER (WHERE status IN ('failed', 'timeout')) AS failed
         FROM harness.runs
-       WHERE started_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
-         AND started_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`,
+       WHERE started_at >= ${from}
+         AND started_at < ${to}`,
     await sql<Array<{ name: string; runs: string; failed: string }>>`
       SELECT coalesce(a.name, r.agent_slug) AS name, count(*) AS runs, count(*) FILTER (WHERE r.status IN ('failed', 'timeout')) AS failed
         FROM harness.runs r LEFT JOIN harness.agents a ON a.slug = r.agent_slug
-       WHERE r.started_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
-         AND r.started_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+       WHERE r.started_at >= ${from}
+         AND r.started_at < ${to}
        GROUP BY 1 ORDER BY count(*) DESC LIMIT 12`,
     await sql<Array<{ n: string }>>`
       SELECT count(*) AS n FROM harness.items
        WHERE stage = 'live'
-         AND released_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
-         AND released_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`,
+         AND released_at >= ${from}
+         AND released_at < ${to}`,
     // Changes to games that a person approved yesterday. Approval merges them into staging (harness.game-builds.ts):
     // they are not with players yet. The approval is read from its recorded event, not from the row's own
     // updated_at, which every later touch moves.
@@ -111,8 +115,8 @@ export async function comedianSources() {
         FROM harness.events e
         JOIN harness.game_changes c ON c.number = substring(e.message from '^Change ([0-9]+) approved by ')::int
        WHERE e.type = 'game_change' AND e.message LIKE 'Change % approved by % and merged into staging'
-         AND e.created_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
-         AND e.created_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+         AND e.created_at >= ${from}
+         AND e.created_at < ${to}
        ORDER BY e.created_at DESC LIMIT 20`,
     // What players wrote in the last 30 days, newest first: the words only, never who wrote them (as for the
     // Feedback Reader, harness.feedback.ts), and with any address or number typed into the message blanked before

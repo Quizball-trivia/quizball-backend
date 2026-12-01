@@ -48,7 +48,9 @@ describe('feedback', () => {
     expect(withoutContacts('Reply to lucho.perez+qb@example.com please')).toBe('Reply to [email] please');
     expect(withoutContacts('დამიკავშირდით 599 12 34 56 ან +995 599 123456')).toBe('დამიკავშირდით [number] ან [number]');
     expect(withoutContacts('my insta is @lucho_10, see https://example.com/me?x=1 and www.example.org')).toBe('my insta is [handle], see [link] and [link]');
+    expect(withoutContacts('Call (212) 555-0123 or (599)123456 after six')).toBe('Call [number] or [number] after six');
     // Not everything with digits is a way to reach someone.
+    expect(withoutContacts('We won (3) 2-1 and (2019) was better')).toBe('We won (3) 2-1 and (2019) was better');
     expect(withoutContacts('It froze on 28.11.2026 at 22:30, score 3-2, round 7 of 10, I have 12 500 coins')).toBe('It froze on 28.11.2026 at 22:30, score 3-2, round 7 of 10, I have 12 500 coins');
     const input = readerInput('2026-11-28', [row({ message: 'Escribime a lucho@example.com', language: null, english: null })], [row({ english: 'Write to me at lucho@example.com' })]);
     expect(JSON.stringify(input)).not.toContain('example.com');

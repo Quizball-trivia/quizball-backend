@@ -1,7 +1,7 @@
 -- ორშაბათობა: only real show nights count as play. A show night is the weekly host-run tournament keyed by
 -- config.event_date (as the product's own history counts them); a rehearsal built with the admin/ops create-test route
 -- can carry event_slug too, but no event_date. Same functions as 20261201120000 / 20261201120100 with that condition.
--- Production had no such rehearsal when this was written, so no day is recounted.
+-- Days with rehearsal answers (none on production when this was written) are recounted.
 
 SET LOCAL lock_timeout = '5s';
 SELECT pg_advisory_xact_lock(hashtext('audience.refresh_days'));
@@ -239,3 +239,14 @@ BEGIN
     USING p_from, p_to;
 END;
 $$;
+
+-- Recount the days a rehearsal may have counted on (none on production when written).
+SELECT hq.refresh_activity_days(d, d)
+  FROM (SELECT DISTINCT (a.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS d
+          FROM public.wl_answers a JOIN public.wl_tournaments wt ON wt.id = a.tournament_id
+         WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba' AND NOT wt.config ? 'event_date') days
+ WHERE d >= (SELECT computed_from FROM hq.activity_rollup_state WHERE id);
+UPDATE audience.refresh_state SET complete = false
+ WHERE day IN (SELECT DISTINCT (a.created_at AT TIME ZONE 'Asia/Tbilisi')::date
+                 FROM wl_answers a JOIN wl_tournaments wt ON wt.id = a.tournament_id
+                WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba' AND NOT wt.config ? 'event_date');

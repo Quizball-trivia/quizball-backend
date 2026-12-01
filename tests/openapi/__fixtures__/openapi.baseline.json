@@ -16789,6 +16789,10 @@
                     "identityTruncated": {
                       "type": "boolean"
                     },
+                    "mergedInto": {
+                      "type": "string",
+                      "nullable": true
+                    },
                     "tracked": {
                       "type": "boolean"
                     },
@@ -16908,6 +16912,7 @@
                     "distinctIds",
                     "linkedGuests",
                     "identityTruncated",
+                    "mergedInto",
                     "tracked",
                     "stats",
                     "games",

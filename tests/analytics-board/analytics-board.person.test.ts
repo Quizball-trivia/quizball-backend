@@ -60,6 +60,16 @@ describe('personRepo', () => {
     expect(lobby.queries.some((q) => q.includes('e.distinct_id = ?'))).toBe(false);
   });
 
+  it('points a guest who became a member at the member (their play is counted there since the link)', async () => {
+    const { tx } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
+      : t.includes('FROM guest_journeys WHERE guest_id') ? [{
+        guest_id: GUEST, guest_user_id: null, created_at: new Date('2026-11-01T10:00:00Z'), created_day: '2026-11-01',
+        linked_user_id: MEMBER, linked_at: new Date('2026-11-02T10:00:00Z') }]
+      : t.includes('FROM users WHERE id') ? [{ id: MEMBER }] : []));
+    const d = await personRepo.detail(tx, { kind: 'guest', id: GUEST });
+    expect(d!.mergedInto).toBe(MEMBER);
+  });
+
   it('never scans a retired guest account twice (as an account and as a browser)', async () => {
     const RETIRED = '00000000-0000-4000-8000-0000000000cc';
     const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]

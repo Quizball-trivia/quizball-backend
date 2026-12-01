@@ -604,7 +604,8 @@ export const adminPersonsRepo = {
         WHERE rs.user_id = ${userId} AND rs.admitted AND rm.started_at IS NOT NULL
         UNION ALL
         SELECT l.created_at, 'coins', jsonb_build_object(
-          'event', l.event_type, 'delta', l.coins_delta, 'reason', l.reason)
+          -- coins_delta is truncated to whole coins; the minor-unit delta keeps fractions (25.75).
+          'event', l.event_type, 'delta', coalesce(l.coins_delta_minor / 100.0, l.coins_delta), 'reason', l.reason)
         FROM store_transaction_logs l WHERE l.user_id = ${userId} AND l.outcome = 'success'
       ) activity
       ORDER BY at DESC

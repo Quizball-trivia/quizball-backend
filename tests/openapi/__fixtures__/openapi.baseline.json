@@ -16954,7 +16954,7 @@
             }
           },
           "422": {
-            "description": "Invalid kind, id or cursor",
+            "description": "Invalid kind or id",
             "content": {
               "application/json": {
                 "schema": {
@@ -17156,7 +17156,7 @@
             }
           },
           "422": {
-            "description": "Invalid kind, id or cursor",
+            "description": "Invalid kind, id, cursor (before) or limit",
             "content": {
               "application/json": {
                 "schema": {

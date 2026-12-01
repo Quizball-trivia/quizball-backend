@@ -136,15 +136,15 @@ async function resolve(tx: Tx, p: PersonParams, tracked: boolean): Promise<Ident
       SELECT guest_id::text, guest_user_id::text FROM guest_journeys WHERE linked_user_id = ${p.id}::uuid
        ORDER BY created_at DESC, guest_id LIMIT ${MAX_JOURNEYS + 1}`;
     const kept = journeys.slice(0, MAX_JOURNEYS);
-    const browsers = tracked ? await linkedBrowsers(tx, p.id) : { aliases: [], more: false };
     const userIds = [p.id, ...(await guestAccounts(tx, kept)).filter((x) => x !== p.id)];
+    // A retired guest account (users row gone, still in audience.guest_accounts) is already an account scan.
+    const browsers = tracked ? await linkedBrowsers(tx, p.id, userIds) : { aliases: [], more: false };
     return {
       kind: 'registered',
       userIds,
       idents: [`u:${p.id}`, ...kept.map((j) => `g:${j.guest_id}`)],
       guestIds: kept.map((j) => j.guest_id),
-      // A retired guest account (users row gone, still in audience.guest_accounts) is already an account scan.
-      aliases: browsers.aliases.filter((a) => !userIds.includes(a.toLowerCase())),
+      aliases: browsers.aliases,
       truncated: journeys.length > MAX_JOURNEYS || browsers.more,
     };
   }
@@ -175,14 +175,14 @@ async function guestAccounts(tx: Tx, journeys: { guest_id: string; guest_user_id
  * Browser ids that signed in as this account and as nobody else, newest first. A browser another account also signed
  * in from, or an id that is itself an account, is ambiguous and stays out of this person's history.
  */
-async function linkedBrowsers(tx: Tx, userId: string): Promise<{ aliases: string[]; more: boolean }> {
+async function linkedBrowsers(tx: Tx, userId: string, accounts: string[]): Promise<{ aliases: string[]; more: boolean }> {
   const rows = await tx<{ anon: string }[]>`
     WITH mine AS (
       SELECT props->>'$anon_distinct_id' AS anon, max(ts) AS last FROM analytics.events
        WHERE user_id = ${userId}::uuid AND event = '$identify' AND props->>'$anon_distinct_id' IS NOT NULL
        GROUP BY 1)
     SELECT m.anon FROM mine m
-     WHERE m.anon <> ${userId}
+     WHERE lower(m.anon) <> ALL(${accounts}::text[])
        AND NOT EXISTS (SELECT 1 FROM analytics.events o
                         WHERE o.event = '$identify' AND o.props->>'$anon_distinct_id' = m.anon
                           AND o.user_id IS DISTINCT FROM ${userId}::uuid)

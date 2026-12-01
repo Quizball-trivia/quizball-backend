@@ -64,7 +64,7 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     responses: {
       200: { description: 'The person', schema: personDetailSchema },
       404: { description: 'No such person', schema: errorResponseSchema },
-      422: { description: 'Invalid kind, id or cursor', schema: errorResponseSchema }, ...denied,
+      422: { description: 'Invalid kind or id', schema: errorResponseSchema }, ...denied,
     },
   });
   registerEndpoint(registry, {
@@ -74,7 +74,7 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     responses: {
       200: { description: 'A page of events and the cursor for the next', schema: z.object({ events: z.array(personEventSchema), nextBefore: z.string().nullable(), tracked: z.boolean() }) },
       404: { description: 'No such person', schema: errorResponseSchema },
-      422: { description: 'Invalid kind, id or cursor', schema: errorResponseSchema }, ...denied,
+      422: { description: 'Invalid kind, id, cursor (before) or limit', schema: errorResponseSchema }, ...denied,
     },
   });
 }

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { windows, traction, periodStart, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
-const { createReportBodySchema, EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
+const { windows, traction, periodStart, daysBefore, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
+const { createReportBodySchema, comedianReactionBodySchema, EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
+const { setParts, setView } = await import('../../src/modules/harness/harness.comedian.js');
 
 // Oldest first, ending today (27 Nov): the last row is the unfinished day.
 const series = (n: number) =>
@@ -59,8 +60,10 @@ describe('reports', () => {
       ['game-scout', 'games', 'week'],
       ['investor-update-writer', 'investors', 'month'],
       ['investor-scout', 'investors', 'month'],
+      ['comedian', 'home', 'day'],
     ]);
-    const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Football Clues', title: 'More players should finish the day' }] };
+    const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', playerFeedback: { countsByKind: [{ kind: 'bug', last7Days: 2, last30Days: 5 }], newest: [{ day: '2026-11-26', kind: 'bug', words: 'The timer froze.' }] }, updatesYesterday: [{ gameKey: 'no-such-game', title: 'Faster rematch', state: 'approved, merged into staging, not yet with players' as const }], earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
+    const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Football Clues', title: 'More players should finish the day' }], comedian };
     const growth = REPORT_AGENTS[0]!.input(s) as Record<string, any>;
     expect(growth.company).toBe('QuizBall is a football trivia game.');
     expect(growth.daily).toHaveLength(30);
@@ -85,6 +88,34 @@ describe('reports', () => {
     expect(gameScout.switchedOff).toEqual([{ name: 'Road to Goal', state: 'retired' }]);
     expect(gameScout.changesAlreadyAskedFor).toEqual([{ game: 'Football Clues', title: 'More players should finish the day' }]);
     expect(REPORT_AGENTS[1]!.title('2026-11-27')).toBe('Games read, week to 2026-11-27');
+    // The comedian gets yesterday as a whole day (today is not over), what the agents did, his name, the owners' notes and his earlier sets.
+    const standUp = REPORT_AGENTS[4]!.input(s) as Record<string, any>;
+    expect(standUp.yesterday).toEqual({ date: '2026-11-26', newPlayers: 20, players: 300, games: 150 });
+    expect(standUp.theDayBefore.date).toBe('2026-11-25');
+    expect(standUp.sameDayLastWeek).toEqual({ date: '2026-11-19', newPlayers: 10, players: 200, games: 100 });
+    expect(standUp).toMatchObject({ stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', registeredPlayers: 25167, agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60 } });
+    expect(standUp.earlierSets).toEqual(comedian.earlierSets);
+    // What players wrote reaches him as words, with no name next to them.
+    expect(standUp.playerFeedback).toEqual(comedian.playerFeedback);
+    // Yesterday's game updates come with the game's name; a game the hub no longer lists keeps its key.
+    expect(standUp.updatesYesterday).toEqual([{ game: 'no-such-game', title: 'Faster rematch', state: 'approved, merged into staging, not yet with players' }]);
+    expect(REPORT_AGENTS[4]!.title('2026-11-27')).toBe('Stand-up, 2026-11-27');
+    // With no whole day yet there is no yesterday to joke about, rather than an unfinished one.
+    const empty = REPORT_AGENTS[4]!.input({ ...s, analytics: { ...(analytics() as object), series: series(1) } as never }) as Record<string, any>;
+    expect(empty.yesterday).toBeNull();
+    // Just after midnight the numbers may be the ones read before it (their last row is the 27th): yesterday is still the 27th.
+    const afterMidnight = REPORT_AGENTS[4]!.input({ ...s, today: '2026-11-28' }) as Record<string, any>;
+    // He does not start by himself on numbers read before midnight: they miss the end of his day.
+    expect(REPORT_AGENTS[4]!.ready!(s)).toBe(true);
+    expect(REPORT_AGENTS[4]!.ready!({ ...s, today: '2026-11-28' })).toBe(false);
+    // And his week ends on that yesterday, not on the day before it.
+    expect(afterMidnight.last7DaysAgainstThe7Before.now.to).toBe('2026-11-27');
+    expect(standUp.last7DaysAgainstThe7Before.now.to).toBe('2026-11-26');
+    expect(afterMidnight.yesterday.date).toBe('2026-11-27');
+    expect(afterMidnight.theDayBefore.date).toBe('2026-11-26');
+    expect(afterMidnight.sameDayLastWeek.date).toBe('2026-11-20');
+    expect(daysBefore('2026-12-01', 1)).toBe('2026-11-30');
+    expect(daysBefore('2027-01-03', 8)).toBe('2026-12-26');
     expect(Object.keys(scout).sort()).toEqual(['activeLast30Days', 'activeLast7Days', 'company', 'note', 'registeredPlayers', 'retentionByJoinWeek', 'today', 'topCountries']);
   });
 
@@ -95,6 +126,7 @@ describe('reports', () => {
     expect(periodStart('2026-12-01', 'week')).toBe('2026-11-30');
     expect(periodStart('2026-11-27', 'month')).toBe('2026-11-01');
     expect(periodStart('2027-01-01', 'week')).toBe('2026-12-28');
+    expect(periodStart('2026-11-27', 'day')).toBe('2026-11-27');
   });
 
   it('queues a report inside the range the jobs table allows, a person\'s first', () => {
@@ -117,5 +149,31 @@ describe('reports', () => {
     expect(profile.safeParse('QuizBall is a football trivia game on the web.').success).toBe(true);
     expect(profile.safeParse('too short').success).toBe(false);
     expect(profile.safeParse('x'.repeat(4001)).success).toBe(false);
+  });
+
+  it('reads a set out of the comedian\'s report: the lines, the facts behind them, and how the team took it', () => {
+    const body = { summary: 'ერთი პროცენტი.', sections: [{ heading: 'Set', points: ['პირველი.', ' ', 'მეორე.'] }, { heading: 'facts', points: ['1% of players came back after a month.'] }], leads: [], questions: [] };
+    expect(setParts(body)).toEqual({ teaser: 'ერთი პროცენტი.', lines: ['პირველი.', 'მეორე.'], facts: ['1% of players came back after a month.'] });
+    // Facts may be missing; a report with no lines is not a set.
+    expect(setParts({ summary: 's', sections: [{ heading: 'set', points: ['ერთი.'] }] })!.facts).toEqual([]);
+    expect(setParts({ summary: 's', sections: [{ heading: 'facts', points: ['x'] }] })).toBeNull();
+    expect(setParts(null)).toBeNull();
+    expect(setView({ id: 'r1', body, day: '2026-12-01', laughed: '3', crickets: 0, laughed_by: ['Nika', 'Tazi', 'Tato'], crickets_by: null, mine: 'laughed' })).toMatchObject({ id: 'r1', day: '2026-12-01', laughedBy: ['Nika', 'Tazi', 'Tato'], cricketsBy: [], lines: ['პირველი.', 'მეორე.'], laughed: 3, crickets: 0, mine: 'laughed' });
+    expect(setView({ id: 'r2', body: {}, day: '2026-12-01', laughed: 0, crickets: 0, laughed_by: null, crickets_by: null, mine: null })).toBeNull();
+  });
+
+  it('takes a mark on a set, or null to take it back, and the comedian\'s name and notes', () => {
+    expect(comedianReactionBodySchema.safeParse({ reaction: 'laughed' }).success).toBe(true);
+    expect(comedianReactionBodySchema.safeParse({ reaction: null }).success).toBe(true);
+    expect(comedianReactionBodySchema.safeParse({ reaction: 'meh' }).success).toBe(false);
+    expect(comedianReactionBodySchema.safeParse({}).success).toBe(false);
+    // The name may be empty: the owners had not picked one at first.
+    expect(EDITABLE_POLICIES['comedian.name'].safeParse('').success).toBe(true);
+    expect(EDITABLE_POLICIES['comedian.name'].safeParse('ავთო').success).toBe(true);
+    expect(EDITABLE_POLICIES['comedian.name'].safeParse('x'.repeat(41)).success).toBe(false);
+    expect(EDITABLE_POLICIES['comedian.notes'].safeParse('x'.repeat(2001)).success).toBe(false);
+    // His voice may be empty too: then he is the character the worker knows.
+    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('').success).toBe(true);
+    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('x'.repeat(6001)).success).toBe(false);
   });
 });

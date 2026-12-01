@@ -8,6 +8,7 @@ import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
 import { ideas, ideaView } from './harness.ideas.js';
 import { engineering, type EngTaskOrigin, type EngTaskStatus } from './harness.engineering.js';
+import { comedian, type Reaction } from './harness.comedian.js';
 import { reports } from './harness.reports.js';
 import { buildingConnected, gameBuilds } from './harness.game-builds.js';
 import { feedbackInbox } from './harness.feedback.js';
@@ -500,6 +501,17 @@ export const harnessService = {
   async archiveReport(id: string, userId: string | null | undefined) {
     const me = await steeringMember(userId, 'put a report away');
     return reports.archive(id, who(me));
+  },
+
+  /** The comedian on the home page: reading is open to every admin; the team marks a set and asks for a new one. */
+  comedian: (userId: string | null | undefined) => comedian.get(userId ?? null),
+  async reactToComedian(id: string, reaction: Reaction | null, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'judge a set');
+    return comedian.react(id, userId!, who(me), reaction);
+  },
+  async askComedian(userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'ask for a new set');
+    return reports.create('comedian', who(me));
   },
 
   /** The Day Builder: where each daily game it builds stands. Reading is open to every admin; starting a round now is for the team. */

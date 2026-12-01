@@ -149,7 +149,156 @@ SELECT hq.refresh_activity_days(d, d)
          WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba') days
  WHERE d >= (SELECT computed_from FROM hq.activity_rollup_state WHERE id);
 
--- hq.games_days (HQ games per day) also skipped the shows and its days older than two are final. The backend recounts it
--- from the first show night when the stored version is older than its own (admin-stats.repo GAMES_ROLLUP_VERSION), so a
--- replica still running the old query during the deploy can't leave old counts final. Existing rows are version 1.
-ALTER TABLE hq.games_rollup_state ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;
+-- hq.games_days (HQ games per day) also skipped the shows, and its days older than two are final. The backend now writes
+-- hq.games_days_v2 (filled from scratch, show games included) and hq.analytics_snapshot reads it. A replica still running
+-- the old code during the deploy keeps writing the old tables, which nothing reads any more, so it can't leave old counts
+-- in the new ones. The old tables are dropped in a later release.
+CREATE TABLE IF NOT EXISTS hq.games_days_v2 (
+  day    date NOT NULL,
+  mode   text NOT NULL,
+  games  integer NOT NULL CHECK (games >= 0),
+  PRIMARY KEY (day, mode)
+);
+CREATE TABLE IF NOT EXISTS hq.games_rollup_state_v2 (
+  id                boolean PRIMARY KEY DEFAULT true CHECK (id),
+  computed_from     date,
+  complete_through  date,
+  refreshed_at      timestamptz
+);
+INSERT INTO hq.games_rollup_state_v2 (id) VALUES (true) ON CONFLICT (id) DO NOTHING;
+REVOKE ALL ON hq.games_days_v2, hq.games_rollup_state_v2 FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    EXECUTE 'GRANT ALL ON hq.games_days_v2, hq.games_rollup_state_v2 TO service_role';
+  END IF;
+END $$;
+
+-- Same function as 20261130210000, reading the _v2 rollup (until it is filled, the raw count answers, as before).
+CREATE OR REPLACE FUNCTION hq.analytics_snapshot(p_days integer DEFAULT 30)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO 'hq', 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_days integer := LEAST(GREATEST(p_days, 1), 90);
+  v_today date := (now() AT TIME ZONE 'Asia/Tbilisi')::date;
+  v_first date := v_today - (LEAST(GREATEST(p_days, 1), 90) - 1);
+  v_rollup boolean;
+BEGIN
+  -- The rollup answers only when it covers the window, is final up to two days ago and was refreshed in the last
+  -- 15 minutes; otherwise (first minutes after the deploy, or a caller that did not refresh it) the raw count below
+  -- answers, as it did before.
+  SELECT coalesce(st.computed_from <= v_first AND st.complete_through >= v_today - 2
+                  AND st.refreshed_at > now() - interval '15 minutes', false) INTO v_rollup
+    FROM hq.games_rollup_state_v2 st WHERE st.id;
+  v_rollup := coalesce(v_rollup, false);
+  PERFORM hq.ensure_activity_days(LEAST(v_first, v_today - 29));
+  PERFORM hq.assert_activity_covered(LEAST(v_first, v_today - 29));
+  RETURN (
+    WITH real_users AS (
+      SELECT u.id, u.country, u.created_at
+        FROM public.users u
+       WHERE NOT u.is_ai AND NOT u.is_seed AND NOT u.is_guest AND NOT u.is_deleted
+    ),
+    -- Re-apply today's eligibility to registered identities (an account
+    -- deleted or flagged since the day was rolled up stops counting); guests
+    -- ('g:' rows, user_id NULL) are unaffected.
+    activity AS (
+      SELECT ad.day, ad.ident, ad.user_id
+        FROM hq.activity_days ad
+        LEFT JOIN real_users ru ON ru.id = ad.user_id
+       WHERE ad.day >= LEAST(v_first, v_today - 29)
+         AND (ad.user_id IS NULL OR ru.id IS NOT NULL)
+    ),
+    -- Matches with a real registered player, per Tbilisi day and mode: from the hq.games_days_v2 rollup (the backend
+    -- refreshes it before calling this; see admin-stats gamesPerDay), else from the raw tables. Same rule and buckets.
+    human_matches AS (
+      SELECT g.day, g.mode, g.games AS n
+        FROM hq.games_days_v2 g
+       WHERE v_rollup AND g.day >= v_first AND g.mode IN ('grid', 'party_quiz', 'auction', 'ranked', 'friendly')
+      UNION ALL
+      SELECT (m.started_at AT TIME ZONE 'Asia/Tbilisi')::date,
+             CASE
+               WHEN m.game_variant = 'football_grid' THEN 'grid'
+               WHEN m.game_variant = 'friendly_party_quiz' THEN 'party_quiz'
+               WHEN m.mode = 'auction' THEN 'auction'
+               WHEN m.mode = 'ranked' THEN 'ranked'
+               ELSE 'friendly'
+             END,
+             1
+        FROM public.matches m
+       WHERE NOT v_rollup AND NOT m.is_dev
+         AND m.started_at >= (v_first::timestamp AT TIME ZONE 'Asia/Tbilisi')
+         AND EXISTS (SELECT 1 FROM public.match_players mp JOIN real_users ru ON ru.id = mp.user_id
+                      WHERE mp.match_id = m.id)
+    ),
+    days AS (SELECT generate_series(v_first, v_today, interval '1 day')::date AS day),
+    new_by_day AS (
+      SELECT (ru.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*) AS n
+        FROM real_users ru
+       WHERE ru.created_at >= (v_first::timestamp AT TIME ZONE 'Asia/Tbilisi')
+       GROUP BY 1
+    ),
+    active_by_day AS (
+      SELECT day, count(*) FILTER (WHERE user_id IS NOT NULL) AS registered, count(*) AS all_idents
+        FROM activity WHERE day >= v_first GROUP BY day
+    ),
+    matches_by_day AS (SELECT day, sum(n) AS n FROM human_matches GROUP BY day)
+    SELECT jsonb_build_object(
+      'generated_at', now(),
+      'timezone', 'Asia/Tbilisi',
+      'days', v_days,
+      'total_registered_users', (SELECT count(*) FROM real_users),
+      'series', (
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                 'date', d.day::text,
+                 'new_users', COALESCE(nu.n, 0),
+                 'active_players', COALESCE(ap.registered, 0),
+                 'active_all', COALESCE(ap.all_idents, 0),
+                 'matches', COALESCE(mt.n, 0)
+               ) ORDER BY d.day), '[]'::jsonb)
+          FROM days d
+          LEFT JOIN new_by_day nu ON nu.day = d.day
+          LEFT JOIN active_by_day ap ON ap.day = d.day
+          LEFT JOIN matches_by_day mt ON mt.day = d.day
+      ),
+      'actives', (
+        SELECT jsonb_build_object(
+          'dau', count(DISTINCT a.user_id) FILTER (WHERE a.day = v_today),
+          'wau', count(DISTINCT a.user_id) FILTER (WHERE a.day > v_today - 7),
+          'mau', count(DISTINCT a.user_id) FILTER (WHERE a.day > v_today - 30)
+        ) FROM activity a WHERE a.user_id IS NOT NULL
+      ),
+      'actives_all', (
+        SELECT jsonb_build_object(
+          'dau', count(DISTINCT a.ident) FILTER (WHERE a.day = v_today),
+          'wau', count(DISTINCT a.ident) FILTER (WHERE a.day > v_today - 7),
+          'mau', count(DISTINCT a.ident) FILTER (WHERE a.day > v_today - 30)
+        ) FROM activity a
+      ),
+      'modes', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('mode', mode, 'matches', n) ORDER BY n DESC, mode)
+          FROM (SELECT mode, sum(n) AS n FROM human_matches GROUP BY mode) s
+      ), '[]'::jsonb),
+      'modes_by_day', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('date', day::text, 'mode', mode, 'matches', n) ORDER BY day, mode)
+          FROM (SELECT day, mode, sum(n) AS n FROM human_matches GROUP BY day, mode) s
+      ), '[]'::jsonb),
+      'countries', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('country', country, 'players', players, 'registered', registered)
+                         ORDER BY players DESC, registered DESC, country)
+          FROM (
+            SELECT COALESCE(NULLIF(ru.country, ''), 'unknown') AS country,
+                   count(*) FILTER (WHERE ap.user_id IS NOT NULL) AS players,
+                   count(*) AS registered
+              FROM real_users ru
+              LEFT JOIN (SELECT DISTINCT a.user_id FROM activity a WHERE a.day >= v_first AND a.user_id IS NOT NULL) ap
+                ON ap.user_id = ru.id
+             GROUP BY 1
+          ) c
+      ), '[]'::jsonb)
+    )
+  );
+END;
+$function$;

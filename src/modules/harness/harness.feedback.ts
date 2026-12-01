@@ -189,6 +189,8 @@ export function withoutContacts(text: string): string {
     .replace(/(?<![\p{L}\p{N}])@[\p{L}\p{N}_.]{3,}/gu, '[handle]')
     // A phone number: written with a plus, or nine or more digits in groups. Dates and scores (dots, colons) are left.
     .replace(/\+\d[\d\s().-]{7,}\d/g, '[number]')
+    // An area code in brackets and the rest after it: (212) 555-0123.
+    .replace(/\(\d{2,5}\)[ -]?\d(?:[ .-]?\d){5,}/g, '[number]')
     .replace(/(?<!\d)(?:\d[ -]?){9,}(?!\d)/g, (m) => `[number]${/[ -]$/.test(m) ? m.slice(-1) : ''}`);
 }
 

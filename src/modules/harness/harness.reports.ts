@@ -176,6 +176,7 @@ export const REPORT_AGENTS: ReportAgent[] = [
         company: s.profile,
         stageName: s.comedian.stageName,
         ownersNotes: s.comedian.ownersNotes,
+        voice: s.comedian.voice,
         yesterday: back(1),
         theDayBefore: back(2),
         sameDayLastWeek: back(8),

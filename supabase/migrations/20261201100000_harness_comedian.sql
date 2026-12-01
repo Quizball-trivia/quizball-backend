@@ -42,7 +42,9 @@ ON CONFLICT (slug) DO NOTHING;
 INSERT INTO harness.policies (key, value, note) VALUES
   ('comedian.name', to_jsonb('ავთო'::text), 'The comedian''s stage name, shown on the HQ home page. The owners picked it; they can change it.'),
   ('comedian.notes', to_jsonb('Do not name anyone on the team. Do not joke about partners, or about players as people.'::text),
-   'Standing notes from the owners to the comedian: who and what he may roast, words he should or should not use.')
+   'Standing notes from the owners to the comedian: who and what he may roast, words he should or should not use.'),
+  ('comedian.voice', to_jsonb(''::text),
+   'How the comedian talks, in the owners'' words: his rhythm, his vocabulary, how he builds a story. Empty = the built-in grumpy character.')
 ON CONFLICT (key) DO NOTHING;
 
 DO $$

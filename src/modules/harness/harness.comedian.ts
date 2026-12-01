@@ -50,10 +50,10 @@ export function setView(r: SetRow) {
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
-async function policies(): Promise<{ name: string; notes: string }> {
-  const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('comedian.name', 'comedian.notes')`;
+async function policies(): Promise<{ name: string; notes: string; voice: string }> {
+  const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('comedian.name', 'comedian.notes', 'comedian.voice')`;
   const of = (key: string) => text(rows.find((r) => r.key === key)?.value);
-  return { name: of('comedian.name'), notes: of('comedian.notes') };
+  return { name: of('comedian.name'), notes: of('comedian.notes'), voice: of('comedian.voice') };
 }
 
 /** His newest sets with how the team took them, newest first. `userId`: whose own mark to include. */
@@ -74,7 +74,7 @@ async function sets(userId: string | null) {
 
 /** What only the comedian is handed, on top of the numbers every desk agent gets. */
 export async function comedianSources() {
-  const [{ name, notes }, earlier, [runs], byAgent, [live]] = [
+  const [{ name, notes, voice }, earlier, [runs], byAgent, [live]] = [
     await policies(),
     await sets(null),
     // Yesterday in Tbilisi, whole: what the agents did.
@@ -98,6 +98,8 @@ export async function comedianSources() {
   return {
     stageName: name,
     ownersNotes: notes,
+    // How he talks, in the owners' words; empty = the character the worker knows.
+    voice,
     // Newest first. He must not repeat these, and is told which ones the team laughed at.
     earlierSets: earlier.map((s) => ({ day: s.day, lines: s.lines, laughed: s.laughed, crickets: s.crickets })),
     agentsYesterday: {

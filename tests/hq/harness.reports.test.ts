@@ -62,7 +62,7 @@ describe('reports', () => {
       ['investor-scout', 'investors', 'month'],
       ['comedian', 'home', 'day'],
     ]);
-    const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
+    const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
     const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Football Clues', title: 'More players should finish the day' }], comedian };
     const growth = REPORT_AGENTS[0]!.input(s) as Record<string, any>;
     expect(growth.company).toBe('QuizBall is a football trivia game.');
@@ -93,7 +93,7 @@ describe('reports', () => {
     expect(standUp.yesterday).toEqual({ date: '2026-11-26', newPlayers: 20, players: 300, games: 150 });
     expect(standUp.theDayBefore.date).toBe('2026-11-25');
     expect(standUp.sameDayLastWeek).toEqual({ date: '2026-11-19', newPlayers: 10, players: 200, games: 100 });
-    expect(standUp).toMatchObject({ stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', registeredPlayers: 25167, agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60 } });
+    expect(standUp).toMatchObject({ stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', registeredPlayers: 25167, agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60 } });
     expect(standUp.earlierSets).toEqual(comedian.earlierSets);
     expect(REPORT_AGENTS[4]!.title('2026-11-27')).toBe('Stand-up, 2026-11-27');
     // With no whole day yet there is no yesterday to joke about, rather than an unfinished one.
@@ -162,5 +162,8 @@ describe('reports', () => {
     expect(EDITABLE_POLICIES['comedian.name'].safeParse('ავთო').success).toBe(true);
     expect(EDITABLE_POLICIES['comedian.name'].safeParse('x'.repeat(41)).success).toBe(false);
     expect(EDITABLE_POLICIES['comedian.notes'].safeParse('x'.repeat(2001)).success).toBe(false);
+    // His voice may be empty too: then he is the character the worker knows.
+    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('').success).toBe(true);
+    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('x'.repeat(6001)).success).toBe(false);
   });
 });

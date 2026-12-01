@@ -27,6 +27,8 @@ export const EDITABLE_POLICIES = {
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),
+  // How he talks: a description of a manner of speaking (may be empty: then he is the character the worker knows).
+  'comedian.voice': z.string().trim().max(6000),
 } as const;
 
 export const policyKeyParamSchema = z.object({

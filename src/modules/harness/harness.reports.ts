@@ -165,17 +165,20 @@ export const REPORT_AGENTS: ReportAgent[] = [
     title: (today) => `Stand-up, ${today}`,
     every: 'day',
     input: (s) => {
-      // Whole days only, newest last: yesterday, the day before, and the same weekday a week earlier.
-      const whole = s.analytics.series.slice(0, -1);
-      const day = (d: Day | undefined) => (d ? { date: d.date, newPlayers: d.newUsers, players: d.activePlayers, games: d.matches } : null);
+      // Whole days, found by their date and not by their place: just after midnight the numbers may still be the
+      // ones read before it, whose last row is yesterday, and a set must never call the day before "yesterday".
+      const back = (n: number) => {
+        const d = s.analytics.series.find((x) => x.date === daysBefore(s.today, n));
+        return d ? { date: d.date, newPlayers: d.newUsers, players: d.activePlayers, games: d.matches } : null;
+      };
       return {
         today: s.today,
         company: s.profile,
         stageName: s.comedian.stageName,
         ownersNotes: s.comedian.ownersNotes,
-        yesterday: day(whole.at(-1)),
-        theDayBefore: day(whole.at(-2)),
-        sameDayLastWeek: day(whole.at(-8)),
+        yesterday: back(1),
+        theDayBefore: back(2),
+        sameDayLastWeek: back(8),
         last7DaysAgainstThe7Before: windows(s.analytics.series, 7),
         last30DaysAgainstThe30Before: windows(s.analytics.series, 30),
         ...traction(s.analytics),
@@ -187,6 +190,13 @@ export const REPORT_AGENTS: ReportAgent[] = [
     },
   },
 ];
+
+/** Pure: the day `n` days before a YYYY-MM-DD day. */
+export function daysBefore(day: string, n: number): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}
 
 const monthName = (day: string) => new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 const tbilisiDay = (at: Date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(at);

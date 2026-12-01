@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { windows, traction, periodStart, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
+const { windows, traction, periodStart, daysBefore, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
 const { createReportBodySchema, comedianReactionBodySchema, EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
 const { setParts, setView } = await import('../../src/modules/harness/harness.comedian.js');
 
@@ -99,6 +99,13 @@ describe('reports', () => {
     // With no whole day yet there is no yesterday to joke about, rather than an unfinished one.
     const empty = REPORT_AGENTS[4]!.input({ ...s, analytics: { ...(analytics() as object), series: series(1) } as never }) as Record<string, any>;
     expect(empty.yesterday).toBeNull();
+    // Just after midnight the numbers may be the ones read before it (their last row is the 27th): yesterday is still the 27th.
+    const afterMidnight = REPORT_AGENTS[4]!.input({ ...s, today: '2026-11-28' }) as Record<string, any>;
+    expect(afterMidnight.yesterday.date).toBe('2026-11-27');
+    expect(afterMidnight.theDayBefore.date).toBe('2026-11-26');
+    expect(afterMidnight.sameDayLastWeek.date).toBe('2026-11-20');
+    expect(daysBefore('2026-12-01', 1)).toBe('2026-11-30');
+    expect(daysBefore('2027-01-03', 8)).toBe('2026-12-26');
     expect(Object.keys(scout).sort()).toEqual(['activeLast30Days', 'activeLast7Days', 'company', 'note', 'registeredPlayers', 'retentionByJoinWeek', 'today', 'topCountries']);
   });
 

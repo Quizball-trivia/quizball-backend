@@ -67,8 +67,9 @@ describe('Weekend League games', () => {
     await run();
     const q = countingQuery();
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
-    expect(q).toContain("SELECT wg.at, 'weekend_league' FROM ( SELECT min(a.created_at) AS at FROM wl_answers a");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    // ორშაბათობა show nights are test tournaments but real play, counted as their own mode.
+    expect(q).toContain("SELECT wg.at, wg.mode FROM ( SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode FROM wl_answers a");
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     // never one row per answer any more
     expect(q).not.toMatch(/SELECT a\.created_at, 'weekend_league' FROM wl_answers/);
@@ -83,7 +84,7 @@ describe('WL test tournaments are not player activity', () => {
     await run();
     const q = db.queries.at(-1)!;
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
-    expect(wl.slice(0, 200)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    expect(wl.slice(0, 300)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
   });
 });
 
@@ -139,9 +140,9 @@ describe('registered timeline: Weekend League per game, duels', () => {
   it('groups WL answers into one entry per (tournament_id, game_index), non-test only', async () => {
     await adminPersonsRepo.registeredActivity('11111111-1111-4111-8111-111111111111', 50);
     const q = db.queries.at(-1)!;
-    const wl = q.slice(q.indexOf("'weekend_league'") - 40, q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
-    expect(wl).toContain("SELECT min(a.created_at), 'weekend_league'");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    const wl = q.slice(q.indexOf('SELECT min(a.created_at), CASE'), q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
+    expect(wl).toContain("SELECT min(a.created_at), CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END");
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>\'event_slug\' = \'orshabatoba\' AND wt.config ? \'event_date\'))');
     expect(wl).toContain('WHERE a.user_id = $');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     expect(q).toContain("SELECT dm.started_at, 'duel'");
@@ -152,6 +153,8 @@ describe('registered timeline: Weekend League per game, duels', () => {
     const q = db.queries.at(-1)!;
     expect(q).not.toContain('wl_answers');
     expect(q).not.toContain('duel_');
+    // Lobby matches under the guest's account, also after guest cleanup removed the identity.
+    expect(q).toContain('FROM audience.guest_accounts ga WHERE ga.guest_id = $');
   });
 });
 
@@ -203,7 +206,7 @@ describe('30-day windows are Tbilisi calendar days', () => {
 
 describe('hq.games_days rollup', () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const isRollupRead = (q: string) => /^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days WHERE day BETWEEN/.test(q);
+  const isRollupRead = (q: string) => /^SELECT to_char\(day, 'YYYY-MM-DD'\) AS day, mode, games FROM hq\.games_days_v2 WHERE day BETWEEN/.test(q);
   beforeEach(() => { db.rollup.state = null; db.rollup.lock = false; db.rollup.failOn = null; });
 
   it('reads a covered, fresh rollup without locking or counting', async () => {
@@ -218,7 +221,7 @@ describe('hq.games_days rollup', () => {
     db.rollup.lock = true;
     await adminStatsRepo.gamesPerDay(30);
     const insert = db.queries.find((q) => q.startsWith('INSERT INTO hq.games_days'))!;
-    expect(insert).toContain("SELECT wg.at, 'weekend_league'");
+    expect(insert).toContain('SELECT wg.at, wg.mode');
     expect(db.queries.some((q) => q.startsWith('SELECT pg_advisory_xact_lock'))).toBe(false); // never waits
     expect(db.queries.some((q) => q.startsWith('UPDATE hq.games_rollup_state'))).toBe(true);
     // The fake never reports coverage, so after its bounded steps the reader gets the raw count, not a partial rollup.
@@ -238,6 +241,14 @@ describe('hq.games_days rollup', () => {
     db.rollup.lock = false;
     await adminStatsRepo.gamesPerDay(30);
     expect(isRollupRead(db.queries.at(-1)!)).toBe(true);
+  });
+
+  it('reads and writes only the _v2 rollup (an old replica during a deploy writes the old tables)', async () => {
+    db.rollup.lock = true;
+    await adminStatsRepo.gamesPerDay(30);
+    const touched = db.queries.filter((q) => /hq\.games_(days|rollup_state)/.test(q));
+    expect(touched.length).toBeGreaterThan(0);
+    expect(touched.every((q) => !/hq\.games_(days|rollup_state)(?!_v2)/.test(q))).toBe(true);
   });
 
   it('a failing refresh never fails the reader', async () => {

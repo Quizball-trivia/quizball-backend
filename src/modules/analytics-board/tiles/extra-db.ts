@@ -2,6 +2,8 @@ import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
 import { type Ctx, dayStart, eligible, realIdentity, signups } from '../analytics-board.sql.js';
+import { orshabatobaEpisode } from '../../weekend-league/orshabatoba-history.js';
+import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
 
 /**
  * PostHog tiles from "Quizball Funnels & Acquisition" (1650459), "Monetization" (1650461), "Reliability" (1650462),
@@ -19,7 +21,6 @@ const LAST_31 = 'Last 30 days = today and the 30 Georgia days before it.';
 
 const since = (day: string) => (day < TRACKING_START ? TRACKING_START : day);
 const last31 = () => addDays(georgiaToday(), -30);
-const last7 = () => addDays(georgiaToday(), -6);
 const tracked31 = () => since(last31());
 
 /** A member's name for the Top 15 tables: the nickname, never the email. */
@@ -42,6 +43,17 @@ function countryName(code: string): string {
 async function hasEvents(tx: Tx): Promise<boolean> {
   const [row] = await tx<{ ok: boolean }[]>`SELECT to_regclass('analytics.events') IS NOT NULL AS ok`;
   return Boolean(row?.ok);
+}
+
+const SHOW_UPCOMING = new Set(['scheduled', 'content_pending', 'ready', 'entry_open', 'entry_closed']);
+/** "#302 · Mon 30 Nov", plus the state of a show that hasn't simply finished. */
+function showLabel(date: string, status: string): string {
+  const day = new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const state = status === 'completed' ? ''
+    : status === 'cancelled' || status === 'voided' ? ' (cancelled)'
+      : status === 'paused' ? ' (paused)'
+        : SHOW_UPCOMING.has(status) ? ' (upcoming)' : ' (live now)';
+  return `#${orshabatobaEpisode(date)} · ${day.replace(',', '')}${state}`;
 }
 
 function range(tx: Tx, col: string, from: string, to: string) {
@@ -397,22 +409,58 @@ export const extraDbTiles: TileDef[] = [
 
   // ── Active Users (1711580) ──
   {
-    id: '12056497', // Weekend League participation — last 7 days
-    note: 'Last 7 days = today and the 6 Georgia days before it. Entered = joined an event; checked in = confirmed '
-      + 'for the first or the final stage. From the Weekend League tables.',
+    id: '12056497', // ორშაბათობა — players per show night (was: Weekend League participation — last 7 days)
+    note: 'Every ორშაბათობა show night, newest first, real people only (bots, staff, the host and deleted accounts '
+      + 'left out). Joined = signed up for the night; played = answered at least one question. Returning = played an '
+      + 'earlier show that ran (not cancelled); new accounts = joined and created in the 7 Georgia days up to the show. An upcoming show counts '
+      + 'sign-ups so far. The last row counts each person once over the nights that have taken place. Cancelled nights nobody joined are '
+      + 'hidden.',
     async run(tx, ctx) {
-      const t = georgiaToday();
-      const f = last7();
-      return tx`
-        SELECT v.participation, v.people FROM (
-          SELECT 'Entered' AS participation, count(DISTINCT w.user_id)::int AS people
-            FROM wl_entries w JOIN users u ON u.id = w.user_id AND ${realIdentity(tx, 'u', ctx)}
-           WHERE ${range(tx, 'w.entered_at', f, t)}
-          UNION ALL
-          SELECT 'Checked in', count(DISTINCT w.user_id)::int
-            FROM wl_entries w JOIN users u ON u.id = w.user_id AND ${realIdentity(tx, 'u', ctx)}
-           WHERE (${range(tx, 'w.checked_in_at', f, t)}) OR (${range(tx, 'w.final_checked_in_at', f, t)})) v
-         ORDER BY v.people DESC, v.participation DESC`;
+      const rows = await tx<{
+        show_date: string; status: string; joined: number; played: number; returning_players: number; new_accounts: number;
+      }[]>`
+        WITH shows AS (
+          SELECT DISTINCT ON (config->>'event_date') id, (config->>'event_date')::date AS show_date, status,
+                 status NOT IN ('cancelled', 'voided') AS ran,
+                 -- A paused show keeps its earlier state: paused before it began is still upcoming.
+                 status NOT IN ('cancelled', 'voided')
+                   AND (CASE WHEN status = 'paused' THEN coalesce(paused_from_status, status) ELSE status END)
+                       <> ALL(${[...SHOW_UPCOMING]}::text[]) AS started,
+                 lower(config->>'host_email') AS host_email
+            FROM wl_tournaments
+           WHERE config->>'event_slug' = ${SHOW_PACK_SLUGS[0]} AND pg_input_is_valid(config->>'event_date', 'date')
+           ORDER BY config->>'event_date', created_at DESC),
+        p AS (
+          SELECT s.show_date, s.ran, s.started, e.user_id, u.created_at,
+                 EXISTS (SELECT 1 FROM wl_answers a WHERE a.tournament_id = s.id AND a.user_id = e.user_id) AS played
+            FROM shows s JOIN wl_entries e ON e.tournament_id = s.id
+            JOIN users u ON u.id = e.user_id AND ${eligible(tx, 'u', ctx)} AND u.pending_deletion_at IS NULL
+           WHERE lower(coalesce(u.email, '')) IS DISTINCT FROM s.host_email),
+        per AS (
+          SELECT p.show_date, count(*)::int AS joined, count(*) FILTER (WHERE p.played)::int AS played,
+                 count(*) FILTER (WHERE EXISTS (SELECT 1 FROM p q WHERE q.user_id = p.user_id AND q.played AND q.ran
+                                                   AND q.show_date < p.show_date))::int AS returning_players,
+                 count(*) FILTER (WHERE p.created_at >= ((p.show_date - 6)::timestamp AT TIME ZONE 'Asia/Tbilisi')
+                                    AND p.created_at < ((p.show_date + 1)::timestamp AT TIME ZONE 'Asia/Tbilisi'))::int AS new_accounts
+            FROM p GROUP BY p.show_date)
+        SELECT s.show_date::text AS show_date, s.status, coalesce(per.joined, 0) AS joined, coalesce(per.played, 0) AS played,
+               coalesce(per.returning_players, 0) AS returning_players, coalesce(per.new_accounts, 0) AS new_accounts
+          FROM shows s LEFT JOIN per ON per.show_date = s.show_date
+         WHERE s.ran OR per.joined > 0
+        UNION ALL
+        SELECT NULL, NULL, count(DISTINCT user_id)::int, count(DISTINCT user_id) FILTER (WHERE played)::int, NULL, NULL
+          FROM p WHERE started
+         ORDER BY show_date DESC NULLS LAST`;
+      return rows.map((r) => r.show_date == null
+        ? { show: 'All shows (unique people)', joined: r.joined, played: r.played, first_show: null, returning_players: null, new_accounts: null }
+        : {
+          show: showLabel(r.show_date, r.status),
+          joined: r.joined,
+          played: r.played,
+          first_show: r.joined - r.returning_players,
+          returning_players: r.returning_players,
+          new_accounts: r.new_accounts,
+        });
     },
   },
 

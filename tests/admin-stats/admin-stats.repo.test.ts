@@ -148,6 +148,11 @@ describe('registered timeline: Weekend League per game, duels', () => {
     expect(q).toContain("SELECT dm.started_at, 'duel'");
   });
 
+  it('the registered list leaves out partner players (Freecroco fc_… accounts)', async () => {
+    await adminPersonsRepo.listRegistered(null, 50, 0);
+    expect(db.queries.at(-1)!).toContain('NOT u.is_guest AND u.partner_slug IS NULL');
+  });
+
   it('guest timeline has no WL or duel rows (WL needs an account; duel guests are guest-flag users, not guest sessions)', async () => {
     await adminPersonsRepo.guestActivity('22222222-2222-4222-8222-222222222222', 50);
     const q = db.queries.at(-1)!;

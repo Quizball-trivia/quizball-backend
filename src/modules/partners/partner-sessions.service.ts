@@ -277,6 +277,19 @@ async function accessFor(
   };
 }
 
+/**
+ * Fills a partner player's country from the request their browser made to open the session. The partner starts
+ * sessions from its own servers, so this is the only request that says where the player is. Only an empty country
+ * is filled; callers run it after answering, so it never delays the game.
+ */
+export async function recordPartnerPlayerCountry(config: PartnerConfig, playerId: string, country: string | null): Promise<void> {
+  if (!country || !/^[A-Z]{2}$/.test(country)) return;
+  await sql`
+    UPDATE users u SET country = ${country}
+      FROM partner_players p
+     WHERE p.id = ${playerId}::uuid AND p.partner_slug = ${config.slug} AND u.id = p.user_id AND u.country IS NULL`;
+}
+
 /** Consumes the launch token: judged on Postgres's clock once the session row is locked. */
 export async function redeemSession(config: PartnerConfig, token: string): Promise<RedeemResponse> {
   const outcome = await partnerBegin(async (t) => {

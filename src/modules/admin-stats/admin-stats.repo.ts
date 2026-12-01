@@ -524,7 +524,8 @@ export const adminPersonsRepo = {
       SELECT u.id::text AS id, 'registered' AS kind, u.nickname, u.email, u.country,
              u.created_at, u.coins, false AS converted
       FROM users u
-      WHERE NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_guest
+      -- Partner players (Freecroco fc_… accounts) never signed up here; Analytics → Persons lists them separately.
+      WHERE NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_guest AND u.partner_slug IS NULL
         AND (${search}::text IS NULL
           OR u.nickname ILIKE '%' || ${search} || '%'
           OR u.email ILIKE '%' || ${search} || '%'

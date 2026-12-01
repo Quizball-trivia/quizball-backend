@@ -24,6 +24,9 @@ export const EDITABLE_POLICIES = {
   'days.pistas.store': z.boolean(),
   'days.ultimo.ahead': z.number().int().min(0).max(90),
   'days.ultimo.store': z.boolean(),
+  // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
+  'comedian.name': z.string().trim().max(40),
+  'comedian.notes': z.string().trim().max(2000),
 } as const;
 
 export const policyKeyParamSchema = z.object({
@@ -145,6 +148,12 @@ export type CreateGameChangeBody = z.infer<typeof createGameChangeBodySchema>;
 
 export const createReportBodySchema = z.object({ agent: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/) });
 export type CreateReportBody = z.infer<typeof createReportBodySchema>;
+
+// ── the comedian (HQ home page) ──
+
+/** null takes the mark back. */
+export const comedianReactionBodySchema = z.object({ reaction: z.enum(['laughed', 'crickets']).nullable() });
+export type ComedianReactionBody = z.infer<typeof comedianReactionBodySchema>;
 
 export const replanGameChangeBodySchema = z.object({ request: chars(10, 6000) });
 export type ReplanGameChangeBody = z.infer<typeof replanGameChangeBodySchema>;

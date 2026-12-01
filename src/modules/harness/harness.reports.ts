@@ -4,6 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
 import type { Analytics } from '../hq/hq.schemas.js';
+import { COMEDIAN, comedianSources, type ComedianSources } from './harness.comedian.js';
 import { gamesHub } from './harness.games.js';
 
 // Reports (table harness.reports): written work by a desk agent for a
@@ -15,7 +16,8 @@ import { gamesHub } from './harness.games.js';
 type Db = typeof sql;
 
 export type ReportStatus = 'writing' | 'ready' | 'failed' | 'archived';
-export type ReportDepartment = 'content' | 'games' | 'competitions' | 'marketing' | 'partners' | 'investors';
+/** 'home' is the HQ home page: the comedian's daily set (harness.comedian.ts). It is not listed with the departments' reports. */
+export type ReportDepartment = 'content' | 'games' | 'competitions' | 'marketing' | 'partners' | 'investors' | 'home';
 
 /** What an agent writes. Lists may be empty; the worker checks the shape before saving. */
 export interface ReportBody {
@@ -34,8 +36,8 @@ interface ReportAgent {
   department: ReportDepartment;
   /** The title a report carries until the agent names it. */
   title: (today: string) => string;
-  /** When it is due by itself: 'week' = once per week from Monday, 'month' = once per calendar month, null = only when asked. */
-  every: 'week' | 'month' | null;
+  /** When it is due by itself: 'day' = once per day, 'week' = once per week from Monday, 'month' = once per calendar month, null = only when asked. */
+  every: 'day' | 'week' | 'month' | null;
   input: (sources: Sources) => Record<string, unknown>;
 }
 
@@ -47,6 +49,8 @@ interface Sources {
   games: Games;
   /** Changes to games that are asked for and not finished, so nobody proposes them twice. */
   openChanges: Array<{ game: string; title: string }>;
+  /** What only the comedian is handed: his name, the owners' notes, his earlier sets, what the agents did yesterday. */
+  comedian: ComedianSources;
 }
 
 type Day = Analytics['series'][number];
@@ -155,13 +159,41 @@ export const REPORT_AGENTS: ReportAgent[] = [
     every: 'month',
     input: (s) => ({ today: s.today, company: s.profile, ...traction(s.analytics) }),
   },
+  {
+    slug: COMEDIAN,
+    department: 'home',
+    title: (today) => `Stand-up, ${today}`,
+    every: 'day',
+    input: (s) => {
+      // Whole days only, newest last: yesterday, the day before, and the same weekday a week earlier.
+      const whole = s.analytics.series.slice(0, -1);
+      const day = (d: Day | undefined) => (d ? { date: d.date, newPlayers: d.newUsers, players: d.activePlayers, games: d.matches } : null);
+      return {
+        today: s.today,
+        company: s.profile,
+        stageName: s.comedian.stageName,
+        ownersNotes: s.comedian.ownersNotes,
+        yesterday: day(whole.at(-1)),
+        theDayBefore: day(whole.at(-2)),
+        sameDayLastWeek: day(whole.at(-8)),
+        last7DaysAgainstThe7Before: windows(s.analytics.series, 7),
+        last30DaysAgainstThe30Before: windows(s.analytics.series, 30),
+        ...traction(s.analytics),
+        shareOfGamesByMode: s.analytics.modes.slice(0, 8).map((m) => ({ mode: s.analytics.modeLabels[m.mode] ?? m.mode, share: m.share })),
+        games: gamesTable(s.games),
+        agentsYesterday: s.comedian.agentsYesterday,
+        earlierSets: s.comedian.earlierSets,
+      };
+    },
+  },
 ];
 
 const monthName = (day: string) => new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 const tbilisiDay = (at: Date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(at);
 
-/** Pure: the first day (Tbilisi) of the week (Monday) or month `today` is in. */
-export function periodStart(today: string, every: 'week' | 'month'): string {
+/** Pure: the first day (Tbilisi) of the period `today` is in: the day itself, its week (from Monday) or its month. */
+export function periodStart(today: string, every: 'day' | 'week' | 'month'): string {
+  if (every === 'day') return today;
   if (every === 'month') return `${today.slice(0, 8)}01`;
   const d = new Date(`${today}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
@@ -219,7 +251,7 @@ async function sources(): Promise<Sources> {
   const changes = await sql<Array<{ game_key: string; title: string }>>`
     SELECT game_key, title FROM harness.game_changes WHERE status IN ('suggested', 'planning', 'planned', 'building', 'ready') ORDER BY created_at DESC LIMIT 400`;
   const nameOf = new Map(games.games.map((g) => [g.key, g.name]));
-  return { today: tbilisiDay(), profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })) };
+  return { today: tbilisiDay(), profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })), comedian: await comedianSources() };
 }
 
 /** Whether a scheduled report is still owed for the period starting `since`. A failed one is tried again, but once a day. */
@@ -261,8 +293,9 @@ async function start(agent: ReportAgent, by: string, s: Sources, due?: { since: 
 export const reports = {
   /** The newest reports that were not put away, and which agents can be asked for one. */
   async list() {
-    const rows = await sql<Row[]>`SELECT ${COLUMNS} FROM ${FROM} WHERE r.status <> 'archived' ORDER BY r.created_at DESC LIMIT 60`;
-    return { items: rows.map(reportView), agents: REPORT_AGENTS.map((a) => ({ slug: a.slug, department: a.department, every: a.every })), profile: await profile() };
+    // The comedian's daily sets are the home page's own (harness.comedian.ts): they would bury the departments' reports here.
+    const rows = await sql<Row[]>`SELECT ${COLUMNS} FROM ${FROM} WHERE r.status <> 'archived' AND r.department <> 'home' ORDER BY r.created_at DESC LIMIT 60`;
+    return { items: rows.map(reportView), agents: REPORT_AGENTS.filter((a) => a.department !== 'home').map((a) => ({ slug: a.slug, department: a.department, every: a.every })), profile: await profile() };
   },
 
   /** A person asks an agent for a report now. */
@@ -285,7 +318,7 @@ export const reports = {
     });
   },
 
-  /** Starts every report that is due and not written yet this week or month. */
+  /** Starts every report that is due and not written yet this day, week or month. */
   async runDue(now: Date = new Date()): Promise<string[]> {
     const today = tbilisiDay(now);
     const started: string[] = [];

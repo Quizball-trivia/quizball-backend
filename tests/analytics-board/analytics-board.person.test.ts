@@ -60,6 +60,18 @@ describe('personRepo', () => {
     expect(lobby.queries.some((q) => q.includes('e.distinct_id = ?'))).toBe(false);
   });
 
+  it('never scans a retired guest account twice (as an account and as a browser)', async () => {
+    const RETIRED = '00000000-0000-4000-8000-0000000000cc';
+    const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
+      : t.includes('FROM users WHERE id') ? [{ id: MEMBER }]
+      : t.includes('FROM guest_journeys WHERE linked_user_id') ? [{ guest_id: GUEST, guest_user_id: null }]
+      : t.includes('FROM audience.guest_accounts') ? [{ user_id: RETIRED }]
+      : t.includes("event = '$identify'") ? [{ anon: RETIRED.toUpperCase() }] : []));
+    await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 10 });
+    expect(queries.filter((q) => q.startsWith('e.user_id = ?::uuid'))).toHaveLength(2);
+    expect(queries.some((q) => q.includes('e.distinct_id = ?'))).toBe(false);
+  });
+
   it('keeps browsers another account also signed in from out of the history', async () => {
     const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
       : t.includes('FROM users WHERE id') ? [{ id: MEMBER }] : []));
@@ -78,21 +90,29 @@ describe('personRepo', () => {
   });
 
   it('pages by (timestamp, id, source) and returns a cursor only when more rows exist', async () => {
-    const row = (n: number) => ({ id: `00000000-0000-4000-8000-00000000000${n}`, ts: new Date(Date.UTC(2026, 10, 30, 12, 0, 0)),
-      ts_text: '2026-11-30 12:00:00.123456+00', event: '$pageview', source: 'web', path: '/en', host: 'quizball.io', country: 'GE',
-      browser: 'Chrome', os: 'iOS', device_type: 'Mobile', props: {} });
-    const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
-      : t.includes('FROM users WHERE id') ? [{ id: MEMBER }]
-      : t.includes('ORDER BY ts DESC, id DESC, source DESC') ? [row(3), row(2), row(1)] : []));
+    const row = (n: number, source: 'web' | 'server' = 'web') => ({ id: `00000000-0000-4000-8000-00000000000${n}`,
+      ts: new Date(Date.UTC(2026, 10, 30, 12, 0, 0)), ts_text: '2026-11-30 12:00:00.123456+00', event: '$pageview', source,
+      path: '/en', host: 'quizball.io', country: 'GE', browser: 'Chrome', os: 'iOS', device_type: 'Mobile', props: {} });
+    // The database answers the merged page: first call the newest rows, the continuation only rows after the cursor,
+    // including a web and a server row that share the timestamp and the id.
+    let merged = 0;
+    const { tx, queries } = fakeTx((t) => {
+      if (t.includes('to_regclass')) return [{ ok: true }];
+      if (t.includes('FROM users WHERE id')) return [{ id: MEMBER }];
+      if (!t.includes('ORDER BY ts DESC, id DESC, source DESC')) return [];
+      merged += 1;
+      return merged === 1 ? [row(3), row(2), row(1)] : [row(1, 'web'), row(1, 'server')];
+    });
     const page = await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 2 });
     expect(page!.events.map((e) => e.id.slice(-1))).toEqual(['3', '2']);
     expect(page!.nextBefore).toBe('2026-11-30 12:00:00.123456+00|00000000-0000-4000-8000-000000000002|web');
     expect(personEventsQuerySchema.safeParse({ before: page!.nextBefore }).success).toBe(true);
-    await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 2, before: page!.nextBefore! });
+
+    const next = await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 2, before: page!.nextBefore! });
     expect(queries.some((q) => q.includes('(e.ts, e.id, e.source) < (?::timestamptz, ?::uuid, ?::text)'))).toBe(true);
+    expect(next!.events.map((e) => `${e.id.slice(-1)}:${e.source}`)).toEqual(['1:web', '1:server']);
+    expect(next!.nextBefore).toBeNull();
     // Each identity is its own indexed scan; never an OR across user_id and distinct_id.
     expect(queries.some((q) => /user_id = \? OR distinct_id/.test(q))).toBe(false);
-    const last = await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 5 });
-    expect(last!.nextBefore).toBeNull();
   });
 });

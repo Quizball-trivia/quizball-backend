@@ -15,7 +15,7 @@ const tileResultSchema = z.object({
   computedAt: z.string(),
 });
 
-const value = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const value = z.union([z.string().nullable(), z.number(), z.boolean()]);
 const personDetailSchema = z.object({
   kind: z.enum(['registered', 'guest']), id: z.string(), name: z.string().nullable(), email: z.string().nullable(),
   country: z.string().nullable(), avatarUrl: z.string().nullable(), createdAt: z.string().nullable(), distinctIds: z.array(z.string()),
@@ -63,7 +63,8 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     security: [{ bearerAuth: [] }], pathParams: personParamsSchema,
     responses: {
       200: { description: 'The person', schema: personDetailSchema },
-      404: { description: 'No such person', schema: errorResponseSchema }, ...denied,
+      404: { description: 'No such person', schema: errorResponseSchema },
+      422: { description: 'Invalid kind, id or cursor', schema: errorResponseSchema }, ...denied,
     },
   });
   registerEndpoint(registry, {
@@ -72,7 +73,8 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     security: [{ bearerAuth: [] }], pathParams: personParamsSchema, query: personEventsQuerySchema,
     responses: {
       200: { description: 'A page of events and the cursor for the next', schema: z.object({ events: z.array(personEventSchema), nextBefore: z.string().nullable(), tracked: z.boolean() }) },
-      404: { description: 'No such person', schema: errorResponseSchema }, ...denied,
+      404: { description: 'No such person', schema: errorResponseSchema },
+      422: { description: 'Invalid kind, id or cursor', schema: errorResponseSchema }, ...denied,
     },
   });
 }

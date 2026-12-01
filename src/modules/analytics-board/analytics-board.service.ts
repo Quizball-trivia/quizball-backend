@@ -86,13 +86,16 @@ export const analyticsBoardService = {
   },
 
   async person(p: PersonParams): Promise<PersonDetail> {
-    const found = await readOnly((tx) => personRepo.detail(tx, p));
+    // One snapshot: identity, browser ownership, totals and latest-device rows must describe the same moment.
+    const found = await readOnly((tx) => personRepo.detail(tx, p), { snapshot: true });
     if (!found) throw new AppError('Person not found', 404, ErrorCode.NOT_FOUND);
     return found;
   },
 
-  async personEvents(p: PersonParams, q: PersonEventsQuery): Promise<{ events: PersonEvent[]; nextBefore: string | null }> {
-    const page = await readOnly((tx) => personRepo.events(tx, p, q));
+  async personEvents(
+    p: PersonParams, q: PersonEventsQuery,
+  ): Promise<{ events: PersonEvent[]; nextBefore: string | null; tracked: boolean }> {
+    const page = await readOnly((tx) => personRepo.events(tx, p, q), { snapshot: true });
     if (!page) throw new AppError('Person not found', 404, ErrorCode.NOT_FOUND);
     return page;
   },

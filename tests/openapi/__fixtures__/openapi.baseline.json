@@ -29689,6 +29689,7 @@
     "/api/v1/admin/wl/create-test": {
       "post": {
         "summary": "Create a compressed/any-date TEST tournament (admin, non-prod)",
+        "description": "config.event_date is refused (400): it keys the weekly host-run show, one per slug and date.",
         "tags": [
           "WeekendLeagueAdmin"
         ],

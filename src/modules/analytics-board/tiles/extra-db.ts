@@ -410,12 +410,14 @@ export const extraDbTiles: TileDef[] = [
   // ── Active Users (1711580) ──
   {
     id: '12056497', // ორშაბათობა — players per show night (was: Weekend League participation — last 7 days)
-    note: 'Every ორშაბათობა show night, newest first: real players who joined (bots, staff, the host and deleted '
-      + 'accounts left out). Returning = played an earlier show that actually ran (cancelled nights don\'t count); new '
-      + 'accounts = created in the 7 Georgia days up to the show. An upcoming show counts sign-ups so far. The last row '
-      + 'counts each person once, over the shows that ran. Cancelled nights nobody joined are hidden.',
+    note: 'Every ორშაბათობა show night, newest first, real people only (bots, staff, the host and deleted accounts '
+      + 'left out). Joined = signed up for the night; played = answered at least one question. Returning = played an '
+      + 'earlier show; new accounts = joined and created in the 7 Georgia days up to the show. An upcoming show counts '
+      + 'sign-ups so far. The last row counts each person once. Cancelled nights nobody joined are hidden.',
     async run(tx, ctx) {
-      const rows = await tx<{ show_date: string; status: string; players: number; returning_players: number; new_accounts: number }[]>`
+      const rows = await tx<{
+        show_date: string; status: string; joined: number; played: number; returning_players: number; new_accounts: number;
+      }[]>`
         WITH shows AS (
           SELECT DISTINCT ON (config->>'event_date') id, (config->>'event_date')::date AS show_date, status,
                  status NOT IN ('cancelled', 'voided') AS ran, lower(config->>'host_email') AS host_email
@@ -423,30 +425,33 @@ export const extraDbTiles: TileDef[] = [
            WHERE config->>'event_slug' = ${SHOW_PACK_SLUGS[0]} AND pg_input_is_valid(config->>'event_date', 'date')
            ORDER BY config->>'event_date', created_at DESC),
         p AS (
-          SELECT s.show_date, s.ran, e.user_id, u.created_at
+          SELECT s.show_date, s.ran, e.user_id, u.created_at,
+                 EXISTS (SELECT 1 FROM wl_answers a WHERE a.tournament_id = s.id AND a.user_id = e.user_id) AS played
             FROM shows s JOIN wl_entries e ON e.tournament_id = s.id
             JOIN users u ON u.id = e.user_id AND ${eligible(tx, 'u', ctx)} AND u.pending_deletion_at IS NULL
            WHERE lower(coalesce(u.email, '')) IS DISTINCT FROM s.host_email),
         per AS (
-          SELECT p.show_date, count(*)::int AS players,
-                 count(*) FILTER (WHERE EXISTS (SELECT 1 FROM p q WHERE q.user_id = p.user_id AND q.ran
+          SELECT p.show_date, count(*)::int AS joined, count(*) FILTER (WHERE p.played)::int AS played,
+                 count(*) FILTER (WHERE EXISTS (SELECT 1 FROM p q WHERE q.user_id = p.user_id AND q.played
                                                    AND q.show_date < p.show_date))::int AS returning_players,
                  count(*) FILTER (WHERE p.created_at >= ((p.show_date - 6)::timestamp AT TIME ZONE 'Asia/Tbilisi')
                                     AND p.created_at < ((p.show_date + 1)::timestamp AT TIME ZONE 'Asia/Tbilisi'))::int AS new_accounts
             FROM p GROUP BY p.show_date)
-        SELECT s.show_date::text AS show_date, s.status, coalesce(per.players, 0) AS players,
+        SELECT s.show_date::text AS show_date, s.status, coalesce(per.joined, 0) AS joined, coalesce(per.played, 0) AS played,
                coalesce(per.returning_players, 0) AS returning_players, coalesce(per.new_accounts, 0) AS new_accounts
           FROM shows s LEFT JOIN per ON per.show_date = s.show_date
-         WHERE s.ran OR per.players > 0
+         WHERE s.ran OR per.joined > 0
         UNION ALL
-        SELECT NULL, NULL, count(DISTINCT user_id)::int, NULL, NULL FROM p WHERE ran
+        SELECT NULL, NULL, count(DISTINCT user_id)::int, count(DISTINCT user_id) FILTER (WHERE played)::int, NULL, NULL
+          FROM p WHERE ran
          ORDER BY show_date DESC NULLS LAST`;
       return rows.map((r) => r.show_date == null
-        ? { show: 'All shows (unique people)', players: r.players, first_show: null, returning_players: null, new_accounts: null }
+        ? { show: 'All shows (unique people)', joined: r.joined, played: r.played, first_show: null, returning_players: null, new_accounts: null }
         : {
           show: showLabel(r.show_date, r.status),
-          players: r.players,
-          first_show: r.players - r.returning_players,
+          joined: r.joined,
+          played: r.played,
+          first_show: r.joined - r.returning_players,
           returning_players: r.returning_players,
           new_accounts: r.new_accounts,
         });

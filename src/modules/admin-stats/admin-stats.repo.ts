@@ -632,6 +632,16 @@ export const adminPersonsRepo = {
           'points', s.points, 'correct', s.guess_correct)
         FROM guess_the_goal_sessions s WHERE s.guest_id = ${guestId}
         ${dailyRunTimeline('guest_id', guestId)}
+        UNION ALL
+        -- Matches the guest played under a guest account (friend lobbies), kept after guest cleanup.
+        SELECT m.started_at, 'match', jsonb_build_object(
+          'mode', m.mode, 'variant', m.game_variant,
+          'placement', mp.placement, 'points', mp.total_points)
+        FROM match_players mp JOIN matches m ON m.id = mp.match_id
+        WHERE m.is_dev = false AND mp.user_id IN (
+          SELECT g.guest_user_id FROM guest_journeys g WHERE g.guest_id = ${guestId} AND g.guest_user_id IS NOT NULL
+          UNION SELECT ui.user_id FROM user_identities ui WHERE ui.provider = 'guest' AND ui.subject = ${guestId}::text
+          UNION SELECT ga.user_id FROM audience.guest_accounts ga WHERE ga.guest_id = ${guestId}::text)
       ) activity
       ORDER BY at DESC
       LIMIT ${limit}

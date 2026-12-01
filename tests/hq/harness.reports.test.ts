@@ -167,6 +167,8 @@ describe('reports', () => {
     expect(recordingOf(body)).toBeNull();
     expect(recordingOf({ audio: { ...audio, path: '../secrets.mp3' } })).toBeNull();
     expect(recordingOf({ audio: { ...audio, beats: [] } })).toBeNull();
+    expect(recordingOf({ audio: { ...audio, path: `${'-'.repeat(36)}.mp3` } })).toBeNull();
+    expect(recordingOf({ audio: { ...audio, beats: [{ at: 3, laughAt: -1 }, { at: 5, laughAt: 4 }] } })!.beats).toEqual([{ at: 3 }, { at: 5 }]);
     expect(recordingOf({ audio: { ...audio, beats: [{ at: 'soon' }] } })).toBeNull();
   });
 

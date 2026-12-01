@@ -37,11 +37,12 @@ export interface VoiceMark {
 /** Pure: a roast's recording as the worker saved it, or null when there is none or it is not well formed. */
 export function recordingOf(body: unknown): { path: string; beats: VoiceMark[] } | null {
   const a = ((body ?? {}) as Body).audio as { path?: unknown; beats?: unknown } | null | undefined;
-  if (!a || typeof a.path !== 'string' || !/^[0-9a-f-]{36}\.mp3$/i.test(a.path) || !Array.isArray(a.beats) || !a.beats.length) return null;
+  if (!a || typeof a.path !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.mp3$/i.test(a.path) || !Array.isArray(a.beats) || !a.beats.length) return null;
   const beats: VoiceMark[] = [];
   for (const b of a.beats as Array<{ at?: unknown; laughAt?: unknown }>) {
     if (typeof b?.at !== 'number' || !Number.isFinite(b.at) || b.at < 0) return null;
-    beats.push(typeof b.laughAt === 'number' && Number.isFinite(b.laughAt) ? { at: b.at, laughAt: b.laughAt } : { at: b.at });
+    // A laugh can only come after its sentence has begun; anything else is left out and the sentence stays.
+    beats.push(typeof b.laughAt === 'number' && Number.isFinite(b.laughAt) && b.laughAt >= b.at ? { at: b.at, laughAt: b.laughAt } : { at: b.at });
   }
   return { path: a.path, beats };
 }

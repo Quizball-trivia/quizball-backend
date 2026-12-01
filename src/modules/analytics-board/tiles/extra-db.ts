@@ -422,7 +422,10 @@ export const extraDbTiles: TileDef[] = [
         WITH shows AS (
           SELECT DISTINCT ON (config->>'event_date') id, (config->>'event_date')::date AS show_date, status,
                  status NOT IN ('cancelled', 'voided') AS ran,
-                 status NOT IN ('cancelled', 'voided') AND status <> ALL(${[...SHOW_UPCOMING]}::text[]) AS started,
+                 -- A paused show keeps its earlier state: paused before it began is still upcoming.
+                 status NOT IN ('cancelled', 'voided')
+                   AND (CASE WHEN status = 'paused' THEN coalesce(paused_from_status, status) ELSE status END)
+                       <> ALL(${[...SHOW_UPCOMING]}::text[]) AS started,
                  lower(config->>'host_email') AS host_email
             FROM wl_tournaments
            WHERE config->>'event_slug' = ${SHOW_PACK_SLUGS[0]} AND pg_input_is_valid(config->>'event_date', 'date')

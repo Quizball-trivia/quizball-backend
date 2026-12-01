@@ -337,11 +337,15 @@ async function gamesRollupStep(from: string, today: string): Promise<boolean> {
                refreshed_at = now(), version = ${GAMES_ROLLUP_VERSION}
          WHERE id`;
     };
+    // While the version is new, this code (never an old replica) counts every day from GAMES_RECOUNT_FROM: an old
+    // replica extending the rollup backwards then only writes days before it, where both queries agree.
+    const transition = GAMES_RECOUNT_FROM >= chunkFloor;
     if (st.computed_from === null) {
-      await recountLatest(maxDay(from, chunkFloor));
+      const start = maxDay(from, chunkFloor);
+      await recountLatest(transition ? minDay(start, GAMES_RECOUNT_FROM) : start);
     } else if (st.version < GAMES_ROLLUP_VERSION) {
-      // Counted under an older query: recount the days it changes, through today, then mark the new version.
-      await recountLatest(maxDay(st.computed_from, GAMES_RECOUNT_FROM));
+      // Counted under an older query: recount from the first day it changes, through today, then mark the new version.
+      await recountLatest(transition ? GAMES_RECOUNT_FROM : maxDay(st.computed_from, chunkFloor));
     } else if (!gamesCovered(st, st.computed_from, today) || !st.fresh) {
       const start = maxDay(st.complete_through === null ? finalThrough : addDays(st.complete_through, 1), st.computed_from);
       if (start < chunkFloor) {

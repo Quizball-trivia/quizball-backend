@@ -42,6 +42,11 @@ export async function wlCreateTestTournament(input: WlCreateTestInput): Promise<
   let qualifierStartsAt: Date;
   let finalStartsAt: Date;
   let cfg = input.config;
+  // event_date keys the weekly host-run show (one per slug and date, and analytics count it as a real show night);
+  // a test tournament carrying it could block that week's show or be counted as one.
+  if (cfg?.event_date !== undefined) {
+    throw new BadRequestError('event_date is reserved for the weekly host-run show; test tournaments use event_slug only');
+  }
   if (input.compressed) {
     // The check-in window IS the entry_closed→qualifier gap, exactly.
     const checkinWindowMs = input.compressed.checkin_seconds * 1000;

@@ -526,6 +526,7 @@ export const adminPersonsRepo = {
       FROM users u
       -- Partner players (Freecroco fc_… accounts) never signed up here; Analytics → Persons lists them separately.
       WHERE NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_guest AND u.partner_slug IS NULL
+        AND coalesce(u.role, 'user') <> 'partner_staff'
         AND (${search}::text IS NULL
           OR u.nickname ILIKE '%' || ${search} || '%'
           OR u.email ILIKE '%' || ${search} || '%'

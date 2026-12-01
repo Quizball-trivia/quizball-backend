@@ -68,9 +68,10 @@ export const personsRepo = {
          LIMIT ${q.limit} OFFSET ${q.offset}`;
     } else {
       rows = await tx<Row[]>`
-        SELECT pp.id::text AS id, pp.display_name AS name, NULL AS email, NULL AS country, pp.created_at AS first_seen,
+        SELECT pp.id::text AS id, pp.display_name AS name, NULL AS email, u.country, pp.created_at AS first_seen,
                pp.last_seen_at AS last_seen, count(*) OVER ()::int AS total
           FROM partner_players pp
+          LEFT JOIN users u ON u.id = pp.user_id
          WHERE pp.partner_slug = 'freecroco' AND pp.environment = 'production'
            ${q.search ? tx`AND (pp.display_name ILIKE ${like(q.search)} OR pp.id::text = ${q.search} OR pp.external_player_id = ${q.search})` : tx``}
          ORDER BY pp.created_at ${dir}, pp.id

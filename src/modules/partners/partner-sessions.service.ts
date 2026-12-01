@@ -41,7 +41,15 @@ export const playerStatusBodySchema = z.object({
   reason: z.string().max(200).nullable().optional(),
 });
 
-export const redeemBodySchema = z.object({ token: z.string().min(20).max(200) });
+export const redeemBodySchema = z.object({
+  token: z.string().min(20).max(200),
+  /**
+   * Optional, sent by Quizball's own partner page: the country Vercel's edge reported for the player's request
+   * (x-vercel-ip-country). The API has no trusted country of its own (no CDN in front), and partner sessions are
+   * started from the partner's servers. At worst a player misstates their own country.
+   */
+  country: z.string().regex(/^[A-Z]{2}$/).optional(),
+});
 
 export interface InitResponse {
   sessionId: string;
@@ -278,12 +286,11 @@ async function accessFor(
 }
 
 /**
- * Fills a partner player's country from the request their browser made to open the session. The partner starts
- * sessions from its own servers, so this is the only request that says where the player is. Only an empty country
- * is filled; callers run it after answering, so it never delays the game.
+ * Fills a partner player's country from the redeem request (see redeemBodySchema.country). Only an empty country is
+ * filled; callers run it after answering, so it never delays the game. 'XX' (unknown) and Vercel's T1 (Tor) are skipped.
  */
-export async function recordPartnerPlayerCountry(config: PartnerConfig, playerId: string, country: string | null): Promise<void> {
-  if (!country || !/^[A-Z]{2}$/.test(country)) return;
+export async function recordPartnerPlayerCountry(config: PartnerConfig, playerId: string, country: string | null | undefined): Promise<void> {
+  if (!country || !/^[A-Z]{2}$/.test(country) || country === 'XX') return;
   await sql`
     UPDATE users u SET country = ${country}
       FROM partner_players p

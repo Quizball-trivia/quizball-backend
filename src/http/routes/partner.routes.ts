@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { Router, type Request, type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { resolveTrustedClientIp } from '../client-ip.js';
-import { detectCountryFromHeaders } from '../../core/geo.js';
 import { logger } from '../../core/logger.js';
 import {
   invalidInputError,
@@ -130,12 +129,11 @@ v1.get('/status', ...partnerMachineAuth, async (_req, res) => {
 v1.post('/sessions/redeem', ...redeemLimiters, async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   const config = requirePartnerConfig();
-  const { token } = parsePartnerInput(redeemBodySchema, req.body);
+  const { token, country } = parsePartnerInput(redeemBodySchema, req.body);
   const session = await redeemSession(config, token);
   res.json(session);
-  // The player's own browser makes this request: the one place their country is knowable (after answering).
-  void detectCountryFromHeaders(req.headers, resolveTrustedClientIp(req) ?? null)
-    .then((country) => recordPartnerPlayerCountry(config, session.player.id, country))
+  // After answering: the country never delays or fails the launch.
+  void recordPartnerPlayerCountry(config, session.player.id, country)
     .catch((err: unknown) => logger.warn({ err }, 'partner player country not recorded'));
 });
 

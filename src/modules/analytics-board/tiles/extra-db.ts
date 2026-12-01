@@ -412,8 +412,9 @@ export const extraDbTiles: TileDef[] = [
     id: '12056497', // ორშაბათობა — players per show night (was: Weekend League participation — last 7 days)
     note: 'Every ორშაბათობა show night, newest first, real people only (bots, staff, the host and deleted accounts '
       + 'left out). Joined = signed up for the night; played = answered at least one question. Returning = played an '
-      + 'earlier show; new accounts = joined and created in the 7 Georgia days up to the show. An upcoming show counts '
-      + 'sign-ups so far. The last row counts each person once. Cancelled nights nobody joined are hidden.',
+      + 'earlier show that ran (not cancelled); new accounts = joined and created in the 7 Georgia days up to the show. An upcoming show counts '
+      + 'sign-ups so far. The last row counts each person once over the nights that ran. Cancelled nights nobody joined are '
+      + 'hidden.',
     async run(tx, ctx) {
       const rows = await tx<{
         show_date: string; status: string; joined: number; played: number; returning_players: number; new_accounts: number;
@@ -432,7 +433,7 @@ export const extraDbTiles: TileDef[] = [
            WHERE lower(coalesce(u.email, '')) IS DISTINCT FROM s.host_email),
         per AS (
           SELECT p.show_date, count(*)::int AS joined, count(*) FILTER (WHERE p.played)::int AS played,
-                 count(*) FILTER (WHERE EXISTS (SELECT 1 FROM p q WHERE q.user_id = p.user_id AND q.played
+                 count(*) FILTER (WHERE EXISTS (SELECT 1 FROM p q WHERE q.user_id = p.user_id AND q.played AND q.ran
                                                    AND q.show_date < p.show_date))::int AS returning_players,
                  count(*) FILTER (WHERE p.created_at >= ((p.show_date - 6)::timestamp AT TIME ZONE 'Asia/Tbilisi')
                                     AND p.created_at < ((p.show_date + 1)::timestamp AT TIME ZONE 'Asia/Tbilisi'))::int AS new_accounts

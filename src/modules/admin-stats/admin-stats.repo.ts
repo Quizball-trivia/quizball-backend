@@ -157,7 +157,7 @@ function gamesInRange(range: PlayRange) {
     UNION ALL
     -- Weekend League: wl_answers holds one row per participant per question, so
     -- count each game once — a game is (tournament_id, game_index) — and skip
-    -- test tournaments. A game is timed by its FIRST answer overall (a live game
+    -- test tournaments (ორშაბათობა show nights are test tournaments but real play). A game is timed by its FIRST answer overall (a live game
     -- lasts minutes, so scanning one extra day back finds it), then filtered by
     -- that time: a game crossing midnight counts on exactly one day, whatever
     -- window is asked for.
@@ -165,7 +165,7 @@ function gamesInRange(range: PlayRange) {
       SELECT min(a.created_at) AS at
       FROM wl_answers a
       JOIN real_users ru ON ru.id = a.user_id
-      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
       WHERE ${inRangeWidened('a.created_at', range)}
       GROUP BY a.tournament_id, a.game_index
     ) wg
@@ -234,7 +234,7 @@ const PLAY_IDENTITIES = (interval: string) => sql`
   UNION ALL
   SELECT 'u:' || a.user_id, a.created_at
   FROM wl_answers a JOIN real_users ru ON ru.id = a.user_id
-  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
   WHERE a.created_at > now() - ${interval}::interval
   UNION ALL
   SELECT 'u:' || dp.user_id, dm.started_at
@@ -584,12 +584,12 @@ export const adminPersonsRepo = {
         FROM guess_the_goal_sessions s WHERE s.user_id = ${userId}
         ${dailyRunTimeline('user_id', userId)}
         UNION ALL
-        -- Weekend League: one entry per game played (non-test tournaments), at its first answer.
+        -- Weekend League: one entry per game played (non-test tournaments and ორშაბათობა shows), at its first answer.
         SELECT min(a.created_at), 'weekend_league', jsonb_build_object(
           'tournament_id', a.tournament_id, 'game', a.game_index,
           'answers', count(*), 'correct', count(*) FILTER (WHERE a.correct), 'points', sum(a.points))
         FROM wl_answers a
-        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
         WHERE a.user_id = ${userId}
         GROUP BY a.tournament_id, a.game_index
         UNION ALL

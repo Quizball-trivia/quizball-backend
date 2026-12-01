@@ -1,8 +1,8 @@
 -- ორშაბათობა show nights (live since 2026-11-23) were missing from audience.activity: they run on the Weekend League
 -- tables as is_test tournaments, and the Weekend League branch skipped every test tournament. On prod that left ~130-190
 -- show players out of DAU on each show night (and out of WAU/MAU when they played nothing else). Same function as
--- 20261124190000 with show answers counted under mode 'orshabatoba'. Days since the first show are marked not final so
--- the audience worker recounts them. Holds the worker's refresh lock for the whole migration (see 20261124190000).
+-- 20261124190000 with show answers counted under mode 'orshabatoba'. Days with show answers are marked not final so the
+-- audience worker recounts them. Holds the worker's refresh lock for the whole migration (see 20261124190000).
 
 SELECT pg_advisory_xact_lock(hashtext('audience.refresh_days'));
 
@@ -44,14 +44,14 @@ AS $fn$
     UNION ALL SELECT d.user_id, 'daily:' || d.challenge_type::text, d.completed_at FROM daily_challenge_completions d
      WHERE d.completed_at >= p_from AND d.completed_at < p_to
     UNION ALL SELECT g.user_id, g.mode, g.first_at  -- one per game, on the day of its first answer
-      FROM (SELECT a.user_id, CASE WHEN wt.config->>'event_slug' = 'orshabatoba' THEN 'orshabatoba' ELSE 'weekend_league' END AS mode,
+      FROM (SELECT a.user_id, CASE WHEN wt.is_test THEN 'orshabatoba' ELSE 'weekend_league' END AS mode,
                    min(a.created_at) AS first_at
               FROM wl_answers a
               -- ორშაბათობა show nights are stored as test tournaments (to stay out of the Weekend League itself), but
               -- they are real play.
               JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>'event_slug' = 'orshabatoba')
              WHERE a.created_at >= p_from - interval '1 day' AND a.created_at < p_to
-             GROUP BY a.user_id, a.tournament_id, a.game_index, wt.config->>'event_slug') g
+             GROUP BY a.user_id, a.tournament_id, a.game_index, wt.is_test) g
      WHERE g.first_at >= p_from AND g.first_at < p_to
     UNION ALL SELECT dp.user_id, 'duel:' || dm.game::text, dm.started_at
       FROM duel_matches dm JOIN duel_participants dp ON dp.match_id = dm.id
@@ -102,4 +102,8 @@ AS $fn$
     FROM resolved x LEFT JOIN guest_member gm ON x.is_guest AND gm.guest_id = x.guest_id
 $fn$;
 
-UPDATE audience.refresh_state SET complete = false WHERE day >= DATE '2026-11-23';
+-- Only the Georgia days that have show answers change.
+UPDATE audience.refresh_state SET complete = false
+ WHERE day IN (SELECT DISTINCT (a.created_at AT TIME ZONE 'Asia/Tbilisi')::date
+                 FROM wl_answers a JOIN wl_tournaments wt ON wt.id = a.tournament_id
+                WHERE wt.is_test AND wt.config->>'event_slug' = 'orshabatoba');

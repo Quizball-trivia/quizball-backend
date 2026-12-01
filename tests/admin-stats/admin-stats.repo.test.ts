@@ -68,7 +68,7 @@ describe('Weekend League games', () => {
     const q = countingQuery();
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
     expect(q).toContain("SELECT wg.at, 'weekend_league' FROM ( SELECT min(a.created_at) AS at FROM wl_answers a");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     // never one row per answer any more
     expect(q).not.toMatch(/SELECT a\.created_at, 'weekend_league' FROM wl_answers/);
@@ -83,7 +83,7 @@ describe('WL test tournaments are not player activity', () => {
     await run();
     const q = db.queries.at(-1)!;
     const wl = q.slice(q.indexOf('FROM wl_answers a'));
-    expect(wl.slice(0, 200)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    expect(wl.slice(0, 200)).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
   });
 });
 
@@ -141,7 +141,7 @@ describe('registered timeline: Weekend League per game, duels', () => {
     const q = db.queries.at(-1)!;
     const wl = q.slice(q.indexOf("'weekend_league'") - 40, q.indexOf('GROUP BY a.tournament_id, a.game_index') + 40);
     expect(wl).toContain("SELECT min(a.created_at), 'weekend_league'");
-    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test');
+    expect(wl).toContain('JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR wt.config->>\'event_slug\' = \'orshabatoba\')');
     expect(wl).toContain('WHERE a.user_id = $');
     expect(wl).toContain('GROUP BY a.tournament_id, a.game_index');
     expect(q).toContain("SELECT dm.started_at, 'duel'");

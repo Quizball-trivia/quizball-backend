@@ -22,10 +22,12 @@ END $$;
 ALTER TABLE harness.reports
   ADD CONSTRAINT harness_reports_department CHECK (department IN ('content', 'games', 'competitions', 'marketing', 'partners', 'investors', 'home'));
 
--- What a person on the team thought of a set. One mark each; changing your mind replaces it.
+-- What a person on the team thought of a set. One mark each; changing your mind replaces it. The marks are
+-- not secret: everyone on the team sees who laughed and who did not, so the name is kept as it was shown then.
 CREATE TABLE harness.report_reactions (
   report_id   uuid NOT NULL REFERENCES harness.reports(id) ON DELETE CASCADE,
   user_id     uuid NOT NULL,
+  user_name   text NOT NULL CHECK (length(user_name) BETWEEN 1 AND 120),
   reaction    text NOT NULL CHECK (reaction IN ('laughed', 'crickets')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (report_id, user_id)

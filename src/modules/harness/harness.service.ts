@@ -506,8 +506,8 @@ export const harnessService = {
   /** The comedian on the home page: reading is open to every admin; the team marks a set and asks for a new one. */
   comedian: (userId: string | null | undefined) => comedian.get(userId ?? null),
   async reactToComedian(id: string, reaction: Reaction | null, userId: string | null | undefined) {
-    await steeringMember(userId, 'judge a set');
-    return comedian.react(id, userId!, reaction);
+    const me = await steeringMember(userId, 'judge a set');
+    return comedian.react(id, userId!, who(me), reaction);
   },
   async askComedian(userId: string | null | undefined) {
     const me = await steeringMember(userId, 'ask for a new set');

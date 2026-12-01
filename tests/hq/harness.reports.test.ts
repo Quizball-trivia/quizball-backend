@@ -152,8 +152,8 @@ describe('reports', () => {
     expect(setParts({ summary: 's', sections: [{ heading: 'set', points: ['ერთი.'] }] })!.facts).toEqual([]);
     expect(setParts({ summary: 's', sections: [{ heading: 'facts', points: ['x'] }] })).toBeNull();
     expect(setParts(null)).toBeNull();
-    expect(setView({ id: 'r1', body, day: '2026-12-01', laughed: '3', crickets: 0, mine: 'laughed' })).toMatchObject({ id: 'r1', day: '2026-12-01', lines: ['პირველი.', 'მეორე.'], laughed: 3, crickets: 0, mine: 'laughed' });
-    expect(setView({ id: 'r2', body: {}, day: '2026-12-01', laughed: 0, crickets: 0, mine: null })).toBeNull();
+    expect(setView({ id: 'r1', body, day: '2026-12-01', laughed: '3', crickets: 0, laughed_by: ['Nika', 'Tazi', 'Tato'], crickets_by: null, mine: 'laughed' })).toMatchObject({ id: 'r1', day: '2026-12-01', laughedBy: ['Nika', 'Tazi', 'Tato'], cricketsBy: [], lines: ['პირველი.', 'მეორე.'], laughed: 3, crickets: 0, mine: 'laughed' });
+    expect(setView({ id: 'r2', body: {}, day: '2026-12-01', laughed: 0, crickets: 0, laughed_by: null, crickets_by: null, mine: null })).toBeNull();
   });
 
   it('takes a mark on a set, or null to take it back, and the comedian\'s name and notes', () => {

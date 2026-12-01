@@ -42,6 +42,9 @@ interface SetRow {
   day: string;
   laughed: string | number;
   crickets: string | number;
+  /** Who marked it, in the order they did. */
+  laughed_by: string[] | null;
+  crickets_by: string[] | null;
   mine: Reaction | null;
 }
 
@@ -49,7 +52,7 @@ interface SetRow {
 export function setView(r: SetRow) {
   const parts = setParts(r.body);
   if (!parts) return null;
-  return { id: r.id, day: r.day, ...parts, laughed: Number(r.laughed), crickets: Number(r.crickets), mine: r.mine };
+  return { id: r.id, day: r.day, ...parts, laughed: Number(r.laughed), crickets: Number(r.crickets), laughedBy: r.laughed_by ?? [], cricketsBy: r.crickets_by ?? [], mine: r.mine };
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -66,6 +69,8 @@ async function sets(userId: string | null) {
     SELECT r.id, r.body, to_char(r.created_at AT TIME ZONE 'Asia/Tbilisi', 'YYYY-MM-DD') AS day,
            count(x.user_id) FILTER (WHERE x.reaction = 'laughed') AS laughed,
            count(x.user_id) FILTER (WHERE x.reaction = 'crickets') AS crickets,
+           array_agg(x.user_name ORDER BY x.created_at) FILTER (WHERE x.reaction = 'laughed') AS laughed_by,
+           array_agg(x.user_name ORDER BY x.created_at) FILTER (WHERE x.reaction = 'crickets') AS crickets_by,
            max(x.reaction) FILTER (WHERE x.user_id = ${userId}::uuid) AS mine
       FROM harness.reports r
       LEFT JOIN harness.report_reactions x ON x.report_id = r.id
@@ -130,6 +135,7 @@ export async function comedianSources() {
     // How he talks, in the owners' words; empty = the character the worker knows.
     voice,
     // Newest first. He must not repeat these, and is told which ones the team laughed at.
+    // Counts only: who laughed is the team's business, not his.
     earlierSets: earlier.map((s) => ({ day: s.day, lines: s.lines, laughed: s.laughed, crickets: s.crickets })),
     // Game changes approved yesterday and merged into staging; the game is still its key here (harness.reports.ts gives it its name).
     updatesYesterday: updates.map((u) => ({ gameKey: u.game_key, title: u.title, state: 'approved, merged into staging, not yet with players' as const })),
@@ -169,19 +175,21 @@ export const comedian = {
     };
   },
 
-  /** A person marks a set, changes the mark, or takes it back (null). */
-  async react(id: string, userId: string, reaction: Reaction | null) {
+  /** A person marks a set, changes the mark, or takes it back (null). `by` is their name as the team sees it. */
+  async react(id: string, userId: string, by: string, reaction: Reaction | null) {
     const [row] = await sql<Array<{ status: string }>>`SELECT status FROM harness.reports WHERE id = ${id} AND agent_slug = ${COMEDIAN}`;
     if (!row) throw new NotFoundError('That set no longer exists.');
     if (row.status !== 'ready') throw new ConflictError('That set is not there to be judged.');
     if (reaction === null) await sql`DELETE FROM harness.report_reactions WHERE report_id = ${id} AND user_id = ${userId}::uuid`;
     else
       await sql`
-        INSERT INTO harness.report_reactions (report_id, user_id, reaction) VALUES (${id}, ${userId}::uuid, ${reaction})
-        ON CONFLICT (report_id, user_id) DO UPDATE SET reaction = EXCLUDED.reaction, created_at = now()`;
-    const [n] = await sql<Array<{ laughed: string; crickets: string }>>`
-      SELECT count(*) FILTER (WHERE reaction = 'laughed') AS laughed, count(*) FILTER (WHERE reaction = 'crickets') AS crickets
+        INSERT INTO harness.report_reactions (report_id, user_id, user_name, reaction) VALUES (${id}, ${userId}::uuid, ${by.slice(0, 120)}, ${reaction})
+        ON CONFLICT (report_id, user_id) DO UPDATE SET reaction = EXCLUDED.reaction, user_name = EXCLUDED.user_name, created_at = now()`;
+    const [n] = await sql<Array<{ laughed: string; crickets: string; laughed_by: string[] | null; crickets_by: string[] | null }>>`
+      SELECT count(*) FILTER (WHERE reaction = 'laughed') AS laughed, count(*) FILTER (WHERE reaction = 'crickets') AS crickets,
+             array_agg(user_name ORDER BY created_at) FILTER (WHERE reaction = 'laughed') AS laughed_by,
+             array_agg(user_name ORDER BY created_at) FILTER (WHERE reaction = 'crickets') AS crickets_by
         FROM harness.report_reactions WHERE report_id = ${id}`;
-    return { id, laughed: Number(n?.laughed ?? 0), crickets: Number(n?.crickets ?? 0), mine: reaction };
+    return { id, laughed: Number(n?.laughed ?? 0), crickets: Number(n?.crickets ?? 0), laughedBy: n?.laughed_by ?? [], cricketsBy: n?.crickets_by ?? [], mine: reaction };
   },
 };

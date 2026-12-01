@@ -185,6 +185,7 @@ export const REPORT_AGENTS: ReportAgent[] = [
         ...traction(s.analytics),
         shareOfGamesByMode: s.analytics.modes.slice(0, 8).map((m) => ({ mode: s.analytics.modeLabels[m.mode] ?? m.mode, share: m.share })),
         games: gamesTable(s.games),
+        updatesYesterday: s.comedian.updatesYesterday.map((u) => ({ game: s.games.games.find((g) => g.key === u.gameKey)?.name ?? u.gameKey, title: u.title, state: u.state })),
         agentsYesterday: s.comedian.agentsYesterday,
         earlierSets: s.comedian.earlierSets,
       };

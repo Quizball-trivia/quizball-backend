@@ -74,7 +74,7 @@ async function sets(userId: string | null) {
 
 /** What only the comedian is handed, on top of the numbers every desk agent gets. */
 export async function comedianSources() {
-  const [{ name, notes, voice }, earlier, [runs], byAgent, [live]] = [
+  const [{ name, notes, voice }, earlier, [runs], byAgent, [live], updates] = [
     await policies(),
     await sets(null),
     // Yesterday in Tbilisi, whole: what the agents did.
@@ -94,6 +94,13 @@ export async function comedianSources() {
        WHERE stage = 'live'
          AND released_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
          AND released_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`,
+    // Changes to games that reached players yesterday (merged) or became playable for the team to try (ready).
+    await sql<Array<{ game_key: string; title: string; status: string }>>`
+      SELECT game_key, title, status FROM harness.game_changes
+       WHERE status IN ('merged', 'ready')
+         AND updated_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') - interval '1 day') AT TIME ZONE 'Asia/Tbilisi'
+         AND updated_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+       ORDER BY updated_at DESC LIMIT 20`,
   ] as const;
   return {
     stageName: name,
@@ -102,6 +109,8 @@ export async function comedianSources() {
     voice,
     // Newest first. He must not repeat these, and is told which ones the team laughed at.
     earlierSets: earlier.map((s) => ({ day: s.day, lines: s.lines, laughed: s.laughed, crickets: s.crickets })),
+    // What changed in the games yesterday; the game is still its key here (harness.reports.ts gives it its name).
+    updatesYesterday: updates.map((u) => ({ gameKey: u.game_key, title: u.title, state: u.status === 'merged' ? ('shipped' as const) : ('ready to try' as const) })),
     agentsYesterday: {
       runs: Number(runs?.runs ?? 0),
       failed: Number(runs?.failed ?? 0),

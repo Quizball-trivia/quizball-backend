@@ -62,7 +62,7 @@ describe('reports', () => {
       ['investor-scout', 'investors', 'month'],
       ['comedian', 'home', 'day'],
     ]);
-    const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
+    const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', updatesYesterday: [{ gameKey: 'no-such-game', title: 'Faster rematch', state: 'shipped' as const }], earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
     const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Football Clues', title: 'More players should finish the day' }], comedian };
     const growth = REPORT_AGENTS[0]!.input(s) as Record<string, any>;
     expect(growth.company).toBe('QuizBall is a football trivia game.');
@@ -95,6 +95,8 @@ describe('reports', () => {
     expect(standUp.sameDayLastWeek).toEqual({ date: '2026-11-19', newPlayers: 10, players: 200, games: 100 });
     expect(standUp).toMatchObject({ stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', registeredPlayers: 25167, agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60 } });
     expect(standUp.earlierSets).toEqual(comedian.earlierSets);
+    // Yesterday's game updates come with the game's name; a game the hub no longer lists keeps its key.
+    expect(standUp.updatesYesterday).toEqual([{ game: 'no-such-game', title: 'Faster rematch', state: 'shipped' }]);
     expect(REPORT_AGENTS[4]!.title('2026-11-27')).toBe('Stand-up, 2026-11-27');
     // With no whole day yet there is no yesterday to joke about, rather than an unfinished one.
     const empty = REPORT_AGENTS[4]!.input({ ...s, analytics: { ...(analytics() as object), series: series(1) } as never }) as Record<string, any>;

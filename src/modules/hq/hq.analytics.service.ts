@@ -13,8 +13,8 @@ import type { Analytics, PosthogAnalytics } from './hq.schemas.js';
 
 /** Friendly names for the game keys admin-stats buckets games into. */
 export const MODE_LABELS: Record<string, string> = {
-  ranked: 'Ranked',
-  friendly: 'Friendly',
+  ranked: 'Kickoff',
+  friendly: 'Friendly Kickoff',
   grid: 'Football Grid',
   party_quiz: 'Party Quiz',
   auction: 'Auction',
@@ -159,8 +159,13 @@ async function computeAnalytics(days: number): Promise<Analytics> {
   // retention read the hq.activity_days rollup (refreshed incrementally inside
   // the functions), so only games-per-mode still touches raw play tables —
   // through created_at indexes.
+  // Games first: it brings the hq.games_days rollup up to date, which the snapshot reads its match counts from.
+  const gamesDay = tbilisiDay(new Date());
+  let games = await adminStatsRepo.gamesPerDay(days);
   const snapshot = await hqGoalsRepo.analyticsSnapshot(days);
-  const games = await adminStatsRepo.gamesPerDay(days);
+  // Tbilisi midnight passed between the two reads: count games for the snapshot's days, not the day before.
+  const snapshotLast = snapshot.series.at(-1)?.date;
+  if (snapshotLast && snapshotLast !== gamesDay) games = await adminStatsRepo.gamesPerDay(days);
   // D30 needs cohort_start + 6 + 59 days to elapse (~10 weeks), so 16
   // weekly cohorts always include ~6 with a mature D30.
   const retention = await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS);

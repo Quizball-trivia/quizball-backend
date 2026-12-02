@@ -389,7 +389,7 @@ describe('buildAnalytics', () => {
     expect(a.modesByDay[0].other).toBe(3 + 4);
     expect(a.modesByDay[1]).toMatchObject({ ranked: 0, other: 0 });
     expect(a.modesByDay[2].ranked).toBe(5);
-    expect(a.modeLabels).toMatchObject({ ranked: 'Ranked', grid: 'Football Grid', other: 'Other' });
+    expect(a.modeLabels).toMatchObject({ ranked: 'Kickoff', grid: 'Football Grid', other: 'Other' });
     expect(a.countries.map((c) => c.country)).toEqual(['TR', 'GE', 'unknown']);
     expect(a.retention).toEqual([{ cohortStart: '2026-10-26', size: 4, d1: 0.25, d7: null, d30: null }]);
     expect(a.generatedAt).toBe('2026-11-04T08:00:00.000Z');
@@ -791,16 +791,30 @@ describe('round 3', () => {
     });
 
     it('runs the queries sequentially and shares one computation between concurrent requests', async () => {
+      // Games first (it refreshes the hq.games_days rollup the snapshot reads), then the snapshot, one at a time.
       let release!: () => void;
-      goalsRepo.analyticsSnapshot.mockImplementation(() => new Promise((r) => { release = () => r(snapshot); }));
+      goalsRepo.analyticsSnapshot.mockResolvedValue(snapshot);
+      stats.gamesPerDay.mockImplementationOnce(() => new Promise((r) => { release = () => r([]); }));
       const a = hqAnalyticsService.analytics(30);
       const b = hqAnalyticsService.analytics(30);
       await Promise.resolve();
-      expect(stats.gamesPerDay).not.toHaveBeenCalled(); // waits for the snapshot query
+      expect(goalsRepo.analyticsSnapshot).not.toHaveBeenCalled(); // waits for the games query
       release();
       const [ra, rb] = await Promise.all([a, b]);
       expect(ra).toBe(rb);
       expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-reads games when Tbilisi midnight passes between the games and snapshot reads', async () => {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      goalsRepo.analyticsSnapshot.mockResolvedValue({ ...snapshot, series: [{ ...snapshot.series[0], date: today }] });
+      await hqAnalyticsService.analytics(30);
+      expect(stats.gamesPerDay).toHaveBeenCalledTimes(1);
+      hqAnalyticsService.clearCache();
+      stats.gamesPerDay.mockClear();
+      goalsRepo.analyticsSnapshot.mockResolvedValue({ ...snapshot, series: [{ ...snapshot.series[0], date: '2999-01-01' }] });
+      await hqAnalyticsService.analytics(30);
+      expect(stats.gamesPerDay).toHaveBeenCalledTimes(2);
     });
 
     it('clearCache also drops in-flight computations', async () => {

@@ -11,6 +11,7 @@ import {
   setEngTaskBodySchema,
   scoutIdeasBodySchema,
   createReportBodySchema,
+  comedianReactionBodySchema,
   dayGameParamSchema,
   dayRoundActionBodySchema,
   dayRoundParamSchema,
@@ -59,6 +60,9 @@ router.post('/feedback/past-emails', harnessController.importFeedbackEmails);
 router.get('/reports', harnessController.reports);
 router.post('/reports', validate({ body: createReportBodySchema }), harnessController.createReport);
 router.post('/reports/:id/archive', validate({ params: idParamSchema }), harnessController.archiveReport);
+router.get('/comedian', harnessController.comedian);
+router.post('/comedian', harnessController.askComedian);
+router.post('/comedian/:id/reaction', validate({ params: idParamSchema, body: comedianReactionBodySchema }), harnessController.reactToComedian);
 router.post('/games/changes/:id/build', validate({ params: idParamSchema }), harnessController.buildGameChange);
 router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: mergeGameChangeBodySchema }), harnessController.mergeGameChange);
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);

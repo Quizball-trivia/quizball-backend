@@ -4,6 +4,7 @@ import { logger } from '../../core/logger.js';
 import { georgiaToday } from './analytics-board.days.js';
 import { internalEmails, readOnly } from './analytics-board.db.js';
 import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
+import { personRepo, type PersonDetail, type PersonEvent, type PersonEventsQuery, type PersonParams } from './analytics-board.person.js';
 import type { TileDef, TileResult, TileRow } from './analytics-board.types.js';
 import { activeUsersTiles } from './tiles/active-users.js';
 import { eventsMiscTiles } from './tiles/events-misc.js';
@@ -82,5 +83,20 @@ export const analyticsBoardService = {
 
   persons(q: PersonsQuery): Promise<PersonsPage> {
     return readOnly((tx) => personsRepo.list(tx, q, { internal: internalEmails() }));
+  },
+
+  async person(p: PersonParams): Promise<PersonDetail> {
+    // One snapshot: identity, browser ownership, totals and latest-device rows must describe the same moment.
+    const found = await readOnly((tx) => personRepo.detail(tx, p), { snapshot: true });
+    if (!found) throw new AppError('Person not found', 404, ErrorCode.NOT_FOUND);
+    return found;
+  },
+
+  async personEvents(
+    p: PersonParams, q: PersonEventsQuery,
+  ): Promise<{ events: PersonEvent[]; nextBefore: string | null; tracked: boolean }> {
+    const page = await readOnly((tx) => personRepo.events(tx, p, q), { snapshot: true });
+    if (!page) throw new AppError('Person not found', 404, ErrorCode.NOT_FOUND);
+    return page;
   },
 };

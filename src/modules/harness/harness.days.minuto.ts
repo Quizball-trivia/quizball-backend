@@ -106,7 +106,11 @@ export function officialRecord(page: string, comp: string): boolean {
   const path = url.pathname.toLowerCase();
   // A match report PDF (not any PDF: "rules.pdf" or "annual-report.pdf" is no record of a match): named for the match, or by the match's
   // id (UEFA files its reports as /newsfiles/<comp>/<year>/<match id>_FR.pdf).
-  if (/\.pdf$/.test(path)) return /match|partido|informe/.test(path) || /\/\d{5,}(_[a-z]{2})?\.pdf$/.test(path);
+  // The file's own name, not its folders ("/matches/rules.pdf" is still the rules).
+  if (/\.pdf$/.test(path)) {
+    const file = path.slice(path.lastIndexOf('/') + 1);
+    return /match|partido|informe/.test(file) || /^\d{5,}(_[a-z]{2})?\.pdf$/.test(file);
+  }
   // A match page, feed or timeline, with the match's id in the address itself (or as matchId=).
   return /(^|[/-])(match|matches|match-centre|partido|partidos|live|timelines)([/-]|$)/.test(path)
     && (/\d{5,}/.test(path) || /[?&]matchid=\d{5,}(&|$)/i.test(url.search));

@@ -421,6 +421,7 @@ describe('day builder: Minuto', () => {
     // Not any PDF, and not a page whose only id is some other query value.
     expect(officialRecord('https://www.uefa.com/rules.pdf', 'CL')).toBe(false);
     expect(officialRecord('https://www.uefa.com/annual-report.pdf', 'CL')).toBe(false);
+    expect(officialRecord('https://www.uefa.com/matches/rules.pdf', 'CL')).toBe(false);
     // UEFA files a match report by the match's id.
     expect(officialRecord('https://www.uefa.com/newsfiles/UCL/2019/2000001_FR.pdf', 'CL')).toBe(true);
     expect(officialRecord('https://www.uefa.com/uefachampionsleague/matches/?season=20192', 'CL')).toBe(false);

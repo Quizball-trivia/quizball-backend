@@ -123,9 +123,11 @@ export function nameProblem(text: string): string | null {
   if (/[\u0000-\u001f\u007f<>[\]{}|\\@#]/.test(text)) return 'markup or a control character';
   // A web address, also a bare domain ("St.Pauli" stays a name).
   // Any case before a path or query ("EXAMPLE.TV/report"), lower case before a space or the end ("example.tv").
-  // An address written in capitals ("EXAMPLE.ORG") counts too; a dotted name in mixed case ("St.Pauli") does not.
+  // An address in capitals ("EXAMPLE.ORG") or with a common ending in any case ("Example.Org") counts too; a dotted
+  // name ("St.Pauli") does not.
   if (/https?:|:\/\/|www\./i.test(text) || /[\p{L}\p{N}-]\.[a-z]{2,24}(?=[/?#&])/iu.test(text) || /[\p{L}\p{N}-]\.[a-z]{2,24}(?=[\s,;:)]|$)/u.test(text)
-    || /(^|[^\p{L}\p{N}])[A-Z0-9-]{2,}(\.[A-Z0-9-]{2,})*\.[A-Z]{2,24}(?=[\s,;:)]|$)/u.test(text)) return 'a web address';
+    || /(^|[^\p{L}\p{N}])[A-Z0-9-]{2,}(\.[A-Z0-9-]{2,})*\.[A-Z]{2,24}(?=[\s,;:)]|$)/u.test(text)
+    || /[\p{L}\p{N}-]{2,}\.(com|org|net|info|io|tv|co|uk|es|de|fr|it|pt|br|ar|mx|ru|ge|gr|nl|be|eu|tr|us|ch|at|pl|cl|uy)(?=[\s,;:)]|$)/iu.test(text)) return 'a web address';
   // A note about a minute ("67'", "min.", "soixante-septième minute") is never part of a name.
   if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(text)) return 'a note about a minute';
   return null;

@@ -703,11 +703,12 @@ export const dayBuilder = {
     // The proof that no day exists is worked out first, outside the write's transaction (it is the slow part); under
     // the locks only its inputs are read again, cheaply, and the release goes ahead only if they are the same.
     const proof = await minutoBlock(sql, await easyRanOut(sql));
-    if (proof.undecided) throw new ConflictError('Whether the ready goals can make a day could not be decided yet. Try again after the next build.');
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const row = await freezeMinutoQueue(tx, id);
+      // Done already (a retried request): said so, whatever the proof is now.
       if (row.status === 'dropped' && row.note?.startsWith(MANUAL_RELEASE)) return { released: false, number: row.number };
+      if (proof.undecided) throw new ConflictError('Whether the ready goals can make a day could not be decided yet. Try again after the next build.');
       if (row.version !== version) throw new ConflictError('This round has changed since you saw it. Reload and choose again.');
       if (row.status !== 'ready') throw new ConflictError('Only a ready goal can be released.');
       const now = await minutoBlockState(tx, await easyRanOut(tx));

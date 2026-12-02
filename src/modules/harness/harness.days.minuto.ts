@@ -104,9 +104,9 @@ export function officialRecord(page: string, comp: string): boolean {
   const hosts = OFFICIAL_HOSTS[comp] ?? [];
   if (!hosts.some((h) => url!.hostname === h || url!.hostname.endsWith(`.${h}`))) return false;
   const path = url.pathname.toLowerCase();
-  // A match report PDF (not any PDF: "rules.pdf" is no record of a match): named as a report, or named by the match's
+  // A match report PDF (not any PDF: "rules.pdf" or "annual-report.pdf" is no record of a match): named for the match, or by the match's
   // id (UEFA files its reports as /newsfiles/<comp>/<year>/<match id>_FR.pdf).
-  if (/\.pdf$/.test(path)) return /match|report|partido|informe/.test(path) || /\/\d{5,}(_[a-z]{2})?\.pdf$/.test(path);
+  if (/\.pdf$/.test(path)) return /match|partido|informe/.test(path) || /\/\d{5,}(_[a-z]{2})?\.pdf$/.test(path);
   // A match page, feed or timeline, with the match's id in the address itself (or as matchId=).
   return /(^|[/-])(match|matches|match-centre|partido|partidos|live|timelines)([/-]|$)/.test(path)
     && (/\d{5,}/.test(path) || /[?&]matchid=\d{5,}(&|$)/i.test(url.search));
@@ -859,9 +859,39 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
     // A name that names the minute is a name problem (left out and counted), not a broken file; the minute anywhere
     // else (a photo credit, a crest), or a wrong key, still refuses the file.
     const leak = 'reason' in checked ? /^public text names the minute \((.*)\)$/.exec(checked.reason) : null;
+    // The item's own facts (fame, sources, the official minute) are checked for every goal, a left-out one too.
+    const meta = (minute: { base: number; added: number }) => {
+      const fame = typeof it.fame === 'number' && Number.isFinite(it.fame) ? it.fame : fail('fame must be a number');
+      const sources = Array.isArray(it.sources) && it.sources.every((s) => typeof s === 'string' && /^https:\/\/\S+$/.test(s) && s.length <= 1000) ? (it.sources as string[]) : fail('sources must be https pages');
+      const checks = Array.isArray(it.checks) && it.checks.every((s) => typeof s === 'string' && /^[a-z_]{2,40}$/.test(s)) ? (it.checks as string[]) : fail('checks must be source names');
+      // A candidate is a goal two sources agree on: the file names them.
+      if (new Set(checks).size < 2) fail('checks must name the two sources that agree on the goal');
+      if (sources.length === 0) fail('sources must give at least one page');
+      // Two sources were wrong together on ~0.4% of the goals checked officially: a candidate needs the official minute.
+      const o = (it.official ?? {}) as { minute?: { base?: unknown; added?: unknown }; source?: unknown; data?: unknown; method?: unknown };
+      if (!sameMinute(o.minute, minute)) fail('no official minute equal to the goal\'s');
+      // The same rule as the table's check (an https address with a dotted host), so a dry run refuses what a write would.
+      if (typeof o.source !== 'string' || !/^https:\/\/[^/\s.]+(\.[^/\s.]+)+(\/|$)/.test(o.source) || /\s/.test(o.source) || o.source.length > 1000) fail('the official minute has no page');
+      const official = {
+        minute: { base: minute.base, added: minute.added }, source: o.source as string,
+        ...(typeof o.data === 'string' && /^https:\/\/\S+$/.test(o.data) ? { data: o.data.slice(0, 1000) } : {}),
+        ...(typeof o.method === 'string' ? { method: o.method.slice(0, 200) } : {}),
+      };
+      return { fame, sources, checks, official };
+    };
+    const once = (keys: string[]) => {
+      for (const k of keys) {
+        if (seen.has(k)) fail('the same goal twice');
+        seen.add(k);
+      }
+    };
     if (leak && leak[1]!.split(', ').every((path) => /^(home|away|scorer)\.name\./.test(path))) {
-      const rawId = (it.goal as { id?: unknown } | null)?.id;
-      if (typeof it.key !== 'string' || typeof rawId !== 'string' || it.key !== rawId.replace(/-/g, '')) fail('key must be the goal id without hyphens');
+      const raw = (it.goal ?? {}) as { id?: unknown; minute?: { base?: unknown; added?: unknown } };
+      if (typeof it.key !== 'string' || typeof raw.id !== 'string' || it.key !== raw.id.replace(/-/g, '')) fail('key must be the goal id without hyphens');
+      const m = raw.minute;
+      if (!m || !Number.isInteger(m.base) || !Number.isInteger(m.added)) fail('the goal has no valid minute');
+      meta({ base: m!.base as number, added: m!.added as number });
+      once([`key:${raw.id}`]);
       badNames++;
       return;
     }
@@ -870,26 +900,8 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
     const names = [goal.home.name, goal.away.name, goal.scorer.name].flatMap((n) => Object.values(n)).filter((t): t is string => typeof t === 'string');
     const badName = names.some((t) => nameProblem(t) || namesMinuteValue(t, goal.minute));
     if (typeof it.key !== 'string' || it.key !== goal.id.replace(/-/g, '') || !/^[a-z0-9]{2,120}$/.test(it.key)) fail('key must be the goal id without hyphens');
-    const fame = typeof it.fame === 'number' && Number.isFinite(it.fame) ? it.fame : fail('fame must be a number');
-    const sources = Array.isArray(it.sources) && it.sources.every((s) => typeof s === 'string' && /^https:\/\/\S+$/.test(s) && s.length <= 1000) ? (it.sources as string[]) : fail('sources must be https pages');
-    const checks = Array.isArray(it.checks) && it.checks.every((s) => typeof s === 'string' && /^[a-z_]{2,40}$/.test(s)) ? (it.checks as string[]) : fail('checks must be source names');
-    // A candidate is a goal two sources agree on: the file names them.
-    if (new Set(checks).size < 2) fail('checks must name the two sources that agree on the goal');
-    if (sources.length === 0) fail('sources must give at least one page');
-    // Two sources were wrong together on ~0.4% of the goals checked officially: a candidate needs the official minute.
-    const o = (it.official ?? {}) as { minute?: { base?: unknown; added?: unknown }; source?: unknown; data?: unknown; method?: unknown };
-    if (!sameMinute(o.minute, goal.minute)) fail('no official minute equal to the goal\'s');
-    // The same rule as the table's check (an https address with a dotted host), so a dry run refuses what a write would.
-    if (typeof o.source !== 'string' || !/^https:\/\/[^/\s.]+(\.[^/\s.]+)+(\/|$)/.test(o.source) || /\s/.test(o.source) || o.source.length > 1000) fail('the official minute has no page');
-    const official = {
-      minute: { base: goal.minute.base, added: goal.minute.added }, source: o.source as string,
-      ...(typeof o.data === 'string' && /^https:\/\/\S+$/.test(o.data) ? { data: o.data.slice(0, 1000) } : {}),
-      ...(typeof o.method === 'string' ? { method: o.method.slice(0, 200) } : {}),
-    };
-    for (const k of [`key:${goal.id}`, `fp:${goal.fingerprint}`]) {
-      if (seen.has(k)) fail('the same goal twice');
-      seen.add(k);
-    }
+    const { fame, sources, checks, official } = meta(goal.minute);
+    once([`key:${goal.id}`, `fp:${goal.fingerprint}`]);
     if (badName) {
       badNames++;
       return;

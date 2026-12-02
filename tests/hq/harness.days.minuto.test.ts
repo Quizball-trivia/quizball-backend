@@ -420,6 +420,7 @@ describe('day builder: Minuto', () => {
     expect(officialRecord('https://uefa.com.evil.example/match/2000001', 'CL')).toBe(false);
     // Not any PDF, and not a page whose only id is some other query value.
     expect(officialRecord('https://www.uefa.com/rules.pdf', 'CL')).toBe(false);
+    expect(officialRecord('https://www.uefa.com/annual-report.pdf', 'CL')).toBe(false);
     // UEFA files a match report by the match's id.
     expect(officialRecord('https://www.uefa.com/newsfiles/UCL/2019/2000001_FR.pdf', 'CL')).toBe(true);
     expect(officialRecord('https://www.uefa.com/uefachampionsleague/matches/?season=20192', 'CL')).toBe(false);
@@ -456,6 +457,8 @@ describe('day builder: Minuto', () => {
     expect(nameProblem('Club Kavo example.tv?ref=club')).toBe('a web address');
     expect(nameProblem('Club Kavo EXAMPLE.TV/report')).toBe('a web address');
     expect(nameProblem('Club Kavo EXAMPLE.ORG')).toBe('a web address');
+    expect(nameProblem('Club Kavo Example.Org')).toBe('a web address');
+    expect(nameProblem('St.Pauli')).toBeNull();
     expect(nameProblem('A.C. Kavo')).toBeNull();
     expect(nameProblem('ST.PAULI')).toBe('a web address');
     // The minute in a photo credit (not a name) still refuses the whole file; so does a wrong key with a leaking name.
@@ -486,6 +489,10 @@ describe('day builder: Minuto', () => {
     const noted = candidateItem(inventedGoal(14, 'easy', { minute: { base: 67, added: 0 } }));
     noted.goal = { ...noted.goal, home: { ...noted.goal.home, name: { ...noted.goal.home.name, en: "Club Kavo 67'" } } };
     expect(parseCandidates({ game: 'minuto', items: [noted, candidateItem(inventedGoal(15, 'easy'))] }, { minFame: 0 })).toMatchObject({ badNames: 1, rows: [{ key: keyOf(inventedGoal(15, 'easy')) }] });
+    // Left out for its name, but the item's own facts are still checked: one with no official minute refuses the file.
+    const unverified = { ...noted, official: undefined };
+    expect(() => parseCandidates({ game: 'minuto', items: [unverified] }, { minFame: 0 })).toThrow('item 0: no official minute');
+    expect(() => parseCandidates({ game: 'minuto', items: [noted, noted] }, { minFame: 0 })).toThrow('the same goal twice');
     const named = localizedOf(goal);
     named.away.fr = 'Club Lerin (source: example.org)';
     expect(minutoGoal(goal, checkedOf(goal), named)).toEqual({ ok: false, why: 'the away team name in fr is not a plain name (a web address)' });
@@ -624,7 +631,11 @@ describe('day builder: Minuto', () => {
         ...Array.from({ length: hardOnEasy }, (_, k) => g('hard', { scorer: 9900 + k, match: 20000 + k }))];
       return [...easy, ...medium, ...hard];
     };
-    check(cross(48, 48, 24, 0), true);
+    // This one can make a day (one substitution: three ordinary easy, three ordinary medium and both special medium
+    // goals, two hard goals off the medium matches chosen): a day or "undecided", never a "no day".
+    const crossed = check(cross(48, 48, 24, 0), true);
+    expect(crossed.picks !== null || crossed.undecided === true).toBe(true);
+    if (crossed.picks) expect(crossed.substituted).toBe(1);
     check(cross(40, 40, 38, 2), false);
     check(cross(40, 40, 38, 2), false, true);
     // Codex final10 #3 (192 goals, the status's existence question): easy diagonal S1/M1..S4/M4 plus 59 goals cycling

@@ -25,6 +25,10 @@ interface Args { file?: string; write: boolean; target?: SeedTarget; minFame?: n
 function parseArgs(argv: string[]): Args {
   const args: Args = { write: false, all: false };
   const valueOf = (arg: string, name: string, i: number): [string | undefined, number] => (arg === name ? [argv[i + 1], i + 1] : [arg.slice(name.length + 1), i]);
+  // "--file --write": the next option is not the file (it would be read as one, and the load would stay a dry run).
+  // A file named like an option is still given with "--file=--write".
+  const known = new Set(['--write', '--all', '--target', '--file', '--min-fame']);
+  const isOption = (v: string | undefined) => v !== undefined && known.has(v.split('=')[0]!);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === '--write') args.write = true;
@@ -37,7 +41,7 @@ function parseArgs(argv: string[]): Args {
     } else if (arg === '--file' || arg.startsWith('--file=')) {
       const [value, at] = valueOf(arg, '--file', i);
       i = at;
-      if (!value) throw new Error('--file needs the candidates file');
+      if (!value || (arg === '--file' && isOption(value))) throw new Error('--file needs the candidates file');
       args.file = value;
     } else if (arg === '--min-fame' || arg.startsWith('--min-fame=')) {
       const [value, at] = valueOf(arg, '--min-fame', i);
@@ -77,7 +81,7 @@ async function main(): Promise<void> {
 
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
   try {
-    await sql.begin(async (transaction) => {
+    const result = await sql.begin(async (transaction) => {
       const tx = transaction as unknown as postgres.Sql;
       await tx`SET LOCAL lock_timeout = '5s'`;
       await tx`SET LOCAL statement_timeout = '60s'`;
@@ -85,13 +89,13 @@ async function main(): Promise<void> {
       const { fresh, published, already, written } = await loadCandidates(tx as never, rows, { write: args.write });
       console.log(`[minuto:candidates] already published (skipped): ${published}; already loaded (kept as they are): ${already}`);
       console.log(`[minuto:candidates] new: ${fresh.length} (${byTier(fresh)})`);
-      if (!args.write) {
-        console.log('[minuto:candidates] dry run, nothing written (pass --write)');
-        return;
-      }
+      if (!args.write) return null;
       const [count] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.minuto_candidates`;
-      console.log(`[minuto:candidates] written: ${written}${written < fresh.length ? ` (${fresh.length - written} written by another load meanwhile)` : ''}; the table now holds ${count?.n ?? 0}`);
+      return { written, fresh: fresh.length, total: count?.n ?? 0 };
     });
+    // Said only once the load has committed.
+    if (!result) console.log('[minuto:candidates] dry run, nothing written (pass --write)');
+    else console.log(`[minuto:candidates] written: ${result.written}${result.written < result.fresh ? ` (${result.fresh - result.written} written by another load meanwhile)` : ''}; the table now holds ${result.total}`);
   } finally {
     await sql.end({ timeout: 5 });
   }

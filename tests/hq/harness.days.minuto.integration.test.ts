@@ -17,8 +17,16 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-const ADMIN_URL = process.env.HQ_DAYS_TEST_DB_URL;
-if (ADMIN_URL && !/^postgresql:\/\/[^@]+@(127\.0\.0\.1|localhost):\d+\/postgres$/.test(ADMIN_URL)) throw new Error('A local throwaway server is required');
+// The address as parsed (its host, not text that only looks like one), with nothing that could point elsewhere.
+const ADMIN_URL = (() => {
+  const raw = process.env.HQ_DAYS_TEST_DB_URL;
+  if (!raw) return undefined;
+  const url = new URL(raw);
+  const local = url.protocol === 'postgresql:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && /^\d+$/.test(url.port)
+    && url.pathname === '/postgres' && url.search === '' && url.hash === '';
+  if (!local) throw new Error('A local throwaway server is required');
+  return url.toString();
+})();
 const DB_NAME = `quizball_hqdays_test_${process.pid}_${randomBytes(4).toString('hex')}`;
 const MIGRATIONS_DIR = join(__dirname, '../../supabase/migrations');
 const MINUTO = ['20261003120000_minuto.sql', '20261003120001_minuto_validate.sql', '20261003120002_minuto_swap_checks.sql'];
@@ -387,17 +395,20 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     const worker = postgres(dbUrl, { max: 1, onnotice: () => {} });
     let waited = false;
     let result: unknown;
-    await worker.begin(async (wtx) => {
-      await wtx`UPDATE harness.day_rounds SET updated_at = updated_at WHERE id = ${other.id}`;
-      const releasing = dayBuilder.releaseRound('minuto', chosen.id, chosen.version, 'Tester');
-      releasing.catch(() => undefined);
-      for (let i = 0; i < 100 && !waited; i++) {
-        waited = (await admin`SELECT 1 FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%'`).length > 0;
-        if (!waited) await new Promise((r) => setTimeout(r, 50));
-      }
-      result = releasing;
-    });
-    await worker.end();
+    try {
+      await worker.begin(async (wtx) => {
+        await wtx`UPDATE harness.day_rounds SET updated_at = updated_at WHERE id = ${other.id}`;
+        const releasing = dayBuilder.releaseRound('minuto', chosen.id, chosen.version, 'Tester');
+        releasing.catch(() => undefined);
+        for (let i = 0; i < 100 && !waited; i++) {
+          waited = (await admin`SELECT 1 FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%'`).length > 0;
+          if (!waited) await new Promise((r) => setTimeout(r, 50));
+        }
+        result = releasing;
+      });
+    } finally {
+      await worker.end();
+    }
     expect(waited).toBe(true);
     expect(await result).toEqual({ released: true, number: chosen.number });
     // Again (a second click, the same request): nothing more happens.
@@ -489,7 +500,7 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     const after = (await minuto()).blocked;
     expect(mod.blockSearches.count).toBe(searches + 1);
     expect(after?.some((b) => b.id === medium.id) ?? false).toBe(false);
-  });
+  }, 30_000);
 
   it('stores a planned day only for the state it was planned from; reads publication only for the ready goals, the same way', async () => {
     // A clean, buildable queue: 4 easy, 4 medium, 2 hard ready (days stored so far stay).
@@ -534,9 +545,28 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     // Nothing stored; the build plans again at once from the state as it is now.
     expect(stored).toBe('replan');
     expect(await db.sql`SELECT count(*)::int AS n FROM minuto_days`).toEqual(daysBefore);
-    // A fresh plan (what the build makes) stores it.
-    expect((await dayBuilder.build('minuto', 'test')).built).toHaveLength(1);
-  });
+    // The build itself: a ready round changes after it planned, while it waits for the build lock. The same call plans
+    // again and stores the day.
+    const holder = postgres(dbUrl, { max: 1, onnotice: () => {} });
+    let building: Promise<{ built: string[] }> | null = null;
+    try {
+      await holder.begin(async (htx) => {
+        await htx`SELECT pg_advisory_xact_lock(hashtext('harness_day_build'), hashtext('minuto'))`;
+        building = dayBuilder.build('minuto', 'test');
+        building.catch(() => undefined);
+        let waiting = false;
+        for (let i = 0; i < 100 && !waiting; i++) {
+          waiting = (await admin`SELECT 1 FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND query LIKE '%harness_day_build%'`).length > 0;
+          if (!waiting) await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(waiting).toBe(true);
+        await htx`UPDATE harness.day_rounds SET updated_at = clock_timestamp() WHERE game = 'minuto' AND subject_key = ${keyOf(fresh[1]!)}`;
+      });
+    } finally {
+      await holder.end();
+    }
+    expect((await building!).built).toHaveLength(1);
+  }, 30_000);
 
   it('plans again after dropping a round under the lock, so a stale substitution decision never costs a day', async () => {
     // A clean Minuto queue (days stored so far stay).

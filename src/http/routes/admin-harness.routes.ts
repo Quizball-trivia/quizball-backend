@@ -12,6 +12,8 @@ import {
   scoutIdeasBodySchema,
   createReportBodySchema,
   dayGameParamSchema,
+  dayRoundActionBodySchema,
+  dayRoundParamSchema,
   mergeGameChangeBodySchema,
   replanGameChangeBodySchema,
   approveShowPackBodySchema,
@@ -49,6 +51,8 @@ router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), ha
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);
+router.post('/days/:game/rounds/:id/release', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.releaseDayRound);
+router.post('/days/:game/rounds/:id/restore', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.restoreDayRound);
 router.get('/feedback', harnessController.feedback);
 router.post('/feedback/read', harnessController.readFeedback);
 router.post('/feedback/past-emails', harnessController.importFeedbackEmails);

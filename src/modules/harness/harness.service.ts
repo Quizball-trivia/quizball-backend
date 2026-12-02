@@ -509,6 +509,18 @@ export const harnessService = {
     const me = await steeringMember(userId, 'start the Day Builder');
     return dayBuilder.build(game, who(me));
   },
+  /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */
+  async releaseDayRound(game: string, id: string, version: string, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'release a Day Builder goal');
+    return dayBuilder.releaseRound(game, id, version, who(me));
+  },
+  /** Undoes the owner's release of a Minuto goal (the same people may). */
+  async restoreDayRound(game: string, id: string, version: string, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'put back a Day Builder goal');
+    return dayBuilder.restoreRound(game, id, version, who(me));
+  },
 
   /** What players wrote to us. Reading is open to every admin; asking for a fresh read or for past emails is for the team. */
   feedback: () => feedbackInbox.list(),

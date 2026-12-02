@@ -7,9 +7,10 @@ import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
-  candidatesLeft, capToRoom, daysNeed, goalLine, minutoDay, minutoPoolTopUp, minuteText, MINUTO_PER_DAY, MINUTO_POOL_MIN, planCandidates, poolCounts, poolShort, possibleDays, type GoalRow,
+  capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
 } from './harness.days.minuto.js';
 import { dailyRunway } from './harness.runway.js';
+import { MINUTO_CONTENT_LOCK } from '../minuto/minuto.seed.js';
 
 // The Day Builder (table harness.day_rounds): agents write the next days of a
 // daily game before its calendar runs out. First game: Football Clues, where a
@@ -24,7 +25,7 @@ import { dailyRunway } from './harness.runway.js';
 type Db = typeof sql;
 
 export type DayGame = 'pistas' | 'ultimo' | 'minuto';
-type RoundStatus = 'planned' | 'written' | 'checked' | 'localized' | 'ready' | 'used' | 'pooled' | 'dropped';
+type RoundStatus = 'planned' | 'written' | 'checked' | 'localized' | 'ready' | 'used' | 'dropped';
 
 const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
 type Locale = (typeof LOCALES)[number];
@@ -90,20 +91,13 @@ const allText = (value: unknown): AllText | null => {
  * mix of a day. A day needs every difficulty, so no difficulty may fill the room another one needs: if the hard
  * rounds keep being dropped, there is always room to order hard ones again, however many easy ones are waiting.
  */
-export function roundsToOrder(
-  daysMissing: number, open: Record<PistasDifficulty, number>, maxOpen: number, perDay: Record<PistasDifficulty, number> = PER_DAY,
-  extra: Record<PistasDifficulty, number> = { easy: 0, medium: 0, hard: 0 },
-): Record<PistasDifficulty, number> {
+export function roundsToOrder(daysMissing: number, open: Record<PistasDifficulty, number>, maxOpen: number, perDay: Record<PistasDifficulty, number> = PER_DAY): Record<PistasDifficulty, number> {
   const want = { easy: 0, medium: 0, hard: 0 };
   const perDayTotal = perDay.easy + perDay.medium + perDay.hard;
   if (maxOpen <= 0 || perDayTotal <= 0) return want;
-  // Each difficulty's share of the room follows what is wanted of it: the mix of a day, plus `extra`.
-  const weight = (d: PistasDifficulty) => daysMissing * perDay[d] + Math.max(0, extra[d]);
-  const weightTotal = DIFFICULTIES.reduce((n, d) => n + weight(d), 0);
   for (const d of DIFFICULTIES) {
-    const share = weightTotal > 0 ? Math.ceil((maxOpen * weight(d)) / weightTotal) : Math.ceil((maxOpen * perDay[d]) / perDayTotal);
-    // `extra`: rounds wanted beyond the days (Minuto's duel pool, below its minimum).
-    const need = Math.max(0, Math.ceil((daysMissing * perDay[d] + Math.max(0, extra[d])) * SPARE) - open[d]);
+    const share = Math.ceil((maxOpen * perDay[d]) / perDayTotal);
+    const need = Math.max(0, Math.ceil(daysMissing * perDay[d] * SPARE) - open[d]);
     want[d] = Math.max(0, Math.min(need, share - open[d]));
   }
   // One order names a limited number: cut to it in the same proportions.
@@ -184,26 +178,28 @@ interface RoundRow {
   updated_at: Date | string;
 }
 
-async function policyNumber(key: string, fallback: number): Promise<number> {
-  const [row] = await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
+/** `db`: the caller's transaction (never a second connection while one is held); `held`: share-locked to its end. */
+async function policyNumber(key: string, fallback: number, db: Db = sql, held = false): Promise<number> {
+  const [row] = held
+    ? await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`
+    : await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
   const n = Number(row?.value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-async function storing(game: DayGame): Promise<boolean> {
-  const [row] = await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${`days.${game}.store`}`;
+/**
+ * Whether the game's days are stored. `held`: read under a share lock on the switch's row, kept to the end of the
+ * caller's transaction: an owner who turns storing off waits for at most the day being stored, and once the switch
+ * reads "off" to them, nothing is stored after it.
+ */
+async function storing(game: DayGame, db: Db = sql, held = false): Promise<boolean> {
+  const key = `days.${game}.store`;
+  const [row] = held
+    ? await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`
+    : await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
   return row?.value === true;
 }
 
-/** Minuto: whether ready goals top up the duel pool, and the pool's minimum per difficulty. */
-async function poolPolicy(): Promise<{ storing: boolean; min: Record<PistasDifficulty, number> }> {
-  const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('days.minuto.pool_store', 'days.minuto.pool_min')`;
-  const value = (key: string) => rows.find((r) => r.key === key)?.value;
-  const raw = (value('days.minuto.pool_min') ?? {}) as Record<string, unknown>;
-  const min = { ...MINUTO_POOL_MIN };
-  for (const d of DIFFICULTIES) if (Number.isInteger(raw[d]) && (raw[d] as number) >= 0) min[d] = raw[d] as number;
-  return { storing: value('days.minuto.pool_store') === true, min };
-}
 
 /** The wording of every profile chip, taken from the stored days: the most used text per kind and icon. */
 async function chipTexts(db: Db): Promise<ChipTexts> {
@@ -239,8 +235,8 @@ async function takenPlayers(db: Db): Promise<Answer[]> {
 
 const lastStoredDay = async (db: Db) => (await db<Array<{ day: string | null }>>`SELECT max(day)::text AS day FROM public.pistas_days`)[0]?.day ?? null;
 
-async function daysLeft(game: DayGame): Promise<number> {
-  const row = (await dailyRunway()).find((r) => r.key === DAY_GAMES[game].runwayKey);
+async function daysLeft(game: DayGame, db: Db = sql): Promise<number> {
+  const row = (await dailyRunway(new Date(), db)).find((r) => r.key === DAY_GAMES[game].runwayKey);
   return row?.daysLeft ?? 0;
 }
 
@@ -260,9 +256,22 @@ async function assemble(game: DayGame): Promise<string[]> {
   // At most a few days per call: each one is a locked write on the game's days table.
   for (let i = 0; i < 5; i++) {
     if ((await daysLeft(game)) >= ahead) break;
-    const day = await sql.begin(async (t) => {
+    // Minuto: the day is worked out first, outside the write's transaction (the search is the slow part); under the
+    // lock the build stores it only if nothing it was worked out from has changed.
+    const plan = game === 'minuto' ? await planMinutoDay(sql, await easyRanOut(sql)) : null;
+    const day: string | null | 'replan' = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_build'), hashtext(${game}))`;
+      // Read again under the lock, for each day: the switch (held until this day commits) and the days still missing
+      // (another builder may have stored one while this one waited for the lock).
+      if (!(await storing(game, tx, true))) return null;
+      // Minuto: the seed's content lock first, so a seed run cannot fill the runway between this check and the store.
+      if (game === 'minuto') await tx`SELECT pg_advisory_xact_lock(hashtext(${MINUTO_CONTENT_LOCK}))`;
+      if ((await daysLeft(game, tx)) >= (await policyNumber(`days.${game}.ahead`, 21, tx))) return null;
+      // Minuto: whether easy has run out, read before the ready rounds (a round that becomes ready in between still
+      // counts as on its way, so easy is never taken for run out while an easy goal is about to be ready).
+      const inv = game === 'minuto' ? await minutoInventory(tx) : null;
+      const substitute = inv ? await easyRanOut(tx, inv) : false;
       const ready = await tx<RoundRow[]>`
         SELECT id, number, game, status, difficulty, subject, checked, localized, note, used_on, created_at, updated_at
           FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
@@ -271,15 +280,32 @@ async function assemble(game: DayGame): Promise<string[]> {
       };
       // Minuto: a round is one goal, stored through Minuto's own seed.
       if (game === 'minuto') {
-        const goals = await tx<GoalRow[]>`
-          SELECT id, number, difficulty, subject_key, checked, localized FROM harness.day_rounds
-           WHERE game = 'minuto' AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
-        const substitute = await easyRanOut(tx);
+        const goals = await tx<Array<GoalRow & { version: string }>>`
+          SELECT id, number, difficulty, subject_key, checked, localized,
+                 md5(id::text || '|' || coalesce(plan_job_id::text, '') || '|' || updated_at::text) AS version
+            FROM harness.day_rounds WHERE game = 'minuto' AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
         return minutoDay(tx, goals, drop, async (built, number, rows, substituted) => {
           await tx`UPDATE harness.day_rounds SET status = 'used', used_on = ${built}, updated_at = now() WHERE id = ANY(${rows.map((r) => r.id)}::uuid[])`;
           const note = substituted ? `; easy ran out, so ${substituted} easy place${substituted === 1 ? '' : 's'} took a medium goal` : '';
           await event(tx, 'info', `${DAY_GAMES[game].label}: day ${number} (${built}) built from rounds ${rows.map((r) => r.number).join(', ')}${note}`);
-        }, { substitute });
+        }, {
+          substitute,
+          plan: plan!,
+          // Blocked by clashes: said once a day in the events (the CMS shows it live, with the goals to choose from).
+          // Undecided (the search's deadline passed): the build waits, and says so once a day.
+          onUndecided: async () => {
+            const message = 'Minuto: whether the ready goals can make a day could not be decided in time; waiting for the queue to change';
+            const [seen] = await tx<Array<{ n: number }>>`
+              SELECT count(*)::int AS n FROM harness.events WHERE type = 'day_build' AND message = ${message} AND created_at > now() - interval '1 day'`;
+            if (!seen?.n) await event(tx, 'warn', message);
+          },
+          onBlocked: async (goals) => {
+            const message = `Minuto: no day can be built from the ready goals, they clash (rounds ${goals.map((g) => g.row.number).join(', ')}); release one in the Day Builder`;
+            const [seen] = await tx<Array<{ n: number }>>`
+              SELECT count(*)::int AS n FROM harness.events WHERE type = 'day_build' AND message = ${message.slice(0, 1000)} AND created_at > now() - interval '1 day'`;
+            if (!seen?.n) await event(tx, 'warn', message);
+          },
+        });
       }
       // Último has its own shape of round (a whole list) and its own seed.
       if (game === 'ultimo') {
@@ -364,6 +390,8 @@ async function assemble(game: DayGame): Promise<string[]> {
       }
       return null;
     });
+    // A round was dropped under the lock: committed; the next pass plans again (still at most five passes a call).
+    if (day === 'replan') continue;
     if (!day) break;
     built.push(day);
   }
@@ -374,58 +402,43 @@ async function assemble(game: DayGame): Promise<string[]> {
  * Minuto: whether easy goals have run out: no easy candidate is left to plan and none is on its way before "ready".
  * Then medium goals may take easy places in a day (owner, 2026-11-30), and each such day says so in its event.
  */
-async function easyRanOut(db: Db): Promise<boolean> {
-  if ((await candidatesLeft(db)).easy > 0) return false;
-  const [row] = await db<Array<{ n: number }>>`
-    SELECT count(*)::int AS n FROM harness.day_rounds WHERE game = 'minuto' AND difficulty = 'easy' AND status IN ('planned', 'written', 'checked', 'localized')`;
-  return (row?.n ?? 0) === 0;
+export async function easyRanOut(db: Db, inventory?: Awaited<ReturnType<typeof minutoInventory>>): Promise<boolean> {
+  const inv = inventory ?? (await minutoInventory(db));
+  return inv.left.easy === 0 && inv.easyInProgress === 0;
 }
 
-/** Minuto goals on their way (planned to ready), by difficulty. */
-async function openGoals(db: Db): Promise<Record<PistasDifficulty, number>> {
-  const out = { easy: 0, medium: 0, hard: 0 };
-  const rows = await db<Array<{ difficulty: PistasDifficulty; n: number }>>`
-    SELECT difficulty, count(*)::int AS n FROM harness.day_rounds WHERE game = 'minuto' AND status IN ('planned', 'written', 'checked', 'localized', 'ready') GROUP BY 1`;
-  for (const r of rows) out[r.difficulty] = r.n;
-  return out;
-}
+
 
 /**
- * Minuto: moves ready goals into the duel pool where a difficulty is below its minimum. Days come first: while days
- * are missing and are being stored, the pool takes nothing. Returns the goals moved.
+ * Pure: how many Minuto goals of each difficulty to order. `missing`: the days to order for (only the ones the goals can
+ * still make); `open`: goals on their way (planned to ready); `left`: candidates still to choose from; `beingMade`: the
+ * goals not ready yet, which the open-round limit counts.
+ *
+ * The next day comes first: what it needs beyond the goals on their way is ordered before the room is shared out over
+ * the rest of the runway. Otherwise the room could fill with goals that never make a day (medium and hard waiting on
+ * easy goals that are never ordered while easy candidates remain), and every later order would be empty.
  */
-async function topUpPool(): Promise<number> {
-  const pool = await poolPolicy();
-  if (!pool.storing) return 0;
-  if (Object.values(poolShort(await poolCounts(sql), pool.min)).every((n) => n === 0)) return 0;
-  // Days come first: while they are stored and missing, the ready goals those days can still use stay for them. Only
-  // days that can really be made count (a difficulty with no goals left would hold the others back for nothing).
-  const reserve = { easy: 0, medium: 0, hard: 0 };
-  if (await storing('minuto')) {
-    const missing = Math.max(0, (await policyNumber('days.minuto.ahead', 21)) - (await daysLeft('minuto')));
-    const [open, left] = [await openGoals(sql), await candidatesLeft(sql)];
-    // Medium goals take easy places once easy runs out: those are kept for the days too.
-    const days = Math.min(missing, possibleDays(open, left, MINUTO_PER_DAY, true));
-    Object.assign(reserve, daysNeed(days, open.easy + left.easy));
-  }
-  return sql.begin(async (t) => {
-    const tx = t as unknown as Db;
-    await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_build'), hashtext('minuto'))`;
-    const ready = await tx<GoalRow[]>`
-      SELECT id, number, difficulty, subject_key, checked, localized FROM harness.day_rounds
-       WHERE game = 'minuto' AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
-    const moved = await minutoPoolTopUp(
-      tx, ready, pool.min, reserve,
-      async (row, why) => {
-        await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
-      },
-      async (rows) => {
-        await tx`UPDATE harness.day_rounds SET status = 'pooled', updated_at = now() WHERE id = ANY(${rows.map((r) => r.id)}::uuid[])`;
-      },
-    );
-    if (moved.length) await event(tx, 'info', `Minuto: ${moved.length} goal${moved.length === 1 ? '' : 's'} moved into the duel pool (rounds ${moved.map((r) => r.number).join(', ')})`);
-    return moved.length;
-  });
+export function minutoOrder(
+  missing: number, open: Record<Difficulty, number>, left: Record<Difficulty, number>, maxOpen: number, beingMade?: number,
+): Record<Difficulty, number> {
+  const total = (r: Record<Difficulty, number>) => r.easy + r.medium + r.hard;
+  // The limit counts the goals being made (planned, not ready yet): ready goals waiting for a day never block ordering
+  // the goals a day still needs (new easy candidates after easy had run out, say). How many are ordered at all is
+  // bounded by what the missing days need, counting the ready ones.
+  const room = Math.min(Math.max(0, maxOpen - (beingMade ?? total(open))), PLAN_AT_ONCE);
+  if (missing <= 0) return { easy: 0, medium: 0, hard: 0 };
+  const easyAvailable = open.easy + left.easy;
+  const nextDay = daysNeed(1, easyAvailable);
+  const first = capToRoom({
+    easy: Math.min(left.easy, Math.max(0, nextDay.easy - open.easy)),
+    medium: Math.min(left.medium, Math.max(0, nextDay.medium - open.medium)),
+    hard: Math.min(left.hard, Math.max(0, nextDay.hard - open.hard)),
+  }, room);
+  const after = { easy: open.easy + first.easy, medium: open.medium + first.medium, hard: open.hard + first.hard };
+  // One "day" of exactly what the days need, so the room each difficulty gets follows the real mix (with medium in
+  // easy places).
+  const rest = capToRoom(roundsToOrder(1, after, maxOpen, daysNeed(missing, easyAvailable)), room - total(first));
+  return { easy: first.easy + rest.easy, medium: first.medium + rest.medium, hard: first.hard + rest.hard };
 }
 
 /** Orders more rounds when days are missing and too few rounds are on their way. Returns how many were asked for. */
@@ -435,19 +448,14 @@ async function order(game: DayGame, by: string): Promise<number> {
   const short = Math.max(0, ahead - (await daysLeft(game)));
   let missing = short;
   // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
-  // once easy runs out (the last easy candidates are still ordered first); it also orders for its duel pool, when that
-  // is switched on and below its minimum.
-  let minutoDays: Record<PistasDifficulty, number> | null = null;
+  // once easy runs out (the last easy candidates are still ordered first).
+  let left: Record<PistasDifficulty, number> | null = null;
   if (game === 'minuto') {
-    const [open, left] = [await openGoals(sql), await candidatesLeft(sql)];
-    missing = Math.min(missing, possibleDays(open, left, MINUTO_PER_DAY, true));
-    // What those days need of each difficulty: the easy places easy goals cannot fill are medium's. Only the days' need
-    // moves; the pool's stays in its own difficulty.
-    minutoDays = daysNeed(missing, open.easy + left.easy);
+    const inv = await minutoInventory(sql);
+    left = inv.left;
+    missing = Math.min(missing, possibleDays(inv.open, left, MINUTO_PER_DAY, true));
   }
-  const pool = game === 'minuto' ? await poolPolicy() : null;
-  const poolNeed = pool?.storing ? poolShort(await poolCounts(sql), pool.min) : { easy: 0, medium: 0, hard: 0 };
-  if (missing === 0 && poolNeed.easy + poolNeed.medium + poolNeed.hard === 0) return 0;
+  if (missing === 0) return 0;
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_order'), hashtext(${game}))`;
@@ -459,13 +467,15 @@ async function order(game: DayGame, by: string): Promise<number> {
       SELECT difficulty, count(*)::int AS n FROM harness.day_rounds WHERE game = ${game} AND status IN ('planned', 'written', 'checked', 'localized', 'ready') GROUP BY 1`;
     const open = { easy: 0, medium: 0, hard: 0 };
     for (const c of counts) open[c.difficulty] = c.n;
-    // Minuto: one "day" of exactly what the days need, so the room each difficulty gets follows the real mix (with
-    // medium in easy places), and the open-round limit applies to it as ordered.
-    const want = minutoDays && missing > 0
-      ? roundsToOrder(1, open, maxOpen, minutoDays, poolNeed)
-      : roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay, poolNeed);
-    // Each difficulty's share is rounded up on its own: the total is held to the room left under the limit.
-    if (game === 'minuto') return orderGoals(tx, capToRoom(want, maxOpen - (open.easy + open.medium + open.hard)), short, ahead, by);
+    // Minuto: the next day first, then the rest of the runway, all within the room left under the open-round limit as
+    // it is now (read again under the order lock and held: a lowered limit applies to this order too).
+    if (game === 'minuto') {
+      const cap = await policyNumber('days.minuto.max_open_rounds', DAY_GAMES.minuto.maxOpen, tx, true);
+      const [made] = await tx<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM harness.day_rounds WHERE game = 'minuto' AND status IN ('planned', 'written', 'checked', 'localized')`;
+      return orderGoals(tx, minutoOrder(missing, open, left!, cap, made?.n ?? 0), short, ahead, by);
+    }
+    const want = roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
     // Everyone a new round may not be about: stored answers, duel pool players, and every round planned before
@@ -498,8 +508,7 @@ async function orderGoals(tx: Db, asked: Record<PistasDifficulty, number>, missi
   await tx`
     INSERT INTO harness.jobs (kind, agent_slug, priority, input)
     VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game: 'minuto', want, candidates, today: new Date().toISOString().slice(0, 10) } as never)})`;
-  const why = missing > 0 ? `${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead` : 'the duel pool is below its minimum';
-  await event(tx, 'info', `Minuto: ${why}, asked for ${total} goal${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard) from ${candidates.length} candidates, by ${by}`);
+  await event(tx, 'info', `Minuto: ${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead, asked for ${total} goal${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard) from ${candidates.length} candidates, by ${by}`);
   return total;
 }
 
@@ -511,7 +520,8 @@ function goalRound(r: RoundRow & { draft: unknown }) {
   const goal = checked.goal ?? draft.goal ?? null;
   const ok = (m: unknown): m is { base: number; added: number } => Boolean(m) && Number.isInteger((m as { base: unknown }).base) && Number.isInteger((m as { added: unknown }).added);
   const official = checked.official && ok(checked.official.minute) ? { minute: minuteText(checked.official.minute), source: typeof checked.official.source === 'string' ? checked.official.source : '', scorer: checked.official.scorer ?? '' } : null;
-  const pages = [...(Array.isArray(draft.sources) ? draft.sources : []), ...(official?.source ? [official.source] : [])].filter((s): s is string => typeof s === 'string' && /^https:\/\//.test(s));
+  // The official record first: the list is cut at twelve pages, and the page that confirmed the minute is never cut.
+  const pages = [...(official?.source ? [official.source] : []), ...(Array.isArray(draft.sources) ? draft.sources : [])].filter((s): s is string => typeof s === 'string' && /^https:\/\//.test(s));
   let line: string | null = null;
   try {
     if (goal) line = goalLine(goal as never);
@@ -547,6 +557,29 @@ function goalRound(r: RoundRow & { draft: unknown }) {
   };
 }
 
+/** The notes of a person's release and of its undoing (a released goal can be planned again: RELEASED). */
+const MANUAL_RELEASE = `${RELEASED}by `;
+const MANUAL_RESTORE = 'put back by ';
+
+/**
+ * Minuto: holds the queue still for a person's release or undo, so every read after it sees one state: the builder's
+ * lock (no day is built and no goal planned meanwhile), the content lock (nothing published), and every round on its way
+ * locked against the workers' steps. Returns the round asked about, with its version.
+ */
+async function freezeMinutoQueue(tx: Db, id: string) {
+  // The lease sweep's lock first: the sweep drops rounds of jobs whose worker stopped, several in one go, and would
+  // otherwise lock rounds in another order than this (a deadlock).
+  await tx`SELECT pg_advisory_xact_lock(hashtext('harness.release_expired_leases'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_build'), hashtext('minuto'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${MINUTO_CONTENT_LOCK}))`;
+  const [row] = await tx<Array<{ id: string; number: number; status: RoundStatus; note: string | null; version: string }>>`
+    SELECT r.id, r.number, r.status, r.note, md5(r.id::text || '|' || coalesce(r.plan_job_id::text, '') || '|' || r.updated_at::text) AS version
+      FROM harness.day_rounds r WHERE r.id = ${id} AND r.game = 'minuto' FOR UPDATE`;
+  if (!row) throw new NotFoundError('There is no such Minuto round.');
+  await tx`SELECT id FROM harness.day_rounds WHERE game = 'minuto' AND status IN ('planned', 'written', 'checked', 'localized', 'ready') FOR SHARE`;
+  return row;
+}
+
 export const dayBuilder = {
   /** Where each game the Day Builder builds stands: days ahead, rounds on their way, what was built and dropped lately. */
   async status() {
@@ -556,7 +589,7 @@ export const dayBuilder = {
       const r = runway.find((x) => x.key === DAY_GAMES[game].runwayKey);
       const counts = await sql<Array<{ status: RoundStatus; difficulty: PistasDifficulty; n: number }>>`
         SELECT status, difficulty, count(*)::int AS n FROM harness.day_rounds
-         WHERE game = ${game} AND (status NOT IN ('used', 'pooled', 'dropped') OR updated_at > now() - interval '7 days') GROUP BY 1, 2`;
+         WHERE game = ${game} AND (status NOT IN ('used', 'dropped') OR updated_at > now() - interval '7 days') GROUP BY 1, 2`;
       const by = (status: RoundStatus) => counts.filter((c) => c.status === status).reduce((n, c) => n + c.n, 0);
       const ready = { easy: 0, medium: 0, hard: 0 };
       for (const c of counts) if (c.status === 'ready') ready[c.difficulty] = c.n;
@@ -566,8 +599,11 @@ export const dayBuilder = {
         SELECT number, note, updated_at AS at FROM harness.day_rounds WHERE game = ${game} AND status = 'dropped' ORDER BY updated_at DESC LIMIT 8`;
       const [planning] = await sql<Array<{ id: string }>>`SELECT id FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = ${game} AND status IN ('queued', 'running') LIMIT 1`;
       const [agent] = await sql<Array<{ status: string }>>`SELECT status FROM harness.agents WHERE slug = ${WRITER}`;
-      // Minuto: its duel pool against the minimum, and the candidates it still has to choose from.
-      const pool = game === 'minuto' ? await poolPolicy() : null;
+      // Minuto: the candidates it still has to choose from.
+      const inv = game === 'minuto' ? await minutoInventory(sql) : null;
+      // Minuto: blocked by clashes (enough ready goals, no day): the goals to choose from, for a person to release one.
+      const blockState = inv ? await minutoBlock(sql, await easyRanOut(sql, inv)) : null;
+      const block = blockState?.block ?? null;
       games.push({
         game,
         label: DAY_GAMES[game].label,
@@ -587,10 +623,26 @@ export const dayBuilder = {
         droppedLately: { count: by('dropped'), examples: dropped.map((d) => ({ number: d.number, note: d.note ?? '', at: new Date(d.at).toISOString() })) },
         planning: Boolean(planning),
         agent: agent ? (agent.status as 'active' | 'paused') : 'missing',
-        ...(pool
+        ...(inv
           ? {
-              pool: { storing: pool.storing, min: pool.min, enabled: await poolCounts(sql), movedLately: by('pooled') },
-              candidatesLeft: await candidatesLeft(sql),
+              candidatesLeft: inv!.left,
+              blocked: block
+                ? block.map((g) => ({
+                    id: g.row.id, number: g.row.number, difficulty: g.row.difficulty, clashesWith: g.clashesWith, version: g.version,
+                    subject: `${g.goal.scorer.name.en}: ${g.goal.home.name.en} v ${g.goal.away.name.en}, ${g.goal.date}`,
+                  }))
+                : null,
+              // The status decides a block itself only within a small bound: past it, the next build decides.
+              blockUndecided: blockState?.undecided ?? false,
+              // Released by a person in the last 7 days and not planned again since, all of them: each can be put back.
+              released: await sql<Array<{ id: string; number: number; difficulty: PistasDifficulty; subject: string; note: string; version: string }>>`
+                SELECT r.id, r.number, r.difficulty, r.subject, r.note,
+                       md5(r.id::text || '|' || coalesce(r.plan_job_id::text, '') || '|' || r.updated_at::text) AS version
+                  FROM harness.day_rounds r
+                 WHERE r.game = 'minuto' AND r.status = 'dropped' AND r.note LIKE ${`${MANUAL_RELEASE}%`} AND r.updated_at > now() - interval '7 days'
+                 ORDER BY r.updated_at DESC`,
+              // Easy has run out: medium goals take easy places, so ready medium goals count for those days too.
+              substitute: await easyRanOut(sql, inv!),
             }
           : {}),
       });
@@ -606,7 +658,7 @@ export const dayBuilder = {
     if (!Object.hasOwn(DAY_GAMES, game)) throw new ValidationError('The Day Builder does not build that game yet.');
     const rows = await sql<Array<RoundRow & { draft: { facts?: Array<{ text?: string; source?: string }> } | null }>>`
       SELECT id, number, game, status, difficulty, subject, draft, checked, localized, note, used_on, created_at, updated_at
-        FROM harness.day_rounds WHERE game = ${game} AND status NOT IN ('used', 'pooled') ORDER BY (status = 'ready') DESC, updated_at DESC LIMIT 120`;
+        FROM harness.day_rounds WHERE game = ${game} AND status <> 'used' ORDER BY (status = 'ready') DESC, updated_at DESC LIMIT 120`;
     // A round is a footballer's clues in one game and a whole list in another: read either shape.
     type Loose = { facts?: unknown; answers?: unknown; sources?: unknown; display?: unknown; title?: unknown; confed?: string; position?: string; foot?: string | null; born?: number } | null;
     const texts = (value: unknown, pick: (x: Record<string, unknown>) => unknown): string[] =>
@@ -640,6 +692,59 @@ export const dayBuilder = {
     };
   },
 
+  /**
+   * Minuto, blocked by clashes: a person releases one ready goal of the ones that block (owner, 2026-12-01: never done
+   * automatically). The round ends without a verdict on its goal (RELEASED), so the goal can be planned again once
+   * nothing it clashes with is waiting. `version`: the round as the person saw it (status `blocked[].version`); a request
+   * for an older version is refused. Asked again after it was done: nothing changes.
+   */
+  async releaseRound(game: string, id: string, version: string, by: string) {
+    if (game !== 'minuto') throw new ValidationError('Only a Minuto goal is released by hand.');
+    // The proof that no day exists is worked out first, outside the write's transaction (it is the slow part); under
+    // the locks only its inputs are read again, cheaply, and the release goes ahead only if they are the same.
+    const proof = await minutoBlock(sql, await easyRanOut(sql));
+    if (proof.undecided) throw new ConflictError('Whether the ready goals can make a day could not be decided yet. Try again after the next build.');
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const row = await freezeMinutoQueue(tx, id);
+      if (row.status === 'dropped' && row.note?.startsWith(MANUAL_RELEASE)) return { released: false, number: row.number };
+      if (row.version !== version) throw new ConflictError('This round has changed since you saw it. Reload and choose again.');
+      if (row.status !== 'ready') throw new ConflictError('Only a ready goal can be released.');
+      const now = await minutoBlockState(tx, await easyRanOut(tx));
+      if (now.key !== proof.key) throw new ConflictError('The goals waiting changed while this was being checked. Try again.');
+      if (!proof.block?.some((g) => g.row.id === id)) throw new ConflictError('This goal does not block a day: there is nothing to release.');
+      await tx`UPDATE harness.day_rounds SET status = 'dropped', updated_at = clock_timestamp(),
+        note = ${`${MANUAL_RELEASE}${by}, because it shared a match or a scorer with other goals waiting; the goal may be offered again`.slice(0, 1000)}
+        WHERE id = ${id}`;
+      await event(tx, 'info', `Minuto: round ${row.number} released by ${by} (the ready goals were blocked by clashes)`);
+      return { released: true, number: row.number };
+    });
+  },
+
+  /**
+   * Minuto: undoes a person's release: the round is ready again, with its checks and names as they were, if its goal can
+   * still be used (still a candidate, not published anywhere, still valid). `version`: as for releaseRound (status
+   * `released[].version`). Asked again after it was done: nothing changes.
+   */
+  async restoreRound(game: string, id: string, version: string, by: string) {
+    if (game !== 'minuto') throw new ValidationError('Only a Minuto goal is released by hand.');
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const row = await freezeMinutoQueue(tx, id);
+      if (row.status === 'ready' && row.note?.startsWith(MANUAL_RESTORE)) return { restored: false, number: row.number };
+      if (row.version !== version) throw new ConflictError('This round has changed since you saw it. Reload and choose again.');
+      if (row.status !== 'dropped' || !row.note?.startsWith(MANUAL_RELEASE)) throw new ConflictError('Only a goal a person released can be put back.');
+      const [goal] = await tx<GoalRow[]>`SELECT id, number, difficulty, subject_key, checked, localized FROM harness.day_rounds WHERE id = ${id}`;
+      let why: string | null = null;
+      const usable = await usableGoals(tx, [goal!], async (_r, reason) => { why = reason; });
+      if (why || ![...usable.values()].some((l) => l.length > 0)) throw new ConflictError(`This goal cannot be used any more: ${why ?? 'it is not a valid goal'}.`);
+      await tx`UPDATE harness.day_rounds SET status = 'ready', updated_at = clock_timestamp(),
+        note = ${`${MANUAL_RESTORE}${by}`.slice(0, 1000)} WHERE id = ${id}`;
+      await event(tx, 'info', `Minuto: round ${row.number} put back by ${by} (its release was undone)`);
+      return { restored: true, number: row.number };
+    });
+  },
+
   /** A person asks for it now: store what can be stored, then order what is missing. */
   async build(game: string, by: string) {
     if (!Object.hasOwn(DAY_GAMES, game)) throw new ValidationError('The Day Builder does not build that game yet.');
@@ -647,9 +752,11 @@ export const dayBuilder = {
     if (!agent) throw new NotFoundError('The Day Builder is not set up.');
     if (agent.status !== 'active') throw new ConflictError('The Day Builder is paused.');
     const built = await assemble(game as DayGame);
-    const pooled = game === 'minuto' ? await topUpPool() : 0;
+    // Minuto: a person asked, so the block is worked out now (and kept for the status) even with storing off or the
+    // runway full, when the status could not decide it within its deadline.
+    if (game === 'minuto') await planMinutoDay(sql, await easyRanOut(sql));
     const ordered = await order(game as DayGame, by);
-    return { built, ordered, ...(game === 'minuto' ? { pooled } : {}) };
+    return { built, ordered };
   },
 
   /** The loop's round: every game, store then order. One game failing does not stop the others. */
@@ -657,9 +764,8 @@ export const dayBuilder = {
     for (const game of Object.keys(DAY_GAMES) as DayGame[]) {
       try {
         const built = await assemble(game);
-        const pooled = game === 'minuto' ? await topUpPool() : 0;
         const ordered = await order(game, 'schedule');
-        if (built.length || pooled || ordered) logger.info({ game, built, pooled, ordered }, 'Day Builder round');
+        if (built.length || ordered) logger.info({ game, built, ordered }, 'Day Builder round');
       } catch (err) {
         logger.warn({ err, game }, 'Day Builder round skipped');
       }

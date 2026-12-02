@@ -122,14 +122,10 @@ export async function findDailyOverlap(sql: Sql, game: DuelGameId, rows: PoolRow
 }
 
 export async function writePool(sql: Sql, game: DuelGameId, rows: PoolRow[], opts: { allowOverlap?: boolean } = {}): Promise<{ inserted: number; updated: number }> {
-  return sql.begin((tx) => writePoolWithin(tx as unknown as Sql, game, rows, opts)) as Promise<{ inserted: number; updated: number }>;
-}
-
-/** writePool inside the caller's transaction (the HQ Day Builder moves goals into the pool with the rounds they came from). */
-export async function writePoolWithin(q: Sql, game: DuelGameId, rows: PoolRow[], opts: { allowOverlap?: boolean } = {}): Promise<{ inserted: number; updated: number }> {
   let inserted = 0;
   let updated = 0;
-  {
+  await sql.begin(async (tx) => {
+    const q = tx as unknown as Sql;
     await q`SET LOCAL lock_timeout = '5s'`;
     await q`SET LOCAL statement_timeout = '60s'`;
     await q`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
@@ -169,6 +165,6 @@ export async function writePoolWithin(q: Sql, game: DuelGameId, rows: PoolRow[],
     }
     if (game === 'ultimo') await recordPublished(q, 'pool', rows.map((row) => row.payload as UltimoCategory));
     if (game === 'minuto') await recordMinutoPublished(q, 'pool', rows.map((row) => row.payload as MinutoGoal));
-  }
+  });
   return { inserted, updated };
 }

@@ -76,9 +76,26 @@ export const goalSchema = goalBaseSchema
 export type MinutoGoal = z.infer<typeof goalSchema>;
 
 /**
- * Public text that contains the goal's minute as a number of its own ("73", "73'", "73:00", "minute: 73", "90+3") would
- * answer it before the guess: refused at seed time. A number inside a longer one (a year, "Schalke 04" for minute 4) is
- * not the minute. Returns the offending field paths.
+ * Text with every decimal digit written as an ASCII one: fullwidth "６７", Arabic-Indic "٦٧", superscripts and the like
+ * read as the number they show. Unicode puts each script's digits 0-9 in consecutive runs of ten, so a digit's value is
+ * its distance from the start of its run, modulo ten.
+ */
+export function asciiDigits(text: string): string {
+  return text.normalize('NFKC').replace(/\p{Nd}/gu, (d) => {
+    let cp = d.codePointAt(0)!;
+    let back = 0;
+    while (back < 60 && /\p{Nd}/u.test(String.fromCodePoint(cp - 1))) {
+      cp -= 1;
+      back += 1;
+    }
+    return String(back % 10);
+  });
+}
+
+/**
+ * Public text that contains the goal's minute as a number of its own ("73", "73'", "73:00", "minute: 73", "90+3", in any
+ * script's digits) would answer it before the guess: refused at seed time. A number inside a longer one (a year,
+ * "Schalke 04" for minute 4) is not the minute. Returns the offending field paths.
  */
 export function minuteLeaks(goal: MinutoGoal): string[] {
   const value = goal.minute.base + goal.minute.added;
@@ -95,7 +112,30 @@ export function minuteLeaks(goal: MinutoGoal): string[] {
       return t.kind === 'club' && t.crest ? [[`${side}.crest`, t.crest]] : [];
     }),
   ];
-  return texts.filter(([, text]) => standalone.test(text) || (added?.test(text) ?? false)).map(([path]) => path);
+  return texts.map(([path, text]): [string, string] => [path, asciiDigits(text)]).filter(([, text]) => standalone.test(text) || (added?.test(text) ?? false)).map(([path]) => path);
+}
+
+/**
+ * Pure: why a team or scorer name is not a plain name (a link, a web address, markup or a control character), or null.
+ * Names reach players, the planner and the blind checker: a source address in one would show the checker our page.
+ */
+export function nameProblem(text: string): string | null {
+  if (/[\u0000-\u001f\u007f<>[\]{}|\\@#]/.test(text)) return 'markup or a control character';
+  // A web address, also a bare domain ("St.Pauli" stays a name).
+  // Any case before a path or query ("EXAMPLE.TV/report"), lower case before a space or the end ("example.tv").
+  if (/https?:|:\/\/|www\./i.test(text) || /[\p{L}\p{N}-]\.[a-z]{2,24}(?=[/?#&])/iu.test(text) || /[\p{L}\p{N}-]\.[a-z]{2,24}(?=[\s,;:)]|$)/u.test(text)) return 'a web address';
+  // A note about a minute ("67'", "min.", "soixante-septième minute") is never part of a name.
+  if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(text)) return 'a note about a minute';
+  return null;
+}
+
+/**
+ * Pure: whether a name carries a number equal to the minute, whatever its padding ("067" for 67; then "04" for 4 too,
+ * which a goal at minute 4 of a club named "04" pays for). Stricter than minuteLeaks, which the stored launch days must
+ * keep passing: this one is for new candidates only.
+ */
+export function namesMinuteValue(text: string, minute: { base: number; added: number }): boolean {
+  return (asciiDigits(text).match(/\d+/g) ?? []).some((n) => Number(n) === minute.base + minute.added || (minute.added > 0 && Number(n) === minute.base));
 }
 
 /** The minute as a number to type and compare: base + added. */

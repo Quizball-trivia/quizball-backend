@@ -26,9 +26,6 @@ export const EDITABLE_POLICIES = {
   'days.ultimo.store': z.boolean(),
   'days.minuto.ahead': z.number().int().min(0).max(90),
   'days.minuto.store': z.boolean(),
-  // Minuto's duel pool: whether ready goals top it up, and the fewest enabled goals of each difficulty it keeps.
-  'days.minuto.pool_store': z.boolean(),
-  'days.minuto.pool_min': z.object({ easy: z.number().int().min(0).max(2000), medium: z.number().int().min(0).max(2000), hard: z.number().int().min(0).max(2000) }).strict(),
 } as const;
 
 export const policyKeyParamSchema = z.object({
@@ -223,3 +220,6 @@ export type SetEngTaskBody = z.infer<typeof setEngTaskBodySchema>;
 // ── day builder ──
 
 export const dayGameParamSchema = z.object({ game: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/) });
+export const dayRoundParamSchema = dayGameParamSchema.extend({ id: z.string().uuid() });
+/** The round as the person saw it (status: blocked[].version / released[].version): a request for an older one is refused. */
+export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[a-f0-9]{32}$/) });

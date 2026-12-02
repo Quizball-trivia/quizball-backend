@@ -65,8 +65,19 @@ export const candidateItem = (goal: InventedGoal, fame = 20) => ({
 });
 
 export const MORE = ['ru', 'pt', 'de', 'fr', 'el'] as const;
-/** What a ready round saves: the goal as checked (with the official minute), and the names in every language. */
-export const checkedOf = (goal: InventedGoal) => ({ goal, official: { minute: { ...goal.minute }, source: 'https://www.uefa.com/match/1', scorer: goal.scorer.name.en } });
+/** An invented match-record address on the competition organiser's site. */
+export const officialPageFor = (comp: string) =>
+  ['CL', 'EL', 'EURO', 'USC'].includes(comp) ? 'https://www.uefa.com/uefachampionsleague/match/2000001--club-a-vs-club-b/'
+    : ['FIWC', 'KLUB'].includes(comp) ? 'https://www.fifa.com/en/match-centre/match/17/255711/285063/2000001'
+      : 'https://www.conmebol.com/libertadores/partido/2000001';
+/** What a ready round saves: the goal as checked (with the whole official verdict), and the names in every language. */
+export const checkedOf = (goal: InventedGoal) => ({
+  goal,
+  official: {
+    minute: { ...goal.minute }, source: officialPageFor(goal.comp), scorer: goal.scorer.name.en, own_goal: false, penalty: goal.penalty,
+    score: [...goal.score], scoreAfter: [...goal.scoreAfter],
+  },
+});
 export const localizedOf = (goal: InventedGoal) => {
   const all = (n: Record<string, string>) => ({ ...n, ...Object.fromEntries(MORE.map((l) => [l, `${n.en} ${l}`])) });
   return { home: all(goal.home.name), away: all(goal.away.name), scorer: all(goal.scorer.name) };

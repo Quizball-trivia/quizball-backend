@@ -1,18 +1,19 @@
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
-import { parsePoolFile, writePoolWithin } from '../duel/duel.seed.js';
 import { addDays, dayNumber } from '../minuto/minuto.days.js';
 import { checkGoal, MINUTO_CONTENT_LOCK, parseDayFile, publishedKeys, seedDaysWithin } from '../minuto/minuto.seed.js';
-import type { MinutoGoal } from '../minuto/minuto.goal.js';
+import { asciiDigits, goalSchema, nameProblem, namesMinuteValue, type MinutoGoal } from '../minuto/minuto.goal.js';
+
+export { nameProblem, namesMinuteValue };
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 
 // The Day Builder for Minuto ("What Minute?"): a day is ten famous goals and the player guesses the minute of each.
 // A round here is one goal. No agent writes a goal: each comes from harness.minuto_candidates (goals two sources
 // already agree on, loaded from the private content store). Agents pick which candidates to use, the Fact Checker
 // finds the minute on the official match centre without being shown ours, and the Localizer adds the names in the
-// other languages. This file puts ready goals together into the next day, or moves them into the duel pool, each
-// through the game's own seed. The goal and its minute are always taken from the candidate table, never from what an
-// agent saved: from a round only the added names are used.
+// other languages. This file puts ready goals together into the next day, through the game's own seed. The goal and
+// its minute are always taken from the candidate table, never from what an agent saved: from a round only the added
+// names are used.
 
 type Db = typeof sql;
 export type Difficulty = 'easy' | 'medium' | 'hard';
@@ -21,12 +22,8 @@ const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 /** The difficulty of each of a day's ten goals, in order (easy first, as every stored day). Owner, 2026-11-30: 4/4/2. */
 export const MINUTO_PATTERN: readonly Difficulty[] = ['easy', 'easy', 'easy', 'easy', 'medium', 'medium', 'medium', 'medium', 'hard', 'hard'];
 export const MINUTO_PER_DAY: Record<Difficulty, number> = { easy: 4, medium: 4, hard: 2 };
-/** A duel puts the goals of its two players' last 40 matches last: 41 deals (3 easy, 4 medium, 3 hard) leave a fresh one. */
-export const MINUTO_POOL_MIN: Record<Difficulty, number> = { easy: 123, medium: 164, hard: 123 };
 /** A day takes at most this many goals of one competition. */
 const SAME_COMPETITION_MAX = 5;
-/** One top-up moves at most this many goals: each one is a locked write on the pool. */
-const POOL_AT_ONCE = 30;
 
 /** The languages a goal's names are added in by the Localizer; es, en, ka and tr come with the candidate. */
 export const ADDED_LOCALES = ['ru', 'pt', 'de', 'fr', 'el'] as const;
@@ -34,11 +31,84 @@ const NAME_MAX = 80;
 type Named = 'home' | 'away' | 'scorer';
 const NAMED: readonly Named[] = ['home', 'away', 'scorer'];
 
-/** What the Fact Checker found on the official match centre (saved as the round's `checked.official`). */
+/**
+ * What the Fact Checker found on the official match record (saved as the round's `checked.official`): the whole
+ * verdict, so the backend checks it again against the candidate before any seed writes.
+ */
 export interface OfficialMinute {
   minute: { base: number; added: number };
   source: string;
   scorer: string;
+  own_goal: boolean;
+  penalty: boolean;
+  /** The final score on the record (after extra time, without a shootout), and the score right after the goal. */
+  score: [number, number];
+  scoreAfter: [number, number];
+}
+
+/** The numbers written in a text, in any script's digits. */
+const numbersIn = (text: string) => asciiDigits(text).match(/\d+/g) ?? [];
+
+/** Pure: whether two ways of writing a scorer's name are one person (see sameScorer in the agents' days-minuto.ts). */
+export function sameScorer(ours: string, theirs: string): boolean {
+  const a = normalizeAnswer(ours).split(' ').filter(Boolean);
+  const b = normalizeAnswer(theirs).split(' ').filter(Boolean);
+  if (!a.some((w) => w.length > 1) || !b.some((w) => w.length > 1)) return false;
+  if (a.join(' ') === b.join(' ')) return true;
+  // The surname: the last word of one name is a word of the other.
+  const surnames: Array<[number, number]> = [];
+  b.forEach((w, j) => { if (a[a.length - 1]!.length > 1 && w === a[a.length - 1]) surnames.push([a.length - 1, j]); });
+  a.forEach((w, i) => { if (b[b.length - 1]!.length > 1 && w === b[b.length - 1]) surnames.push([i, b.length - 1]); });
+  if (surnames.length === 0) return false;
+  // One word on the record (a surname only, as official records often give it) must be our surname, never our first
+  // name ("Darro" alone is not "Darro Vesk").
+  if (b.length < 2) return b[0] === a[a.length - 1];
+  if (a.length < 2) return true;
+  // The first name is separate evidence: it may not lean on the word that matched as the surname. An initial agrees only
+  // with the other first name that starts with it; a full first name may stand anywhere else in the other name.
+  return surnames.some(([si, sj]) => {
+    const [x, y] = [a[0]!, b[0]!];
+    if (si !== 0 && sj !== 0 && (x.startsWith(y) || y.startsWith(x))) return true;
+    if (sj !== 0 && y.length > 1 && a.some((w, i) => i !== si && w === y)) return true;
+    return si !== 0 && x.length > 1 && b.some((w, j) => j !== sj && w === x);
+  });
+}
+
+/** The organisers whose pages count as the official record, by competition (see officialPage in the agents' code). */
+const OFFICIAL_HOSTS: Record<string, string[]> = {
+  CL: ['uefa.com'], EL: ['uefa.com'], USC: ['uefa.com'], EURO: ['uefa.com'],
+  FIWC: ['fifa.com', 'fifa.org'], KLUB: ['fifa.com', 'fifa.org'],
+  COPA: ['conmebol.com', 'copaamerica.com', 'api.fifa.com'], CLI: ['conmebol.com', 'api.fifa.com'],
+};
+
+/**
+ * Pure: whether `page` is one match's own record on the competition organiser's site (or an archived copy of one): a
+ * match page, feed or timeline that names the match by its id, or a match report PDF. An organiser's home page, a
+ * competition page or a news article is not a match record.
+ */
+export function officialRecord(page: string, comp: string): boolean {
+  const parse = (s: string) => {
+    try {
+      return new URL(s);
+    } catch {
+      return null;
+    }
+  };
+  let url = parse(page);
+  if (!url || url.protocol !== 'https:') return false;
+  if (url.hostname === 'web.archive.org') {
+    const inner = /^\/web\/[0-9a-z_*]+\/(https?:\/\/\S+)$/i.exec(url.pathname + url.search)?.[1];
+    url = inner ? parse(inner) : null;
+    if (!url) return false;
+  }
+  const hosts = OFFICIAL_HOSTS[comp] ?? [];
+  if (!hosts.some((h) => url!.hostname === h || url!.hostname.endsWith(`.${h}`))) return false;
+  const path = url.pathname.toLowerCase();
+  // A match report PDF (not any PDF: "rules.pdf" is no record of a match).
+  if (/\.pdf$/.test(path)) return /match|report|partido|informe/.test(path);
+  // A match page, feed or timeline, with the match's id in the address itself (or as matchId=).
+  return /(^|[/-])(match|matches|match-centre|partido|partidos|live|timelines)([/-]|$)/.test(path)
+    && (/\d{5,}/.test(path) || /[?&]matchid=\d{5,}(&|$)/i.test(url.search));
 }
 
 export interface GoalRow {
@@ -63,19 +133,41 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
   const base = checkGoal(candidate);
   if ('reason' in base) return fail(`its candidate is no longer a valid goal (${base.reason})`);
   const goal = base.goal;
-  const c = (checked ?? {}) as { goal?: { id?: unknown; fingerprint?: unknown; minute?: { base?: unknown; added?: unknown } }; official?: Partial<OfficialMinute> };
+  const c = (checked ?? {}) as { goal?: { id?: unknown; fingerprint?: unknown; minute?: { base?: unknown; added?: unknown } }; official?: Partial<Record<keyof OfficialMinute, unknown>> };
   if (!c.goal || c.goal.id !== goal.id || c.goal.fingerprint !== goal.fingerprint) return fail('the checked goal is not its candidate');
-  if (!sameMinute(c.goal.minute, goal.minute)) return fail('the checked minute is not the candidate\'s');
-  if (!c.official || !sameMinute(c.official.minute, goal.minute) || typeof c.official.source !== 'string' || !/^https:\/\//.test(c.official.source)) {
-    return fail('no official minute equal to the candidate\'s was recorded');
-  }
+  // The verdict was given about the match as the candidate described it then: if the candidate's facts changed since,
+  // the verdict is about another match and does not count.
+  const names = (n: Record<string, unknown> | undefined) => ['es', 'en', 'ka', 'tr'].map((l) => n?.[l]);
+  const facts = (g: Record<string, any>) => JSON.stringify([g.comp, g.year, g.date, g.stage, g.group, g.leg, names(g.home?.name), names(g.away?.name), g.side, names(g.scorer?.name), g.score, g.scoreAfter, g.penalty, g.aet, g.pens]);
+  if (facts(c.goal as Record<string, any>) !== facts(goal as unknown as Record<string, any>)) return fail('the candidate changed after its check');
+  if (!sameMinute(c.goal.minute as never, goal.minute)) return fail('the checked minute is not the candidate\'s');
+  // The whole verdict, checked again here against the candidate: the worker's check is not taken on trust.
+  const o = c.official;
+  const pair = (v: unknown, want: readonly number[]) => Array.isArray(v) && v.length === 2 && v[0] === want[0] && v[1] === want[1];
+  if (!o || !sameMinute(o.minute as never, goal.minute)) return fail('no official minute equal to the candidate\'s was recorded');
+  if (typeof o.source !== 'string' || !officialRecord(o.source, goal.comp)) return fail('the official minute is not from the organiser\'s record of this match');
+  if (o.own_goal !== false) return fail('the official record does not say it is not an own goal');
+  if (o.penalty !== goal.penalty) return fail('the official record differs on whether it was a penalty');
+  if (typeof o.scorer !== 'string' || !sameScorer(goal.scorer.name.en, o.scorer)) return fail('the official record credits another scorer');
+  if (!pair(o.score, goal.score) || !pair(o.scoreAfter, goal.scoreAfter)) return fail('the official record has another score');
   const l = (localized ?? {}) as Partial<Record<Named, Record<string, unknown>>>;
   const named = { home: { ...goal.home.name }, away: { ...goal.away.name }, scorer: { ...goal.scorer.name } };
+  // The candidate's own names too, in every language, just before publication: none may show a page or the answer.
   for (const who of NAMED) {
+    for (const text of Object.values(named[who])) {
+      if (typeof text === 'string' && (nameProblem(text) || namesMinuteValue(text, goal.minute))) return fail(`the ${who === 'scorer' ? 'scorer' : `${who} team`} name of its candidate is not a plain name`);
+    }
+  }
+  for (const who of NAMED) {
+    const label = who === 'scorer' ? 'scorer' : `${who} team`;
+    const own = new Set(Object.values(named[who]).flatMap((n) => (typeof n === 'string' ? numbersIn(n) : [])));
     for (const locale of ADDED_LOCALES) {
       const raw = l[who]?.[locale];
       const text = typeof raw === 'string' ? raw.trim() : '';
-      if (!text || text.length > NAME_MAX) return fail(`the ${who === 'scorer' ? 'scorer' : `${who} team`} has no name in ${locale}, or one too long`);
+      if (!text || text.length > NAME_MAX) return fail(`the ${label} has no name in ${locale}, or one too long`);
+      if (nameProblem(text)) return fail(`the ${label} name in ${locale} is not a plain name (${nameProblem(text)})`);
+      // A translated name carries no number the name itself does not have ("Schalke 04" keeps its 04).
+      if (numbersIn(text).some((n) => !own.has(n))) return fail(`the ${label} name in ${locale} has a number that is not in the name`);
       named[who][locale] = text;
     }
   }
@@ -91,63 +183,250 @@ export type GoalCandidate = { row: GoalRow; goal: MinutoGoal; age: number };
 
 const matchOf = (g: MinutoGoal) => `${g.date}|${normalizeAnswer(g.home.name.en)}|${normalizeAnswer(g.away.name.en)}`;
 const scorerOf = (g: MinutoGoal) => normalizeAnswer(g.scorer.name.en);
-const clash = (a: MinutoGoal, b: MinutoGoal) => matchOf(a) === matchOf(b) || scorerOf(a) === scorerOf(b);
+// The day search compares goals millions of times: each goal's match and scorer keys are worked out once.
+const keyCache = new WeakMap<MinutoGoal, { m: string; s: string }>();
+const keysOf = (g: MinutoGoal) => {
+  let k = keyCache.get(g);
+  if (!k) keyCache.set(g, (k = { m: matchOf(g), s: scorerOf(g) }));
+  return k;
+};
+const clash = (a: MinutoGoal, b: MinutoGoal) => {
+  const [x, y] = [keysOf(a), keysOf(b)];
+  return x.m === y.m || x.s === y.s;
+};
 
 /**
- * Pure: ten goals for one day in the day's order of difficulty, the oldest that fit: no two from the same match or by
- * the same scorer, at most `sameCompetitionMax` from one competition. `exhausted`: the search stopped at its step limit
- * before it could tell (then nothing may be concluded, and no goal is dropped for it).
+ * Pure: the next day from the ready goals, `usable` (by difficulty, oldest first), exactly.
  *
- * Places of one difficulty are filled as combinations (oldest first), never as orderings of the same goals, and the
- * difficulty with the fewest goals for its places is filled first, so a conflict is met early.
+ * Hard rules: 4 easy, 4 medium, 2 hard places; no goal twice; no two goals from one match or by one scorer; with
+ * `substitute` (owner, 2026-11-30: once easy has run out) medium goals may take easy places, and the fewest such
+ * substitutes win. For s = 0, 1, ... the day needs 4 - s easy, 4 + s medium and 2 hard goals; the oldest s of the medium
+ * goals fill the last easy places (a display choice).
+ *
+ * How: the two difficulties with the fewest combinations are enumerated (clash-free combinations, oldest first); for each
+ * pair, the third is decided exactly by a maximum bipartite matching (a goal is an edge from its scorer to its match,
+ * and goals that share neither are a matching). The work is bounded by the list sizes alone (at most ~1e5 pairs at 40
+ * goals), so there is no step limit and no "don't know": null means no day exists under the hard rules.
+ *
+ * `anyDay`: whether a day exists is all that is asked (the CMS status, a release): the first day found is returned.
+ * `deadlineMs` (default SEARCH_DEADLINE_MS): past it, with no day found, the answer is `undecided` (a day already found
+ * is returned: only the preference scan is cut short).
+ *
+ * Preference (never at the cost of a day or of a substitute): at most 5 goals of one competition. At the smallest s,
+ * the first day found is kept; the same enumeration goes on for one that meets the preference (the matching tries
+ * goals of competitions with room first), and that one is returned if found.
  */
-export function searchMinutoDay(
-  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, pattern: readonly Difficulty[] = MINUTO_PATTERN, sameCompetitionMax = SAME_COMPETITION_MAX,
-): { picks: GoalCandidate[] | null; exhausted: boolean } {
-  const places = DIFFICULTIES.map((d) => ({ d, n: pattern.filter((p) => p === d).length, list: usable.get(d) ?? [] }))
-    .filter((p) => p.n > 0)
-    .sort((a, b) => a.list.length / a.n - b.list.length / b.n);
-  let steps = 0;
-  let exhausted = false;
-  const chosen = new Map<Difficulty, GoalCandidate[]>();
-  const fits = (all: GoalCandidate[], c: GoalCandidate) =>
-    !all.includes(c) && !all.some((p) => clash(p.goal, c.goal)) && all.filter((p) => p.goal.comp === c.goal.comp).length < sameCompetitionMax;
-  const fill = (k: number, from: number, picked: GoalCandidate[], all: GoalCandidate[]): boolean => {
-    if (k === places.length) return true;
-    const place = places[k]!;
-    if (picked.length === place.n) {
-      chosen.set(place.d, picked);
-      if (fill(k + 1, 0, [], all)) return true;
-      chosen.delete(place.d);
-      return false;
-    }
-    for (let i = from; i <= place.list.length - (place.n - picked.length); i++) {
-      if (++steps > 200_000) {
-        exhausted = true;
-        return false;
+export function findMinutoDay(
+  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, substitute: boolean, opts: { anyDay?: boolean; deadlineMs?: number } = {},
+): { picks: GoalCandidate[] | null; substituted: number; undecided?: true } {
+  // A wall-clock deadline over all the work of the call (owner, 2026-12-02): past it, with no day found yet, the answer
+  // is "undecided" (adversarial queues of densely clashing goals only; ordinary queues decide in milliseconds).
+  const work = { until: Date.now() + (opts.deadlineMs ?? SEARCH_DEADLINE_MS), steps: 0 };
+  for (let s = 0; s <= (substitute ? MINUTO_PER_DAY.easy : 0); s++) {
+    const quota: Record<Difficulty, number> = { easy: MINUTO_PER_DAY.easy - s, medium: MINUTO_PER_DAY.medium + s, hard: MINUTO_PER_DAY.hard };
+    const day = dayAt(usable, quota, opts.anyDay === true, work);
+    if (day === UNDECIDED) return { picks: null, substituted: 0, undecided: true };
+    if (!day) continue;
+    // The day's order: easy goals, then the medium goals oldest first (the first s take the easy places), then hard.
+    const byAge = (x: GoalCandidate, y: GoalCandidate) => x.age - y.age;
+    const picks = [...day.easy.sort(byAge), ...day.medium.sort(byAge), ...day.hard.sort(byAge)];
+    return { picks, substituted: s };
+  }
+  return { picks: null, substituted: 0 };
+}
+
+/**
+ * The competition preference's scan is bounded: once a day is found, at most this many more pairs of combinations are
+ * tried for one with at most 5 goals of a competition; then the day found first is the day. Whether a day exists, and
+ * the fewest substitutes, are always decided over every ready goal (exact); only the preference is best effort.
+ */
+export const PREFERENCE_PAIRS = 20_000;
+
+const binomial = (n: number, k: number) => {
+  if (k < 0 || k > n) return 0;
+  let r = 1;
+  for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i;
+  return Math.round(r);
+};
+
+const UNDECIDED = Symbol('undecided');
+
+/**
+ * The wall-clock bound on one search (every caller: the build's plan, a release's proof, the CMS status). Ordinary
+ * queues decide in a few milliseconds; queues built to make the exact search slow (dense clashes over 100+ goals) end
+ * "undecided": the build waits and says so, the status shows it, and nothing is released until a search decides.
+ */
+export const SEARCH_DEADLINE_MS = 2_000;
+
+/** The goals of one day with exactly `quota` of each difficulty, or null when none exists (see findMinutoDay). */
+function dayAt(
+  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, quota: Record<Difficulty, number>, anyDay: boolean, work: { until: number; steps: number },
+): Record<Difficulty, GoalCandidate[]> | null | typeof UNDECIDED {
+  const lists = DIFFICULTIES.map((d) => ({ d, list: [...(usable.get(d) ?? [])], q: quota[d] }));
+  // Too few goals, scorers or matches in one difficulty: no day with this quota.
+  for (const { list, q } of lists) {
+    if (list.length < q) return null;
+    if (new Set(list.map((c) => keysOf(c.goal).s)).size < q || new Set(list.map((c) => keysOf(c.goal).m)).size < q) return null;
+  }
+  // Every set of difficulties together must hold as many goals with no shared match or scorer as its places: a maximum
+  // matching over their goals (a goal is an edge from its scorer to its match). Necessary for a day, and cheap; it ends
+  // most impossible cases before any enumeration.
+  for (const mask of [1, 2, 3, 4, 5, 6, 7]) {
+    const part = lists.filter((_, i) => mask & (1 << i));
+    const need = part.reduce((n, l) => n + l.q, 0);
+    if (need > 0 && (matchTier(part.flatMap((l) => l.list), need, [], false)?.length ?? 0) < need) return null;
+  }
+  // Enumerate the two with the fewest combinations; match the third.
+  const [A, B, C] = [...lists].sort((x, y) => binomial(x.list.length, x.q) - binomial(y.list.length, y.q) || y.list.length - x.list.length);
+  const fitsAll = (c: GoalCandidate, chosen: readonly GoalCandidate[]) => !chosen.some((p) => clash(p.goal, c.goal));
+  const over = (goals: readonly GoalCandidate[]) => {
+    const n = new Map<string, number>();
+    for (const g of goals) n.set(g.goal.comp, (n.get(g.goal.comp) ?? 0) + 1);
+    return [...n.values()].some((v) => v > SAME_COMPETITION_MAX);
+  };
+  let witness: Record<Difficulty, GoalCandidate[]> | null = null;
+  // Pairs tried since the first day was found (the preference's bounded scan).
+  let afterWitness = 0;
+  // Ten goals with at most 5 per competition need two competitions at least: with fewer, the first day found is the day.
+  const preferable = new Set(lists.flatMap((l) => l.list.map((c) => c.goal.comp))).size * SAME_COMPETITION_MAX >= MINUTO_PATTERN.length;
+  // Clash-free combinations of `list` of size `q`, oldest first, that fit `fixed`; `visit` returns true to stop.
+  let undecided = false;
+  // The deadline is checked as the work goes (every combination step, failed ones included), cheaply.
+  const late = () => (++work.steps & 255) === 0 && Date.now() > work.until;
+  const combos = (list: readonly GoalCandidate[], q: number, fixed: readonly GoalCandidate[], visit: (picked: GoalCandidate[]) => boolean) => {
+    const picked: GoalCandidate[] = [];
+    const go = (from: number): boolean => {
+      if (picked.length === q) return visit([...picked]);
+      for (let i = from; i <= list.length - (q - picked.length); i++) {
+        if (undecided || late()) {
+          undecided = true;
+          return true;
+        }
+        const c = list[i]!;
+        if (!fitsAll(c, picked) || !fitsAll(c, fixed)) continue;
+        picked.push(c);
+        if (go(i + 1)) return true;
+        picked.pop();
       }
-      const c = place.list[i]!;
-      if (!fits(all, c)) continue;
-      if (fill(k, i + 1, [...picked, c], [...all, c])) return true;
-      if (exhausted) return false;
+      return false;
+    };
+    go(0);
+  };
+  // Whether the goals left of some difficulties, beside `fixed`, can still fill their places (as the check above).
+  const stillPossible = (parts: ReadonlyArray<{ list: readonly GoalCandidate[]; q: number }>, fixed: readonly GoalCandidate[]) => {
+    const left = parts.map((p) => ({ list: p.list.filter((g) => fitsAll(g, fixed)), q: p.q }));
+    for (const mask of [1, 2, 3]) {
+      const part = left.filter((_, i) => mask & (1 << i));
+      const need = part.reduce((n, l) => n + l.q, 0);
+      if (need > 0 && (matchTier(part.flatMap((l) => l.list), need, [], false)?.length ?? 0) < need) return false;
+    }
+    return true;
+  };
+  // The combinations of A that left B and C with no day, by the goals of B and C they leave (many combinations of A,
+  // the hard goals say, clash with none of B and C: the same work is not done again for each of them).
+  const failed = new Set<string>();
+  combos(A.list, A.q, [], (a) => {
+    let stop = false;
+    // A combination of A that leaves B and C (alone or together) unable to fill their places is passed over at once.
+    if (!stillPossible([B, C], a)) return false;
+    const leftKey = [...B.list, ...C.list].filter((g) => fitsAll(g, a)).map((g) => g.row.id).join(',');
+    if (failed.has(leftKey)) return false;
+    let dayHere = false;
+    combos(B.list, B.q, a, (b) => {
+      if (witness && ++afterWitness > PREFERENCE_PAIRS) {
+        stop = true;
+        return true;
+      }
+      const fixed = [...a, ...b];
+      const rest = C.list.filter((g) => fitsAll(g, fixed));
+      let c = matchTier(rest, C.q, fixed, false);
+      if (!c) return false;
+      // Over the competition limit: the same matching again, trying the competitions with the fewest goals first.
+      if (over([...fixed, ...c])) c = matchTier(rest, C.q, fixed, true) ?? c;
+      const day = { [A.d]: a, [B.d]: b, [C.d]: c } as Record<Difficulty, GoalCandidate[]>;
+      dayHere = true;
+      witness ??= day;
+      if (anyDay || !preferable || !over([...fixed, ...c])) {
+        witness = day;
+        stop = true;
+        return true;
+      }
+      return false;
+    });
+    if (undecided) return true;
+    if (!dayHere && !stop) failed.add(leftKey);
+    return stop;
+  });
+  if (undecided && !witness) return UNDECIDED;
+  return witness;
+}
+
+/**
+ * Pure: `q` goals of `list` (all of one difficulty, none clashing with `fixed`) with no two from one match or by one
+ * scorer, or null when there are not that many: a maximum bipartite matching (scorers to matches, a goal per edge) by
+ * augmenting paths, oldest goals first (`byCompetition`: those of the competitions with the fewest goals in `fixed` first).
+ */
+function matchTier(list: readonly GoalCandidate[], q: number, fixed: readonly GoalCandidate[], byCompetition: boolean): GoalCandidate[] | null {
+  if (q === 0) return [];
+  const count = new Map<string, number>();
+  for (const g of fixed) count.set(g.goal.comp, (count.get(g.goal.comp) ?? 0) + 1);
+  const already = (c: GoalCandidate) => (byCompetition ? count.get(c.goal.comp) ?? 0 : 0);
+  const order = [...list].sort((x, y) => already(x) - already(y) || x.age - y.age);
+  const byScorer = new Map<string, GoalCandidate[]>();
+  for (const c of order) {
+    const k = keysOf(c.goal).s;
+    byScorer.set(k, [...(byScorer.get(k) ?? []), c]);
+  }
+  const matchOwner = new Map<string, { scorer: string; goal: GoalCandidate }>();
+  const tryScorer = (scorer: string, seen: Set<string>): boolean => {
+    for (const c of byScorer.get(scorer)!) {
+      const m = keysOf(c.goal).m;
+      if (seen.has(m)) continue;
+      seen.add(m);
+      const owner = matchOwner.get(m);
+      if (!owner || tryScorer(owner.scorer, seen)) {
+        matchOwner.set(m, { scorer, goal: c });
+        return true;
+      }
     }
     return false;
   };
-  if (!fill(0, 0, [], [])) return { picks: null, exhausted };
-  const taking = new Map<Difficulty, number>();
-  const picks = pattern.map((d) => {
-    const i = taking.get(d) ?? 0;
-    taking.set(d, i + 1);
-    return chosen.get(d)![i]!;
-  });
-  return { picks, exhausted: false };
+  let size = 0;
+  for (const scorer of byScorer.keys()) {
+    if (tryScorer(scorer, new Set())) size++;
+    if (size === q) return [...matchOwner.values()].map((o) => o.goal);
+  }
+  return null;
 }
 
-/** Pure: the ten goals of searchMinutoDay, or null (no day, or none found within the step limit). */
-export function pickMinutoDay(
-  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, pattern: readonly Difficulty[] = MINUTO_PATTERN, sameCompetitionMax = SAME_COMPETITION_MAX,
-): GoalCandidate[] | null {
-  return searchMinutoDay(usable, pattern, sameCompetitionMax).picks;
+/**
+ * Which of `goals` are published on either side, now or ever (ledger, stored days, the pool), by id or by fingerprint:
+ * the same answer as publishedGoals for those goals, read only for them (the CMS status asks on every poll).
+ */
+export async function publishedAmong(tx: Db, goals: ReadonlyArray<{ id: string; fingerprint: string }>): Promise<{ ids: Set<string>; prints: Set<string> }> {
+  if (goals.length === 0) return { ids: new Set(), prints: new Set() };
+  const ids = goals.map((g) => g.id);
+  const prints = goals.map((g) => g.fingerprint);
+  const [pool] = await tx<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
+  // As publishedKeys: the ledger (the pool side only when there is a pool), and the goals stored now, each read the way
+  // the seed reads it (a stored goal counts only when it is a valid goal, by its own id and fingerprint).
+  const ledger = await tx<Array<{ id: string; fingerprint: string }>>`
+    SELECT goal_id AS id, fingerprint FROM minuto_content_ledger
+     WHERE (side = 'day' OR ${pool?.present ?? false}) AND (goal_id = ANY(${ids}::text[]) OR fingerprint = ANY(${prints}::text[]))`;
+  const stored = await tx<Array<{ goal: unknown }>>`
+    SELECT g AS goal FROM minuto_days d, jsonb_array_elements(d.goals) g
+     WHERE g->>'id' = ANY(${ids}::text[]) OR g->>'fingerprint' = ANY(${prints}::text[])`;
+  const pooled = pool?.present
+    ? await tx<Array<{ goal: unknown }>>`
+        SELECT payload AS goal FROM duel_pool
+         WHERE game = 'minuto' AND (payload->>'id' = ANY(${ids}::text[]) OR payload->>'fingerprint' = ANY(${prints}::text[]))`
+    : [];
+  const parsed = [...stored, ...pooled].flatMap((r) => {
+    const p = goalSchema.safeParse(r.goal);
+    return p.success ? [{ id: p.data.id, fingerprint: p.data.fingerprint }] : [];
+  });
+  const all = [...ledger, ...parsed];
+  return { ids: new Set(all.map((k) => k.id)), prints: new Set(all.map((k) => k.fingerprint)) };
 }
 
 /** Every goal published on either side, now or ever (ledger, stored days, the pool), by id and by fingerprint. */
@@ -168,9 +447,13 @@ async function candidatesOf(tx: Db, rows: readonly GoalRow[]): Promise<Map<strin
  * The ready goals that can still be used, by difficulty, oldest first. A round whose goal cannot be stored, or whose
  * goal is already published anywhere, is dropped here with the reason.
  */
-async function usableGoals(tx: Db, ready: readonly GoalRow[], drop: (row: GoalRow, why: string) => Promise<void>): Promise<Map<Difficulty, GoalCandidate[]>> {
+export async function usableGoals(tx: Db, ready: readonly GoalRow[], drop: (row: GoalRow, why: string) => Promise<void>): Promise<Map<Difficulty, GoalCandidate[]>> {
   const candidates = await candidatesOf(tx, ready);
-  const published = await publishedGoals(tx);
+  // Published anywhere, now or ever: looked up for these goals only.
+  const published = await publishedAmong(tx, [...candidates.values()].flatMap((g) => {
+    const x = (g ?? {}) as { id?: unknown; fingerprint?: unknown };
+    return typeof x.id === 'string' && typeof x.fingerprint === 'string' ? [{ id: x.id, fingerprint: x.fingerprint }] : [];
+  }));
   const usable = new Map<Difficulty, GoalCandidate[]>(DIFFICULTIES.map((d) => [d, []]));
   const kept = new Set<string>();
   for (const [age, row] of ready.entries()) {
@@ -212,68 +495,57 @@ async function usableGoals(tx: Db, ready: readonly GoalRow[], drop: (row: GoalRo
  * the builder's lock for this game). Returns the day, or null when there are not enough goals for one.
  */
 export async function minutoDay(
-  tx: Db, ready: GoalRow[], drop: (row: GoalRow, why: string) => Promise<void>, built: (day: string, number: number, rows: GoalRow[], substituted: number) => Promise<void>,
-  opts: { substitute?: boolean } = {},
-): Promise<string | null> {
+  tx: Db, ready: Array<GoalRow & { version: string }>, drop: (row: GoalRow, why: string) => Promise<void>,
+  built: (day: string, number: number, rows: GoalRow[], substituted: number) => Promise<void>,
+  opts: { substitute: boolean; plan: MinutoPlan; onBlocked?: (goals: ClashingGoal[]) => Promise<void>; onUndecided?: () => Promise<void> },
+): Promise<string | null | 'replan'> {
   // The lock both Minuto seeds take (days and pool): nothing is published beside this day while it is compared.
   await tx`SELECT pg_advisory_xact_lock(hashtext(${MINUTO_CONTENT_LOCK}))`;
   const [last] = await tx<Array<{ day: string | null }>>`SELECT max(day)::text AS day FROM public.minuto_days`;
   if (!last?.day) return null;
   const next = addDays(last.day, 1);
-  const usable = await usableGoals(tx, ready, drop);
-  const remove = (bad: GoalCandidate) => {
-    const list = usable.get(bad.row.difficulty)!;
-    list.splice(list.indexOf(bad), 1);
-  };
-  for (let attempt = 0; attempt < 24; attempt++) {
-    // Once easy has run out, medium goals may fill the easy places (after every easy goal still waiting).
-    const places = withSubstitutes(usable, opts.substitute === true);
-    // The competition mix is a preference: when it is all that stands in the way of a day, it gives way.
-    const first = searchMinutoDay(places);
-    const second = first.picks ? first : searchMinutoDay(places, MINUTO_PATTERN, MINUTO_PATTERN.length);
-    const picks = second.picks;
-    // A search that ran out of steps proves nothing: no goal is dropped for it, the day waits for the next round.
-    if (!picks && (first.exhausted || second.exhausted)) {
-      logger.warn({ day: next }, 'Minuto day search stopped at its step limit');
-      return null;
-    }
-    if (!picks) {
-      const count = (d: Difficulty) => usable.get(d)!.length;
-      const short = opts.substitute
-        ? count('hard') < MINUTO_PER_DAY.hard || count('medium') < MINUTO_PER_DAY.medium || count('easy') + count('medium') < MINUTO_PER_DAY.easy + MINUTO_PER_DAY.medium
-        : DIFFICULTIES.some((d) => count(d) < MINUTO_PER_DAY[d]);
-      if (short) return null;
-      // Enough goals, but they cannot share a day (the same match or scorer again and again): waiting would never
-      // end, and they would fill the room new goals are ordered into. The newest that shares a match or a scorer goes.
-      const all = [...usable.values()].flat();
-      const alike = all.filter((c) => all.some((o) => o !== c && clash(o.goal, c.goal))).sort((a, b) => a.age - b.age);
-      const newest = alike[alike.length - 1];
-      if (!newest) return null;
-      await drop(newest.row, 'it shares a match or a scorer with the other goals waiting, so no day could take them all');
-      remove(newest);
-      continue;
-    }
-    let parsed;
-    try {
-      parsed = parseDayFile(next, { day: next, number: dayNumber(next), goals: picks.map((p) => p.goal) });
-    } catch (err) {
-      // The seed's messages name positions and fields only, never a minute.
-      const message = err instanceof Error ? err.message : 'refused';
-      const at = /goal (\d+)/.exec(message);
-      if (!at) throw err;
-      const bad = picks[Number(at[1]) - 1]!;
-      await drop(bad.row, `the game's checks refused it: ${message.replace(/^[^:]*: /, '').replace(/^goal \d+:? ?/, '')}`);
-      remove(bad);
-      continue;
-    }
-    // Stored on this connection, inside this transaction: the day and the rounds it was built from, together or not at all.
-    await seedDaysWithin(tx as never, [parsed], { dryRun: false, allowCorrection: false, allowPoolOverlap: false, append: true });
-    // How many easy places a medium goal took: the day says so in its event.
-    const substituted = picks.filter((p, i) => MINUTO_PATTERN[i] === 'easy' && p.goal.tier !== 'easy').length;
-    await built(next, parsed.number, picks.map((p) => p.row), substituted);
-    return next;
+  let dropped = 0;
+  const usable = await usableGoals(tx, ready, async (row, why) => {
+    dropped++;
+    await drop(row, why);
+  });
+  // A round that could not be stored was dropped: what easy has (or has not) run out of, and so the plan, may change
+  // with it. The drop is committed and the day planned again before anything is stored.
+  if (dropped > 0) return 'replan';
+  // The plan was worked out outside this transaction: it is used only for the state it was worked out from. Anything
+  // changed since (a round, a publication, substitution): nothing is stored now; the next round plans again.
+  if (blockKey(opts.substitute, ready, usable) !== opts.plan.key) return null;
+  const plan = opts.plan;
+  if (plan.undecided) {
+    await opts.onUndecided?.();
+    return null;
   }
-  return null;
+  if (!plan.pickIds) {
+    // No day exists among these goals (the search is exact). Enough goals, but no day: blocked by clashes. Nothing is
+    // dropped or released here; the owner chooses which goal to release in the CMS (owner, 2026-12-01).
+    if (plan.block) await opts.onBlocked?.(plan.block);
+    return null;
+  }
+  const byId = new Map([...usable.values()].flat().map((c) => [c.row.id, c]));
+  const picks = plan.pickIds.map((id) => byId.get(id)!);
+  let parsed;
+  try {
+    parsed = parseDayFile(next, { day: next, number: dayNumber(next), goals: picks.map((p) => p.goal) });
+  } catch (err) {
+    // The seed's messages name positions and fields only, never a minute. The refused goal is dropped, and the day is
+    // planned again without it.
+    const message = err instanceof Error ? err.message : 'refused';
+    const at = /goal (\d+)/.exec(message);
+    if (!at) throw err;
+    const bad = picks[Number(at[1]) - 1]!;
+    await drop(bad.row, `the game's checks refused it: ${message.replace(/^[^:]*: /, '').replace(/^goal \d+:? ?/, '')}`);
+    return 'replan';
+  }
+  // Stored on this connection, inside this transaction: the day and the rounds it was built from, together or not at all.
+  await seedDaysWithin(tx as never, [parsed], { dryRun: false, allowCorrection: false, allowPoolOverlap: false, append: true });
+  // How many easy places a medium goal took: the day says so in its event.
+  await built(next, parsed.number, picks.map((p) => p.row), plan.substituted);
+  return next;
 }
 
 /**
@@ -289,13 +561,112 @@ export function possibleDays(open: Record<Difficulty, number>, left: Record<Diff
 }
 
 /**
- * Pure: the goals a day may take, by the place they fill. With `substitute` (owner, 2026-11-30: once easy has run out),
- * medium goals may also fill easy places, after every easy goal; a goal still fills one place at most.
+ * The version of a round as a person saw it: its plan, its id and its last change. A release or an undo is refused
+ * unless it names the version the round has now, so a request sent twice, or replayed after the round was planned
+ * again, cannot act on what the round has become.
  */
-export function withSubstitutes(usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, substitute: boolean): Map<Difficulty, GoalCandidate[]> {
-  const out = new Map<Difficulty, GoalCandidate[]>(DIFFICULTIES.map((d) => [d, [...(usable.get(d) ?? [])]]));
-  if (substitute) out.set('easy', [...(usable.get('easy') ?? []), ...(usable.get('medium') ?? [])]);
-  return out;
+// (In SQL: md5(r.id::text || '|' || coalesce(r.plan_job_id::text, '') || '|' || r.updated_at::text), written out where used.)
+
+/**
+ * The state a block is decided from, cheap to read (no search): the ready rounds with their versions, which of them can
+ * be used (still candidates, valid, not published anywhere, as the build would take them), and whether easy has run out.
+ * `key` names that state: equal keys, equal answers.
+ */
+export async function minutoBlockState(db: Db, substitute: boolean) {
+  const ready = await db<Array<GoalRow & { version: string }>>`
+    SELECT r.id, r.number, r.difficulty, r.subject_key, r.checked, r.localized,
+           md5(r.id::text || '|' || coalesce(r.plan_job_id::text, '') || '|' || r.updated_at::text) AS version
+      FROM harness.day_rounds r WHERE r.game = 'minuto' AND r.status = 'ready' ORDER BY r.updated_at, r.number`;
+  // A round that could not be stored is left out here (the build drops it, with its reason); nothing is written.
+  const usable = await usableGoals(db, ready, async () => undefined);
+  return { key: blockKey(substitute, ready, usable), usable, versionOf: new Map(ready.map((r) => [r.id, r.version])) };
+}
+
+/** The name of the state a day or a block is decided from: substitution, the ready rounds' versions, the usable ones. */
+export function blockKey(substitute: boolean, ready: ReadonlyArray<{ version: string }>, usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>): string {
+  const usableIds = [...usable.values()].flat().map((c) => c.row.id).sort();
+  return `${substitute}|${ready.map((r) => r.version).join(',')}|${usableIds.join(',')}`;
+}
+
+/** The last answer of minutoBlock, by the state it was worked out from (minutoBlockState's key). */
+let blockCache: { key: string; value: ClashingGoal[] | null } | null = null;
+/** How many times minutoBlock ran the search (not answered from blockCache): for tests. */
+export const blockSearches = { count: 0 };
+
+/** Remembers a block decided elsewhere (the build's plan) for the state it was decided from. */
+export function rememberBlock(key: string, value: ClashingGoal[] | null): void {
+  blockCache = { key, value };
+}
+
+/**
+ * Read-only: the ready goals blocked by clashes now (see clashBlock), or null, with the state it was decided from. The
+ * answer is kept for that state (ready rounds, their versions, which can be used, substitution): asked again with the
+ * state unchanged (a seed publishing a ready goal changes it), the search does not run again. Undecided (the search's
+ * deadline passed): said so, and not kept (a build, or a later ask, may decide).
+ */
+export async function minutoBlock(
+  db: Db, substitute: boolean,
+): Promise<{ key: string; block: Array<ClashingGoal & { version: string }> | null; undecided: boolean }> {
+  const state = await minutoBlockState(db, substitute);
+  if (blockCache?.key !== state.key) {
+    blockSearches.count++;
+    const decided = clashBlock(state.usable, substitute);
+    if (decided === 'undecided') return { key: state.key, block: null, undecided: true };
+    blockCache = { key: state.key, value: decided };
+  }
+  return { key: state.key, block: blockCache.value?.map((g) => ({ ...g, version: state.versionOf.get(g.row.id)! })) ?? null, undecided: false };
+}
+
+/**
+ * The build's decision, worked out outside its write transaction (the search is the slow part): the day's goals (round
+ * ids) and how many substitutes, or the block, for the state named by `key`. The build stores it only if the state under
+ * its lock has the same key. The block it finds is kept for the CMS status.
+ */
+export interface MinutoPlan {
+  key: string; substitute: boolean; pickIds: string[] | null; substituted: number; block: ClashingGoal[] | null;
+  /** The search reached its deadline without an answer: nothing is stored, the build waits and says so. */
+  undecided: boolean;
+}
+
+export async function planMinutoDay(db: Db, substitute: boolean): Promise<MinutoPlan> {
+  const state = await minutoBlockState(db, substitute);
+  const found = findMinutoDay(state.usable, substitute);
+  if (found.undecided) return { key: state.key, substitute, pickIds: null, substituted: 0, block: null, undecided: true };
+  const block = found.picks ? null : (clashBlock(state.usable, substitute, true) as ClashingGoal[] | null);
+  rememberBlock(state.key, block);
+  return { key: state.key, substitute, pickIds: found.picks?.map((p) => p.row.id) ?? null, substituted: found.substituted, block, undecided: false };
+}
+
+/** A ready goal that shares a match or a scorer with other ready goals (by their round numbers). */
+export interface ClashingGoal { row: GoalRow; goal: MinutoGoal; clashesWith: number[] }
+
+/** Pure: whether the ready goals are too few for a day in some difficulty (medium taking easy places with `substitute`). */
+export function tooFewForADay(usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, substitute: boolean): boolean {
+  const count = (d: Difficulty) => usable.get(d)?.length ?? 0;
+  return substitute
+    ? count('hard') < MINUTO_PER_DAY.hard || count('medium') < MINUTO_PER_DAY.medium || count('easy') + count('medium') < MINUTO_PER_DAY.easy + MINUTO_PER_DAY.medium
+    : DIFFICULTIES.some((d) => count(d) < MINUTO_PER_DAY[d]);
+}
+
+/**
+ * Pure: when every difficulty has enough ready goals but no day exists (blocked by clashes), the ready goals that share a
+ * match or a scorer with another ready goal, each with those it clashes with; else null. `searched`: the caller already
+ * ran the search and it found no day. Past the search's deadline the answer is 'undecided'.
+ */
+export function clashBlock(
+  usable: ReadonlyMap<Difficulty, readonly GoalCandidate[]>, substitute: boolean, searched = false,
+): ClashingGoal[] | null | 'undecided' {
+  if (tooFewForADay(usable, substitute)) return null;
+  // Whether any day exists is all that matters here: the search stops at the first one (no competition preference).
+  if (!searched) {
+    const found = findMinutoDay(usable, substitute, { anyDay: true });
+    if (found.undecided) return 'undecided';
+    if (found.picks) return null;
+  }
+  const all = [...usable.values()].flat();
+  return all
+    .map((c) => ({ row: c.row, goal: c.goal, clashesWith: all.filter((o) => o !== c && clash(o.goal, c.goal)).map((o) => o.row.number) }))
+    .filter((c) => c.clashesWith.length > 0);
 }
 
 /**
@@ -327,46 +698,9 @@ export function capToRoom(want: Record<Difficulty, number>, room: number): Recor
   return out;
 }
 
-/** Pure: how many goals of each difficulty the enabled pool lacks against its minimum. */
-export function poolShort(enabled: Partial<Record<Difficulty, number>>, min: Partial<Record<Difficulty, number>>): Record<Difficulty, number> {
-  const out = { easy: 0, medium: 0, hard: 0 };
-  for (const d of DIFFICULTIES) out[d] = Math.max(0, Math.floor(Number(min[d] ?? 0)) - Math.floor(Number(enabled[d] ?? 0)));
-  return out;
-}
 
-/** The enabled Minuto duel-pool goals, by difficulty. */
-export async function poolCounts(db: Db): Promise<Record<Difficulty, number>> {
-  const out = { easy: 0, medium: 0, hard: 0 };
-  const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
-  if (!pool?.present) return out;
-  const rows = await db<Array<{ difficulty: string; n: number }>>`SELECT difficulty, count(*)::int AS n FROM public.duel_pool WHERE game = 'minuto' AND enabled GROUP BY 1`;
-  for (const r of rows) if ((DIFFICULTIES as readonly string[]).includes(r.difficulty)) out[r.difficulty as Difficulty] = r.n;
-  return out;
-}
 
-/**
- * Moves ready goals into the duel pool where a difficulty is below its minimum, inside the caller's transaction (which
- * holds the builder's lock). Returns the rounds moved. The pool seed re-checks, under the same content lock, that no
- * goal is on a daily day.
- */
-export async function minutoPoolTopUp(
-  tx: Db, ready: GoalRow[], min: Partial<Record<Difficulty, number>>, reserve: Record<Difficulty, number>,
-  drop: (row: GoalRow, why: string) => Promise<void>, pooled: (rows: GoalRow[]) => Promise<void>,
-): Promise<GoalRow[]> {
-  await tx`SELECT pg_advisory_xact_lock(hashtext(${MINUTO_CONTENT_LOCK}))`;
-  const short = poolShort(await poolCounts(tx), min);
-  if (DIFFICULTIES.every((d) => short[d] === 0)) return [];
-  const usable = await usableGoals(tx, ready.filter((r) => short[r.difficulty] > 0), drop);
-  const picks: GoalCandidate[] = [];
-  // The oldest of each difficulty are kept for the days still to be built (`reserve`); the pool takes the rest.
-  for (const d of DIFFICULTIES) picks.push(...usable.get(d)!.slice(Math.max(0, reserve[d])).slice(0, short[d]));
-  const moving = picks.slice(0, POOL_AT_ONCE);
-  if (moving.length === 0) return [];
-  await writePoolWithin(tx as never, 'minuto', parsePoolFile('minuto', { game: 'minuto', items: moving.map((p) => p.goal) }));
-  const rows = moving.map((p) => p.row);
-  await pooled(rows);
-  return rows;
-}
+
 
 /** One line a person (or the planner) reads about a goal, without its minute. */
 export function goalLine(goal: Pick<MinutoGoal, 'comp' | 'year' | 'stage' | 'date' | 'home' | 'away' | 'score' | 'aet' | 'pens' | 'scorer' | 'scoreAfter' | 'penalty'>): string {
@@ -383,53 +717,106 @@ export interface PlanCandidate {
   line: string;
 }
 
+const OPEN_STATUSES = ['planned', 'written', 'checked', 'localized', 'ready'];
+
+/** A candidate still to choose from, as the inventory found it. */
+export interface InventoryCandidate {
+  key: string;
+  tier: Difficulty;
+  goal: MinutoGoal;
+  /** Its last round was released for clashing (RELEASED). */
+  released: boolean;
+  /** It shares a match or a scorer with a goal on its way now. */
+  clashesOpen: boolean;
+}
+
+/**
+ * Where Minuto stands, read in ONE statement (one snapshot): the goals on their way by difficulty, the easy ones still
+ * before "ready", and the candidates still to choose from, most famous first (not planned yet, or dropped only because
+ * a job gave up or because it clashed; a valid goal of its tier with plain names; not published anywhere, by id or
+ * fingerprint). The day build, ordering, the easy-ran-out rule and the CMS all decide from it, so no
+ * round moving between two reads can be counted twice or not at all.
+ */
+export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty, number>; easyInProgress: number; candidates: InventoryCandidate[]; left: Record<Difficulty, number> }> {
+  const open = { easy: 0, medium: 0, hard: 0 };
+  const left = { easy: 0, medium: 0, hard: 0 };
+  const [table] = await db<Array<{ present: boolean }>>`SELECT to_regclass('harness.minuto_candidates') IS NOT NULL AS present`;
+  if (!table?.present) return { open, easyInProgress: 0, candidates: [], left };
+  const rows = await db<Array<{ key: string | null; tier: Difficulty | null; goal_id: string | null; fingerprint: string | null; goal: unknown; status: string | null; note: string | null; difficulty: Difficulty | null }>>`
+    SELECT c.key, c.tier, c.goal_id, c.fingerprint, c.goal, r.status, r.note, r.difficulty
+      FROM harness.minuto_candidates c
+      FULL JOIN (SELECT subject_key, status, note, difficulty FROM harness.day_rounds WHERE game = 'minuto') r ON r.subject_key = c.key
+     ORDER BY c.fame DESC NULLS LAST, c.key`;
+  const valid = (raw: unknown) => {
+    const made = checkGoal(raw);
+    return 'goal' in made ? made.goal : null;
+  };
+  let easyInProgress = 0;
+  const busy = new Set<string>();
+  for (const r of rows) {
+    if (!r.status || !OPEN_STATUSES.includes(r.status) || !r.difficulty) continue;
+    open[r.difficulty]++;
+    if (r.difficulty === 'easy' && r.status !== 'ready') easyInProgress++;
+    const g = valid(r.goal);
+    if (g) busy.add(`m:${matchOf(g)}`).add(`s:${scorerOf(g)}`);
+  }
+  const free = rows.filter((r) => r.key && r.tier && (!r.status || (r.status === 'dropped' && (r.note?.includes(' gave up: ') || r.note?.startsWith(RELEASED)))));
+  const published = free.length ? await publishedGoals(db) : { ids: new Set<string>(), prints: new Set<string>() };
+  const candidates: InventoryCandidate[] = [];
+  for (const r of free) {
+    const g = valid(r.goal);
+    if (!g || g.tier !== r.tier || published.ids.has(r.goal_id!) || published.prints.has(r.fingerprint!)) continue;
+    if ([g.home.name, g.away.name, g.scorer.name].flatMap((n) => Object.values(n)).some((t) => typeof t === 'string' && (nameProblem(t) || namesMinuteValue(t, g.minute)))) continue;
+    const c = { key: r.key!, tier: r.tier!, goal: g, released: Boolean(r.note?.startsWith(RELEASED)), clashesOpen: busy.has(`m:${matchOf(g)}`) || busy.has(`s:${scorerOf(g)}`) };
+    candidates.push(c);
+    // A goal released for clashing counts (and is offered) again once nothing it clashes with is on its way.
+    if (!(c.released && c.clashesOpen)) left[c.tier]++;
+  }
+  return { open, easyInProgress, candidates, left };
+}
+
 /**
  * The most famous candidates of each difficulty that are not planned yet and not published anywhere: what the planner
- * chooses from. `want`: how many of each are asked for; up to three times as many are offered.
+ * chooses from. `want`: how many of each are asked for; up to three times as many are offered. Goals that share a match
+ * or a scorer with another goal on offer or on its way are offered last: a day takes one per match and per scorer, but
+ * the queue may hold both (the day's search picks the ten that fit). A goal released for clashing is offered only once
+ * nothing it clashes with is on its way (as minutoInventory counts it).
  */
 export async function planCandidates(tx: Db, want: Record<Difficulty, number>): Promise<Record<Difficulty, PlanCandidate[]>> {
   const out: Record<Difficulty, PlanCandidate[]> = { easy: [], medium: [], hard: [] };
-  // A goal is planned once, ever; one dropped only because a job gave up (an outage, not a verdict) may be planned again.
-  const rows = await tx<Array<{ key: string; tier: Difficulty; goal_id: string; fingerprint: string }>>`
-    SELECT c.key, c.tier, c.goal_id, c.fingerprint FROM harness.minuto_candidates c
-     WHERE NOT EXISTS (
-       SELECT 1 FROM harness.day_rounds r WHERE r.game = 'minuto' AND r.subject_key = c.key AND NOT (r.status = 'dropped' AND r.note LIKE '% gave up: %'))
-     ORDER BY c.fame DESC, c.key`;
-  const published = await publishedGoals(tx);
-  const fresh = rows.filter((r) => !published.ids.has(r.goal_id) && !published.prints.has(r.fingerprint));
-  if (fresh.length === 0) return out;
-  // Goals on their way already: a goal from the same match or by the same scorer would not fit beside them in a day.
-  const open = await tx<Array<{ goal: MinutoGoal }>>`
-    SELECT c.goal FROM harness.day_rounds r JOIN harness.minuto_candidates c ON c.key = r.subject_key
-     WHERE r.game = 'minuto' AND r.status IN ('planned', 'written', 'checked', 'localized', 'ready')`;
-  const busy = new Set(open.flatMap((o) => [`m:${matchOf(o.goal)}`, `s:${scorerOf(o.goal)}`]));
-  const cards = await tx<Array<{ key: string; tier: Difficulty; goal: MinutoGoal }>>`
-    SELECT key, tier, goal FROM harness.minuto_candidates WHERE key = ANY(${fresh.map((r) => r.key)}::text[]) ORDER BY fame DESC, key`;
-  for (const c of cards) {
-    const d = c.tier;
-    if (want[d] <= 0 || out[d].length >= Math.max(want[d] * 3, want[d] + 5)) continue;
+  const { candidates } = await minutoInventory(tx);
+  if (candidates.length === 0) return out;
+  const busy = new Set<string>();
+  const later: InventoryCandidate[] = [];
+  const offer = (c: InventoryCandidate) => {
     const g = c.goal;
-    const marks = [`m:${matchOf(g)}`, `s:${scorerOf(g)}`];
-    // One goal per match and per scorer on offer, and none beside a goal already on its way.
-    if (marks.some((m) => busy.has(m))) continue;
+    out[c.tier].push({ key: c.key, tier: c.tier, subject: `${g.scorer.name.en}: ${g.home.name.en} v ${g.away.name.en}, ${g.date}`.slice(0, 120), line: goalLine(g) });
+  };
+  const room = (d: Difficulty) => want[d] > 0 && out[d].length < Math.max(want[d] * 3, want[d] + 5);
+  for (const c of candidates) {
+    if (!room(c.tier) || (c.released && c.clashesOpen)) continue;
+    const marks = [`m:${matchOf(c.goal)}`, `s:${scorerOf(c.goal)}`];
+    if (c.clashesOpen || marks.some((m) => busy.has(m))) {
+      later.push(c);
+      continue;
+    }
     for (const m of marks) busy.add(m);
-    out[d].push({ key: c.key, tier: d, subject: `${g.scorer.name.en}: ${g.home.name.en} v ${g.away.name.en}, ${g.date}`.slice(0, 120), line: goalLine(g) });
+    offer(c);
   }
+  for (const c of later) if (room(c.tier)) offer(c);
   return out;
 }
 
-/** How many candidates of each difficulty are still unplanned (published ones included: they are skipped when offered). */
+/** How many candidates of each difficulty are still to choose from (see minutoInventory). */
 export async function candidatesLeft(db: Db): Promise<Record<Difficulty, number>> {
-  const out = { easy: 0, medium: 0, hard: 0 };
-  const [table] = await db<Array<{ present: boolean }>>`SELECT to_regclass('harness.minuto_candidates') IS NOT NULL AS present`;
-  if (!table?.present) return out;
-  const rows = await db<Array<{ tier: Difficulty; n: number }>>`
-    SELECT c.tier, count(*)::int AS n FROM harness.minuto_candidates c
-     WHERE NOT EXISTS (SELECT 1 FROM harness.day_rounds r WHERE r.game = 'minuto' AND r.subject_key = c.key AND NOT (r.status = 'dropped' AND r.note LIKE '% gave up: %'))
-     GROUP BY 1`;
-  for (const r of rows) out[r.tier] = r.n;
-  return out;
+  return (await minutoInventory(db)).left;
 }
+
+/**
+ * The start of the note of a round that ended without a verdict on its goal (it only clashed with the goals waiting): the
+ * goal stays a candidate and may be planned again, like one whose job gave up (rounds_planned knows the same prefix).
+ */
+export const RELEASED = 'released: ';
 
 /** The minute as it is written ("45+2'"). */
 export const minuteText = (m: { base: number; added: number }) => (m.added ? `${m.base}+${m.added}'` : `${m.base}'`);
@@ -450,21 +837,35 @@ export interface CandidateRow {
 /**
  * Pure: the candidates of a private candidates file ({game: 'minuto', items: [{key, goal, fame, sources, checks}]}),
  * each validated with the seed's own checks. A bad item refuses the whole file, named by its position only (never a
- * goal or a minute). `minFame`: items below it are left out (counted in `belowFloor`).
+ * goal or a minute). `minFame`: items below it are left out (counted in `belowFloor`). An item whose team or scorer
+ * name is not a plain name, or carries a number equal to the minute, is left out too (counted in `badNames`): such a
+ * name would show the checker a page or the players the answer.
  */
-export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows: CandidateRow[]; belowFloor: number } {
+export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows: CandidateRow[]; belowFloor: number; badNames: number } {
   const file = (raw ?? {}) as { game?: unknown; items?: unknown };
   if (file.game !== 'minuto') throw new Error('candidates file game must be "minuto"');
   if (!Array.isArray(file.items) || file.items.length === 0) throw new Error('candidates file needs a non-empty items array');
   const seen = new Set<string>();
   const rows: CandidateRow[] = [];
   let belowFloor = 0;
+  let badNames = 0;
   file.items.forEach((item: unknown, i: number) => {
     const fail = (why: string): never => { throw new Error(`item ${i}: ${why}`); };
     const it = (item ?? {}) as { key?: unknown; goal?: unknown; fame?: unknown; sources?: unknown; checks?: unknown; official?: unknown };
     const checked = checkGoal(it.goal);
+    // A name that names the minute is a name problem (left out and counted), not a broken file; the minute anywhere
+    // else (a photo credit, a crest), or a wrong key, still refuses the file.
+    const leak = 'reason' in checked ? /^public text names the minute \((.*)\)$/.exec(checked.reason) : null;
+    if (leak && leak[1]!.split(', ').every((path) => /^(home|away|scorer)\.name\./.test(path))) {
+      const rawId = (it.goal as { id?: unknown } | null)?.id;
+      if (typeof it.key !== 'string' || typeof rawId !== 'string' || it.key !== rawId.replace(/-/g, '')) fail('key must be the goal id without hyphens');
+      badNames++;
+      return;
+    }
     if ('reason' in checked) return fail(checked.reason);
     const goal = checked.goal;
+    const names = [goal.home.name, goal.away.name, goal.scorer.name].flatMap((n) => Object.values(n)).filter((t): t is string => typeof t === 'string');
+    const badName = names.some((t) => nameProblem(t) || namesMinuteValue(t, goal.minute));
     if (typeof it.key !== 'string' || it.key !== goal.id.replace(/-/g, '') || !/^[a-z0-9]{2,120}$/.test(it.key)) fail('key must be the goal id without hyphens');
     const fame = typeof it.fame === 'number' && Number.isFinite(it.fame) ? it.fame : fail('fame must be a number');
     const sources = Array.isArray(it.sources) && it.sources.every((s) => typeof s === 'string' && /^https:\/\/\S+$/.test(s) && s.length <= 1000) ? (it.sources as string[]) : fail('sources must be https pages');
@@ -485,31 +886,37 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
       if (seen.has(k)) fail('the same goal twice');
       seen.add(k);
     }
+    if (badName) {
+      badNames++;
+      return;
+    }
     if (fame < opts.minFame) {
       belowFloor++;
       return;
     }
     rows.push({ key: it.key as string, goal, goal_id: goal.id, fingerprint: goal.fingerprint, tier: goal.tier, fame, sources: sources.slice(0, 12), checks, official });
   });
-  return { rows, belowFloor };
+  return { rows, belowFloor, badNames };
 }
 
 /**
  * Writes the new candidates (inside the caller's transaction, unless `write` is false): a goal published anywhere
  * (now or ever) is skipped, and so is one already loaded (kept as it is). Returns what was, or would be, written.
  */
-export async function loadCandidates(tx: Db, rows: readonly CandidateRow[], opts: { write: boolean }): Promise<{ fresh: CandidateRow[]; published: number; already: number }> {
+export async function loadCandidates(tx: Db, rows: readonly CandidateRow[], opts: { write: boolean }): Promise<{ fresh: CandidateRow[]; published: number; already: number; written: number }> {
   const published = await publishedGoals(tx);
   const loaded = await tx<Array<{ key: string; goal_id: string; fingerprint: string }>>`SELECT key, goal_id, fingerprint FROM harness.minuto_candidates`;
   const have = new Set(loaded.flatMap((c) => [`k:${c.key}`, `id:${c.goal_id}`, `fp:${c.fingerprint}`]));
   const used = rows.filter((r) => published.ids.has(r.goal_id) || published.prints.has(r.fingerprint));
   const already = rows.filter((r) => !used.includes(r) && (have.has(`k:${r.key}`) || have.has(`id:${r.goal_id}`) || have.has(`fp:${r.fingerprint}`)));
   const fresh = rows.filter((r) => !used.includes(r) && !already.includes(r));
+  let written = 0;
   if (opts.write) {
     for (let i = 0; i < fresh.length; i += 200) {
       const batch = fresh.slice(i, i + 200).map((r) => ({ ...r, goal: tx.json(r.goal as never), sources: tx.json(r.sources as never), official: tx.json(r.official as never) }));
-      await tx`INSERT INTO harness.minuto_candidates ${tx(batch, 'key', 'goal', 'goal_id', 'fingerprint', 'tier', 'fame', 'sources', 'checks', 'official')} ON CONFLICT DO NOTHING`;
+      // Counted as written by the rows that went in (another loader may have written some meanwhile).
+      written += (await tx`INSERT INTO harness.minuto_candidates ${tx(batch, 'key', 'goal', 'goal_id', 'fingerprint', 'tier', 'fame', 'sources', 'checks', 'official')} ON CONFLICT DO NOTHING RETURNING key`).length;
     }
   }
-  return { fresh, published: used.length, already: already.length };
+  return { fresh, published: used.length, already: already.length, written };
 }

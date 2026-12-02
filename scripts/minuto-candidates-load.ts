@@ -42,11 +42,14 @@ function parseArgs(argv: string[]): Args {
     } else if (arg === '--min-fame' || arg.startsWith('--min-fame=')) {
       const [value, at] = valueOf(arg, '--min-fame', i);
       i = at;
-      const n = Number(value);
-      if (!value || !Number.isFinite(n)) throw new Error('--min-fame needs a number');
+      // An empty or blank operand is no number (Number(' ') would be 0 and silently drop the file's floor).
+      const n = value?.trim() ? Number(value) : NaN;
+      if (!Number.isFinite(n)) throw new Error('--min-fame needs a number');
       args.minFame = n;
     } else throw new Error(`Unknown argument ${arg}`);
   }
+  // The two are alternatives: --all loads every goal, --min-fame sets another floor.
+  if (args.all && args.minFame !== undefined) throw new Error('--all and --min-fame are alternatives: give one');
   return args;
 }
 
@@ -62,8 +65,13 @@ async function main(): Promise<void> {
   try { raw = JSON.parse(readFileSync(resolve(args.file), 'utf8')); } catch { throw new Error(`${args.file}: not valid JSON`); }
   // The file says which goals it means to be used (tiers.floor); older files only knew the launch build's lowest fame.
   const tiers = (raw as { tiers?: { floor?: unknown; launch_min_fame?: unknown } })?.tiers ?? {};
-  const floor = args.all ? -Infinity : args.minFame ?? Number(tiers.floor ?? tiers.launch_min_fame ?? 0);
-  const { rows, belowFloor, badNames } = parseCandidates(raw, { minFame: Number.isFinite(floor) || floor === -Infinity ? floor : 0 });
+  // The file's own floor, when it is the one used, must be a number: an invalid one refuses the load (it is never read as 0).
+  const fileFloor = tiers.floor ?? tiers.launch_min_fame;
+  if (!args.all && args.minFame === undefined && fileFloor !== undefined && (typeof fileFloor !== 'number' || !Number.isFinite(fileFloor))) {
+    throw new Error('the file\'s tiers.floor is not a number; fix the file or pass --min-fame / --all');
+  }
+  const floor = args.all ? -Infinity : args.minFame ?? (fileFloor as number | undefined) ?? 0;
+  const { rows, belowFloor, badNames } = parseCandidates(raw, { minFame: floor });
   console.log(`[minuto:candidates] database: ${target.label}`);
   console.log(`[minuto:candidates] file: ${rows.length + belowFloor + badNames} valid goals; ${belowFloor} below the fame floor ${args.all ? '(none: --all)' : floor}; ${badNames} left out for a name that is not a plain name or carries the minute`);
 

@@ -531,7 +531,8 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
           FROM harness.day_rounds WHERE game = 'minuto' AND status = 'ready' ORDER BY updated_at, number`;
       return mod.minutoDay(tx as never, ready as never, async () => undefined, async () => { throw new Error('nothing may be stored'); }, { substitute, plan });
     });
-    expect(stored).toBeNull();
+    // Nothing stored; the build plans again at once from the state as it is now.
+    expect(stored).toBe('replan');
     expect(await db.sql`SELECT count(*)::int AS n FROM minuto_days`).toEqual(daysBefore);
     // A fresh plan (what the build makes) stores it.
     expect((await dayBuilder.build('minuto', 'test')).built).toHaveLength(1);

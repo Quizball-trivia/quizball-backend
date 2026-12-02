@@ -104,8 +104,9 @@ export function officialRecord(page: string, comp: string): boolean {
   const hosts = OFFICIAL_HOSTS[comp] ?? [];
   if (!hosts.some((h) => url!.hostname === h || url!.hostname.endsWith(`.${h}`))) return false;
   const path = url.pathname.toLowerCase();
-  // A match report PDF (not any PDF: "rules.pdf" is no record of a match).
-  if (/\.pdf$/.test(path)) return /match|report|partido|informe/.test(path);
+  // A match report PDF (not any PDF: "rules.pdf" is no record of a match): named as a report, or named by the match's
+  // id (UEFA files its reports as /newsfiles/<comp>/<year>/<match id>_FR.pdf).
+  if (/\.pdf$/.test(path)) return /match|report|partido|informe/.test(path) || /\/\d{5,}(_[a-z]{2})?\.pdf$/.test(path);
   // A match page, feed or timeline, with the match's id in the address itself (or as matchId=).
   return /(^|[/-])(match|matches|match-centre|partido|partidos|live|timelines)([/-]|$)/.test(path)
     && (/\d{5,}/.test(path) || /[?&]matchid=\d{5,}(&|$)/i.test(url.search));
@@ -513,8 +514,8 @@ export async function minutoDay(
   // with it. The drop is committed and the day planned again before anything is stored.
   if (dropped > 0) return 'replan';
   // The plan was worked out outside this transaction: it is used only for the state it was worked out from. Anything
-  // changed since (a round, a publication, substitution): nothing is stored now; the next round plans again.
-  if (blockKey(opts.substitute, ready, usable) !== opts.plan.key) return null;
+  // changed since (a round, a publication, substitution): nothing is stored now; the build plans again at once.
+  if (blockKey(opts.substitute, ready, usable) !== opts.plan.key) return 'replan';
   const plan = opts.plan;
   if (plan.undecided) {
     await opts.onUndecided?.();
@@ -589,7 +590,7 @@ export function blockKey(substitute: boolean, ready: ReadonlyArray<{ version: st
 }
 
 /** The last answer of minutoBlock, by the state it was worked out from (minutoBlockState's key). */
-let blockCache: { key: string; value: ClashingGoal[] | null } | null = null;
+let blockCache: { key: string; value: ClashingGoal[] | null; undecided?: boolean } | null = null;
 /** How many times minutoBlock ran the search (not answered from blockCache): for tests. */
 export const blockSearches = { count: 0 };
 
@@ -602,7 +603,7 @@ export function rememberBlock(key: string, value: ClashingGoal[] | null): void {
  * Read-only: the ready goals blocked by clashes now (see clashBlock), or null, with the state it was decided from. The
  * answer is kept for that state (ready rounds, their versions, which can be used, substitution): asked again with the
  * state unchanged (a seed publishing a ready goal changes it), the search does not run again. Undecided (the search's
- * deadline passed): said so, and not kept (a build, or a later ask, may decide).
+ * deadline passed) is kept as well; the build's plan, which decides with its own search, replaces it.
  */
 export async function minutoBlock(
   db: Db, substitute: boolean,
@@ -611,9 +612,11 @@ export async function minutoBlock(
   if (blockCache?.key !== state.key) {
     blockSearches.count++;
     const decided = clashBlock(state.usable, substitute);
-    if (decided === 'undecided') return { key: state.key, block: null, undecided: true };
-    blockCache = { key: state.key, value: decided };
+    // Undecided is kept for the state too, so polls do not each spend the deadline again; a build that decides (its
+    // plan, rememberBlock) replaces it.
+    blockCache = decided === 'undecided' ? { key: state.key, value: null, undecided: true } : { key: state.key, value: decided };
   }
+  if (blockCache.undecided) return { key: state.key, block: null, undecided: true };
   return { key: state.key, block: blockCache.value?.map((g) => ({ ...g, version: state.versionOf.get(g.row.id)! })) ?? null, undecided: false };
 }
 
@@ -876,7 +879,8 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
     // Two sources were wrong together on ~0.4% of the goals checked officially: a candidate needs the official minute.
     const o = (it.official ?? {}) as { minute?: { base?: unknown; added?: unknown }; source?: unknown; data?: unknown; method?: unknown };
     if (!sameMinute(o.minute, goal.minute)) fail('no official minute equal to the goal\'s');
-    if (typeof o.source !== 'string' || !/^https:\/\/\S+$/.test(o.source) || o.source.length > 1000) fail('the official minute has no page');
+    // The same rule as the table's check (an https address with a dotted host), so a dry run refuses what a write would.
+    if (typeof o.source !== 'string' || !/^https:\/\/[^/\s.]+(\.[^/\s.]+)+(\/|$)/.test(o.source) || /\s/.test(o.source) || o.source.length > 1000) fail('the official minute has no page');
     const official = {
       minute: { base: goal.minute.base, added: goal.minute.added }, source: o.source as string,
       ...(typeof o.data === 'string' && /^https:\/\/\S+$/.test(o.data) ? { data: o.data.slice(0, 1000) } : {}),
@@ -904,6 +908,9 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
  * (now or ever) is skipped, and so is one already loaded (kept as it is). Returns what was, or would be, written.
  */
 export async function loadCandidates(tx: Db, rows: readonly CandidateRow[], opts: { write: boolean }): Promise<{ fresh: CandidateRow[]; published: number; already: number; written: number }> {
+  // Writing: the seeds' content lock from before the publication read through the insert, so no goal is published in
+  // between and loaded anyway. A dry run stays read-only.
+  if (opts.write) await tx`SELECT pg_advisory_xact_lock(hashtext(${MINUTO_CONTENT_LOCK}))`;
   const published = await publishedGoals(tx);
   const loaded = await tx<Array<{ key: string; goal_id: string; fingerprint: string }>>`SELECT key, goal_id, fingerprint FROM harness.minuto_candidates`;
   const have = new Set(loaded.flatMap((c) => [`k:${c.key}`, `id:${c.goal_id}`, `fp:${c.fingerprint}`]));

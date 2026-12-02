@@ -157,6 +157,8 @@ describe('day builder: Minuto', () => {
       const got = findMinutoDay(usable(goals) as never, substitute);
       if (want === null) {
         expect(got.picks).toBeNull();
+        // A proved "no day", not a timeout.
+        expect(got.undecided).toBeUndefined();
         none++;
         continue;
       }
@@ -418,6 +420,8 @@ describe('day builder: Minuto', () => {
     expect(officialRecord('https://uefa.com.evil.example/match/2000001', 'CL')).toBe(false);
     // Not any PDF, and not a page whose only id is some other query value.
     expect(officialRecord('https://www.uefa.com/rules.pdf', 'CL')).toBe(false);
+    // UEFA files a match report by the match's id.
+    expect(officialRecord('https://www.uefa.com/newsfiles/UCL/2019/2000001_FR.pdf', 'CL')).toBe(true);
     expect(officialRecord('https://www.uefa.com/uefachampionsleague/matches/?season=20192', 'CL')).toBe(false);
     expect(officialRecord('https://www.copaamerica.com/partido/2000001', 'COPA')).toBe(true);
   });
@@ -451,6 +455,9 @@ describe('day builder: Minuto', () => {
     expect(nameProblem('Club Kavo example.tv/report')).toBe('a web address');
     expect(nameProblem('Club Kavo example.tv?ref=club')).toBe('a web address');
     expect(nameProblem('Club Kavo EXAMPLE.TV/report')).toBe('a web address');
+    expect(nameProblem('Club Kavo EXAMPLE.ORG')).toBe('a web address');
+    expect(nameProblem('A.C. Kavo')).toBeNull();
+    expect(nameProblem('ST.PAULI')).toBe('a web address');
     // The minute in a photo credit (not a name) still refuses the whole file; so does a wrong key with a leaking name.
     const credit = candidateItem(inventedGoal(16, 'easy', { minute: { base: 67, added: 0 } }));
     credit.goal = { ...credit.goal, image: { src: 'minuto/photos/0123456789abcdef.webp', credit: 'Photo at 67', license: 'CC0' } } as never;

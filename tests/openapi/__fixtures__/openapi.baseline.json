@@ -14722,7 +14722,8 @@
                         "badge",
                         "road",
                         "season_tier",
-                        "event"
+                        "event",
+                        "ranked_wins"
                       ]
                     },
                     "badge": {
@@ -14736,6 +14737,9 @@
                       "nullable": true
                     },
                     "level": {
+                      "type": "integer"
+                    },
+                    "wins": {
                       "type": "integer"
                     },
                     "season": {
@@ -14854,6 +14858,9 @@
               "style"
             ]
           },
+          "owned": {
+            "type": "boolean"
+          },
           "part": {
             "type": "string"
           },
@@ -14941,7 +14948,8 @@
                   "badge",
                   "road",
                   "season_tier",
-                  "event"
+                  "event",
+                  "ranked_wins"
                 ]
               },
               "badge": {
@@ -14955,6 +14963,9 @@
                 "nullable": true
               },
               "level": {
+                "type": "integer"
+              },
+              "wins": {
                 "type": "integer"
               },
               "season": {
@@ -15045,6 +15056,7 @@
           "key",
           "kind",
           "slot",
+          "owned",
           "rarity",
           "earnedOnly"
         ]
@@ -15067,7 +15079,10 @@
             "type": "object",
             "nullable": true,
             "properties": {
-              "items": {
+              "owned": {
+                "type": "integer"
+              },
+              "total": {
                 "type": "integer"
               },
               "earnedOnly": {
@@ -15079,251 +15094,29 @@
               "bySlot": {
                 "type": "object",
                 "additionalProperties": {
-                  "type": "integer"
+                  "type": "object",
+                  "properties": {
+                    "owned": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "owned",
+                    "total"
+                  ]
                 }
               }
             },
             "required": [
-              "items",
+              "owned",
+              "total",
               "earnedOnly",
               "badges",
               "bySlot"
             ]
-          },
-          "showcase": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "item",
-                    "title",
-                    "badge"
-                  ]
-                },
-                "slot": {
-                  "type": "string",
-                  "enum": [
-                    "frame",
-                    "jersey",
-                    "kit",
-                    "ball",
-                    "celebration",
-                    "card_animation",
-                    "tifo",
-                    "stadium",
-                    "title",
-                    "badge",
-                    "style"
-                  ]
-                },
-                "part": {
-                  "type": "string"
-                },
-                "itemId": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  }
-                },
-                "rarity": {
-                  "type": "string",
-                  "nullable": true,
-                  "enum": [
-                    "starter",
-                    "common",
-                    "rare",
-                    "epic",
-                    "legendary",
-                    "iconic"
-                  ]
-                },
-                "earnedOnly": {
-                  "type": "boolean"
-                },
-                "acquire": {
-                  "type": "string",
-                  "enum": [
-                    "buy",
-                    "earn",
-                    "both"
-                  ]
-                },
-                "ownedShare": {
-                  "type": "object",
-                  "nullable": true,
-                  "properties": {
-                    "pct": {
-                      "type": "number"
-                    },
-                    "below": {
-                      "type": "boolean"
-                    },
-                    "owners": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "pct",
-                    "below",
-                    "owners"
-                  ]
-                },
-                "serial": {
-                  "type": "object",
-                  "nullable": true,
-                  "properties": {
-                    "no": {
-                      "type": "integer"
-                    },
-                    "of": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "season": {
-                      "type": "integer",
-                      "nullable": true
-                    }
-                  },
-                  "required": [
-                    "no",
-                    "of",
-                    "season"
-                  ]
-                },
-                "path": {
-                  "type": "object",
-                  "nullable": true,
-                  "properties": {
-                    "source": {
-                      "type": "string",
-                      "enum": [
-                        "badge",
-                        "road",
-                        "season_tier",
-                        "event"
-                      ]
-                    },
-                    "badge": {
-                      "type": "string"
-                    },
-                    "grade": {
-                      "type": "integer"
-                    },
-                    "target": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "level": {
-                      "type": "integer"
-                    },
-                    "season": {
-                      "type": "integer"
-                    },
-                    "tier": {
-                      "type": "string"
-                    },
-                    "event": {
-                      "type": "string"
-                    },
-                    "place": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "source",
-                    "target"
-                  ]
-                },
-                "price": {
-                  "type": "integer",
-                  "nullable": true
-                },
-                "title": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "seal": {
-                      "type": "string",
-                      "enum": [
-                        "bronze",
-                        "silver",
-                        "gold",
-                        "animated"
-                      ]
-                    },
-                    "params": {
-                      "type": "object",
-                      "additionalProperties": {
-                        "type": "string"
-                      }
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "seal",
-                    "params"
-                  ]
-                },
-                "badge": {
-                  "type": "object",
-                  "properties": {
-                    "ref": {
-                      "type": "string"
-                    },
-                    "badge": {
-                      "type": "string"
-                    },
-                    "family": {
-                      "type": "string"
-                    },
-                    "grade": {
-                      "type": "integer"
-                    },
-                    "params": {
-                      "type": "object",
-                      "additionalProperties": {
-                        "type": "string"
-                      }
-                    }
-                  },
-                  "required": [
-                    "ref",
-                    "badge",
-                    "family",
-                    "grade",
-                    "params"
-                  ]
-                },
-                "viewerOwns": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "key",
-                "kind",
-                "slot",
-                "rarity",
-                "earnedOnly"
-              ]
-            }
-          },
-          "picked": {
-            "type": "array",
-            "nullable": true,
-            "items": {
-              "type": "string"
-            }
           },
           "items": {
             "type": "array",
@@ -15357,6 +15150,9 @@
                     "style"
                   ]
                 },
+                "owned": {
+                  "type": "boolean"
+                },
                 "part": {
                   "type": "string"
                 },
@@ -15444,7 +15240,8 @@
                         "badge",
                         "road",
                         "season_tier",
-                        "event"
+                        "event",
+                        "ranked_wins"
                       ]
                     },
                     "badge": {
@@ -15458,6 +15255,9 @@
                       "nullable": true
                     },
                     "level": {
+                      "type": "integer"
+                    },
+                    "wins": {
                       "type": "integer"
                     },
                     "season": {
@@ -15548,6 +15348,7 @@
                 "key",
                 "kind",
                 "slot",
+                "owned",
                 "rarity",
                 "earnedOnly"
               ]
@@ -15562,8 +15363,6 @@
           "visibility",
           "visible",
           "summary",
-          "showcase",
-          "picked",
           "items",
           "nextOffset"
         ]
@@ -15686,19 +15485,11 @@
               "friends",
               "only_me"
             ]
-          },
-          "showcase": {
-            "type": "array",
-            "nullable": true,
-            "items": {
-              "type": "string"
-            }
           }
         },
         "required": [
           "collectionVisibility",
-          "statsVisibility",
-          "showcase"
+          "statsVisibility"
         ]
       }
     },
@@ -42580,7 +42371,8 @@
                                   "badge",
                                   "road",
                                   "season_tier",
-                                  "event"
+                                  "event",
+                                  "ranked_wins"
                                 ]
                               },
                               "badge": {
@@ -42594,6 +42386,9 @@
                                 "nullable": true
                               },
                               "level": {
+                                "type": "integer"
+                              },
+                              "wins": {
                                 "type": "integer"
                               },
                               "season": {
@@ -42690,7 +42485,7 @@
     },
     "/api/v1/users/{userId}/collection": {
       "get": {
-        "summary": "A player's Collection (what they own) and Showcase, when their visibility lets the caller see it",
+        "summary": "A player's Collection (the catalogue with what they own marked), when their visibility lets the caller see it",
         "tags": [
           "Users"
         ],
@@ -42746,6 +42541,19 @@
           },
           {
             "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "owned"
+              ],
+              "default": "all"
+            },
+            "required": false,
+            "name": "scope",
+            "in": "query"
+          },
+          {
+            "schema": {
               "type": "integer",
               "nullable": true,
               "minimum": 0,
@@ -42792,7 +42600,10 @@
                       "type": "object",
                       "nullable": true,
                       "properties": {
-                        "items": {
+                        "owned": {
+                          "type": "integer"
+                        },
+                        "total": {
                           "type": "integer"
                         },
                         "earnedOnly": {
@@ -42804,251 +42615,29 @@
                         "bySlot": {
                           "type": "object",
                           "additionalProperties": {
-                            "type": "integer"
+                            "type": "object",
+                            "properties": {
+                              "owned": {
+                                "type": "integer"
+                              },
+                              "total": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "owned",
+                              "total"
+                            ]
                           }
                         }
                       },
                       "required": [
-                        "items",
+                        "owned",
+                        "total",
                         "earnedOnly",
                         "badges",
                         "bySlot"
                       ]
-                    },
-                    "showcase": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "key": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "item",
-                              "title",
-                              "badge"
-                            ]
-                          },
-                          "slot": {
-                            "type": "string",
-                            "enum": [
-                              "frame",
-                              "jersey",
-                              "kit",
-                              "ball",
-                              "celebration",
-                              "card_animation",
-                              "tifo",
-                              "stadium",
-                              "title",
-                              "badge",
-                              "style"
-                            ]
-                          },
-                          "part": {
-                            "type": "string"
-                          },
-                          "itemId": {
-                            "type": "string"
-                          },
-                          "name": {
-                            "type": "object",
-                            "additionalProperties": {
-                              "type": "string"
-                            }
-                          },
-                          "rarity": {
-                            "type": "string",
-                            "nullable": true,
-                            "enum": [
-                              "starter",
-                              "common",
-                              "rare",
-                              "epic",
-                              "legendary",
-                              "iconic"
-                            ]
-                          },
-                          "earnedOnly": {
-                            "type": "boolean"
-                          },
-                          "acquire": {
-                            "type": "string",
-                            "enum": [
-                              "buy",
-                              "earn",
-                              "both"
-                            ]
-                          },
-                          "ownedShare": {
-                            "type": "object",
-                            "nullable": true,
-                            "properties": {
-                              "pct": {
-                                "type": "number"
-                              },
-                              "below": {
-                                "type": "boolean"
-                              },
-                              "owners": {
-                                "type": "integer"
-                              }
-                            },
-                            "required": [
-                              "pct",
-                              "below",
-                              "owners"
-                            ]
-                          },
-                          "serial": {
-                            "type": "object",
-                            "nullable": true,
-                            "properties": {
-                              "no": {
-                                "type": "integer"
-                              },
-                              "of": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "season": {
-                                "type": "integer",
-                                "nullable": true
-                              }
-                            },
-                            "required": [
-                              "no",
-                              "of",
-                              "season"
-                            ]
-                          },
-                          "path": {
-                            "type": "object",
-                            "nullable": true,
-                            "properties": {
-                              "source": {
-                                "type": "string",
-                                "enum": [
-                                  "badge",
-                                  "road",
-                                  "season_tier",
-                                  "event"
-                                ]
-                              },
-                              "badge": {
-                                "type": "string"
-                              },
-                              "grade": {
-                                "type": "integer"
-                              },
-                              "target": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "level": {
-                                "type": "integer"
-                              },
-                              "season": {
-                                "type": "integer"
-                              },
-                              "tier": {
-                                "type": "string"
-                              },
-                              "event": {
-                                "type": "string"
-                              },
-                              "place": {
-                                "type": "integer"
-                              }
-                            },
-                            "required": [
-                              "source",
-                              "target"
-                            ]
-                          },
-                          "price": {
-                            "type": "integer",
-                            "nullable": true
-                          },
-                          "title": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "seal": {
-                                "type": "string",
-                                "enum": [
-                                  "bronze",
-                                  "silver",
-                                  "gold",
-                                  "animated"
-                                ]
-                              },
-                              "params": {
-                                "type": "object",
-                                "additionalProperties": {
-                                  "type": "string"
-                                }
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "seal",
-                              "params"
-                            ]
-                          },
-                          "badge": {
-                            "type": "object",
-                            "properties": {
-                              "ref": {
-                                "type": "string"
-                              },
-                              "badge": {
-                                "type": "string"
-                              },
-                              "family": {
-                                "type": "string"
-                              },
-                              "grade": {
-                                "type": "integer"
-                              },
-                              "params": {
-                                "type": "object",
-                                "additionalProperties": {
-                                  "type": "string"
-                                }
-                              }
-                            },
-                            "required": [
-                              "ref",
-                              "badge",
-                              "family",
-                              "grade",
-                              "params"
-                            ]
-                          },
-                          "viewerOwns": {
-                            "type": "boolean"
-                          }
-                        },
-                        "required": [
-                          "key",
-                          "kind",
-                          "slot",
-                          "rarity",
-                          "earnedOnly"
-                        ]
-                      }
-                    },
-                    "picked": {
-                      "type": "array",
-                      "nullable": true,
-                      "items": {
-                        "type": "string"
-                      }
                     },
                     "items": {
                       "type": "array",
@@ -43082,6 +42671,9 @@
                               "style"
                             ]
                           },
+                          "owned": {
+                            "type": "boolean"
+                          },
                           "part": {
                             "type": "string"
                           },
@@ -43169,7 +42761,8 @@
                                   "badge",
                                   "road",
                                   "season_tier",
-                                  "event"
+                                  "event",
+                                  "ranked_wins"
                                 ]
                               },
                               "badge": {
@@ -43183,6 +42776,9 @@
                                 "nullable": true
                               },
                               "level": {
+                                "type": "integer"
+                              },
+                              "wins": {
                                 "type": "integer"
                               },
                               "season": {
@@ -43273,6 +42869,7 @@
                           "key",
                           "kind",
                           "slot",
+                          "owned",
                           "rarity",
                           "earnedOnly"
                         ]
@@ -43287,8 +42884,6 @@
                     "visibility",
                     "visible",
                     "summary",
-                    "showcase",
-                    "picked",
                     "items",
                     "nextOffset"
                   ]
@@ -43494,7 +43089,7 @@
     },
     "/api/v1/profile-items/profile-settings": {
       "get": {
-        "summary": "The caller's Collection / Stats visibility and Showcase picks",
+        "summary": "The caller's Collection / Stats visibility",
         "tags": [
           "Profile items"
         ],
@@ -43526,19 +43121,11 @@
                         "friends",
                         "only_me"
                       ]
-                    },
-                    "showcase": {
-                      "type": "array",
-                      "nullable": true,
-                      "items": {
-                        "type": "string"
-                      }
                     }
                   },
                   "required": [
                     "collectionVisibility",
-                    "statsVisibility",
-                    "showcase"
+                    "statsVisibility"
                   ]
                 }
               }
@@ -43567,7 +43154,7 @@
         }
       },
       "put": {
-        "summary": "Set Collection / Stats visibility (everyone | friends | only_me) and/or the Showcase (≤ 5 owned keys; null or [] = the rarest)",
+        "summary": "Set Collection / Stats visibility (everyone | friends | only_me)",
         "tags": [
           "Profile items"
         ],
@@ -43598,17 +43185,6 @@
                       "friends",
                       "only_me"
                     ]
-                  },
-                  "showcase": {
-                    "type": "array",
-                    "nullable": true,
-                    "items": {
-                      "type": "string",
-                      "minLength": 3,
-                      "maxLength": 160,
-                      "pattern": "^(p:[a-z0-9_]+|t:[a-z0-9_]+\\|(grant|event|legacy):[A-Za-z0-9_-]+|b:(grant|event|legacy):[A-Za-z0-9_-]+)$"
-                    },
-                    "maxItems": 5
                   }
                 },
                 "additionalProperties": false
@@ -43639,26 +43215,18 @@
                         "friends",
                         "only_me"
                       ]
-                    },
-                    "showcase": {
-                      "type": "array",
-                      "nullable": true,
-                      "items": {
-                        "type": "string"
-                      }
                     }
                   },
                   "required": [
                     "collectionVisibility",
-                    "statsVisibility",
-                    "showcase"
+                    "statsVisibility"
                   ]
                 }
               }
             }
           },
           "400": {
-            "description": "A showcase key not owned (not_owned) or repeated",
+            "description": "Invalid body",
             "content": {
               "application/json": {
                 "schema": {

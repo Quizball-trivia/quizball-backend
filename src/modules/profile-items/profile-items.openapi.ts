@@ -10,7 +10,7 @@ import { badgeSummarySchema } from '../badges/badges.schemas.js';
 import { userIdParamSchema } from '../users/users.schemas.js';
 import { COLLECTION_SLOTS } from './collection.js';
 import { profileSettingsBodySchema } from './profile-privacy.js';
-import { collectionQuerySchema } from './profile-showcase.service.js';
+import { collectionQuerySchema } from './profile-collection.service.js';
 
 export const cardAnimationLockerResponseSchema = z.object({
   enabled: z.boolean(),
@@ -70,6 +70,7 @@ export const collectionEntrySchema = z.object({
   key: z.string(),
   kind: z.enum(['item', 'title', 'badge']),
   slot: z.enum(COLLECTION_SLOTS),
+  owned: z.boolean(),
   part: z.string().optional(),
   itemId: z.string().optional(),
   name: z.record(z.string(), z.string()).optional(),
@@ -79,11 +80,12 @@ export const collectionEntrySchema = z.object({
   ownedShare: z.object({ pct: z.number(), below: z.boolean(), owners: z.number().int() }).nullable().optional(),
   serial: z.object({ no: z.number().int(), of: z.number().int().nullable(), season: z.number().int().nullable() }).nullable().optional(),
   path: z.object({
-    source: z.enum(['badge', 'road', 'season_tier', 'event']),
+    source: z.enum(['badge', 'road', 'season_tier', 'event', 'ranked_wins']),
     badge: z.string().optional(),
     grade: z.number().int().optional(),
     target: z.number().int().nullable(),
     level: z.number().int().optional(),
+    wins: z.number().int().optional(),
     season: z.number().int().optional(),
     tier: z.string().optional(),
     event: z.string().optional(),
@@ -98,13 +100,12 @@ export const collectionResponseSchema = z.object({
   visibility,
   visible: z.boolean(),
   summary: z.object({
-    items: z.number().int(),
+    owned: z.number().int(),
+    total: z.number().int(),
     earnedOnly: z.number().int(),
     badges: z.number().int(),
-    bySlot: z.record(z.string(), z.number().int()),
+    bySlot: z.record(z.string(), z.object({ owned: z.number().int(), total: z.number().int() })),
   }).nullable(),
-  showcase: z.array(collectionEntrySchema),
-  picked: z.array(z.string()).nullable(),
   items: z.array(collectionEntrySchema),
   nextOffset: z.number().int().nullable(),
 });
@@ -131,10 +132,9 @@ export const playStatsResponseSchema = z.object({
 export const profileSettingsResponseSchema = z.object({
   collectionVisibility: visibility,
   statsVisibility: visibility,
-  showcase: z.array(z.string()).nullable(),
 });
 
-export function registerProfileShowcaseOpenApi(registry: OpenAPIRegistry): void {
+export function registerProfileCollectionOpenApi(registry: OpenAPIRegistry): void {
   registry.register('CollectionEntry', collectionEntrySchema);
   registry.register('CollectionResponse', collectionResponseSchema);
   registry.register('PlayStatsResponse', playStatsResponseSchema);
@@ -146,7 +146,7 @@ export function registerProfileShowcaseOpenApi(registry: OpenAPIRegistry): void 
   registerEndpoint(registry, {
     method: 'get',
     path: '/api/v1/users/{userId}/collection',
-    summary: "A player's Collection (what they own) and Showcase, when their visibility lets the caller see it",
+    summary: "A player's Collection (the catalogue with what they own marked), when their visibility lets the caller see it",
     tags: ['Users'],
     security: [{ bearerAuth: [] }],
     pathParams: userIdParamSchema,
@@ -165,7 +165,7 @@ export function registerProfileShowcaseOpenApi(registry: OpenAPIRegistry): void 
   registerEndpoint(registry, {
     method: 'get',
     path: '/api/v1/profile-items/profile-settings',
-    summary: "The caller's Collection / Stats visibility and Showcase picks",
+    summary: "The caller's Collection / Stats visibility",
     tags: ['Profile items'],
     security: [{ bearerAuth: [] }],
     responses: { 200: { description: 'Settings', schema: profileSettingsResponseSchema }, ...auth },
@@ -173,13 +173,13 @@ export function registerProfileShowcaseOpenApi(registry: OpenAPIRegistry): void 
   registerEndpoint(registry, {
     method: 'put',
     path: '/api/v1/profile-items/profile-settings',
-    summary: 'Set Collection / Stats visibility (everyone | friends | only_me) and/or the Showcase (≤ 5 owned keys; null or [] = the rarest)',
+    summary: 'Set Collection / Stats visibility (everyone | friends | only_me)',
     tags: ['Profile items'],
     security: [{ bearerAuth: [] }],
     body: profileSettingsBodySchema,
     responses: {
       200: { description: 'Settings after the change', schema: profileSettingsResponseSchema },
-      400: { description: 'A showcase key not owned (not_owned) or repeated', schema: errorResponseSchema },
+      400: { description: 'Invalid body', schema: errorResponseSchema },
       ...auth,
     },
   });

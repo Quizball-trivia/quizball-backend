@@ -13,6 +13,8 @@
  * - Quiz Match / Tic Tac Toe / Party (legacy match table): the side that forfeited or was dropped gets no time.
  * - Classic daily challenges cap at 10 minutes (an idle attempt is settled after 15 idle minutes); one never played
  *   (no item opened) is not a play.
+ * - Weekend League: each game of a (non-test) event the member answered in, from their first question shown (first
+ *   answer minus its answer time) to their last answer; won = 1st in that game. Cap 2× the measured median (owner 12-02).
  * - Unfinished, cancelled and abandoned plays count nothing; stake games (Squad Spin, Trivia Mines, Free Kicks, Road
  *   to Goal) are not read at, like XP; nor are lobbies, menus, searching and watching.
  * - A play's day is the UTC date of its end; "last two weeks" is today (UTC) and the 13 days before.
@@ -28,9 +30,14 @@ export const ABANDONED_AFTER_MS = 60 * MINUTE;
 export const AUCTION_ESTIMATE_MS = 5 * MINUTE;
 export const RECENT_DAYS = 14;
 
-/** 2× the measured median (duration study, 3zzx): Buscaminas 157 s, Quiz Match 231 s, Tenable 89 s. */
+/**
+ * 2× the measured median (duration study, 3zzx): Buscaminas 157 s, Quiz Match 231 s, Tenable 89 s. Weekend League:
+ * 343 s, measured 12-02 on the only WL history on disk (29 player-games of 5 rehearsal events, local; p90 345 s, the
+ * show's fixed question clock), so 686 s; re-measure on prod's live events.
+ */
 const CAP_MS: Readonly<Record<string, number>> = {
   daily_challenges: 10 * MINUTE,
+  weekend_league: 686_000,
   buscaminas: 314_000,
   quiz_match: 462_000,
   tenable: 178_000,

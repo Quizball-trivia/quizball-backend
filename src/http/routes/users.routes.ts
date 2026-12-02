@@ -5,7 +5,7 @@ import { requireRole } from '../middleware/require-role.js';
 import { config } from '../../core/config.js';
 import { usersController, updateProfileSchema, userIdParamSchema, userSearchQuerySchema, nicknameParamSchema } from '../../modules/users/index.js';
 import { eventAwardsController, awardIdParamSchema } from '../../modules/event-awards/event-awards.controller.js';
-import { collectionFor, collectionQuerySchema, playStatsResponse, type CollectionQuery } from '../../modules/profile-items/profile-showcase.service.js';
+import { collectionFor, collectionQuerySchema, playStatsResponse, type CollectionQuery } from '../../modules/profile-items/profile-collection.service.js';
 
 const router = Router();
 
@@ -134,8 +134,8 @@ router.get(
 );
 
 /**
- * GET /api/v1/users/:userId/collection?slot=&filter=all|rare|earned&offset=&limit=
- * Season 3: what the player owns (and their Showcase), when their Collection visibility lets the caller see it.
+ * GET /api/v1/users/:userId/collection?slot=&filter=all|rare|earned&scope=all|owned&offset=&limit=
+ * Season 3: the catalogue of collectibles with what the player owns marked, when their Collection visibility lets the caller see it.
  */
 router.get(
   '/:userId/collection',

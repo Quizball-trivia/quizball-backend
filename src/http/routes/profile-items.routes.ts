@@ -5,7 +5,7 @@ import { assertCapability } from '../../modules/users/capabilities.js';
 import { storeService } from '../../modules/store/store.service.js';
 import { cardAnimationBodySchema, profileItemsService, type CardAnimationBody } from '../../modules/profile-items/profile-items.service.js';
 import { zoneQuoteParamsSchema } from '../../modules/zone-items/zone-items.service.js';
-import { getProfileSettings, setProfileSettings } from '../../modules/profile-items/profile-showcase.service.js';
+import { getProfileSettings, setProfileSettings } from '../../modules/profile-items/profile-collection.service.js';
 import { profileSettingsBodySchema, type ProfileSettingsBody } from '../../modules/profile-items/profile-privacy.js';
 import { getIdentityLoadout, identityLoadoutBodySchema, setIdentityLoadout, type IdentityLoadoutBody } from '../../modules/profile-items/profile-items.loadout.js';
 
@@ -48,14 +48,14 @@ router.get('/quote/:slug', validate({ params: zoneQuoteParamsSchema }), async (r
   res.json(await storeService.quoteGameItem(req.user!.id, (req.validated.params as { slug: string }).slug));
 });
 
-/** Season 3 profile settings: who sees the Collection and the Stats (everyone | friends | only_me), the Showcase picks. */
+/** Season 3 profile settings: who sees the Collection and the Stats (everyone | friends | only_me). */
 router.get('/profile-settings', async (req, res) => {
   assertCapability(req.user!, 'wallet');
   res.setHeader('Cache-Control', 'private, no-store');
   res.json(await getProfileSettings(req.user!.id));
 });
 
-/** { collectionVisibility?, statsVisibility?, showcase?: keys[] ≤ 5 | null }: showcase keys must be owned now. */
+/** { collectionVisibility?, statsVisibility? }. */
 router.put('/profile-settings', validate({ body: profileSettingsBodySchema }), async (req, res) => {
   assertCapability(req.user!, 'wallet');
   res.setHeader('Cache-Control', 'private, no-store');

@@ -1,27 +1,28 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { BADGE_BY_KEY, badgesVisible } from '../badges/badges.definitions.js';
+import { BADGE_BY_KEY, BADGE_DEFS, CLASSIC_IDS, badgesVisible } from '../badges/badges.definitions.js';
 import { earnedRecords, ownedTitles, publicBadgesFor } from '../badges/badges.compose.js';
 import { nameCategories, type BadgeSummary } from '../badges/badges.flair.js';
-import type { TitleSeal } from '../badges/badges.titles.js';
+import { TITLE_DEFS, type TitleSeal } from '../badges/badges.titles.js';
 import { coinBuyable, itemMetaOf, type ItemAcquire, type ItemRarity } from '../items/items.meta.js';
 import { ownedShares, type OwnedShare } from '../items/items.ownership.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
-import { SHOWCASE_MAX } from './profile-privacy.js';
 
 /**
- * A member's Collection (changelog 4b27, COLLECTIBLES-EARN-SYSTEM §4): everything they own that can be shown, Steam
- * inventory style: profile and Quiz Match cosmetics, kit, frames, earned titles and badges. Consumables (helplines,
- * chance cards), packs, chests and bundles are not collectibles. Never in it: when or how an item was got, purchase
- * rows, what was paid, quantities. The item's catalogue price is shown only while it is on sale for coins.
+ * A member's Collection (changelog 4b27, owner 12-02 v3: "leave only the things you need to EARN"): every earn-only
+ * collectible, each marked earned or not — earned frames, Road / badge / ranked / Top Fan / GOAT / event items in every
+ * slot, titles and badges. Anything that can be bought (store frames, jerseys, kit, balls, celebrations, tifos,
+ * stadiums, card moves, style) is not a collectible here; it lives in the locker. Never in it: when or how an item was
+ * got, purchase rows, what was paid, quantities.
  */
 
 export const COLLECTION_SLOTS = ['frame', 'jersey', 'kit', 'ball', 'celebration', 'card_animation', 'tifo', 'stadium', 'title', 'badge', 'style'] as const;
 export type CollectionSlot = (typeof COLLECTION_SLOTS)[number];
 
 export interface EarnPathView {
-  source: 'badge' | 'road' | 'season_tier' | 'event';
+  source: 'badge' | 'road' | 'season_tier' | 'event' | 'ranked_wins';
   badge?: string;
+  wins?: number;
   grade?: number;
   target: number | null;
   level?: number;
@@ -32,10 +33,12 @@ export interface EarnPathView {
 }
 
 export interface CollectionEntry {
-  /** 'p:<product slug>' | 't:<title id>|<source ref>' | 'b:<badge ref>': the showcase picks these. */
+  /** 'p:<product slug>' | 't:<title id>|<source ref>' | 'b:<badge ref>'; not held: 'tl:<title id>' | 'bl:<badge>'. */
   key: string;
   kind: 'item' | 'title' | 'badge';
   slot: CollectionSlot;
+  /** The member holds it (a bot never holds an earned item). */
+  owned: boolean;
   /** Items: the store slot (jersey, boots, hair…) and its id (cosmetic itemId, avatar part id or avatar key). */
   part?: string;
   itemId?: string;
@@ -110,11 +113,13 @@ function pathView(meta: ReturnType<typeof itemMetaOf>): EarnPathView | null {
   }
   if (earn.source === 'road') return { source: 'road', level: earn.level, season: earn.season, target: earn.level };
   if (earn.source === 'season_tier') return { source: 'season_tier', tier: earn.tier, target: null };
+  if (earn.source === 'ranked_wins') return { source: 'ranked_wins', wins: earn.wins, season: earn.season, target: earn.wins };
   return { source: 'event', event: earn.event, place: earn.place, target: null };
 }
 
-/** Earned-only first, then rarer, then by slot, then by name. */
+/** Owned first, then earned-only, then rarer, then by slot, then by name. */
 export function compareEntries(a: CollectionEntry, b: CollectionEntry): number {
+  if (a.owned !== b.owned) return a.owned ? -1 : 1;
   if (a.earnedOnly !== b.earnedOnly) return a.earnedOnly ? -1 : 1;
   const r = rarityRank(b.rarity) - rarityRank(a.rarity);
   if (r !== 0) return r;
@@ -162,13 +167,56 @@ async function serials(userId: string, products: Array<{ id: string; season: num
   return out;
 }
 
-/** Everything the member owns that the Collection shows, sorted. Bots never show earned items, titles or badges. */
+const CATALOGUE_MS = 5 * 60_000;
+let catalogueCache: { at: number; rows: ProductRow[] } | null = null;
+export const resetCatalogueForTests = (): void => {
+  catalogueCache = null;
+};
+
+/** Every earn-only collectible, on sale or not (one read, kept 5 minutes). */
+async function catalogue(): Promise<ProductRow[]> {
+  if (catalogueCache && Date.now() - catalogueCache.at < CATALOGUE_MS) return catalogueCache.rows;
+  const rows = await sql<ProductRow[]>`
+    SELECT id, slug, type, name, metadata, is_active, price_cents FROM store_products
+    WHERE type IN ('cosmetic', 'avatar') AND (metadata->>'acquire' = 'earn' OR metadata @> '{"rewardOnly":true}')`;
+  catalogueCache = { at: Date.now(), rows: rows.filter((r) => placeOf(r) && itemMetaOf(r.metadata).acquire === 'earn') };
+  return catalogueCache.rows;
+}
+
+/** How a title is earned, for its sheet and the viewer's progress (the badge and grade behind it). */
+function titlePath(def: (typeof TITLE_DEFS)[number]): EarnPathView | null {
+  const src = def.source;
+  if (src.kind === 'grant') return { source: 'badge', badge: src.badge, grade: src.minGrade, target: BADGE_BY_KEY.get(src.badge)?.thresholds[src.minGrade - 1] ?? null };
+  if (src.kind === 'legacy') return { source: 'badge', badge: src.achievement, grade: 0, target: null };
+  if (src.kind === 'event') return { source: 'event', event: src.event, place: src.places[0] ?? 1, target: null };
+  return null;
+}
+
+/** Badges anyone can hold that the cabinet lists while locked: the classics and the unscoped live badges (not Professor, a title source). */
+function lockableBadges(): Array<{ badge: string; family: BadgeSummary['family'] }> {
+  return [
+    ...CLASSIC_IDS.map((id) => ({ badge: id as string, family: 'classics' as BadgeSummary['family'] })),
+    ...BADGE_DEFS.filter((d) => (d.source === 'facts' || d.source === 'derived') && d.scope === 'none' && d.key !== 'professor')
+      .map((d) => ({ badge: d.key, family: d.family as BadgeSummary['family'] })),
+  ];
+}
+
+/**
+ * The whole Collection of a member, sorted: the catalogue with what they hold marked owned, their titles and badges
+ * (held ones per source, then the ones not held yet). Bots never hold an earned item, title or badge.
+ */
 export async function buildCollection(userId: string, opts: { isAi: boolean }): Promise<CollectionEntry[]> {
   const itemsOn = isSeason3ItemsEnabled();
-  const products = await sql<ProductRow[]>`
-    SELECT p.id, p.slug, p.type, p.name, p.metadata, p.is_active, p.price_cents
-    FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
-    WHERE ui.user_id = ${userId} AND p.type IN ('cosmetic', 'avatar')`;
+  const [all, ownedRows] = await Promise.all([
+    catalogue(),
+    sql<ProductRow[]>`
+      SELECT p.id, p.slug, p.type, p.name, p.metadata, p.is_active, p.price_cents
+      FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+      WHERE ui.user_id = ${userId} AND p.type IN ('cosmetic', 'avatar')`,
+  ]);
+  const ownedIds = new Set(ownedRows.map((r) => r.id));
+  // Earn-only items the member holds that the catalogue no longer lists (a retired reward) still count as theirs.
+  const products = [...all, ...ownedRows.filter((r) => itemMetaOf(r.metadata).acquire === 'earn' && !all.some((c) => c.id === r.id))];
   const shares: Map<string, OwnedShare> = itemsOn ? await ownedShares().catch((error: unknown) => {
     logger.warn({ err: error }, 'Owned shares not read for a collection');
     return new Map<string, OwnedShare>();
@@ -183,7 +231,7 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
     if (p.type === 'cosmetic' && !itemsOn) continue;
     const meta = itemMetaOf(p.metadata);
     const earnedOnly = meta.acquire === 'earn';
-    if (earnedOnly && opts.isAi) continue;
+    const owned = ownedIds.has(p.id) && !(earnedOnly && opts.isAi);
     const buyable = coinBuyable(meta) && p.is_active;
     const rarity = meta.rarity ?? ((place.slot === 'jersey' || place.slot === 'kit') && coinBuyable(meta) ? rarityOfPrice(p.price_cents) : null);
     const share = earnedOnly ? shares.get(p.id) ?? null : null;
@@ -191,6 +239,7 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
       key: `p:${p.slug}`,
       kind: 'item',
       slot: place.slot,
+      owned,
       part: place.part,
       itemId: place.itemId,
       name: p.name ?? {},
@@ -201,7 +250,7 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
       path: meta.acquire === 'buy' ? null : pathView(meta),
       price: buyable ? p.price_cents : null,
     };
-    if (rarity === 'iconic' && earnedOnly) iconic.push({ id: p.id, season: meta.season, grade: meta.earn?.source === 'badge' ? meta.earn.grade : 0 });
+    if (owned && rarity === 'iconic' && earnedOnly) iconic.push({ id: p.id, season: meta.season, grade: meta.earn?.source === 'badge' ? meta.earn.grade : 0 });
     entries.push(entry);
     byId.set(p.id, entry);
   }
@@ -212,35 +261,37 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
       logger.warn({ err: error, userId }, 'Item serials not read');
     }
   }
-  if (!opts.isAi && badgesVisible()) {
+  if (badgesVisible()) {
     const now = Date.now();
-    const records = await earnedRecords(userId);
-    const badges = await publicBadgesFor(userId, records);
-    const titles = ownedTitles(records).filter((t) => !t.validUntil || Date.parse(t.validUntil) > now);
+    const records = opts.isAi ? null : await earnedRecords(userId);
+    const titles = records ? ownedTitles(records).filter((t) => !t.validUntil || Date.parse(t.validUntil) > now) : [];
+    const badges = records ? (await publicBadgesFor(userId, records)).badges : [];
     await nameCategories(titles.map((t) => t.params));
     for (const t of titles) {
-      entries.push({ key: `t:${t.id}|${t.ref}`, kind: 'title', slot: 'title', rarity: null, earnedOnly: true, title: { id: t.id, seal: t.seal, params: t.params } });
+      entries.push({ key: `t:${t.id}|${t.ref}`, kind: 'title', slot: 'title', owned: true, rarity: null, earnedOnly: true, title: { id: t.id, seal: t.seal, params: t.params } });
     }
-    for (const b of badges.badges) {
-      entries.push({ key: `b:${b.ref}`, kind: 'badge', slot: 'badge', rarity: null, earnedOnly: true, badge: b });
+    const heldTitles = new Set(titles.map((t) => t.id));
+    for (const def of TITLE_DEFS) {
+      // Not offered while it can't be earned: no source yet, or a one-off event that is over.
+      if (def.source.kind === 'pending' || (def.source.kind === 'event' && def.source.event === 'world_cup') || heldTitles.has(def.id)) continue;
+      entries.push({ key: `tl:${def.id}`, kind: 'title', slot: 'title', owned: false, rarity: null, earnedOnly: true, title: { id: def.id, seal: def.seal, params: {} }, path: titlePath(def) });
+    }
+    for (const b of badges) entries.push({ key: `b:${b.ref}`, kind: 'badge', slot: 'badge', owned: true, rarity: null, earnedOnly: true, badge: b });
+    const heldBadges = new Set(badges.map((b) => b.badge));
+    for (const b of lockableBadges()) {
+      if (heldBadges.has(b.badge)) continue;
+      entries.push({ key: `bl:${b.badge}`, kind: 'badge', slot: 'badge', owned: false, rarity: null, earnedOnly: true, badge: { ref: '', badge: b.badge, family: b.family, grade: 0, params: {} } });
     }
   }
   return entries.sort(compareEntries);
 }
 
-/** The showcase: the member's picks still owned, in order; with none picked, their rarest (no badges, no style). */
-export function resolveShowcase(entries: readonly CollectionEntry[], picked: readonly string[] | null): CollectionEntry[] {
-  if (picked && picked.length > 0) {
-    const byKey = new Map(entries.map((e) => [e.key, e]));
-    return picked.flatMap((k) => byKey.get(k) ?? []).slice(0, SHOWCASE_MAX);
-  }
-  return entries.filter((e) => e.kind !== 'badge' && e.slot !== 'style' && (e.earnedOnly || rarityRank(e.rarity) >= RANK.rare)).slice(0, SHOWCASE_MAX);
-}
-
 export type CollectionFilter = 'all' | 'rare' | 'earned';
+export type CollectionScope = 'all' | 'owned';
 
-export function filterEntries(entries: readonly CollectionEntry[], filter: CollectionFilter, slot: CollectionSlot | null): CollectionEntry[] {
+export function filterEntries(entries: readonly CollectionEntry[], filter: CollectionFilter, slot: CollectionSlot | null, scope: CollectionScope = 'all'): CollectionEntry[] {
   return entries.filter((e) => {
+    if (scope === 'owned' && !e.owned) return false;
     if (slot && e.slot !== slot) return false;
     if (filter === 'rare') return e.kind === 'item' && rarityRank(e.rarity) >= RANK.rare;
     if (filter === 'earned') return e.earnedOnly;
@@ -249,26 +300,29 @@ export function filterEntries(entries: readonly CollectionEntry[], filter: Colle
 }
 
 export interface CollectionSummary {
-  /** Items and titles (badges counted apart). */
-  items: number;
+  /** Collected / in the catalogue, every slot together (titles and badges included). */
+  owned: number;
+  total: number;
+  /** Owned earned-only items and titles (badges apart). */
   earnedOnly: number;
+  /** Badges held. */
   badges: number;
-  bySlot: Partial<Record<CollectionSlot, number>>;
+  bySlot: Partial<Record<CollectionSlot, { owned: number; total: number }>>;
 }
 
 export function summarize(entries: readonly CollectionEntry[]): CollectionSummary {
-  const bySlot: Partial<Record<CollectionSlot, number>> = {};
-  let items = 0;
+  const bySlot: Partial<Record<CollectionSlot, { owned: number; total: number }>> = {};
+  let owned = 0;
   let earnedOnly = 0;
   let badges = 0;
   for (const e of entries) {
-    bySlot[e.slot] = (bySlot[e.slot] ?? 0) + 1;
-    if (e.kind === 'badge') {
-      badges += 1;
-      continue;
-    }
-    items += 1;
-    if (e.earnedOnly) earnedOnly += 1;
+    const slot = (bySlot[e.slot] ??= { owned: 0, total: 0 });
+    slot.total += 1;
+    if (!e.owned) continue;
+    slot.owned += 1;
+    owned += 1;
+    if (e.kind === 'badge') badges += 1;
+    else if (e.earnedOnly) earnedOnly += 1;
   }
-  return { items, earnedOnly, badges, bySlot };
+  return { owned, total: entries.length, earnedOnly, badges, bySlot };
 }

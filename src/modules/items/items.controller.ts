@@ -14,11 +14,12 @@ export const earnItemSchema = z.object({
   buyVia: z.string().nullable(),
   season: z.number().int().nullable(),
   path: z.object({
-    source: z.enum(['badge', 'road', 'season_tier', 'event']),
+    source: z.enum(['badge', 'road', 'season_tier', 'event', 'ranked_wins']),
     badge: z.string().optional(),
     grade: z.number().int().optional(),
     target: z.number().int().nullable(),
     level: z.number().int().optional(),
+    wins: z.number().int().optional(),
     season: z.number().int().optional(),
   }),
   owned: z.boolean(),

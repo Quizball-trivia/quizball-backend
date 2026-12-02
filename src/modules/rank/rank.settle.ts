@@ -8,6 +8,7 @@ import { observeBotResult } from './rank.governor.js';
 import { writeRoomOutcomeTx } from './rank.outcome.js';
 import { db, lockRankSubject, rankLayerKnown, rankLayerReady } from './rank.db.js';
 import { creditRankedCoins, earnRankedCoins } from './rank.payout.js';
+import { grantItemsForRankedWinsInTx } from '../items/items.grants.js';
 import { rankRepo } from './rank.repo.js';
 import type { AdmittedSeat, CoinRule, RatedSource, SubjectKind } from './rank.types.js';
 
@@ -109,6 +110,8 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     });
     if (!inserted) continue;
     await rankRepo.saveRating(tx, { subject_id: mine.subject_id, game_key: mine.game_key, season_id: mine.season_id, mmr: moved.mmr, rp: moved.rp, placement_played: moved.placementPlayed }, me.side.result, at);
+    // A season's ranked-wins item (Corner Flag, 100 wins in S3): accounts only, counted from the saved ratings.
+    if (me.owner!.kind === 'user' && me.side.result === 'win') await grantItemsForRankedWinsInTx(tx, me.owner!.ratedId, admission.season_id);
     if (me.owner!.kind === 'bot' && other.owner!.kind !== 'bot') {
       await observeBotResult(tx, {
         botUserId: me.owner!.ratedId, gameKey: admission.game_key, matchId, won: me.side.result === 'win',

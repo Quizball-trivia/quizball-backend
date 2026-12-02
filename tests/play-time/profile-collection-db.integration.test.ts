@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 /**
  * Opt-in, real PostgreSQL (a schema clone with every migration applied, plus the store catalogue and seasons):
  *   PROFILE_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_profile_test
- * The Season 3 profile reads (changelog 4b27): the Collection and its visibility, the Showcase, play time from the
+ * The Season 3 profile reads (changelog 4b27): the earn-only Collection and its visibility, play time from the
  * game tables (back-fill, caps, walk-outs, draws, purge-proof history, fencing). Invented data only.
  */
 const db = await vi.hoisted(async () => {
@@ -19,7 +19,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_profile_te
 const { config } = await import('../../src/core/config.js');
 const { setBadgesModeForTests } = await import('../../src/modules/badges/badges.definitions.js');
 const { resetOwnedSharesForTests } = await import('../../src/modules/items/items.ownership.js');
-const { collectionFor, playStatsResponse, setProfileSettings, getProfileSettings, resetCollectionCacheForTests } = await import('../../src/modules/profile-items/profile-showcase.service.js');
+const { collectionFor, playStatsResponse, setProfileSettings, getProfileSettings, resetCollectionCacheForTests } = await import('../../src/modules/profile-items/profile-collection.service.js');
 const { rebuildPlayTime, playStatsFor, resetPlayStatsCacheForTests } = await import('../../src/modules/play-time/play-time.service.js');
 const { playTimeRepo } = await import('../../src/modules/play-time/play-time.repo.js');
 const { rollup } = await import('../../src/modules/play-time/play-time.rules.js');
@@ -80,7 +80,7 @@ const legacyMatch = async (mode: string, variant: string, start: Date, end: Date
 
 const gameOf = (stats: Awaited<ReturnType<typeof playStatsFor>>, game: string) => stats.games.find((g) => g.game === game);
 
-describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real Postgres)', () => {
+describe.skipIf(!url)('Season 3 profile: collection, play time (real Postgres)', () => {
   beforeAll(() => {
     config.SEASON3_PROFILE_ENABLED = true;
     config.SEASON3_ITEMS_ENABLED = true;
@@ -100,43 +100,38 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
   });
 
   describe('collection', () => {
-    it('lists collectibles by slot with rarity, earned-only first; no consumables, no purchase data', async () => {
+    it('earn-only collectibles only: bought items and consumables never listed; earned marked owned; no purchase data', async () => {
       const owner = await newUser();
       const viewer = await newUser();
       await give(owner, 'avatar_jersey_liverpool', 'zm_ball_aztec86', 'avatar_socks_matchday', 'avatar_socks_red', 'zm_helpline_fifty');
-      await give(viewer, 'zm_ball_aztec86');
-      const res = await collectionFor(viewer, owner, { filter: 'all', offset: 0, limit: 48 });
+      await give(viewer, 'avatar_socks_matchday');
+      const res = await collectionFor(viewer, owner, { filter: 'all', scope: 'owned', offset: 0, limit: 48 });
       expect(res.visible).toBe(true);
-      expect(res.items.map((e) => e.key)).toEqual(['p:avatar_socks_matchday', 'p:avatar_jersey_liverpool', 'p:zm_ball_aztec86', 'p:avatar_socks_red']);
-      const [socks, jersey, ball, red] = res.items;
-      expect(socks).toMatchObject({ slot: 'kit', part: 'socks', earnedOnly: true, rarity: 'epic', price: null, viewerOwns: false });
-      expect(socks!.path).toMatchObject({ source: 'badge', badge: 'on_fire' });
-      expect(jersey).toMatchObject({ slot: 'jersey', rarity: 'legendary', earnedOnly: false, price: 10000 });
-      expect(ball).toMatchObject({ slot: 'ball', rarity: 'rare', viewerOwns: true });
-      expect(red).toMatchObject({ slot: 'kit', rarity: 'common', price: 1500 });
-      expect(res.summary).toEqual({ items: 4, earnedOnly: 1, badges: 0, bySlot: { kit: 2, jersey: 1, ball: 1 } });
-      const text = JSON.stringify(res);
-      for (const word of ['acquired', 'quantity', 'purchase', 'coins_spent', 'zm_helpline']) expect(text).not.toContain(word);
-    });
+      expect(res.items.map((e) => e.key)).toEqual(['p:avatar_socks_matchday']);
+      expect(res.items[0]).toMatchObject({ slot: 'kit', part: 'socks', owned: true, earnedOnly: true, rarity: 'epic', price: null, viewerOwns: true });
+      expect(res.items[0]!.path).toMatchObject({ source: 'badge', badge: 'on_fire' });
+      const kit = await collectionFor(viewer, owner, { filter: 'all', scope: 'all', slot: 'kit', offset: 0, limit: 60 });
+      expect(kit.items[0]).toMatchObject({ key: 'p:avatar_socks_matchday', owned: true });
+      expect(kit.items.some((e) => e.key === 'p:avatar_socks_ever_present_s3' && !e.owned)).toBe(true);
+      const everything = await collectionFor(owner, owner, { filter: 'all', scope: 'all', offset: 0, limit: 60 });
+      expect(everything.items.every((e) => e.earnedOnly)).toBe(true);
+      expect(everything.items.some((e) => ['p:avatar_jersey_liverpool', 'p:zm_ball_aztec86', 'p:avatar_socks_red'].includes(e.key))).toBe(false);
+      expect(everything.summary!.owned).toBe(1);
+      expect(everything.summary!.bySlot.jersey?.total ?? 0).toBeLessThan(10);
+      const text = JSON.stringify(everything);
+      for (const word of ['acquired', 'quantity', 'purchase', 'coins_spent', 'zm_helpline', 'avatar_jersey_liverpool']) expect(text).not.toContain(word);
+    }, 20_000); // the first read loads the catalogue and the badge tables cold
 
-    it('filters (Rare+, earned only, a slot) and pages', async () => {
+    it('pages a slot and keeps the header read small', async () => {
       const owner = await newUser();
-      await give(owner, 'avatar_jersey_liverpool', 'zm_ball_aztec86', 'zm_ball_streaks16', 'avatar_socks_matchday', 'avatar_socks_red');
-      const ask = (q: Partial<{ filter: 'all' | 'rare' | 'earned'; slot: 'ball' | 'kit'; offset: number; limit: number }>) =>
-        collectionFor(owner, owner, { filter: 'all', offset: 0, limit: 48, ...q });
-      expect((await ask({ filter: 'rare' })).items.map((e) => e.key)).toEqual(['p:avatar_socks_matchday', 'p:avatar_jersey_liverpool', 'p:zm_ball_aztec86']);
-      expect((await ask({ filter: 'earned' })).items.map((e) => e.key)).toEqual(['p:avatar_socks_matchday']);
-      expect((await ask({ slot: 'ball' })).items.map((e) => e.key)).toEqual(['p:zm_ball_aztec86', 'p:zm_ball_streaks16']);
-      const first = await ask({ limit: 2 });
+      await give(owner, 'avatar_socks_matchday');
+      const first = await collectionFor(owner, owner, { filter: 'all', scope: 'all', offset: 0, limit: 2 });
       expect(first.items).toHaveLength(2);
       expect(first.nextOffset).toBe(2);
-      const last = await ask({ offset: 4, limit: 2 });
-      expect(last.items).toHaveLength(1);
-      expect(last.nextOffset).toBeNull();
-      // The showcase-only read (limit 0) carries the summary and the showcase, no page.
-      const head = await ask({ limit: 0 });
+      const head = await collectionFor(owner, owner, { filter: 'all', scope: 'all', offset: 0, limit: 0 });
       expect(head.items).toEqual([]);
-      expect(head.showcase.map((e) => e.key)).toEqual(['p:avatar_socks_matchday', 'p:avatar_jersey_liverpool', 'p:zm_ball_aztec86']);
+      expect(head.summary!.owned).toBe(1);
+      expect(head.summary!.total).toBeGreaterThan(10);
     });
 
     it('visibility: everyone / friends / only me, checked on every read (never cached per viewer)', async () => {
@@ -145,36 +140,20 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
       const stranger = await newUser();
       await befriend(owner, friend);
       await give(owner, 'zm_ball_aztec86');
-      const sees = async (viewer: string) => (await collectionFor(viewer, owner, { filter: 'all', offset: 0, limit: 48 })).visible;
+      const sees = async (viewer: string) => (await collectionFor(viewer, owner, { filter: 'all', scope: 'all', offset: 0, limit: 48 })).visible;
       expect([await sees(stranger), await sees(friend), await sees(owner)]).toEqual([true, true, true]);
       await setProfileSettings(owner, { collectionVisibility: 'friends' });
       expect([await sees(stranger), await sees(friend), await sees(owner)]).toEqual([false, true, true]);
       await setProfileSettings(owner, { collectionVisibility: 'only_me' });
       expect([await sees(stranger), await sees(friend), await sees(owner)]).toEqual([false, false, true]);
-      const hidden = await collectionFor(stranger, owner, { filter: 'all', offset: 0, limit: 48 });
-      expect(hidden).toEqual({ visibility: 'only_me', visible: false, summary: null, showcase: [], picked: null, items: [], nextOffset: null });
+      const hidden = await collectionFor(stranger, owner, { filter: 'all', scope: 'all', offset: 0, limit: 48 });
+      expect(hidden).toEqual({ visibility: 'only_me', visible: false, summary: null, items: [], nextOffset: null });
       // Stats keep their own setting.
       expect((await playStatsResponse(stranger, owner)).visible).toBe(true);
       await setProfileSettings(owner, { statsVisibility: 'only_me' });
       expect(await playStatsResponse(stranger, owner)).toEqual({ visibility: 'only_me', visible: false });
       expect((await playStatsResponse(owner, owner)).visible).toBe(true);
-      expect(await getProfileSettings(owner)).toEqual({ collectionVisibility: 'only_me', statsVisibility: 'only_me', showcase: null });
-    });
-
-    it('showcase: owned picks in order, refused when not owned or repeated, default = rarest', async () => {
-      const owner = await newUser();
-      const viewer = await newUser();
-      await give(owner, 'avatar_jersey_liverpool', 'zm_ball_aztec86', 'avatar_socks_red');
-      expect((await collectionFor(viewer, owner, { filter: 'all', offset: 0, limit: 0 })).showcase.map((e) => e.key)).toEqual(['p:avatar_jersey_liverpool', 'p:zm_ball_aztec86']);
-      await setProfileSettings(owner, { showcase: ['p:avatar_socks_red', 'p:avatar_jersey_liverpool'] });
-      const res = await collectionFor(viewer, owner, { filter: 'all', offset: 0, limit: 0 });
-      expect(res.showcase.map((e) => e.key)).toEqual(['p:avatar_socks_red', 'p:avatar_jersey_liverpool']);
-      expect(res.picked).toBeNull();
-      expect((await collectionFor(owner, owner, { filter: 'all', offset: 0, limit: 0 })).picked).toEqual(['p:avatar_socks_red', 'p:avatar_jersey_liverpool']);
-      await expect(setProfileSettings(owner, { showcase: ['p:zm_ball_streaks16'] })).rejects.toMatchObject({ statusCode: 400, code: 'not_owned' });
-      await expect(setProfileSettings(owner, { showcase: ['p:zm_ball_aztec86', 'p:zm_ball_aztec86'] })).rejects.toMatchObject({ statusCode: 400 });
-      await setProfileSettings(owner, { showcase: [] });
-      expect((await getProfileSettings(owner)).showcase).toBeNull();
+      expect(await getProfileSettings(owner)).toEqual({ collectionVisibility: 'only_me', statsVisibility: 'only_me' });
     });
 
     it('bots show what they wear, never an earned item; guests and partners have no public collection', async () => {
@@ -182,10 +161,12 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
       const guest = await newUser({ guest: true });
       const viewer = await newUser();
       await give(bot, 'zm_ball_aztec86', 'avatar_socks_matchday');
-      const res = await collectionFor(viewer, bot, { filter: 'all', offset: 0, limit: 48 });
+      const res = await collectionFor(viewer, bot, { filter: 'all', scope: 'owned', offset: 0, limit: 48 });
       expect(res.visible).toBe(true);
-      expect(res.items.map((e) => e.key)).toEqual(['p:zm_ball_aztec86']);
-      await expect(collectionFor(viewer, guest, { filter: 'all', offset: 0, limit: 48 })).rejects.toMatchObject({ statusCode: 404 });
+      expect(res.items).toEqual([]);
+      const kit = await collectionFor(viewer, bot, { filter: 'all', scope: 'all', slot: 'kit', offset: 0, limit: 60 });
+      expect(kit.items.find((e) => e.key === 'p:avatar_socks_matchday')).toMatchObject({ owned: false });
+      await expect(collectionFor(viewer, guest, { filter: 'all', scope: 'all', offset: 0, limit: 48 })).rejects.toMatchObject({ statusCode: 404 });
     });
 
     it('Iconic serial: the order members qualified in, "of N" once its season closed', async () => {
@@ -200,14 +181,14 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
         await db.sql`INSERT INTO item_grant_receipts (user_id, product_id, source_ref, granted_at) VALUES (${u}, ${product!.id}, ${`grant:${grant!.id}`}, ${new Date(Date.parse('2026-12-01T00:00:00Z') - i * DAY)})`;
         await give(u, 'profile_stadium_rio');
       }
-      const serialOf = async (u: string) => (await collectionFor(u, u, { filter: 'all', offset: 0, limit: 48 })).items.find((e) => e.key === 'p:profile_stadium_rio')?.serial;
+      const serialOf = async (u: string) => (await collectionFor(u, u, { filter: 'all', scope: 'owned', slot: 'stadium', offset: 0, limit: 60 })).items.find((e) => e.key === 'p:profile_stadium_rio')?.serial;
       expect((await serialOf(b))?.no).toBe(1);
       expect((await serialOf(a))?.no).toBe(2);
       expect(await serialOf(c)).toEqual({ no: 3, of: null, season: null });
     });
 
     it('the public badge cabinet follows the Collection visibility (pins stay public)', async () => {
-      const { cabinetHiddenFrom } = await import('../../src/modules/profile-items/profile-showcase.service.js');
+      const { cabinetHiddenFrom } = await import('../../src/modules/profile-items/profile-collection.service.js');
       const owner = await newUser();
       const friend = await newUser();
       const stranger = await newUser();
@@ -222,7 +203,7 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
     it('flag off: no endpoint answers', async () => {
       const u = await newUser();
       config.SEASON3_PROFILE_ENABLED = false;
-      await expect(collectionFor(u, u, { filter: 'all', offset: 0, limit: 48 })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
+      await expect(collectionFor(u, u, { filter: 'all', scope: 'all', offset: 0, limit: 48 })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(playStatsResponse(u, u)).rejects.toMatchObject({ statusCode: 403 });
       await expect(setProfileSettings(u, { statsVisibility: 'friends' })).rejects.toMatchObject({ statusCode: 403 });
     });
@@ -340,6 +321,52 @@ describe.skipIf(!url)('Season 3 profile: collection, showcase, play time (real P
       expect((await playStatsFor(me)).pending).toBe(false);
       const [after] = await db.sql<Array<{ v: number }>>`SELECT rules_version AS v FROM user_play_time_state WHERE user_id = ${me}`;
       expect(after!.v).toBe(99);
+    });
+
+    it('Weekend League: each game answered in counts first question shown → last answer, capped; 1st = won; test events never', async () => {
+      const me = await newUser();
+      const other = await newUser();
+      const now = Date.now();
+      const event = async (isTest: boolean) => {
+        const [t] = await db.sql<Array<{ id: string }>>`INSERT INTO wl_tournaments (week_key, is_test, status) VALUES (${new Date(Date.UTC(2000 + Math.floor(Math.random() * 900), 0, 1) + Math.floor(Math.random() * 360) * DAY).toISOString().slice(0, 10)}, ${isTest}, 'completed') RETURNING id`;
+        await db.sql`INSERT INTO wl_entries (tournament_id, user_id, state) VALUES (${t!.id}, ${me}, 'eliminated'), (${t!.id}, ${other}, 'champion')`;
+        return t!.id;
+      };
+      /** One game: `answers` at these seconds after `start`, each taking 10 s to answer (invented questions). */
+      const game = async (tid: string, gi: number, start: number, answers: number[], rank: number | null) => {
+        await db.sql`INSERT INTO wl_game_participants (tournament_id, game_index, user_id) VALUES (${tid}, ${gi}, ${me})`;
+        if (rank !== null) await db.sql`INSERT INTO wl_game_results (tournament_id, game_index, user_id, score, time_ms_total, rank, advanced) VALUES (${tid}, ${gi}, ${me}, 10, 1000, ${rank}, ${rank === 1})`;
+        for (const [qi, sec] of answers.entries()) {
+          const [q] = await db.sql<Array<{ question_id: string }>>`
+            INSERT INTO wl_questions (tournament_id, game_index, round_index, question_index, kind, payload, evaluation)
+            VALUES (${tid}, ${gi}, 0, ${qi}, 'true_false', ${db.sql.json({ text: 'Invented question' })}, '{}'::jsonb) RETURNING question_id`;
+          const attempt = randomUUID();
+          await db.sql`INSERT INTO wl_question_runs (attempt_id, tournament_id, game_index, round_index, question_index, question_id, status) VALUES (${attempt}, ${tid}, ${gi}, 0, ${qi}, ${q!.question_id}, 'revealed')`;
+          await db.sql`
+            INSERT INTO wl_answers (attempt_id, user_id, tournament_id, game_index, answer, correct, points, elapsed_ms, time_charge_ms, timing_source, created_at)
+            VALUES (${attempt}, ${me}, ${tid}, ${gi}, '{}'::jsonb, true, 1, 10000, 10000, 'server', ${new Date(start + sec * 1000)})`;
+        }
+      };
+      const live = await event(false);
+      const start = now - 3 * DAY;
+      await game(live, 0, start, [10, 100, 250], 1);         // 0 → 250 s: 250 s, won
+      await game(live, 1, start + 3_600_000, [10, 1200], 4); // 0 → 1200 s: capped at 686 s, lost
+      const rehearsal = await event(true);
+      await game(rehearsal, 0, start, [10, 200], 1);         // a test event: nothing
+      const stats = await playStatsFor(me);
+      expect(gameOf(stats, 'weekend_league')).toMatchObject({ ms: 250_000 + 686_000, plays: 2, wins: 1, decided: 2 });
+    });
+
+    it('titles and badges: held ones per source, the rest listed as not held', async () => {
+      const u = await newUser();
+      const titles = await collectionFor(u, u, { filter: 'all', scope: 'all', slot: 'title', offset: 0, limit: 60 });
+      expect(titles.items.length).toBeGreaterThan(5);
+      expect(titles.items.every((e) => !e.owned && e.key.startsWith('tl:') && e.title?.id)).toBe(true);
+      expect(titles.items.some((e) => e.title?.id === 'season_1_champion')).toBe(false);
+      expect(titles.items.find((e) => e.title?.id === 'never_over')?.path).toMatchObject({ source: 'badge', badge: 'comeback', grade: 2 });
+      const badges = await collectionFor(u, u, { filter: 'all', scope: 'all', slot: 'badge', offset: 0, limit: 60 });
+      expect(badges.items.some((e) => e.key === 'bl:debut_match' && !e.owned)).toBe(true);
+      expect(badges.items.some((e) => e.badge?.badge === 'professor')).toBe(false);
     });
 
     it('a member with no plays gets empty stats, not an error', async () => {

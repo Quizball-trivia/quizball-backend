@@ -18,6 +18,8 @@ export const earnPathSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('road'), level: z.number().int().min(1).max(200), season, store: z.boolean().default(true) }),
   z.object({ source: z.literal('season_tier'), tier: z.string().min(1).max(32), store: z.boolean().default(false) }),
   z.object({ source: z.literal('event'), event: z.string().min(1).max(64), place: z.number().int().min(1).max(10), store: z.boolean().default(false) }),
+  // Ranked wins in one season, every ranked game together, against people or computer players (game_ratings.wins).
+  z.object({ source: z.literal('ranked_wins'), wins: z.number().int().min(1).max(100_000), season, store: z.boolean().default(true) }),
 ]);
 export type EarnPath = z.infer<typeof earnPathSchema>;
 

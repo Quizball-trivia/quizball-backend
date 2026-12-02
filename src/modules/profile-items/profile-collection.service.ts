@@ -9,7 +9,6 @@ import {
   buildCollection,
   COLLECTION_SLOTS,
   filterEntries,
-  resolveShowcase,
   summarize,
   type CollectionEntry,
   type CollectionSummary,
@@ -26,7 +25,7 @@ import {
 } from './profile-privacy.js';
 
 /**
- * The Season 3 profile reads (changelog 4b27): a member's Collection (+ Showcase) and play-time Stats, each behind the
+ * The Season 3 profile reads (changelog 4b27): a member's Collection and play-time Stats, each behind the
  * member's own visibility choice, checked on every request; the member's settings. A member's collection is built at
  * most once a minute per server (it holds nothing per viewer); what the viewer owns is read per request.
  */
@@ -34,6 +33,8 @@ import {
 export const collectionQuerySchema = z.object({
   slot: z.enum(COLLECTION_SLOTS).optional(),
   filter: z.enum(['all', 'rare', 'earned']).default('all'),
+  /** all = the whole catalogue (owned marked), owned = only what the member holds. */
+  scope: z.enum(['all', 'owned']).default('all'),
   offset: z.coerce.number().int().min(0).max(10_000).default(0),
   limit: z.coerce.number().int().min(0).max(60).default(48),
 });
@@ -43,9 +44,6 @@ export interface CollectionResponse {
   visibility: Visibility;
   visible: boolean;
   summary: CollectionSummary | null;
-  showcase: CollectionEntry[];
-  /** The member's own picks (own profile only; null = the default rarest). */
-  picked: string[] | null;
   items: CollectionEntry[];
   nextOffset: number | null;
 }
@@ -58,18 +56,32 @@ export interface PlayStatsResponse extends Partial<PlayStats> {
 const BUILT_MS = 60_000;
 const BUILT_MAX = 300;
 const built = new Map<string, { at: number; entries: CollectionEntry[] }>();
-export const resetCollectionCacheForTests = (): void => built.clear();
+export const resetCollectionCacheForTests = (): void => {
+  built.clear();
+  building.clear();
+};
 
 /** Own reads keep it 10 s (a purchase shows soon); others' a minute; `fresh` (validating a write) rebuilds. */
 const OWN_MS = 10_000;
 
+const building = new Map<string, Promise<CollectionEntry[]>>();
+
 async function entriesOf(userId: string, isAi: boolean, opts: { fresh?: boolean; own?: boolean } = {}): Promise<CollectionEntry[]> {
   const hit = built.get(userId);
   if (!opts.fresh && hit && Date.now() - hit.at < (opts.own ? OWN_MS : BUILT_MS)) return hit.entries;
-  const entries = await buildCollection(userId, { isAi });
-  if (built.size >= BUILT_MAX) built.delete(built.keys().next().value!);
-  built.set(userId, { at: Date.now(), entries });
-  return entries;
+  // The header and every section of one profile ask at once: one build serves them all.
+  let pending = building.get(userId);
+  if (!pending) {
+    pending = buildCollection(userId, { isAi })
+      .then((entries) => {
+        if (built.size >= BUILT_MAX) built.delete(built.keys().next().value!);
+        built.set(userId, { at: Date.now(), entries });
+        return entries;
+      })
+      .finally(() => building.delete(userId));
+    building.set(userId, pending);
+  }
+  return pending;
 }
 
 /** The profile owner as the viewer may see them: a visible member (no guests, partners, inactive accounts). */
@@ -89,7 +101,7 @@ async function viewerOwned(viewerId: string, entries: readonly CollectionEntry[]
   return new Set(rows.map((r) => `p:${r.slug}`));
 }
 
-const hidden = (visibility: Visibility): CollectionResponse => ({ visibility, visible: false, summary: null, showcase: [], picked: null, items: [], nextOffset: null });
+const hidden = (visibility: Visibility): CollectionResponse => ({ visibility, visible: false, summary: null, items: [], nextOffset: null });
 
 export async function collectionFor(viewerId: string, rawUserId: string, query: CollectionQuery): Promise<CollectionResponse> {
   assertProfileEnabled();
@@ -100,17 +112,14 @@ export async function collectionFor(viewerId: string, rawUserId: string, query: 
   if (who.banned && !own) return hidden(settings.collectionVisibility);
   if (!(await canView(viewerId, userId, settings.collectionVisibility))) return hidden(settings.collectionVisibility);
   const entries = await entriesOf(userId, who.isAi, { own });
-  const page = filterEntries(entries, query.filter, query.slot ?? null);
+  const page = filterEntries(entries, query.filter, query.slot ?? null, query.scope);
   const items = page.slice(query.offset, query.offset + query.limit);
-  const showcase = resolveShowcase(entries, settings.showcase);
-  const mine = own ? null : await viewerOwned(viewerId, [...items, ...showcase]);
-  const mark = (e: CollectionEntry): CollectionEntry => (e.kind === 'item' ? { ...e, viewerOwns: own || mine!.has(e.key) } : e);
+  const mine = own ? null : await viewerOwned(viewerId, items);
+  const mark = (e: CollectionEntry): CollectionEntry => (e.kind === 'item' ? { ...e, viewerOwns: own ? e.owned : mine!.has(e.key) } : e);
   return {
     visibility: settings.collectionVisibility,
     visible: true,
     summary: summarize(entries),
-    showcase: showcase.map(mark),
-    picked: own ? settings.showcase : null,
     items: items.map(mark),
     nextOffset: query.offset + query.limit < page.length && query.limit > 0 ? query.offset + query.limit : null,
   };
@@ -133,17 +142,11 @@ export async function getProfileSettings(userId: string): Promise<ProfileSetting
   return profileSettings(userId);
 }
 
-/** Saves visibility and/or the showcase; showcase keys must be things the member owns now (duplicates refused). */
+/** Saves who sees the Collection and/or the Stats. */
 export async function setProfileSettings(userId: string, body: ProfileSettingsBody): Promise<ProfileSettings> {
   assertProfileEnabled();
-  if (body.showcase) {
-    if (new Set(body.showcase).size !== body.showcase.length) throw new AppError('Showcase items must be distinct', 400, ErrorCode.VALIDATION_ERROR);
-    const user = await usersRepo.getById(userId);
-    const keys = new Set((await entriesOf(userId, Boolean(user?.is_ai), { fresh: true })).map((e) => e.key));
-    const missing = body.showcase.find((k) => !keys.has(k));
-    if (missing) throw new AppError('You do not own this item', 400, ErrorCode.NOT_OWNED, { slot: 'showcase', itemId: missing });
-  }
-  await writeProfileSettings(userId, body.showcase && body.showcase.length === 0 ? { ...body, showcase: null } : body);
+  await writeProfileSettings(userId, body);
+  built.delete(userId);
   return profileSettings(userId);
 }
 

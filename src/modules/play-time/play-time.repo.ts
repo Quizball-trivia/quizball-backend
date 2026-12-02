@@ -145,6 +145,19 @@ export const playTimeRepo = {
         SELECT 'guess_the_goal', ${ms('s.started_at')}, ${ms('s.guessed_at')}, false, NULL, NULL
         FROM guess_the_goal_sessions s
         WHERE s.user_id = ${userId} AND s.guessed_at IS NOT NULL AND s.state IN ('guessed', 'complete') AND s.guessed_at >= ${from}
+        UNION ALL
+        -- Weekend League: the events the member entered (exact key probes), each game they answered in.
+        SELECT 'weekend_league', ${ms('w.started')}, ${ms('w.ended')}, false,
+          CASE WHEN r.rank IS NULL THEN NULL WHEN r.rank = 1 THEN 'win' ELSE 'loss' END, NULL::float8
+        FROM wl_tournaments t
+        JOIN wl_entries e ON e.tournament_id = t.id AND e.user_id = ${userId}
+        JOIN wl_game_participants gp ON gp.tournament_id = t.id AND gp.user_id = ${userId}
+        CROSS JOIN LATERAL (
+          SELECT min(a.created_at - make_interval(secs => a.elapsed_ms / 1000.0)) AS started, max(a.created_at) AS ended
+          FROM wl_answers a WHERE a.tournament_id = t.id AND a.game_index = gp.game_index AND a.user_id = ${userId}
+        ) w
+        LEFT JOIN wl_game_results r ON r.tournament_id = t.id AND r.game_index = gp.game_index AND r.user_id = ${userId}
+        WHERE NOT t.is_test AND w.ended IS NOT NULL AND w.ended >= ${from}
         ${runs}
       ) plays`;
     })) as RawPlay[];

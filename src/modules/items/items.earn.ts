@@ -3,7 +3,7 @@ import { sql } from '../../db/index.js';
 import { BADGE_BY_KEY } from '../badges/badges.definitions.js';
 import { distinctBadgeCount, gameDays, isEarner, streakFacts } from '../badges/badges.derived.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
-import { badgeEarns, earnProducts, grantEarnedItemInTx, scopeInSeason, type EarnProduct } from './items.grants.js';
+import { badgeEarns, earnProducts, grantEarnedItemInTx, rankedWinsInSeason, rankedWinsRef, scopeInSeason, type EarnProduct } from './items.grants.js';
 import { inEarnRow, itemMetaOf, type EarnPath, type ItemAcquire, type ItemRarity } from './items.meta.js';
 import { ownedShares, type OwnedShare } from './items.ownership.js';
 import { isValidTimeZone, localDay } from '../rewards/rewards.rules.js';
@@ -27,7 +27,7 @@ export interface EarnItem {
   acquire: ItemAcquire;
   buyVia: string | null;
   season: number | null;
-  path: { source: EarnPath['source']; badge?: string; grade?: number; target: number | null; level?: number; season?: number };
+  path: { source: EarnPath['source']; badge?: string; grade?: number; target: number | null; level?: number; wins?: number; season?: number };
   owned: boolean;
   progress: { current: number; target: number } | null;
   ownedShare: OwnedShare | null;
@@ -61,6 +61,10 @@ function progressReader(userId: string) {
     return monthMemo;
   };
   return async (earn: EarnPath): Promise<{ current: number; target: number } | null> => {
+    if (earn.source === 'ranked_wins') {
+      const n = await once(`ranked_wins:${earn.season}`, () => rankedWinsInSeason(sql, userId, earn.season));
+      return n === null ? null : { current: Math.min(n, earn.wins), target: earn.wins };
+    }
     if (earn.source !== 'badge') return null;
     const def = BADGE_BY_KEY.get(earn.badge);
     const target = def?.thresholds[earn.grade - 1];
@@ -149,6 +153,24 @@ async function reconcileBadgeItems(userId: string, products: EarnProduct[], owne
   return [...new Set(granted)];
 }
 
+/** Hands over ranked-wins items the member has reached but doesn't hold (won before items were on, or a failed hook). */
+async function reconcileRankedWinItems(userId: string, products: EarnProduct[], owned: Set<string>): Promise<string[]> {
+  const due: EarnProduct[] = [];
+  for (const product of products) {
+    if (product.earn.source !== 'ranked_wins' || owned.has(product.id)) continue;
+    if ((await rankedWinsInSeason(sql, userId, product.earn.season)) >= product.earn.wins) due.push(product);
+  }
+  if (due.length === 0 || !(await isEarner(sql, userId))) return [];
+  const granted: string[] = [];
+  await sql.begin(async (tx) => {
+    await (tx as unknown as typeof sql)`SELECT 1 FROM users WHERE id = ${userId} FOR NO KEY UPDATE`;
+    for (const product of due) {
+      if (product.earn.source === 'ranked_wins' && (await grantEarnedItemInTx(tx, userId, product.id, rankedWinsRef(product.earn.season)))) granted.push(product.slug);
+    }
+  });
+  return granted;
+}
+
 export async function listEarnItems(userId: string | null): Promise<{ items: EarnItem[]; granted: string[] }> {
   if (!isSeason3ItemsEnabled()) return { items: [], granted: [] };
   const products = (await earnProducts()).filter((p) => inEarnRow(itemMetaOf(p.metadata)) && slotOf(p));
@@ -164,7 +186,7 @@ export async function listEarnItems(userId: string | null): Promise<{ items: Ear
   if (userId) {
     try {
       const bySlug = new Map(products.map((p) => [p.slug, p.id]));
-      for (const slug of await reconcileBadgeItems(userId, products, owned)) {
+      for (const slug of [...(await reconcileBadgeItems(userId, products, owned)), ...(await reconcileRankedWinItems(userId, products, owned))]) {
         owned.add(bySlug.get(slug)!);
         granted.push(slug);
       }
@@ -178,7 +200,7 @@ export async function listEarnItems(userId: string | null): Promise<{ items: Ear
     const meta = itemMetaOf(p.metadata);
     const where = slotOf(p)!;
     const earn = p.earn;
-    const target = earn.source === 'badge' ? BADGE_BY_KEY.get(earn.badge)?.thresholds[earn.grade - 1] ?? null : earn.source === 'road' ? earn.level : null;
+    const target = earn.source === 'badge' ? BADGE_BY_KEY.get(earn.badge)?.thresholds[earn.grade - 1] ?? null : earn.source === 'road' ? earn.level : earn.source === 'ranked_wins' ? earn.wins : null;
     const mine = owned.has(p.id);
     return {
       slug: p.slug,
@@ -195,6 +217,7 @@ export async function listEarnItems(userId: string | null): Promise<{ items: Ear
         target,
         ...(earn.source === 'badge' ? { badge: earn.badge, grade: earn.grade, ...(earn.season ? { season: earn.season } : {}) } : {}),
         ...(earn.source === 'road' ? { level: earn.level, season: earn.season } : {}),
+        ...(earn.source === 'ranked_wins' ? { wins: earn.wins, season: earn.season } : {}),
       },
       owned: mine,
       progress: progress && !mine ? await progress(earn) : null,

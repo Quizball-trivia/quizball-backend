@@ -27,7 +27,7 @@ const { setBadgesModeForTests } = await import('../../src/modules/badges/badges.
 const { refreshDerived } = await import('../../src/modules/badges/badges.derived.js');
 const { storeService } = await import('../../src/modules/store/store.service.js');
 const { listEarnItems } = await import('../../src/modules/items/items.earn.js');
-const { resetEarnCachesForTests, scopeInSeason } = await import('../../src/modules/items/items.grants.js');
+const { grantItemsForRankedWinsInTx, resetEarnCachesForTests, scopeInSeason } = await import('../../src/modules/items/items.grants.js');
 const { bucketShare, refreshOwnershipStats, resetOwnedSharesForTests } = await import('../../src/modules/items/items.ownership.js');
 
 const newUser = async (opts: { coins?: number; guest?: boolean } = {}) => {
@@ -329,6 +329,67 @@ describe.skipIf(!url)('earn-only items on real Postgres', () => {
     } finally {
       config.SEASON3_ITEMS_ENABLED = true;
     }
+  });
+
+  describe('Corner Flag (owner 12-02): earn-only, 100 ranked wins in Season 3', () => {
+    const season3 = async () => (await db.sql<Array<{ id: number }>>`SELECT id FROM seasons WHERE number = 3`)[0]!.id;
+    const wins = async (userId: string, kind: 'user' | 'bot', rows: Array<[string, number]>) => {
+      const season = await season3();
+      for (const [game, n] of rows) {
+        await db.sql`
+          INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, games, wins)
+          VALUES (${kind}, ${userId}, ${game}, ${season}, ${n}, ${n})
+          ON CONFLICT (subject_id, game_key, season_id) DO UPDATE SET games = EXCLUDED.games, wins = EXCLUDED.wins`;
+      }
+    };
+
+    it('is never listed or sold for coins, even when switched on', async () => {
+      expect((await storeService.listProducts()).items.map((p) => p.slug)).not.toContain('zm_cel_cornerflag');
+      const me = await newUser({ coins: 50_000 });
+      await db.sql`UPDATE store_products SET is_active = true WHERE slug = 'zm_cel_cornerflag'`;
+      try {
+        await expect(buy(me, 'zm_cel_cornerflag')).rejects.toMatchObject({ statusCode: 409, code: 'earn_only' });
+      } finally {
+        await db.sql`UPDATE store_products SET is_active = false WHERE slug = 'zm_cel_cornerflag'`;
+      }
+      expect(await coins(me)).toBe(50_000);
+      expect(await owns(me, 'zm_cel_cornerflag')).toBe(false);
+    });
+
+    it('shows the path and the viewer\'s wins across every ranked game: 37 / 100', async () => {
+      const anon = await earnItem(null, 'zm_cel_cornerflag');
+      expect(anon).toMatchObject({ slot: 'celebration', itemId: 'cornerflag', rarity: 'legendary', acquire: 'earn', season: 3, path: { source: 'ranked_wins', wins: 100, season: 3, target: 100 }, progress: null });
+      const me = await newUser();
+      await wins(me, 'user', [['tenable', 20], ['zone_match', 17]]);
+      expect((await earnItem(me, 'zm_cel_cornerflag'))?.progress).toEqual({ current: 37, target: 100 });
+      expect(await owns(me, 'zm_cel_cornerflag')).toBe(false);
+    });
+
+    it('is granted at the 100th win, once (receipt per season), never to a computer player', async () => {
+      const season = await season3();
+      const me = await newUser();
+      await wins(me, 'user', [['tenable', 60], ['minuto', 39]]);
+      expect(await db.sql.begin((tx) => grantItemsForRankedWinsInTx(tx, me, season))).toEqual([]);
+      await wins(me, 'user', [['minuto', 40]]);
+      expect(await db.sql.begin((tx) => grantItemsForRankedWinsInTx(tx, me, season))).toEqual(['zm_cel_cornerflag']);
+      expect(await db.sql.begin((tx) => grantItemsForRankedWinsInTx(tx, me, season))).toEqual([]);
+      expect((await receipts(me)).filter((r) => r.slug === 'zm_cel_cornerflag')).toEqual([{ slug: 'zm_cel_cornerflag', source_ref: 'ranked_wins:s3' }]);
+      expect(await owns(me, 'zm_cel_cornerflag')).toBe(true);
+      expect((await earnItem(me, 'zm_cel_cornerflag'))?.owned).toBe(true);
+
+      const bot = await newUser();
+      await wins(bot, 'bot', [['tenable', 150]]);
+      expect(await db.sql.begin((tx) => grantItemsForRankedWinsInTx(tx, bot, season))).toEqual([]);
+      expect(await owns(bot, 'zm_cel_cornerflag')).toBe(false);
+    });
+
+    it('the Earn row hands it over to a member who reached 100 before the hook ran', async () => {
+      const me = await newUser();
+      await wins(me, 'user', [['pistas', 100]]);
+      const { granted } = await listEarnItems(me);
+      expect(granted).toContain('zm_cel_cornerflag');
+      expect(await owns(me, 'zm_cel_cornerflag')).toBe(true);
+    });
   });
 
   it('bucketShare: < 0.1 %, one decimal under 1 %, whole numbers above; no members → none', () => {

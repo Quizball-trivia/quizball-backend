@@ -339,7 +339,7 @@ const configSchema = z.object({
    * grants are written, nothing is shown; 'on' = everything. Legacy achievements and event awards are untouched in every state.
    */
   /**
-   * Season 3 profile: the Collection (what a player owns, shown on every profile), the Showcase, play-time stats (hours
+   * Season 3 profile: the Collection (the catalogue with what a player owns, on every profile), play-time stats (hours
    * per game) and the per-member visibility of both. Off = none of their endpoints answer and the profile is today's.
    */
   SEASON3_PROFILE_ENABLED: z

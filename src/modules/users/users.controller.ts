@@ -1,5 +1,5 @@
 import { publicBadgesFor } from '../badges/badges.compose.js';
-import { cabinetHiddenFrom } from '../profile-items/profile-showcase.service.js';
+import { cabinetHiddenFrom } from '../profile-items/profile-collection.service.js';
 import { assertCapability } from './capabilities.js';
 import type { Request, Response } from 'express';
 import { usersService } from './users.service.js';

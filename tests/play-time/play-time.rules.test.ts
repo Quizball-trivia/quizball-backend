@@ -24,6 +24,8 @@ describe('play time rules v1', () => {
     expect(capFor('quiz_match')).toBe(462_000);
     expect(capFor('buscaminas')).toBe(314_000);
     expect(capFor('daily_challenges')).toBe(10 * 60_000);
+    expect(capFor('weekend_league')).toBe(686_000);
+    expect(canonicalPlayGame('weekend_league')).toBe('weekend_league');
     expect(capFor('name_chain')).toBe(DEFAULT_CAP_MS);
     expect(playedMs(play({ endMs: T0 + 30 * 60_000 }))).toBe(178_000);
     expect(playedMs(play({ game: 'name_chain', endMs: T0 + 45 * 60_000 }))).toBe(DEFAULT_CAP_MS);

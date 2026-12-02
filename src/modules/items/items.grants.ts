@@ -111,3 +111,47 @@ export async function grantItemsForBadgeInTx(q: Q, userId: string, grant: { id: 
     return [];
   }
 }
+
+/** An account's ranked wins in season `n`: every ranked game together, people and computer opponents alike. */
+export async function rankedWinsInSeason(q: Q, userId: string, n: number): Promise<number> {
+  const [row] = await db(q)<Array<{ wins: number }>>`
+    SELECT COALESCE(SUM(r.wins), 0)::int AS wins
+    FROM game_ratings r JOIN seasons s ON s.id = r.season_id
+    WHERE r.subject_id = ${userId} AND r.subject_kind = 'user' AND s.number = ${n}`;
+  return row?.wins ?? 0;
+}
+
+/** The receipt of a season's ranked-wins item: one per member, item and season. */
+export const rankedWinsRef = (season: number): string => `ranked_wins:s${season}`;
+
+/**
+ * Called by the rank settlement after an account's ranked win is saved, in its transaction: grants every item whose
+ * ranked-wins goal for that season the account has now reached. A savepoint, like the badge hook: a failure here never
+ * takes the settlement down (the Earn row's read hands the item over later). Accounts only; computer players never.
+ */
+export async function grantItemsForRankedWinsInTx(q: Q, userId: string, seasonId: number): Promise<string[]> {
+  if (!config.SEASON3_ITEMS_ENABLED) return [];
+  const work = async (w: Q) => {
+    const products = (await earnProducts(w)).filter((p) => p.earn.source === 'ranked_wins');
+    if (products.length === 0) return [];
+    const [season] = await db(w)<Array<{ number: number }>>`SELECT number FROM seasons WHERE id = ${seasonId}`;
+    if (!season) return [];
+    const mine = products.filter((p) => p.earn.source === 'ranked_wins' && p.earn.season === season.number);
+    if (mine.length === 0) return [];
+    const wins = await rankedWinsInSeason(w, userId, season.number);
+    const granted: string[] = [];
+    for (const product of mine) {
+      if (product.earn.source !== 'ranked_wins' || wins < product.earn.wins) continue;
+      if (await grantEarnedItemInTx(w, userId, product.id, rankedWinsRef(season.number))) granted.push(product.slug);
+    }
+    return granted;
+  };
+  const tx = q as TransactionSql;
+  if (typeof tx.savepoint !== 'function') return work(q);
+  try {
+    return (await tx.savepoint((sp) => work(sp as unknown as Q))) as string[];
+  } catch (error) {
+    logger.warn({ err: error, userId, seasonId }, 'Earned items not granted with the ranked win');
+    return [];
+  }
+}

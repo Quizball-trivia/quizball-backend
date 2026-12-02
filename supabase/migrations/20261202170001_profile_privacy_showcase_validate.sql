@@ -2,4 +2,3 @@
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE public.user_profile_loadouts VALIDATE CONSTRAINT user_profile_loadouts_collection_visibility_check;
 ALTER TABLE public.user_profile_loadouts VALIDATE CONSTRAINT user_profile_loadouts_stats_visibility_check;
-ALTER TABLE public.user_profile_loadouts VALIDATE CONSTRAINT user_profile_loadouts_showcase_check;

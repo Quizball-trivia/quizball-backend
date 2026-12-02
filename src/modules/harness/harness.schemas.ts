@@ -24,6 +24,8 @@ export const EDITABLE_POLICIES = {
   'days.pistas.store': z.boolean(),
   'days.ultimo.ahead': z.number().int().min(0).max(90),
   'days.ultimo.store': z.boolean(),
+  'days.minuto.ahead': z.number().int().min(0).max(90),
+  'days.minuto.store': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),
@@ -229,3 +231,6 @@ export type SetEngTaskBody = z.infer<typeof setEngTaskBodySchema>;
 // ── day builder ──
 
 export const dayGameParamSchema = z.object({ game: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/) });
+export const dayRoundParamSchema = dayGameParamSchema.extend({ id: z.string().uuid() });
+/** The round as the person saw it (status: blocked[].version / released[].version): a request for an older one is refused. */
+export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[a-f0-9]{32}$/) });

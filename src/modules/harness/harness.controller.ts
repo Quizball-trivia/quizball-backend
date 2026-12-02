@@ -81,6 +81,14 @@ export const harnessController = {
   async buildDays(req: Request, res: Response): Promise<void> {
     res.status(202).json(await harnessService.buildDays((req.validated.params as { game: string }).game, userId(req)));
   },
+  async releaseDayRound(req: Request, res: Response): Promise<void> {
+    const { game, id } = req.validated.params as { game: string; id: string };
+    res.json(await harnessService.releaseDayRound(game, id, (req.validated.body as { version: string }).version, userId(req)));
+  },
+  async restoreDayRound(req: Request, res: Response): Promise<void> {
+    const { game, id } = req.validated.params as { game: string; id: string };
+    res.json(await harnessService.restoreDayRound(game, id, (req.validated.body as { version: string }).version, userId(req)));
+  },
   /** What players wrote to us, with the Feedback Reader's recap. */
   async feedback(_req: Request, res: Response): Promise<void> {
     res.json(await harnessService.feedback());

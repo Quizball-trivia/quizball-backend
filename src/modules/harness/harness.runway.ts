@@ -66,10 +66,11 @@ export function runwayRow(game: { key: string; label: string; lastAllowed: strin
   return { key: game.key, label: game.label, storedThrough, calendarEnds, endsOn, daysLeft, limitedBy };
 }
 
-export async function dailyRunway(now: Date = new Date()): Promise<RunwayRow[]> {
+/** `db`: a transaction to read in (the Day Builder checks the runway again under its lock). */
+export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql): Promise<RunwayRow[]> {
   const today = releaseDay(now);
   const present = new Set(
-    (await sql<Array<{ table_name: string }>>`
+    (await db<Array<{ table_name: string }>>`
       SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY(${DAILY_GAMES.map((g) => g.table)})`).map((r) => r.table_name),
   );
   const games = DAILY_GAMES.filter((g) => present.has(g.table));
@@ -81,7 +82,7 @@ export async function dailyRunway(now: Date = new Date()): Promise<RunwayRow[]> 
     const parts = games.map(
       (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date) d WHERE day = $1::date + (rn - 1)::int) AS last`,
     );
-    for (const r of await sql.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
+    for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }
   return DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today)).sort((a, b) => a.daysLeft - b.daysLeft || a.label.localeCompare(b.label));
 }

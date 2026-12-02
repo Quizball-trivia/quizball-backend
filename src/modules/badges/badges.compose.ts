@@ -278,9 +278,9 @@ export async function cabinetFor(userId: string): Promise<Cabinet> {
 }
 
 /** Earned badges only, for anyone's profile (the target rule is checked by the caller). */
-export async function publicBadgesFor(userId: string): Promise<{ badges: BadgeSummary[]; tier: { grade: number; count: number } }> {
+export async function publicBadgesFor(userId: string, read?: EarnedRecords): Promise<{ badges: BadgeSummary[]; tier: { grade: number; count: number } }> {
   if (!badgesVisible()) return { badges: [], tier: { grade: 0, count: 0 } };
-  const records = await earnedRecords(userId);
+  const records = read ?? await earnedRecords(userId);
   const badges: BadgeSummary[] = [
     ...[...records.legacy.keys()].map((id) => ({ ref: `legacy:${id}`, badge: id, family: 'classics' as const, grade: 0, params: {} })),
     ...records.events.flatMap((e) => summarize({ kind: 'event', user_id: userId, ref: e.id, a: e.event_slug, b: null, n: e.place, until: null }) ?? []),

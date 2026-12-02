@@ -5,6 +5,7 @@ import express, { type Express } from 'express';
 import { requestIdMiddleware, errorHandler } from '../../src/http/middleware/index.js';
 import '../setup.js';
 
+vi.mock('../../src/modules/hq/hq.main-numbers.js', () => ({ hqMainNumbers: { get: vi.fn() } }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({
   assertValidCron: vi.fn(),
   assertValidTimezone: vi.fn(),
@@ -206,6 +207,11 @@ describe('admin HQ routes', () => {
       const ph = await request(app).get('/api/v1/admin/hq/analytics/posthog?days=7');
       expect(ph.body).toEqual({ connected: false });
       expect(analyticsSvc.posthog).toHaveBeenCalledWith(7);
+      const { hqMainNumbers } = await import('../../src/modules/hq/hq.main-numbers.js');
+      (hqMainNumbers.get as Mock).mockResolvedValue({ registered: 12 });
+      const main = await request(app).get('/api/v1/admin/hq/analytics/main');
+      expect(main.status).toBe(200);
+      expect(main.body).toEqual({ registered: 12 });
     });
   });
 

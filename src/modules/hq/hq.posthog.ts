@@ -117,10 +117,50 @@ export async function runHogQL(s: PosthogSettings, query: string, fetchImpl: Fet
 const n = (v: unknown) => (typeof v === 'number' ? v : Number(v ?? 0) || 0);
 const str = (v: unknown, fallback: string) => (v === null || v === undefined || v === '' ? fallback : String(v));
 
+const EVER_CACHE_MS = 60 * 60_000;
+const EVER_KEEP_MS = 24 * 60 * 60_000;
+let ever: { at: number; value: { total: number; since: string | null } } | null = null;
+
+/**
+ * Unique visitors over everything PostHog holds, with the first day it has. Null when PostHog is not connected or
+ * has no pageviews; when it fails, the last good count is kept for a day (so the number does not jump to a
+ * shorter history and back), else null.
+ */
+export async function fetchPosthogVisitorsEver(
+  opts: { settings?: PosthogSettings | null; fetchImpl?: Fetch; now?: () => number } = {}
+): Promise<{ total: number; since: string | null } | null> {
+  const settings =
+    opts.settings !== undefined
+      ? opts.settings
+      : posthogSettings({ ...config, NEXT_PUBLIC_POSTHOG_HOST: process.env.NEXT_PUBLIC_POSTHOG_HOST, POSTHOG_HOST: process.env.POSTHOG_HOST });
+  if (!settings) return null;
+  const now = opts.now ?? Date.now;
+  if (ever && now() - ever.at < EVER_CACHE_MS) return ever.value;
+  try {
+    const rows = await runHogQL(
+      settings,
+      `SELECT count(DISTINCT person_id) AS visitors, toString(toDate(toTimeZone(min(timestamp), '${TZ}'))) AS first_day
+         FROM events WHERE event = '${FUNNEL_EVENTS.visit}'`,
+      opts.fetchImpl ?? fetch,
+      30_000
+    );
+    const total = n(rows[0]?.[0]);
+    if (total <= 0) return null;
+    const day = str(rows[0]?.[1], '');
+    ever = { at: now(), value: { total, since: /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null } };
+    return ever.value;
+  } catch (err) {
+    const message = err instanceof PosthogQueryError ? err.message : 'PostHog query failed';
+    logger.warn({ status: err instanceof PosthogQueryError ? err.status : null, message }, 'hq: posthog visitors ever failed');
+    return ever && now() - ever.at < EVER_KEEP_MS ? ever.value : null;
+  }
+}
+
 const cache = new Map<number, { at: number; value: PosthogAnalytics }>();
 
 export function clearPosthogCache(): void {
   cache.clear();
+  ever = null;
 }
 
 export async function fetchPosthogAnalytics(

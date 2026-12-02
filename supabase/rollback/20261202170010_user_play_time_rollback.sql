@@ -1,0 +1,4 @@
+-- Rollback for 20261202170010_user_play_time.sql. Only after the backend that reads the tables is rolled back. Derived
+-- data only (rebuilt from the game tables), nothing is lost.
+-- DROP TABLE IF EXISTS public.user_play_time_state;
+-- DROP TABLE IF EXISTS public.user_play_time;

@@ -119,7 +119,7 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
       completion: rules.completion,
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day, now, extra),
     },
-    { calendar: darts501Calendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'darts501_daily', good: (s) => s.end === 'checkout', played: (s) => s.d.length > 0 }, calendar: darts501Calendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   const decode = (row: BoardRow): LeaderboardEntry => ({ ...row, ...fromRankScore(row.score, row.darts) });

@@ -2,12 +2,14 @@ import { createLeaderboardCache } from '../daily/leaderboard-cache.js';
 import { randomUUID } from 'node:crypto';
 import { NotFoundError, type AppError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
-import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from './buscaminas.constants.js';
+import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, dailyRoundsFor } from './buscaminas.constants.js';
 import { createContentStore, type ContentIndex, type IndexedDay } from './buscaminas.content.js';
 import { boardDay, dayEndsAt, isArchiveDay, isPlayableDay, rankedDay } from './buscaminas.days.js';
 import { contentChanged, dayOver, notYourRun, signInForToday, staleState } from './buscaminas.errors.js';
 import { buscaminasRepo, type BuscaminasRepo } from './buscaminas.repo.js';
 import * as rules from './buscaminas.rules.js';
+import { recordFinishSafely } from '../rewards/rewards.service.js';
+import { recordGuestFinishSafely } from '../rewards/rewards.guest.js';
 import type { BuscaminasRunRow, LeaderboardEntry, Player, PublicBoard, PublicRunState, RunState } from './buscaminas.types.js';
 
 export interface RunResponse {
@@ -160,6 +162,21 @@ export function createBuscaminasService(deps: BuscaminasDeps) {
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion, closesAt: dayEndsAt(row.day),
       });
       if (!saved) throw await rejectedWrite(tx, row.day, row.content_version);
+      // Season 3 rewards: the move that ends a member's live daily run is a server-verified finish.
+      if (completion && !row.completed_at && saved.completed_at && !saved.user_id && saved.guest_id) {
+        await recordGuestFinishSafely(tx, {
+          guestId: saved.guest_id, source: 'buscaminas', ref: saved.id, game: 'buscaminas', kind: 'game', trayOnly: true,
+          finishedAt: saved.completed_at, startedAt: saved.created_at ?? null,
+          good: completion.perfects >= Math.ceil(dailyRoundsFor(row.day) * 0.7),
+        });
+      }
+      if (completion && !row.completed_at && saved.completed_at && saved.ranked && saved.user_id) {
+        await recordFinishSafely(tx, {
+          userId: saved.user_id, source: 'buscaminas', ref: saved.id, game: 'buscaminas', kind: 'game',
+          finishedAt: saved.completed_at, startedAt: saved.created_at ?? null, 
+          good: completion.perfects >= Math.ceil(dailyRoundsFor(row.day) * 0.7),
+        });
+      }
       return { response: { ...(await respond(saved, day, tx)), ...out.extra }, boarded: saved.ranked && saved.done && !row.done };
     });
     // Only the move that ends the daily run changes the board; extended rounds never do.

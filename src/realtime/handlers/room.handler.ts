@@ -1,13 +1,16 @@
+import { MAX_DECLARED } from '../client-games.js';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { allowDuelOperation, type DuelOperation } from '../services/duel-rate-limit.service.js';
 import { roomRealtimeService } from '../services/room-realtime.service.js';
+import { onlineQueueService } from '../services/online-queue.service.js';
 
 const matchId = z.string().uuid();
 const locale = z.string().max(8).optional();
 /** The room games this client can draw. */
-const games = z.array(z.string().max(32)).max(16).optional();
+// (The same bound as the handshake's declaration: a list one entry longer than this refuses every room event.)
+const games = z.array(z.string().max(32)).max(MAX_DECLARED).optional();
 const readySchema = z.object({ matchId, locale, games });
 const resyncSchema = z.object({ matchId, locale, games });
 const commandSchema = z.object({ matchId, commandId: z.string().uuid(), command: z.unknown() }) as z.ZodType<{ matchId: string; commandId: string; command: unknown }>;
@@ -41,5 +44,10 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
   on('room:resync', resyncSchema, 'sync', (data) => roomRealtimeService.handleResync(io, socket, data));
   on('room:leave', leaveSchema, 'command', (data) => roomRealtimeService.handleLeave(io, socket, data));
   on('room:report', reportSchema, 'report', (data) => roomRealtimeService.handleReport(socket, data));
+  on('room:search_start', z.object({ game: z.string().max(32), searchId: z.string().uuid(), locale }), 'command', (data) => onlineQueueService.handleStart(io, socket, data));
+  on('room:search_cancel', z.object({ searchId: z.string().uuid().nullable() }), 'command', (data) => onlineQueueService.handleCancel(io, socket, data));
+  on('room:search_sync', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => onlineQueueService.handleSync(io, socket));
+  on('rank:me_get', z.object({ game: z.string().max(32) }), 'sync', (data) => onlineQueueService.handleMeGet(socket, data));
+  on('rank:result_get', z.object({ source: z.literal('room'), matchId }), 'sync', (data) => onlineQueueService.handleResultGet(socket, data));
   on('room:pointer', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => roomRealtimeService.handlePointer(socket));
 }

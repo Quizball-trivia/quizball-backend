@@ -75,7 +75,27 @@ export interface TenableState extends RoomEngineState {
   quit: boolean[];
   /** Lives each seat gets per list in this match (absent on matches started with 2). */
   livesPerList?: number;
+  /** Per seat: turns it has had, and those it answered in (absent on matches started before this was counted). Never in a view. */
+  turnsHad?: number[];
+  turnsTried?: number[];
 }
+
+/** One more turn for `seat`, tried or not. Counted only in a match that started with the counters (a ranked table). */
+const countTurn = (s: TenableState, seat: number, tried: boolean): Pick<TenableState, 'turnsHad' | 'turnsTried'> | Record<string, never> => (s.turnsHad && s.turnsTried ? {
+  turnsHad: s.turnsHad.map((n, i) => (i === seat ? n + 1 : n)),
+  turnsTried: s.turnsTried.map((n, i) => (i === seat && tried ? n + 1 : n)),
+} : {});
+
+/** The same match with its per-seat turn counters switched on (ranked tables: the payout's participation rule reads them). */
+export const withTurnCounters = (s: TenableState): TenableState => ({ ...s, turnsHad: s.status.map(() => 0), turnsTried: s.status.map(() => 0) });
+
+/** How much each seat really played: turns had and answered in, and whether it found anything. */
+export const participationOf = (s: TenableState): Array<{ attempted: number; total: number | null; scored: boolean }> =>
+  s.status.map((_, seat) => {
+    // A turn still open when the match ended (the opponent walked out) counts when the seat had sent something in it.
+    const open = (s.phase === 'over' || s.phase === 'cancelled' || s.phase === 'turn') && s.turn === seat && s.attempts > 0 ? 1 : 0;
+    return { attempted: (s.turnsTried?.[seat] ?? 0) + open, total: s.turnsHad ? s.turnsHad[seat] + open : null, scored: s.found[seat] > 0 };
+  });
 
 export type CommandError = 'stale_turn' | 'not_open' | 'not_your_turn' | 'withdrawn' | 'stale_attempt' | 'invalid';
 
@@ -171,7 +191,8 @@ export function tick(s: TenableState, now: number): TenableState {
   if (s.phase === 'intro') return beginList(s, 0, now);
   if (s.phase === 'turn') {
     const seat = s.turn;
-    const lost: TenableState = { ...s, lives: s.lives.map((l, i) => (i === seat ? Math.max(0, l - 1) : l)), last: { epoch: s.epoch, attempt: s.attempts, seat, kind: 'time', text: '', eid: null, slot: null } };
+    // A turn that ran out counts as tried when the seat sent anything in it (a name we did not know, a repeat).
+    const lost: TenableState = { ...s, ...countTurn(s, seat, s.attempts > 0), lives: s.lives.map((l, i) => (i === seat ? Math.max(0, l - 1) : l)), last: { epoch: s.epoch, attempt: s.attempts, seat, kind: 'time', text: '', eid: null, slot: null } };
     return afterMove(lost, seat, now);
   }
   return s.list + 1 >= LISTS ? { ...s, phase: 'over' } : beginList(s, s.list + 1, now);
@@ -231,9 +252,9 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
   if (verdict.kind === 'repeat' || verdict.kind === 'ambiguous' || verdict.kind === 'unknown') return { state: { ...s, attempts: s.attempts + 1, last: feedback } };
   if (verdict.kind === 'right') {
     const claimed = s.claimed.map((by, i) => (i === verdict.slot ? seat : by));
-    return { state: afterMove({ ...s, claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now) };
+    return { state: afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now) };
   }
-  return { state: afterMove({ ...s, lives: s.lives.map((l, i) => (i === seat ? l - 1 : l)), last: feedback }, seat, now) };
+  return { state: afterMove({ ...s, ...countTurn(s, seat, true), lives: s.lives.map((l, i) => (i === seat ? l - 1 : l)), last: feedback }, seat, now) };
 }
 
 /** The table, best first; places are shared on equal points and seats that quit rank below everyone who stayed. */

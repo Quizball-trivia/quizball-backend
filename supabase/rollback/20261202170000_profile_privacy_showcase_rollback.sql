@@ -1,0 +1,4 @@
+-- Rollback for 20261202170000_profile_privacy_showcase.sql. Only after the backend that reads the columns is rolled
+-- back. Drops every member's visibility choice and showcase (everything becomes the default again).
+-- ALTER TABLE public.user_profile_loadouts DROP COLUMN IF EXISTS showcase, DROP COLUMN IF EXISTS stats_visibility,
+--   DROP COLUMN IF EXISTS collection_visibility;

@@ -108,7 +108,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       // Russian- and Greek-letter runs play a different chain: each ranks on its own board.
       boardPartition: (s) => s.al ?? '',
     },
-    { calendar: nameChainCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'name_chain', good: () => false }, calendar: nameChainCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   /** Whether a day has Greek-letter runs, re-read at most once a minute per day (a guest's board needs no run lookup). */

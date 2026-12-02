@@ -7,7 +7,7 @@ import { judge } from '../../../tenable/tenable.identify.js';
 import { tenableGap } from '../../../tenable/tenable.gaps.js';
 import type { RoomEngine } from '../../room.engine.js';
 import {
-  afterOutage, applyCommand, directoryOf, listRevealed, LISTS, seatsChanged, standings, startMatch, tenableCommandSchema, tenablePackSchema, tick, viewOf,
+  afterOutage, applyCommand, directoryOf, listRevealed, LISTS, participationOf, seatsChanged, standings, startMatch, tenableCommandSchema, tenablePackSchema, tick, viewOf,
   type TenableCommand, type TenableContent, type TenableState,
 } from './tenable.engine.js';
 
@@ -41,6 +41,8 @@ export const tenableRoomEngine: RoomEngine<TenableContent, TenableState, Tenable
     const audience = ctx?.unknownLocale ? ['aud:all'] : audienceTags(ctx?.locales ?? []);
     let items = await pick(Object.fromEntries(TIERS.map((t) => [t, 1])), undefined, { audience });
     const missing = TIERS.filter((tier) => !items.some((item) => item.difficulty === tier));
+    // A ranked table is never dealt a list outside its players' languages: no table rather than an unfair one.
+    if (audience && missing.length > 0 && ctx?.ranked) return null;
     if (audience && missing.length > 0) {
       logger.warn({ audience, missing }, 'Tenable room: no list for this room\'s languages; dealt one for any audience');
       items = [...items, ...(await pick(Object.fromEntries(missing.map((t) => [t, 1]))))];
@@ -70,6 +72,8 @@ export const tenableRoomEngine: RoomEngine<TenableContent, TenableState, Tenable
   apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
+  forfeited: (state) => state.quit,
+  participation: (state) => participationOf(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, (TENABLE_LOCALES as readonly string[]).includes(locale) ? locale as TenableLocale : 'en'),
 
   /** The answer `seat` just gave as a content gap, judged against the list it was given on. */

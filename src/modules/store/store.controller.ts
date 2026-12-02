@@ -1,12 +1,17 @@
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
 import { storeService } from './store.service.js';
+import { realMoneyService } from './real-money.service.js';
+import { pricingCountryForRequest } from './price-tier.js';
+import { isSeason3ItemsEnabled } from './game-items.js';
 import type {
   CreateCheckoutBody,
   PurchaseWithCoinsBody,
   DevGrantSelfBody,
   ListStoreTransactionsQuery,
   ManualAdjustmentBody,
+  RealMoneyOffersQuery,
+  RealMoneyPurchaseParams,
   ResetTicketWindowBody,
 } from './store.schemas.js';
 
@@ -18,14 +23,34 @@ export const storeController = {
 
   async createCheckout(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as CreateCheckoutBody;
-    const result = await storeService.createCheckoutSession(req.user!.id, body.productSlug);
+    const result = await storeService.createCheckoutSession(req.user!.id, body.productSlug, {
+      user: req.user!,
+      quoteHash: body.quoteHash,
+      // Only Season 3 prices by country; the legacy checkout makes no country lookup.
+      pricing: isSeason3ItemsEnabled() ? { country: await pricingCountryForRequest(req, req.user!.id), standard: body.tier === 'standard' } : undefined,
+      choice: body.choice ?? null,
+      locale: body.locale,
+    });
     res.json(result);
+  },
+
+  async listRealMoneyOffers(req: Request, res: Response): Promise<void> {
+    const query = req.validated.query as RealMoneyOffersQuery;
+    const country = await pricingCountryForRequest(req, req.user!.id);
+    res.json(await realMoneyService.listOffers(req.user!.id, { country, standard: query.tier === 'standard' }));
+  },
+
+  async getRealMoneyPurchase(req: Request, res: Response): Promise<void> {
+    const params = req.validated.params as RealMoneyPurchaseParams;
+    const purchase = await realMoneyService.getPurchaseStatus(req.user!.id, params.sessionId);
+    const wallet = await storeService.getWallet(req.user!.id);
+    res.json({ ...purchase, wallet });
   },
 
   async purchaseWithCoins(req: Request, res: Response): Promise<void> {
     assertCapability(req.user!, 'wallet');
     const body = req.validated.body as PurchaseWithCoinsBody;
-    const result = await storeService.purchaseWithCoins(req.user!.id, body.productSlug);
+    const result = await storeService.purchaseWithCoins(req.user!.id, body.productSlug, { requestId: body.requestId, maxPrice: body.maxPrice });
     res.json(result);
   },
 

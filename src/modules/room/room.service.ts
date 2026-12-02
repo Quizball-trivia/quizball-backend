@@ -1,15 +1,22 @@
 import { createHash } from 'node:crypto';
 import type { TransactionSql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
-import type { AnyRoomEngine, RoomEngineState, RoomRefusal, RoomSeatChange } from './room.engine.js';
+import type { AnyRoomEngine, RoomEngineState, RoomRefusal, RoomSeatCard, RoomSeatChange } from './room.engine.js';
 import { activeGreekVersion, greekIndex, heldGreekIndex, knownActiveGreekVersion } from '../footballers/footballers.greek.js';
 import { activeRussianVersion, heldRussianIndex, knownActiveRussianVersion, RoomContentUnavailable, russianIndex } from '../footballers/footballers.russian.js';
 import { clientCanPlay, currentRoomEngine, roomEngineFor } from './room.registry.js';
 import { isRoomGameEnabled } from './room.config.js';
 import { roomRepo, type PresenceFence, type RoomMatchRow, type RoomSeatRow } from './room.repo.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { chargeSeat } from './room.charge.js';
+import { consumeSeatItem, restoreCancelledSpends, restoreOrphanedSpends, restoreUnspentItems } from './room.item-spends.js';
+import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
+import { flairForMatch, type Flair } from '../badges/badges.flair.js';
+import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
+import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
+import { onlineStartContext } from '../online/online-start.js';
 import type { GapSeen } from '../content-gaps/content-gaps.buffer.js';
-import { ROOM_LOCALES, RoomError, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus, roomGameSeats } from './room.types.js';
+import { ROOM_GAMES, ROOM_LOCALES, RoomError, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus, roomGameSeats } from './room.types.js';
 
 /** Everyone must say ready within this; whoever did is admitted (2+ needed), the rest wait in the room. */
 export const ROOM_READY_MS = 20_000;
@@ -51,6 +58,9 @@ const stableHash = (value: unknown): string => {
 };
 
 type EngineState = RoomEngineState;
+
+/** Where this replica's badge sweep is (in memory: a restart simply starts over). */
+let badgeSweepCursor: { endedAt: Date; id: string } | null = null;
 
 const ENGINE_UNSUPPORTED = 'engine_unsupported';
 /** For callers nobody is waiting on (a timer, a presence check): another replica owns a match this build cannot run. */
@@ -153,6 +163,12 @@ const effectsOf = (row: RoomMatchRow, seats: RoomSeatRow[], status: RoomStatus, 
   finished: status === 'completed' || status === 'cancelled',
 });
 
+/**
+ * Whether a seat's ready mark counts: judged by the database clock when the seat row was read (`ready_now`). An ordinary
+ * mark is stamped before that read and always counts; one set ahead (a computer seat's) waits for its moment.
+ */
+const isReady = (s: Pick<RoomSeatRow, 'ready_at' | 'ready_now'>): boolean => s.ready_at !== null && s.ready_now !== false;
+
 const admittedSeats = (seats: RoomSeatRow[]) => seats.filter((s) => s.admitted).sort((a, b) => a.seat! - b.seat!);
 
 function resultOf(engine: AnyRoomEngine, state: EngineState, seats: RoomSeatRow[]): RoomResult {
@@ -167,6 +183,17 @@ function resultOf(engine: AnyRoomEngine, state: EngineState, seats: RoomSeatRow[
 
 const cancelledResult = (): RoomResult => ({ reason: 'cancelled', standings: [] });
 
+/**
+ * Ends a match. A cancelled one gives back every item its seats used (Season 3 helplines), in this same transaction,
+ * exactly once; a completed one keeps them.
+ */
+async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'lobby_id'>, data: Parameters<typeof roomRepo.finish>[2]): Promise<void> {
+  await roomRepo.finish(tx, row, data);
+  if (data.status === 'cancelled') await restoreCancelledSpends(tx, row.id);
+  // A rated table (one with an admission) gets its outcome here, in the transaction that ends it; others: nothing.
+  await recordRoomOutcomeTx(tx, row.id, data);
+}
+
 interface Loaded { row: RoomMatchRow; seats: RoomSeatRow[]; content: unknown; engine: AnyRoomEngine }
 
 async function load(tx: TransactionSql, matchId: string): Promise<Loaded | null> {
@@ -180,7 +207,7 @@ async function load(tx: TransactionSql, matchId: string): Promise<Loaded | null>
   const content = await contentOf(tx, row, engine);
   if (content === null) {
     // Content gone (retention or a bug): only a cancel can end it cleanly.
-    if (isLive(row.status)) await roomRepo.finish(tx, row, { status: 'cancelled', state: row.state, result: cancelledResult() });
+    if (isLive(row.status)) await finishMatch(tx, row, { status: 'cancelled', state: row.state, result: cancelledResult() });
     return null;
   }
   let ready: unknown;
@@ -205,7 +232,17 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
   const status = l.engine.terminal(state);
   if (status) {
     contentCache.delete(l.row.id);
-    await roomRepo.finish(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() });
+    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() });
+    if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
+    if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
+    if (status === 'completed' && l.engine.unspent) {
+      const userOf = new Map(admittedSeats(seats).map((s) => [s.seat!, s]));
+      const items = l.engine.unspent(state).flatMap(({ seat, itemId }) => {
+        const owner = userOf.get(seat);
+        return owner && !owner.is_ai ? [{ userId: owner.user_id, itemId }] : [];
+      });
+      if (items.length > 0) await restoreUnspentItems(tx, l.row.id, items);
+    }
     return effectsOf(l.row, seats, status, null);
   }
   const absences = admittedSeats(seats)
@@ -272,12 +309,13 @@ async function advance(tx: TransactionSql, l: Loaded): Promise<{ state: EngineSt
 
 /** Closes the ready gate: ready seats are admitted (2+), the rest leave the match; fewer than 2 = cancelled. */
 async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise<RoomEffects> {
-  const ready = l.seats.filter((s) => s.active && s.ready_at);
-  const allReady = l.seats.filter((s) => s.active).every((s) => s.ready_at);
+  // A seat marked ready ahead of time (a queue table's computer seat: see seatTable) is not ready until then.
+  const ready = l.seats.filter((s) => s.active && isReady(s));
+  const allReady = l.seats.filter((s) => s.active).every(isReady);
   if (!force && !allReady) return effectsOf(l.row, l.seats, 'ready', null);
   // A match made before its game was switched off never starts.
   if (ready.length < 2 || !isRoomGameEnabled(l.row.game)) {
-    await roomRepo.finish(tx, l.row, { status: 'cancelled', state: null, result: cancelledResult() });
+    await finishMatch(tx, l.row, { status: 'cancelled', state: null, result: cancelledResult() });
     return effectsOf(l.row, l.seats, 'cancelled', null);
   }
   const admitted = ready.sort((a, b) => a.slot - b.slot).map((s, seat) => ({ userId: s.user_id, seat }));
@@ -291,7 +329,9 @@ async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise
   const greekVersion = activeGreek && heldGreekIndex(activeGreek) ? activeGreek : null;
   const host = await roomRepo.lobbyHost(tx, l.row.lobby_id);
   const hostSeat = admitted.find((a) => a.userId === host)?.seat ?? null;
-  let state = l.engine.start(admitted.length, l.content, nowMs, { locales: admitted.map((a) => localeOf.get(a.userId)!), russianVersion, greekVersion, hostSeat });
+  // A ranked queue table's computer seat and its pinned strength (from the table's admission; nothing for other matches).
+  const online = await onlineStartContext(tx, l.row.id, admitted);
+  let state = l.engine.start(admitted.length, l.content, nowMs, { locales: admitted.map((a) => localeOf.get(a.userId)!), russianVersion, greekVersion, hostSeat, ...online });
   // What the match froze (its Russian names) is attached before anything reads it.
   l = { ...l, content: await hydrated(l.engine, l.content, state, tx) };
   markHydrated(l.row.id, l.content);
@@ -354,6 +394,10 @@ function seatOf(l: Loaded, userId: string): RoomSeatRow {
   return me;
 }
 
+/** A paid move (engine.charge) debited under the command's transaction: false when the seat can't pay. */
+const chargeFor = (tx: TransactionSql, l: Loaded, me: RoomSeatRow, before: unknown, after: unknown, command: unknown): Promise<boolean> =>
+  chargeSeat(tx, { engine: l.engine, matchId: l.row.id, game: l.row.game, seat: me, before, after, command });
+
 /** A game's gap diagnostics never break a command: a throwing hook is logged and ignored. */
 function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content: unknown, seat: number, command: unknown): GapSeen[] {
   if (!engine.gaps) return [];
@@ -365,14 +409,22 @@ function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content:
   }
 }
 
-function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineState | null, content: unknown, engine: AnyRoomEngine | null, userId: string, localeOverride?: RoomLocale) {
+
+const publicDeadlineIso = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+
+function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineState | null, content: unknown, engine: AnyRoomEngine | null, userId: string, localeOverride?: RoomLocale, cards: Map<string, RoomSeatCard> | null = null, flair: Map<string, Flair> | null = null) {
   const me = seats.find((s) => s.user_id === userId);
   if (!me) return null;
   const locale = localeOverride ?? me.locale;
   const seatView = (s: RoomSeatRow) => ({
     seat: s.seat, slot: s.slot, userId: s.user_id, username: s.nickname ?? 'Jugador', avatarUrl: s.avatar_url,
-    avatarCustomization: s.avatar_customization, isGuest: s.is_guest, ready: s.ready_at !== null, connected: s.connected,
+    // Ready once its time has come (a computer seat of a queue table is marked ready a moment ahead: see seatTable).
+    avatarCustomization: s.avatar_customization, isGuest: s.is_guest, ready: isReady(s), connected: s.connected,
     admitted: s.admitted, active: s.active,
+    // A seat whose card is still being read goes without it (a later snapshot carries it).
+    ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId } : {}),
+    // Season 3 frame + stamp, title and pin 1 (a seat whose flair isn't read yet goes without).
+    ...(flair?.has(s.user_id) ? { flair: flair.get(s.user_id) } : {}),
   });
   const view = state && content !== null && engine && me.admitted ? engine.view(state, content, me.seat!, locale) : null;
   return {
@@ -384,7 +436,8 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     stateVersion: row.state_version,
     status: row.status,
     phaseToken: row.phase_token,
-    phaseDeadlineAt: row.phase_deadline_at?.toISOString() ?? null,
+    // A game with computer seats publishes its own deadline: the scheduler's also holds the bot's next move.
+    phaseDeadlineAt: (state && row.status === 'active' && engine?.publicDeadline ? publicDeadlineIso(engine.publicDeadline(state)) : null) ?? row.phase_deadline_at?.toISOString() ?? null,
     serverNow: row.now.toISOString(),
     me: { userId, admitted: me.admitted, active: me.active, left: me.left_at !== null, seat: me.seat, slot: me.slot, ready: me.ready_at !== null },
     seats: seats.map(seatView),
@@ -398,7 +451,20 @@ export const roomService = {
    * Host start of a ready room (2–6 members). The questions are picked before the transaction; the transaction re-checks
    * the room (exactly these members, all ready, still waiting, same game) and flips it active with the match.
    */
-  async createFromLobby(input: { lobbyId: string; game: RoomGameId; options?: unknown; players: Array<{ userId: string; isGuest: boolean; isBot?: boolean; locale?: string | null }> }): Promise<RoomEffects> {
+  async createFromLobby(input: {
+    lobbyId: string; game: RoomGameId; options?: unknown; players: Array<{ userId: string; isGuest: boolean; isBot?: boolean; locale?: string | null }>;
+    /** The newest engine version every human seat's screen can draw (see RoomDealContext.maxVersion). */
+    maxVersion?: number;
+    /** 'queue': a matchmaking queue started it (stored on the match). */
+    origin?: 'queue';
+    /** Per user id: items picked before a queue search (see RoomDealContext.helplines). */
+    helplines?: Record<string, readonly string[]>;
+    /**
+     * Runs in the transaction that creates the match, after its rows exist (a queue's rated admission: written with the
+     * seating or not at all). A throw rolls the match back.
+     */
+    onCreatedTx?: (tx: TransactionSql, matchId: string) => Promise<void>;
+  }): Promise<RoomEffects> {
     // The kill switch holds here too, so no path into a room (lobby start, matchmaking, bot fallback) can bypass it.
     if (!isRoomGameEnabled(input.game)) throw new RoomError('room_game_disabled', 409);
     // A bot seat (zone match practice) is a seat like any other, but it is no lobby member and never readies itself.
@@ -410,32 +476,41 @@ export const roomService = {
     const locales = [...new Set(humans.flatMap((p) => (p.locale ? [p.locale] : [])))];
     const unknownLocale = humans.some((p) => !p.locale);
     const dealt = await engine.deal(
-      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null),
-      options, input.players.length, { locales, unknownLocale },
+      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null),
+      options, input.players.length, {
+        locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot })),
+        ...(input.maxVersion !== undefined ? { maxVersion: input.maxVersion } : {}),
+        ...(input.helplines ? { helplines: input.helplines } : {}),
+        origin: input.origin ?? null,
+      },
     );
     if (!dealt) throw new RoomError('room_pool_short', 503);
     // Checked before the room is claimed; what is stored is the pack as dealt (an engine may parse it into more).
-    parseContent(engine, dealt.content);
-    const engineVersion = engine.versionFor?.(options) ?? engine.version;
+    const parsedContent = parseContent(engine, dealt.content);
+    const engineVersion = engine.versionForContent?.(parsedContent) ?? engine.versionFor?.(options) ?? engine.version;
     const created = await roomRepo.withTx(async (tx) => {
       // The room must still hold the options this content was dealt for (the host may have changed them meanwhile).
       const claimed = await roomRepo.claimLobby(tx, input.lobbyId, input.game, humans.map((p) => p.userId), input.options ?? null);
       if (!claimed) throw new RoomError('room_changed', 409);
       const created = await roomRepo.insertMatch(tx, {
         game: input.game, engineVersion, lobbyId: input.lobbyId, readyMs: ROOM_READY_MS,
-        itemIds: dealt.itemIds, content: dealt.content, seats: input.players,
+        itemIds: dealt.itemIds, content: dealt.content, seats: input.players, origin: input.origin ?? null,
       });
       for (const bot of input.players.filter((p) => p.isBot)) {
         await roomRepo.markReady(tx, created.id, bot.userId, 'en');
         await roomRepo.markPresent(tx, created.id, bot.userId, 0);
       }
+      if (input.onCreatedTx) await input.onCreatedTx(tx, created.id);
       return {
         matchId: created.id, lobbyId: input.lobbyId, userIds: input.players.map((p) => p.userId), status: 'ready',
         timer: { token: created.phase_token, dueAt: created.phase_deadline_at }, finished: false, engineVersion,
       } satisfies RoomEffects;
     });
+    // The seat cards start loading now, so the first snapshot (the ready gate's) usually has them without waiting.
+    if (engine.seatCards) void engine.seatCards(created.matchId, input.players.map((p) => ({ user_id: p.userId, is_ai: !!p.isBot })), 0).catch(() => {});
     // After the commit, before anyone is told: a "no live seat" read stamped earlier than this cannot know the match.
-    return { ...created, startedAtMs: await roomRepo.dbNowMs() };
+    // The clock read never fails a committed start (its caller would treat the live match as not created).
+    return { ...created, startedAtMs: await roomRepo.dbNowMs().catch(() => Date.now()) };
   },
 
   /** A seat's screen is up. When every seat is, the gate closes early and the match starts. */
@@ -508,7 +583,12 @@ export const roomService = {
       else {
         const nowMs = l.row.now.getTime();
         const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs);
+        const paid = applied.error ? true : await chargeFor(tx, l, me, state, applied.state, parsed.data);
+        // A Season 3 helpline is used up from the seat's items (and the spend recorded) right here, or the move is refused.
+        const owned = applied.error || !paid ? true : await consumeSeatItem(tx, { engine: l.engine, matchId: l.row.id, commandId, seat: me, before: state, after: applied.state, command: parsed.data });
         if (applied.error) result = { ok: false, code: applied.error };
+        else if (!paid) result = { ok: false, code: 'insufficient_coins' };
+        else if (!owned) result = { ok: false, code: 'helpline_not_owned' };
         else {
           seen.gaps = gapsOf(l.engine, state, applied.state, l.content, me.seat!, parsed.data);
           seen.locale = me.locale;
@@ -540,7 +620,7 @@ export const roomService = {
       if (l.row.status === 'ready') {
         const seats = await roomRepo.seats(tx, l.row.id);
         if (seats.filter((s) => s.active).length < 2) {
-          await roomRepo.finish(tx, l.row, { status: 'cancelled', state: null, result: cancelledResult() });
+          await finishMatch(tx, l.row, { status: 'cancelled', state: null, result: cancelledResult() });
           return effectsOf(l.row, seats, 'cancelled', null);
         }
         return closeGate(tx, { ...l, seats }, false);
@@ -603,6 +683,19 @@ export const roomService = {
     }));
   },
 
+  /**
+   * The ready gate looked at again without anyone readying (a computer seat's ready moment has come): the match starts
+   * if every seat is ready now, otherwise nothing changes. Never forces the gate.
+   */
+  async recheckGate(matchId: string): Promise<RoomEffects | null> {
+    await prepare(matchId);
+    return unlessUnsupported(roomRepo.withTx(async (tx) => {
+      const l = await load(tx, matchId);
+      if (!l || l.row.status !== 'ready') return null;
+      return closeGate(tx, { ...l, seats: await roomRepo.seats(tx, l.row.id) }, false);
+    }));
+  },
+
   presenceGeneration(userId: string): Promise<PresenceFence | null> {
     return roomRepo.presenceGeneration(userId);
   },
@@ -646,8 +739,12 @@ export const roomService = {
     const engine = roomEngineFor(row.game, row.engine_version);
     const parsed = state && engine ? await contentOf(undefined, row, engine) : null;
     const content = parsed !== null && engine ? await hydrated(engine, parsed, state) : null;
+    const [cards, flair] = await Promise.all([
+      engine?.seatCards ? engine.seatCards(row.id, seats) : null,
+      flairForMatch(row.id, seats.filter((s) => !s.is_guest).map((s) => s.user_id)),
+    ]);
     for (const userId of recipients) {
-      const snapshot = projectSnapshot(row, seats, state, content, engine, userId, localeOverride);
+      const snapshot = projectSnapshot(row, seats, state, content, engine, userId, localeOverride, cards, flair);
       if (snapshot) snapshots.set(userId, snapshot);
     }
     return snapshots;
@@ -658,7 +755,7 @@ export const roomService = {
       const row = await roomRepo.lockMatch(tx, matchId);
       if (!row || (row.status !== 'ready' && row.status !== 'active')) return null;
       const seats = await roomRepo.seats(tx, row.id);
-      await roomRepo.finish(tx, row, { status: 'cancelled', state: row.state, result: cancelledResult() });
+      await finishMatch(tx, row, { status: 'cancelled', state: row.state, result: cancelledResult() });
       logger.warn({ matchId, status: row.status }, 'Room match cancelled by the age cap');
       return effectsOf(row, seats, 'cancelled', null);
     });
@@ -674,6 +771,42 @@ export const roomService = {
   anyLive: () => roomRepo.anyLive(),
   staleLiveMatches: (limit = 20) => roomRepo.staleLiveMatches(ROOM_MAX_AGE_MS, limit),
   purgeEnded: () => roomRepo.purgeEnded(ROOM_RETENTION_DAYS, 5_000),
+
+  /**
+   * Completed matches whose per-category counts never got written (the write failed in the finishing transaction):
+   * written now, from the stored final state. Idempotent (the receipt), one transaction per match. Returns how many.
+   */
+  async retryCategoryStats(limit = 20): Promise<number> {
+    const games = ROOM_GAMES.filter((game) => currentRoomEngine(game).categoryStats);
+    let done = 0;
+    for (const match of await categoryStatsRepo.unrecorded(games, limit)) {
+      const engine = roomEngineFor(match.game, match.engine_version);
+      if (!engine?.categoryStats) continue;
+      const stats = engine.categoryStats(match.state as EngineState);
+      if (await roomRepo.withTx(async (tx) => recordCategoryStats(tx, match.id, match.game, await roomRepo.seats(tx, match.id), stats))) done += 1;
+    }
+    return done;
+  },
+
+  /** Completed queue matches whose badge evidence was never recorded: recorded now from the stored final state. */
+  async retryBadgeFacts(limit = 20): Promise<number> {
+    await badgeActivationTick();
+    const games = ROOM_GAMES.filter((game) => currentRoomEngine(game).badgeFacts);
+    let done = 0;
+    const batch = await unrecordedBadgeMatches(games, limit, badgeSweepCursor);
+    // A short batch reached the end: the next pass starts over (retrying any that failed).
+    badgeSweepCursor = batch.length < limit ? null : { endedAt: batch[batch.length - 1]!.ended_at, id: batch[batch.length - 1]!.id };
+    for (const match of batch) {
+      const engine = roomEngineFor(match.game as RoomGameId, match.engine_version);
+      const facts = engine?.badgeFacts ? engine.badgeFacts(match.state as EngineState) : null;
+      const recorded = await roomRepo.withTx(async (tx) => recordRoomBadgeFacts(tx, match.id, await roomRepo.seats(tx, match.id), facts));
+      if (recorded !== null) done += 1;
+    }
+    return done;
+  },
+
+  /** Season 3 items of cancelled matches never given back (a replica without the restore cancelled them): given back now. */
+  restoreOrphanedSpends: (limit = 20) => restoreOrphanedSpends((work) => roomRepo.withTx(work), limit),
 
   /** What a seat's refused text was about, for a report; null when there is nothing to report (see RoomEngine.refusal). */
   async refusal(matchId: string, userId: string, round: number, text: string): Promise<(RoomRefusal & { game: RoomGameId }) | null> {

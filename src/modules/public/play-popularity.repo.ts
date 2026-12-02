@@ -8,7 +8,7 @@ export interface PlayPopularityRow { game: string; players_7d: number; players_3
 /**
  * Distinct real players of each Play-page game in the last 7 and 3 days. A player is a member who is not a bot,
  * a seeded account or deleted, or a guest session; "played" is one finished daily challenge, one run of a daily
- * game or one round of a coin game. Distinct people per game is the one unit these tables share: some keep one
+ * game, one round of a coin game, or one Quiz Match / Tic Tac Toe / Auction match (`match`, `mini-football-grid`, `auction`). Distinct people per game is the one unit these tables share: some keep one
  * row per player and day, others a row per round.
  */
 export const playPopularityRepo = {
@@ -40,6 +40,11 @@ export const playPopularityRepo = {
           UNION ALL SELECT 'free-kicks', user_id, NULL, created_at FROM free_kicks_rounds WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'road-to-goal', user_id, NULL, created_at FROM road_to_goal_rounds WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'squad-spin', user_id, NULL, created_at FROM squad_spin_rounds WHERE created_at > now() - interval '7 days'
+          UNION ALL SELECT CASE m.game_variant WHEN 'football_grid' THEN 'mini-football-grid' WHEN 'auction' THEN 'auction' ELSE 'match' END,
+                           mp.user_id, NULL, m.started_at
+            FROM matches m JOIN match_players mp ON mp.match_id = m.id
+           WHERE m.started_at > now() - interval '7 days' AND NOT m.is_dev
+             AND m.game_variant IN ('ranked_sim', 'friendly_possession', 'football_grid', 'auction')
         ), linked AS (
           -- A guest who later signed in is counted as that member, not as a second player.
           SELECT p.game, COALESCE(p.user_id, g.linked_user_id) AS user_id, p.guest_id, p.at

@@ -21,6 +21,19 @@ interface CreatePurchaseInput {
   productId: string;
   amountCents: number;
   currency: string;
+  /** Purchase intent (coin purchases): unique per user; a retry with it replays this purchase. */
+  requestId?: string | null;
+  requestSlug?: string | null;
+}
+
+export interface PurchaseReceiptRow {
+  purchase_id: string;
+  request_id: string;
+  request_slug: string | null;
+  amount_cents: number;
+  product_slug: string;
+  product_type: StoreProductRow['type'];
+  inventory_delta: Json | null;
 }
 
 export interface TransactionLogInput {
@@ -206,22 +219,121 @@ export const storeRepo = {
     tx: TransactionSql,
     data: CreatePurchaseInput
   ): Promise<StorePurchaseRow> {
+    // Without an intent the insert names only the original columns, so legacy purchases don't depend on the
+    // request_id migration (20261127200000) having run.
+    if (!data.requestId) {
+      const [row] = await tx.unsafe<StorePurchaseRow[]>(
+        `
+        INSERT INTO store_purchases (user_id, product_id, amount_cents, currency, status, fulfilled_at)
+        VALUES ($1, $2, $3, $4, 'completed', NOW())
+        RETURNING *
+        `,
+        [data.userId, data.productId, data.amountCents, data.currency]
+      );
+      return row;
+    }
     const [row] = await tx.unsafe<StorePurchaseRow[]>(
       `
       INSERT INTO store_purchases (
-        user_id,
-        product_id,
-        amount_cents,
-        currency,
-        status,
-        fulfilled_at
+        user_id, product_id, amount_cents, currency, status, fulfilled_at, request_id, request_slug
       )
-      VALUES ($1, $2, $3, $4, 'completed', NOW())
+      VALUES ($1, $2, $3, $4, 'completed', NOW(), $5, $6)
       RETURNING *
       `,
-      [data.userId, data.productId, data.amountCents, data.currency]
+      [data.userId, data.productId, data.amountCents, data.currency, data.requestId, data.requestSlug ?? null]
     );
     return row;
+  },
+
+  /** The completed coin purchase made with this intent id (and what it granted), if any. */
+  async findPurchaseReceiptInTx(
+    tx: TransactionSql,
+    userId: string,
+    requestId: string
+  ): Promise<PurchaseReceiptRow | null> {
+    const [row] = await tx.unsafe<PurchaseReceiptRow[]>(
+      `
+      SELECT
+        sp.id AS purchase_id,
+        sp.request_id,
+        sp.request_slug,
+        sp.amount_cents,
+        product.slug AS product_slug,
+        product.type AS product_type,
+        (
+          -- insertTransactionLogInTx stores the delta as a JSON string inside jsonb; unwrap either shape.
+          SELECT CASE WHEN jsonb_typeof(l.inventory_delta) = 'string'
+            THEN (l.inventory_delta #>> '{}')::jsonb ELSE l.inventory_delta END
+          FROM store_transaction_logs l
+          WHERE l.purchase_id = sp.id
+            AND l.event_type = 'fulfillment_succeeded'
+          ORDER BY l.created_at ASC
+          LIMIT 1
+        ) AS inventory_delta
+      FROM store_purchases sp
+      JOIN store_products product ON product.id = sp.product_id
+      WHERE sp.user_id = $1
+        AND sp.request_id = $2
+      LIMIT 1
+      `,
+      [userId, requestId]
+    );
+    return row ?? null;
+  },
+
+  async getProductsBySlugsInTx(
+    tx: TransactionSql,
+    slugs: string[],
+    options: { forShare?: boolean } = {}
+  ): Promise<StoreProductRow[]> {
+    if (slugs.length === 0) return [];
+    return tx.unsafe<StoreProductRow[]>(
+      `SELECT * FROM store_products WHERE slug = ANY($1::text[]) ORDER BY id${options.forShare ? ' FOR SHARE' : ''}`,
+      [slugs]
+    );
+  },
+
+  /** product id → quantity owned, for the given products. */
+  async getInventoryQuantitiesInTx(
+    tx: TransactionSql,
+    userId: string,
+    productIds: string[]
+  ): Promise<Map<string, number>> {
+    if (productIds.length === 0) return new Map();
+    const rows = await tx.unsafe<Array<{ product_id: string; quantity: number }>>(
+      `
+      SELECT product_id, quantity
+      FROM user_inventory
+      WHERE user_id = $1
+        AND product_id = ANY($2::uuid[])
+      `,
+      [userId, productIds]
+    );
+    return new Map(rows.map((row) => [row.product_id, row.quantity]));
+  },
+
+  /**
+   * Uses one unit of an inventory item in the caller's transaction: the row is locked, the last unit is DELETEd
+   * (quantity must stay > 0), otherwise decremented. False when the user holds none — nothing changes then.
+   */
+  async consumeInventoryItemInTx(tx: TransactionSql, userId: string, productId: string): Promise<boolean> {
+    const [row] = await tx.unsafe<Array<{ id: string; quantity: number }>>(
+      `
+      SELECT id, quantity
+      FROM user_inventory
+      WHERE user_id = $1
+        AND product_id = $2
+      FOR UPDATE
+      `,
+      [userId, productId]
+    );
+    if (!row) return false;
+    if (row.quantity <= 1) {
+      await tx.unsafe(`DELETE FROM user_inventory WHERE id = $1`, [row.id]);
+    } else {
+      await tx.unsafe(`UPDATE user_inventory SET quantity = quantity - 1 WHERE id = $1`, [row.id]);
+    }
+    return true;
   },
 
   async updatePurchaseStripeCheckoutId(id: string, stripeCheckoutId: string): Promise<void> {

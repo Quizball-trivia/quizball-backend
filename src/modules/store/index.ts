@@ -6,6 +6,8 @@ export { stripe } from './stripe.js';
 export { createStoreWebhookRouter } from './store.webhook.js';
 export {
   createCheckoutBodySchema,
+  realMoneyOffersQuerySchema,
+  realMoneyPurchaseParamsSchema,
   purchaseWithCoinsBodySchema,
   devGrantSelfBodySchema,
   devGrantSelfResponseSchema,

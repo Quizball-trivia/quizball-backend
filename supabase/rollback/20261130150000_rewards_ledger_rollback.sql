@@ -1,0 +1,14 @@
+-- Rollback of 20261130150000_rewards_ledger.sql. Run by hand, with SEASON3_REWARDS_ENABLED off and the backend rolled
+-- back first. Dropping the receipts loses the record of what the rewards paid: export it first.
+-- DROP TRIGGER IF EXISTS trg_rewards_on_account_deleted ON public.users;
+-- DROP FUNCTION IF EXISTS public.rewards_on_account_deleted();
+-- DROP TABLE IF EXISTS public.reward_guest_finishes;
+-- DROP TABLE IF EXISTS public.reward_guest_trays;
+-- DROP TABLE IF EXISTS public.reward_freeze_days;
+-- DROP TABLE IF EXISTS public.reward_activation;
+-- DROP TABLE IF EXISTS public.reward_pending;
+-- DROP TABLE IF EXISTS public.reward_receipts;
+-- DROP TABLE IF EXISTS public.reward_finishes;
+-- DROP TABLE IF EXISTS public.reward_days;
+-- DROP TABLE IF EXISTS public.reward_matchdays;
+-- DROP TABLE IF EXISTS public.reward_profiles;

@@ -5,6 +5,8 @@ import type { TransactionSql } from '../../db/index.js';
 import { dayEndsAt, releaseDay, type DailyCalendar } from './daily.calendar.js';
 import { contentChanged, dayOver, notYourRun, signInForToday, staleState } from './daily.errors.js';
 import type { DailyBoardEntryBase, DailyPlayer, DailyRunRowBase } from './daily.repo.js';
+import { recordFinishSafely } from '../rewards/rewards.service.js';
+import { recordGuestFinishSafely } from '../rewards/rewards.guest.js';
 
 export interface RunResponse<Public> {
   run: { id: string; version: number };
@@ -135,6 +137,11 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     calendar: DailyCalendar; rankedFrom: string; leaderboardTop: number; leaderboardCacheMs: number;
     /** 'database': moves and reads are timed by the database clock (read after the row lock), the same on every replica. */
     clock?: 'app' | 'database';
+    /**
+     * Season 3 rewards: a member's finished run of the live day is a server-verified daily (100, +50 perfect, at most 3
+     * dailies a day) of `game`. `good`: a perfect run; `played`: at least one answer (default: finished by a move, or points).
+     */
+    rewards?: { game: string; source?: string; good(s: State): boolean; played?(s: State): boolean };
   },
 ) {
   type Tx = TransactionSql;
@@ -154,6 +161,30 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
   const nowMs = async (tx?: Tx): Promise<number> =>
     config.clock === 'database' && deps.repo.clock ? deps.repo.clock(tx) : deps.now().getTime();
 
+  /** A run this write finished: a member's live-day run counts for the Season 3 rewards, in the same transaction. */
+  async function rewardFinish(tx: Tx, before: Row, saved: Row, byMove: boolean): Promise<void> {
+    const reward = config.rewards;
+    if (!reward || before.done || !saved.done) return;
+    // A guest plays closed days only: its finished run fills the guest tray (kept until it signs up).
+    if (!saved.user_id && saved.guest_id) {
+      const guestPlayed = reward.played ? reward.played(saved.state) : byMove || (saved.score ?? 0) > 0;
+      await recordGuestFinishSafely(tx, {
+        guestId: saved.guest_id, source: reward.source ?? reward.game, ref: saved.id, game: reward.game, kind: 'daily', trayOnly: true,
+        finishedAt: saved.completed_at ?? new Date(), startedAt: saved.created_at ?? null, good: guestPlayed && reward.good(saved.state), played: guestPlayed,
+      });
+      return;
+    }
+    if (!saved.ranked || !saved.user_id) return;
+    // Played: the game's own rule, else a finish the player's move made (a wrong answer counts), or a clock-settled
+    // finish with points (a run started and left to time out is not a game played).
+    const played = reward.played ? reward.played(saved.state) : byMove || (saved.score ?? 0) > 0;
+    await recordFinishSafely(tx, {
+      userId: saved.user_id, source: reward.source ?? reward.game, ref: saved.id, game: reward.game, kind: 'daily',
+      finishedAt: saved.completed_at ?? new Date(), startedAt: saved.created_at ?? null,
+      good: played && reward.good(saved.state), played, reason: played ? undefined : 'no_answer',
+    });
+  }
+
   /** Writes what the clock already decided (`project`), if anything; the row as it then is. */
   async function recordProjection(tx: Tx, row: Row, at: number): Promise<Row> {
     const projected = rules.project(row.state, at);
@@ -162,6 +193,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     const saved = await deps.repo.saveState(tx, row.id, {
       state: projected, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion: rules.completion(projected),
     }, settledAt != null ? new Date(settledAt) : undefined);
+    if (saved) await rewardFinish(tx, row, saved, false);
     return saved ?? row;
   }
 
@@ -297,6 +329,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion: rules.completion(out.state),
       }, out.settledAt != null ? new Date(out.settledAt) : undefined);
       if (!saved) throw await rejectedWrite(tx, row.day, row.content_version);
+      await rewardFinish(tx, row, saved, true);
       return { ...(await respond(saved, day, at, tx)), ...out.extra } as RunResponse<Public> & Partial<Extra>;
     }));
     settled(response);

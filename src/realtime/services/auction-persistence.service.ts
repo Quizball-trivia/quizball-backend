@@ -1,3 +1,4 @@
+import { recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { trackAuctionMatchCompleted } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
@@ -186,6 +187,15 @@ export async function persistFinishedAuctionMatch(
       const coins = auctionCoinsForPlacement(row.placement);
       await matchesRepo.addCoins(row.userId, coins);
       coinsByUserId[row.userId] = coins;
+
+      // Season 3 rewards: a member's finished queue match counts for Matchday and first-finish pay (own transaction;
+      // never fails the persistence). Friend lobbies don't count.
+      if (awardsAuctionPoints) {
+        await recordFinishOrQueue({
+          userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+          finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.placement === 1,
+        }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'));
+      }
 
       if (!apByUserId) continue;
       const points = auctionPointsForPlacement(row.placement);

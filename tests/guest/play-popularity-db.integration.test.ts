@@ -30,6 +30,9 @@ const FIXTURE = `
   CREATE TABLE guest_sessions (id uuid PRIMARY KEY, token_hash text, linked_user_id uuid);
   CREATE TABLE goal_choreographies (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), slug text, title jsonb, options jsonb,
     players jsonb, steps jsonb, scorer text, match_label text, year integer);
+  CREATE TABLE matches (id uuid PRIMARY KEY, mode text, status text, game_variant text, is_dev boolean NOT NULL DEFAULT false,
+    started_at timestamptz NOT NULL DEFAULT now());
+  CREATE TABLE match_players (match_id uuid, user_id uuid, seat smallint);
   CREATE TABLE daily_challenge_completions (user_id uuid, challenge_type text, completed_at timestamptz NOT NULL DEFAULT now());
   ${SOURCE_TABLES.filter((t) => t !== 'daily_challenge_completions').map((t) => `CREATE TABLE ${t} (
     user_id uuid, guest_id uuid, challenge_type text, created_at timestamptz NOT NULL DEFAULT now(),
@@ -138,6 +141,36 @@ describe.skipIf(!url && !admin)('play popularity on real Postgres', () => {
       expect(delta(before, after, 'conexiones-futboleras')).toEqual({ players_7d: 3, players_3d: 2 });
       expect(delta(before, after, 'football-codenames')).toEqual({ players_7d: 4, players_3d: 2 });
       expect(delta(before, after, 'dato-falso-futbolero')).toEqual({ players_7d: 2, players_3d: 1 });
+    });
+  });
+
+  it('counts Quiz Match, Tic Tac Toe and Auction players from their matches, without bots or dev matches', async () => {
+    await inRollback(async (tx) => {
+      const before = await counts();
+      const match = async (variant: string, mode: string, players: string[], daysAgo: number, dev = false) => {
+        const id = randomUUID();
+        await tx.unsafe(
+          `INSERT INTO matches (id, mode, status, game_variant, is_dev, started_at) VALUES ($1, $2, 'completed', $3, $4, now() - make_interval(days => $5))`,
+          [id, mode, variant, dev, daysAgo],
+        );
+        for (const [seat, user] of players.entries()) {
+          await tx.unsafe('INSERT INTO match_players (match_id, user_id, seat) VALUES ($1, $2, $3)', [id, user, seat + 1]);
+        }
+      };
+      const [a, b, c, d] = [await member(tx), await member(tx), await member(tx), await member(tx)];
+      const bot = await member(tx, { ai: true });
+      await match('ranked_sim', 'ranked', [a, bot], 1);
+      await match('friendly_possession', 'friendly', [a, b], 5);
+      await match('ranked_sim', 'ranked', [c, bot], 9);
+      await match('ranked_sim', 'ranked', [d, bot], 1, true);
+      await match('football_grid', 'friendly', [b, c], 2);
+      await match('auction', 'auction', [a, b, bot], 4);
+      await match('auction', 'auction', [c, d, bot], 0);
+
+      const after = await counts();
+      expect(delta(before, after, 'match')).toEqual({ players_7d: 2, players_3d: 1 });
+      expect(delta(before, after, 'mini-football-grid')).toEqual({ players_7d: 2, players_3d: 2 });
+      expect(delta(before, after, 'auction')).toEqual({ players_7d: 4, players_3d: 2 });
     });
   });
 

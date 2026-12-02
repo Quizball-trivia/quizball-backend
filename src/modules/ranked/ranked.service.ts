@@ -1,3 +1,4 @@
+import { withFlair } from '../badges/badges.flair.js';
 import { logger } from '../../core/logger.js';
 import { deleteJsonCacheKeys, getOrLoadJson } from '../../core/json-cache.js';
 import { GLOBAL_BOARD, type BoardFilter } from '../leaderboards/board-filter.js';
@@ -842,7 +843,7 @@ export const rankedService = {
 
   async getLeaderboard(limit: number, offset: number, filter: BoardFilter = GLOBAL_BOARD) {
     return getOrLoadJson(rankedBoardCacheKey.list(filter, limit, offset), LIVE_LEADERBOARD_CACHE_TTL_SECONDS, () =>
-      rankedRepo.listLeaderboard(limit, offset, filter)
+      rankedRepo.listLeaderboard(limit, offset, filter).then(withFlair)
     );
   },
 

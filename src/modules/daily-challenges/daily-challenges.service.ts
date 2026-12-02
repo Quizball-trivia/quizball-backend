@@ -15,6 +15,7 @@ import { logger } from '../../core/logger.js';
 import { config } from '../../core/config.js';
 import { emailEnabled } from '../../core/email.js';
 import { coinPartsToDisplay } from '../store/coin-amount.js';
+import { isRewardsEnabled } from '../rewards/rewards.service.js';
 import { getLocalizedString, mergeLocalizedAcceptedAnswers } from '../../lib/localization.js';
 import { categoriesRepo } from '../categories/categories.repo.js';
 import {
@@ -98,7 +99,8 @@ function consecutiveDailyStreakDays(completionDays: string[], throughDay: string
 }
 
 function comebackBonusCoins(): number {
-  return config.DAILY_COMEBACK_REWARDS_ENABLED
+  // Season 3: the Matchday streak replaces the daily comeback bonus.
+  return config.DAILY_COMEBACK_REWARDS_ENABLED && !isRewardsEnabled()
     ? config.DAILY_STREAK_BONUS_COINS
     : 0;
 }
@@ -951,7 +953,7 @@ function toListItem(
     title: getDefinitionText(definition.title, locale),
     description: getDefinitionText(definition.description, locale),
     iconToken: definition.iconToken,
-    coinReward: completion?.coins_awarded ?? config.coin_reward,
+    coinReward: completion?.coins_awarded ?? (isRewardsEnabled() ? 0 : config.coin_reward),
     xpReward: config.xp_reward,
     showOnHome: config.show_on_home,
     completedToday: completion != null,
@@ -1117,7 +1119,7 @@ export const dailyChallengesService = {
     return {
       projectedStreakDays: consecutiveDailyStreakDays(projectedDays, today),
       tomorrowBonusCoins: comebackBonusCoins(),
-      rewardEnabled: config.DAILY_COMEBACK_REWARDS_ENABLED,
+      rewardEnabled: config.DAILY_COMEBACK_REWARDS_ENABLED && !isRewardsEnabled(),
       remindersEnabled: config.DAILY_REMINDERS_ENABLED && emailEnabled() && canReceiveReminder,
       reminderScheduled: reminder != null,
       reminderAt: reminder?.remind_at ?? null,
@@ -1238,6 +1240,42 @@ export const dailyChallengesService = {
     }
     const via = sharedClub(from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
+    if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
+    return {
+      status: 'linked' as const,
+      player: toPassChainSessionPlayer(candidate, locale),
+      viaClub: getLocalizedText(via as Json, 'Club', locale),
+      viaKind: via.kind ?? 'club',
+      reachesTarget: Boolean(toTarget),
+      targetClub: toTarget ? getLocalizedText(toTarget as Json, 'Club', locale) : null,
+      targetKind: toTarget ? toTarget.kind ?? 'club' : null,
+    };
+  },
+
+  /** Loads the Pass Chain player universe if this process has none (or it expired). */
+  async warmPassChainUniverse(): Promise<void> {
+    await loadPassChainUniverse();
+  },
+
+  /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
+  async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; text: string }, locale?: string) {
+    const universe = await loadPassChainUniverse();
+    const from = universe.byId.get(input.fromPlayerId);
+    const target = universe.byId.get(input.targetPlayerId);
+    if (!from || !target) throw new NotFoundError('Puzzle not found');
+    const candidate = resolvePassChainPlayer(universe.players, input.text, {
+      links: (row) => row.id !== from.id && sharedClub(from, row) !== null,
+      reaches: (row) => row.id === target.id || sharedClub(row, target) !== null,
+    });
+    const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
+    if (!candidate) {
+      if (passChainGapFresh(input.puzzleId, input.text)) {
+        contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: input.puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict: 'unknown', text: input.text, locale });
+      }
+      return { status: 'unknown' as const, ...none };
+    }
+    const via = sharedClub(from, candidate);
     if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
@@ -1985,7 +2023,9 @@ export const dailyChallengesService = {
     const cappedScore = isCardSetType(challengeType)
       ? reconciledScore
       : clampScoreForCompletion(challengeType, reconciledScore, config.settings);
-    const coinsAwarded = getCoinsAwardedForCompletion(challengeType, cappedScore);
+    // Season 3: client-reported scores pay nothing (the rewards ledger pays verified finishes; these types are not
+    // server-verified yet, so they count for neither Matchday nor first-finish pay).
+    const coinsAwarded = isRewardsEnabled() ? 0 : getCoinsAwardedForCompletion(challengeType, cappedScore);
     const configuredStreakBonus = comebackBonusCoins();
 
     return dailyChallengesRepo.runInTransaction(async (txRepo) => {

@@ -30,6 +30,7 @@ vi.mock('../../src/http/middleware/auth.js', () => ({
     req.identity = { provider: 'test', subject: 'test-sub' };
     next();
   }),
+  optionalAuthMiddleware: vi.fn((_req, _res, next) => next()),
 }));
 
 vi.mock('../../src/http/middleware/require-role.js', () => ({
@@ -89,7 +90,8 @@ describe('Store Routes', () => {
     expect(response.body.url).toContain('checkout.stripe.com');
     expect(storeService.createCheckoutSession).toHaveBeenCalledWith(
       'test-user-id',
-      'coin_pack_550'
+      'coin_pack_550',
+      expect.objectContaining({ quoteHash: undefined, user: expect.objectContaining({ id: 'test-user-id' }) })
     );
   });
 

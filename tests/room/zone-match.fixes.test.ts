@@ -4,10 +4,11 @@ import {
   type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import {
-  IDLE, MCQ_MS, SHOOTOUT_MAX_KICKS, reducer, type MatchState,
+  IDLE, MCQ_MS, reducer, type MatchState,
 } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { seatView } from '../../src/modules/room/games/zone-match/engine/zoneMatch.view.js';
 import { withRandom } from '../../src/modules/room/games/zone-match/engine/zoneMatch.random.js';
+import { SHOOTOUT_MAX_KICKS } from '../../src/modules/room/games/zone-match/engine/zoneMatch.shootout.js';
 
 // Invented content only (the repo is public): made-up categories, questions and numbers.
 const text = (t: string) => ({ en: t });
@@ -47,6 +48,21 @@ describe('idle forfeit (connected seats cannot hold a match open)', () => {
     s = applyCommand(s, content, 1, { type: 'loadout', cards: [] }, 0).state;
     const end = run(s, () => null, 60 * 60 * 1000);
     expect(end.phase).toBe('cancelled');
+    // The screens say why: both idle (no loser), for both seats.
+    expect(end.end).toEqual({ reason: 'idle', loser: null });
+    expect(viewOf(end, content, 0, 'en').cancelReason).toBe('idle');
+    expect(viewOf(end, content, 1, 'en').cancelReason).toBe('idle');
+    expect(viewOf(end, content, 0, 'en').end).toBeNull();
+  });
+
+  it('keeps the generic reason for a match cancelled before the reason was stored, or for another cause', () => {
+    let s = startMatch(2, content, 0);
+    s = applyCommand(s, content, 0, { type: 'loadout', cards: [] }, 0).state;
+    s = applyCommand(s, content, 1, { type: 'loadout', cards: [] }, 0).state;
+    const live = viewOf(s, content, 0, 'en');
+    expect(live.cancelReason).toBeNull();
+    // Stored by an older build: cancelled with no end.
+    expect(viewOf({ ...s, phase: 'cancelled', end: null }, content, 0, 'en').cancelReason).toBe('players');
   });
 
   it('forfeits the one silent seat while the other keeps playing', () => {
@@ -68,7 +84,7 @@ describe('idle forfeit (connected seats cannot hold a match open)', () => {
       return null;
     }, 60 * 60 * 1000);
     expect(end.phase).toBe('over');
-    expect(end.end).toEqual({ reason: 'left', loser: 1 });
+    expect(end.end).toEqual({ reason: 'idle', loser: 1 });
   });
 
   it('does not charge an outage to the idle clock', () => {

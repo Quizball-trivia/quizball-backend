@@ -103,6 +103,16 @@ router.get(
 );
 
 /**
+ * GET /api/v1/users/:userId/badges
+ * A player's earned Season 3 badges (no progress, nothing locked) and cabinet tier.
+ */
+router.get(
+  '/:userId/badges',
+  validate({ params: userIdParamSchema }),
+  usersController.getUserBadges
+);
+
+/**
  * GET /api/v1/users/:userId/achievements
  * Get public achievements for a user.
  */

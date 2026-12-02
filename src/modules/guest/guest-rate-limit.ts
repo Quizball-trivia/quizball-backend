@@ -6,7 +6,7 @@ import { getRedisClient } from '../../realtime/redis.js';
  * fleet. Falls back to a per-process map when Redis is down, same as the
  * Football Grid limiter it mirrors.
  */
-export type GuestOperation = 'socket_admission' | 'lobby_create' | 'principal' | 'bot_match' | 'bot_match_ip';
+export type GuestOperation = 'socket_admission' | 'lobby_create' | 'principal' | 'bot_match' | 'bot_match_ip' | 'rated_search';
 
 const RULES: Record<GuestOperation, { limit: number; windowSec: number }> = {
   /** Handshakes per IP bucket before any identity or geo work. */
@@ -19,6 +19,8 @@ const RULES: Record<GuestOperation, { limit: number; windowSec: number }> = {
   bot_match: { limit: 12, windowSec: 3_600 },
   /** ...and per IP bucket, so a burst of fresh guests cannot drain the shared bot roster. */
   bot_match_ip: { limit: 60, windowSec: 3_600 },
+  /** Ranked searches a single guest may start per hour (each can book a roster bot and move a provisional rank). */
+  rated_search: { limit: 30, windowSec: 3_600 },
 };
 
 const local = new Map<string, { count: number; resetAt: number }>();

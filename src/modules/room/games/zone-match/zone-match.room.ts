@@ -1,11 +1,17 @@
 import { randomInt } from 'node:crypto';
-import type { RoomEngine } from '../../room.engine.js';
+import { logger } from '../../../../core/logger.js';
+import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
+import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, seatsChanged, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneNumericItemSchema,
-  type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
+  afterOutage, applyCommand, badgeFacts, categoryTally, chargeOf, consumeOf, seatsChanged, unspentItems, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneNumericItemSchema,
+  ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
+import { botCategoryStats } from './zone-match.bot.js';
+import { seatCards } from './zone-match.seat-cards.js';
+import { dealLoadouts } from './zone-match.loadouts.js';
+import type { RoomPoolItem } from '../../room.repo.js';
 
-/** Categories dealt into a match (each side gets five; the rest stand in when a category runs dry). */
+/** Categories dealt into a match at random (each side gets five; the rest stand in when a category runs dry). */
 const CATEGORIES = 12;
 /** Usable questions a dealt category must bring: a round uses up to ~4 (duels, a Substitution), the shootout any. */
 const PER_CATEGORY = 10;
@@ -17,6 +23,34 @@ export const ZONE_NUMERICS_WANTED = { easy: 10, medium: 12, hard: 8 };
 /** MCQs asked of the private pool per difficulty: generous room to fill CATEGORIES × PER_CATEGORY after grouping. */
 export const ZONE_MCQS_WANTED = { easy: 150, medium: 150, hard: 150 };
 
+/** The engine version with paid helplines (the server charges them); 1 is the free beta before them. */
+export const ZONE_MATCH_PAID_VERSION = 2;
+/**
+ * The players draft their categories in the match (packs carry `draft`); paid helplines as in 2. (3 was a pre-search
+ * category pick that never left development: its tabs declare `zone_match@3` and have no draft screen.)
+ */
+export const ZONE_MATCH_DRAFT_VERSION = 4;
+/**
+ * Season 3 items (packs carry `loadouts`): each seat plays the helplines it picked and owns, used up from its inventory
+ * (no coins), with its celebration and tifo shown to both; otherwise as 4 (the draft when the pool allows). Dealt only
+ * with SEASON3_ITEMS_ENABLED and when every human seat's screen declares `zone_match@5`.
+ */
+export const ZONE_MATCH_ITEMS_VERSION = 5;
+/**
+ * The targeted draw for every draft category: per category and difficulty. A draftable category has 30+ questions,
+ * so whatever its difficulty mix it brings at least 20 here, unseen ones first.
+ */
+export const ZONE_PICKED_WANTED = { easy: 20, medium: 20, hard: 20 };
+/** Candidates drawn beyond the pool: stand-ins for a category that turns out short (retired since the catalog was read). */
+const DRAFT_SPARES = 4;
+
+type Bucket = { category: ZoneMatchContent['categories'][number]; mcqs: ZoneMcq[] };
+
+/** Never-seen questions first (random among them), then the longest-ago seen. */
+function unseenFirst(mcqs: readonly ZoneMcq[], seenAt: ReadonlyMap<string, number>): ZoneMcq[] {
+  return shuffled(mcqs).sort((a, b) => (seenAt.get(a.id) ?? 0) - (seenAt.get(b.id) ?? 0));
+}
+
 const shuffled = <T>(xs: readonly T[]): T[] => {
   const out = [...xs];
   for (let i = out.length - 1; i > 0; i--) {
@@ -26,9 +60,97 @@ const shuffled = <T>(xs: readonly T[]): T[] => {
   return out;
 };
 
-export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+/** Groups pool rows by their embedded category; each row checked on its own (a bad one is left out, not the deal). */
+function collector() {
+  const byCategory = new Map<string, Bucket>();
+  const seenAt = new Map<string, number>();
+  const add = (item: RoomPoolItem) => {
+    const raw = item.payload as Record<string, unknown> | null;
+    const parsed = zoneMcqPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
+    if (!parsed.success) return;
+    const { category, ...q } = parsed.data;
+    const bucket = byCategory.get(category.id) ?? { category, mcqs: [] };
+    if (bucket.mcqs.some((m) => m.id === q.id)) return;
+    bucket.mcqs.push({ id: q.id, categoryId: category.id, prompt: q.prompt, options: q.options, correctIndex: q.correctIndex });
+    seenAt.set(q.id, item.seen_at ? new Date(item.seen_at).getTime() : 0);
+    byCategory.set(category.id, bucket);
+  };
+  return { byCategory, seenAt, add };
+}
+
+/** The draftable categories (30+ valid questions), from the per-replica catalog; empty when it can't be read. */
+async function draftableIds(): Promise<string[]> {
+  try {
+    // Imported here: the catalog module reads this one's constants.
+    const { zoneCategoryCatalog } = await import('./zone-match.categories.js');
+    const catalog = await zoneCategoryCatalog.get();
+    return catalog.choosable ? catalog.categories.map((c) => c.id) : [];
+  } catch (error) {
+    logger.warn({ err: error }, 'Zone match draft catalog unavailable: dealing at random');
+    return [];
+  }
+}
+
+/**
+ * Each seat's record in the pool's categories: signed-in humans from their stats, a bot believable numbers of its own
+ * (it must look like any player), guests none. A failed read shows no records; it never fails the match.
+ */
+async function seatStats(players: RoomDealContext['players'], pool: readonly string[]): Promise<[Record<string, [number, number]>, Record<string, [number, number]>]> {
+  const seats = [0, 1].map((seat) => players?.[seat] ?? null);
+  const members = seats.flatMap((p) => (p && !p.isBot && !p.isGuest ? [p.userId] : []));
+  let known = new Map<string, Record<string, { answered: number; correct: number }>>();
+  if (members.length > 0) {
+    try {
+      known = await getCategoryStats(members, pool, 'zone_match');
+    } catch (error) {
+      logger.warn({ err: error }, 'Zone match draft stats unavailable');
+    }
+  }
+  const of = (p: (typeof seats)[number]): Record<string, [number, number]> => {
+    if (!p || p.isGuest) return {};
+    if (p.isBot) return botCategoryStats(pool);
+    const rec = known.get(p.userId) ?? {};
+    return Object.fromEntries(pool.flatMap((id) => {
+      const r = rec[id];
+      return r && r.answered > 0 ? [[id, [r.answered, Math.min(r.correct, r.answered)] as [number, number]]] : [];
+    }));
+  };
+  return [of(seats[0]), of(seats[1])];
+}
+
+/** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
+async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): Promise<Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'draft'> | null> {
+  const candidates = shuffled(await draftableIds()).slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
+  if (candidates.length < ZONE_DRAFT_MIN) return null;
+  const { byCategory, seenAt, add } = collector();
+  for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
+  // A candidate retired (or emptied for this audience) since the catalog was read is passed over.
+  const pool = candidates.filter((id) => (byCategory.get(id)?.mcqs.length ?? 0) >= PER_CATEGORY).slice(0, ZONE_DRAFT_POOL);
+  if (pool.length < ZONE_DRAFT_MIN) return null;
+  const bucket = (id: string) => byCategory.get(id)!;
+  return {
+    categories: pool.map((id) => bucket(id).category),
+    // Unseen questions first: players who keep drafting the same categories meet what they haven't seen before repeats.
+    mcqs: pool.flatMap((id) => unseenFirst(bucket(id).mcqs, seenAt).slice(0, PER_CATEGORY)),
+    draft: { pool, stats: await seatStats(ctx?.players, pool) },
+  };
+}
+
+/** Today's random deal: CATEGORIES categories from one random sample of the pool. */
+async function dealRandom(pick: RoomPoolPick): Promise<Pick<ZoneMatchContent, 'categories' | 'mcqs'> | null> {
+  const { byCategory, add } = collector();
+  for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) add(item);
+  const dealt = shuffled([...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY)).slice(0, CATEGORIES);
+  if (dealt.length < CATEGORIES) return null;
+  return { categories: dealt.map((b) => b.category), mcqs: dealt.flatMap((b) => shuffled(b.mcqs).slice(0, PER_CATEGORY)) };
+}
+
+/** What every version shares: the pack, the deal, the clock, the commands. Each version below states its own pricing. */
+const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   game: 'zone_match',
-  version: 1,
+  version: ZONE_MATCH_DRAFT_VERSION,
+  // Items (5) when the pack carries loadouts; else the draft (4); a pool too small to draft deals at random (2).
+  versionForContent: (content) => (content.loadouts ? ZONE_MATCH_ITEMS_VERSION : content.draft ? ZONE_MATCH_DRAFT_VERSION : ZONE_MATCH_PAID_VERSION),
   commandSchema: zoneMatchCommandSchema,
 
   parseContent(raw) {
@@ -41,26 +163,18 @@ export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, Z
   },
 
   /**
-   * Twelve random categories with ten questions each and the number questions, all from the private pool
-   * (room_pool, game zone_match: tag mcq / tag numeric). Ranked content never touches the public questions tables —
-   * those can be enumerated through the questions API, answers included. Null when the pool can't fill a match.
+   * The draft's pool (ZONE_DRAFT_POOL categories, ten questions each, unseen first) with each seat's record in them,
+   * and the number questions — all from the private pool (room_pool, game zone_match: tag mcq / tag numeric). Ranked
+   * content never touches the public questions tables — those can be enumerated through the questions API, answers
+   * included. A pool with too few draftable categories, or a seat whose screen can't draw the draft (ctx.maxVersion),
+   * deals twelve at random, as before the draft (version 2). Null when the pool can't fill a match. With Season 3
+   * items (ctx.maxVersion 5, the server switch on) the pack also carries each seat's loadout (version 5).
    */
-  async deal(pick) {
-    // Each item checked on its own: a bad one is left out, not the whole deal.
-    const byCategory = new Map<string, { category: ZoneMatchContent['categories'][number]; mcqs: ZoneMcq[] }>();
-    for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) {
-      const raw = item.payload as Record<string, unknown> | null;
-      const parsed = zoneMcqPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
-      if (!parsed.success) continue;
-      const { category, ...q } = parsed.data;
-      const bucket = byCategory.get(category.id) ?? { category, mcqs: [] };
-      bucket.mcqs.push({ id: q.id, categoryId: category.id, prompt: q.prompt, options: q.options, correctIndex: q.correctIndex });
-      byCategory.set(category.id, bucket);
-    }
-    const full = shuffled([...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY)).slice(0, CATEGORIES);
-    if (full.length < CATEGORIES) return null;
-    const categories = full.map((b) => b.category);
-    const mcqs = full.flatMap((b) => shuffled(b.mcqs).slice(0, PER_CATEGORY));
+  async deal(pick, _options, _seats, ctx) {
+    // The draft only where every human seat's screen can draw it (an older or Season-3-off tab gets today's deal).
+    const drafts = (ctx?.maxVersion ?? 0) >= ZONE_MATCH_DRAFT_VERSION;
+    const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick));
+    if (!dealt) return null;
     const numerics = (await pick(ZONE_NUMERICS_WANTED, 'numeric')).flatMap((item) => {
       const raw = item.payload as Record<string, unknown> | null;
       const parsed = zoneNumericItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
@@ -68,17 +182,18 @@ export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, Z
       return [{ ...parsed.data, step: parsed.data.step ?? 10 ** -parsed.data.precision }];
     });
     if (numerics.length < 10) return null;
+    const loadouts = await dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION);
     const content = {
       seed: randomInt(0, 0x100000000),
-      categories,
-      mcqs,
-      fallback: shuffled(mcqs.map((q) => q.id)).slice(0, 24),
+      ...(loadouts ? { loadouts } : {}),
+      ...dealt,
+      fallback: shuffled(dealt.mcqs.map((q) => q.id)).slice(0, 24),
       numerics,
       rules: { counters: false, downsides: false, attackerWinsTies: false, energy: false, hiddenLoadouts: false, bicycle: 'comeback' as const },
     };
     const parsed = zoneMatchPackSchema.safeParse(content);
     if (!parsed.success) return null;
-    return { itemIds: [...mcqs.map((q) => q.id), ...numerics.map((n) => n.id)], content: parsed.data };
+    return { itemIds: [...dealt.mcqs.map((q) => q.id), ...numerics.map((n) => n.id)], content: parsed.data };
   },
 
   start: (seats, content, nowMs) => startMatch(seats, content, nowMs),
@@ -86,7 +201,67 @@ export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, Z
   afterOutage: (state, _content, nowMs) => afterOutage(state, nowMs),
   seatsChanged: (state, changes) => seatsChanged(state, changes),
   apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
+  categoryStats: (state) => categoryTally(state),
+  badgeFacts: (state) => badgeFacts(state),
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
-  view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
+  // Who lost by walking out or going silent (a forfeit when the match is rated); a seat that left after full time did not.
+  forfeited: (state) => state.status.map((_, seat) => state.end?.loser === seat),
+  // Questions put to the seat and answered by it, and whether any was right (a match stored before the count: unknown).
+  participation: (state) => state.status.map((_, seat) => {
+    const mine = categoryTally(state).filter((t) => t.seat === seat);
+    const attempted = mine.reduce((n, t) => n + t.answered, 0);
+    return { attempted, total: state.faced === undefined ? null : Math.max(state.faced, attempted), scored: mine.some((t) => t.correct > 0) || standings(state)[seat].points > 0 };
+  }),
+  view: (state, content, seat, locale) => ({ ...viewOf(state, content, seat, locale), helplinesPaid: true, chosenCategories: Boolean(content.draft) }),
+  seatCards: (matchId, seats, waitMs) => seatCards(matchId, seats, waitMs),
+};
+
+/** Version 4 (the draft) — and the coins: every seat holds HELPLINES, each use charged (HELPLINE_COINS). */
+export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchBase,
+  version: ZONE_MATCH_DRAFT_VERSION,
+  charge: (before, after, seat, command) => chargeOf(before, after, seat, command),
+  consume: undefined,
+  unspent: undefined,
+};
+
+/** Matches started under version 2 (paid helplines, random categories) finish as they began; a small pool still deals them. */
+export const zoneMatchPaidV2Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchBase,
+  version: ZONE_MATCH_PAID_VERSION,
+  charge: (before, after, seat, command) => chargeOf(before, after, seat, command),
+  consume: undefined,
+  unspent: undefined,
+};
+
+/**
+ * Version 5 (Season 3 items): no coins — each seat's picked helplines are used up from its inventory (consume), and a
+ * Shuffle Press left waiting at the end is given back (unspent). It is also the dealer for new matches: the pack decides
+ * the version (versionForContent), so with the switch off it still deals 4 or 2, run by those versions' engines.
+ * Existing version-5 matches stay playable whatever the switch says.
+ */
+export const zoneMatchItemsV5Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchBase,
+  version: ZONE_MATCH_ITEMS_VERSION,
+  charge: undefined,
+  consume: (before, after, seat, command) => consumeOf(before, after, seat, command),
+  unspent: (state) => unspentItems(state),
+  view: (state, content, seat, locale) => ({ ...viewOf(state, content, seat, locale), helplinesPaid: false, items: true, chosenCategories: Boolean(content.draft) }),
+};
+
+/**
+ * Matches started under version 1 (before helplines) finish as they began, whichever build runs them: free, with the
+ * loadout pick and each seat's own cards on a round's first question (a stored one still at its pick resumes there).
+ */
+export const zoneMatchFreeV1Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchBase,
+  version: 1,
+  start: (seats, content, nowMs) => startMatch(seats, content, nowMs, 'loadout'),
+  tick: (state, content, nowMs) => tick(state, content, nowMs, 'loadout'),
+  apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs, 'loadout'),
+  charge: undefined,
+  consume: undefined,
+  unspent: undefined,
+  view: (state, content, seat, locale) => ({ ...viewOf(state, content, seat, locale), helplinesPaid: false }),
 };

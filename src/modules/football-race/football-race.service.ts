@@ -44,7 +44,7 @@ export function createFootballRaceService(deps: FootballRaceDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: s.res.length } : null),
       publicState: (s, run, day, _now, extra) => rules.publicState(s, run.day, day?.race ?? null, extra),
     },
-    { calendar: footballRaceCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
+    { rewards: { game: 'football_race', good: (s) => rules.score(s) >= 995, played: (s) => s.res.length > 0 }, calendar: footballRaceCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
   );
 
   return {

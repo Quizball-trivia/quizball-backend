@@ -33,6 +33,7 @@ import type { RankedProfileResponse } from '../ranked/ranked.schemas.js';
 import { friendsRepo } from '../friends/friends.repo.js';
 import { storeRepo } from '../store/store.repo.js';
 import { avatarMetadataSchema } from '../store/store.schemas.js';
+import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { notificationsService } from '../notifications/notifications.service.js';
 import { config } from '../../core/config.js';
 import {
@@ -49,6 +50,7 @@ import { invalidateAffiliationRanks } from '../leaderboards/rank-cache.js';
 import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { guestKitFor, guestNameCandidates } from '../guest/guest-identity.js';
+import { profileItemsService } from '../profile-items/profile-items.service.js';
 
 interface UpdateProfileOptions {
   requesterRole?: string | null;
@@ -275,6 +277,12 @@ async function assertAvatarCustomizationAllowed(
   const inventory = await storeRepo.listInventoryWithProducts(userId);
   const ownedParts = new Set<string>();
   for (const item of inventory) {
+    // Season 3 store frames are profile cosmetics (equipped by the loadout); owned ones also pass an avatar save.
+    if (item.product_type === 'cosmetic' && isSeason3ItemsEnabled()) {
+      const meta = item.product_metadata as { game?: unknown; slot?: unknown; itemId?: unknown } | null;
+      if (meta?.game === 'profile' && meta.slot === 'frame' && typeof meta.itemId === 'string') ownedParts.add(`frame:${meta.itemId}`);
+      continue;
+    }
     if (item.product_type !== 'avatar') continue;
 
     const parsed = avatarMetadataSchema.safeParse(item.product_metadata);
@@ -878,7 +886,8 @@ export const usersService = {
   ): Promise<User> {
     await assertAvatarCustomizationAllowed(id, data.avatarCustomization, options);
 
-    const updateData: Pick<UpdateUserData, keyof typeof data | 'enforceAffiliationLock'> = { ...data };
+    const updateData: Pick<UpdateUserData, keyof typeof data | 'enforceAffiliationLock' | 'keepStoredFrame'> = { ...data };
+    if (data.avatarCustomization && data.avatarCustomization.frame === undefined) updateData.keepStoredFrame = true;
     let nicknameChange: { from: string | null; to: string } | null = null;
     let currentUser: User | null = null;
 
@@ -1038,7 +1047,14 @@ export const usersService = {
       throw new NotFoundError('User not found');
     }
 
-    const [rankedProfile, statsSummary, headToHead, globalRank, countryRank, previousNicknames] =
+    // Extras for the Season 3 profile: a failure shows nothing there instead of failing the whole profile.
+    const soft = <T>(what: string, run: () => Promise<T>): Promise<T | null> =>
+      run().catch((err) => {
+        logger.warn({ err, userId: targetUserId, what }, 'Public profile extra failed (non-fatal)');
+        return null;
+      });
+
+    const [rankedProfile, statsSummary, headToHead, globalRank, countryRank, previousNicknames, cardAnimation, ticTacToeRank, auctionRank, flair] =
       await Promise.all([
         rankedRepo.getProfile(targetUserId),
         statsService.getUserStatsSummary(targetUserId),
@@ -1050,6 +1066,15 @@ export const usersService = {
         // Banned accounts expose no rename history (inactive/pending-deletion
         // users already 404 above).
         isUserBanned(user) ? Promise.resolve([]) : usersRepo.getPublicNicknameHistory(targetUserId),
+        soft('cardAnimation', () => profileItemsService.publicCardAnimation(targetUserId)),
+        // Loaded on use: the board repos build SQL fragments at import time.
+        soft('ticTacToeRank', async () => (await import('../football-grid/football-grid-leaderboard.service.js')).footballGridLeaderboardService.getUserRank(targetUserId)),
+        soft('auctionRank', async () => (await import('../auction/auction-leaderboard.service.js')).auctionLeaderboardService.getUserRank(targetUserId)),
+        soft('flair', async () => {
+          const { badgesVisible } = await import('../badges/badges.definitions.js');
+          if (!isSeason3ItemsEnabled() && !badgesVisible()) return null;
+          return (await import('../badges/badges.flair.js')).profileFlairService.forUser(targetUserId, { pins: 3 });
+        }),
       ]);
 
     return {
@@ -1078,6 +1103,12 @@ export const usersService = {
       headToHead,
       globalRank: globalRank ? { rank: globalRank.rank, total: globalRank.total } : null,
       countryRank: countryRank ? { rank: countryRank.rank, total: countryRank.total } : null,
+      cardAnimation,
+      flair,
+      boards: {
+        ticTacToe: ticTacToeRank ? { rank: ticTacToeRank.rank, total: ticTacToeRank.total, points: ticTacToeRank.ticTacToePoints } : null,
+        auction: auctionRank ? { rank: auctionRank.rank, total: auctionRank.total, points: auctionRank.auctionPoints } : null,
+      },
     };
   },
 

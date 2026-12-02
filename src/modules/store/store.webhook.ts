@@ -3,12 +3,16 @@ import type Stripe from 'stripe';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeService } from './store.service.js';
+import { realMoneyService } from './real-money.service.js';
 
 function getSignatureHeader(header: string | string[] | undefined): string | null {
   if (typeof header === 'string') return header;
   if (Array.isArray(header) && header.length > 0) return header[0];
   return null;
 }
+
+const idOf = (value: string | { id: string } | null | undefined): string | null =>
+  typeof value === 'string' ? value : value?.id ?? null;
 
 export function createStoreWebhookRouter(stripeClient: Stripe) {
   const router = express.Router();
@@ -49,21 +53,64 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
         eventType: event.type,
       });
 
-      if (event.type === 'checkout.session.completed') {
-        const session = event.data.object as Stripe.Checkout.Session;
-        const paymentIntentId = typeof session.payment_intent === 'string'
-          ? session.payment_intent
-          : null;
-
-        try {
-          await storeService.fulfillCheckout(session.id, paymentIntentId);
-          res.status(200).json({ received: true });
-          return;
-        } catch (error) {
-          logger.error({ err: error, eventId: event.id, checkoutId: session.id }, 'Store webhook fulfillment failed');
-          res.status(500).json({ code: 'WEBHOOK_PROCESSING_FAILED' });
-          return;
+      try {
+        switch (event.type) {
+          case 'checkout.session.completed':
+          case 'checkout.session.async_payment_succeeded': {
+            const session = event.data.object as Stripe.Checkout.Session;
+            // Reduced tier: the session only authorized the card; captured here for a reduced-tier card, else voided.
+            if (session.metadata?.tier === 'reduced') {
+              const captured = await realMoneyService.settleReducedTier(event, session);
+              if (captured) await storeService.fulfillCheckout(session.id, captured.paymentIntentId, { id: event.id, type: event.type, session, captured });
+              break;
+            }
+            // A delayed payment method completes the session unpaid; it is fulfilled on async_payment_succeeded.
+            if (session.payment_status === 'unpaid') break;
+            // Season 3: what Stripe actually received is read before the fulfilment transaction (never inside it).
+            const received = session.metadata?.quoteHash ? await realMoneyService.paymentReceived(session) : null;
+            await storeService.fulfillCheckout(session.id, idOf(session.payment_intent), { id: event.id, type: event.type, session, received });
+            break;
+          }
+          case 'checkout.session.expired':
+          case 'checkout.session.async_payment_failed': {
+            const session = event.data.object as Stripe.Checkout.Session;
+            await realMoneyService.closeUnpaidCheckout(event, session);
+            break;
+          }
+          case 'charge.refunded': {
+            const charge = event.data.object as Stripe.Charge;
+            const paymentIntentId = idOf(charge.payment_intent);
+            // A voided authorization (reduced tier, card from a standard-tier country) was never captured or paid.
+            if (!paymentIntentId || charge.captured === false) break;
+            await realMoneyService.reconcileReversals(event, paymentIntentId);
+            break;
+          }
+          // Each refund or dispute event only says "look again": the reconciler reads every refund and dispute of the
+          // payment from Stripe now, so order, repeats and a refund that fails later all end in Stripe's current state.
+          case 'refund.created':
+          case 'refund.updated':
+          case 'refund.failed':
+          case 'charge.refund.updated': {
+            const paymentIntentId = idOf((event.data.object as Stripe.Refund).payment_intent);
+            if (paymentIntentId) await realMoneyService.reconcileReversals(event, paymentIntentId);
+            break;
+          }
+          case 'charge.dispute.created':
+          case 'charge.dispute.updated':
+          case 'charge.dispute.closed':
+          case 'charge.dispute.funds_withdrawn':
+          case 'charge.dispute.funds_reinstated': {
+            const paymentIntentId = idOf((event.data.object as Stripe.Dispute).payment_intent);
+            if (paymentIntentId) await realMoneyService.reconcileReversals(event, paymentIntentId);
+            break;
+          }
+          default:
+            break;
         }
+      } catch (error) {
+        logger.error({ err: error, eventId: event.id, eventType: event.type, checkoutId }, 'Store webhook processing failed');
+        res.status(500).json({ code: 'WEBHOOK_PROCESSING_FAILED' });
+        return;
       }
 
       res.status(200).json({ received: true });

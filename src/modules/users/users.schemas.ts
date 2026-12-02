@@ -1,3 +1,5 @@
+import { flairSchema } from '../badges/badges.schemas.js';
+import type { Flair } from '../badges/badges.flair.js';
 import { z } from 'zod';
 import type { UserStatsSummary, HeadToHeadSummary } from '../stats/stats.service.js';
 import type { RankedUserRankResult } from '../ranked/ranked.types.js';
@@ -165,7 +167,25 @@ export interface PublicProfileData {
   globalRank: Pick<RankedUserRankResult, 'rank' | 'total'> | null;
   countryRank: Pick<RankedUserRankResult, 'rank' | 'total'> | null;
   previousNicknames: Array<{ nickname: string; changedAt: string }>;
+  /** The card animation a viewer sees play (null: switched off, or items off). */
+  cardAnimation?: string | null;
+  /** This player's place on the global Tic Tac Toe / Auction boards (null: not on it). */
+  boards?: { ticTacToe: BoardPlace | null; auction: BoardPlace | null };
+  /** Season 3: frame + stamp, earned title, 3 pinned badges (null: switched off or not loaded). */
+  flair?: Flair | null;
 }
+
+interface BoardPlace {
+  rank: number;
+  total: number;
+  points: number;
+}
+
+const boardPlaceSchema = z.object({
+  rank: z.number().int(),
+  total: z.number().int(),
+  points: z.number().int(),
+});
 
 const rankPositionSchema = z.object({
   rank: z.number().int(),
@@ -192,6 +212,17 @@ export const publicProfileResponseSchema = z.object({
       changedAt: z.string().datetime(),
     })
   ),
+  /** Season 3: the card animation that plays on this profile (null: switched off). */
+  cardAnimation: z.string().nullable().optional(),
+  /** Season 3: places on the global Tic Tac Toe and Auction boards (null: not on that board). */
+  boards: z
+    .object({
+      ticTacToe: boardPlaceSchema.nullable(),
+      auction: boardPlaceSchema.nullable(),
+    })
+    .optional(),
+  /** Season 3: frame + stamp, earned title and 3 pinned badges (null: switched off). */
+  flair: flairSchema.nullable().optional(),
 });
 
 export type PublicProfileResponse = z.infer<typeof publicProfileResponseSchema>;
@@ -229,6 +260,9 @@ export function toPublicProfileResponse(data: PublicProfileData) {
     globalRank: data.globalRank,
     countryRank: data.countryRank,
     previousNicknames: data.previousNicknames,
+    cardAnimation: data.cardAnimation ?? null,
+    boards: data.boards ?? { ticTacToe: null, auction: null },
+    flair: data.flair ?? null,
   };
 }
 

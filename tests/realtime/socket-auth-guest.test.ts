@@ -57,6 +57,16 @@ describe('socketAuthMiddleware — guest tokens', () => {
     expect((socket.data.user as { id: string }).id).toBe('u-guest');
   });
 
+  it('an account connection that carries the browser\'s guest token hands it to account creation (the sign-up binds the guest session); a malformed one is ignored', async () => {
+    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
+    const member = { ...socketFor('member-jwt'), handshake: { ...socketFor('member-jwt').handshake, auth: { token: 'member-jwt', guestToken: GUEST_TOKEN } } };
+    await socketAuthMiddleware(member as never, vi.fn());
+    expect(getOrCreateFromIdentity).toHaveBeenLastCalledWith({ provider: 'supabase', subject: 'sub', claims: {} }, null, { accountCreation: { guestToken: GUEST_TOKEN } });
+    const bad = { ...socketFor('member-jwt'), handshake: { ...socketFor('member-jwt').handshake, auth: { token: 'member-jwt', guestToken: 'not-a-token' } } };
+    await socketAuthMiddleware(bad as never, vi.fn());
+    expect(getOrCreateFromIdentity).toHaveBeenLastCalledWith({ provider: 'supabase', subject: 'sub', claims: {} }, null, undefined);
+  });
+
   it('drain: with provisioning off and reconnect on, an existing guest gets back in and a new one does not', async () => {
     flags.GUEST_LOBBIES_RECONNECT_ENABLED = true;
     getOrCreateGuest.mockResolvedValueOnce({ user: { id: 'u-guest', is_guest: true }, created: false });

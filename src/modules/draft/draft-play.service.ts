@@ -4,6 +4,8 @@ import { rejected, notYourRun, staleState, signInForToday } from '../daily/daily
 import { releaseDay } from '../daily/daily.calendar.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
 import { storeRepo } from '../store/store.repo.js';
+import { isRewardsEnabled, recordFinishSafely } from '../rewards/rewards.service.js';
+import { recordGuestFinishSafely } from '../rewards/rewards.guest.js';
 import { activeRelease, draftPacks } from './draft.content.js';
 import { draftDaily, setupForDay, teamShape, type DraftRunResponse } from './draft-daily.service.js';
 import { draftRepo, type ChallengeRow, type FreeRunRow, type TieRow } from './draft.repo.js';
@@ -59,7 +61,8 @@ async function move(player: DailyPlayer, runId: string, version: number, step: (
     // Good seasons pay in free play too, a few a day: a script playing all night earns nothing more.
     if (completion && !row.done && row.kind === 'free' && player.kind === 'member') {
       const day = releaseDay(new Date());
-      const coinsDue = Math.min(FREE_REWARD_CAP, out.state.result?.coinsEarned ?? 0);
+      // Season 3: Draft coins come from the rewards ledger's first finish instead (switched off here).
+      const coinsDue = isRewardsEnabled() ? 0 : Math.min(FREE_REWARD_CAP, out.state.result?.coinsEarned ?? 0);
       if (coinsDue > 0 && (await draftRepo.rewardedToday(tx, player.userId, day)) < FREE_REWARDED_RUNS_PER_DAY && (await draftRepo.recordAward(tx, { runId, userId: player.userId, day, source: 'free', coins: coinsDue }))) {
         await storeRepo.addCoinsInTx(tx, player.userId, coinsDue);
         earned = coinsDue;
@@ -69,6 +72,23 @@ async function move(player: DailyPlayer, runId: string, version: number, step: (
       state = { ...state, result: { ...state.result, coinsEarned: 0 } };
     }
     const saved = await draftRepo.saveFreeRun(tx, runId, { state, version: row.state_version + 1, done: !!completion, score: completion?.score ?? null, coinsEarned: earned });
+    if (completion && !row.done && row.kind === 'free' && player.kind === 'guest') {
+      const finish = state.result?.season.finish;
+      await recordGuestFinishSafely(tx, {
+        guestId: player.guestId, source: 'draft_free', ref: runId, game: 'draft', kind: 'game',
+        finishedAt: (saved as FreeRunRow & { completed_at?: Date | null }).completed_at ?? new Date(), startedAt: row.created_at,
+        good: finish === 'perfect' || finish === 'champions',
+      });
+    }
+    // Season 3 rewards: a member's own free run (not a shared challenge) is a server-verified Draft finish.
+    if (completion && !row.done && row.kind === 'free' && player.kind === 'member') {
+      const finish = state.result?.season.finish;
+      const finishedAt = (saved as FreeRunRow & { completed_at?: Date | null }).completed_at ?? new Date();
+      await recordFinishSafely(tx, {
+        userId: player.userId, source: 'draft_free', ref: runId, game: 'draft', kind: 'game',
+        finishedAt, startedAt: row.created_at, good: finish === 'perfect' || finish === 'champions',
+      });
+    }
     return respond(ctx, saved);
   });
 }

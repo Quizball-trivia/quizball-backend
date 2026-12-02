@@ -93,8 +93,7 @@ export interface FootballRaceState extends RoomEngineState {
   /** Random draws taken (draft order, clock picks): the next one uses the next counter. */
   draws: number;
   /** Seats that left while the race was still open: they rank below everyone who stayed. */
-  quit: boolean[];
-}
+  quit: boolean[];}
 
 export type CommandError = 'not_open' | 'stale' | 'not_your_turn' | 'withdrawn' | 'taken' | 'already_picked' | 'unknown_stat' | 'stat_used';
 

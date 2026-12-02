@@ -37,6 +37,7 @@ import { auctionStateStore } from '../../modules/auction/auction-state.store.js'
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
+import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
 
 const SESSION_LOCK_TTL_MS = 4000;
 const LOBBY_LOCK_TTL_MS = 4000;
@@ -52,6 +53,8 @@ const GRID_USER_MAP_KEY = 'football_grid:mm:user';
 const GRID_SEARCH_KEY_PREFIX = 'football_grid:mm:search:';
 const ZONE_QUEUE_KEY = 'zone_match:mm:queue';
 const ZONE_USER_MAP_KEY = 'zone_match:mm:user';
+/** The online room queue's player → open search id: a hint the queue keeps (Postgres room_searches is the truth). */
+export const ROOM_QUEUE_USER_MAP_KEY = 'room_queue:mm:user';
 const ZONE_SEARCH_KEY_PREFIX = 'zone_match:mm:search:';
 const SHARED_PAIRING_USER_KEY_PREFIX = 'session:pairing:user:';
 const STALE_ACTIVE_MATCH_MS = 15 * 60 * 1000;
@@ -114,7 +117,7 @@ type ResolveContext = {
   /** The live duel of the user's active duel room: that room's activity, not a `matches` row. */
   activeDuel: LiveDuel | null;
   queueSearchId: string | null;
-  queueKind: 'ranked' | 'auction' | 'grid' | 'zone' | null;
+  queueKind: 'ranked' | 'auction' | 'grid' | 'zone' | 'room' | null;
   queueCount: number;
   waitingLobbies: LobbyWithJoinedAt[];
   activeLobbies: LobbyWithJoinedAt[];
@@ -248,20 +251,23 @@ async function resolveContext(userId: string): Promise<ResolveContext> {
           redis.hGet(AUCTION_USER_MAP_KEY, userId),
           redis.hGet(GRID_USER_MAP_KEY, userId),
           redis.hGet(ZONE_USER_MAP_KEY, userId),
+          redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId),
         ])
-      : Promise.resolve<[string | null, string | null, string | null, string | null]>([null, null, null, null]);
+      : Promise.resolve<[string | null, string | null, string | null, string | null, string | null]>([null, null, null, null, null]);
 
     const [rawActiveMatch, openLobbies, queueSearchIds] = await Promise.all([
       matchesRepo.getActiveMatchForUser(userId),
       lobbiesRepo.listOpenLobbiesForUser(userId),
       queueSearchIdsPromise,
     ]);
-    const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId] = queueSearchIds;
+    const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId, roomSearchHint] = queueSearchIds;
+    const roomSearchId = await liveRoomSearchId(userId, roomSearchHint ?? null);
     const queueEntries = [
       rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
       auctionSearchId ? { kind: 'auction' as const, id: auctionSearchId } : null,
       gridSearchId ? { kind: 'grid' as const, id: gridSearchId } : null,
       zoneSearchId ? { kind: 'zone' as const, id: zoneSearchId } : null,
+      roomSearchId ? { kind: 'room' as const, id: roomSearchId } : null,
     ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
     const queueEntry = queueEntries[0] ?? null;
     const activeMatch = rawActiveMatch && isUserDroppedFromPartyMatch(rawActiveMatch, userId)
@@ -302,8 +308,9 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
           redis.hGet(AUCTION_USER_MAP_KEY, userId),
           redis.hGet(GRID_USER_MAP_KEY, userId),
           redis.hGet(ZONE_USER_MAP_KEY, userId),
+          redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId),
         ])))
-      : Promise.resolve(uniqueUserIds.map(() => [null, null, null, null] as [string | null, string | null, string | null, string | null]));
+      : Promise.resolve(uniqueUserIds.map(() => [null, null, null, null, null] as [string | null, string | null, string | null, string | null, string | null]));
     const [activeMatchesByUserId, openLobbiesByUserId, queueSearchIds] = await Promise.all([
       matchesRepo.getActiveMatchesForUsers(uniqueUserIds),
       lobbiesRepo.listOpenLobbiesForUsers(uniqueUserIds),
@@ -312,6 +319,8 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
     // One read for every active duel room across the batch (none for the usual batch).
     const liveDuels = await resolveLiveDuelsByLobbyId([...openLobbiesByUserId.values()].flat());
 
+    const roomSearchIds = await Promise.all(uniqueUserIds.map((userId, index) => liveRoomSearchId(userId, queueSearchIds[index][4] ?? null)));
+
     return new Map(uniqueUserIds.map((userId, index) => {
       const rawActiveMatch = activeMatchesByUserId.get(userId) ?? null;
       const activeMatch = rawActiveMatch && isUserDroppedFromPartyMatch(rawActiveMatch, userId)
@@ -319,11 +328,13 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
         : rawActiveMatch;
       const openLobbies = openLobbiesByUserId.get(userId) ?? [];
       const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId] = queueSearchIds[index];
+      const roomSearchId = roomSearchIds[index];
       const queueEntries = [
         rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
         auctionSearchId ? { kind: 'auction' as const, id: auctionSearchId } : null,
         gridSearchId ? { kind: 'grid' as const, id: gridSearchId } : null,
         zoneSearchId ? { kind: 'zone' as const, id: zoneSearchId } : null,
+        roomSearchId ? { kind: 'room' as const, id: roomSearchId } : null,
       ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
       const context: ResolveContext = {
         activeMatch,
@@ -900,8 +911,37 @@ async function cancelSimpleQueueSearch(
   });
 }
 
+/**
+ * The online room queue's hint, checked against its Postgres row: a hint whose search is no longer open (it was seated
+ * or ended and the hint was never cleared: a crash between the two) is dropped instead of reading as "in a queue"
+ * for ever. Only runs for a user who has a hint. A failed check keeps the hint (the next read decides).
+ */
+async function liveRoomSearchId(userId: string, hinted: string | null): Promise<string | null> {
+  if (!hinted) return null;
+  try {
+    if (await onlineQueueRepo.isOpen(hinted)) return hinted;
+    const redis = getRedisClient();
+    // Compare and delete in one step: a newer search's hint written meanwhile stays.
+    if (redis?.isOpen) {
+      await redis.eval(`if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0`, { keys: [ROOM_QUEUE_USER_MAP_KEY], arguments: [userId, hinted] });
+    }
+    return null;
+  } catch {
+    return hinted;
+  }
+}
+
+/** The online room queue: its Postgres row first (the truth), then the hint. */
+async function cancelRoomQueueSearch(userId: string): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen || !(await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId))) return;
+  await onlineQueueRepo.cancel(userId, null, 'other_queue');
+  await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
+}
+
 async function cancelAllQueueSearches(userId: string): Promise<void> {
   await Promise.all([
+    cancelRoomQueueSearch(userId),
     cancelRankedQueueSearch(userId),
     cancelSimpleQueueSearch(userId, 'auction'),
     cancelSimpleQueueSearch(userId, 'grid'),
@@ -1142,6 +1182,9 @@ export const userSessionGuardService = {
       await releaseLock(userLockKey, userLock.token);
     }
   },
+
+  /** Another mode is pairing this user right now (its Redis fence). */
+  pairingInFlight: (userId: string): Promise<boolean> => hasAnyPairingInFlight(userId),
 
   async resolveState(userId: string): Promise<SessionStatePayload> {
     const context = await resolveContext(userId);
@@ -1407,7 +1450,7 @@ export const userSessionGuardService = {
   async prepareForQueueJoin(
     io: QuizballServer,
     userId: string,
-    requestedQueue: 'ranked' | 'auction' | 'grid' | 'zone' = 'ranked',
+    requestedQueue: 'ranked' | 'auction' | 'grid' | 'zone' | 'room' = 'ranked',
     options?: {
       preserveWaitingLobbies?: boolean;
       /**

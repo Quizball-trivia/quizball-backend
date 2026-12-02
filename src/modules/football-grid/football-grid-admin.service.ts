@@ -4,6 +4,7 @@ import { normalizeFootballGridAnswer } from './football-grid.answer-resolver.js'
 import { resetFootballGridAliasCache } from './football-grid.service.js';
 import { resetFootballGridTypeaheadCache } from './football-grid-typeahead.controller.js';
 import type { Json } from '../../db/types.js';
+import { settleGridHoldTx } from './football-grid.rank.js';
 import type { FootballGridAdminReportProposal } from './football-grid-admin.schemas.js';
 
 // Must match COIN_DAILY_CAP in football-grid-settlement.service.ts.
@@ -160,6 +161,9 @@ export const footballGridAdminService = {
       if (!event) throw new NotFoundError('Football Grid point event not found');
       if (event.status !== 'held') throw new ConflictError('Only held points can be released');
       if (event.has_reversal) throw new ConflictError('These held points were already denied');
+      // The hold is one decision for the match: ranked coins held on the series' receipt are released with the points.
+      // Before the wallet row is touched: a rank settlement locks the outcome first and the account after it.
+      await settleGridHoldTx(tx, event.match_id, event.user_id, 'released');
       await tx.unsafe(
         `UPDATE users
             SET tic_tac_toe_points = tic_tac_toe_points + $2,
@@ -246,6 +250,7 @@ export const footballGridAdminService = {
           WHERE match_id = $1 AND user_id = $2`,
         [event.match_id, event.user_id],
       );
+      if (event.status === 'held') await settleGridHoldTx(tx, event.match_id, event.user_id, 'refused');
       await tx.unsafe(
         `INSERT INTO football_grid_point_event_audit (
            point_event_id, action, amount, reason, actor_user_id

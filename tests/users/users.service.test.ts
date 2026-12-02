@@ -174,7 +174,7 @@ const MOCK_H2H = {
 };
 
 function ownedAvatarPart(
-  slot: 'skin' | 'jersey' | 'hair' | 'glasses' | 'facialHair' | 'headwear' | 'earwear' | 'frame',
+  slot: 'skin' | 'jersey' | 'hair' | 'glasses' | 'facialHair' | 'headwear' | 'earwear' | 'frame' | 'shorts' | 'socks' | 'boots',
   partId: string,
 ) {
   return {
@@ -375,6 +375,7 @@ describe('usersService.getPublicProfile', () => {
         skin: 'skin_male_white_alt',
         hair: 'hair_ramos',
       },
+      keepStoredFrame: true,
     });
   });
 
@@ -396,6 +397,7 @@ describe('usersService.getPublicProfile', () => {
         skin: 'skin_male_white',
         hair: 'hair_ramos',
       },
+      keepStoredFrame: true,
     });
   });
 
@@ -410,6 +412,28 @@ describe('usersService.getPublicProfile', () => {
     await usersService.updateProfile('user-target-id', { avatarCustomization });
 
     expect(updateMock).toHaveBeenCalledWith('user-target-id', { avatarCustomization });
+  });
+
+  it('lets every player wear the free team shorts, socks and basic boots', async () => {
+    listInventoryWithProductsMock.mockResolvedValue([]);
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const avatarCustomization = { skin: 'skin_male_white', jersey: 'jersey_green', shorts: 'shorts_team', socks: 'socks_team', boots: 'boots_black' };
+
+    await usersService.updateProfile('user-target-id', { avatarCustomization });
+
+    expect(updateMock).toHaveBeenCalledWith('user-target-id', { avatarCustomization, keepStoredFrame: true });
+  });
+
+  it('equips bought boots and rejects boots that are not owned', async () => {
+    listInventoryWithProductsMock.mockResolvedValue([ownedAvatarPart('boots', 'boots_golden_samba')]);
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+
+    await expect(usersService.updateProfile('user-target-id', { avatarCustomization: { boots: 'boots_golden_samba', socks: 'socks_red' } }))
+      .rejects.toMatchObject({ statusCode: 400, details: { missingParts: [{ slot: 'socks', partId: 'socks_red' }] } });
+    await usersService.updateProfile('user-target-id', { avatarCustomization: { boots: 'boots_golden_samba' } });
+
+    expect(updateMock).toHaveBeenCalledTimes(1);
+    expect(updateMock).toHaveBeenCalledWith('user-target-id', { avatarCustomization: { boots: 'boots_golden_samba' }, keepStoredFrame: true });
   });
 
   it('does not accept a frame owned under another slot', async () => {
@@ -448,6 +472,7 @@ describe('usersService.getPublicProfile', () => {
         jersey: 'jersey_milan',
         hair: 'hair_ronaldo_goat',
       },
+      keepStoredFrame: true,
     });
   });
 
@@ -475,6 +500,7 @@ describe('usersService.getPublicProfile', () => {
         jersey: 'jersey_man_united',
         facialHair: 'handlebar',
       },
+      keepStoredFrame: true,
     });
   });
 
@@ -540,8 +566,7 @@ describe('usersService.getPublicProfile', () => {
     });
 
     expect(updateMock).toHaveBeenCalledWith('user-target-id', {
-      avatarCustomization: { hair: 'hair_leopard' },
-    });
+      avatarCustomization: { hair: 'hair_leopard' }, keepStoredFrame: true });
   });
 
   it('preserves an already-equipped paid part in the same slot without inventory', async () => {
@@ -594,6 +619,7 @@ describe('usersService.getPublicProfile', () => {
       avatarCustomization: {
         skin: 'skin_male_dark_alt',
       },
+      keepStoredFrame: true,
     });
   });
 

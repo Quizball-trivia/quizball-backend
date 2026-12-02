@@ -302,6 +302,72 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 Quiz Match items (helplines, packs, cosmetics, bundles): their catalogue entries, purchases, the starter
+   * gift, loadout writes and v5 match creation. Off = today's store; owned items and running v5 matches keep working.
+   */
+  SEASON3_ITEMS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
+   * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
+   */
+  REAL_MONEY_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 ranked 1v1 per game: the games whose ranked queue admits new matches, comma-separated rank keys (e.g.
+   * "tenable"). Empty = no ranked admission anywhere (today's product). Admitted matches finish and settle either way.
+   */
+  SEASON3_RANKED_GAMES: z
+    .string()
+    .default('')
+    .transform((val) => val.split(',').map((game) => game.trim()).filter(Boolean)),
+  /**
+   * Season 3 Matchday and daily rewards: the Matchday calendar and streak, first-finish pay per game and day (one
+   * reward ledger), and with them OFF the legacy daily-challenge score pay, Draft and Guess the Goal coins. Off = today.
+   */
+  SEASON3_REWARDS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 badges, earned titles and stamped-frame stamps: 'off' = nothing is projected and nothing shows; 'shadow' =
+   * grants are written, nothing is shown; 'on' = everything. Legacy achievements and event awards are untouched in every state.
+   */
+  /**
+   * Season 3 profile: the Collection (what a player owns, shown on every profile), the Showcase, play-time stats (hours
+   * per game) and the per-member visibility of both. Off = none of their endpoints answer and the profile is today's.
+   */
+  SEASON3_PROFILE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  SEASON3_BADGES_ENABLED: z
+    .enum(["off", "shadow", "on", ""])
+    .default("off")
+    .transform((val) => (val === "" ? "off" : val)),
+  /**
+   * ISO time of the Season 3 ranked reset: until then the cabinet freezes the legacy Classics a player is shown as unlocked
+   * (their computed inputs change at the reset, so nothing new is frozen after it). Empty = no cutoff yet.
+   */
+  SEASON3_LEGACY_SNAPSHOT_UNTIL: z.string().default(''),
+  /**
+   * Season 3 kill switch for the server-verified classic Daily Challenges (on with SEASON3_REWARDS_ENABLED). Off with the
+   * rewards on: the legacy browser-judged flow, which then pays and counts nothing (as before the verified build).
+   */
+  SEASON3_VERIFIED_DAILIES_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val === "true" || val === "1"),
+  /** The online queue: only people can take the seat for this long, then a bot joins after a random wait up to the max. */
+  ONLINE_HUMAN_ONLY_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
+  ONLINE_BOT_JOIN_MAX_MS: z.coerce.number().int().min(0).max(120_000).default(30_000),
+  /** The league the ranked Football Draft queue plays (one table for everyone; changed per season or week). */
+  ONLINE_DRAFT_LEAGUE: z.string().trim().regex(/^[a-z0-9-]{1,20}$/).default('pl'),
   /** The bot-fallback window is drawn at random per search: a fixed delay reads as scripted (owner feedback 2026-08-26). */
   ZONE_MATCH_BOT_FALLBACK_MIN_MS: z.coerce.number().int().min(1_000).max(120_000).default(10_000),
   ZONE_MATCH_BOT_FALLBACK_MAX_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
@@ -383,6 +449,10 @@ const configSchema = z.object({
   SUPABASE_JWKS_URL: z.string().url().optional(),
   SUPABASE_JWT_ISSUER: z.string().optional(),
   SUPABASE_JWT_AUDIENCE: z.string().optional(),
+  // Local development only (honoured when NODE_ENV=local): tokens from this issuer are checked against this key set,
+  // so a local stack accepts both real sign-ins (the normal path) and invented test players.
+  LOCAL_TEST_AUTH_ISSUER: z.string().url().optional(),
+  LOCAL_TEST_AUTH_JWKS_URL: z.string().url().optional(),
   SUPABASE_JWT_SECRET: z
     .string()
     .min(32, "JWT secret must be at least 32 characters")

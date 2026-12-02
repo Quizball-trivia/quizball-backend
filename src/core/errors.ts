@@ -43,6 +43,24 @@ export const ErrorCode = {
   GGT_GUEST_SESSION_REQUIRED: 'guest_session_required',
   /** The caller's account kind (a guest) cannot do this; the client opens the sign-up dialog. */
   CAPABILITY_REQUIRED: 'CAPABILITY_REQUIRED',
+  /** Store: a one-off item (cosmetic, or every item of a bundle) is already in the inventory. */
+  ALREADY_OWNED: 'already_owned',
+  /** Store: a once-per-account product (the Starter chest) was already bought; a refunded one still counts. */
+  ALREADY_CLAIMED: 'already_claimed',
+  /** Store: this purchase request id was already used for another product. */
+  REQUEST_ID_REUSED: 'request_id_reused',
+  /** Store: a pack/bundle child is missing or off sale, so nothing is sold. */
+  ITEM_UNAVAILABLE: 'item_unavailable',
+  /** Store: an earn-only item (or one sold only inside a cash product) can't be bought for coins. */
+  EARN_ONLY: 'earn_only',
+  /** The server-side feature switch is off (e.g. SEASON3_ITEMS_ENABLED). */
+  FEATURE_DISABLED: 'feature_disabled',
+  /** Store: the game item now costs more than the client's maxPrice (details.price = the current price). */
+  PRICE_CHANGED: 'price_changed',
+  /** A loadout names an item the account doesn't own. */
+  NOT_OWNED: 'not_owned',
+  INVALID_PIN: 'invalid_pin',
+  STAMP_MISMATCH: 'stamp_mismatch',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

@@ -1,0 +1,342 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import type { TransactionSql } from '../../db/index.js';
+import { AppError, ErrorCode } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
+import { storeRepo } from './store.repo.js';
+import { coinPackMetadataSchema } from './store.schemas.js';
+import { parseGameItemMetadata } from './game-items.js';
+import { itemMetaOf } from '../items/items.meta.js';
+import type { StoreProductRow } from './store.types.js';
+import type { PriceTier } from './price-tier.js';
+import type { CheckoutLocale } from './checkout-locales.js';
+
+/**
+ * Season 3 real-money products (Stripe Checkout), Lineup A (owner 2026-12-01): three coin packs (type coin_pack,
+ * metadata.season 3) and two bundles (type chest): the Starter Kit (once per account, a ball picked from 3) and the
+ * Season Set (once per season). Cosmetics and coins only: no helplines, no first-purchase bonus. Every product has a
+ * standard and a reduced USD price (price-tier.ts). Seeded by 20261129120050_store_coin_packs_chests_catalogue.sql.
+ * What a checkout will grant is computed once (the quote), stored on the purchase row and hashed into the Stripe
+ * session, and the webhook grants exactly that.
+ */
+
+export const SEASON3 = 3 as const;
+
+/** A bundle cosmetic the buyer already owns pays this share of its store price, rounded down to 25 (owner 2026-11-29). */
+export const OWNED_CONVERSION_PERCENT = 75;
+
+/** The coin pack whose rate turns a bundle's coin value into "≈ $" (research: $1 ≈ 1,800 coins, the $9.99 pack). */
+export const REFERENCE_PACK_SLUG = 's3_coins_18000';
+
+/** Stripe Checkout's page language for ours (Stripe has no Georgian: it picks from the browser). */
+export const STRIPE_CHECKOUT_LOCALE: Record<CheckoutLocale, 'en' | 'de' | 'el' | 'es' | 'fr' | 'auto' | 'pt-BR' | 'ru' | 'tr'> = {
+  en: 'en', de: 'de', el: 'el', es: 'es', fr: 'fr', ka: 'auto', pt: 'pt-BR', ru: 'ru', tr: 'tr',
+};
+
+/**
+ * Shown above Stripe's pay button (custom_text.submit): paying is the request for immediate delivery and the
+ * acknowledgement that the 14-day withdrawal right ends with it (EU CRD art. 16(m)). Owner 12-01: on Stripe's page,
+ * not as a checkbox in ours. Lawyer to confirm before launch.
+ */
+export const WITHDRAWAL_WAIVER_TEXT: Record<CheckoutLocale, string> = {
+  en: 'By paying, you ask us to deliver your purchase now and you lose your 14-day right of withdrawal once it is delivered.',
+  de: 'Mit der Zahlung verlangst du die sofortige Lieferung und verlierst mit der Lieferung dein 14-tägiges Widerrufsrecht.',
+  el: 'Πληρώνοντας, ζητάς την άμεση παράδοση της αγοράς σου και χάνεις το δικαίωμα υπαναχώρησης 14 ημερών μόλις παραδοθεί.',
+  es: 'Al pagar, pides que te entreguemos la compra ahora y pierdes tu derecho de desistimiento de 14 días una vez entregada.',
+  fr: 'En payant, tu demandes la livraison immédiate de ton achat et tu perds ton droit de rétractation de 14 jours une fois livré.',
+  ka: 'გადახდით ითხოვ შენაძენის ახლავე მიწოდებას და მიწოდების შემდეგ კარგავ უარის თქმის 14-დღიან უფლებას.',
+  pt: 'Ao pagar, você pede a entrega imediata da compra e perde seu direito de arrependimento de 14 dias após a entrega.',
+  ru: 'Оплачивая, ты просишь доставить покупку сразу и теряешь право на отказ в течение 14 дней после её доставки.',
+  tr: 'Ödeme yaparak satın aldığının hemen teslim edilmesini istersin ve teslimattan sonra 14 günlük cayma hakkını kaybedersin.',
+};
+
+export function ownedConversionCoins(price: number): number {
+  return Math.floor((price * OWNED_CONVERSION_PERCENT) / 100 / 25) * 25;
+}
+
+const reducedPriceSchema = z.number().int().min(99);
+const slugSchema = z.string().min(1).max(120);
+
+export const season3CoinPackMetadataSchema = coinPackMetadataSchema.extend({
+  season: z.literal(SEASON3),
+  reducedPriceCents: reducedPriceSchema,
+});
+
+export const chestMetadataSchema = z.object({
+  season: z.literal(SEASON3),
+  chestId: z.string().min(1).max(48).regex(/^[a-z0-9_-]+$/),
+  coins: z.number().int().nonnegative(),
+  reducedPriceCents: reducedPriceSchema,
+  /** 'account': one ever; 'season': one per account per season. A refunded one still counts (store_chest_claims). */
+  limit: z.enum(['account', 'season']).optional(),
+  contents: z.array(z.object({ slug: slugSchema, quantity: z.literal(1) })).max(10),
+  /** The buyer picks exactly one of these at checkout (a choice, never chance). */
+  choice: z.object({ options: z.array(slugSchema).min(2).max(6) }).optional(),
+});
+
+export type Season3CoinPackMetadata = z.infer<typeof season3CoinPackMetadataSchema>;
+export type ChestMetadata = z.infer<typeof chestMetadataSchema>;
+
+const seasonOf = (metadata: unknown): unknown =>
+  metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as { season?: unknown }).season : undefined;
+
+/** A coin pack row that belongs to Season 3 (by its metadata marker, whether or not it parses). */
+export function isSeason3CoinPackRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  return product.type === 'coin_pack' && seasonOf(product.metadata) === SEASON3;
+}
+
+export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  return product.type === 'chest' || isSeason3CoinPackRow(product);
+}
+
+export interface QuoteItem {
+  slug: string;
+  productId: string;
+  type: 'cosmetic';
+  quantity: number;
+  /** The bundle line this grant comes from: its own slug, or 'choice' for the picked option. */
+  from: string;
+  /** Coins if already owned (ownedConversionCoins at quote time): a cosmetic owned by the time the payment lands is paid out at this. */
+  value: number;
+}
+
+export interface QuoteConversion {
+  slug: string;
+  productId: string;
+  /** What the owned cosmetic pays: ownedConversionCoins of its price at quote time. */
+  coins: number;
+}
+
+/** Everything a real-money purchase grants. Field order is fixed: the hash is over JSON.stringify of this shape. */
+export interface RealMoneyQuote {
+  v: 2;
+  kind: 'coin_pack' | 'chest';
+  productSlug: string;
+  productId: string;
+  tier: PriceTier;
+  priceCents: number;
+  currency: string;
+  /** Coins in the product itself. */
+  coins: number;
+  /** The option picked from the bundle's choice, or null. */
+  choice: string | null;
+  items: QuoteItem[];
+  /** Bundle cosmetics the buyer already owns, paid out as coins. */
+  converted: QuoteConversion[];
+  totalCoins: number;
+}
+
+function normalizeQuote(quote: RealMoneyQuote): RealMoneyQuote {
+  return {
+    v: 2,
+    kind: quote.kind,
+    productSlug: quote.productSlug,
+    productId: quote.productId,
+    tier: quote.tier,
+    priceCents: quote.priceCents,
+    currency: quote.currency,
+    coins: quote.coins,
+    choice: quote.choice,
+    items: quote.items.map((item) => ({ slug: item.slug, productId: item.productId, type: item.type, quantity: item.quantity, from: item.from, value: item.value })),
+    converted: quote.converted.map((entry) => ({ slug: entry.slug, productId: entry.productId, coins: entry.coins })),
+    totalCoins: quote.totalCoins,
+  };
+}
+
+export function quoteHash(quote: RealMoneyQuote): string {
+  return createHash('sha256').update(JSON.stringify(normalizeQuote(quote))).digest('hex');
+}
+
+const quoteItemSchema = z.object({
+  slug: z.string(),
+  productId: z.string().uuid(),
+  type: z.literal('cosmetic'),
+  quantity: z.number().int().positive(),
+  from: z.string(),
+  value: z.number().int().nonnegative(),
+});
+
+export const realMoneyQuoteSchema = z.object({
+  v: z.literal(2),
+  kind: z.enum(['coin_pack', 'chest']),
+  productSlug: z.string(),
+  productId: z.string().uuid(),
+  tier: z.enum(['standard', 'reduced']),
+  priceCents: z.number().int().positive(),
+  currency: z.string(),
+  coins: z.number().int().nonnegative(),
+  choice: z.string().nullable(),
+  items: z.array(quoteItemSchema),
+  converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
+  totalCoins: z.number().int().nonnegative(),
+});
+
+/** What the webhook actually granted (a cosmetic bought for coins between the quote and the payment is paid as coins). */
+export interface RealMoneyGrantResult {
+  coins: number;
+  items: Array<{ slug: string; productId: string; type: 'cosmetic'; quantity: number }>;
+  converted: Array<{ slug: string; productId: string; coins: number; late: boolean }>;
+  totalCoins: number;
+  /** A once-only bundle paid again after another purchase was granted it: nothing granted, the charge refunded. */
+  duplicateOf?: string;
+}
+
+export const realMoneyGrantResultSchema = z.object({
+  coins: z.number().int().nonnegative(),
+  items: z.array(quoteItemSchema.omit({ from: true, value: true })),
+  converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive(), late: z.boolean() })),
+  totalCoins: z.number().int().nonnegative(),
+  duplicateOf: z.string().uuid().optional(),
+});
+
+function invalid(product: StoreProductRow, detail: string): AppError {
+  return new AppError('Invalid real-money product', 500, ErrorCode.INTERNAL_ERROR, { slug: product.slug, detail });
+}
+
+function unavailable(product: StoreProductRow, missing: string[]): AppError {
+  return new AppError('This item is not available right now', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug, missing });
+}
+
+export function parseSeason3CoinPack(product: StoreProductRow): Season3CoinPackMetadata {
+  const parsed = season3CoinPackMetadataSchema.safeParse(product.metadata);
+  if (!parsed.success) throw invalid(product, 'coin pack metadata');
+  return parsed.data;
+}
+
+export function parseChest(product: StoreProductRow): ChestMetadata {
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  if (!parsed.success) throw invalid(product, 'bundle metadata');
+  return parsed.data;
+}
+
+/** The store_chest_claims key of a limited bundle, or null: the chest id, per season for a once-per-season one. */
+export function claimKeyOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): string | null {
+  if (product.type !== 'chest') return null;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  if (!parsed.success || !parsed.data.limit) return null;
+  return parsed.data.limit === 'season' ? `${parsed.data.chestId}_s${parsed.data.season}` : parsed.data.chestId;
+}
+
+export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'account' | 'season' | null {
+  if (product.type !== 'chest') return null;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  return parsed.success ? parsed.data.limit ?? null : null;
+}
+
+/** This product's price in a tier (USD cents); the reduced price must sit below the standard one. */
+export function tierPriceCents(product: StoreProductRow, tier: PriceTier): number {
+  if (!Number.isSafeInteger(product.price_cents) || product.price_cents <= 0) throw invalid(product, 'price');
+  if (tier === 'standard') return product.price_cents;
+  const reduced = product.type === 'chest' ? parseChest(product).reducedPriceCents : parseSeason3CoinPack(product).reducedPriceCents;
+  if (reduced >= product.price_cents) throw invalid(product, 'reduced price');
+  return reduced;
+}
+
+function baseQuote(product: StoreProductRow, kind: RealMoneyQuote['kind'], tier: PriceTier, coins: number): RealMoneyQuote {
+  if (product.currency !== 'usd') throw invalid(product, 'currency');
+  return {
+    v: 2,
+    kind,
+    productSlug: product.slug,
+    productId: product.id,
+    tier,
+    priceCents: tierPriceCents(product, tier),
+    currency: product.currency,
+    coins,
+    choice: null,
+    items: [],
+    converted: [],
+    totalCoins: coins,
+  };
+}
+
+export function buildCoinPackQuote(product: StoreProductRow, tier: PriceTier): RealMoneyQuote {
+  return baseQuote(product, 'coin_pack', tier, parseSeason3CoinPack(product).coins);
+}
+
+/**
+ * A bundle's quote for this user now: every content line (and the picked option) must be an active cosmetic; one the
+ * user owns becomes coins at 75% of its current store price. A bundle with a choice needs `choice` to be one of its
+ * options. Read in the caller's transaction (FOR SHARE on the products, so the catalogue can't change underneath).
+ */
+export async function buildChestQuoteInTx(
+  tx: TransactionSql,
+  userId: string | null,
+  product: StoreProductRow,
+  tier: PriceTier,
+  choice: string | null
+): Promise<RealMoneyQuote> {
+  const metadata = parseChest(product);
+  const quote = baseQuote(product, 'chest', tier, metadata.coins);
+  const options = metadata.choice?.options ?? [];
+  if (options.length > 0) {
+    if (!choice || !options.includes(choice)) {
+      throw new AppError('Pick one of the options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug, options });
+    }
+    quote.choice = choice;
+  } else if (choice) {
+    throw new AppError('This product has no options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug });
+  }
+  const lineSlugs = [...metadata.contents.map((line) => line.slug), ...options];
+  if (new Set(lineSlugs).size !== lineSlugs.length) throw invalid(product, 'duplicate content line');
+
+  const rows = await storeRepo.getProductsBySlugsInTx(tx, lineSlugs, { forShare: true });
+  const bySlug = new Map(rows.map((row) => [row.slug, row]));
+  const grantSlugs = [...metadata.contents.map((line) => line.slug), ...(quote.choice ? [quote.choice] : [])];
+  const missing: string[] = [];
+  for (const slug of lineSlugs) {
+    const row = bySlug.get(slug);
+    if (row && row.type !== 'cosmetic') throw invalid(product, `content type ${row.type}`);
+    if (row && !parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `cosmetic ${slug}`);
+    if (row && ownedConversionCoins(row.price_cents) <= 0) throw invalid(product, `cosmetic price ${slug}`);
+    const meta = row ? itemMetaOf(row.metadata) : null;
+    // Earned items are never sold, for coins or cash.
+    if (meta?.acquire === 'earn') {
+      throw new AppError('This contains an item that is earned, not sold', 409, ErrorCode.EARN_ONLY, { slug: product.slug, item: slug });
+    }
+    // An item sold only through one cash product (buyVia, e.g. the Season Set's ball) is never in another one.
+    // An option the buyer didn't pick never blocks the others (the misconfigured line itself is unavailable).
+    if (meta?.buyVia && meta.buyVia !== metadata.chestId) {
+      logger.error({ slug: product.slug, item: slug, buyVia: meta.buyVia }, 'Cash bundle line is sold only through another bundle');
+      if (grantSlugs.includes(slug)) throw unavailable(product, [slug]);
+      continue;
+    }
+    // Only what this quote grants must be on sale; an off-sale option the buyer didn't pick doesn't block it. An item
+    // sold only through this bundle is never listed on its own, so it stays inactive: its own bundle may still grant it.
+    const onSale = row !== undefined && (row.is_active || meta?.buyVia === metadata.chestId);
+    if (!onSale && grantSlugs.includes(slug)) missing.push(slug);
+  }
+  if (missing.length > 0) throw unavailable(product, missing);
+
+  const granted = grantSlugs.map((slug) => bySlug.get(slug)!);
+  const owned = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, granted.map((row) => row.id)) : new Map<string, number>();
+  for (const row of granted) {
+    if (owned.has(row.id)) {
+      quote.converted.push({ slug: row.slug, productId: row.id, coins: ownedConversionCoins(row.price_cents) });
+    } else {
+      quote.items.push({ slug: row.slug, productId: row.id, type: 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug, value: ownedConversionCoins(row.price_cents) });
+    }
+  }
+  quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);
+  return quote;
+}
+
+/** The coin value of a bundle at today's store prices: its coins, its fixed items and the dearest option on offer. */
+export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProductRow, available?: string[]): Promise<number> {
+  const metadata = parseChest(product);
+  const options = (metadata.choice?.options ?? []).filter((slug) => !available || available.includes(slug));
+  const rows = await storeRepo.getProductsBySlugsInTx(tx, [...metadata.contents.map((line) => line.slug), ...options]);
+  const price = new Map(rows.map((row) => [row.slug, row.price_cents]));
+  const choiceValue = options.length > 0 ? Math.max(...options.map((slug) => price.get(slug) ?? 0)) : 0;
+  return metadata.coins + metadata.contents.reduce((sum, line) => sum + (price.get(line.slug) ?? 0), 0) + choiceValue;
+}
+
+/** The Stripe line-item description: exactly what the buyer gets (English, like the existing product names). */
+export function describeQuote(quote: RealMoneyQuote, names: Map<string, string>): string {
+  const fmt = (n: number) => n.toLocaleString('en-US');
+  const parts: string[] = [];
+  if (quote.coins > 0) parts.push(`${fmt(quote.coins)} coins`);
+  for (const item of quote.items) parts.push(names.get(item.slug) ?? item.slug);
+  for (const entry of quote.converted) parts.push(`${names.get(entry.slug) ?? entry.slug}: already owned, +${fmt(entry.coins)} coins instead`);
+  return parts.join(' · ').slice(0, 1000);
+}

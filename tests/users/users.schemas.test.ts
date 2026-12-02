@@ -128,7 +128,20 @@ describe('toPublicProfileResponse', () => {
       headToHead: fullProfile.headToHead,
       globalRank: { rank: 42, total: 500 },
       countryRank: { rank: 5, total: 50 },
+      cardAnimation: null,
+      boards: { ticTacToe: null, auction: null },
+      flair: null,
     });
+  });
+
+  it('passes the Season 3 card animation and board places through', () => {
+    const result = toPublicProfileResponse({
+      ...fullProfile,
+      cardAnimation: 'keepy-ups',
+      boards: { ticTacToe: { rank: 3, total: 40, points: 120 }, auction: null },
+    });
+    expect(result.cardAnimation).toBe('keepy-ups');
+    expect(result.boards).toEqual({ ticTacToe: { rank: 3, total: 40, points: 120 }, auction: null });
   });
 
   it('excludes private fields (email, preferred_language, onboarding_complete)', () => {

@@ -78,6 +78,9 @@ export interface NameChainState extends RoomEngineState {
   oe?: string;
   /** Russian ('cy') or Greek ('gr') letters: every admitted player plays in that language. Absent: Latin letters. */
   al?: 'cy' | 'gr';
+  /** Ranked tables only (the payout's participation rule): per seat, the turns it had and the turns it typed a name in. Absent on friend rooms. */
+  had?: number[];
+  tried?: number[];
 }
 
 export type CommandError = 'stale_turn' | 'not_open' | 'not_your_turn' | 'withdrawn' | 'stale_attempt' | 'invalid';

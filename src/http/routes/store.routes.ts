@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { validate } from '../middleware/validate.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
+import { itemsController } from '../../modules/items/items.controller.js';
 import { requireRole } from '../middleware/require-role.js';
 import { config } from '../../core/config.js';
 import {
   createCheckoutBodySchema,
+  realMoneyOffersQuerySchema,
+  realMoneyPurchaseParamsSchema,
   purchaseWithCoinsBodySchema,
   devGrantSelfBodySchema,
   listStoreTransactionsQuerySchema,
@@ -22,6 +25,12 @@ const router = Router();
 router.get('/products', storeController.listProducts);
 
 /**
+ * GET /api/v1/store/earn
+ * Season 3: the items earned (not bought), with the path; signed in, also your progress. Empty while items are off.
+ */
+router.get('/earn', optionalAuthMiddleware, itemsController.listEarn);
+
+/**
  * POST /api/v1/store/checkout
  * Create Stripe checkout session for selected product.
  */
@@ -30,6 +39,23 @@ router.post(
   authMiddleware,
   validate({ body: createCheckoutBodySchema }),
   storeController.createCheckout
+);
+
+/**
+ * GET /api/v1/store/real-money/offers
+ * Season 3 coin packs and bundles in this request's price tier, with what each gives this account now.
+ */
+router.get('/real-money/offers', authMiddleware, validate({ query: realMoneyOffersQuerySchema }), storeController.listRealMoneyOffers);
+
+/**
+ * GET /api/v1/store/real-money/purchases/:sessionId
+ * The caller's own Season 3 purchase by its Checkout session id (the success page polls it).
+ */
+router.get(
+  '/real-money/purchases/:sessionId',
+  authMiddleware,
+  validate({ params: realMoneyPurchaseParamsSchema }),
+  storeController.getRealMoneyPurchase
 );
 
 /**

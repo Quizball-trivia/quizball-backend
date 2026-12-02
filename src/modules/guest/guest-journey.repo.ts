@@ -3,6 +3,8 @@ import type { TransactionSql } from 'postgres';
 import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
 import { parseClientPlatform, type ClientPlatform } from '../../core/client-platform.js';
+import { claimGuestRankTx } from '../rank/rank.claim.js';
+import { claimGuestTrayTx } from '../rewards/rewards.guest.js';
 
 export function guestTokenHash(value: unknown): string | null {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -49,6 +51,28 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
   await enqueueJourneyEvent(tx, linked, 'link', signup ? 'guest_converted' : 'guest_returning_member_linked', {
     member_id: userId, had_guest_play: Boolean(linked.first_play_at), access_type: 'member',
   });
+  // Season 3: a genuine sign-up takes the guest's provisional ranks with it (a login to an existing account does not).
+  // (An account created minutes ago whose first connection came before the request that carried the guest token is
+  // recorded as a returning member; for the rank it is the sign-up it really is. Whichever way, an account takes ONE
+  // guest record, ever: rank_claims is unique per account and per guest, so a second guest session linking to the
+  // same new account brings nothing.)
+  if (linked.guest_user_id) {
+    // New to ranked: created within a day, and with no rated result of its own yet.
+    // Asked in two steps: a database without the rank layer yet must never see a query that names its tables (the
+    // link itself would fail), and then there is nothing to claim anyway.
+    const [layer] = await tx.unsafe<{ ok: boolean }[]>(`SELECT to_regclass('public.rating_changes') IS NOT NULL AND to_regclass('public.rank_claims') IS NOT NULL AS ok`);
+    if (layer?.ok) {
+      const [fresh] = signup ? [{ ok: true }] : await tx.unsafe<{ ok: boolean }[]>(
+        `SELECT u.created_at > now() - interval '24 hours' AND NOT EXISTS (SELECT 1 FROM rating_changes c WHERE c.rated_user_id = u.id) AS ok
+         FROM users u WHERE u.id = $1`, [userId]);
+      if (fresh?.ok) await claimGuestRankTx(tx, linked.guest_user_id, userId, 'signup');
+    }
+  }
+  // Season 3 rewards: the guest tray (Matchday 1, Debut, coins) goes with a genuine sign-up too, after the rank claim
+  // (the coins share its 3,000 cap). Same "new account" test as the rank claim; never fails the link.
+  const [newAccount] = signup ? [{ ok: true }] : await tx.unsafe<{ ok: boolean }[]>(
+    `SELECT created_at > now() - interval '24 hours' AS ok FROM users WHERE id = $1`, [userId]);
+  if (newAccount?.ok) await claimGuestTrayTx(tx, session.id, userId, linked.guest_user_id ?? null);
   return linked;
 }
 export const guestJourneyRepo = {

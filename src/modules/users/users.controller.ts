@@ -1,3 +1,4 @@
+import { publicBadgesFor } from '../badges/badges.compose.js';
 import { assertCapability } from './capabilities.js';
 import type { Request, Response } from 'express';
 import { usersService } from './users.service.js';
@@ -92,6 +93,14 @@ export const usersController = {
   async getMyAchievements(req: Request, res: Response): Promise<void> {
     const achievements = await achievementsService.listForUser(req.user!.id);
     res.json(toAchievementsResponse(achievements));
+  },
+
+  async getUserBadges(req: Request, res: Response): Promise<void> {
+    const { userId } = req.validated.params as UserIdParam;
+    await usersService.assertPublicUserVisible(userId);
+    const target = await usersRepo.getById(userId);
+    // Banned players and bots show no honours (a persistent bot keeps its legacy record, never on show).
+    res.json(target?.is_banned || target?.is_ai ? { badges: [], tier: { grade: 0, count: 0 } } : await publicBadgesFor(userId));
   },
 
   async getUserAchievements(req: Request, res: Response): Promise<void> {

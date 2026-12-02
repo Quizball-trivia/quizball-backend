@@ -1,6 +1,9 @@
 import type { Request, Response } from 'express';
-import { AuthenticationError } from '../../core/errors.js';
+import { AuthenticationError, ConflictError, NotFoundError } from '../../core/errors.js';
+import { verifiedDailies } from './verified/flag.js';
 import { dailyChallengesService } from './daily-challenges.service.js';
+import { dailyChallengeAttempts, type AttemptAction } from './verified/attempt.service.js';
+import { rulesFor } from './verified/attempt.rules.js';
 import type {
   CompleteDailyChallengeBody,
   DailyChallengeLocaleQuery,
@@ -9,6 +12,17 @@ import type {
   UpdateDailyChallengeConfigBody,
   PassChainLinkBody,
 } from './daily-challenges.schemas.js';
+
+export { verifiedDailies };
+
+/** Under Season 3 a challenge without server rules (FIFA Cards, retired) is not playable: its session carries answers. */
+export function assertVerifiable(challengeType: string): void {
+  if (!rulesFor(challengeType as never)) throw new NotFoundError('Daily challenge not available');
+}
+
+export function attemptRequired(): never {
+  throw new ConflictError('Daily challenge results are recorded by the server', { reason: 'attempt_required' });
+}
 
 function getRequestLocale(req: Request): string | undefined {
   const query = req.validated.query as DailyChallengeLocaleQuery | undefined;
@@ -53,6 +67,11 @@ export const dailyChallengesController = {
 
   async createSession(req: Request, res: Response): Promise<void> {
     const { challengeType } = req.validated.params as DailyChallengeParam;
+    if (verifiedDailies()) {
+      assertVerifiable(challengeType);
+      res.json(await dailyChallengeAttempts.start({ kind: 'member', userId: req.user!.id }, challengeType, getRequestLocale(req)));
+      return;
+    }
     const session = await dailyChallengesService.getChallengeSession(req.user!.id, challengeType, getRequestLocale(req));
     res.json(session);
   },
@@ -69,6 +88,7 @@ export const dailyChallengesController = {
   },
 
   async complete(req: Request, res: Response): Promise<void> {
+    if (verifiedDailies()) attemptRequired();
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const body = req.validated.body as CompleteDailyChallengeBody;
     const result = await dailyChallengesService.completeChallenge(req.user!.id, challengeType, body.score, body.outcomes);
@@ -84,7 +104,28 @@ export const dailyChallengesController = {
 
     dailyChallengesService.assertDevResetAllowed(user.role);
     const result = await dailyChallengesService.resetChallengeForToday(user.id, challengeType);
+    await dailyChallengeAttempts.resetForToday(user.id, challengeType);
     res.json(result);
+  },
+
+  async getAttempt(req: Request, res: Response): Promise<void> {
+    if (!verifiedDailies()) throw new NotFoundError('Attempt not found');
+    const { attemptId } = req.validated.params as { attemptId: string };
+    res.json(await dailyChallengeAttempts.get({ kind: 'member', userId: req.user!.id }, attemptId));
+  },
+
+  async openAttemptItem(req: Request, res: Response): Promise<void> {
+    if (!verifiedDailies()) throw new NotFoundError('Attempt not found');
+    const { attemptId } = req.validated.params as { attemptId: string };
+    const { index } = req.validated.body as { index: number };
+    res.json(await dailyChallengeAttempts.open({ kind: 'member', userId: req.user!.id }, attemptId, index));
+  },
+
+  async actOnAttempt(req: Request, res: Response): Promise<void> {
+    if (!verifiedDailies()) throw new NotFoundError('Attempt not found');
+    const { attemptId } = req.validated.params as { attemptId: string };
+    const body = req.validated.body as { index: number; version: number; action: AttemptAction };
+    res.json(await dailyChallengeAttempts.act({ kind: 'member', userId: req.user!.id }, attemptId, body));
   },
 
   async listAdmin(_req: Request, res: Response): Promise<void> {

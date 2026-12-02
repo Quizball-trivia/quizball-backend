@@ -94,6 +94,8 @@ export interface BuscaminasRunRow {
   score: number | null;
   perfects: number | null;
   completed_at: Date | null;
+  /** When the run was started (the server-issued attempt). */
+  created_at?: Date;
 }
 
 /** Same row shape as the Ranked / Tic Tac Toe / auction boards so the web's LeaderboardTable renders it. */

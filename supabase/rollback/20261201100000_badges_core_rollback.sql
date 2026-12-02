@@ -1,0 +1,19 @@
+-- Rollback for 20261201100000_badges_core.sql.
+-- Step 1 (always safe, keeps every grant): SEASON3_BADGES_ENABLED=off stops projection and hides badges and titles.
+--
+-- Step 2 (only on a rehearsal, never once players hold badges): drop what the migration added.
+-- ALTER TABLE public.user_profile_loadouts
+--   DROP CONSTRAINT IF EXISTS chk_user_profile_loadouts_pins,
+--   DROP CONSTRAINT IF EXISTS chk_user_profile_loadouts_title,
+--   DROP COLUMN IF EXISTS title_id, DROP COLUMN IF EXISTS title_ref, DROP COLUMN IF EXISTS pinned_badges,
+--   DROP COLUMN IF EXISTS frame_item, DROP COLUMN IF EXISTS frame_stamp_ref, DROP COLUMN IF EXISTS featured_sticker;
+-- DROP INDEX IF EXISTS public.idx_reward_finishes_user_game_day;
+-- DROP TABLE IF EXISTS public.badge_activation;
+-- DROP TABLE IF EXISTS public.badge_seen;
+-- DROP TABLE IF EXISTS public.legacy_badge_snapshot;
+-- DROP TABLE IF EXISTS public.badge_match_receipts;
+-- DROP TABLE IF EXISTS public.badge_facts;
+-- DROP TABLE IF EXISTS public.badge_counters;
+-- DROP TABLE IF EXISTS public.badge_grade_history;
+-- DROP TABLE IF EXISTS public.badge_grants;
+SELECT 1;

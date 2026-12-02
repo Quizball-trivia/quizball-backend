@@ -81,6 +81,15 @@ export interface Darts501State extends RoomEngineState {
   /** Seats that left (or were taken out) while the match was open: they rank below everyone who stayed. */
   quit: boolean[];
   pro: boolean;
+  /**
+   * Ranked tables only (the payout's participation rule): per seat the turns it had (run-out ones too), the darts it
+   * really threw, and whether any of them scored; and the legs in which somebody scored at all (a leg both seats only
+   * threw away is not a leg played). Absent on friend rooms.
+   */
+  had?: number[];
+  tried?: number[];
+  hit?: boolean[];
+  liveLegs?: number;
 }
 
 export type CommandError = 'stale_turn' | 'not_open' | 'not_your_turn' | 'withdrawn' | 'stale_attempt' | 'invalid';
@@ -161,8 +170,9 @@ function beginLeg(s: Darts501State, leg: number, now: number): Darts501State {
 }
 
 function endLeg(s: Darts501State, winner: number | null, reason: 'checkout' | 'darts', now: number): Darts501State {
+  const live = s.liveLegs !== undefined ? { liveLegs: s.liveLegs + (s.thrown.some((d) => d.v === 'score' || d.v === 'checkout') ? 1 : 0) } : {};
   return {
-    ...s, phase: 'legEnd', legEnd: { winner, reason },
+    ...s, ...live, phase: 'legEnd', legEnd: { winner, reason },
     legsWon: s.legsWon.map((n, seat) => n + (seat === winner ? 1 : 0)),
     leftTotal: s.leftTotal.map((n, seat) => n + Math.max(0, s.remaining[seat])),
     revealed: s.leg + 1, round: [], epoch: s.epoch + 1, attempts: 0, deadline: now + LEG_END_MS,
@@ -190,8 +200,13 @@ function advance(s: Darts501State, from: number, now: number): Darts501State {
 
 function record(s: Darts501State, dart: Omit<StoredDart, 'n'>, epoch: number, attempt: number): Darts501State {
   const stored: StoredDart = { ...dart, n: s.thrown.length };
+  const counted = s.had && s.tried && s.hit ? {
+    had: s.had.map((n, seat) => n + (seat === dart.seat ? 1 : 0)),
+    tried: s.tried.map((n, seat) => n + (seat === dart.seat && dart.v !== 'time' ? 1 : 0)),
+    hit: s.hit.map((h, seat) => h || (seat === dart.seat && (dart.v === 'score' || dart.v === 'checkout'))),
+  } : {};
   return {
-    ...s,
+    ...s, ...counted,
     thrown: [...s.thrown, stored],
     remaining: s.remaining.map((r, seat) => (seat === dart.seat ? dart.a : r)),
     used: s.used.map((u, seat) => (seat === dart.seat ? u + 1 : u)),
@@ -279,6 +294,11 @@ export function applyCommand(s: Darts501State, content: Darts501Content, seat: n
   const thrown = record({ ...s, idle }, { seat, e: read.eid, t: text, v: read.verdict, x: read.value, b: s.remaining[seat], a: read.after }, s.epoch, command.attempt);
   return { state: advance(thrown, seat, now) };
 }
+
+/** The same match with the ranked counters switched on. */
+export const withDartCounters = (s: Darts501State): Darts501State => ({ ...s, had: s.status.map(() => 0), tried: s.status.map(() => 0), hit: s.status.map(() => false), liveLegs: 0 });
+export const participationOf = (s: Darts501State): Array<{ attempted: number; total: number | null; scored: boolean }> =>
+  s.status.map((_, seat) => ({ attempted: s.tried?.[seat] ?? 0, total: s.had ? s.had[seat] : null, scored: s.hit?.[seat] ?? false }));
 
 /** The table, best first: legs won, then less left over the legs; places are shared on both, and seats that quit come last. */
 export function standings(s: Darts501State): RoomEngineStanding[] {

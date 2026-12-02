@@ -6,6 +6,7 @@ import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.r
 import { isAuctionReservationHolder } from '../../modules/synthetic-bots/reservation.service.js';
 import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
 import { allAuctionReservationKeys } from './auction-bot-reservation.service.js';
+import { isRoomReservationHolder, reconcileRoomReservation } from '../../modules/online/online-bots.js';
 
 /**
  * Reconciliation sweeper for stranded persistent-bot reservations (Appendix A).
@@ -104,6 +105,15 @@ async function reconcileOne(reservation: {
     if (released.length > 0) {
       logger.info({ botUserId, lobbyId }, 'reservation sweeper released stranded auction reservation (match state gone)');
     }
+    return;
+  }
+
+  // A ROOM table's bot (ranked 1v1 of a room game) is judged by room_matches: it has no `matches` row, so the ranked
+  // branch below would read "match gone" and free a bot that is still playing.
+  if (isRoomReservationHolder(reservation.holder)) {
+    const action = await reconcileRoomReservation(reservation);
+    appMetrics.persistentBotSweeperActions.add(1, { action: action === 'released' ? 'release' : action === 'extended' ? 'skipped_live' : 'stale_snapshot' });
+    if (action === 'released') logger.info({ botUserId, matchId }, 'reservation sweeper released a room table reservation (table ended)');
     return;
   }
 

@@ -173,7 +173,7 @@ export const realMoneyRepo = {
       `UPDATE store_purchases SET reconcile_checked_at = now()
        WHERE id IN (
          SELECT id FROM store_purchases
-         WHERE (grant_result ? 'duplicateOf' OR tier_check->>'outcome' = 'refunded')
+         WHERE (grant_result ? 'duplicateOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
            AND created_at > now() - interval '60 days'
            AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
          ORDER BY created_at
@@ -248,12 +248,19 @@ export const realMoneyRepo = {
     await tx.unsafe(`DELETE FROM store_chest_claims WHERE purchase_id = $1 AND status = 'reserved'`, [purchaseId]);
   },
 
-  /** Chest ids this account has used up (paid; refunded included). */
-  async claimedChests(userId: string): Promise<Set<string>> {
-    const rows = await sql<Array<{ chest_id: string }>>`
-      SELECT chest_id FROM store_chest_claims WHERE user_id = ${userId} AND status = 'granted'
+  /** Once-only claims used up (paid), each with whether its purchase was refunded in full since (the claim stays used). */
+  async claimStates(userId: string): Promise<Map<string, boolean>> {
+    const rows = await sql<Array<{ chest_id: string; refunded: boolean }>>`
+      SELECT c.chest_id, (p.status = 'refunded') AS refunded
+      FROM store_chest_claims c LEFT JOIN store_purchases p ON p.id = c.purchase_id
+      WHERE c.user_id = ${userId} AND c.status = 'granted'
     `;
-    return new Set(rows.map((row) => row.chest_id));
+    return new Map(rows.map((row) => [row.chest_id, row.refunded === true]));
+  },
+
+  /** A paid claim given back (a Season Pass that had nothing left to grant): the season's pass stays buyable. */
+  async releaseGrantedClaimInTx(tx: TransactionSql, purchaseId: string): Promise<void> {
+    await tx.unsafe(`DELETE FROM store_chest_claims WHERE purchase_id = $1`, [purchaseId]);
   },
 
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */

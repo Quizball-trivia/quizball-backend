@@ -155,3 +155,28 @@ export async function grantItemsForRankedWinsInTx(q: Q, userId: string, seasonId
     return [];
   }
 }
+
+/** The receipt of a season's Road item: one per member, item and season. */
+export const roadRef = (season: number): string => `road:s${season}`;
+
+/**
+ * For the season XP ledger (not built yet: the Road runs on placeholder XP), in its transaction after a level-up: grants
+ * every Road item of that season at or below `level` and writes its earn receipt even when the member already holds it
+ * (bought with the Season Pass), so a later refund of the pass never takes an item the member also earned.
+ */
+export async function grantRoadItemsForLevelInTx(q: Q, userId: string, season: number, level: number): Promise<string[]> {
+  if (!config.SEASON3_ITEMS_ENABLED) return [];
+  // Read now, not from the earn cache: the pass quotes the live catalogue, and a missed receipt would let a refund of
+  // the pass take an item the member earned.
+  const rows = await db(q)<Array<{ id: string; slug: string; metadata: Record<string, unknown> }>>`
+    SELECT id, slug, metadata FROM store_products
+    WHERE type = 'cosmetic' AND metadata->'earn'->>'source' = 'road' AND metadata->'earn'->>'season' = ${String(season)}
+    ORDER BY id`;
+  const granted: string[] = [];
+  for (const row of rows) {
+    const earn = itemMetaOf(row.metadata).earn;
+    if (earn?.source !== 'road' || earn.level > level) continue;
+    if (await grantEarnedItemInTx(q, userId, row.id, roadRef(season))) granted.push(row.slug);
+  }
+  return granted;
+}

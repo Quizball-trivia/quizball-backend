@@ -14,15 +14,19 @@ import {
   WITHDRAWAL_WAIVER_TEXT,
   buildChestQuoteInTx,
   buildCoinPackQuote,
+  buildSeasonPassQuoteInTx,
   chestStoreValueInTx,
   claimKeyOf,
   describeQuote,
   isSeason3RealMoneyRow,
+  isSeasonPassRow,
   limitOf,
   parseChest,
   quoteHash,
   realMoneyGrantResultSchema,
   realMoneyQuoteSchema,
+  roadProductsInTx,
+  tierPriceCents,
   type RealMoneyGrantResult,
   type RealMoneyQuote,
 } from './real-money.js';
@@ -246,6 +250,8 @@ export interface RealMoneyOffer {
   /** Once-only bundles: 'account' (Starter Kit) or 'season' (Season Set); `claimed` once paid, refunded or not. */
   limit: 'account' | 'season' | null;
   claimed: boolean;
+  /** The once-only purchase that used the claim was refunded in full (a refunded Season Pass is no longer held). */
+  claimRefunded: boolean;
   /** A bundle with a pick: one quote per option (the top-level quote is the first option's). */
   choices: Array<{ slug: string; quote: RealMoneyQuote; quoteHash: string }> | null;
   /**
@@ -293,8 +299,37 @@ async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, opti
   });
 }
 
+/** The Season Pass's lines: every Season Road item of its season, held or not. */
+async function passLinesInTx(tx: TransactionSql, product: StoreProductRow): Promise<RealMoneyOfferLine[]> {
+  return (await roadProductsInTx(tx, parseChest(product).season)).map((row) => {
+    const meta = asJson<Record<string, unknown> | null>(row.metadata) ?? {};
+    const name = asJson<Record<string, unknown> | null>(row.name) ?? {};
+    return {
+      slug: row.slug,
+      line: 'fixed' as const,
+      type: row.type,
+      name: Object.fromEntries(Object.entries(name).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+      game: textOrNull(meta.game),
+      slot: textOrNull(meta.slot),
+      itemId: textOrNull(meta.itemId),
+      rarity: itemMetaOf(meta).rarity,
+    };
+  });
+}
+
 async function quoteInTx(tx: TransactionSql, userId: string | null, product: StoreProductRow, tier: PriceTier, choice: string | null): Promise<RealMoneyQuote> {
+  if (isSeasonPassRow(product)) {
+    if (choice) throw new AppError('This product has no options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug });
+    return buildSeasonPassQuoteInTx(tx, userId, product, tier);
+  }
   return product.type === 'chest' ? buildChestQuoteInTx(tx, userId, product, tier, choice) : buildCoinPackQuote(product, tier);
+}
+
+/** STRIPE_SUCCESS_URL / STRIPE_CANCEL_URL moved to the Season Road page (the pass is bought and opened there). */
+export function seasonRoadReturnUrl(base: string): string {
+  const url = new URL(base);
+  url.pathname = '/store/road';
+  return url.toString();
 }
 
 /**
@@ -359,7 +394,8 @@ export const realMoneyService = {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     const tier = pricingTier(pricing);
-    const claimed = await realMoneyRepo.claimedChests(userId);
+    // One read: a claim and whether its purchase was refunded never disagree.
+    const claims = await realMoneyRepo.claimStates(userId);
     const products = (await storeRepo.listActiveProducts()).filter(isSeason3RealMoneyRow);
     const reference = products.find((product) => product.slug === REFERENCE_PACK_SLUG);
     const offers = await sql.begin(async (tx) => {
@@ -367,6 +403,7 @@ export const realMoneyService = {
       const list: RealMoneyOffer[] = [];
       for (const product of products) {
         try {
+          const pass = isSeasonPassRow(product);
           const options = product.type === 'chest' ? parseChest(product).choice?.options ?? [] : [];
           // Quoted one by one: an option off sale is left out, the others stay on offer.
           const choices: NonNullable<RealMoneyOffer['choices']> = [];
@@ -380,19 +417,20 @@ export const realMoneyService = {
           if (options.length > 0 && choices.length === 0) throw new AppError('No option on sale', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
           const quote = options.length > 0 ? choices[0].quote : await quoteInTx(tx, userId, product, tier, null);
           const onOffer = choices.map((choice) => choice.slug);
-          const storeValue = product.type === 'chest' ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined) : null;
+          const storeValue = product.type === 'chest' && !pass ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined) : null;
           const key = claimKeyOf(product);
           list.push({
             slug: product.slug,
             quote,
             quoteHash: quoteHash(quote),
-            standardPriceCents: product.price_cents,
+            standardPriceCents: tierPriceCents(product, 'standard'),
             storeValue,
             storeValueCents: storeValue != null && referenceQuote ? Math.round((storeValue * referenceQuote.priceCents) / referenceQuote.coins) : null,
             limit: limitOf(product),
-            claimed: key !== null && claimed.has(key),
+            claimed: key !== null && claims.has(key),
+            claimRefunded: key !== null && claims.get(key) === true,
             choices: options.length > 0 ? choices : null,
-            contents: product.type === 'chest' ? await offerLinesInTx(tx, product, onOffer) : null,
+            contents: pass ? await passLinesInTx(tx, product) : product.type === 'chest' ? await offerLinesInTx(tx, product, onOffer) : null,
           });
         } catch (error) {
           logger.warn({ err: error, slug: product.slug }, 'Skipping real-money offer that cannot be quoted');
@@ -468,6 +506,10 @@ export const realMoneyService = {
           if (expectedQuoteHash !== hash) {
             throw new AppError('What this purchase gives has changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, quote, quoteHash: hash });
           }
+          // A Season Pass with nothing left to unlock (every Road item already earned) is never sold.
+          if (quote.kind === 'season_pass' && quote.items.length === 0) {
+            throw new AppError('Every Season Road reward is already yours', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+          }
           if (claimFrom && claimFrom.status === 'pending' && claimFrom.stripe_checkout_id && expired !== claimFrom.id) {
             // Another request replaced the checkout we expired meanwhile: its URL was just handed out, keep it.
             if (expired !== null) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
@@ -531,8 +573,8 @@ export const realMoneyService = {
           font_family: 'nunito',
           border_style: 'pill',
         },
-        success_url: realMoneySuccessUrl(config.STRIPE_SUCCESS_URL),
-        cancel_url: config.STRIPE_CANCEL_URL,
+        success_url: realMoneySuccessUrl(quote.kind === 'season_pass' ? seasonRoadReturnUrl(config.STRIPE_SUCCESS_URL) : config.STRIPE_SUCCESS_URL),
+        cancel_url: quote.kind === 'season_pass' ? seasonRoadReturnUrl(config.STRIPE_CANCEL_URL) : config.STRIPE_CANCEL_URL,
       };
       const create = () => client.checkout.sessions.create(params, { idempotencyKey: `qb-checkout-${purchase.id}` });
       let session: Stripe.Checkout.Session;
@@ -742,7 +784,7 @@ export const realMoneyService = {
     const userId = purchase.user_id;
     if (!(await storeRepo.getWalletForUpdateInTx(tx, userId))) throw new NotFoundError('User not found');
 
-    if (quote.kind === 'chest' && !(await realMoneyRepo.grantChestClaimInTx(tx, purchase.id))) {
+    if ((quote.kind === 'chest' || quote.kind === 'season_pass') && !(await realMoneyRepo.grantChestClaimInTx(tx, purchase.id))) {
       // No claim reserved for this purchase: a lost Stripe response, or the bundle became once-only after the quote.
       // It takes the claim unless another purchase was already granted it: then this one is a duplicate charge.
       const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
@@ -760,6 +802,14 @@ export const realMoneyService = {
 
     const items = byProductId(quote.items);
     const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
+    if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
+      // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
+      logger.warn({ purchaseId: purchase.id, userId }, 'Season Pass paid with nothing left to unlock; refunding');
+      await realMoneyRepo.releaseGrantedClaimInTx(tx, purchase.id);
+      const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, skipped: items.map((item) => item.slug), nothingLeft: true };
+      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
+      return empty;
+    }
     const result: RealMoneyGrantResult = {
       coins: quote.coins,
       items: [],
@@ -767,6 +817,11 @@ export const realMoneyService = {
       totalCoins: 0,
     };
     for (const item of items) {
+      if (owned.has(item.productId) && quote.kind === 'season_pass') {
+        // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
+        result.skipped = [...(result.skipped ?? []), item.slug];
+        continue;
+      }
       if (owned.has(item.productId)) {
         result.converted.push({ slug: item.slug, productId: item.productId, coins: item.value, late: true });
         continue;
@@ -1017,7 +1072,8 @@ export const realMoneyService = {
   async refundOwed(purchaseId: string): Promise<boolean> {
     const purchase = await realMoneyRepo.getPurchase(purchaseId);
     if (!purchase) return false;
-    const duplicate = purchase.grant_result != null && Boolean(parseResult(purchase.grant_result).duplicateOf);
+    const owedResult = purchase.grant_result == null ? null : parseResult(purchase.grant_result);
+    const duplicate = owedResult !== null && Boolean(owedResult.duplicateOf || owedResult.nothingLeft);
     const check = purchase.tier_check == null ? null : asJson<TierCheck>(purchase.tier_check);
     const pi = duplicate ? purchase.stripe_payment_intent : check?.outcome === 'refunded' ? check.paymentIntentId ?? null : null;
     if (!pi) return false;

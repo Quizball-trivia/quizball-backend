@@ -286,10 +286,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const us = await realMoneyService.listOffers(me.id, US);
       expect(us.tier).toBe('standard');
       const price = (list: typeof us) => Object.fromEntries(list.offers.map((o) => [o.slug, o.quote.priceCents]));
-      expect(price(us)).toEqual({ s3_starter_kit: 199, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 799 });
+      expect(price(us)).toEqual({ s3_starter_kit: 199, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 799, s3_season_pass: 799 });
       const ge = await realMoneyService.listOffers(me.id, GE);
       expect(ge.tier).toBe('reduced');
-      expect(price(ge)).toEqual({ s3_starter_kit: 99, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 449 });
+      expect(price(ge)).toEqual({ s3_starter_kit: 99, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 449, s3_season_pass: 449 });
       expect(ge.offers.every((o) => o.quote.tier === 'reduced' && o.standardPriceCents > o.quote.priceCents)).toBe(true);
       expect(price(await realMoneyService.listOffers(me.id, { country: 'GE', standard: true }))).toEqual(price(us));
       expect((await realMoneyService.listOffers(me.id, { country: null })).tier).toBe('standard');
@@ -1345,6 +1345,224 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await db.sql`UPDATE store_purchases SET created_at = now() - interval '2 hours' WHERE id = ${id}`;
       expect((await run()).get(id)).toBe('released');
       expect(await claimRow(other.id)).toBeNull();
+    });
+  });
+  describe('Season Pass (owner 12-03: every Season Road item now, once per season)', () => {
+    const PASS = 's3_season_pass';
+    const ROAD_BALL = 'zm_ball_season3_road';
+    let extra = '';
+    const event = (type: string) => ({ id: `evt_${randomUUID()}`, type });
+    const roadSlugs = async () => (await db.sql<Array<{ slug: string }>>`
+      SELECT slug FROM store_products WHERE type = 'cosmetic' AND metadata->'earn'->>'source' = 'road' AND metadata->'earn'->>'season' = '3' ORDER BY slug`).map((r) => r.slug);
+    const earnByLevel = async (userId: string, level: number) => {
+      const { grantRoadItemsForLevelInTx } = await import('../../src/modules/items/items.grants.js');
+      return db.sql.begin((tx) => grantRoadItemsForLevelInTx(tx as never, userId, 3, level)) as Promise<string[]>;
+    };
+    const passCheckout = async (u: Buyer, pricing: { country: string | null; standard?: boolean } = US) => checkout(u, PASS, pricing);
+
+    beforeAll(async () => {
+      const { resetEarnCachesForTests } = await import('../../src/modules/items/items.grants.js');
+      extra = `zm_test_road_${randomUUID().slice(0, 8)}`;
+      await db.sql`INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
+        VALUES (${extra}, 'cosmetic', '{"en":"Test Road Ball"}', '{}', 3000, 'coins',
+          ${db.sql.json({ game: 'zone_match', slot: 'ball', itemId: 'season3-road', rarity: 'rare', acquire: 'earn', season: 3, earn: { source: 'road', level: 10, season: 3, store: true } })}, false, 9998)`;
+      resetEarnCachesForTests();
+    });
+    afterAll(async () => {
+      const { resetEarnCachesForTests } = await import('../../src/modules/items/items.grants.js');
+      await db.sql`DELETE FROM item_grant_receipts WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${extra})`;
+      await db.sql`DELETE FROM user_inventory WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${extra})`;
+      await db.sql`DELETE FROM store_products WHERE slug = ${extra}`;
+      resetEarnCachesForTests();
+    });
+
+    it('is offered at the placeholder price from config, lists every Road item, has no coins, pick or store value', async () => {
+      const me = await user();
+      const us = await offer(me.id, PASS);
+      const road = await roadSlugs();
+      expect(road).toContain(extra);
+      expect(us).toMatchObject({ limit: 'season', claimed: false, claimRefunded: false, storeValue: null, choices: null, standardPriceCents: 799 });
+      expect(us.quote).toMatchObject({ kind: 'season_pass', priceCents: 799, coins: 0, totalCoins: 0, converted: [] });
+      expect(us.quote.items.map((i) => i.slug).sort()).toEqual(road);
+      expect(us.contents!.map((c) => c.slug).sort()).toEqual(road);
+      expect((await offer(me.id, PASS, GE)).quote.priceCents).toBe(449);
+      const before = config.SEASON_PASS_PRICE_CENTS;
+      config.SEASON_PASS_PRICE_CENTS = 999;
+      try {
+        expect((await offer(me.id, PASS)).quote.priceCents).toBe(999);
+      } finally {
+        config.SEASON_PASS_PRICE_CENTS = before;
+      }
+    });
+
+    it('grants every Road item once, uses the per-season claim and returns to the Road page', async () => {
+      const me = await user(100);
+      const { sessionId } = await passCheckout(me);
+      const params = stripe.sessions.get(sessionId)!.params;
+      expect(new URL(params.success_url!.replace('{CHECKOUT_SESSION_ID}', 'x')).pathname).toBe('/store/road');
+      expect(new URL(params.cancel_url!).pathname).toBe('/store/road');
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      for (const slug of await roadSlugs()) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(100);
+      expect(await claimRow(me.id, 'season_pass_s3')).toMatchObject({ status: 'granted' });
+      expect(await purchase(sessionId)).toMatchObject({ status: 'completed' });
+      expect(await offer(me.id, PASS)).toMatchObject({ claimed: true, claimRefunded: false });
+      await expect(passCheckout(me)).rejects.toMatchObject({ code: 'already_claimed' });
+      // The Season Set is its own once-per-season product.
+      expect((await offer(me.id, 's3_season_set')).claimed).toBe(false);
+    });
+
+    it('idempotent: an item already earned by level is not quoted or granted again, and never paid as coins', async () => {
+      const me = await user();
+      expect(await earnByLevel(me.id, 10)).toEqual([extra]);
+      const { sessionId, quote } = await passCheckout(me);
+      expect(quote.items.map((i) => i.slug)).not.toContain(extra);
+      await fulfil(stripe.paid(sessionId));
+      expect(await qty(me.id, extra)).toBe(1);
+      expect(await qty(me.id, ROAD_BALL)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it('an item earned between the quote and the payment is skipped (no second copy, no coins)', async () => {
+      const me = await user();
+      const { sessionId } = await passCheckout(me);
+      await earnByLevel(me.id, 10);
+      await fulfil(stripe.paid(sessionId));
+      expect(await qty(me.id, extra)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ skipped: [extra], converted: [], totalCoins: 0 });
+    });
+
+    it('Codex: everything earned before the payment landed: nothing granted, the charge refunded, the claim freed', async () => {
+      const me = await user();
+      const { sessionId } = await passCheckout(me);
+      await earnByLevel(me.id, 50);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      expect(await claimRow(me.id, 'season_pass_s3')).toBeNull();
+      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', grant_result: expect.objectContaining({ nothingLeft: true, items: [] }) });
+      expect(stripe.refunds.get(session.payment_intent as string)?.[0]).toMatchObject({ status: 'succeeded', amount: 799 });
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it('Codex: a Road row that is also sold is not the pass\'s; the catalogue shows the config price', async () => {
+      const both = `zm_test_road_both_${randomUUID().slice(0, 8)}`;
+      await db.sql`INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
+        VALUES (${both}, 'cosmetic', '{"en":"Both"}', '{}', 3000, 'coins',
+          ${db.sql.json({ game: 'zone_match', slot: 'ball', itemId: 'season3-road', rarity: 'rare', acquire: 'both', season: 3, earn: { source: 'road', level: 12, season: 3, store: true } })}, false, 9997)`;
+      const before = config.SEASON_PASS_PRICE_CENTS;
+      try {
+        const me = await user();
+        const found = await offer(me.id, PASS);
+        expect(found.quote.items.map((i) => i.slug)).not.toContain(both);
+        expect(found.contents!.map((c) => c.slug)).not.toContain(both);
+        config.SEASON_PASS_PRICE_CENTS = 999;
+        const listed = (await storeService.listProducts()).items.find((p) => p.slug === PASS)!;
+        expect(listed.priceCents).toBe(999);
+        expect((listed.metadata as { reducedPriceCents: number }).reducedPriceCents).toBe(449);
+      } finally {
+        config.SEASON_PASS_PRICE_CENTS = before;
+        await db.sql`DELETE FROM store_products WHERE slug = ${both}`;
+      }
+    });
+
+    it('Codex: the level hook reads the live catalogue (a Road item published a moment ago still gets its receipt)', async () => {
+      const { earnProducts } = await import('../../src/modules/items/items.grants.js');
+      await earnProducts();
+      const fresh = `zm_test_road_new_${randomUUID().slice(0, 8)}`;
+      await db.sql`INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
+        VALUES (${fresh}, 'cosmetic', '{"en":"Fresh"}', '{}', 3000, 'coins',
+          ${db.sql.json({ game: 'zone_match', slot: 'ball', itemId: 'season3-road', rarity: 'rare', acquire: 'earn', season: 3, earn: { source: 'road', level: 5, season: 3, store: true } })}, false, 9996)`;
+      try {
+        const me = await user();
+        expect(await earnByLevel(me.id, 5)).toEqual([fresh]);
+      } finally {
+        await db.sql`DELETE FROM item_grant_receipts WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${fresh})`;
+        await db.sql`DELETE FROM user_inventory WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${fresh})`;
+        await db.sql`DELETE FROM store_products WHERE slug = ${fresh}`;
+      }
+    });
+
+    it('nothing left to unlock: not sold (no purchase row, no claim)', async () => {
+      const me = await user();
+      await earnByLevel(me.id, 50);
+      const found = await offer(me.id, PASS);
+      expect(found.quote.items).toEqual([]);
+      await expect(realMoneyService.createCheckout(me, PASS, found.quoteHash, { ...US })).rejects.toMatchObject({ code: 'already_owned' });
+      expect(await claimRow(me.id, 'season_pass_s3')).toBeNull();
+      expect((await db.sql`SELECT 1 FROM store_purchases WHERE user_id = ${me.id}`).length).toBe(0);
+    });
+
+    it('a full refund takes back what the pass gave except items also earned by level; the claim stays used', async () => {
+      const me = await user();
+      const { sessionId } = await passCheckout(me);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      // Reached L10 after buying: that item is earned too (receipt written though it was already held).
+      expect(await earnByLevel(me.id, 10)).toEqual([]);
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      expect(await realMoneyService.reconcileReversals(event('charge.refunded'), pi)).toBe('applied');
+      expect(await qty(me.id, extra)).toBe(1);
+      expect(await qty(me.id, ROAD_BALL)).toBe(0);
+      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, itemsRetained: [extra], owedMinor: 0, debtMinor: 0 }) });
+      expect(await offer(me.id, PASS)).toMatchObject({ claimed: true, claimRefunded: true });
+      await expect(passCheckout(me)).rejects.toMatchObject({ code: 'already_claimed' });
+    });
+
+    it('a partial refund keeps the pass; a dispute takes it and a won dispute gives it back', async () => {
+      const me = await user();
+      const { sessionId } = await passCheckout(me);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      const pi = session.payment_intent as string;
+      stripe.refund(pi, 100);
+      await realMoneyService.reconcileReversals(event('charge.refunded'), pi);
+      expect(await qty(me.id, ROAD_BALL)).toBe(1);
+      expect(await purchase(sessionId)).toMatchObject({ status: 'completed' });
+      const dispute = stripe.dispute(pi, 'needs_response', 699);
+      await realMoneyService.reconcileReversals(event('charge.dispute.created'), pi);
+      expect(await qty(me.id, ROAD_BALL)).toBe(0);
+      expect(await qty(me.id, extra)).toBe(0);
+      dispute.status = 'won';
+      await realMoneyService.reconcileReversals(event('charge.dispute.closed'), pi);
+      expect(await qty(me.id, ROAD_BALL)).toBe(1);
+      expect(await qty(me.id, extra)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it('reduced tier: authorized, captured for a reduced-tier card and granted; a standard-tier card is voided', async () => {
+      const me = await user();
+      const { sessionId, quote } = await passCheckout(me, GE);
+      expect(quote).toMatchObject({ tier: 'reduced', priceCents: 449 });
+      expect(await settle(stripe.authorized(sessionId, 'GE'))).not.toBeNull();
+      expect(await qty(me.id, ROAD_BALL)).toBe(1);
+
+      const other = await user();
+      const second = await passCheckout(other, GE);
+      expect(await settle(stripe.authorized(second.sessionId, 'US'))).toBeNull();
+      expect(await qty(other.id, ROAD_BALL)).toBe(0);
+      expect(await claimRow(other.id, 'season_pass_s3')).toBeNull();
+    });
+
+    it('Road items stay unsold one by one: no coin purchase, not inside another bundle; Season 3 off hides the pass', async () => {
+      const me = await user(50_000);
+      await expect(storeService.purchaseWithCoins(me.id, ROAD_BALL, { requestId: randomUUID() })).rejects.toBeTruthy();
+      expect(await qty(me.id, ROAD_BALL)).toBe(0);
+      const slug = `s3_test_${randomUUID().slice(0, 8)}`;
+      await db.sql`INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
+        VALUES (${slug}, 'chest', '{"en":"Bad"}', '{}', 499, 'usd', ${db.sql.json({ season: 3, chestId: 'bad_road', coins: 1, reducedPriceCents: 299, contents: [{ slug: ROAD_BALL, quantity: 1 }] })}, true, 9999)`;
+      try {
+        expect((await realMoneyService.listOffers(me.id, US)).offers.map((o) => o.slug)).not.toContain(slug);
+      } finally {
+        await db.sql`DELETE FROM store_products WHERE slug = ${slug}`;
+      }
+      config.SEASON3_ITEMS_ENABLED = false;
+      await expect(realMoneyService.listOffers(me.id, US)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(realMoneyService.createCheckout(me, PASS, 'f'.repeat(64), { ...US })).rejects.toMatchObject({ statusCode: 404 });
+      expect((await storeService.listProducts()).items.map((p) => p.slug)).not.toContain(PASS);
     });
   });
 });

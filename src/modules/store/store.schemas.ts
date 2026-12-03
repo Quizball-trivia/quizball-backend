@@ -183,7 +183,7 @@ const realMoneyQuoteItemResponseSchema = z.object({
 
 export const realMoneyQuoteResponseSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -216,6 +216,8 @@ export const realMoneyOffersResponseSchema = z.object({
     /** Once-only bundles: per account (Starter Kit) or per season (Season Set); claimed once paid, a refund included. */
     limit: z.enum(['account', 'season']).nullable(),
     claimed: z.boolean(),
+    /** The once-only purchase behind `claimed` was refunded in full (a refunded Season Pass is no longer held). */
+    claimRefunded: z.boolean(),
     /** A bundle with a pick: one quote per option. */
     choices: z.array(z.object({ slug: z.string(), quote: realMoneyQuoteResponseSchema, quoteHash: z.string() })).nullable(),
     /** Bundles: how to draw each line (fixed contents, then the pick's options), catalogue-listed or not. */
@@ -248,6 +250,8 @@ export const realMoneyPurchaseStatusResponseSchema = z.object({
     totalCoins: z.number().int().nonnegative(),
     /** This once-only bundle was already granted to another purchase: nothing granted, this charge is refunded. */
     duplicateOf: z.string().uuid().optional(),
+    /** Season Pass items the member already held when the payment landed (not granted twice). */
+    skipped: z.array(z.string()).optional(),
   }).nullable(),
   /** A reduced-price hold that was voided (never charged), e.g. the card is from a standard-price country. */
   voided: z.object({

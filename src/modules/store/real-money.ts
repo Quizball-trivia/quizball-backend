@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { TransactionSql } from '../../db/index.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeRepo } from './store.repo.js';
 import { coinPackMetadataSchema } from './store.schemas.js';
@@ -72,6 +73,8 @@ export const chestMetadataSchema = z.object({
   contents: z.array(z.object({ slug: slugSchema, quantity: z.literal(1) })).max(10),
   /** The buyer picks exactly one of these at checkout (a choice, never chance). */
   choice: z.object({ options: z.array(slugSchema).min(2).max(6) }).optional(),
+  /** The Season Pass (owner 12-03): grants every Season Road item of `season`; no contents, coins or pick of its own. */
+  pass: z.literal(true).optional(),
 });
 
 export type Season3CoinPackMetadata = z.infer<typeof season3CoinPackMetadataSchema>;
@@ -85,6 +88,13 @@ export function isSeason3CoinPackRow(product: Pick<StoreProductRow, 'type' | 'me
   return product.type === 'coin_pack' && seasonOf(product.metadata) === SEASON3;
 }
 
+/** The season's Season Pass row (a once-per-season chest marked `pass`). */
+export function isSeasonPassRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  if (product.type !== 'chest') return false;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  return parsed.success && parsed.data.pass === true;
+}
+
 export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
   return product.type === 'chest' || isSeason3CoinPackRow(product);
 }
@@ -94,7 +104,7 @@ export interface QuoteItem {
   productId: string;
   type: 'cosmetic';
   quantity: number;
-  /** The bundle line this grant comes from: its own slug, or 'choice' for the picked option. */
+  /** The bundle line this grant comes from: its own slug, 'choice' for the picked option, 'road' for the pass. */
   from: string;
   /** Coins if already owned (ownedConversionCoins at quote time): a cosmetic owned by the time the payment lands is paid out at this. */
   value: number;
@@ -110,7 +120,7 @@ export interface QuoteConversion {
 /** Everything a real-money purchase grants. Field order is fixed: the hash is over JSON.stringify of this shape. */
 export interface RealMoneyQuote {
   v: 2;
-  kind: 'coin_pack' | 'chest';
+  kind: 'coin_pack' | 'chest' | 'season_pass';
   productSlug: string;
   productId: string;
   tier: PriceTier;
@@ -158,7 +168,7 @@ const quoteItemSchema = z.object({
 
 export const realMoneyQuoteSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -179,6 +189,10 @@ export interface RealMoneyGrantResult {
   totalCoins: number;
   /** A once-only bundle paid again after another purchase was granted it: nothing granted, the charge refunded. */
   duplicateOf?: string;
+  /** Season Pass items the member held by the time the payment landed (earned meanwhile): not granted twice. */
+  skipped?: string[];
+  /** A Season Pass paid when every item it would grant was already held: nothing granted, the charge refunded. */
+  nothingLeft?: boolean;
 }
 
 export const realMoneyGrantResultSchema = z.object({
@@ -187,6 +201,8 @@ export const realMoneyGrantResultSchema = z.object({
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive(), late: z.boolean() })),
   totalCoins: z.number().int().nonnegative(),
   duplicateOf: z.string().uuid().optional(),
+  skipped: z.array(z.string()).optional(),
+  nothingLeft: z.boolean().optional(),
 });
 
 function invalid(product: StoreProductRow, detail: string): AppError {
@@ -206,7 +222,9 @@ export function parseSeason3CoinPack(product: StoreProductRow): Season3CoinPackM
 export function parseChest(product: StoreProductRow): ChestMetadata {
   const parsed = chestMetadataSchema.safeParse(product.metadata);
   if (!parsed.success) throw invalid(product, 'bundle metadata');
-  return parsed.data;
+  const data = parsed.data;
+  if (data.pass && (data.contents.length > 0 || data.choice || data.coins !== 0 || data.limit !== 'season')) throw invalid(product, 'season pass metadata');
+  return data;
 }
 
 /** The store_chest_claims key of a limited bundle, or null: the chest id, per season for a once-per-season one. */
@@ -226,6 +244,12 @@ export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'a
 /** This product's price in a tier (USD cents); the reduced price must sit below the standard one. */
 export function tierPriceCents(product: StoreProductRow, tier: PriceTier): number {
   if (!Number.isSafeInteger(product.price_cents) || product.price_cents <= 0) throw invalid(product, 'price');
+  if (isSeasonPassRow(product)) {
+    const standard = config.SEASON_PASS_PRICE_CENTS;
+    const reduced = config.SEASON_PASS_REDUCED_PRICE_CENTS;
+    if (reduced >= standard) throw invalid(product, 'reduced price');
+    return tier === 'standard' ? standard : reduced;
+  }
   if (tier === 'standard') return product.price_cents;
   const reduced = product.type === 'chest' ? parseChest(product).reducedPriceCents : parseSeason3CoinPack(product).reducedPriceCents;
   if (reduced >= product.price_cents) throw invalid(product, 'reduced price');
@@ -318,6 +342,40 @@ export async function buildChestQuoteInTx(
     }
   }
   quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);
+  return quote;
+}
+
+/**
+ * Every Season Road item of a season: catalogue rows with a road earn path that are earn-only (inactive by design, never
+ * sold alone). A road row that is also sold ('both') is not the pass's: one rule for the pass and the sale guards.
+ */
+export async function roadProductsInTx(tx: TransactionSql, season: number, options: { forShare?: boolean } = {}): Promise<StoreProductRow[]> {
+  return tx.unsafe<StoreProductRow[]>(
+    `SELECT * FROM store_products
+     WHERE type = 'cosmetic' AND metadata->'earn'->>'source' = 'road' AND metadata->'earn'->>'season' = $1
+       AND metadata->>'acquire' = 'earn' AND metadata->>'buyVia' IS NULL
+     ORDER BY id${options.forShare ? ' FOR SHARE' : ''}`,
+    [String(season)]
+  );
+}
+
+/**
+ * The Season Pass's quote for this user now: every Season Road item of its season the user doesn't hold yet. One the
+ * user already holds (earned by level) is left out, never paid as coins: the pass only fills what is missing.
+ */
+export async function buildSeasonPassQuoteInTx(tx: TransactionSql, userId: string | null, product: StoreProductRow, tier: PriceTier): Promise<RealMoneyQuote> {
+  const metadata = parseChest(product);
+  if (!metadata.pass) throw invalid(product, 'not a season pass');
+  const quote = baseQuote(product, 'season_pass', tier, 0);
+  const rows = await roadProductsInTx(tx, metadata.season, { forShare: true });
+  for (const row of rows) {
+    if (!parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `road item ${row.slug}`);
+  }
+  const owned = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, rows.map((row) => row.id)) : new Map<string, number>();
+  for (const row of rows) {
+    if (owned.has(row.id)) continue;
+    quote.items.push({ slug: row.slug, productId: row.id, type: 'cosmetic', quantity: 1, from: 'road', value: 0 });
+  }
   return quote;
 }
 

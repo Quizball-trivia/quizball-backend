@@ -319,6 +319,13 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * PLACEHOLDER PRICE (owner 12-03: "will work on pricing later"). The Season 3 Season Pass in USD cents, standard and
+   * reduced tier; the Season Set's numbers until the owner sets the real ones. The pass's quote reads these, not its
+   * store_products row.
+   */
+  SEASON_PASS_PRICE_CENTS: z.coerce.number().int().min(99).default(799),
+  SEASON_PASS_REDUCED_PRICE_CENTS: z.coerce.number().int().min(99).default(449),
+  /**
    * Season 3 ranked 1v1 per game: the games whose ranked queue admits new matches, comma-separated rank keys (e.g.
    * "tenable"). Empty = no ranked admission anywhere (today's product). Admitted matches finish and settle either way.
    */

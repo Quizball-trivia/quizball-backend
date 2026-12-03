@@ -20,7 +20,7 @@ import {
   planGameItemPurchaseInTx,
 } from './game-items.js';
 import type { PurchaseReceiptRow } from './store.repo.js';
-import { chestMetadataSchema, isSeason3CoinPackRow, isSeason3RealMoneyRow, season3CoinPackMetadataSchema } from './real-money.js';
+import { chestMetadataSchema, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, season3CoinPackMetadataSchema } from './real-money.js';
 import { realMoneyRepo, type RealMoneyPurchaseRow } from './real-money.repo.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import type { CheckoutLocale } from './checkout-locales.js';
@@ -652,6 +652,11 @@ export const storeService = {
           return item ? [item] : [];
         }
         const item = toVisibleProductResponse(row);
+        // The Season Pass's price lives in config (a placeholder until the owner sets one), not in its row.
+        if (item && isSeasonPassRow(row)) {
+          item.priceCents = config.SEASON_PASS_PRICE_CENTS;
+          item.metadata = { ...item.metadata, reducedPriceCents: config.SEASON_PASS_REDUCED_PRICE_CENTS } as unknown as ProductMetadata;
+        }
         return item ? [item] : [];
       }),
     };
@@ -1068,7 +1073,7 @@ export const storeService = {
         const realMoneyPurchase = completedPurchase as RealMoneyPurchaseRow;
         if (realMoneyPurchase.grant_quote != null) {
           const result = await realMoneyService.grantInTx(tx, realMoneyPurchase, stripeEvent?.session ?? null, stripeEvent?.captured ?? stripeEvent?.received ?? null);
-          if (result.duplicateOf) duplicatePurchaseId = completedPurchase.id;
+          if (result.duplicateOf || result.nothingLeft) duplicatePurchaseId = completedPurchase.id;
           await storeRepo.insertTransactionLogInTx(tx, {
             eventType: 'fulfillment_succeeded',
             outcome: 'success',

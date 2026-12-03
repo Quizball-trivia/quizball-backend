@@ -235,7 +235,7 @@ const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).ma
 interface DayReader {
   /** The day's payload column. */
   column: string;
-  /** Entity ids whose names the reader needs (tenable_entities.eid, wordgame_players.pid). */
+  /** Entity ids whose names the reader needs. They are read from the directory the day itself names (its kind and release). */
   entities?: (payload: J) => string[];
   read: (payload: J, name: (id: string) => string, extra: J) => { sections: DaySection[]; languages: string[] };
 }
@@ -385,6 +385,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
   },
 };
 
+/** Pure: the directory a day's ids are read from. A day of club pairs names footballers; a list or a category says its kind. */
+export function directoryOf(payload: Record<string, unknown>): { kind: string; release: string } {
+  return { kind: typeof payload.kind === 'string' ? payload.kind : 'player', release: typeof payload.release === 'string' ? payload.release : '' };
+}
+
 export interface ContentDay {
   game: string;
   name: string;
@@ -437,15 +442,15 @@ export const contentMap = {
       [day],
     );
     const names = new Map<string, string>();
-    const wanted = row && reader.entities ? [...new Set(reader.entities(Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload)))].filter(Boolean).slice(0, 200) : [];
+    const shaped = row ? (Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload)) : {};
+    const wanted = row && reader.entities ? [...new Set(reader.entities(shaped))].filter(Boolean).slice(0, 200) : [];
     if (wanted.length > 0) {
-      // Clubs, nations and managers are in one directory and footballers in the other: an id is looked up in both.
-      const found = await sql<Array<{ id: string; name: string }>>`
-        SELECT DISTINCT ON (id) id, name FROM (
-          SELECT eid AS id, name, release_id FROM tenable_entities WHERE eid = ANY(${wanted})
-          UNION ALL
-          SELECT pid AS id, name, release_id FROM wordgame_players WHERE pid = ANY(${wanted})
-        ) n ORDER BY id, release_id DESC`;
+      // The game judges a day against the release the day names, so its names are read from that one: footballers
+      // from the footballer release, clubs, nations and managers from the entities of their kind.
+      const { kind, release } = directoryOf(shaped);
+      const found = kind === 'player'
+        ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
+        : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
       for (const f of found) names.set(f.id, f.name);
     }
     return dayView(game, day, row, names);

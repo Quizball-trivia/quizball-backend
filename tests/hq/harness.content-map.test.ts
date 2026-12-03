@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { CONTENT_FACTS, DAY_READERS, calendarCells, dayView, showCells } = await import('../../src/modules/harness/harness.content-map.js');
+const { CONTENT_FACTS, DAY_READERS, calendarCells, dayView, directoryOf, showCells } = await import('../../src/modules/harness/harness.content-map.js');
 const { GAMES } = await import('../../src/modules/harness/harness.games.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 const { contentDayParamSchema, contentMapQuerySchema } = await import('../../src/modules/harness/harness.schemas.js');
@@ -82,6 +82,10 @@ describe('content map', () => {
     expect(odd.sections).toEqual([{ title: 'A Player', lines: ['True', 'Made up (the false one)', 'Why.'] }]);
     const groups = dayView({ key: 'conexiones', name: 'Connections' }, '2026-12-05', { number: 1, stored_at: at, payload: { board: { tiles: [{ id: 't1', name: { en: 'One' } }], groups: [{ link: { en: 'A link' }, members: ['t1', 't9'] }] } } });
     expect(groups.sections).toEqual([{ title: 'A link', lines: ['One', 't9'] }]);
+
+    // Names are read from the directory the day names: its own release, and footballers unless it says another kind.
+    expect(directoryOf({ kind: 'club', release: 'r1' })).toEqual({ kind: 'club', release: 'r1' });
+    expect(directoryOf({ release: 'r2', pairs: [] })).toEqual({ kind: 'player', release: 'r2' });
 
     // A payload that is not what the reader expects shows nothing and does not throw.
     for (const key of Object.keys(DAY_READERS)) expect(() => dayView({ key, name: key }, '2026-12-05', { number: 1, stored_at: at, payload: { unexpected: true } })).not.toThrow();

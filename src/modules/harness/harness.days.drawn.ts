@@ -89,10 +89,16 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     let payload: string;
     if (game === 'name-chain') {
       payload = 'chain';
-      // New days are judged by the footballers the newest stored day uses, and only if that release is still here.
+      // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
+      // with no day yet starts on the newest release. With no release at all there is nothing to draw from: no day.
       const [last] = await tx<Array<{ release: string | null }>>`SELECT chain->>'release' AS release FROM name_chain_days ORDER BY day DESC LIMIT 1`;
-      const [known] = last?.release ? await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${last.release}` : [];
-      if (!known) throw new Error('Name Chain has no footballer release to draw from');
+      const [known] = last?.release
+        ? await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${last.release}`
+        : await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
+      if (!known) {
+        if (last?.release) throw new Error('The footballer release Name Chain plays on is no longer here');
+        return [];
+      }
       rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
     } else {
       payload = 'setup';

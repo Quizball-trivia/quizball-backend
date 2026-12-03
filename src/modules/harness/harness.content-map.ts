@@ -6,7 +6,7 @@ import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
 import { DAY_GAMES } from './harness.days.js';
 import { isDrawnGame } from './harness.days.drawn.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
-import { DAILY_GAMES, dailyRunway, type RunwayRow } from './harness.runway.js';
+import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 
 // The content map (HQ → Content, the front page): every game on the site, what content it runs on, who makes that
 // content, and for the games with a calendar what is stored for each of the next days. Opening a day says what
@@ -157,7 +157,7 @@ async function build(span: number, now: Date): Promise<ContentMap> {
   if (tables.length > 0) {
     // One statement for every game (table names come from the fixed list, never from input).
     // A Tic Tac Toe board that is only reserved is not played yet: the game leaves such a day out, and so does this.
-    const parts = tables.map((g) => `SELECT '${g.key}' AS key, day::text AS day FROM public.${g.table} WHERE day BETWEEN $1::date AND $2::date${g.key === 'grid-daily' ? ` AND NOT (board ? 'reserved')` : ''}`);
+    const parts = tables.map((g) => `SELECT '${g.key}' AS key, day::text AS day FROM public.${g.table} WHERE day BETWEEN $1::date AND $2::date${notPlayable(g.key)}`);
     for (const r of await sql.unsafe<Array<{ key: string; day: string }>>(parts.join(' UNION ALL '), [today, last])) {
       if (!stored.has(r.key)) stored.set(r.key, new Set());
       stored.get(r.key)!.add(r.day);
@@ -438,7 +438,7 @@ export const contentMap = {
     // Column and table come from the fixed lists above, never from the request.
     const [row] = await sql.unsafe<Array<{ number: number; payload: unknown; extra: unknown; stored_at: Date }>>(
       `SELECT number, ${reader.column} AS payload, ${gameKey === 'buscaminas' ? `jsonb_build_object('answers', answers)` : `NULL::jsonb`} AS extra, updated_at AS stored_at
-         FROM public.${daily.table} WHERE day = $1::date`,
+         FROM public.${daily.table} WHERE day = $1::date${notPlayable(gameKey)}`,
       [day],
     );
     const names = new Map<string, string>();

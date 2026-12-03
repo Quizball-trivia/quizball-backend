@@ -27,13 +27,19 @@ describe('content map', () => {
 
   it('gives the weekly show a day on Mondays only, by where its pack stands', () => {
     // 7 December 2026 is a Monday.
-    const at = (status?: string) => states(showCells(days, new Map(status ? [['2026-12-07', status]] : []), '2026-12-03'));
+    const none = new Set<string>();
+    const at = (status?: string, loaded: ReadonlySet<string> = none) => states(showCells(days, new Map(status ? [['2026-12-07', status]] : []), loaded, '2026-12-03'));
     expect(at()).toEqual(['off', 'off', 'off', 'off', 'none', 'off']);
     expect(at('checking')[4]).toBe('making');
     expect(at('flagged')[4]).toBe('making');
     expect(at('ready')[4]).toBe('waiting');
     expect(at('approved')[4]).toBe('ready');
-    expect(states(showCells(days, new Map([['2026-12-07', 'approved']]), '2026-12-07'))[4]).toBe('live');
+    expect(states(showCells(days, new Map([['2026-12-07', 'approved']]), none, '2026-12-07'))[4]).toBe('live');
+    // A pack loaded for the show by hand is playable with no pack of HQ's own; a change to a loaded pack still waits for a person.
+    const loaded = new Set(['2026-12-07']);
+    expect(at(undefined, loaded)[4]).toBe('ready');
+    expect(at('checking', loaded)[4]).toBe('ready');
+    expect(at('ready', loaded)[4]).toBe('waiting');
   });
 
   it('describes every game that is not retired, and reads a day of every calendar game', () => {

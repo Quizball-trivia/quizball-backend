@@ -2,6 +2,7 @@ import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { DAILY_GAMES, dailyRunway, type RunwayRow } from './harness.runway.js';
 
@@ -112,13 +113,17 @@ export function calendarCells(days: readonly string[], stored: ReadonlySet<strin
   });
 }
 
-/** Pure: the weekly show's cells. Only Mondays have a show; a pack waits for a person once it is checked. */
-export function showCells(days: readonly string[], packs: ReadonlyMap<string, string>, today: string): DayCell[] {
+/**
+ * Pure: the weekly show's cells. Only Mondays have a show. `loaded`: the days the show already has a pack to play
+ * (approved here, or loaded by hand); `packs`: where HQ's own pack for a day stands. A checked pack waits for a person,
+ * also when it is a change to a pack already loaded.
+ */
+export function showCells(days: readonly string[], packs: ReadonlyMap<string, string>, loaded: ReadonlySet<string>, today: string): DayCell[] {
   return days.map((day) => {
     if (!isMonday(day)) return { day, state: 'off' as const };
     const status = packs.get(day);
-    if (status === 'approved') return { day, state: day === today ? ('live' as const) : ('ready' as const) };
     if (status === 'ready') return { day, state: 'waiting' as const };
+    if (status === 'approved' || loaded.has(day)) return { day, state: day === today ? ('live' as const) : ('ready' as const) };
     return { day, state: status ? ('making' as const) : ('none' as const) };
   });
 }
@@ -141,7 +146,8 @@ async function build(span: number, now: Date): Promise<ContentMap> {
   const stored = new Map<string, Set<string>>();
   if (tables.length > 0) {
     // One statement for every game (table names come from the fixed list, never from input).
-    const parts = tables.map((g) => `SELECT '${g.key}' AS key, day::text AS day FROM public.${g.table} WHERE day BETWEEN $1::date AND $2::date`);
+    // A Tic Tac Toe board that is only reserved is not played yet: the game leaves such a day out, and so does this.
+    const parts = tables.map((g) => `SELECT '${g.key}' AS key, day::text AS day FROM public.${g.table} WHERE day BETWEEN $1::date AND $2::date${g.key === 'grid-daily' ? ` AND NOT (board ? 'reserved')` : ''}`);
     for (const r of await sql.unsafe<Array<{ key: string; day: string }>>(parts.join(' UNION ALL '), [today, last])) {
       if (!stored.has(r.key)) stored.set(r.key, new Set());
       stored.get(r.key)!.add(r.day);
@@ -153,7 +159,12 @@ async function build(span: number, now: Date): Promise<ContentMap> {
   );
   const packs = new Map(
     (await sql<Array<{ day: string; status: string }>>`
-      SELECT event_date::text AS day, status FROM harness.show_packs WHERE event_date BETWEEN ${today}::date AND ${last}::date`).map((r) => [r.day, r.status] as const),
+      SELECT event_date::text AS day, status FROM harness.show_packs WHERE slug = ${SHOW_PACK_SLUGS[0]} AND event_date BETWEEN ${today}::date AND ${last}::date`).map((r) => [r.day, r.status] as const),
+  );
+
+  const loaded = new Set(
+    (await sql<Array<{ day: string }>>`
+      SELECT event_date::text AS day FROM wl_show_packs WHERE slug = ${SHOW_PACK_SLUGS[0]} AND event_date BETWEEN ${today}::date AND ${last}::date`).map((r) => r.day),
   );
 
   const games: ContentGame[] = listedGames().map((g) => {
@@ -169,7 +180,7 @@ async function build(span: number, now: Date): Promise<ContentMap> {
         limitedBy: row?.limitedBy ?? null,
       };
     } else if (g.key === 'orshabatoba') {
-      const cells = showCells(days, packs, today);
+      const cells = showCells(days, packs, loaded, today);
       const next = cells.find((c) => c.state !== 'off');
       calendar = { cells, daysLeft: next && next.state !== 'none' ? Math.round((Date.parse(next.day) - Date.parse(today)) / DAY_MS) : 0, storedThrough: null, limitedBy: null };
     }
@@ -263,7 +274,8 @@ export const contentMap = {
     const game = listedGames().find((g) => g.key === gameKey);
     const daily = DAILY_GAMES.find((d) => d.key === gameKey);
     const reader = DAY_READERS[gameKey];
-    if (!game || !daily || !reader) throw new NotFoundError('This game has no calendar of days');
+    // The weekly show has days in the map but is read in its own tab, question by question.
+    if (!game || !daily || !reader) throw new NotFoundError('The days of this game cannot be read here');
     const [row] = await sql.unsafe<Array<{ number: number; title: string | null; items: unknown; languages: string[] | null; stored_at: Date }>>(
       `SELECT number, ${reader.title} AS title, ${reader.items} AS items,
               (SELECT array_agg(k) FROM jsonb_object_keys(COALESCE(${reader.text}, '{}'::jsonb)) k) AS languages, updated_at AS stored_at

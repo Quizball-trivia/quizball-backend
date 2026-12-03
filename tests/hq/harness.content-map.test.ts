@@ -45,7 +45,9 @@ describe('content map', () => {
   });
 
   it('describes every game that is not retired, and reads a day of every calendar game', () => {
-    for (const g of GAMES) if (g.state() !== 'retired') expect(CONTENT_FACTS[g.key], g.key).toBeDefined();
+    // By name, not by state: a game's state follows switches that differ from one environment to the next.
+    const gone = new Set(['ultimo', 'road-to-goal', 'trivia-mines']);
+    for (const g of GAMES) if (!gone.has(g.key)) expect(CONTENT_FACTS[g.key], g.key).toBeDefined();
     for (const g of DAILY_GAMES) if (g.key !== 'ultimo') expect(DAY_READERS[g.key], g.key).toBeDefined();
     // A reader names one column of the day's own table: nothing from a request is ever put into the query.
     for (const r of Object.values(DAY_READERS)) expect(r.column).toMatch(/^[a-z_]+$/);

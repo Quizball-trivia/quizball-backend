@@ -34,7 +34,7 @@ describe('ideas', () => {
   });
 
   it('brings a couple of ideas per market on a full round, a handful when one market is asked for', () => {
-    expect(scoutLimits('all')).toEqual({ perMarket: 2, forEveryone: 3, total: 12 });
+    expect(scoutLimits('all')).toEqual({ perMarket: 2, forEveryone: 3, total: 14 });
     expect(scoutLimits('ge')).toEqual({ perMarket: 5, forEveryone: 0, total: 5 });
     expect(scoutLimits('all').total).toBeLessThan(MAX_WAITING_AGENT_IDEAS);
   });

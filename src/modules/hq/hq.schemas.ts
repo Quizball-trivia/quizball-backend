@@ -694,6 +694,23 @@ export interface Analytics {
   retention: { cohortStart: string; size: number; d1: number | null; d7: number | null; d30: number | null }[];
 }
 
+/** The main numbers at the top of the HQ home page (see hq.main-numbers.ts for where each comes from). */
+export interface MainNumbers {
+  generatedAt: string;
+  /** Unique visitors ever. `since` is the first day counted; null when no source could be read. */
+  visitors: { total: number; since: string | null; source: 'posthog' | 'own' } | null;
+  /** Players and guests who played at least one game, from `since`. */
+  played: { total: number; since: string | null };
+  registered: number;
+  active: { last30Days: number; last7Days: number; last24Hours: number };
+  /** The ten countries with the most registered players (by account country); `played` is ever, `active30` the last 30 days. */
+  countries: { country: string; registered: number; played: number; active30: number }[];
+  /** How many countries have registered players at all. */
+  countriesCount: number;
+  /** Registered players with no country on the account. */
+  noCountry: number;
+}
+
 export type PosthogAnalytics =
   | { connected: false }
   | { connected: true; error: string }

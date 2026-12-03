@@ -234,3 +234,7 @@ export const dayGameParamSchema = z.object({ game: z.string().regex(/^[a-z][a-z0
 export const dayRoundParamSchema = dayGameParamSchema.extend({ id: z.string().uuid() });
 /** The round as the person saw it (status: blocked[].version / released[].version): a request for an older one is refused. */
 export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[a-f0-9]{32}$/) });
+
+/** The content map: how many days to show, and one day of one game. */
+export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
+export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });

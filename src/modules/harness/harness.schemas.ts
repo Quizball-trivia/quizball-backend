@@ -26,6 +26,11 @@ export const EDITABLE_POLICIES = {
   'days.ultimo.store': z.boolean(),
   'days.minuto.ahead': z.number().int().min(0).max(90),
   'days.minuto.store': z.boolean(),
+  // Games HQ draws by itself (harness.days.drawn.ts): how many days ahead, and whether it stores them.
+  'days.name-chain.ahead': z.number().int().min(0).max(90),
+  'days.name-chain.store': z.boolean(),
+  'days.draft.ahead': z.number().int().min(0).max(90),
+  'days.draft.store': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

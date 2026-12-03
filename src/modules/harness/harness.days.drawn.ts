@@ -1,0 +1,135 @@
+import { randomBytes, randomInt, createHash } from 'node:crypto';
+import { logger } from '../../core/logger.js';
+import { sql } from '../../db/index.js';
+import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { draftCalendar } from '../draft/draft-daily.days.js';
+import { draftPackSchema } from '../draft/draft.universe.js';
+import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
+import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
+import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
+
+// Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
+// HQ keeps their days ahead of today by itself: no file, no person, no agent seat.
+//
+//   name-chain  a day is the footballer release that judges it and a random seed (the game draws the start from it)
+//   draft       a day is the next league in turn, the standard era and formation, and a random seed
+//
+// A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
+
+type Db = typeof sql;
+
+export const DRAWN_GAMES = {
+  'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
+  draft: { label: 'Football Draft', table: 'draft_days', ahead: 60, calendar: draftCalendar },
+} as const;
+export type DrawnGame = keyof typeof DRAWN_GAMES;
+export const isDrawnGame = (game: string): game is DrawnGame => Object.hasOwn(DRAWN_GAMES, game);
+
+const DAY_MS = 86_400_000;
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+
+/** Pure: the days from today to `ahead` days after it that have no row yet and that the game's calendar allows. */
+export function missingDays(today: string, ahead: number, stored: ReadonlySet<string>, lastAllowed: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i <= ahead; i++) {
+    const day = addDays(today, i);
+    if (day > lastAllowed) break;
+    if (!stored.has(day)) out.push(day);
+  }
+  return out;
+}
+
+export interface DrawnRow {
+  day: string;
+  number: number;
+  contentVersion: number;
+  content: Record<string, unknown>;
+}
+
+/** Pure: a Name Chain day. `seed`: 0 to 2^32 - 1. */
+export function nameChainDay(day: string, release: string, seed: number): DrawnRow {
+  const content = nameChainPackSchema.parse({ release, seed });
+  return { day, number: nameChainCalendar.dayNumber(day), contentVersion: contentHash(content), content };
+}
+
+/** Pure: a Football Draft day, as the seed script made them: the leagues take turns by the day's number. */
+export function draftDay(day: string, release: string, leagueIds: readonly string[], seed: string): DrawnRow {
+  if (leagueIds.length === 0) throw new Error('The draft pack has no leagues');
+  const number = draftCalendar.dayNumber(day);
+  const index = number - 1;
+  const content = { release, leagueId: leagueIds[index % leagueIds.length]!, era: 'all', formation: '4-3-3', seed };
+  const contentVersion = (createHash('sha256').update(`${release}|${index}`).digest().readUInt32BE(0) % 4_294_967_295) + 1;
+  return { day, number, contentVersion, content };
+}
+
+async function policy(db: Db, key: string): Promise<unknown> {
+  const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`;
+  return row?.value;
+}
+
+/** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
+async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
+  const def = DRAWN_GAMES[game];
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SET LOCAL lock_timeout = '5s'`;
+    await tx`SET LOCAL statement_timeout = '30s'`;
+    // The same lock as the word games' own seeds for Name Chain, so a hand seed and this never interleave.
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : 'harness.days.drawn.draft'}))`;
+    // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
+    if ((await policy(tx, `days.${game}.store`)) !== true) return [];
+    const wanted = Number(await policy(tx, `days.${game}.ahead`));
+    const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
+    const today = releaseDay(now);
+    const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
+    const days = missingDays(today, ahead, stored, def.calendar.LAST_DAY);
+    if (days.length === 0) return [];
+
+    let rows: DrawnRow[];
+    let payload: string;
+    if (game === 'name-chain') {
+      payload = 'chain';
+      // New days are judged by the footballers the newest stored day uses, and only if that release is still here.
+      const [last] = await tx<Array<{ release: string | null }>>`SELECT chain->>'release' AS release FROM name_chain_days ORDER BY day DESC LIMIT 1`;
+      const [known] = last?.release ? await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${last.release}` : [];
+      if (!known) throw new Error('Name Chain has no footballer release to draw from');
+      rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
+    } else {
+      payload = 'setup';
+      const [pack] = await tx<Array<{ release: string; pack: unknown }>>`SELECT release, pack FROM draft_packs WHERE active ORDER BY release DESC LIMIT 1`;
+      if (!pack) throw new Error('Football Draft has no active player pack');
+      const leagues = draftPackSchema.parse(pack.pack).leagues.map((l) => l.id);
+      rows = days.map((day) => draftDay(day, pack.release, leagues, randomBytes(16).toString('hex')));
+    }
+
+    const added: string[] = [];
+    for (const r of rows) {
+      const out = await tx.unsafe<Array<{ day: string }>>(
+        `INSERT INTO public.${def.table} (day, number, content_version, ${payload}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
+        [r.day, r.number, r.contentVersion, JSON.stringify(r.content)],
+      );
+      if (out.length) added.push(r.day);
+    }
+    if (added.length) {
+      const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
+      await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
+    }
+    return added;
+  }) as Promise<string[]>;
+}
+
+export const drawnDays = {
+  build,
+
+  /** The loop's round: every drawn game. One game failing does not stop the other. */
+  async runDue(): Promise<void> {
+    for (const game of Object.keys(DRAWN_GAMES) as DrawnGame[]) {
+      try {
+        const added = await build(game, 'schedule');
+        if (added.length) logger.info({ game, added: added.length }, 'Drawn days stored');
+      } catch (err) {
+        logger.warn({ err, game }, 'Drawn days round skipped');
+      }
+    }
+  },
+};

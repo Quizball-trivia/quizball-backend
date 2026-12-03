@@ -260,7 +260,7 @@ describe('harness service (CMS Content tab)', () => {
 
     it('says which market each category is made for, and lists the markets', async () => {
       const o = await harnessService.overview();
-      expect(o.markets.map((m) => m.key)).toEqual(['ge', 'tr', 'ar', 'uk', 'es']);
+      expect(o.markets.map((m) => m.key)).toEqual(['ge', 'tr', 'ar', 'uk', 'es', 'br']);
       expect(o.classic.categories.map((c) => [c.slug, c.market])).toEqual([['manchester-united', 'uk'], ['world-cup', 'all']]);
       expect(o.scouting).toBeNull();
     });

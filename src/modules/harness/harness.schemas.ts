@@ -49,9 +49,9 @@ export const STEERING_PRIORITIES = ['boost', 'normal', 'hold'] as const;
  * The markets content can be made for; 'all' = for all markets. These are the game's own markets (public.markets):
  * a category with a home market is offered more often to players there, and one that is market-only is offered to nobody else.
  */
-export const MARKETS = ['ge', 'tr', 'ar', 'uk', 'es'] as const;
+export const MARKETS = ['ge', 'tr', 'ar', 'uk', 'es', 'br'] as const;
 export type Market = (typeof MARKETS)[number];
-export const MARKET_NAMES: Record<Market, string> = { ge: 'Georgia', tr: 'Turkey', ar: 'Argentina', uk: 'the UK', es: 'Spain' };
+export const MARKET_NAMES: Record<Market, string> = { ge: 'Georgia', tr: 'Turkey', ar: 'Argentina', uk: 'the UK', es: 'Spain', br: 'Brazil' };
 const marketOrAll = z.enum(['all', ...MARKETS]);
 export type MarketOrAll = z.infer<typeof marketOrAll>;
 

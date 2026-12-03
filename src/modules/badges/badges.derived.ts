@@ -6,6 +6,8 @@ import {
 } from './badges.definitions.js';
 import { badgesRepo, db, type GrantChange } from './badges.repo.js';
 import { daysPerGame } from './badges.games.js';
+import { streakBest } from '../rewards/streak.service.js';
+import { isRewardsEnabled } from '../rewards/rewards.service.js';
 
 type Q = Parameters<typeof db>[0];
 
@@ -23,11 +25,22 @@ export async function isEarner(q: Q, userId: string): Promise<boolean> {
 export interface StreakFacts { best: number; current: number; currentEnd: string | null; fullMonths: string[] }
 
 /**
- * The Matchday streak as the profile shows it: runs of consecutive local days, a freeze day joining the run around it
- * but never counting. `current`: the run that ends on the player's latest Matchday or freeze day (the caller decides if
- * it is still alive). `fullMonths`: calendar months with a Matchday on every day (freezes don't count).
+ * The daily streak as the profile shows it (STREAKS.md: one online win a day): runs of consecutive local days, a
+ * freeze or repair day joining the run around it but never counting. `current`: the run that ends on the latest kept
+ * day (the caller decides if it is still alive). `fullMonths`: calendar months with a Matchday on every day.
  */
 export async function streakFacts(q: Q, userId: string): Promise<StreakFacts> {
+  // Rewards off (or a database before the streak tables): the Matchday streak as before.
+  const runs = (isRewardsEnabled() ? await streakBest(db(q), userId) : null) ?? await matchdayRuns(q, userId);
+  const months = await db(q)<Array<{ month: string }>>`
+    SELECT to_char(date_trunc('month', local_day), 'YYYY-MM') AS month
+    FROM reward_matchdays WHERE user_id = ${userId}
+    GROUP BY 1
+    HAVING COUNT(DISTINCT local_day) = EXTRACT(DAY FROM (date_trunc('month', MIN(local_day)) + interval '1 month - 1 day'))::int`;
+  return { ...runs, fullMonths: months.map((m) => m.month) };
+}
+
+async function matchdayRuns(q: Q, userId: string): Promise<{ best: number; current: number; currentEnd: string | null }> {
   const runs = await db(q)<Array<{ length: number; end: string }>>`
     WITH all_days AS (
       SELECT local_day, true AS played FROM reward_matchdays WHERE user_id = ${userId}
@@ -37,17 +50,7 @@ export async function streakFacts(q: Q, userId: string): Promise<StreakFacts> {
       SELECT local_day, played, local_day - (ROW_NUMBER() OVER (ORDER BY local_day))::int AS grp FROM all_days
     )
     SELECT (COUNT(*) FILTER (WHERE played))::int AS length, MAX(local_day)::text AS "end" FROM d GROUP BY grp ORDER BY MAX(local_day) DESC`;
-  const months = await db(q)<Array<{ month: string }>>`
-    SELECT to_char(date_trunc('month', local_day), 'YYYY-MM') AS month
-    FROM reward_matchdays WHERE user_id = ${userId}
-    GROUP BY 1
-    HAVING COUNT(DISTINCT local_day) = EXTRACT(DAY FROM (date_trunc('month', MIN(local_day)) + interval '1 month - 1 day'))::int`;
-  return {
-    best: runs.reduce((m, r) => Math.max(m, r.length), 0),
-    current: runs[0]?.length ?? 0,
-    currentEnd: runs[0]?.end ?? null,
-    fullMonths: months.map((m) => m.month),
-  };
+  return { best: runs.reduce((m, r) => Math.max(m, r.length), 0), current: runs[0]?.length ?? 0, currentEnd: runs[0]?.end ?? null };
 }
 
 /** Distinct local days with a verified finish, per canonical game (Mastery); its size = games played (All-Rounder). */

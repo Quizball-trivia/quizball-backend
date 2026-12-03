@@ -1,10 +1,12 @@
 import { sql } from '../../db/index.js';
 import {
   CALENDAR_COINS, CALENDAR_HELPLINE_STEP, DAILIES_PER_DAY, GAMES_PER_DAY, STREAK_EVERY, STREAK_EVERY_COINS,
-  STREAK_MILESTONES, ZONE_CHANGE_DAYS, FREEZES_MAX, calendarStep, daysBetween, freezesAfterGrants, isValidTimeZone, matchdayFor, nextGoal,
+  STREAK_MILESTONES, ZONE_CHANGE_DAYS, calendarStep, isValidTimeZone, matchdayFor, nextGoal,
   utcDay, type NextGoal,
 } from './rewards.rules.js';
-import { ensureProfile, inSeasonLength, isRewardsEnabled, recordedFinish, rewardsReady, runAround, seasonKey, zoneAt, type FinishRewards } from './rewards.service.js';
+import { ensureProfile, isRewardsEnabled, recordedFinish, rewardsReady, seasonKey, zoneAt, type FinishRewards } from './rewards.service.js';
+import { STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, nextCelebration } from './streak.rules.js';
+import { MILESTONE_KEY, streakRule, streakState, type StreakState } from './streak.service.js';
 import { catchUpRankedFinishes, placementLeftFor } from './rewards.ranked.js';
 
 export interface RewardsState {
@@ -30,12 +32,8 @@ export interface RewardsState {
     /** This cycle's 7 steps; `done` ones are paid, `today` is the step today's Matchday paid. */
     steps: Array<{ step: number; coins: number; helplines: number; done: boolean; today: boolean }>;
   };
-  streak: {
-    days: number;
-    countedToday: boolean;
-    /** Streak freezes held (1 free a week, at most `freezesMax`), used automatically on a missed day. */
-    freezes: number;
-    freezesMax: number;
+  /** The daily streak (one online win a day, or one online game by config): STREAKS.md. */
+  streak: StreakState & {
     milestones: Array<{ days: number; coins: number; helplines: number; paid: boolean }>;
     every: { days: number; coins: number };
   };
@@ -67,17 +65,10 @@ export async function rewardsState(userId: string, finish?: { source: string; re
   const counted = label.counted;
   const today = label.day;
   const matchdays = count?.n ?? 0;
-  // The streak: the run ending today (counted) or ending on the last Matchday when that was the day before today.
-  const lastRun = latest ? await runAround(sql, userId, latest.d) : null;
-  // Freezes held today (this week's free one included): a gap they cover keeps the streak alive until the next finish
-  // uses them.
-  const freezes = freezesAfterGrants(profile.freezes, profile.freeze_week, today).freezes;
-  const missed = lastRun ? daysBetween(lastRun.end, today) - 1 : 0;
-  const alive = lastRun && (counted ? lastRun.end === today : missed <= freezes);
-  const streak = { length: alive ? lastRun.length : 0, countedToday: Boolean(alive && counted) };
-
-  // The streak's Matchdays in this season: the once-per-season milestones (and so the next goal) count these.
-  const seasonStreak = alive && lastRun ? (await inSeasonLength(sql, userId, lastRun, now, zoneAt(profile, now))).length : 0;
+  const streak: StreakState = (await streakState(userId, now)) ?? {
+    rule: streakRule(), today: label.day, days: 0, countedToday: false, best: 0, freezes: 0, freezesMax: STREAK_FREEZE_CAP, freezeCoins: STREAK_FREEZE_COINS,
+    todayEndsAt: label.endsAt.toISOString(), week: [], saved: null, lost: null, nextCelebration: nextCelebration(0),
+  };
 
   const uDay = utcDay(now);
   const [caps] = await sql<Array<{ games: number; dailies: number; coins: number }>>`
@@ -85,7 +76,7 @@ export async function rewardsState(userId: string, finish?: { source: string; re
   const paid = await sql<Array<{ key: string; kind: string; created_at: Date }>>`
     SELECT key, kind, created_at FROM reward_receipts WHERE user_id = ${userId} AND kind IN ('streak', 'debut')`;
   const seasonId = await seasonKey(sql, now);
-  const paidMilestones = new Set(paid.filter((p) => p.kind === 'streak' && p.key.startsWith(`streak:${userId}:${seasonId}:`)).map((p) => Number(p.key.split(':').pop())));
+  const paidMilestones = new Set(paid.filter((p) => p.kind === 'streak' && p.key.startsWith(`${MILESTONE_KEY}:${userId}:${seasonId}:`)).map((p) => Number(p.key.split(':').pop())));
   const debut = paid.find((p) => p.kind === 'debut');
 
   // This cycle: after a counted 7th step the next Matchday starts a new cycle.
@@ -112,13 +103,13 @@ export async function rewardsState(userId: string, finish?: { source: string; re
     },
     calendar: { matchdays, steps },
     streak: {
-      days: streak.length, countedToday: streak.countedToday, freezes, freezesMax: FREEZES_MAX,
+      ...streak,
       milestones: STREAK_MILESTONES.map((m) => ({ days: m.days, coins: m.coins, helplines: m.helplines, paid: paidMilestones.has(m.days) })),
       every: { days: STREAK_EVERY, coins: STREAK_EVERY_COINS },
     },
     debut: { unlocked: Boolean(debut), at: debut ? debut.created_at.toISOString() : null },
     finish: finished,
-    nextGoal: nextGoal({ placementLeft, matchdays, countedToday: counted, streak: streak.length, seasonStreak, paidMilestones }),
+    nextGoal: nextGoal({ placementLeft, matchdays, countedToday: counted, streak: streak.days, streakCountedToday: streak.countedToday, paidMilestones }),
   };
 }
 

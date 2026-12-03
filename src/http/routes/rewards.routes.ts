@@ -4,6 +4,8 @@ import { authMiddleware } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { rewardsState, setTimeZone } from '../../modules/rewards/rewards.read.js';
 import { guestTray } from '../../modules/rewards/rewards.guest.js';
+import { buyStreakFreeze, repairStreak } from '../../modules/rewards/streak.service.js';
+import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import { guestAuthMiddleware } from '../../modules/guest/guest.middleware.js';
 
 /**
@@ -18,6 +20,13 @@ const finishQuery = z.object({
   ref: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
 });
 const zoneBody = z.object({ timeZone: z.string().min(1).max(64) });
+const purchaseBody = z.object({ requestId: z.string().uuid() });
+const repairBody = z.object({ requestId: z.string().uuid(), lostDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+/** The streak purchases exist only while the rewards are on (checked before sign-in, so nothing else runs). */
+const streakOn: import('express').RequestHandler = (_req, res, next) => {
+  if (!isRewardsEnabled()) { res.status(404).json({ enabled: false }); return; }
+  next();
+};
 
 router.get('/me', authMiddleware, validate({ query: finishQuery }), async (req, res) => {
   const { source, ref } = req.validated.query as z.infer<typeof finishQuery>;
@@ -31,6 +40,20 @@ router.post('/time-zone', authMiddleware, validate({ body: zoneBody }), async (r
   const result = await setTimeZone(req.user!.id, timeZone);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json(result ?? { enabled: false });
+});
+
+/** Buy one streak freeze with coins (below the cap); `requestId` makes a retry replay the same purchase. */
+router.post('/streak/freeze', streakOn, authMiddleware, validate({ body: purchaseBody }), async (req, res) => {
+  const { requestId } = req.validated.body as z.infer<typeof purchaseBody>;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await buyStreakFreeze(req.user!.id, requestId));
+});
+
+/** Repair a lost streak with coins, inside its repair window. */
+router.post('/streak/repair', streakOn, authMiddleware, validate({ body: repairBody }), async (req, res) => {
+  const { requestId, lostDay } = req.validated.body as z.infer<typeof repairBody>;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await repairStreak(req.user!.id, requestId, lostDay));
 });
 
 /** A guest session's tray: what signing up keeps (Matchday 1, Debut, coins up to the cap). */

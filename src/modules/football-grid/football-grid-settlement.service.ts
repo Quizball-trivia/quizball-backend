@@ -481,6 +481,7 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
           userId: human.user_id, source: 'ttt', ref: matchId, game: 'tic_tac_toe', kind: 'game',
           finishedAt: new Date(row.ended_at), good: result === 'win', played,
           reason: played ? undefined : walkedOut ? 'forfeit' : riskBlocked ? `risk_${risk?.decision}` : 'participation',
+          online: { win: result === 'win' },
         });
       }
       // Ranked coins wait only where the hold has a handle to clear it: the held points event an admin releases or

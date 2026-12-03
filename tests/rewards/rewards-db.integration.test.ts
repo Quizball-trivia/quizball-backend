@@ -34,7 +34,9 @@ const coinsOf = async (id: string) => Number((await db.sql<Array<{ coins: number
 const helplinesOf = async (id: string) => Number((await db.sql<Array<{ q: number }>>`
   SELECT COALESCE(SUM(ui.quantity), 0)::int AS q FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id WHERE ui.user_id = ${id} AND p.slug = 'zm_helpline_fifty'`)[0]!.q);
 const finish = (userId: string, over: Partial<Finish> = {}): Finish => ({
-  userId, source: 'pistas', ref: randomUUID(), game: 'pistas', kind: 'game', finishedAt: new Date('2026-12-01T15:00:00Z'), good: false, ...over,
+  userId, source: 'pistas', ref: randomUUID(), game: 'pistas', kind: 'game', finishedAt: new Date('2026-12-01T15:00:00Z'), good: false,
+  // The streak needs an online win (STREAKS.md); these tests keep every finish one. streak-db.integration covers the rule.
+  online: { win: true }, ...over,
 });
 /** n consecutive days of one finish each, at noon UTC (UTC zone). */
 const playDays = async (userId: string, from: string, n: number) => {
@@ -154,7 +156,7 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     await playDays(u, '2026-12-06', 4); // two days missed
     const steps = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' ORDER BY local_day`;
     expect(steps.map((s) => s.coins)).toEqual([100, 100, 100, 100, 125, 150, 300]);
-    expect(await helplinesOf(u)).toBe(1);
+    expect(await helplinesOf(u)).toBe(2); // step 7 + the 7-day streak (the starter freezes keep it over the 2 missed days)
     await playDays(u, '2026-12-10', 1);
     const [eighth] = await db.sql<Array<{ coins: number; detail: { step: number } }>>`SELECT coins, detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' AND local_day = '2026-12-10'`;
     expect(eighth).toMatchObject({ coins: 100, detail: { step: 1 } });
@@ -334,45 +336,6 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await coinsOf(u)).toBe(175);
     const [failed] = await db.sql<Array<{ attempts: number }>>`SELECT attempts FROM reward_pending WHERE ref = ${bad.ref}`;
     expect(failed!.attempts).toBe(1);
-  });
-
-  it('streak freezes: 1 free a week covers a missed day automatically; a longer gap breaks the streak', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-12-01', 2); // Tue, Wed
-    await playDays(u, '2026-12-04', 1); // Fri: Thu missed, the week's freeze covers it
-    const frozen = await db.sql<Array<{ d: string }>>`SELECT local_day::text AS d FROM reward_freeze_days WHERE user_id = ${u}`;
-    expect(frozen.map((r) => r.d)).toEqual(['2026-12-03']);
-    const [m3] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak'`;
-    expect(m3!.n).toBe(1); // 3 Matchdays in one run
-    const state = await rewardsState(u, undefined, new Date('2026-12-04T18:00:00Z'));
-    expect(state?.streak).toMatchObject({ days: 3, freezes: 0 });
-    // Next week: one new freeze; a 2-day gap is more than it covers, so the run breaks and the freeze is kept.
-    await playDays(u, '2026-12-08', 1);
-    const after = await rewardsState(u, undefined, new Date('2026-12-08T18:00:00Z'));
-    expect(after?.streak).toMatchObject({ days: 1, freezes: 1 });
-  });
-
-  it('a zone hop east then one real missed day uses exactly one freeze', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await rewards.recordFinish(finish(u, { finishedAt: new Date('2026-12-01T12:00:00Z') })); // UTC Dec 1
-    await setTimeZone(u, 'Asia/Tokyo', new Date('2026-12-02T00:00:00Z'));
-    await rewards.recordFinish(finish(u, { finishedAt: new Date('2026-12-02T16:00:00Z') })); // Tokyo Dec 3 01:00
-    await rewards.recordFinish(finish(u, { finishedAt: new Date('2026-12-03T16:00:00Z') })); // Tokyo Dec 4 01:00
-    await rewards.recordFinish(finish(u, { finishedAt: new Date('2026-12-05T16:00:00Z') })); // Tokyo Dec 6 (Dec 5 missed)
-    const [p] = await db.sql<Array<{ freezes: number }>>`SELECT freezes FROM reward_profiles WHERE user_id = ${u}`;
-    const frozen = await db.sql`SELECT 1 FROM reward_freeze_days WHERE user_id = ${u}`;
-    expect(frozen.length).toBe(1);
-    expect(p!.freezes).toBe(0);
-    const state = await rewardsState(u, undefined, new Date('2026-12-05T18:00:00Z'));
-    expect(state?.streak.days).toBe(4);
-  });
-
-  it('freezes: at most 2 held, never more however long the break', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-06-01', 1);
-    await playDays(u, '2026-07-06', 1);
-    const [p] = await db.sql<Array<{ freezes: number }>>`SELECT freezes FROM reward_profiles WHERE user_id = ${u}`;
-    expect(p!.freezes).toBe(2);
   });
 
   it('streak milestones count from the season start: a carried streak pays 3/7/14 again only inside the new season', async () => {

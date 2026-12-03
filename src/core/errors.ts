@@ -61,6 +61,11 @@ export const ErrorCode = {
   NOT_OWNED: 'not_owned',
   INVALID_PIN: 'invalid_pin',
   STAMP_MISMATCH: 'stamp_mismatch',
+  /** Streak: the account already holds the most freezes it may. */
+  FREEZES_FULL: 'freezes_full',
+  /** Streak: no lost streak can be repaired now. */
+  NOT_REPAIRABLE: 'not_repairable',
+  NOT_ENOUGH_COINS: 'not_enough_coins',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

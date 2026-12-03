@@ -342,6 +342,11 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * Season 3 daily streak rule (owner's switch, docs/season3/STREAKS.md): 'win' = a day counts with one online win
+   * (bots included), 'play' = with one online game really played. Each day keeps the rule it was opened under.
+   */
+  SEASON3_STREAK_RULE: z.enum(['win', 'play', '']).default('win').transform((val) => (val === '' ? 'win' : val)),
+  /**
    * Season 3 badges, earned titles and stamped-frame stamps: 'off' = nothing is projected and nothing shows; 'shadow' =
    * grants are written, nothing is shown; 'on' = everything. Legacy achievements and event awards are untouched in every state.
    */

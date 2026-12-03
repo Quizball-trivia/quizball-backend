@@ -175,12 +175,20 @@ describe.skipIf(!url)('Season 3 badges on real Postgres', { timeout: 60_000 }, (
       INSERT INTO reward_finishes (source, ref, user_id, game_key, kind, finished_at, outcome, local_day, utc_day)
       VALUES ('t', ${randomUUID()}, ${userId}, ${game}, 'game', ${`${day}T12:00:00Z`}, 'counted', ${day}, ${day})`;
 
-    it('On Fire from the best Matchday run (a freeze joins it, never counts); Ever Present needs every day of a month', async () => {
+    // The daily streak (STREAKS.md): a day with an online win; On Fire reads it, Ever Present still reads Matchdays.
+    const streakDay = (userId: string, day: string) => db.sql`
+      INSERT INTO streak_days (user_id, local_day, time_zone, first_at, ends_at, rule, finish_source, finish_ref)
+      VALUES (${userId}, ${day}, 'UTC', ${`${day}T12:00:00Z`}, ${`${day}T23:59:59Z`}, 'win', 't', ${randomUUID()})`;
+
+    it('On Fire from the best streak run (a freeze joins it, never counts); Ever Present needs a Matchday every day of a month', async () => {
       const a = await newUser();
       for (let d = 1; d <= 30; d += 1) await matchday(a, `2026-06-${String(d).padStart(2, '0')}`, d);
+      for (let d = 1; d <= 30; d += 1) await streakDay(a, `2026-06-${String(d).padStart(2, '0')}`);
       for (let d = 1; d <= 6; d += 1) await matchday(a, `2026-08-${String(d).padStart(2, '0')}`, 30 + d);
-      await db.sql`INSERT INTO reward_freeze_days (user_id, local_day) VALUES (${a}, '2026-08-07')`;
+      for (let d = 1; d <= 6; d += 1) await streakDay(a, `2026-08-${String(d).padStart(2, '0')}`);
+      await db.sql`INSERT INTO streak_cover_days (user_id, local_day, kind) VALUES (${a}, '2026-08-07', 'freeze')`;
       await matchday(a, '2026-08-08', 37);
+      await streakDay(a, '2026-08-08');
       await refreshDerived(a);
       expect((await grant(a, 'on_fire'))?.grade).toBe(2);
       expect((await grant(a, 'ever_present', 'M:2026-06'))?.grade).toBe(1);

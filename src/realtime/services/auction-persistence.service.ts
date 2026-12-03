@@ -194,6 +194,9 @@ export async function persistFinishedAuctionMatch(
         await recordFinishOrQueue({
           userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
           finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.placement === 1,
+          // A sole first place against at least one seat that stayed (a table everyone else walked out of is no win).
+          online: { win: row.userId === winnerId && seatRows.some((other) => other.userId !== row.userId && !other.forfeited)
+            && seatRows.every((other) => other.userId === row.userId || other.totalPoints < row.totalPoints) },
         }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'));
       }
 

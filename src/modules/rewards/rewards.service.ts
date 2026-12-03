@@ -4,9 +4,11 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import { storeRepo } from '../store/store.repo.js';
 import { canonicalHelplineId, zoneHelplineSlug } from '../store/game-items.js';
 import {
-  DAILIES_PER_DAY, FREEZES_MAX, GAMES_PER_DAY, MIN_PLAY_MS, REWARD_HELPLINE, STREAK_EVERY, STREAK_EVERY_COINS,
-  addDays, calendarStep, daysBetween, firstFinishCoins, freezesAfterGrants, localDay, matchdayFor, streakRewardsFor, utcDay, type FinishKind,
+  DAILIES_PER_DAY, GAMES_PER_DAY, MIN_PLAY_MS, REWARD_HELPLINE,
+  calendarStep, firstFinishCoins, localDay, matchdayFor, utcDay, type FinishKind,
 } from './rewards.rules.js';
+import type { OnlineResult } from './streak.rules.js';
+import { finishStreak, recordStreakInTx, type FinishStreak } from './streak.service.js';
 import { countryDefaultZone } from './rewards.zones.js';
 import { afterRewardFinishInTx } from '../badges/badges.hooks.js';
 
@@ -28,7 +30,8 @@ export const setRewardsEnabledForTests = (value: boolean | null): void => { enab
 export async function rewardsReady(q?: Q): Promise<boolean> {
   if (ready) return true;
   const [row] = await db(q)<Array<{ ok: boolean }>>`
-    SELECT to_regclass('public.reward_receipts') IS NOT NULL AND to_regclass('public.reward_pending') IS NOT NULL AS ok`;
+    SELECT to_regclass('public.reward_receipts') IS NOT NULL AND to_regclass('public.reward_pending') IS NOT NULL
+       AND to_regclass('public.streak_days') IS NOT NULL AND to_regclass('public.streak_ledger') IS NOT NULL AS ok`;
   ready = row?.ok === true;
   return ready;
 }
@@ -53,6 +56,8 @@ export interface FinishInput {
   /** False when the game's own rule says it was not really played (no answer, walked out). */
   played?: boolean;
   reason?: string;
+  /** A match against a queue opponent (person or computer; never a friend room): what it means for the streak. */
+  online?: OnlineResult;
 }
 
 export interface ReceiptView {
@@ -72,6 +77,8 @@ export interface FinishRewards {
   coins: number;
   /** The Matchday this finish belongs to (null when it did not count). `isNew`: this finish opened it. */
   matchday: { day: string; number: number; step: number; isNew: boolean } | null;
+  /** The daily streak: what this finish did for it (null when it did not count for the streak). */
+  streak: FinishStreak | null;
   receipts: ReceiptView[];
 }
 
@@ -176,6 +183,7 @@ async function recorded(tx: Q, input: Pick<FinishInput, 'source' | 'ref' | 'user
     matchday: day && finish.local_day
       ? { day: finish.local_day, number: day.number, step: calendarStep(day.number).step, isNew: day.finish_source === input.source && day.finish_ref === input.ref }
       : null,
+    streak: await finishStreak(tx, input.userId, input.source, input.ref),
     receipts: receipts.map(toView),
   };
 }
@@ -217,7 +225,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   if (input.played === false || tooShort) {
     const reason = input.played === false ? input.reason ?? 'not_played' : 'too_short';
     await finishRow('not_eligible', reason, null);
-    return { source: input.source, ref: input.ref, game: input.game, outcome: 'not_eligible', reason, coins: 0, matchday: null, receipts: [] };
+    return { source: input.source, ref: input.ref, game: input.game, outcome: 'not_eligible', reason, coins: 0, matchday: null, streak: null, receipts: [] };
   }
 
   const helplineProduct = async (): Promise<{ id: string } | null> => {
@@ -229,7 +237,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   const issued: ReceiptRow[] = [];
   let coins = 0;
   let product: { id: string } | null | undefined;
-  const issue = async (key: string, kind: ReceiptView['kind'], amount: number, helplinesDue: number, extra: { game?: string | null; local?: string | null; detail?: Record<string, unknown> }) => {
+  const issue = async (key: string, kind: ReceiptView['kind'], amount: number, helplinesDue: number, extra: { game?: string | null; local?: string | null; detail?: Record<string, unknown> }): Promise<boolean> => {
     if (helplinesDue > 0 && product === undefined) product = await helplineProduct();
     // A helpline whose product is off sale is owed (granted: false) and granted by a later finish once it is on sale.
     const items = helplinesDue > 0 ? [{ slug: zoneHelplineSlug(REWARD_HELPLINE), quantity: helplinesDue, granted: Boolean(product) }] : [];
@@ -276,26 +284,10 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
     matchday = { day: label.day, number: opened!.number, step: step.step, isNew: true };
     await issue(`matchday:${input.userId}:${label.day}`, 'matchday', step.coins, step.helplines, { local: label.day, detail: { number: opened!.number, step: step.step } });
 
-    await applyFreezes(tx, input.userId, profile, label.day);
-
-    const run = (await runAround(tx, input.userId, label.day))!;
-    const [paid] = await q<Array<{ n: number }>>`
-      SELECT COUNT(*)::int AS n FROM reward_receipts
-      WHERE user_id = ${input.userId} AND kind = 'streak_30' AND local_day BETWEEN ${run.start} AND ${run.end}`;
-    const due = streakRewardsFor(run, paid?.n ?? 0);
-    if (due.milestones.length > 0) {
-      // Keyed by the season running when the milestone day was reached (this finish), not when it was settled; and
-      // counted from that season's start: a streak carried over pays 3/7/14 again only after that many Matchdays in it.
-      const { season: seasonId, length: inSeason } = await inSeasonLength(tx, input.userId, run, at, zone);
-      const season = { id: seasonId };
-      for (const m of due.milestones.filter((x) => x.days <= inSeason)) {
-        await issue(`streak:${input.userId}:${season.id}:${m.days}`, 'streak', m.coins, m.helplines, { local: label.day, detail: { days: m.days, season: season.id } });
-      }
-    }
-    for (const every of due.every) {
-      await issue(`streak30:${input.userId}:${every.reachedOn}`, 'streak_30', STREAK_EVERY_COINS, 0, { local: every.reachedOn, detail: { days: every.days, every: STREAK_EVERY } });
-    }
   }
+
+  // The daily streak: an online result that qualifies under the rule in force (its own day windows and lock row).
+  const streak = await recordStreakInTx(tx, { userId: input.userId, source: input.source, ref: input.ref, at, online: input.online }, profile, issue);
 
   // Debut: the first verified finish on any route, shown on the existing achievements screen (a member who already
   // holds it from earlier matches gets no receipt, so no sheet says it was just unlocked).
@@ -335,38 +327,12 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
     await q`UPDATE reward_days SET coins = coins + ${coins}, updated_at = now() WHERE user_id = ${input.userId} AND utc_day = ${uDay}`;
   }
 
-  const counted = matchday.isNew || firstOutcome === 'paid';
+  const counted = matchday.isNew || firstOutcome === 'paid' || Boolean(streak?.extended);
   const outcome: FinishRewards['outcome'] = counted ? 'counted' : firstOutcome === 'replay' ? 'replay' : 'capped';
   const reason = firstOutcome === 'paid' ? null : firstOutcome;
   await finishRow(outcome, reason, label.day);
-  await afterRewardFinishInTx(tx, input.userId, `${input.source}:${input.ref}`, { newMatchday: Boolean(matchday?.isNew), ranked: input.kind === 'ranked', game: input.game, localDay: label.day });
-  return { source: input.source, ref: input.ref, game: input.game, outcome, reason, coins, matchday, receipts: issued.map(toView) };
-}
-
-/**
- * Streak freezes when a Matchday opens on `day`: this week's free freeze (1 a week, at most 2 held), then a gap since
- * the previous Matchday is covered automatically when the freezes held cover all of it (a gap too long breaks the streak
- * and keeps the freezes). A late Matchday on a day a freeze covered gives that freeze back.
- */
-async function applyFreezes(tx: TransactionSql, userId: string, profile: RewardProfile, day: string): Promise<void> {
-  const q = db(tx);
-  let { freezes, week } = freezesAfterGrants(profile.freezes, profile.freeze_week, day);
-  const refunded = await q`DELETE FROM reward_freeze_days WHERE user_id = ${userId} AND local_day = ${day}`;
-  if (refunded.count > 0) freezes = Math.min(FREEZES_MAX, freezes + 1);
-  const [neighbours] = await q<Array<{ before: string | null; after: string | null }>>`
-    SELECT (SELECT MAX(local_day)::text FROM (SELECT local_day FROM reward_matchdays WHERE user_id = ${userId} AND local_day < ${day}
-              UNION ALL SELECT local_day FROM reward_freeze_days WHERE user_id = ${userId} AND local_day < ${day}) x) AS before,
-           (SELECT MIN(local_day)::text FROM reward_matchdays WHERE user_id = ${userId} AND local_day > ${day}) AS after`;
-  const gap = neighbours?.before ? daysBetween(neighbours.before, day) - 1 : 0;
-  if (!neighbours?.after && gap >= 1 && gap <= freezes) {
-    for (let i = 1; i <= gap; i += 1) {
-      await q`INSERT INTO reward_freeze_days (user_id, local_day) VALUES (${userId}, ${addDays(neighbours.before!, i)}) ON CONFLICT DO NOTHING`;
-    }
-    freezes -= gap;
-  }
-  await q`UPDATE reward_profiles SET freezes = ${freezes}, freeze_week = ${week}, updated_at = now() WHERE user_id = ${userId}`;
-  profile.freezes = freezes;
-  profile.freeze_week = week;
+  await afterRewardFinishInTx(tx, input.userId, `${input.source}:${input.ref}`, { newMatchday: Boolean(matchday?.isNew) || Boolean(streak?.extended), ranked: input.kind === 'ranked', game: input.game, localDay: label.day });
+  return { source: input.source, ref: input.ref, game: input.game, outcome, reason, coins, matchday, streak, receipts: issued.map(toView) };
 }
 
 /** Helplines owed by earlier receipts (their product was off sale then), granted once it is on sale. */

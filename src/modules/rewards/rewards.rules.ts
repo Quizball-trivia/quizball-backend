@@ -185,8 +185,8 @@ export function nextGoal(input: {
   matchdays: number;
   countedToday: boolean;
   streak: number;
-  /** Matchdays of the streak inside the current season (the once-per-season milestones count these). */
-  seasonStreak?: number;
+  /** Today's streak day is won (the next streak length is reached tomorrow, else today). */
+  streakCountedToday?: boolean;
   paidMilestones: ReadonlySet<number>;
 }): NextGoal {
   if (input.placementLeft != null && input.placementLeft > 0) return { kind: 'placement', left: input.placementLeft };
@@ -194,16 +194,16 @@ export function nextGoal(input: {
     const today = calendarStep(input.matchdays + 1);
     return { kind: 'matchday_today', number: input.matchdays + 1, coins: today.coins };
   }
-  const tomorrow = input.streak + 1;
-  const seasonTomorrow = (input.seasonStreak ?? input.streak) + 1;
-  const milestone = STREAK_MILESTONES.find((m) => m.days === seasonTomorrow && !input.paidMilestones.has(m.days));
-  if (milestone) return { kind: 'streak', days: milestone.days, coins: milestone.coins, helplines: milestone.helplines, inDays: 1 };
-  if (tomorrow % STREAK_EVERY === 0) return { kind: 'streak', days: tomorrow, coins: STREAK_EVERY_COINS, helplines: 0, inDays: 1 };
+  const reach = input.streak + 1;
+  const inDays = input.streakCountedToday === false ? 0 : 1;
+  const milestone = STREAK_MILESTONES.find((m) => m.days === reach && !input.paidMilestones.has(m.days));
+  if (milestone) return { kind: 'streak', days: milestone.days, coins: milestone.coins, helplines: milestone.helplines, inDays };
+  if (reach % STREAK_EVERY === 0) return { kind: 'streak', days: reach, coins: STREAK_EVERY_COINS, helplines: 0, inDays };
   const next = calendarStep(input.matchdays + 1);
   return { kind: 'calendar', number: input.matchdays + 1, step: next.step, coins: next.coins, helplines: next.helplines };
 }
 
-/** Streak freezes: 1 free a week (Monday weeks), at most 2 held; never sold. */
+/** The Matchday streak's freezes before the online streak (STREAKS.md): no longer written; kept for its tests. */
 export const FREEZES_PER_WEEK = 1;
 export const FREEZES_MAX = 2;
 

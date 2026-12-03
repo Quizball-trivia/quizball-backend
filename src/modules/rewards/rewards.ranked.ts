@@ -35,6 +35,8 @@ async function rankTablesKnown(): Promise<boolean> {
 }
 
 async function count(receipt: RankedReceipt): Promise<void> {
+  // Held for the producing game's own check: counted once it is released ('paid'), by the next catch-up.
+  if (receipt.coin_rule === 'held') return;
   const played = receipt.coin_rule !== null && PLAYED_RULES.has(receipt.coin_rule);
   await recordFinish({
     userId: receipt.rated_user_id,
@@ -46,6 +48,9 @@ async function count(receipt: RankedReceipt): Promise<void> {
     good: receipt.result === 'win',
     played,
     reason: played ? undefined : receipt.coin_rule ?? 'no_verdict',
+    // Every rated match is a queue match (friend rooms have no admission). The repeat-pair discount is not applied:
+    // it only exists between two people, so honouring it would tell a player who was a computer (STREAKS.md §4).
+    online: { win: receipt.result === 'win' },
   });
 }
 
@@ -78,7 +83,7 @@ export async function catchUpRankedFinishes(userId: string): Promise<void> {
   const rows = await sql<RankedReceipt[]>`
     SELECT ${RECEIPT_COLUMNS} FROM rating_changes rc JOIN reward_activation a ON rc.event_at >= a.activated_at
     WHERE rc.rated_user_id = ${userId} AND rc.seat_user_id = rc.rated_user_id AND rc.subject_kind = 'user'
-      AND rc.event_at > now() - interval '14 days'
+      AND rc.event_at > now() - interval '14 days' AND rc.coin_rule IS DISTINCT FROM 'held'
       AND NOT EXISTS (
         SELECT 1 FROM reward_finishes f WHERE f.source = 'rank:' || rc.source AND f.ref = rc.match_id::text AND f.user_id = rc.rated_user_id)
     ORDER BY rc.event_at

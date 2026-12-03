@@ -3,6 +3,8 @@ import { NotFoundError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
+import { DAY_GAMES } from './harness.days.js';
+import { isDrawnGame } from './harness.days.drawn.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { DAILY_GAMES, dailyRunway, type RunwayRow } from './harness.runway.js';
 
@@ -62,6 +64,9 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
 };
 
+/** Games that play questions out of the question bank. */
+export const QUESTION_BANK_GAMES: ReadonlySet<string> = new Set(['ranked', 'friendly', 'daily-challenges', 'party-quiz', 'free-kicks', 'orshabatoba', 'weekend-league', 'partner-games']);
+
 /** A day in a game's calendar. 'off' = the game has nothing that day by design (a weekly show, or past its calendar's end). */
 export type DayState = 'live' | 'ready' | 'waiting' | 'making' | 'none' | 'off';
 export interface DayCell {
@@ -84,6 +89,10 @@ export interface ContentGame {
   calendar: { cells: DayCell[]; daysLeft: number; storedThrough: string | null; limitedBy: RunwayRow['limitedBy'] | null } | null;
   /** Where its content sits, for a game without a calendar. */
   pool: string | null;
+  /** It plays questions from the question bank: categories and questions are made for it in the Library. */
+  questionBank: boolean;
+  /** HQ can add its missing days when a person asks (the Day Builder's games and the ones HQ draws itself). */
+  canBuildDays: boolean;
 }
 
 export interface ContentMap {
@@ -114,13 +123,14 @@ export function calendarCells(days: readonly string[], stored: ReadonlySet<strin
 }
 
 /**
- * Pure: the weekly show's cells. Only Mondays have a show. `loaded`: the days the show already has a pack to play
+ * Pure: the weekly show's cells. Only Mondays have a show, and it runs on Georgian time (`today` is the day there). `loaded`: the days the show already has a pack to play
  * (approved here, or loaded by hand); `packs`: where HQ's own pack for a day stands. A checked pack waits for a person,
  * also when it is a change to a pack already loaded.
  */
 export function showCells(days: readonly string[], packs: ReadonlyMap<string, string>, loaded: ReadonlySet<string>, today: string): DayCell[] {
   return days.map((day) => {
-    if (!isMonday(day)) return { day, state: 'off' as const };
+    // `today` is the show's own day (Georgia): a Monday that is over there has no show left, whatever day the daily games are on.
+    if (!isMonday(day) || day < today) return { day, state: 'off' as const };
     const status = packs.get(day);
     if (status === 'ready') return { day, state: 'waiting' as const };
     if (status === 'approved' || loaded.has(day)) return { day, state: day === today ? ('live' as const) : ('ready' as const) };
@@ -180,9 +190,10 @@ async function build(span: number, now: Date): Promise<ContentMap> {
         limitedBy: row?.limitedBy ?? null,
       };
     } else if (g.key === 'orshabatoba') {
-      const cells = showCells(days, packs, loaded, today);
+      const showToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(now);
+      const cells = showCells(days, packs, loaded, showToday);
       const next = cells.find((c) => c.state !== 'off');
-      calendar = { cells, daysLeft: next && next.state !== 'none' ? Math.round((Date.parse(next.day) - Date.parse(today)) / DAY_MS) : 0, storedThrough: null, limitedBy: null };
+      calendar = { cells, daysLeft: next && next.state !== 'none' ? Math.max(0, Math.round((Date.parse(next.day) - Date.parse(showToday)) / DAY_MS)) : 0, storedThrough: null, limitedBy: null };
     }
     return {
       key: g.key,
@@ -197,6 +208,8 @@ async function build(span: number, now: Date): Promise<ContentMap> {
       shares: facts?.shares ?? [],
       calendar,
       pool: calendar ? null : (facts?.pool ?? 'No calendar'),
+      questionBank: QUESTION_BANK_GAMES.has(g.key),
+      canBuildDays: Object.hasOwn(DAY_GAMES, g.key) || isDrawnGame(g.key),
     };
   });
   return { today, days, games, madeInHq: games.filter((g) => g.madeIn === 'hq').length };
@@ -204,40 +217,171 @@ async function build(span: number, now: Date): Promise<ContentMap> {
 
 // ── one day of one game ──
 
+/** A block of a day as a person reads it: a round, a list, a group. */
+export interface DaySection {
+  title: string;
+  lines: string[];
+}
+
+type J = Record<string, unknown>;
+const obj = (v: unknown): J => (v && typeof v === 'object' && !Array.isArray(v) ? (v as J) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+/** The English of a translated text (or the text itself when it is not translated). */
+const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en));
+const langs = (v: unknown): string[] => Object.keys(obj(v)).filter((k) => /^[a-z]{2}$/.test(k)).sort();
+const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 400));
+
+interface DayReader {
+  /** The day's payload column. */
+  column: string;
+  /** Entity ids whose names the reader needs (tenable_entities.eid, wordgame_players.pid). */
+  entities?: (payload: J) => string[];
+  read: (payload: J, name: (id: string) => string, extra: J) => { sections: DaySection[]; languages: string[] };
+}
+
 /**
- * How to read a stored day, per game: fixed SQL (no input in it) that gives a title, the lines a person reads, and one
- * translated text of the day to count its languages from.
+ * How to read a stored day, per game. Pure: the payload in, what a person reads out. Nothing here judges the
+ * content: it is shown as it is stored, answers included (this page is for admins only).
  */
-const names = (array: string, path: string) => `jsonb_path_query_array(${array}, '${path}')`;
-export const DAY_READERS: Readonly<Record<string, { title: string; items: string; text: string }>> = {
-  buscaminas: { title: `'Round clues'`, items: names('board', '$.rounds[*].prompt.en'), text: `board->'rounds'->0->'prompt'` },
-  pistas: { title: `'Footballers to guess'`, items: names('rounds', '$[*].answer.display.en'), text: `rounds->0->'answer'->'display'` },
+export const DAY_READERS: Readonly<Record<string, DayReader>> = {
+  buscaminas: {
+    column: 'board',
+    read: (p, _n, extra) => {
+      const answers = obj(extra.answers);
+      const rounds = arr(p.rounds).map(obj);
+      return {
+        languages: langs(rounds[0]?.prompt),
+        sections: rounds.map((r) => {
+          const fits = new Set(arr(answers[str(r.id)]).map(str));
+          const cards = arr(r.cards).map(obj);
+          return {
+            title: `${en(r.prompt)}${r.difficulty ? ` (${str(r.difficulty)})` : ''}`,
+            lines: clean([`Fit: ${cards.filter((c) => fits.has(str(c.id))).map((c) => str(c.name)).join(', ')}`, `Mines: ${cards.filter((c) => !fits.has(str(c.id))).map((c) => str(c.name)).join(', ')}`]),
+          };
+        }),
+      };
+    },
+  },
+  pistas: {
+    column: 'rounds',
+    read: (p) => {
+      const rounds = arr(p.value).map(obj);
+      return {
+        languages: langs(obj(rounds[0]?.answer).display),
+        sections: rounds.map((r) => ({ title: `${en(obj(r.answer).display)}${r.difficulty ? ` (${str(r.difficulty)})` : ''}`, lines: clean(arr(r.clues).map((c) => en(obj(c).text))) })),
+      };
+    },
+  },
   minuto: {
-    title: `'Goals'`,
-    items: `(SELECT jsonb_agg((g->'scorer'->'name'->>'en') || ': ' || (g->'home'->'name'->>'en') || ' v ' || (g->'away'->'name'->>'en') || ', ' || (g->>'date')) FROM jsonb_array_elements(goals) g)`,
-    text: `goals->0->'scorer'->'name'`,
+    column: 'goals',
+    read: (p) => {
+      const goals = arr(p.value).map(obj);
+      const line = (g: J) => {
+        const minute = obj(g.minute);
+        const added = Number(minute.added) > 0 ? `+${str(minute.added)}` : '';
+        return `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}. Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`;
+      };
+      return { languages: langs(obj(goals[0]?.scorer).name), sections: [{ title: 'Goals', lines: clean(goals.map(line)) }] };
+    },
   },
-  tenable: { title: `list->'title'->>'en'`, items: `jsonb_build_array(list->'note'->>'en', jsonb_array_length(list->'slots') || ' answers')`, text: `list->'title'` },
-  darts501: { title: `category->'title'->>'en'`, items: `jsonb_build_array(category->'note'->>'en', jsonb_array_length(category->'entries') || ' footballers to choose from')`, text: `category->'title'` },
+  tenable: {
+    column: 'list',
+    entities: (p) => arr(p.slots).map((s) => str(obj(s).eid)),
+    read: (p, name) => ({
+      languages: langs(p.title),
+      sections: [
+        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}`)) },
+        ...(en(p.note) ? [{ title: 'The rule of the list', lines: clean([en(p.note)]) }] : []),
+      ],
+    }),
+  },
+  darts501: {
+    column: 'category',
+    entities: (p) => arr(p.entries).map(obj).sort((a, b) => Number(b.value) - Number(a.value)).slice(0, 15).map((e) => str(e.eid)),
+    read: (p, name) => {
+      const entries = arr(p.entries).map(obj).sort((a, b) => Number(b.value) - Number(a.value));
+      return {
+        languages: langs(p.title),
+        sections: [
+          { title: en(p.title), lines: clean([`${entries.length} footballers can be named${p.unit ? `, counted in ${str(p.unit)}` : ''}.`, en(p.note)]) },
+          { title: 'The highest numbers', lines: clean(entries.slice(0, 15).map((e) => `${name(str(e.eid))}: ${str(e.value)}`)) },
+        ],
+      };
+    },
+  },
   draft: {
-    title: `'Draft setup'`,
-    items: `jsonb_build_array('League: ' || (setup->>'leagueId'), 'Era: ' || (setup->>'era'), 'Formation: ' || (setup->>'formation'))`,
-    text: `NULL::jsonb`,
+    column: 'setup',
+    read: (p) => ({ languages: [], sections: [{ title: 'Draft setup', lines: clean([`League: ${str(p.leagueId)}`, `Era: ${str(p.era)}`, `Formation: ${str(p.formation)}`]) }] }),
   },
-  conexiones: { title: `'Groups'`, items: names('board', '$.board.groups[*].link.en'), text: `board->'board'->'groups'->0->'link'` },
-  'dato-falso': { title: `'Footballers'`, items: names('cards', '$.cards[*].player.name.en'), text: `cards->'cards'->0->'player'->'name'` },
-  codenames: { title: `'Clues'`, items: names('board', '$.clues[*].word.en'), text: `board->'clues'->0->'word'` },
-  'football-race': { title: `race->'data'->'tournament'->'label'->>'en'`, items: `race->'racers'`, text: `race->'data'->'tournament'->'label'` },
+  conexiones: {
+    column: 'board',
+    read: (p) => {
+      const board = obj(p.board);
+      const tiles = new Map(arr(board.tiles).map(obj).map((t) => [str(t.id), en(t.name)]));
+      const groups = arr(board.groups).map(obj);
+      return { languages: langs(groups[0]?.link), sections: groups.map((g) => ({ title: en(g.link), lines: clean(arr(g.members).map((m) => tiles.get(str(m)) ?? str(m))) })) };
+    },
+  },
+  'dato-falso': {
+    column: 'cards',
+    read: (p) => {
+      const cards = arr(p.cards).map(obj);
+      return {
+        languages: langs(obj(cards[0]?.player).name),
+        sections: cards.map((c) => ({
+          title: en(obj(c.player).name),
+          lines: clean([...arr(c.options).map(obj).map((o, i) => `${en(o.label)}${i === Number(c.fake) ? ' (the false one)' : ''}`), en(c.explain)]),
+        })),
+      };
+    },
+  },
+  codenames: {
+    column: 'board',
+    read: (p) => {
+      const clues = arr(p.clues).map(obj);
+      return {
+        languages: langs(clues[0]?.word),
+        sections: clues.map((c) => ({ title: `${en(c.word)} (${str(c.count)})`, lines: clean(arr(c.cards).map(obj).map((k) => `${str(k.id)}: ${en(k.why)}`)) })),
+      };
+    },
+  },
+  'football-race': {
+    column: 'race',
+    read: (p) => {
+      const data = obj(p.data);
+      const label = obj(data.tournament).label;
+      return {
+        languages: langs(label),
+        sections: [
+          { title: en(label) || 'Race', lines: clean(arr(p.racers).map(str)) },
+          { title: 'Numbers they race over', lines: clean(arr(data.metrics).map(obj).filter((m) => m.unwanted !== true).map((m) => en(m.label))) },
+        ],
+      };
+    },
+  },
   'shared-player': {
-    title: `'Club pairs'`,
-    items: `(SELECT jsonb_agg((p->'a'->'label'->>'en') || ' and ' || (p->'b'->'label'->>'en')) FROM jsonb_array_elements(pairs->'pairs') p)`,
-    text: `pairs->'pairs'->0->'a'->'label'`,
+    column: 'pairs',
+    entities: (p) => arr(p.pairs).map(obj).flatMap((pair) => arr(pair.accepted).slice(0, Math.max(1, Math.min(5, Number(pair.examples) || 3))).map(str)),
+    read: (p, name) => {
+      const pairs = arr(p.pairs).map(obj);
+      return {
+        languages: langs(obj(pairs[0]?.a).label),
+        sections: pairs.map((pair) => {
+          const accepted = arr(pair.accepted).map(str);
+          const shown = accepted.slice(0, Math.max(1, Math.min(5, Number(pair.examples) || 3))).map(name).filter(Boolean);
+          return { title: `${en(obj(pair.a).label)} and ${en(obj(pair.b).label)}`, lines: clean([`${accepted.length} footballers fit${shown.length ? `, for example ${shown.join(', ')}` : ''}.`]) };
+        }),
+      };
+    },
   },
-  'name-chain': { title: `'Starting footballer'`, items: `jsonb_build_array('The game draws the start from the footballer data. The day stores only the draw.')`, text: `NULL::jsonb` },
+  'name-chain': {
+    column: 'chain',
+    read: () => ({ languages: [], sections: [{ title: 'Starting footballer', lines: ['The game draws the start from the footballer data. The day stores only the draw.'] }] }),
+  },
   'grid-daily': {
-    title: `'Board'`,
-    items: `jsonb_build_array(CASE WHEN board ? 'reserved' THEN 'A board is reserved for this day and not published yet.' ELSE 'A board from the Tic Tac Toe pool.' END)`,
-    text: `NULL::jsonb`,
+    column: 'board',
+    read: (p) => ({ languages: [], sections: [{ title: 'Board', lines: [p.reserved ? 'A board is reserved for this day and not published yet.' : 'A board from the Tic Tac Toe pool.'] }] }),
   },
 };
 
@@ -248,18 +392,28 @@ export interface ContentDay {
   stored: boolean;
   /** The day's number in the game (day 1 was its first). */
   number: number | null;
-  title: string | null;
-  items: string[];
+  sections: DaySection[];
   /** Languages the day is written in; empty when the day holds no text of its own. */
   languages: string[];
   storedAt: string | null;
 }
 
-/** Pure: a reader's row as the page shows it (nulls and non-text dropped). */
-export function dayView(game: { key: string; name: string }, day: string, row: { number: number; title: string | null; items: unknown; languages: string[] | null; stored_at: Date } | undefined): ContentDay {
-  if (!row) return { game: game.key, name: game.name, day, stored: false, number: null, title: null, items: [], languages: [], storedAt: null };
-  const items = Array.isArray(row.items) ? row.items.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.slice(0, 300)) : [];
-  return { game: game.key, name: game.name, day, stored: true, number: row.number, title: row.title, items, languages: [...(row.languages ?? [])].sort(), storedAt: new Date(row.stored_at).toISOString() };
+/** Pure: a stored day as the page shows it. A payload that is an array (rounds, goals) is passed to its reader as `{ value }`. */
+export function dayView(
+  game: { key: string; name: string },
+  day: string,
+  row: { number: number; payload: unknown; extra?: unknown; stored_at: Date } | undefined,
+  names: ReadonlyMap<string, string> = new Map(),
+): ContentDay {
+  const reader = DAY_READERS[game.key];
+  if (!row || !reader) return { game: game.key, name: game.name, day, stored: false, number: null, sections: [], languages: [], storedAt: null };
+  const payload = Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload);
+  const { sections, languages } = reader.read(payload, (id) => names.get(id) ?? id, obj(row.extra));
+  return {
+    game: game.key, name: game.name, day, stored: true, number: row.number,
+    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: s.lines.slice(0, 40) })),
+    languages, storedAt: new Date(row.stored_at).toISOString(),
+  };
 }
 
 export const contentMap = {
@@ -276,13 +430,25 @@ export const contentMap = {
     const reader = DAY_READERS[gameKey];
     // The weekly show has days in the map but is read in its own tab, question by question.
     if (!game || !daily || !reader) throw new NotFoundError('The days of this game cannot be read here');
-    const [row] = await sql.unsafe<Array<{ number: number; title: string | null; items: unknown; languages: string[] | null; stored_at: Date }>>(
-      `SELECT number, ${reader.title} AS title, ${reader.items} AS items,
-              (SELECT array_agg(k) FROM jsonb_object_keys(COALESCE(${reader.text}, '{}'::jsonb)) k) AS languages, updated_at AS stored_at
+    // Column and table come from the fixed lists above, never from the request.
+    const [row] = await sql.unsafe<Array<{ number: number; payload: unknown; extra: unknown; stored_at: Date }>>(
+      `SELECT number, ${reader.column} AS payload, ${gameKey === 'buscaminas' ? `jsonb_build_object('answers', answers)` : `NULL::jsonb`} AS extra, updated_at AS stored_at
          FROM public.${daily.table} WHERE day = $1::date`,
       [day],
     );
-    return dayView(game, day, row);
+    const names = new Map<string, string>();
+    const wanted = row && reader.entities ? [...new Set(reader.entities(Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload)))].filter(Boolean).slice(0, 200) : [];
+    if (wanted.length > 0) {
+      // Clubs, nations and managers are in one directory and footballers in the other: an id is looked up in both.
+      const found = await sql<Array<{ id: string; name: string }>>`
+        SELECT DISTINCT ON (id) id, name FROM (
+          SELECT eid AS id, name, release_id FROM tenable_entities WHERE eid = ANY(${wanted})
+          UNION ALL
+          SELECT pid AS id, name, release_id FROM wordgame_players WHERE pid = ANY(${wanted})
+        ) n ORDER BY id, release_id DESC`;
+      for (const f of found) names.set(f.id, f.name);
+    }
+    return dayView(game, day, row, names);
   },
 
   clearCache(): void {

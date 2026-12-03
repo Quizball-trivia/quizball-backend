@@ -40,22 +40,51 @@ describe('content map', () => {
     expect(at(undefined, loaded)[4]).toBe('ready');
     expect(at('checking', loaded)[4]).toBe('ready');
     expect(at('ready', loaded)[4]).toBe('waiting');
+    // The show runs on Georgian time: once Monday is over there, that show is gone, even while the daily games are still on Monday.
+    expect(states(showCells(days, new Map([['2026-12-07', 'approved']]), none, '2026-12-08'))[4]).toBe('off');
   });
 
   it('describes every game that is not retired, and reads a day of every calendar game', () => {
     for (const g of GAMES) if (g.state() !== 'retired') expect(CONTENT_FACTS[g.key], g.key).toBeDefined();
     for (const g of DAILY_GAMES) if (g.key !== 'ultimo') expect(DAY_READERS[g.key], g.key).toBeDefined();
-    // A reader is fixed SQL over the day's own columns: nothing from a request is ever put into it.
-    for (const r of Object.values(DAY_READERS)) for (const part of [r.title, r.items, r.text]) expect(part).not.toMatch(/\$\d|;/);
+    // A reader names one column of the day's own table: nothing from a request is ever put into the query.
+    for (const r of Object.values(DAY_READERS)) expect(r.column).toMatch(/^[a-z_]+$/);
     expect(Object.values(CONTENT_FACTS).every((f) => ['hq', 'hand'].includes(f.madeIn) && f.content && f.how)).toBe(true);
   });
 
-  it('shows a stored day as lines of text, and a missing one as not stored', () => {
-    const game = { key: 'pistas', name: 'Football Clues' };
-    expect(dayView(game, '2026-12-05', undefined)).toEqual({ game: 'pistas', name: 'Football Clues', day: '2026-12-05', stored: false, number: null, title: null, items: [], languages: [], storedAt: null });
-    const view = dayView(game, '2026-12-05', { number: 40, title: 'Footballers to guess', items: ['A', null, '', 7, 'B'], languages: ['ka', 'en'], stored_at: new Date('2026-12-01T10:00:00Z') });
-    expect(view).toMatchObject({ stored: true, number: 40, items: ['A', 'B'], languages: ['en', 'ka'], storedAt: '2026-12-01T10:00:00.000Z' });
-    expect(dayView(game, '2026-12-05', { number: 1, title: null, items: null, languages: null, stored_at: new Date() }).items).toEqual([]);
+  it('shows a stored day as it is stored, block by block, and a missing one as not stored', () => {
+    const at = new Date('2026-12-01T10:00:00Z');
+    expect(dayView({ key: 'pistas', name: 'Football Clues' }, '2026-12-05', undefined)).toEqual({ game: 'pistas', name: 'Football Clues', day: '2026-12-05', stored: false, number: null, sections: [], languages: [], storedAt: null });
+    // Invented content.
+    const clues = dayView({ key: 'pistas', name: 'Football Clues' }, '2026-12-05', {
+      number: 40, stored_at: at,
+      payload: [{ difficulty: 'easy', answer: { display: { en: 'A Player', ka: 'x' } }, clues: [{ text: { en: 'First clue.', ka: 'x' } }, { text: { en: 'Second clue.' } }] }],
+    });
+    expect(clues).toMatchObject({ stored: true, number: 40, languages: ['en', 'ka'], storedAt: '2026-12-01T10:00:00.000Z', sections: [{ title: 'A Player (easy)', lines: ['First clue.', 'Second clue.'] }] });
+
+    // A list names its answers through the entity names it is given; an unknown one shows its id.
+    const list = dayView({ key: 'tenable', name: 'Football Tenable' }, '2026-12-05', {
+      number: 3, stored_at: at,
+      payload: { title: { en: 'An invented list', es: 'x' }, note: { en: 'One entry each.' }, slots: [{ eid: 'e1', figure: { value: 9 } }, { eid: 'e2' }] },
+    }, new Map([['e1', 'First Answer']]));
+    expect(list.sections).toEqual([{ title: 'An invented list', lines: ['1. First Answer (9)', '2. e2'] }, { title: 'The rule of the list', lines: ['One entry each.'] }]);
+
+    // Minesweeper: which cards fit and which are mines, from the answers kept beside the board.
+    const mines = dayView({ key: 'buscaminas', name: 'Minesweeper' }, '2026-12-05', {
+      number: 1, stored_at: at,
+      payload: { rounds: [{ id: 'r1', difficulty: 'hard', prompt: { en: 'Born before 1990' }, cards: [{ id: 'a', name: 'Fits' }, { id: 'b', name: 'Mine' }] }] },
+      extra: { answers: { r1: ['a'] } },
+    });
+    expect(mines.sections).toEqual([{ title: 'Born before 1990 (hard)', lines: ['Fit: Fits', 'Mines: Mine'] }]);
+
+    // Odd One Out marks the false fact; Connections names the footballers of each group.
+    const odd = dayView({ key: 'dato-falso', name: 'Odd One Out' }, '2026-12-05', { number: 1, stored_at: at, payload: { cards: [{ fake: 1, player: { name: { en: 'A Player' } }, options: [{ label: { en: 'True' } }, { label: { en: 'Made up' } }], explain: { en: 'Why.' } }] } });
+    expect(odd.sections).toEqual([{ title: 'A Player', lines: ['True', 'Made up (the false one)', 'Why.'] }]);
+    const groups = dayView({ key: 'conexiones', name: 'Connections' }, '2026-12-05', { number: 1, stored_at: at, payload: { board: { tiles: [{ id: 't1', name: { en: 'One' } }], groups: [{ link: { en: 'A link' }, members: ['t1', 't9'] }] } } });
+    expect(groups.sections).toEqual([{ title: 'A link', lines: ['One', 't9'] }]);
+
+    // A payload that is not what the reader expects shows nothing and does not throw.
+    for (const key of Object.keys(DAY_READERS)) expect(() => dayView({ key, name: key }, '2026-12-05', { number: 1, stored_at: at, payload: { unexpected: true } })).not.toThrow();
   });
 
   it('accepts a real date and a span of 7 to 60 days', () => {

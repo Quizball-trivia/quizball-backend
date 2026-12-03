@@ -33,17 +33,14 @@ describe('HQ main numbers', () => {
 
   it('takes visitors from PostHog, and from our own events when PostHog has nothing', async () => {
     const repo = { totals: vi.fn(async () => row), last24Hours: vi.fn(async () => 5), ownVisitors: vi.fn(async () => ({ total: 300, since: '2026-11-29', source: 'own' as const })) };
-    const refresh = vi.fn(async () => undefined);
-    const withPosthog = await computeMainNumbers(() => now.getTime(), { repo, refresh, posthogVisitors: async () => ({ total: 9000, since: '2026-02-01' }) });
+    const withPosthog = await computeMainNumbers(() => now.getTime(), { repo, posthogVisitors: async () => ({ total: 9000, since: '2026-02-01' }) });
     expect(withPosthog.visitors).toEqual({ total: 9000, since: '2026-02-01', source: 'posthog' });
     expect(repo.ownVisitors).not.toHaveBeenCalled();
-    // The activity rollup is brought up to date before it is read.
-    expect(refresh.mock.invocationCallOrder[0]).toBeLessThan(repo.totals.mock.invocationCallOrder[0]!);
 
-    const without = await computeMainNumbers(() => now.getTime(), { repo, refresh, posthogVisitors: async () => null });
+    const without = await computeMainNumbers(() => now.getTime(), { repo, posthogVisitors: async () => null });
     expect(without.visitors).toEqual({ total: 300, since: '2026-11-29', source: 'own' });
     repo.ownVisitors.mockResolvedValueOnce(null as never);
-    expect((await computeMainNumbers(() => now.getTime(), { repo, refresh, posthogVisitors: async () => null })).visitors).toBeNull();
+    expect((await computeMainNumbers(() => now.getTime(), { repo, posthogVisitors: async () => null })).visitors).toBeNull();
   });
 });
 

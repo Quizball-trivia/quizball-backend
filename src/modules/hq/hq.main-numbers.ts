@@ -1,6 +1,5 @@
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
-import { hqAnalyticsService } from './hq.analytics.service.js';
 import { fetchPosthogVisitorsEver } from './hq.posthog.js';
 import type { MainNumbers } from './hq.schemas.js';
 
@@ -9,9 +8,10 @@ import type { MainNumbers } from './hq.schemas.js';
 //
 // Where each comes from:
 //   visitors    PostHog, every $pageview it holds; when PostHog is not connected or does not answer, our own
-//               events (analytics.events), which start later. `since` says how far back the count goes.
+//               events (analytics.events), which start later. `since` says how far back the count goes. Either way
+//               a browser that later signed in counts once, as that account.
 //   played      hq.activity_days, the same identities as the Active numbers (registered players and guests, every
-//               play surface), from the first day the rollup holds.
+//               play surface), from the first day the rollup holds. A guest who later made an account is one person.
 //   registered  real accounts (no bots, seeds, guests or deleted).
 //   active      the same identities over the last 30 and 7 Georgia days (today included) and the last 24 hours.
 //   countries   registered accounts by the country on the account; guests have none.
@@ -56,10 +56,13 @@ export function buildMainNumbers(input: { row: MainNumbersRow; last24Hours: numb
 }
 
 export const mainNumbersRepo = {
-  /** One pass over the accounts and the activity rollup. */
+  /** One pass over the accounts and the activity rollup, which is brought up to date first. */
   async totals(): Promise<MainNumbersRow> {
     return withStatementTimeout(async (t) => {
       const tx = t as unknown as typeof sql;
+      // Today's plays reach the rollup here (it re-rolls today and yesterday when it is over a minute old), so the
+      // totals never depend on another page having been opened lately.
+      await tx`SELECT hq.ensure_activity_days((now() AT TIME ZONE 'Asia/Tbilisi')::date - 29)`;
       const [row] = await tx<MainNumbersRow[]>`
         WITH real_users AS MATERIALIZED (
           SELECT u.id, COALESCE(NULLIF(upper(btrim(u.country)), ''), 'unknown') AS country
@@ -67,11 +70,16 @@ export const mainNumbersRepo = {
            WHERE NOT u.is_ai AND NOT u.is_seed AND NOT u.is_guest AND NOT u.is_deleted
         ),
         -- As hq.analytics_snapshot: an account deleted or flagged since its day was rolled up stops counting.
+        -- A guest who made an account since an old day was rolled up is that member (days older than the rollup's
+        -- own repair window keep the guest ident, so it is resolved here).
+        linked AS MATERIALIZED (SELECT l.ident, l.member_id FROM hq.linked_guest_idents() l),
         activity AS MATERIALIZED (
-          SELECT ad.ident, ad.user_id, max(ad.day) AS last_day
+          -- Only who it is changes: a day played as a guest stays out of the member's country, as in the rollup.
+          SELECT COALESCE('u:' || l.member_id::text, ad.ident) AS ident, ad.user_id, max(ad.day) AS last_day
             FROM hq.activity_days ad
+            LEFT JOIN linked l ON ad.user_id IS NULL AND l.ident = ad.ident
            WHERE ad.user_id IS NULL OR ad.user_id IN (SELECT id FROM real_users)
-           GROUP BY ad.ident, ad.user_id
+           GROUP BY 1, 2
         ),
         people AS (SELECT ident, max(last_day) AS last_day FROM activity GROUP BY ident),
         by_user AS (SELECT user_id, max(last_day) AS last_day FROM activity WHERE user_id IS NOT NULL GROUP BY user_id),
@@ -105,14 +113,26 @@ export const mainNumbersRepo = {
     });
   },
 
-  /** Visitors in our own events, which hold less history than PostHog. Null when there are none (or no table). */
+  /**
+   * Visitors in our own events, which hold less history than PostHog: a browser that signed in counts as its
+   * account, like the analytics pages. Null when there are none (or no table).
+   */
   async ownVisitors(): Promise<VisitorsEver | null> {
     try {
       return await withStatementTimeout(async (t) => {
-      const tx = t as unknown as typeof sql;
+        const tx = t as unknown as typeof sql;
         const [row] = await tx<{ n: number; since: string | null }[]>`
-          SELECT count(DISTINCT distinct_id)::int AS n, (min(ts) AT TIME ZONE 'Asia/Tbilisi')::date::text AS since
-            FROM analytics.events WHERE event = '$pageview' AND source = 'web'`;
+          WITH idl AS (
+            SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon, i.user_id
+              FROM analytics.events i
+             WHERE i.event = '$identify' AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'
+             ORDER BY i.props->>'$anon_distinct_id', i.ts
+          )
+          SELECT count(DISTINCT COALESCE(l.user_id::text, e.user_id::text, e.distinct_id))::int AS n,
+                 (min(e.ts) AT TIME ZONE 'Asia/Tbilisi')::date::text AS since
+            FROM analytics.events e
+            LEFT JOIN idl l ON l.anon = e.distinct_id
+           WHERE e.event = '$pageview' AND e.source = 'web'`;
         return row && row.n > 0 ? { total: row.n, since: row.since, source: 'own' as const } : null;
       });
     } catch (err) {
@@ -125,15 +145,12 @@ export const mainNumbersRepo = {
 type Deps = {
   repo: typeof mainNumbersRepo;
   posthogVisitors: () => Promise<{ total: number; since: string | null } | null>;
-  /** Brings the activity rollup up to date (the analytics snapshot refreshes it as it reads). */
-  refresh: () => Promise<unknown>;
 };
 
-const defaults: Deps = { repo: mainNumbersRepo, posthogVisitors: fetchPosthogVisitorsEver, refresh: () => hqAnalyticsService.analytics(30) };
+const defaults: Deps = { repo: mainNumbersRepo, posthogVisitors: fetchPosthogVisitorsEver };
 
 export async function computeMainNumbers(now: () => number = Date.now, deps: Deps = defaults): Promise<MainNumbers> {
   // One after the other, like the analytics page: never fan heavy reads out over the small pool.
-  await deps.refresh();
   const row = await deps.repo.totals();
   const last24Hours = await deps.repo.last24Hours();
   const fromPosthog = await deps.posthogVisitors();

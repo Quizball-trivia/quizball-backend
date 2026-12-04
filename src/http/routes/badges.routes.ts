@@ -8,6 +8,7 @@ import { cabinetFor } from '../../modules/badges/badges.compose.js';
 import { badgesRepo } from '../../modules/badges/badges.repo.js';
 import { nameCategories, scopeParams } from '../../modules/badges/badges.flair.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
+import { unlockFeedActive } from '../../modules/unlocks/unlocks.record.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -27,7 +28,8 @@ router.get('/me', async (req, res) => {
 router.get('/me/new', async (req, res) => {
   assertCapability(req.user!, 'wallet');
   res.setHeader('Cache-Control', 'private, no-store');
-  if (!badgesVisible()) {
+  // The unlock feed announces new grades while it is on (never both).
+  if (!badgesVisible() || (await unlockFeedActive())) {
     res.json({ badges: [] });
     return;
   }

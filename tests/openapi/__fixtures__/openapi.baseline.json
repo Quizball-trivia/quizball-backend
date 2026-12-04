@@ -1359,6 +1359,12 @@
               "remainingSeconds",
               "ticketsRemainingInWindow"
             ]
+          },
+          "ticketsEnabled": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
           }
         },
         "required": [
@@ -1639,6 +1645,12 @@
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
                 ]
+              },
+              "ticketsEnabled": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
               }
             },
             "required": [
@@ -1750,6 +1762,12 @@
                   "nextAvailableAt",
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
+                ]
+              },
+              "ticketsEnabled": {
+                "type": "boolean",
+                "enum": [
+                  false
                 ]
               }
             },
@@ -2124,6 +2142,582 @@
           "totalPages"
         ]
       },
+      "CratesListResponse": {
+        "type": "object",
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "crates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "name": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "price": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "odds": {
+                  "type": "object",
+                  "properties": {
+                    "common": {
+                      "type": "number"
+                    },
+                    "rare": {
+                      "type": "number"
+                    },
+                    "epic": {
+                      "type": "number"
+                    },
+                    "legendary": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "common",
+                    "rare",
+                    "epic",
+                    "legendary"
+                  ]
+                },
+                "duplicateCoins": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "duplicateChance": {
+                  "type": "number"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "item"
+                        ]
+                      },
+                      "slot": {
+                        "type": "string",
+                        "enum": [
+                          "frame",
+                          "jersey",
+                          "kit",
+                          "ball",
+                          "celebration",
+                          "card_animation",
+                          "tifo",
+                          "stadium"
+                        ]
+                      },
+                      "part": {
+                        "type": "string"
+                      },
+                      "itemId": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "rarity": {
+                        "type": "string",
+                        "enum": [
+                          "common",
+                          "rare",
+                          "epic",
+                          "legendary"
+                        ]
+                      },
+                      "earnedOnly": {
+                        "type": "boolean",
+                        "enum": [
+                          false
+                        ]
+                      },
+                      "acquire": {
+                        "type": "string",
+                        "enum": [
+                          "buy"
+                        ]
+                      },
+                      "owned": {
+                        "type": "boolean"
+                      },
+                      "chance": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "kind",
+                      "slot",
+                      "part",
+                      "itemId",
+                      "name",
+                      "rarity",
+                      "earnedOnly",
+                      "acquire",
+                      "owned",
+                      "chance"
+                    ]
+                  }
+                },
+                "special": {
+                  "type": "object",
+                  "nullable": true,
+                  "properties": {
+                    "chance": {
+                      "type": "number"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true
+                    }
+                  },
+                  "required": [
+                    "chance",
+                    "count"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "version",
+                "name",
+                "price",
+                "odds",
+                "duplicateCoins",
+                "available",
+                "duplicateChance",
+                "items",
+                "special"
+              ]
+            }
+          }
+        },
+        "required": [
+          "blocked",
+          "crates"
+        ]
+      },
+      "OpenCrateResponse": {
+        "type": "object",
+        "properties": {
+          "wallet": {
+            "type": "object",
+            "properties": {
+              "coins": {
+                "type": "number",
+                "minimum": 0
+              },
+              "coinDebt": {
+                "type": "number",
+                "minimum": 0
+              },
+              "tickets": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ticketPurchaseCooldown": {
+                "type": "object",
+                "properties": {
+                  "canBuy": {
+                    "type": "boolean"
+                  },
+                  "nextAvailableAt": {
+                    "type": "string",
+                    "nullable": true,
+                    "format": "date-time"
+                  },
+                  "remainingSeconds": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "ticketsRemainingInWindow": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "canBuy",
+                  "nextAvailableAt",
+                  "remainingSeconds",
+                  "ticketsRemainingInWindow"
+                ]
+              },
+              "ticketsEnabled": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            },
+            "required": [
+              "coins",
+              "tickets",
+              "ticketPurchaseCooldown"
+            ]
+          },
+          "receipt": {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "crateId": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 0,
+                "exclusiveMinimum": true
+              },
+              "prize": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "item"
+                    ]
+                  },
+                  "slot": {
+                    "type": "string",
+                    "enum": [
+                      "frame",
+                      "jersey",
+                      "kit",
+                      "ball",
+                      "celebration",
+                      "card_animation",
+                      "tifo",
+                      "stadium"
+                    ]
+                  },
+                  "part": {
+                    "type": "string"
+                  },
+                  "itemId": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "rarity": {
+                    "type": "string",
+                    "enum": [
+                      "common",
+                      "rare",
+                      "epic",
+                      "legendary"
+                    ]
+                  },
+                  "earnedOnly": {
+                    "type": "boolean",
+                    "enum": [
+                      false
+                    ]
+                  },
+                  "acquire": {
+                    "type": "string",
+                    "enum": [
+                      "buy"
+                    ]
+                  },
+                  "owned": {
+                    "type": "boolean"
+                  },
+                  "chance": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "key",
+                  "kind",
+                  "slot",
+                  "part",
+                  "itemId",
+                  "name",
+                  "rarity",
+                  "earnedOnly",
+                  "acquire",
+                  "owned",
+                  "chance"
+                ]
+              },
+              "duplicate": {
+                "type": "boolean"
+              },
+              "coinsSpent": {
+                "type": "integer",
+                "minimum": 0,
+                "exclusiveMinimum": true
+              },
+              "coinsBack": {
+                "type": "number",
+                "minimum": 0
+              },
+              "coinsToDebt": {
+                "type": "number",
+                "minimum": 0
+              },
+              "replayed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "requestId",
+              "crateId",
+              "version",
+              "prize",
+              "duplicate",
+              "coinsSpent",
+              "coinsBack",
+              "coinsToDebt",
+              "replayed"
+            ]
+          }
+        },
+        "required": [
+          "wallet",
+          "receipt"
+        ]
+      },
+      "CrateHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "opens": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "crateId": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "prize": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "item"
+                      ]
+                    },
+                    "slot": {
+                      "type": "string",
+                      "enum": [
+                        "frame",
+                        "jersey",
+                        "kit",
+                        "ball",
+                        "celebration",
+                        "card_animation",
+                        "tifo",
+                        "stadium"
+                      ]
+                    },
+                    "part": {
+                      "type": "string"
+                    },
+                    "itemId": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "rarity": {
+                      "type": "string",
+                      "enum": [
+                        "common",
+                        "rare",
+                        "epic",
+                        "legendary"
+                      ]
+                    },
+                    "earnedOnly": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "acquire": {
+                      "type": "string",
+                      "enum": [
+                        "buy"
+                      ]
+                    },
+                    "owned": {
+                      "type": "boolean"
+                    },
+                    "chance": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "kind",
+                    "slot",
+                    "part",
+                    "itemId",
+                    "name",
+                    "rarity",
+                    "earnedOnly",
+                    "acquire",
+                    "owned",
+                    "chance"
+                  ]
+                },
+                "duplicate": {
+                  "type": "boolean"
+                },
+                "coinsSpent": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "coinsBack": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "coinsToDebt": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "openedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "requestId",
+                "crateId",
+                "version",
+                "prize",
+                "duplicate",
+                "coinsSpent",
+                "coinsBack",
+                "coinsToDebt",
+                "openedAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "opens"
+        ]
+      },
+      "CrateIntentResponse": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "crateId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "created": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "crateId",
+          "version",
+          "created"
+        ]
+      },
+      "CratePendingResponse": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "crateId": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "exclusiveMinimum": true
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "requestId",
+                "crateId",
+                "version",
+                "createdAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "pending"
+        ]
+      },
       "ResetTicketWindowResponse": {
         "type": "object",
         "properties": {
@@ -2171,6 +2765,12 @@
                   "nextAvailableAt",
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
+                ]
+              },
+              "ticketsEnabled": {
+                "type": "boolean",
+                "enum": [
+                  false
                 ]
               }
             },
@@ -2392,6 +2992,43 @@
           "visibility",
           "visible",
           "season",
+          "games"
+        ]
+      },
+      "PlayFavouritesResponse": {
+        "type": "object",
+        "properties": {
+          "games": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "games",
+          "updatedAt"
+        ]
+      },
+      "PlayDoneTodayResponse": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string"
+          },
+          "games": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "day",
           "games"
         ]
       },
@@ -21464,6 +22101,12 @@
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
                           ]
+                        },
+                        "ticketsEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
                         }
                       },
                       "required": [
@@ -21599,6 +22242,12 @@
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
                           ]
+                        },
+                        "ticketsEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
                         }
                       },
                       "required": [
@@ -21710,6 +22359,942 @@
         }
       }
     },
+    "/api/v1/store/crates": {
+      "get": {
+        "summary": "Season 3 crates: what each can give and its tier odds, for this member",
+        "description": "Items are listed common to epic; the legendary tier is never named (special: its chance and count only). Where crates are refused (account or trusted request country blocked, or neither known) blocked is true and crates is empty.",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Crates for this member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "blocked": {
+                      "type": "boolean"
+                    },
+                    "crates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "name": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "price": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "odds": {
+                            "type": "object",
+                            "properties": {
+                              "common": {
+                                "type": "number"
+                              },
+                              "rare": {
+                                "type": "number"
+                              },
+                              "epic": {
+                                "type": "number"
+                              },
+                              "legendary": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "common",
+                              "rare",
+                              "epic",
+                              "legendary"
+                            ]
+                          },
+                          "duplicateCoins": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "available": {
+                            "type": "boolean"
+                          },
+                          "duplicateChance": {
+                            "type": "number"
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "item"
+                                  ]
+                                },
+                                "slot": {
+                                  "type": "string",
+                                  "enum": [
+                                    "frame",
+                                    "jersey",
+                                    "kit",
+                                    "ball",
+                                    "celebration",
+                                    "card_animation",
+                                    "tifo",
+                                    "stadium"
+                                  ]
+                                },
+                                "part": {
+                                  "type": "string"
+                                },
+                                "itemId": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  }
+                                },
+                                "rarity": {
+                                  "type": "string",
+                                  "enum": [
+                                    "common",
+                                    "rare",
+                                    "epic",
+                                    "legendary"
+                                  ]
+                                },
+                                "earnedOnly": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    false
+                                  ]
+                                },
+                                "acquire": {
+                                  "type": "string",
+                                  "enum": [
+                                    "buy"
+                                  ]
+                                },
+                                "owned": {
+                                  "type": "boolean"
+                                },
+                                "chance": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "kind",
+                                "slot",
+                                "part",
+                                "itemId",
+                                "name",
+                                "rarity",
+                                "earnedOnly",
+                                "acquire",
+                                "owned",
+                                "chance"
+                              ]
+                            }
+                          },
+                          "special": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "chance": {
+                                "type": "number"
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true
+                              }
+                            },
+                            "required": [
+                              "chance",
+                              "count"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "name",
+                          "price",
+                          "odds",
+                          "duplicateCoins",
+                          "available",
+                          "duplicateChance",
+                          "items",
+                          "special"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "blocked",
+                    "crates"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Crates are off: flag or runtime switch (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/store/crates/history": {
+      "get": {
+        "summary": "The member's own crate opens, newest first",
+        "description": "Readable while the runtime switch is off or the country is refused.",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Receipts (prize as it was when opened)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "opens": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "requestId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "crateId": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "prize": {
+                            "type": "object",
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "item"
+                                ]
+                              },
+                              "slot": {
+                                "type": "string",
+                                "enum": [
+                                  "frame",
+                                  "jersey",
+                                  "kit",
+                                  "ball",
+                                  "celebration",
+                                  "card_animation",
+                                  "tifo",
+                                  "stadium"
+                                ]
+                              },
+                              "part": {
+                                "type": "string"
+                              },
+                              "itemId": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "rarity": {
+                                "type": "string",
+                                "enum": [
+                                  "common",
+                                  "rare",
+                                  "epic",
+                                  "legendary"
+                                ]
+                              },
+                              "earnedOnly": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "acquire": {
+                                "type": "string",
+                                "enum": [
+                                  "buy"
+                                ]
+                              },
+                              "owned": {
+                                "type": "boolean"
+                              },
+                              "chance": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "key",
+                              "kind",
+                              "slot",
+                              "part",
+                              "itemId",
+                              "name",
+                              "rarity",
+                              "earnedOnly",
+                              "acquire",
+                              "owned",
+                              "chance"
+                            ]
+                          },
+                          "duplicate": {
+                            "type": "boolean"
+                          },
+                          "coinsSpent": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "coinsBack": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "coinsToDebt": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "openedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "requestId",
+                          "crateId",
+                          "version",
+                          "prize",
+                          "duplicate",
+                          "coinsSpent",
+                          "coinsBack",
+                          "coinsToDebt",
+                          "openedAt"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "opens"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Crates are off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid limit (1-50)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/store/crates/pending": {
+      "get": {
+        "summary": "The member's confirmed crate opens that have not settled",
+        "description": "For recovery after a lost reply. Readable while the runtime switch is off or the country is refused; an open of a pending intent is then refused (and the refusal stored), never charged.",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending intents, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pending": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "requestId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "crateId": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "requestId",
+                          "crateId",
+                          "version",
+                          "createdAt"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "pending"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Crates are off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/store/crates/{crateId}/intent": {
+      "post": {
+        "summary": "Start a crate open: the requestId to open it with",
+        "description": "Returns the member's pending intent for this crate, or makes one (at most one pending per member and crate, served under the member's wallet lock, so every tab and device gets the same requestId). Same checks as an open except funds; no coins move. Once an open settles it (opened or refused), the next call makes a new one.",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "required": true,
+            "name": "crateId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true
+                  }
+                },
+                "required": [
+                  "version"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pending intent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "crateId": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "exclusiveMinimum": true
+                    },
+                    "created": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "crateId",
+                    "version",
+                    "created"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests cannot buy (CAPABILITY_REQUIRED); refused in this country (item_unavailable, details.reason country_blocked | country_unknown)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Crates are off (feature_disabled), or no such crate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version (price_changed, details.version), crate unavailable (item_unavailable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/store/crates/{crateId}/open": {
+      "post": {
+        "summary": "Open a crate for an intent (server-side draw, one charge per requestId)",
+        "description": "requestId must come from POST /intent for this crate. Each intent settles once, under the wallet lock: a retry returns the first receipt (replayed: true), even after the crate changed or was switched off, or the same refusal again (details.intent = 'refused'; that requestId is spent, get a new intent). The intent's version is the one opened. replayOnly: never runs a pending intent (409, details.reason intent_pending). An intent for a crate that no longer exists is refused (item_unavailable) on any call. coinsBack is what reached the wallet; coinsToDebt what repaid coin debt.",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "required": true,
+            "name": "crateId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "requestId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true
+                  },
+                  "replayOnly": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "requestId",
+                  "version"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt and the wallet after it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "type": "object",
+                      "properties": {
+                        "coins": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "coinDebt": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "tickets": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "ticketPurchaseCooldown": {
+                          "type": "object",
+                          "properties": {
+                            "canBuy": {
+                              "type": "boolean"
+                            },
+                            "nextAvailableAt": {
+                              "type": "string",
+                              "nullable": true,
+                              "format": "date-time"
+                            },
+                            "remainingSeconds": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "ticketsRemainingInWindow": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          },
+                          "required": [
+                            "canBuy",
+                            "nextAvailableAt",
+                            "remainingSeconds",
+                            "ticketsRemainingInWindow"
+                          ]
+                        },
+                        "ticketsEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        }
+                      },
+                      "required": [
+                        "coins",
+                        "tickets",
+                        "ticketPurchaseCooldown"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "crateId": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true
+                        },
+                        "prize": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "item"
+                              ]
+                            },
+                            "slot": {
+                              "type": "string",
+                              "enum": [
+                                "frame",
+                                "jersey",
+                                "kit",
+                                "ball",
+                                "celebration",
+                                "card_animation",
+                                "tifo",
+                                "stadium"
+                              ]
+                            },
+                            "part": {
+                              "type": "string"
+                            },
+                            "itemId": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string"
+                              }
+                            },
+                            "rarity": {
+                              "type": "string",
+                              "enum": [
+                                "common",
+                                "rare",
+                                "epic",
+                                "legendary"
+                              ]
+                            },
+                            "earnedOnly": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "acquire": {
+                              "type": "string",
+                              "enum": [
+                                "buy"
+                              ]
+                            },
+                            "owned": {
+                              "type": "boolean"
+                            },
+                            "chance": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "kind",
+                            "slot",
+                            "part",
+                            "itemId",
+                            "name",
+                            "rarity",
+                            "earnedOnly",
+                            "acquire",
+                            "owned",
+                            "chance"
+                          ]
+                        },
+                        "duplicate": {
+                          "type": "boolean"
+                        },
+                        "coinsSpent": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true
+                        },
+                        "coinsBack": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "coinsToDebt": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "replayed": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "requestId",
+                        "crateId",
+                        "version",
+                        "prize",
+                        "duplicate",
+                        "coinsSpent",
+                        "coinsBack",
+                        "coinsToDebt",
+                        "replayed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "wallet",
+                    "receipt"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not enough coins (not_enough_coins)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests cannot buy (CAPABILITY_REQUIRED); refused in this country (item_unavailable, details.reason country_blocked | country_unknown)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Crates are off (feature_disabled), or no such crate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unknown requestId (CONFLICT, details.reason intent_required), pending with replayOnly (CONFLICT, details.reason intent_pending), stale version (price_changed, details.version), crate unavailable (item_unavailable), or requestId used for another crate (request_id_reused)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/store/wallet": {
       "get": {
         "summary": "Get authenticated wallet balances",
@@ -21766,6 +23351,12 @@
                         "nextAvailableAt",
                         "remainingSeconds",
                         "ticketsRemainingInWindow"
+                      ]
+                    },
+                    "ticketsEnabled": {
+                      "type": "boolean",
+                      "enum": [
+                        false
                       ]
                     }
                   },
@@ -21986,6 +23577,12 @@
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
                           ]
+                        },
+                        "ticketsEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
                         }
                       },
                       "required": [
@@ -22151,6 +23748,12 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
+                          ]
+                        },
+                        "ticketsEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            false
                           ]
                         }
                       },
@@ -23088,6 +24691,795 @@
           },
           "403": {
             "description": "Guests have no Season Road",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/unlocks/pending-count": {
+      "get": {
+        "summary": "How many unseen unlocks wait for the caller (capped at 20)",
+        "tags": [
+          "Unlocks"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Count ({ enabled: false, count: 0 } while switched off)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "count": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "count"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests have no unlocks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/unlocks/claim": {
+      "post": {
+        "summary": "Claims up to `limit` (default 5) unseen unlocks for this device, oldest first; a claim older than 2 minutes may be taken again",
+        "tags": [
+          "Unlocks"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The claimed unlocks with this claim's token and expiry ({ enabled: false, events: [] } while switched off)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "claimToken": {
+                      "type": "string",
+                      "nullable": true,
+                      "format": "uuid"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "expiresInMs": {
+                      "type": "integer"
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "item",
+                              "badge",
+                              "title"
+                            ]
+                          },
+                          "ref": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "display": {
+                            "type": "object",
+                            "properties": {
+                              "slug": {
+                                "type": "string"
+                              },
+                              "slot": {
+                                "type": "string"
+                              },
+                              "itemId": {
+                                "type": "string"
+                              },
+                              "rarity": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "name": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "source": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "badge": {
+                                "type": "string"
+                              },
+                              "grade": {
+                                "type": "integer"
+                              },
+                              "scope": {
+                                "type": "string"
+                              },
+                              "titleId": {
+                                "type": "string"
+                              },
+                              "titleRef": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "entry": {
+                            "type": "object",
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "item",
+                                  "title",
+                                  "badge"
+                                ]
+                              },
+                              "slot": {
+                                "type": "string",
+                                "enum": [
+                                  "frame",
+                                  "jersey",
+                                  "kit",
+                                  "ball",
+                                  "celebration",
+                                  "card_animation",
+                                  "tifo",
+                                  "stadium",
+                                  "title",
+                                  "badge",
+                                  "style"
+                                ]
+                              },
+                              "owned": {
+                                "type": "boolean"
+                              },
+                              "part": {
+                                "type": "string"
+                              },
+                              "itemId": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "string"
+                                }
+                              },
+                              "rarity": {
+                                "type": "string",
+                                "nullable": true,
+                                "enum": [
+                                  "starter",
+                                  "common",
+                                  "rare",
+                                  "epic",
+                                  "legendary",
+                                  "iconic"
+                                ]
+                              },
+                              "earnedOnly": {
+                                "type": "boolean"
+                              },
+                              "acquire": {
+                                "type": "string",
+                                "enum": [
+                                  "buy",
+                                  "earn",
+                                  "both"
+                                ]
+                              },
+                              "path": {
+                                "type": "object",
+                                "nullable": true,
+                                "properties": {
+                                  "source": {
+                                    "type": "string",
+                                    "enum": [
+                                      "badge",
+                                      "road",
+                                      "season_tier",
+                                      "event",
+                                      "ranked_wins"
+                                    ]
+                                  },
+                                  "badge": {
+                                    "type": "string"
+                                  },
+                                  "wins": {
+                                    "type": "integer"
+                                  },
+                                  "grade": {
+                                    "type": "integer"
+                                  },
+                                  "target": {
+                                    "type": "integer",
+                                    "nullable": true
+                                  },
+                                  "level": {
+                                    "type": "integer"
+                                  },
+                                  "season": {
+                                    "type": "integer"
+                                  },
+                                  "tier": {
+                                    "type": "string"
+                                  },
+                                  "event": {
+                                    "type": "string"
+                                  },
+                                  "place": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "source",
+                                  "target"
+                                ]
+                              },
+                              "title": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "seal": {
+                                    "type": "string",
+                                    "enum": [
+                                      "bronze",
+                                      "silver",
+                                      "gold",
+                                      "animated"
+                                    ]
+                                  },
+                                  "params": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "seal",
+                                  "params"
+                                ]
+                              },
+                              "badge": {
+                                "type": "object",
+                                "properties": {
+                                  "ref": {
+                                    "type": "string"
+                                  },
+                                  "badge": {
+                                    "type": "string"
+                                  },
+                                  "family": {
+                                    "type": "string"
+                                  },
+                                  "grade": {
+                                    "type": "integer"
+                                  },
+                                  "params": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "ref",
+                                  "badge",
+                                  "family",
+                                  "grade",
+                                  "params"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "key",
+                              "kind",
+                              "slot",
+                              "owned",
+                              "rarity",
+                              "earnedOnly"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "ref",
+                          "createdAt",
+                          "display",
+                          "entry"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "claimToken",
+                    "expiresAt",
+                    "expiresInMs",
+                    "events"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests have no unlocks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/unlocks/seen": {
+      "post": {
+        "summary": "Marks the caller's unlocks seen that this claim token still holds while its 2-minute lease runs (other members' ids, rows another device has claimed since and expired leases change nothing)",
+        "tags": [
+          "Unlocks"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "minItems": 1,
+                    "maxItems": 50
+                  },
+                  "claimToken": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "ids",
+                  "claimToken"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many were marked now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "seen": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "seen"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests have no unlocks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/play/favourites": {
+      "get": {
+        "summary": "The caller's pinned Play page games, in order (updatedAt null until a list was first saved)",
+        "tags": [
+          "Play"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "games": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "games",
+                    "updatedAt"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests keep favourites in their browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "X-Expected-User names another account (account_mismatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Replaces the caller's pinned games (at most 30, each once, known Play page games only)",
+        "tags": [
+          "Play"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "games": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "maxItems": 30
+                  },
+                  "onlyIfNew": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "games"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The saved list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "games": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "games",
+                    "updatedAt"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests keep favourites in their browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "onlyIfNew and the account already saved a list (CONFLICT), or account_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid body: too many, a duplicate or an unknown game",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/play/done-today": {
+      "get": {
+        "summary": "The daily run games (Minuto, Pistas, Draft…) the caller finished on today's Buenos Aires day; classic Daily Challenges are not included",
+        "tags": [
+          "Play"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Today and the finished games",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "day": {
+                      "type": "string"
+                    },
+                    "games": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "day",
+                    "games"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests keep favourites in their browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "X-Expected-User names another account (account_mismatch)",
             "content": {
               "application/json": {
                 "schema": {

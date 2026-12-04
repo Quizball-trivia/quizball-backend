@@ -2,6 +2,7 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { CLASSIC_IDS } from './badges.definitions.js';
 import { grantItemsForBadgeInTx } from '../items/items.grants.js';
+import { recordGrantUnlocksInTx } from '../unlocks/unlocks.record.js';
 
 type Q = TransactionSql | typeof sql;
 export const db = (q?: Q) => (q ?? sql) as typeof sql;
@@ -58,6 +59,7 @@ export const badgesRepo = {
       INSERT INTO badge_grade_history (grant_id, grade, source_ref) VALUES (${row.id}, ${row.grade}, ${input.sourceRef ?? null})
       ON CONFLICT DO NOTHING`;
     const change = { id: row.id, badgeKey: input.badgeKey, scopeKey: input.scopeKey ?? '', grade: row.grade, isNew: row.inserted };
+    await recordGrantUnlocksInTx(q, input.userId, change);
     // The items this grade earns, in the same transaction (one receipt each).
     await grantItemsForBadgeInTx(q, input.userId, change);
     return change;

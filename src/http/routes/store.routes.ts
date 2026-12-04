@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { validate } from '../middleware/validate.js';
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
 import { itemsController } from '../../modules/items/items.controller.js';
@@ -17,6 +17,8 @@ import {
   resetTicketWindowBodySchema,
   storeController,
 } from '../../modules/store/index.js';
+import { crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/store/store.schemas.js';
+import { cratesOn, featureOff } from '../../modules/store/crates.service.js';
 
 const router = Router();
 
@@ -73,10 +75,18 @@ router.post(
 
 /**
  * GET /api/v1/store/crates — the crates, their items and odds for this member (Season 3 + crates flag).
- * POST /api/v1/store/crates/:crateId/open — open one (server-side draw, one charge per requestId).
+ * GET /api/v1/store/crates/history — the member's own opens, newest first.
+ * GET /api/v1/store/crates/pending — the member's confirmed opens that have not settled (recovery).
+ * POST /api/v1/store/crates/:crateId/intent — the member's pending open of this crate (made if none): its requestId.
+ * POST /api/v1/store/crates/:crateId/open — open one for an intent's requestId (server-side draw, one charge each).
  */
-router.get('/crates', authMiddleware, storeController.listCrates);
-router.post('/crates/:crateId/open', authMiddleware, validate({ params: openCrateParamsSchema, body: openCrateBodySchema }), storeController.openCrate);
+// Checked before sign-in: with crates off nothing else runs (sign-in can look up a new account's country).
+const cratesGate: RequestHandler = (_req, _res, next) => next(cratesOn() ? undefined : featureOff());
+router.get('/crates', cratesGate, authMiddleware, storeController.listCrates);
+router.get('/crates/history', cratesGate, authMiddleware, validate({ query: crateHistoryQuerySchema }), storeController.listCrateHistory);
+router.get('/crates/pending', cratesGate, authMiddleware, storeController.listPendingCrateIntents);
+router.post('/crates/:crateId/intent', cratesGate, authMiddleware, validate({ params: openCrateParamsSchema, body: crateIntentBodySchema }), storeController.createCrateIntent);
+router.post('/crates/:crateId/open', cratesGate, authMiddleware, validate({ params: openCrateParamsSchema, body: openCrateBodySchema }), storeController.openCrate);
 
 /**
  * GET /api/v1/store/wallet

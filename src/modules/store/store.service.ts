@@ -111,6 +111,22 @@ function ticketPurchaseWindowSinceIso(now = new Date()): string {
 
 type TicketPurchaseCooldown = StoreWalletResponse['ticketPurchaseCooldown'];
 
+/** Season 3 has no tickets: nothing is consumed, refunded or sold; leftover balances stay in the DB untouched. */
+export function isTicketsOff(): boolean {
+  return config.SEASON3_TICKETS_OFF;
+}
+
+const TICKETS_OFF_COOLDOWN: TicketPurchaseCooldown = {
+  canBuy: false,
+  nextAvailableAt: null,
+  remainingSeconds: 0,
+  ticketsRemainingInWindow: 0,
+};
+
+function ticketPackUnavailable(product: Pick<StoreProductRow, 'slug'>): AppError {
+  return new AppError('This item is not available right now', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
+}
+
 function buildTicketPurchaseCooldown(
   windowTicketCount: number,
   now = new Date()
@@ -151,6 +167,7 @@ export function buildWalletResponse(
   };
   // Season 3 only: with Items off the legacy wallet shape stays exactly as it was.
   if (isSeason3ItemsEnabled()) response.coinDebt = Number(wallet.coin_debt_minor ?? 0) / COIN_MINOR_SCALE;
+  if (isTicketsOff()) response.ticketsEnabled = false;
   return response;
 }
 
@@ -162,6 +179,7 @@ async function loadTicketPurchaseCooldownInTx(
   tx: TransactionSql,
   userId: string
 ): Promise<TicketPurchaseCooldown> {
+  if (isTicketsOff()) return TICKETS_OFF_COOLDOWN;
   // Capture one instant so the query boundary and the cooldown calc agree even
   // if the read straddles the daily reset boundary.
   const now = new Date();
@@ -645,6 +663,7 @@ export const storeService = {
         // Season 3 cash products (its coin packs and chests) are listed only while the cash switch is on. Nothing else
         // is touched by it: ticket packs are priced in coins, and with Season 3 off the legacy store is exactly as before.
         if (isSeason3RealMoneyRow(row) && !isRealMoneyEnabled()) return [];
+        if (row.type === 'ticket_pack' && isTicketsOff()) return [];
         if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
         if (isSeason3ItemsEnabled() && (row.type === 'cosmetic' || row.type === 'avatar')) {
           // Not for coins (earned, or inside a cash product): never listed with a price. The Earn row lists them.
@@ -694,6 +713,7 @@ export const storeService = {
     if (product.type === 'coin_pack' && isSeason3ItemsEnabled()) {
       throw new NotFoundError('Store product not found');
     }
+    if (product.type === 'ticket_pack' && isTicketsOff()) throw ticketPackUnavailable(product);
     // With Season 3 on, the cash switch also covers the legacy Stripe path; with it off, that path is unchanged.
     if (isSeason3ItemsEnabled()) assertRealMoneyEnabled();
     if (product.type !== 'coin_pack' && product.type !== 'ticket_pack') {
@@ -892,6 +912,7 @@ export const storeService = {
 
         switch (product.type) {
           case 'ticket_pack': {
+            if (isTicketsOff()) throw ticketPackUnavailable(product);
             const walletForLock = await storeRepo.getWalletForUpdateInTx(tx, userId);
             if (!walletForLock) {
               throw new NotFoundError('User not found');
@@ -1204,6 +1225,12 @@ export const storeService = {
   },
 
   async getWallet(userId: string): Promise<StoreWalletResponse> {
+    if (isTicketsOff()) {
+      // A plain read: the ticket hydration may write (clamp), and the purchase window is irrelevant without tickets.
+      const wallet = await storeRepo.getWallet(userId);
+      if (!wallet) throw new NotFoundError('User not found');
+      return buildWalletResponse({ ...wallet, tickets: resolveHydratedTicketState(wallet).tickets }, TICKETS_OFF_COOLDOWN);
+    }
     const now = new Date();
     const sinceIso = ticketPurchaseWindowSinceIso(now);
     const [wallet, purchaseWindow] = await Promise.all([
@@ -1217,6 +1244,8 @@ export const storeService = {
   async consumeRankedTickets(
     userIds: string[]
   ): Promise<{ wallets: Record<string, StoreWalletResponse> } | null> {
+    // Season 3: a ranked match needs no ticket; callers only log the wallets.
+    if (isTicketsOff()) return { wallets: {} };
     const dedupedUserIds = [...new Set(userIds)].sort((left, right) => left.localeCompare(right));
     if (dedupedUserIds.length === 0) {
       return { wallets: {} };
@@ -1281,6 +1310,7 @@ export const storeService = {
   async refundRankedTickets(
     userIds: string[]
   ): Promise<{ wallets: Record<string, StoreWalletResponse> }> {
+    if (isTicketsOff()) return { wallets: {} };
     const dedupedUserIds = [...new Set(userIds)].sort((left, right) => left.localeCompare(right));
     if (dedupedUserIds.length === 0) {
       return { wallets: {} };

@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { recordItemUnlockInTx } from '../unlocks/unlocks.record.js';
 import { itemMetaOf, type EarnPath } from './items.meta.js';
 
 /**
@@ -77,7 +78,9 @@ export async function grantEarnedItemInTx(q: Q, userId: string, productId: strin
   const added = await db(q)`
     INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${userId}, ${productId}, 1)
     ON CONFLICT (user_id, product_id) DO NOTHING RETURNING 1`;
-  return added.length > 0;
+  if (added.length === 0) return false;
+  await recordItemUnlockInTx(q, userId, productId, sourceRef);
+  return true;
 }
 
 /** Does this badge grant (key, scope, grade) earn the item? */

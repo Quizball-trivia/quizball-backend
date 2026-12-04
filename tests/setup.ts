@@ -10,6 +10,7 @@ process.env.LOG_LEVEL = process.env.REGRESSION_LOG_LEVEL ?? 'silent'; // Suppres
 process.env.CORS_ORIGINS = 'http://localhost:3000';
 // Production pauses the Weekend League by default; the WL/QP suites test the live feature.
 process.env.WL_PAUSED ??= 'false';
+process.env.SEASON3_TICKETS_OFF ??= 'false';
 const releaseDatabaseUrl = process.env.RELEASE_TEST_DATABASE_URL;
 if (releaseDatabaseUrl) {
   const target = new URL(releaseDatabaseUrl);

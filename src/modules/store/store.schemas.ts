@@ -116,12 +116,21 @@ export const realMoneyOffersQuerySchema = z.object({
   tier: z.enum(['standard']).optional(),
 });
 
-/** Open a store crate: the purchase intent (a retry never opens twice) and the crate version the player was shown. */
+/** Start a crate open: the crate version the player was shown and confirmed. */
+export const crateIntentBodySchema = z.object({ version: z.number().int().positive() });
+/**
+ * Open a store crate for a request id from POST /intent (a retry never opens twice). `replayOnly` never runs a pending
+ * intent: recovery uses it to fetch the receipt of an open that may have been paid.
+ */
 export const openCrateBodySchema = z.object({
   requestId: z.string().uuid().transform((value) => value.toLowerCase()),
   version: z.number().int().positive(),
+  replayOnly: z.boolean().optional(),
 });
 export const openCrateParamsSchema = z.object({ crateId: z.string().min(1).max(40) });
+export const crateHistoryQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+});
 
 export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
@@ -163,6 +172,8 @@ export const storeWalletResponseSchema = z.object({
     remainingSeconds: z.number().int().nonnegative(),
     ticketsRemainingInWindow: z.number().int().nonnegative(),
   }),
+  // Only while Season 3 has switched tickets off; absent otherwise.
+  ticketsEnabled: z.literal(false).optional(),
 });
 
 export const storeInventoryItemSchema = z.object({
@@ -402,3 +413,82 @@ export type DevGrantSelfBody = z.infer<typeof devGrantSelfBodySchema>;
 export type ManualAdjustmentBody = z.infer<typeof manualAdjustmentBodySchema>;
 export type ResetTicketWindowBody = z.infer<typeof resetTicketWindowBodySchema>;
 export type ListStoreTransactionsQuery = z.infer<typeof listStoreTransactionsQuerySchema>;
+
+// ---- Store crates (Season 3 + SEASON3_CRATES_ENABLED) ----
+
+export const crateRaritySchema = z.enum(['common', 'rare', 'epic', 'legendary']);
+const crateOddsSchema = z.object({ common: z.number(), rare: z.number(), epic: z.number(), legendary: z.number() });
+
+/** A crate item, shaped like a Collection entry; `chance` in percent (0 on a receipt). */
+export const crateItemSchema = z.object({
+  key: z.string(),
+  kind: z.literal('item'),
+  slot: z.enum(['frame', 'jersey', 'kit', 'ball', 'celebration', 'card_animation', 'tifo', 'stadium']),
+  part: z.string(),
+  itemId: z.string(),
+  name: z.record(z.string(), z.string()),
+  rarity: crateRaritySchema,
+  earnedOnly: z.literal(false),
+  acquire: z.literal('buy'),
+  owned: z.boolean(),
+  chance: z.number(),
+});
+
+export const crateSchema = z.object({
+  id: z.string(),
+  version: z.number().int().positive(),
+  name: z.record(z.string(), z.string()),
+  price: z.number().int().positive(),
+  odds: crateOddsSchema,
+  duplicateCoins: z.number().int().nonnegative(),
+  available: z.boolean(),
+  duplicateChance: z.number(),
+  /** Common to epic only: the legendary tier is never named before it drops. */
+  items: z.array(crateItemSchema),
+  special: z.object({ chance: z.number(), count: z.number().int().positive() }).nullable(),
+});
+
+export const cratesListResponseSchema = z.object({
+  /** True where crates are refused (account or request country blocked, or neither known); `crates` is then empty. */
+  blocked: z.boolean(),
+  crates: z.array(crateSchema),
+});
+
+export const crateReceiptSchema = z.object({
+  requestId: z.string().uuid(),
+  crateId: z.string(),
+  version: z.number().int().positive(),
+  prize: crateItemSchema,
+  duplicate: z.boolean(),
+  coinsSpent: z.number().int().positive(),
+  /** Duplicate coins that reached the wallet. */
+  coinsBack: z.number().nonnegative(),
+  /** Duplicate coins that repaid the member's coin debt instead. */
+  coinsToDebt: z.number().nonnegative(),
+  replayed: z.boolean(),
+});
+
+export const openCrateResponseSchema = z.object({
+  wallet: storeWalletResponseSchema,
+  receipt: crateReceiptSchema,
+});
+
+export const crateHistoryEntrySchema = crateReceiptSchema.omit({ replayed: true }).extend({ openedAt: z.string().datetime() });
+export const crateHistoryResponseSchema = z.object({ opens: z.array(crateHistoryEntrySchema) });
+
+export const crateIntentResponseSchema = z.object({
+  requestId: z.string().uuid(),
+  crateId: z.string(),
+  /** The version this intent opens (the one confirmed when it was made). */
+  version: z.number().int().positive(),
+  /** False when the member's existing pending intent for this crate was returned. */
+  created: z.boolean(),
+});
+export const cratePendingResponseSchema = z.object({
+  pending: z.array(z.object({ requestId: z.string().uuid(), crateId: z.string(), version: z.number().int().positive(), createdAt: z.string().datetime() })),
+});
+
+export type CrateIntentBody = z.infer<typeof crateIntentBodySchema>;
+export type OpenCrateBody = z.infer<typeof openCrateBodySchema>;
+export type OpenCrateParams = z.infer<typeof openCrateParamsSchema>;
+export type CrateHistoryQuery = z.infer<typeof crateHistoryQuerySchema>;

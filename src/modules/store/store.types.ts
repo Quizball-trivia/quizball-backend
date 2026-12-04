@@ -275,6 +275,8 @@ export interface StoreWalletResponse {
     /** Tickets still purchasable inside the rolling 24h window (cap 5). */
     ticketsRemainingInWindow: number;
   };
+  /** Present (false) only while SEASON3_TICKETS_OFF is on: the client hides every ticket surface. */
+  ticketsEnabled?: false;
 }
 
 export interface StoreInventoryItemResponse {

@@ -13,7 +13,7 @@ const crate = vi.hoisted(() => ({ productId: '', slug: '' }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/store/crates.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/modules/store/crates.js')>();
-  const def = { id: 'w0test', version: 1, name: { en: 'Test Crate' }, price: 300, odds: { common: 100, rare: 0, epic: 0, legendary: 0 }, duplicateCoins: 100, get items() { return [crate.slug]; } };
+  const def = { id: 'w0test', version: 1, name: { en: 'Test Crate' }, price: 300, odds: { common: 100, rare: 0, epic: 0, legendary: 0 }, duplicateCoins: 100, get items() { return [{ slug: crate.slug, rarity: 'common' as const }]; } };
   return {
     ...real,
     CRATES: [def],
@@ -64,7 +64,7 @@ describe.skipIf(!url)('W0 store fixes on real Postgres', () => {
   }
   const user = async (coins: number, debtMinor = 0) => {
     const [row] = await db.sql<Array<{ id: string }>>`
-      INSERT INTO users (id, nickname, coins, coin_debt_minor) VALUES (${randomUUID()}, ${`w0-${randomUUID().slice(0, 8)}`}, ${coins}, ${debtMinor}) RETURNING id`;
+      INSERT INTO users (id, nickname, coins, coin_debt_minor, country) VALUES (${randomUUID()}, ${`w0-${randomUUID().slice(0, 8)}`}, ${coins}, ${debtMinor}, 'GE') RETURNING id`;
     users.push(row.id);
     return row.id;
   };
@@ -167,7 +167,8 @@ describe.skipIf(!url)('W0 store fixes on real Postgres', () => {
   describe('crate not enough coins', () => {
     it('refuses with a crate-scoped not_enough_coins (400): nothing charged, granted or recorded', async () => {
       const me = await user(299);
-      await expect(cratesService.openCrate(me, 'w0test', { requestId: randomUUID(), version: 1 }))
+      const { requestId } = await cratesService.createIntent(me, 'w0test', { version: 1, requestCountry: async () => null });
+      await expect(cratesService.openCrate(me, 'w0test', { requestId, version: 1, requestCountry: async () => null }))
         .rejects.toMatchObject({ statusCode: 400, code: 'not_enough_coins', details: { crateId: 'w0test', price: 300 } });
       expect(await coins(me)).toBe(299);
       expect(await owns(me, crate.productId)).toBe(false);
@@ -176,7 +177,8 @@ describe.skipIf(!url)('W0 store fixes on real Postgres', () => {
 
     it('opens with exactly enough coins', async () => {
       const me = await user(300);
-      const { wallet, receipt } = await cratesService.openCrate(me, 'w0test', { requestId: randomUUID(), version: 1 });
+      const { requestId } = await cratesService.createIntent(me, 'w0test', { version: 1, requestCountry: async () => null });
+      const { wallet, receipt } = await cratesService.openCrate(me, 'w0test', { requestId, version: 1, requestCountry: async () => null });
       expect(receipt).toMatchObject({ crateId: 'w0test', coinsSpent: 300, duplicate: false, replayed: false });
       expect(wallet).toMatchObject({ coins: 0, coinDebt: 0 });
       expect(await owns(me, crate.productId)).toBe(true);

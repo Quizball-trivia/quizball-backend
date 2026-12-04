@@ -1,7 +1,7 @@
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
 import { storeService } from './store.service.js';
-import { cratesService } from './crates.service.js';
+import { cratesService, crateRequestCountry } from './crates.service.js';
 import { realMoneyService } from './real-money.service.js';
 import { pricingCountryForRequest } from './price-tier.js';
 import { isSeason3ItemsEnabled } from './game-items.js';
@@ -14,6 +14,10 @@ import type {
   RealMoneyOffersQuery,
   RealMoneyPurchaseParams,
   ResetTicketWindowBody,
+  OpenCrateBody,
+  CrateIntentBody,
+  OpenCrateParams,
+  CrateHistoryQuery,
 } from './store.schemas.js';
 
 export const storeController = {
@@ -56,14 +60,30 @@ export const storeController = {
   },
 
   async listCrates(req: Request, res: Response): Promise<void> {
-    res.json(await cratesService.listCrates(req.user!.id));
+    res.json(await cratesService.listCrates(req.user!.id, { requestCountry: () => crateRequestCountry(req) }));
+  },
+
+  async createCrateIntent(req: Request, res: Response): Promise<void> {
+    assertCapability(req.user!, 'wallet');
+    const { crateId } = req.validated.params as OpenCrateParams;
+    const { version } = req.validated.body as CrateIntentBody;
+    res.json(await cratesService.createIntent(req.user!.id, crateId, { version, requestCountry: () => crateRequestCountry(req) }));
+  },
+
+  async listPendingCrateIntents(req: Request, res: Response): Promise<void> {
+    res.json(await cratesService.listPending(req.user!.id));
   },
 
   async openCrate(req: Request, res: Response): Promise<void> {
     assertCapability(req.user!, 'wallet');
-    const { crateId } = req.validated.params as { crateId: string };
-    const body = req.validated.body as { requestId: string; version: number };
-    res.json(await cratesService.openCrate(req.user!.id, crateId, body));
+    const { crateId } = req.validated.params as OpenCrateParams;
+    const body = req.validated.body as OpenCrateBody;
+    res.json(await cratesService.openCrate(req.user!.id, crateId, { ...body, requestCountry: () => crateRequestCountry(req) }));
+  },
+
+  async listCrateHistory(req: Request, res: Response): Promise<void> {
+    const { limit } = req.validated.query as CrateHistoryQuery;
+    res.json(await cratesService.listHistory(req.user!.id, limit));
   },
 
   async getWallet(req: Request, res: Response): Promise<void> {

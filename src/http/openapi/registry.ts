@@ -43,6 +43,8 @@ import { registerAdminStatsOpenApi } from '../../modules/admin-stats/admin-stats
 import { registerStoreOpenApi } from '../../modules/store/store.openapi.js';
 import { registerRankOpenApi } from '../../modules/rank/rank.openapi.js';
 import { registerSeasonRoadOpenApi } from '../../modules/season-road/season-road.openapi.js';
+import { registerUnlocksOpenApi } from '../../modules/unlocks/unlocks.openapi.js';
+import { registerPlayOpenApi } from '../../modules/play/play.openapi.js';
 import { registerZoneItemsOpenApi } from '../../modules/zone-items/zone-items.openapi.js';
 import { registerProfileItemsOpenApi, registerProfileCollectionOpenApi } from '../../modules/profile-items/profile-items.openapi.js';
 import { registerBadgesOpenApi } from '../../modules/badges/badges.openapi.js';
@@ -72,6 +74,8 @@ registerRankedOpenApi(registry);
 registerStoreOpenApi(registry);
 registerRankOpenApi(registry);
 registerSeasonRoadOpenApi(registry);
+registerUnlocksOpenApi(registry);
+registerPlayOpenApi(registry);
 registerZoneItemsOpenApi(registry);
 registerProfileItemsOpenApi(registry);
 registerProfileCollectionOpenApi(registry);

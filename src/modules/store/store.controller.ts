@@ -54,6 +54,17 @@ export const storeController = {
     res.json(result);
   },
 
+  async listCrates(req: Request, res: Response): Promise<void> {
+    res.json(await storeService.listCrates(req.user!.id));
+  },
+
+  async openCrate(req: Request, res: Response): Promise<void> {
+    assertCapability(req.user!, 'wallet');
+    const { crateId } = req.validated.params as { crateId: string };
+    const body = req.validated.body as { requestId: string; version: number };
+    res.json(await storeService.openCrate(req.user!.id, crateId, body));
+  },
+
   async getWallet(req: Request, res: Response): Promise<void> {
     const wallet = await storeService.getWallet(req.user!.id);
     res.json(wallet);

@@ -9,6 +9,8 @@ export {
   realMoneyOffersQuerySchema,
   realMoneyPurchaseParamsSchema,
   purchaseWithCoinsBodySchema,
+  openCrateBodySchema,
+  openCrateParamsSchema,
   devGrantSelfBodySchema,
   devGrantSelfResponseSchema,
   manualAdjustmentBodySchema,

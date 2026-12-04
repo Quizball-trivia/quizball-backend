@@ -9,6 +9,8 @@ import {
   realMoneyOffersQuerySchema,
   realMoneyPurchaseParamsSchema,
   purchaseWithCoinsBodySchema,
+  openCrateBodySchema,
+  openCrateParamsSchema,
   devGrantSelfBodySchema,
   listStoreTransactionsQuerySchema,
   manualAdjustmentBodySchema,
@@ -68,6 +70,13 @@ router.post(
   validate({ body: purchaseWithCoinsBodySchema }),
   storeController.purchaseWithCoins
 );
+
+/**
+ * GET /api/v1/store/crates — the crates, their items and odds for this member (Season 3 + crates flag).
+ * POST /api/v1/store/crates/:crateId/open — open one (server-side draw, one charge per requestId).
+ */
+router.get('/crates', authMiddleware, storeController.listCrates);
+router.post('/crates/:crateId/open', authMiddleware, validate({ params: openCrateParamsSchema, body: openCrateBodySchema }), storeController.openCrate);
 
 /**
  * GET /api/v1/store/wallet

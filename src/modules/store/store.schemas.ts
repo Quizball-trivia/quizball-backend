@@ -116,6 +116,13 @@ export const realMoneyOffersQuerySchema = z.object({
   tier: z.enum(['standard']).optional(),
 });
 
+/** Open a store crate: the purchase intent (a retry never opens twice) and the crate version the player was shown. */
+export const openCrateBodySchema = z.object({
+  requestId: z.string().uuid().transform((value) => value.toLowerCase()),
+  version: z.number().int().positive(),
+});
+export const openCrateParamsSchema = z.object({ crateId: z.string().min(1).max(40) });
+
 export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
   /** Purchase intent, game items only (required there; ignored for the legacy types): the same id never charges twice. */

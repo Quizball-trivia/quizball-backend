@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { DRAWN_GAMES, draftDay, isDrawnGame, missingDays, nameChainDay } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { DRAWN_GAMES, draftDay, insertOf, isDrawnGame, missingDays, nameChainDay } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.content-map.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 
@@ -27,6 +27,16 @@ describe('drawn days', () => {
     expect(nameChainDay('2026-10-08', '2026-10-09-47d4f783', 1).contentVersion).not.toBe(d.contentVersion);
     expect(() => nameChainDay('2026-10-08', '2026-10-09-47d4f783', 2 ** 32)).toThrow();
     expect(() => nameChainDay('2026-10-08', 'x', 1)).toThrow();
+  });
+
+  it('stores a day with its content as an object, never as text', () => {
+    // The driver turns a jsonb parameter into JSON itself: a string would be stored as a JSON string and refused by the table.
+    const d = nameChainDay('2026-12-20', '2026-10-09-47d4f783', 7);
+    const q = insertOf('name_chain_days', 'chain', d);
+    expect(q.text).toContain('INSERT INTO public.name_chain_days (day, number, content_version, chain)');
+    expect(q.text).toContain('ON CONFLICT (day) DO NOTHING');
+    expect(q.params).toEqual(['2026-12-20', d.number, d.contentVersion, { release: '2026-10-09-47d4f783', seed: 7 }]);
+    expect(typeof q.params[3]).toBe('object');
   });
 
   it('makes a Football Draft day as the days already stored: leagues in turn by the day number', () => {

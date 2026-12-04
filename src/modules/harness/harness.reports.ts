@@ -382,6 +382,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.ideas.js')).ideas.runDue().catch((err: unknown) => logger.warn({ err }, 'Ideas round not started'));
     // The Day Builder: stores the days that are ready and orders the rounds that are missing (it catches per game itself).
     await (await import('./harness.days.js')).dayBuilder.runDue().catch((err: unknown) => logger.warn({ err }, 'Day Builder round not started'));
+    // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
+    await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
     // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
     const { feedbackInbox } = await import('./harness.feedback.js');
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.

@@ -39,6 +39,9 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
 ];
 
+/** SQL for a days table's rows that are not a day yet: a Tic Tac Toe board that is only reserved is not played (the game leaves it out). */
+export const notPlayable = (key: string): string => (key === 'grid-daily' ? ` AND NOT (board ? 'reserved')` : '');
+
 const DAY_MS = 86_400_000;
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 
@@ -80,7 +83,7 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql):
     // the end of the unbroken run of stored days starting today, so a missing day ends the runway there
     // even when later days are stored.
     const parts = games.map(
-      (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date) d WHERE day = $1::date + (rn - 1)::int) AS last`,
+      (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date${notPlayable(g.key)}) d WHERE day = $1::date + (rn - 1)::int) AS last`,
     );
     for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }

@@ -104,7 +104,7 @@ export function earnedRefs(records: EarnedRecords): Set<string> {
 export const DEFAULT_PIN = 'legacy:debut_match';
 
 /** The Professor is a title rung over Specialist grants (IDENTITY §4 #8), not a badge of its own. */
-const showsAsBadge = (badgeKey: string) => badgeKey !== 'professor';
+const showsAsBadge = (badgeKey: string) => badgeKey !== 'professor' && !BADGE_BY_KEY.get(badgeKey)?.titleOnly;
 
 /** The pins as shown: the player's choice, or Debut while they never chose. */
 export function effectivePins(stored: string[] | null, records: EarnedRecords): string[] {

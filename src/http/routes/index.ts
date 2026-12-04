@@ -73,6 +73,7 @@ import { zoneMatchRoutes } from './zone-match.routes.js';
 import { profileItemsRoutes } from './profile-items.routes.js';
 import { badgesRoutes } from './badges.routes.js';
 import { rankRoutes } from './rank.routes.js';
+import { seasonRoadRoutes } from '../../modules/season-road/season-road.routes.js';
 import { rewardsRoutes } from './rewards.routes.js';
 
 import { roadToGoalRoutes } from './road-to-goal.routes.js';
@@ -166,6 +167,7 @@ router.use('/api/v1/zone-match', zoneMatchRoutes);
 router.use('/api/v1/profile-items', profileItemsRoutes);
 router.use('/api/v1/badges', badgesRoutes);
 router.use('/api/v1/rank', rankRoutes);
+router.use('/api/v1/season-road', seasonRoadRoutes);
 router.use('/api/v1/rewards', rewardsRoutes);
 
 router.use('/api/v1/road-to-goal', roadToGoalRoutes);

@@ -315,6 +315,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /** Season 3 Season Road (Season XP, levels, level rewards). Needs SEASON3_REWARDS_ENABLED too. Off by default. */
+  SEASON3_ROAD_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   /**
    * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
    * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.

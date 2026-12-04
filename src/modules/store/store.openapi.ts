@@ -117,7 +117,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
       400: { description: 'Insufficient coins or invalid product type', schema: errorResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       404: { description: 'Product not found', schema: errorResponseSchema },
-      409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused', schema: errorResponseSchema },
+      409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)', schema: errorResponseSchema },
     },
   });
 

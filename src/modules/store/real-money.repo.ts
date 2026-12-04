@@ -1,4 +1,5 @@
 import { sql, type TransactionSql } from '../../db/index.js';
+import { roadSkinSlugOf } from '../season-road/road.definitions.js';
 import type { Json } from '../../db/types.js';
 import type { StorePurchaseRow, StoreProductType } from './store.types.js';
 
@@ -136,14 +137,32 @@ export const realMoneyRepo = {
     );
   },
 
-  /** Of these products, those the member also earned (an unrevoked earn receipt): a refund never takes those. */
+  /**
+   * Of these products, those the member also earned: an unrevoked earn receipt, or a Season Road level reached for it
+   * (road_reward_receipts are written at the level-up even while the item grant itself is owed). A refund never takes
+   * those. Called after the purchase and wallet locks.
+   */
   async earnedProductIdsInTx(tx: TransactionSql, userId: string, productIds: string[]): Promise<Set<string>> {
     if (productIds.length === 0) return new Set();
     const rows = await tx.unsafe<Array<{ product_id: string }>>(
       `SELECT DISTINCT product_id FROM item_grant_receipts WHERE user_id = $1 AND product_id = ANY($2::uuid[]) AND revoked_at IS NULL`,
       [userId, productIds]
     );
-    return new Set(rows.map((row) => row.product_id));
+    const earned = new Set(rows.map((row) => row.product_id));
+    const [known] = await tx.unsafe<Array<{ ok: boolean }>>(`SELECT to_regclass('public.road_reward_receipts') IS NOT NULL AS ok`);
+    if (!known?.ok) return earned;
+    const receipts = await tx.unsafe<Array<{ road_season: number; level: number; reward_key: string }>>(
+      `SELECT road_season, level, reward_key FROM road_reward_receipts WHERE user_id = $1 AND kind = 'skin'`,
+      [userId]
+    );
+    const slugs = [...new Set(receipts.map(roadSkinSlugOf).filter((slug): slug is string => slug !== null))];
+    if (slugs.length === 0) return earned;
+    const road = await tx.unsafe<Array<{ id: string }>>(
+      `SELECT id FROM store_products WHERE slug = ANY($1::text[]) AND id = ANY($2::uuid[])`,
+      [slugs, productIds]
+    );
+    for (const row of road) earned.add(row.id);
+    return earned;
   },
 
   /** Stale Season 3 checkouts for the reconciler, claimed (reconcile_checked_at) so replicas split the work. */

@@ -10,6 +10,7 @@ import {
 import { ensureProfile, isRewardsEnabled, rewardsReady, seasonAt, zoneAt, type RewardProfile } from './rewards.service.js';
 import { storeRepo } from '../store/store.repo.js';
 import { canonicalHelplineId, zoneHelplineSlug } from '../store/game-items.js';
+import { recordStreakXpInTx } from '../season-road/season-road.service.js';
 
 type Q = TransactionSql | typeof sql;
 /** The cap limits buying only: refunds and milestone freezes may lift the count above it (the column allows 100). */
@@ -249,8 +250,8 @@ export async function recordStreakInTx(
 
 /**
  * What the run through `day` earns, once (keys): coins 3/7/14 once a season (counted inside the season), 1,500 for
- * every 30 wins in a row (dated by the 30th win), and a freeze at 7/30/100/365 in-season wins while below the cap (one
- * reached at the cap is owed until there is room). Also heals a lost streak the run now joins again, and keeps `best`.
+ * every 30 wins in a row (dated by the 30th win), and a freeze at 7/30/100/365 in-season wins once a season each, even
+ * at the cap (the cap limits buying only). Also heals a lost streak the run now joins again, and keeps `best`.
  */
 async function payRun(
   tx: Q, userId: string, streak: StreakProfileRow, day: string, at: Date, zone: string, issue: Issue, finish: { source: string; ref: string },
@@ -522,6 +523,7 @@ async function purchase(userId: string, requestId: string, kind: 'buy' | 'repair
         SELECT MAX(local_day)::text AS d FROM streak_days WHERE user_id = ${userId} AND local_day <= ${label.day}`;
       const ref = { source: 'streak_repair', ref: requestId.toLowerCase() };
       await payRun(tx, userId, after, last!.d, now, zone, standaloneIssue(tx, userId, ref), ref);
+      await recordStreakXpInTx(txn, userId);
     }
     const [wallet] = await tx<Array<{ coins: number }>>`SELECT coins FROM users WHERE id = ${userId}`;
     return { state: await stateInTx(tx, userId, profile, now), coins: wallet!.coins, replay: false };

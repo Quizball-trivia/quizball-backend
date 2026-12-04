@@ -127,7 +127,7 @@ export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
   /** Purchase intent, game items only (required there; ignored for the legacy types): the same id never charges twice. */
   requestId: z.string().uuid().transform((value) => value.toLowerCase()).optional(),
-  /** Game items: refuse (409 price_changed) instead of charging more than this, e.g. the bundle quote the player saw. */
+  /** Game items and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
   maxPrice: z.number().int().positive().optional(),
 });
 
@@ -154,6 +154,8 @@ export const storeProductsResponseSchema = z.object({
 
 export const storeWalletResponseSchema = z.object({
   coins: z.number().finite().nonnegative(),
+  // Optional: wallet snapshots stored in old manual-adjustment logs are replayed through this schema.
+  coinDebt: z.number().finite().nonnegative().optional(),
   tickets: z.number().int().nonnegative(),
   ticketPurchaseCooldown: z.object({
     canBuy: z.boolean(),

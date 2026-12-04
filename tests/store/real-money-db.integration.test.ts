@@ -1359,6 +1359,23 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       return db.sql.begin((tx) => grantRoadItemsForLevelInTx(tx as never, userId, 3, level)) as Promise<string[]>;
     };
     const passCheckout = async (u: Buyer, pricing: { country: string | null; standard?: boolean } = US) => checkout(u, PASS, pricing);
+    /** Road items of Season 3 up to this level (the catalogue's, the test's extra included), sorted. */
+    const roadUpTo = async (level: number) => (await db.sql<Array<{ slug: string }>>`
+      SELECT slug FROM store_products WHERE type = 'cosmetic' AND metadata->'earn'->>'source' = 'road' AND metadata->'earn'->>'season' = '3'
+        AND metadata->>'acquire' = 'earn' AND (metadata->'earn'->>'level')::int <= ${level} ORDER BY slug`).map((r) => r.slug);
+
+    const flags = config as unknown as { SEASON3_ROAD_ENABLED: boolean; SEASON3_REWARDS_ENABLED: boolean };
+    const flagsWere = { road: flags.SEASON3_ROAD_ENABLED, rewards: flags.SEASON3_REWARDS_ENABLED };
+    /** The Road live (Road, Rewards, Items on): the pass covers the Road's launch items too. */
+    const roadLive = (on: boolean) => {
+      flags.SEASON3_ROAD_ENABLED = on;
+      flags.SEASON3_REWARDS_ENABLED = on;
+    };
+    beforeEach(() => roadLive(true));
+    afterAll(() => {
+      flags.SEASON3_ROAD_ENABLED = flagsWere.road;
+      flags.SEASON3_REWARDS_ENABLED = flagsWere.rewards;
+    });
 
     beforeAll(async () => {
       const { resetEarnCachesForTests } = await import('../../src/modules/items/items.grants.js');
@@ -1416,7 +1433,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
 
     it('idempotent: an item already earned by level is not quoted or granted again, and never paid as coins', async () => {
       const me = await user();
-      expect(await earnByLevel(me.id, 10)).toEqual([extra]);
+      expect((await earnByLevel(me.id, 10)).sort()).toEqual(await roadUpTo(10));
       const { sessionId, quote } = await passCheckout(me);
       expect(quote.items.map((i) => i.slug)).not.toContain(extra);
       await fulfil(stripe.paid(sessionId));
@@ -1432,7 +1449,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await fulfil(stripe.paid(sessionId));
       expect(await qty(me.id, extra)).toBe(1);
       expect(await coins(me.id)).toBe(0);
-      expect((await purchase(sessionId)).grant_result).toMatchObject({ skipped: [extra], converted: [], totalCoins: 0 });
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ skipped: expect.arrayContaining([extra]), converted: [], totalCoins: 0 });
+      expect(((await purchase(sessionId)).grant_result as { skipped: string[] }).skipped.sort()).toEqual(await roadUpTo(10));
     });
 
     it('Codex: everything earned before the payment landed: nothing granted, the charge refunded, the claim freed', async () => {
@@ -1477,7 +1495,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
           ${db.sql.json({ game: 'zone_match', slot: 'ball', itemId: 'season3-road', rarity: 'rare', acquire: 'earn', season: 3, earn: { source: 'road', level: 5, season: 3, store: true } })}, false, 9996)`;
       try {
         const me = await user();
-        expect(await earnByLevel(me.id, 5)).toEqual([fresh]);
+        expect(await earnByLevel(me.id, 5)).toContain(fresh);
       } finally {
         await db.sql`DELETE FROM item_grant_receipts WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${fresh})`;
         await db.sql`DELETE FROM user_inventory WHERE product_id IN (SELECT id FROM store_products WHERE slug = ${fresh})`;
@@ -1507,7 +1525,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await realMoneyService.reconcileReversals(event('charge.refunded'), pi)).toBe('applied');
       expect(await qty(me.id, extra)).toBe(1);
       expect(await qty(me.id, ROAD_BALL)).toBe(0);
-      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, itemsRetained: [extra], owedMinor: 0, debtMinor: 0 }) });
+      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, owedMinor: 0, debtMinor: 0 }) });
+      expect(((await purchase(sessionId)).clawback as { itemsRetained: string[] }).itemsRetained.sort()).toEqual(await roadUpTo(10));
       expect(await offer(me.id, PASS)).toMatchObject({ claimed: true, claimRefunded: true });
       await expect(passCheckout(me)).rejects.toMatchObject({ code: 'already_claimed' });
     });
@@ -1545,6 +1564,214 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await settle(stripe.authorized(second.sessionId, 'US'))).toBeNull();
       expect(await qty(other.id, ROAD_BALL)).toBe(0);
       expect(await claimRow(other.id, 'season_pass_s3')).toBeNull();
+    });
+
+    describe('with the Season Road (W1)', () => {
+      const SEASON = { id: 900_000 + Math.floor(Math.random() * 90_000), number: 3 };
+      const ROAD_TO_10 = ['card_anim_road', 'zm_ball_road', 'zm_cel_road', 'zm_tifo_road'];
+      /** The Road's own level-up and grants, under the member's lock (what a finish does). */
+      const roadTo = async (userId: string, level: number) => {
+        const road = await import('../../src/modules/season-road/season-road.service.js');
+        const { xpForLevel } = await import('../../src/modules/season-road/road.definitions.js');
+        await db.sql.begin(async (tx) => {
+          await tx`SELECT 1 FROM users WHERE id = ${userId} FOR NO KEY UPDATE`;
+          const [p] = await tx<Array<{ xp: number }>>`SELECT xp FROM season_road_progress WHERE user_id = ${userId} AND season_id = ${SEASON.id}`;
+          await road.addXpInTx(tx as never, userId, SEASON, xpForLevel(level) - (p?.xp ?? 0));
+          await road.grantOwedInTx(tx as never, userId);
+        });
+      };
+      const resultOf = async (sessionId: string) => (await purchase(sessionId)).grant_result as { items: Array<{ slug: string }> };
+
+      it('levels before the pass: the pass quotes and grants only the rest; one copy of each', async () => {
+        const me = await user();
+        await roadTo(me.id, 10);
+        for (const slug of ROAD_TO_10) expect(await qty(me.id, slug)).toBe(1);
+        const { sessionId, quote } = await passCheckout(me);
+        expect(quote.items.map((i) => i.slug)).not.toEqual(expect.arrayContaining([ROAD_TO_10[0]]));
+        await fulfil(stripe.paid(sessionId));
+        for (const slug of await roadSlugs()) expect(await qty(me.id, slug)).toBe(1);
+        const granted = (await resultOf(sessionId)).items.map((i) => i.slug);
+        for (const slug of ROAD_TO_10) expect(granted).not.toContain(slug);
+        expect(await coins(me.id)).toBe(200);
+      });
+
+      it('pass before levels: earn receipts are still written; a full refund keeps those and takes the rest', async () => {
+        const me = await user();
+        const { sessionId } = await passCheckout(me);
+        const session = stripe.paid(sessionId);
+        await fulfil(session);
+        await roadTo(me.id, 10);
+        const receipts = await db.sql<Array<{ slug: string }>>`
+          SELECT p.slug FROM item_grant_receipts r JOIN store_products p ON p.id = r.product_id
+          WHERE r.user_id = ${me.id} AND r.source_ref = 'road:s3' ORDER BY p.slug`;
+        expect(receipts.map((r) => r.slug)).toEqual(ROAD_TO_10);
+        for (const slug of ROAD_TO_10) expect(await qty(me.id, slug)).toBe(1);
+        const pi = session.payment_intent as string;
+        stripe.refund(pi);
+        expect(await realMoneyService.reconcileReversals(event('charge.refunded'), pi)).toBe('applied');
+        for (const slug of ROAD_TO_10) expect(await qty(me.id, slug)).toBe(1);
+        expect(await qty(me.id, ROAD_BALL)).toBe(0);
+        expect(await qty(me.id, 'zm_cel_road_finisher')).toBe(0);
+        expect(((await purchase(sessionId)).clawback as { itemsRetained: string[] }).itemsRetained.sort()).toEqual(ROAD_TO_10);
+        await roadTo(me.id, 50);
+        expect(await qty(me.id, ROAD_BALL)).toBe(1);
+      });
+
+      it('catch-up: a pass that granted fewer Road items gets the missing ones under the same purchase, once', async () => {
+        const me = await user();
+        const { sessionId } = await passCheckout(me);
+        const session = stripe.paid(sessionId);
+        await fulfil(session);
+        // As if paid before these two were in the catalogue: not quoted, not granted, not held.
+        const later = ['profile_frame_road_finisher', 'zm_tifo_road_live'];
+        const ids = (await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug IN ${db.sql(later)}`).map((r) => r.id);
+        await db.sql`DELETE FROM user_inventory WHERE user_id = ${me.id} AND product_id IN ${db.sql(ids)}`;
+        await db.sql`
+          UPDATE store_purchases SET
+            grant_quote = jsonb_set(grant_quote, '{items}', (SELECT COALESCE(jsonb_agg(i), '[]'::jsonb) FROM jsonb_array_elements(grant_quote->'items') i WHERE NOT (i->>'slug' = ANY(${later}::text[])))),
+            grant_result = jsonb_set(grant_result, '{items}', (SELECT COALESCE(jsonb_agg(i), '[]'::jsonb) FROM jsonb_array_elements(grant_result->'items') i WHERE NOT (i->>'slug' = ANY(${later}::text[]))))
+          WHERE stripe_checkout_id = ${sessionId}`;
+        const before = (await resultOf(sessionId)).items.length;
+
+        expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(2);
+        expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+        for (const slug of later) expect(await qty(me.id, slug)).toBe(1);
+        const items = (await resultOf(sessionId)).items.map((i) => i.slug);
+        expect(items).toHaveLength(before + 2);
+        expect(items.slice(-2).sort()).toEqual(later);
+        const [log] = await db.sql<Array<{ n: number }>>`
+          SELECT count(*)::int AS n FROM store_transaction_logs l JOIN store_purchases p ON p.id = l.purchase_id
+          WHERE p.stripe_checkout_id = ${sessionId} AND l.reason = 'season_pass_catch_up'`;
+        expect(log!.n).toBe(1);
+
+        const pi = session.payment_intent as string;
+        stripe.refund(pi);
+        await realMoneyService.reconcileReversals(event('charge.refunded'), pi);
+        for (const slug of later) expect(await qty(me.id, slug)).toBe(0);
+        expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+        for (const slug of later) expect(await qty(me.id, slug)).toBe(0);
+      });
+
+      it('an old checkout paid after a Road item was added: the webhook grants it too, under that purchase', async () => {
+        const me = await user();
+        const slug = 'zm_cel_road_finisher';
+        await db.sql`UPDATE store_products SET metadata = jsonb_set(metadata, '{earn,season}', '99') WHERE slug = ${slug}`;
+        let checkoutDone: Awaited<ReturnType<typeof passCheckout>>;
+        try {
+          checkoutDone = await passCheckout(me);
+        } finally {
+          await db.sql`UPDATE store_products SET metadata = jsonb_set(metadata, '{earn,season}', '3') WHERE slug = ${slug}`;
+        }
+        expect(checkoutDone.quote.items.map((i) => i.slug)).not.toContain(slug);
+        await fulfil(stripe.paid(checkoutDone.sessionId));
+        expect(await qty(me.id, slug)).toBe(1);
+        expect((await resultOf(checkoutDone.sessionId)).items.map((i) => i.slug)).toContain(slug);
+        expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+      });
+
+      it('full refund while the Road skin receipt is still owed (items were off at the level-up): the skin stays', async () => {
+        const me = await user();
+        const { sessionId } = await passCheckout(me);
+        const session = stripe.paid(sessionId);
+        await fulfil(session);
+        config.SEASON3_ITEMS_ENABLED = false;
+        await roadTo(me.id, 10);
+        const owed = await db.sql<Array<{ n: number }>>`
+          SELECT count(*)::int AS n FROM road_reward_receipts WHERE user_id = ${me.id} AND kind = 'skin' AND granted_at IS NULL`;
+        expect(owed[0]!.n).toBe(ROAD_TO_10.length);
+        const earnReceipts = await db.sql`SELECT 1 FROM item_grant_receipts WHERE user_id = ${me.id} AND source_ref = 'road:s3'`;
+        expect(earnReceipts).toHaveLength(0);
+        const pi = session.payment_intent as string;
+        stripe.refund(pi);
+        expect(await realMoneyService.reconcileReversals(event('charge.refunded'), pi)).toBe('applied');
+        for (const slug of ROAD_TO_10) expect(await qty(me.id, slug)).toBe(1);
+        expect(await qty(me.id, ROAD_BALL)).toBe(0);
+        expect(((await purchase(sessionId)).clawback as { itemsRetained: string[] }).itemsRetained.sort()).toEqual(ROAD_TO_10);
+        config.SEASON3_ITEMS_ENABLED = true;
+        await roadTo(me.id, 10);
+        for (const slug of ROAD_TO_10) expect(await qty(me.id, slug)).toBe(1);
+      });
+
+      describe('rollout switches (the Road launch items join the pass only while the Road is live)', () => {
+        const launch = async () => (await roadSlugs()).filter((slug) => ROAD_LAUNCH.has(slug));
+        const legacy = async () => (await roadSlugs()).filter((slug) => !ROAD_LAUNCH.has(slug));
+        let ROAD_LAUNCH: ReadonlySet<string> = new Set();
+        beforeAll(async () => {
+          ROAD_LAUNCH = (await import('../../src/modules/season-road/road.definitions.js')).ROAD_LAUNCH_SLUGS;
+        });
+
+        it('Items and cash on, Road off: the offer and the grant are the pre-Road pass (no launch items)', async () => {
+          roadLive(false);
+          const me = await user();
+          const found = await offer(me.id, PASS);
+          expect(found.quote.items.map((i) => i.slug).sort()).toEqual(await legacy());
+          expect(found.contents!.map((c) => c.slug)).not.toEqual(expect.arrayContaining([...(await launch())].slice(0, 1)));
+          const { sessionId } = await passCheckout(me);
+          await fulfil(stripe.paid(sessionId));
+          for (const slug of await legacy()) expect(await qty(me.id, slug)).toBe(1);
+          for (const slug of await launch()) expect(await qty(me.id, slug)).toBe(0);
+          expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+        });
+
+        it('a pre-Road checkout settling with Road, Rewards and Items all off: exactly its signed quote; the launch items come once the Road is live', async () => {
+          roadLive(false);
+          const me = await user();
+          const { sessionId, quote } = await passCheckout(me);
+          expect(quote.items.map((i) => i.slug).sort()).toEqual(await legacy());
+          config.SEASON3_ITEMS_ENABLED = false;
+          await fulfil(stripe.paid(sessionId));
+          expect((await purchase(sessionId)).status).toBe('completed');
+          for (const slug of await legacy()) expect(await qty(me.id, slug)).toBe(1);
+          for (const slug of await launch()) expect(await qty(me.id, slug)).toBe(0);
+          expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+
+          config.SEASON3_ITEMS_ENABLED = true;
+          flags.SEASON3_ROAD_ENABLED = true; // Rewards still off: not live
+          expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+          roadLive(true);
+          // The Road read's catch-up: every season's passes (a season rollover since the checkout changes nothing).
+          expect(await realMoneyService.catchUpSeasonPass(me.id)).toBe((await launch()).length);
+          expect(await realMoneyService.catchUpSeasonPass(me.id)).toBe(0);
+          for (const slug of await launch()) expect(await qty(me.id, slug)).toBe(1);
+          expect((await resultOf(sessionId)).items.map((i) => i.slug).sort()).toEqual((await roadSlugs()).sort());
+        });
+
+        it('a pre-Road checkout paid after the Road went live: the webhook adds the launch items under that purchase', async () => {
+          roadLive(false);
+          const me = await user();
+          const { sessionId } = await passCheckout(me);
+          roadLive(true);
+          await fulfil(stripe.paid(sessionId));
+          for (const slug of await roadSlugs()) expect(await qty(me.id, slug)).toBe(1);
+          expect((await resultOf(sessionId)).items.map((i) => i.slug).sort()).toEqual((await roadSlugs()).sort());
+        });
+
+        it('a Road-live checkout settling after the switches went off: still exactly its signed quote; refunds still apply', async () => {
+          const me = await user();
+          const { sessionId, quote } = await passCheckout(me);
+          expect(quote.items).toHaveLength((await roadSlugs()).length);
+          roadLive(false);
+          config.SEASON3_ITEMS_ENABLED = false;
+          const session = stripe.paid(sessionId);
+          await fulfil(session);
+          for (const slug of await roadSlugs()) expect(await qty(me.id, slug)).toBe(1);
+          const pi = session.payment_intent as string;
+          stripe.refund(pi);
+          expect(await realMoneyService.reconcileReversals(event('charge.refunded'), pi)).toBe('applied');
+          for (const slug of await roadSlugs()) expect(await qty(me.id, slug)).toBe(0);
+        });
+      });
+
+      it('no catch-up for a pass that was a duplicate charge or had nothing left', async () => {
+        const me = await user();
+        const { sessionId } = await passCheckout(me);
+        await earnByLevel(me.id, 50);
+        await fulfil(stripe.paid(sessionId));
+        expect(await purchase(sessionId)).toMatchObject({ grant_result: expect.objectContaining({ nothingLeft: true }) });
+        await db.sql`DELETE FROM user_inventory WHERE user_id = ${me.id}`;
+        expect(await realMoneyService.catchUpSeasonPass(me.id, 3)).toBe(0);
+        expect(await qty(me.id, ROAD_BALL)).toBe(0);
+      });
     });
 
     it('Road items stay unsold one by one: no coin purchase, not inside another bundle; Season 3 off hides the pass', async () => {

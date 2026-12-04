@@ -27,6 +27,7 @@ import {
   realMoneyQuoteSchema,
   roadProductsInTx,
   tierPriceCents,
+  type QuoteItem,
   type RealMoneyGrantResult,
   type RealMoneyQuote,
 } from './real-money.js';
@@ -34,6 +35,7 @@ import { priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
 import { itemMetaOf } from '../items/items.meta.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { COIN_MINOR_SCALE, coinPartsToMinor, wholeCoinsToMinor } from './coin-amount.js';
 import { stripe as defaultStripe } from './stripe.js';
 import type { StoreProductRow } from './store.types.js';
@@ -219,6 +221,21 @@ export function realMoneySuccessUrl(base: string): string {
 
 const byProductId = <T extends { productId: string }>(list: T[]): T[] =>
   [...list].sort((a, b) => (a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0));
+
+/**
+ * Season Road items of the pass's season its quote does not list (added to the Road after the checkout): only while the
+ * Road is live. The signed quote itself is always fulfilled.
+ */
+async function passExtrasInTx(tx: TransactionSql, product: StoreProductRow, listed: string[]): Promise<QuoteItem[]> {
+  if (!roadItemsLive()) return [];
+  const known = new Set(listed);
+  return (await roadProductsInTx(tx, parseChest(product).season))
+    .filter((row) => !known.has(row.id))
+    .map((row) => ({ slug: row.slug, productId: row.id, type: 'cosmetic' as const, quantity: 1, from: 'road', value: 0 }));
+}
+
+const passFullyReversed = (purchase: RealMoneyPurchaseRow): boolean =>
+  Boolean(purchase.clawback && typeof purchase.clawback === 'object' && (purchase.clawback as { full?: unknown }).full === true);
 
 const idOf = (value: string | { id: string } | null | undefined): string | null =>
   typeof value === 'string' ? value : value?.id ?? null;
@@ -800,7 +817,9 @@ export const realMoneyService = {
       }
     }
 
-    const items = byProductId(quote.items);
+    const passProduct = quote.kind === 'season_pass' ? await storeRepo.getProductByIdInTx(tx, purchase.product_id) : null;
+    const extras = passProduct ? await passExtrasInTx(tx, passProduct, quote.items.map((item) => item.productId)) : [];
+    const items = byProductId([...quote.items, ...extras]);
     const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
     if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
       // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
@@ -841,6 +860,67 @@ export const realMoneyService = {
       await realMoneyRepo.setTierCheckInTx(tx, purchase.id, check as unknown as Json);
     }
     return result;
+  },
+
+  /**
+   * A granted Season Pass covers every Season Road item of its season, including those added to the catalogue after
+   * it was paid: the missing ones the member doesn't hold are granted under the original purchase and appended to its
+   * grant_result.items (so a full refund takes them like the rest). Not for a duplicate, an empty or a fully reversed
+   * pass. Only while the Road is live (Road, Rewards and Items on). Lock order as fulfilment: purchase → wallet →
+   * inventory. Safe to repeat. Returns the items added.
+   */
+  async catchUpSeasonPass(userId: string, roadSeason?: number): Promise<number> {
+    if (!roadItemsLive()) return 0;
+    const passes = await sql<Array<{ id: string }>>`
+      SELECT p.id FROM store_purchases p JOIN store_products sp ON sp.id = p.product_id
+      WHERE p.user_id = ${userId} AND p.status = 'completed' AND p.grant_result IS NOT NULL
+        AND sp.type = 'chest' AND sp.metadata @> ${sql.json(roadSeason === undefined ? { pass: true } : { pass: true, season: roadSeason })}
+        -- Read-only pre-check (no lock unless the member lacks a Road item of the pass's season).
+        AND EXISTS (
+          SELECT 1 FROM store_products r
+          WHERE r.type = 'cosmetic' AND r.metadata->'earn'->>'source' = 'road' AND r.metadata->'earn'->>'season' = sp.metadata->>'season'
+            AND r.metadata->>'acquire' = 'earn' AND r.metadata->>'buyVia' IS NULL
+            AND NOT EXISTS (SELECT 1 FROM user_inventory ui WHERE ui.user_id = p.user_id AND ui.product_id = r.id))
+      ORDER BY p.created_at`;
+    let added = 0;
+    for (const pass of passes) added += (await sql.begin((tx) => realMoneyService.catchUpSeasonPassInTx(tx, pass.id))) as number;
+    return added;
+  },
+
+  async catchUpSeasonPassInTx(tx: TransactionSql, purchaseId: string): Promise<number> {
+    if (!roadItemsLive()) return 0;
+    const purchase = await realMoneyRepo.getPurchaseForUpdateInTx(tx, purchaseId);
+    if (!purchase || purchase.status !== 'completed' || purchase.grant_result == null || passFullyReversed(purchase)) return 0;
+    const result = parseResult(purchase.grant_result);
+    if (result.duplicateOf || result.nothingLeft) return 0;
+    const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
+    if (!product || !isSeasonPassRow(product)) return 0;
+    const userId = purchase.user_id;
+    if (!(await storeRepo.getWalletForUpdateInTx(tx, userId))) return 0;
+    const listed = [...parseQuote(purchase.grant_quote).items.map((item) => item.productId), ...result.items.map((item) => item.productId)];
+    const missing = byProductId(await passExtrasInTx(tx, product, listed));
+    if (missing.length === 0) return 0;
+    const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, missing.map((item) => item.productId));
+    const added: RealMoneyGrantResult['items'] = [];
+    for (const item of missing) {
+      if (owned.has(item.productId)) continue;
+      await storeRepo.upsertInventoryInTx(tx, userId, item.productId, 1);
+      added.push({ slug: item.slug, productId: item.productId, type: 'cosmetic', quantity: 1 });
+    }
+    if (added.length === 0) return 0;
+    await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, { ...result, items: [...result.items, ...added] } as unknown as Json);
+    await storeRepo.insertTransactionLogInTx(tx, {
+      eventType: 'fulfillment_succeeded',
+      outcome: 'success',
+      purchaseId: purchase.id,
+      userId,
+      productId: purchase.product_id,
+      inventoryDelta: Object.fromEntries(added.map((item) => [item.slug, 1])) as unknown as Json,
+      reason: 'season_pass_catch_up',
+      requestId: getRequestId(),
+      metadata: { productSlug: product.slug, added: added.map((item) => item.slug) } as unknown as Json,
+    });
+    return added.length;
   },
 
   /** An unpaid session ended (expired, async payment failed): the purchase fails and lets go of a once-only claim. */

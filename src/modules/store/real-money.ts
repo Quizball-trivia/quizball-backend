@@ -8,6 +8,8 @@ import { storeRepo } from './store.repo.js';
 import { coinPackMetadataSchema } from './store.schemas.js';
 import { parseGameItemMetadata } from './game-items.js';
 import { itemMetaOf } from '../items/items.meta.js';
+import { ROAD_LAUNCH_SLUGS } from '../season-road/road.definitions.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
 import type { StoreProductRow } from './store.types.js';
 import type { PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
@@ -348,15 +350,18 @@ export async function buildChestQuoteInTx(
 /**
  * Every Season Road item of a season: catalogue rows with a road earn path that are earn-only (inactive by design, never
  * sold alone). A road row that is also sold ('both') is not the pass's: one rule for the pass and the sale guards.
+ * The items added with the Road (ROAD_LAUNCH_SLUGS) count only while the Road is live (Road, Rewards and Items on).
  */
 export async function roadProductsInTx(tx: TransactionSql, season: number, options: { forShare?: boolean } = {}): Promise<StoreProductRow[]> {
-  return tx.unsafe<StoreProductRow[]>(
+  const live = roadItemsLive();
+  const rows = await tx.unsafe<StoreProductRow[]>(
     `SELECT * FROM store_products
      WHERE type = 'cosmetic' AND metadata->'earn'->>'source' = 'road' AND metadata->'earn'->>'season' = $1
        AND metadata->>'acquire' = 'earn' AND metadata->>'buyVia' IS NULL
      ORDER BY id${options.forShare ? ' FOR SHARE' : ''}`,
     [String(season)]
   );
+  return live ? rows : rows.filter((row) => !ROAD_LAUNCH_SLUGS.has(row.slug));
 }
 
 /**

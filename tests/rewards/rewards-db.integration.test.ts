@@ -336,6 +336,8 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await coinsOf(u)).toBe(175);
     const [failed] = await db.sql<Array<{ attempts: number }>>`SELECT attempts FROM reward_pending WHERE ref = ${bad.ref}`;
     expect(failed!.attempts).toBe(1);
+    // The failed row would stay due forever and crowd later runs out of the worker's batch.
+    await db.sql`DELETE FROM reward_pending WHERE ref = ${bad.ref}`;
   });
 
   it('streak milestones count from the season start: a carried streak pays 3/7/14 again only inside the new season', async () => {

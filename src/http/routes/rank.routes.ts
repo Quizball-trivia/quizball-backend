@@ -5,10 +5,12 @@ import { validate } from '../middleware/validate.js';
 import { boardQueryFields, resolveBoardFilter, type BoardQuery } from '../../modules/leaderboards/board-filter.js';
 import { RANKED_GAMES } from '../../modules/rank/rank.games.js';
 import { rankService } from '../../modules/rank/rank.service.js';
+import { userGameStandings, userGamesParams, userGamesQuery } from '../../modules/rank/rank.profile.js';
 
 /**
  * Season 3: the per-game rank layer's reads. `/state` is the release state the web follows (which games have a ranked
- * queue now); boards are public like the other boards; `/me` is the caller's own standing.
+ * queue now); boards are public like the other boards; `/me` is the caller's own standing; `/users/:id/games` is a
+ * player's standings for their profile (behind their Stats visibility).
  */
 const router = Router();
 
@@ -38,6 +40,14 @@ router.get('/games/:game/board/me', authMiddleware, validate({ params: gameParam
 router.get('/games/:game/me', authMiddleware, validate({ params: gameParams }), async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.json(await rankService.me(req.user!.id, (req.validated.params as z.infer<typeof gameParams>).game));
+});
+
+router.get('/users/:id/games', authMiddleware, validate({ params: userGamesParams, query: userGamesQuery }), async (req, res) => {
+  const { id } = req.validated.params as z.infer<typeof userGamesParams>;
+  const { season } = req.validated.query as z.infer<typeof userGamesQuery>;
+  // Per viewer (visibility, friendship): never cached.
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await userGameStandings(req.user!.id, id, season));
 });
 
 export { router as rankRoutes };

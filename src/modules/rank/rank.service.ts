@@ -8,7 +8,7 @@ import { isRoomGame } from '../room/room.types.js';
 import { sql } from '../../db/index.js';
 import { rankLayerReady } from './rank.db.js';
 import { rankRepo } from './rank.repo.js';
-import type { RatedSource } from './rank.types.js';
+import type { GameRatingRow, RatedSource } from './rank.types.js';
 
 export interface RankResult {
   source: RatedSource;
@@ -143,14 +143,22 @@ export const rankService = {
     const season = RANKED_GAMES[gameKey] ? await rankRepo.openSeason() : null;
     if (!season) return null;
     const rating = await rankRepo.rating(undefined, userId, gameKey, season.id);
-    const bands = tierBands(gameKey);
-    if (!rating) return { game: gameKey, season: season.number, placed: false, placement: { played: 0, needed: PLACEMENT_GAMES }, games: 0, wins: 0, draws: 0, losses: 0, bands };
-    const placed = rating.placement_played >= PLACEMENT_GAMES;
-    const position = placed ? await rankRepo.position(gameKey, season.id, userId) : null;
-    return {
-      game: gameKey, season: season.number, placed, placement: { played: Math.min(rating.placement_played, PLACEMENT_GAMES), needed: PLACEMENT_GAMES },
-      ...(placed ? { rp: rating.rp, tier: tierOf(gameKey, rating.rp), peakRp: rating.peak_rp, rank: position?.rank ?? null, total: position?.total ?? null } : {}),
-      games: rating.games, wins: rating.wins, draws: rating.draws, losses: rating.losses, bands,
-    };
+    const placed = Boolean(rating && rating.placement_played >= PLACEMENT_GAMES);
+    // `userId`: whose standing this is, so a client can drop an answer read for a previous account.
+    return { ...gameStanding(gameKey, season.number, rating, placed ? await rankRepo.position(gameKey, season.id, userId) : null), userId };
   },
 };
+
+export type GameStanding = ReturnType<typeof gameStanding>;
+
+/** One player's standing in one game and season (the `/me` shape; no rating row: nothing played yet). */
+export function gameStanding(gameKey: string, seasonNumber: number, rating: GameRatingRow | null, position: { rank: number; total: number } | null) {
+  const bands = tierBands(gameKey);
+  if (!rating) return { game: gameKey, season: seasonNumber, placed: false, placement: { played: 0, needed: PLACEMENT_GAMES }, games: 0, wins: 0, draws: 0, losses: 0, bands };
+  const placed = rating.placement_played >= PLACEMENT_GAMES;
+  return {
+    game: gameKey, season: seasonNumber, placed, placement: { played: Math.min(rating.placement_played, PLACEMENT_GAMES), needed: PLACEMENT_GAMES },
+    ...(placed ? { rp: rating.rp, tier: tierOf(gameKey, rating.rp), peakRp: rating.peak_rp, rank: position?.rank ?? null, total: position?.total ?? null } : {}),
+    games: rating.games, wins: rating.wins, draws: rating.draws, losses: rating.losses, bands,
+  };
+}

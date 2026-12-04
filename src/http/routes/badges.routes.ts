@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
-import { badgesVisible } from '../../modules/badges/badges.definitions.js';
+import { BADGE_BY_KEY, badgesVisible } from '../../modules/badges/badges.definitions.js';
 import { cabinetFor } from '../../modules/badges/badges.compose.js';
 import { badgesRepo } from '../../modules/badges/badges.repo.js';
 import { nameCategories, scopeParams } from '../../modules/badges/badges.flair.js';
@@ -31,7 +31,7 @@ router.get('/me/new', async (req, res) => {
     res.json({ badges: [] });
     return;
   }
-  const rows = (await badgesRepo.recentUnseen(req.user!.id, 10)).filter((g) => g.badge_key !== 'professor');
+  const rows = (await badgesRepo.recentUnseen(req.user!.id, 10)).filter((g) => g.badge_key !== 'professor' && !BADGE_BY_KEY.get(g.badge_key)?.titleOnly);
   const badges = rows.map((g) => ({ ref: `grant:${g.id}`, badge: g.badge_key, scope: g.scope_key, params: scopeParams(g.scope_key), grade: g.grade, at: g.graded_at.toISOString() }));
   await nameCategories(badges.map((b) => b.params));
   res.json({ badges });

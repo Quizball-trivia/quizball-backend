@@ -116,6 +116,11 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     return row?.user_id ?? null;
   },
 
+  async seasonByNumber(number: number): Promise<SeasonRow | null> {
+    const [row] = await sql<SeasonRow[]>`SELECT id, number, status, starts_at, ends_at FROM seasons WHERE number = ${number}`;
+    return row ?? null;
+  },
+
   async ratingsOf(userId: string, seasonId: number): Promise<GameRatingRow[]> {
     return sql<GameRatingRow[]>`SELECT ${sql.unsafe(RATING_COLUMNS)} FROM game_ratings WHERE subject_id = ${userId} AND season_id = ${seasonId}`;
   },
@@ -346,6 +351,33 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
       )
       SELECT rank, total FROM ranked WHERE subject_id = ${userId}`;
     return row ?? null;
+  },
+
+  /** `position` (the world table) for several games in one statement: the games where the user is not listed are absent. */
+  async positions(gameKeys: string[], seasonId: number, userId: string): Promise<Map<string, { rank: number; total: number }>> {
+    if (gameKeys.length === 0) return new Map();
+    const rows = await sql<Array<{ game_key: string; rank: number; total: number }>>`
+      WITH tenth AS (
+        SELECT k.game_key, (
+          SELECT h.rp FROM game_ratings h JOIN users hu ON hu.id = h.subject_id
+          WHERE h.game_key = k.game_key AND h.season_id = ${seasonId} AND h.subject_kind = 'user' AND h.placement_played >= ${PLACEMENT_GAMES}
+            AND NOT hu.is_ai AND NOT hu.is_guest AND NOT hu.is_seed AND NOT hu.is_deleted AND hu.deleted_at IS NULL AND hu.pending_deletion_at IS NULL
+          ORDER BY h.rp DESC, h.updated_at, h.subject_id OFFSET 9 LIMIT 1
+        ) AS rp FROM unnest(${gameKeys}::text[]) AS k(game_key)
+      ), eligible AS (
+        SELECT g.game_key, g.subject_id, g.rp, g.updated_at
+        FROM game_ratings g JOIN users u ON u.id = g.subject_id JOIN tenth t ON t.game_key = g.game_key
+        WHERE g.season_id = ${seasonId} AND g.placement_played >= ${PLACEMENT_GAMES}
+          AND NOT u.is_guest AND NOT u.is_seed AND NOT u.is_deleted AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
+          AND (g.subject_kind = 'user' OR (g.subject_kind = 'bot' AND u.ai_kind = 'persistent' AND g.rp < t.rp))
+      ), ranked AS (
+        SELECT game_key, subject_id,
+          (row_number() OVER (PARTITION BY game_key ORDER BY rp DESC, updated_at, subject_id))::int AS rank,
+          (count(*) OVER (PARTITION BY game_key))::int AS total
+        FROM eligible
+      )
+      SELECT game_key, rank, total FROM ranked WHERE subject_id = ${userId}`;
+    return new Map(rows.map((r) => [r.game_key, { rank: r.rank, total: r.total }]));
   },
 
   /** Sign-ups whose guest rank was never moved (the claim failed inside the sign-up): the reconciler claims them. */

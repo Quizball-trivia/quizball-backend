@@ -9,7 +9,7 @@ export type StreakRule = 'win' | 'play';
 export const STREAK_STARTER_FREEZES = 3;
 export const STREAK_FREEZE_CAP = 3;
 export const STREAK_FREEZE_COINS = 500;
-/** Streak lengths that add one freeze (once a season each, only below the cap). */
+/** In-season streak lengths that add one freeze (once a season each, granted even at the cap). */
 export const STREAK_FREEZE_MILESTONES: readonly number[] = [7, 30, 100, 365];
 export const STREAK_REPAIR_COINS = 1_000;
 /** A lost streak can be repaired until the end of this many local days after the day it was lost. */
@@ -27,7 +27,7 @@ export function nextCelebration(days: number): number {
 }
 
 /** One online result as the game that produced it reports it. */
-/** `win`: a full win (rank receipt 'win' at full repeat factor, Auction 1st place, Tic Tac Toe queue win). */
+/** `win`: a rank receipt 'win' (no repeat-pair discount), a sole Auction 1st place, a Tic Tac Toe queue win. */
 export type OnlineResult = { win: boolean };
 
 /** Whether an online result really played (the caller already dropped unplayed ones) opens a streak day. */

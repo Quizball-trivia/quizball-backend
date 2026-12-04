@@ -1,6 +1,7 @@
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
 import { storeService } from './store.service.js';
+import { cratesService } from './crates.service.js';
 import { realMoneyService } from './real-money.service.js';
 import { pricingCountryForRequest } from './price-tier.js';
 import { isSeason3ItemsEnabled } from './game-items.js';
@@ -55,14 +56,14 @@ export const storeController = {
   },
 
   async listCrates(req: Request, res: Response): Promise<void> {
-    res.json(await storeService.listCrates(req.user!.id));
+    res.json(await cratesService.listCrates(req.user!.id));
   },
 
   async openCrate(req: Request, res: Response): Promise<void> {
     assertCapability(req.user!, 'wallet');
     const { crateId } = req.validated.params as { crateId: string };
     const body = req.validated.body as { requestId: string; version: number };
-    res.json(await storeService.openCrate(req.user!.id, crateId, body));
+    res.json(await cratesService.openCrate(req.user!.id, crateId, body));
   },
 
   async getWallet(req: Request, res: Response): Promise<void> {

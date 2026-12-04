@@ -11,6 +11,7 @@ import type { OnlineResult } from './streak.rules.js';
 import { finishStreak, recordStreakInTx, type FinishStreak } from './streak.service.js';
 import { countryDefaultZone } from './rewards.zones.js';
 import { afterRewardFinishInTx } from '../badges/badges.hooks.js';
+import { recordSeasonXpInTx } from '../season-road/season-road.service.js';
 
 type Q = TransactionSql | typeof sql;
 const db = (q?: Q) => (q ?? sql) as typeof sql;
@@ -331,6 +332,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   const outcome: FinishRewards['outcome'] = counted ? 'counted' : firstOutcome === 'replay' ? 'replay' : 'capped';
   const reason = firstOutcome === 'paid' ? null : firstOutcome;
   await finishRow(outcome, reason, label.day);
+  await recordSeasonXpInTx(tx, input, { localDay: label.day });
   await afterRewardFinishInTx(tx, input.userId, `${input.source}:${input.ref}`, { newMatchday: Boolean(matchday?.isNew) || Boolean(streak?.extended), ranked: input.kind === 'ranked', game: input.game, localDay: label.day });
   return { source: input.source, ref: input.ref, game: input.game, outcome, reason, coins, matchday, streak, receipts: issued.map(toView) };
 }

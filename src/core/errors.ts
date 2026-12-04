@@ -66,6 +66,8 @@ export const ErrorCode = {
   /** Streak: no lost streak can be repaired now. */
   NOT_REPAIRABLE: 'not_repairable',
   NOT_ENOUGH_COINS: 'not_enough_coins',
+  /** The client acted for another account than the signed-in one (an account switch in flight); nothing ran. */
+  ACCOUNT_MISMATCH: 'account_mismatch',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

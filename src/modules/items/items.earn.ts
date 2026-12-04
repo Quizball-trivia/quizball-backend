@@ -7,6 +7,8 @@ import { badgeEarns, earnProducts, grantEarnedItemInTx, rankedWinsInSeason, rank
 import { inEarnRow, itemMetaOf, type EarnPath, type ItemAcquire, type ItemRarity } from './items.meta.js';
 import { ownedShares, type OwnedShare } from './items.ownership.js';
 import { isValidTimeZone, localDay } from '../rewards/rewards.rules.js';
+import { ROAD_LAUNCH_SLUGS } from '../season-road/road.definitions.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
 
 /**
  * The store's Earn row: every item a player can earn (not buy), the path, the viewer's progress and the owned share.
@@ -196,7 +198,10 @@ export async function listEarnItems(userId: string | null): Promise<{ items: Ear
   }
   const nameOf = new Map(names.map((n) => [n.id, n.name ?? {}]));
   const progress = userId ? progressReader(userId) : null;
-  const items = await Promise.all(products.map(async (p): Promise<EarnItem> => {
+  // The Road's items are listed while the Road is live; one already held stays listed.
+  const roadLive = roadItemsLive();
+  const listed = products.filter((p) => roadLive || !ROAD_LAUNCH_SLUGS.has(p.slug) || owned.has(p.id));
+  const items = await Promise.all(listed.map(async (p): Promise<EarnItem> => {
     const meta = itemMetaOf(p.metadata);
     const where = slotOf(p)!;
     const earn = p.earn;

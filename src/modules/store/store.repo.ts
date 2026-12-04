@@ -114,7 +114,7 @@ async function adjustWalletMinorInTx(
     WHERE id = $3
       AND coins::bigint * 100 + coin_fraction_minor::bigint + $1::bigint >= 0
       AND tickets + $2 >= 0
-    RETURNING coins, coin_fraction_minor, tickets
+    RETURNING coins, coin_fraction_minor, coin_debt_minor, tickets
     `,
     [coinsDeltaMinor, ticketsDelta, userId]
   );
@@ -403,7 +403,7 @@ export const storeRepo = {
 
   async getWallet(userId: string): Promise<WalletStateRow | null> {
     const [row] = await sql<WalletStateRow[]>`
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       FROM users
       WHERE id = ${userId}
       LIMIT 1
@@ -416,7 +416,7 @@ export const storeRepo = {
     if (uniqueUserIds.length === 0) return new Map();
 
     const rows = await sql<Array<WalletStateRow & { user_id: string }>>`
-      SELECT id AS user_id, coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT id AS user_id, coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       FROM users
       WHERE id = ANY(${sql.array(uniqueUserIds)}::uuid[])
     `;
@@ -426,7 +426,7 @@ export const storeRepo = {
   async getWalletInTx(tx: TransactionSql, userId: string): Promise<WalletStateRow | null> {
     const [row] = await tx.unsafe<WalletStateRow[]>(
       `
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       FROM users
       WHERE id = $1
       LIMIT 1
@@ -439,7 +439,7 @@ export const storeRepo = {
   async getWalletForUpdateInTx(tx: TransactionSql, userId: string): Promise<WalletStateRow | null> {
     const [row] = await tx.unsafe<WalletStateRow[]>(
       `
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       FROM users
       WHERE id = $1
       LIMIT 1
@@ -464,7 +464,7 @@ export const storeRepo = {
       WHERE id = $1
         AND tickets = $2
         AND tickets_refill_started_at IS NOT DISTINCT FROM $3::timestamptz
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      RETURNING coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       `,
       [
         input.userId,
@@ -515,7 +515,7 @@ export const storeRepo = {
         tickets_refill_started_at = $2,
         updated_at = NOW()
       WHERE id = $3
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      RETURNING coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       `,
       [tickets, ticketsRefillStartedAt, userId]
     );
@@ -540,7 +540,7 @@ export const storeRepo = {
         tickets_refill_started_at = $3,
         updated_at = NOW()
       WHERE id = $4
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      RETURNING coins, coin_fraction_minor, coin_debt_minor, tickets, tickets_refill_started_at
       `,
       [wallet.coins, wallet.tickets, wallet.ticketsRefillStartedAt, userId]
     );

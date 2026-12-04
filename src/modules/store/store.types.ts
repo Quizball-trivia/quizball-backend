@@ -152,6 +152,8 @@ export interface WalletRow {
   coins: number;
   /** Present on persisted wallet rows; optional for legacy lightweight wallet DTOs. */
   coin_fraction_minor?: number;
+  /** Coins owed from a refund, in minor units (bigint, so a string from postgres.js). */
+  coin_debt_minor?: number | string;
   tickets: number;
 }
 
@@ -263,6 +265,8 @@ export interface StorePurchaseReceipt {
 
 export interface StoreWalletResponse {
   coins: number;
+  /** Display coins still owed from a refund; the next coins gained repay it first. Absent on old replayed snapshots. */
+  coinDebt?: number;
   tickets: number;
   ticketPurchaseCooldown: {
     canBuy: boolean;

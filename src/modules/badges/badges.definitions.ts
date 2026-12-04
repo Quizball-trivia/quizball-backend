@@ -7,13 +7,14 @@ import { config } from '../../core/config.js';
  * - event: event_awards (Weekend League, World Cup S1, season boards), read by their existing id;
  * - facts: per-match evidence counted once (badge_facts → badge_counters → badge_grants);
  * - derived: a pure function of source tables, recomputed per user (grade only rises);
+ * - road: granted by the Season Road level-up (season-road module), one grant per rank season;
  * - hook: designed, but its source does not exist yet (shown as "coming", never earnable).
  */
 
 export type BadgeFamily =
   | 'classics' | 'events' | 'feats' | 'specialist' | 'streak' | 'mastery' | 'breadth' | 'rank' | 'collect'
   | 'time' | 'road' | 'topfan' | 'album' | 'community' | 'career';
-export type BadgeSource = 'legacy' | 'event' | 'facts' | 'derived' | 'hook';
+export type BadgeSource = 'legacy' | 'event' | 'facts' | 'derived' | 'road' | 'hook';
 /** What a grant's scope_key names: nothing (''), a Quiz Match category, a game, a season, a calendar month. */
 export type BadgeScope = 'none' | 'category' | 'game' | 'season' | 'month';
 
@@ -27,6 +28,8 @@ export interface BadgeDef {
   ruleVersion: number;
   /** Meta badges (cabinet tiers, sets) never count toward "different badges". */
   meta?: boolean;
+  /** Carries titles only: never shown or pinned as a badge. */
+  titleOnly?: boolean;
 }
 
 /** The Classics' ids (achievements.definitions.ts), shown from the legacy record only. */
@@ -68,7 +71,10 @@ export const BADGE_DEFS: readonly BadgeDef[] = [
   def('utility_player', 'collect', 'derived', 'none', [5]),
   // Designed, no source yet.
   def('time_on_the_ball', 'time', 'hook', 'none', [1, 10, 50]),
-  def('season_road', 'road', 'hook', 'season', [6, 25, 45]),
+  // Season Road (road.definitions.ts): the Road badge's grades, and the Road titles' explicit levels (Season Regular,
+  // Halfway Hero, Road Finisher), each one grant per rank season (scope 'S<season number>').
+  def('season_road', 'road', 'road', 'season', [6, 25, 45]),
+  def('road_title', 'road', 'road', 'season', [6, 25, 50], { meta: true, titleOnly: true }),
   def('top_fan', 'topfan', 'hook', 'game', [1]),
   def('first_edition', 'album', 'hook', 'none', [1]),
   def('voice_of_the_fans', 'community', 'hook', 'none', [30]),

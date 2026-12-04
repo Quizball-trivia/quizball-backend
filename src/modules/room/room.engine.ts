@@ -172,6 +172,8 @@ export interface RoomSeatBadgeFacts {
   perfect: boolean;
   comeback: boolean;
   specialist: Array<{ categoryId: string; faced: number; correct: number }>;
+  /** Tenable lists the seat found all ten answers of on its own, by list id (Perfect Ten counts a list once). */
+  perfectTen?: string[];
 }
 
 export interface RoomSeatCard { form: Array<'W' | 'D' | 'L'>; clubId: string | null }

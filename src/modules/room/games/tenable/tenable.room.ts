@@ -7,7 +7,7 @@ import { judge } from '../../../tenable/tenable.identify.js';
 import { tenableGap } from '../../../tenable/tenable.gaps.js';
 import type { RoomEngine } from '../../room.engine.js';
 import {
-  afterOutage, applyCommand, directoryOf, listRevealed, LISTS, participationOf, seatsChanged, standings, startMatch, tenableCommandSchema, tenablePackSchema, tick, viewOf,
+  afterOutage, applyCommand, badgeFacts, directoryOf, listRevealed, LISTS, participationOf, seatsChanged, standings, startMatch, tenableCommandSchema, tenablePackSchema, tick, viewOf,
   type TenableCommand, type TenableContent, type TenableState,
 } from './tenable.engine.js';
 
@@ -74,6 +74,7 @@ export const tenableRoomEngine: RoomEngine<TenableContent, TenableState, Tenable
   standings: (state) => standings(state),
   forfeited: (state) => state.quit,
   participation: (state) => participationOf(state),
+  badgeFacts: (state) => badgeFacts(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, (TENABLE_LOCALES as readonly string[]).includes(locale) ? locale as TenableLocale : 'en'),
 
   /** The answer `seat` just gave as a content gap, judged against the list it was given on. */

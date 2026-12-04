@@ -66,6 +66,7 @@ const savepoint = <T>(tx: TransactionSql, fn: (sp: TransactionSql) => Promise<T>
 export interface RankedFacts {
   /** The rank season the receipt belongs to (placement and peak are once per game and rank season). */
   seasonId: number;
+  seasonNumber: number;
   /** The same pair a 3rd time in 24 h (repeat factor below 1). */
   repeat: boolean;
   placementDone: boolean;
@@ -84,15 +85,17 @@ async function rankedFactsInTx(q: Q, userId: string, finishes: Array<{ source: s
     if (!row?.ok) return out;
     rankKnown = true;
   }
-  const rows = await db(q)<Array<{ source: string; ref: string; season_id: number; game_key: string; repeat_factor: number; placement_game_no: number | null; new_rp: number }>>`
-    SELECT DISTINCT ON (k.source, k.ref) k.source, k.ref, rc.season_id, rc.game_key, rc.repeat_factor, rc.placement_game_no, rc.new_rp
+  const rows = await db(q)<Array<{ source: string; ref: string; season_id: number; season_number: number; game_key: string; repeat_factor: number; placement_game_no: number | null; new_rp: number }>>`
+    SELECT DISTINCT ON (k.source, k.ref) k.source, k.ref, rc.season_id, se.number AS season_number, rc.game_key, rc.repeat_factor, rc.placement_game_no, rc.new_rp
     FROM unnest(${ranked.map((f) => f.source)}::text[], ${ranked.map((f) => f.ref)}::text[]) AS k(source, ref)
     JOIN rating_changes rc ON rc.rated_user_id = ${userId} AND rc.source = substr(k.source, 6) AND rc.match_id::text = k.ref
+    JOIN seasons se ON se.id = rc.season_id
     ORDER BY k.source, k.ref`;
   for (const rc of rows) {
     const placed = rc.placement_game_no === null || rc.placement_game_no >= PLACEMENT_GAMES;
     out.set(`${rc.source}|${rc.ref}`, {
       seasonId: rc.season_id,
+      seasonNumber: rc.season_number,
       repeat: Number(rc.repeat_factor) < 1,
       placementDone: rc.placement_game_no === PLACEMENT_GAMES,
       tier: placed ? TIER_NAMES.indexOf(tierOf(rc.game_key, rc.new_rp)) + 1 : null,
@@ -190,13 +193,15 @@ export async function creditDayInTx(tx: TransactionSql, userId: string, localDay
   const moved = new Map<number, { season: RoadSeason; xp: number }>();
   for (const f of finishes) {
     const entry = manifestEntry(f.source, f.game_key);
-    const season: RoadSeason | null = entry && f.season_id !== null ? { id: f.season_id, number: f.season_number! } : null;
+    const ranked = facts.get(`${f.source}|${f.ref}`) ?? null;
+    // A rated match counts in the rank season it was admitted to (a match still running when its season closed ends
+    // after `ends_at`); any other finish in the season running when it finished.
+    const season: RoadSeason | null = !entry ? null : ranked ? { id: ranked.seasonId, number: ranked.seasonNumber } : f.season_id !== null ? { id: f.season_id, number: f.season_number! } : null;
     if (!entry || !season) {
       out.skipped += 1;
       continue;
     }
     const backfilled = !(last && f.source === last.source && f.ref === last.ref);
-    const ranked = facts.get(`${f.source}|${f.ref}`) ?? null;
     const parts = stepDay(day, { entry, good: f.good, matchdayOpened: f.opened, debut: f.debut, ranked });
     const [inserted] = await q`
       INSERT INTO season_xp_ledger (user_id, season_id, source, ref, kind, game_key, local_day, xp, detail, occurred_at, backfilled)
@@ -313,12 +318,17 @@ const rewardOf = (r: Pick<ReceiptRow, 'road_season' | 'level' | 'reward_key'>): 
 
 /** Did the member finish Quiz Match in this season (the Road helpline's swap rule)? */
 async function playedQuizMatchIn(q: Q, userId: string, seasonId: number): Promise<boolean> {
-  const [known] = await db(q)<Array<{ ok: boolean }>>`SELECT to_regclass('public.reward_finishes') IS NOT NULL AND to_regclass('public.seasons') IS NOT NULL AS ok`;
+  const [known] = await db(q)<Array<{ ok: boolean; rank: boolean }>>`
+    SELECT to_regclass('public.reward_finishes') IS NOT NULL AND to_regclass('public.seasons') IS NOT NULL AS ok, to_regclass('public.rating_changes') IS NOT NULL AS rank`;
   if (!known?.ok) return false;
+  const inWindow = sql`f.finished_at >= s.starts_at AND (s.ends_at IS NULL OR f.finished_at < s.ends_at)`;
+  // A rated match counts in the rank season it was admitted to, as for its XP (creditDayInTx).
   const [row] = await db(q)<Array<{ ok: boolean }>>`
     SELECT true AS ok FROM reward_finishes f JOIN seasons s ON s.id = ${seasonId}
     WHERE f.user_id = ${userId} AND f.game_key = 'ranked:zone_match' AND f.outcome <> 'not_eligible'
-      AND f.finished_at >= s.starts_at AND (s.ends_at IS NULL OR f.finished_at < s.ends_at)
+      AND ${known.rank ? sql`COALESCE((
+            SELECT rc.season_id = s.id FROM rating_changes rc
+            WHERE rc.rated_user_id = f.user_id AND rc.source = substr(f.source, 6) AND rc.match_id::text = f.ref LIMIT 1), ${inWindow})` : inWindow}
     LIMIT 1`;
   return Boolean(row);
 }

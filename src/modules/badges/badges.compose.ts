@@ -201,6 +201,7 @@ export async function cabinetFor(userId: string): Promise<Cabinet> {
     switch (key) {
       case 'perfect_match':
       case 'comeback':
+      case 'perfect_ten':
         return { value: counterOf(key)?.count ?? 0, target };
       case 'specialist': {
         const c = counterOf(key, scope);

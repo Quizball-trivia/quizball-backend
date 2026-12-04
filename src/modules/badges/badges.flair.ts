@@ -112,6 +112,8 @@ function parseRef(ref: string | null | undefined): Ref | null {
 /** What a grant's scope names, as display params. */
 export function scopeParams(scope: string): Record<string, string> {
   if (scope.startsWith('zone_match:')) return { category: scope.slice('zone_match:'.length) };
+  const topFan = /^topfan:(.+):(\d{4}-\d{2})$/.exec(scope);
+  if (topFan) return { game: topFan[1]!, month: topFan[2]! };
   if (scope.startsWith('game:')) return { game: scope.slice(5) };
   if (/^S\d+$/.test(scope)) return { season: scope.slice(1) };
   if (scope.startsWith('M:')) return { month: scope.slice(2) };

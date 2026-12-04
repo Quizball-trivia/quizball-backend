@@ -1,7 +1,8 @@
 import { SLOTS } from '../../../tenable/tenable.content.js';
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
-import { directoryOf, TURN_MS, withTurnCounters, type TenableCommand, type TenableContent, type TenableState } from './tenable.engine.js';
+import { badgesProjecting } from '../../../badges/badges.definitions.js';
+import { directoryOf, TURN_MS, withPerfectLists, withTurnCounters, type TenableCommand, type TenableContent, type TenableState } from './tenable.engine.js';
 import { tenableRoomEngine } from './tenable.room.js';
 
 /**
@@ -77,6 +78,10 @@ const tenableBotPolicy: BotPolicy<TenableState, TenableContent, TenableCommand> 
 export const TENABLE_ONLINE_VERSION = 2;
 export const tenableOnlineEngine = {
   // A ranked table counts each seat's turns (the payout's participation rule); friend rooms (version 1) store none.
-  ...withBots({ ...tenableRoomEngine, start: (seats, content, nowMs) => withTurnCounters(tenableRoomEngine.start(seats, content, nowMs)) }, tenableBotPolicy),
+  // It keeps Perfect Ten evidence only while badges project, so with badges off its state is what it always was.
+  ...withBots({ ...tenableRoomEngine, start: (seats, content, nowMs) => {
+    const state = withTurnCounters(tenableRoomEngine.start(seats, content, nowMs));
+    return badgesProjecting() ? withPerfectLists(state) : state;
+  } }, tenableBotPolicy),
   version: TENABLE_ONLINE_VERSION,
 };

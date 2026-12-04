@@ -1,3 +1,4 @@
+import { config } from '../../core/config.js';
 import type { TransactionSql } from '../../db/index.js';
 import { db, rankLayerReadyIn } from '../rank/rank.db.js';
 import { FORMULA_VERSION, START_MMR, TIER_NAMES, tierBands } from '../rank/rank.formula.js';
@@ -34,9 +35,50 @@ export function gridBotMmr(tier: string | null | undefined): number {
 
 export interface GridSeatFacts { user_id: string; is_bot: boolean; is_guest: boolean; claim_count: number; answer_turn_count: number }
 
-/** Whether a queue series settling now is a rated contest (the switch, the tables, an open season); the season is share-locked. */
-export async function gridRatedSeason(tx: TransactionSql, origin: string): Promise<number | null> {
-  if (origin !== 'random' || !isRankedAdmissionOn(GRID_RANK_KEY) || !(await rankLayerReadyIn(tx))) return null;
+let pinColumns = false;
+async function pinColumnsReady(tx: TransactionSql): Promise<boolean> {
+  if (pinColumns) return true;
+  const [row] = await db(tx)<Array<{ n: number }>>`
+    SELECT count(*)::int AS n FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name IN ('rank_season_id', 'rank_evaluated_at')`;
+  pinColumns = row?.n === 2;
+  return pinColumns;
+}
+
+/**
+ * A queue series starting while Tic Tac Toe's ranked switch is on is decided for the rank layer now, once: pinned to the
+ * open season (share-locked, so a season close waits for it and then sees it) or, with no season open, unrated. Either
+ * holds whenever the series ends, whatever the switch or the season is then. Switch off: nothing (no query).
+ */
+export async function pinGridRankSeasonTx(tx: TransactionSql, seriesId: string, origin: string): Promise<void> {
+  if (origin !== 'random' || !isRankedAdmissionOn(GRID_RANK_KEY) || !(await rankLayerReadyIn(tx)) || !(await pinColumnsReady(tx))) return;
+  const [season] = await db(tx)<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open' FOR SHARE`;
+  await db(tx)`UPDATE football_grid_series SET rank_season_id = ${season?.id ?? null}, rank_evaluated_at = clock_timestamp() WHERE id = ${seriesId}`;
+}
+
+/**
+ * The rank season a queue series settling now is rated in (null: unrated). A series decided when it started keeps that
+ * decision (its season, even closed since; or unrated), even with its switch off now, as long as some ranked game is
+ * still configured (an empty SEASON3_RANKED_GAMES is the whole layer off: unrated, no query). A series never decided (started
+ * before this, or with the switch off) follows the rule from before: rated in the season open now while the switch is
+ * on. The season row is share-locked.
+ */
+export async function gridRatedSeason(tx: TransactionSql, origin: string, matchId: string): Promise<number | null> {
+  if (origin !== 'random') return null;
+  // No ranked game configured at all (production before Season 3): nothing was ever pinned, so no query, as before.
+  if (!isRankedAdmissionOn(GRID_RANK_KEY) && config.SEASON3_RANKED_GAMES.length === 0) return null;
+  if (!(await rankLayerReadyIn(tx))) return null;
+  if (await pinColumnsReady(tx)) {
+    const [series] = await db(tx)<Array<{ season_id: number | null; evaluated: boolean }>>`
+      SELECT s.rank_season_id AS season_id, s.rank_evaluated_at IS NOT NULL AS evaluated
+      FROM football_grid_matches m JOIN football_grid_series s ON s.id = m.series_id WHERE m.match_id = ${matchId}`;
+    if (series?.evaluated) {
+      if (series.season_id === null) return null;
+      const [pinned] = await db(tx)<Array<{ id: number }>>`SELECT id FROM seasons WHERE id = ${series.season_id} FOR SHARE`;
+      return pinned?.id ?? null;
+    }
+  }
+  if (!isRankedAdmissionOn(GRID_RANK_KEY)) return null;
   const [season] = await db(tx)<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open' FOR SHARE`;
   return season?.id ?? null;
 }

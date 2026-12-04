@@ -356,7 +356,7 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
     await lockBudgets(tx, humans.map((human) => human.user_id));
     // Season 3 rank layer: a queue series settling while Tic Tac Toe's ranked switch is on (and a season is open) is
     // one rated contest; the ranked payout path then pays its coins instead of the coins below. Null: today's rules.
-    const ratedSeasonId = await gridRatedSeason(tx, row.origin);
+    const ratedSeasonId = await gridRatedSeason(tx, row.origin, matchId);
     const withheld = new Set<string>();
     const heldForCheck = new Set<string>();
     const startedAtMs = Date.parse(row.match_created_at);

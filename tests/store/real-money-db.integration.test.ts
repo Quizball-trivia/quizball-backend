@@ -208,13 +208,20 @@ describe('price tiers', () => {
 
 describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', () => {
   let stripe: ReturnType<typeof fakeStripe>;
+  // The cash Starter Kit and Season Set this suite sells (20261205160010 took them off sale for the coin bundles), as
+  // they were before, and every account it made: put back and removed afterwards.
+  const CASH_BUNDLES = ['s3_starter_kit', 's3_season_set'];
+  let cashBundlesActive: Array<{ slug: string; is_active: boolean }> = [];
+  const made: string[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     db.sql = postgres(url!, { max: 8, onnotice: () => undefined });
     config.SEASON3_ITEMS_ENABLED = true;
     config.REAL_MONEY_ENABLED = true;
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    cashBundlesActive = await db.sql<Array<{ slug: string; is_active: boolean }>>`SELECT slug, is_active FROM store_products WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
+    await db.sql`UPDATE store_products SET is_active = true WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
   });
   beforeEach(() => {
     config.SEASON3_ITEMS_ENABLED = true;
@@ -225,6 +232,12 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
   afterAll(async () => {
     config.SEASON3_ITEMS_ENABLED = false;
     config.REAL_MONEY_ENABLED = false;
+    for (const row of cashBundlesActive) await db.sql`UPDATE store_products SET is_active = ${row.is_active} WHERE slug = ${row.slug}`;
+    if (made.length > 0) {
+      await db.sql`DELETE FROM store_webhook_events WHERE object_id IN (SELECT stripe_checkout_id FROM store_purchases WHERE user_id = ANY(${made}::uuid[]))`;
+      await db.sql`DELETE FROM store_transaction_logs WHERE user_id = ANY(${made}::uuid[])`;
+      await db.sql`DELETE FROM users WHERE id = ANY(${made}::uuid[])`;
+    }
     await db.sql?.end();
   });
 
@@ -232,6 +245,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
   const user = async (coins = 0): Promise<Buyer> => {
     const [row] = await db.sql<Array<{ id: string }>>`
       INSERT INTO users (id, nickname, coins, email) VALUES (${randomUUID()}, ${`rm-${randomUUID().slice(0, 8)}`}, ${coins}, ${`rm-${randomUUID().slice(0, 8)}@example.test`}) RETURNING id`;
+    made.push(row.id);
     return { id: row.id, email: null, is_guest: false };
   };
   const coins = async (userId: string) => (await db.sql<Array<{ coins: number }>>`SELECT coins FROM users WHERE id = ${userId}`)[0].coins;

@@ -44,9 +44,11 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
     AND is_guest = false AND is_ai = false AND is_seed = false AND is_deleted = false
     AND deleted_at IS NULL AND pending_deletion_at IS NULL`, [userId]);
   if (!member) return null;
+  // clock_timestamp(), not now(): the link is dated when it is written (after the row locks), not when the
+  // transaction began, so a season close can tell a link made after its cut-off.
   const [linked] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET linked_user_id = $2,
     guest_user_id = (SELECT user_id FROM user_identities WHERE provider = 'guest' AND subject = guest_journeys.guest_id::text),
-    linked_at = now(), link_type = $3 WHERE guest_id = $1 RETURNING *`, [session.id, userId, signup ? 'signup' : 'existing_member']);
+    linked_at = clock_timestamp(), link_type = $3 WHERE guest_id = $1 RETURNING *`, [session.id, userId, signup ? 'signup' : 'existing_member']);
   await tx.unsafe('UPDATE guest_sessions SET linked_user_id = $2 WHERE id = $1', [session.id, userId]);
   await enqueueJourneyEvent(tx, linked, 'link', signup ? 'guest_converted' : 'guest_returning_member_linked', {
     member_id: userId, had_guest_play: Boolean(linked.first_play_at), access_type: 'member',

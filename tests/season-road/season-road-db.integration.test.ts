@@ -292,6 +292,21 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(helpline!.quantity).toBeGreaterThanOrEqual(1);
   });
 
+  it('a Road helpline: a Quiz Match admitted in the season that ends after it closed counts for the swap rule there', async () => {
+    const a = await newSeason();
+    const b = await newSeason(60, a);
+    const u = await newUser();
+    await startAt(u, a, xpForLevel(12) - 100);
+    const late = at(b, 0, 1);
+    const match = randomUUID();
+    await db.sql`
+      INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
+        old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
+      VALUES ('zone', ${match}, ${u}, ${u}, 'user', 'zone_match', ${a.id}, 'win', false, 1000, 1010, 0, 30, 30, 1, 1, 'bot', 1000, 0, 'paid', 1, ${late})`;
+    await play(u, late, { source: 'rank:zone', ref: match, game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
+    expect((await receipts(u)).find((x) => x.season_id === a.id && x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
+  });
+
   it('a Road helpline stays owed while Season 3 items are off, then is handed over once', async () => {
     const s = await newSeason();
     const u = await newUser();
@@ -355,6 +370,38 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     ]);
     const repeat = rows.find((r) => r.ref === repeatMatch)!;
     expect(repeat.detail).toMatchObject({ n: 7, finish: 10, good: 5 });
+  });
+
+  it('ranked: a match admitted in a season that ends after the season closed counts in the season it was admitted to', async () => {
+    const a = await newSeason();
+    const b = await newSeason(60, a);
+    const u = await newUser();
+    const late = at(b, 0, 2); // ended 2 h after a closed
+    const match = randomUUID();
+    await db.sql`
+      INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
+        old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
+      VALUES ('room', ${match}, ${u}, ${u}, 'user', 'tenable', ${a.id}, 'win', false, 1000, 1010, 300, 450, 150, null, 1, 'user', 1000, 0, 'paid', 1, ${late})`;
+    await play(u, late, { source: 'rank:room', ref: match, game: 'ranked:tenable', kind: 'ranked', online: { win: true } });
+    await play(u, at(b, 0, 3)); // an unrated finish at the same time: the season running then, as before
+    const rows = await ledger(u);
+    expect(rows.filter((r) => r.ref === match || r.source === 'peak').map((r) => [r.kind, r.season_id])).toEqual([
+      ['finish', a.id], ['peak', a.id], ['peak', a.id],
+    ]);
+    expect(rows.find((r) => r.source === 'pistas')!.season_id).toBe(b.id);
+    expect((await progress(u, a))!.xp).toBeGreaterThan(0);
+
+    // With no season after it (the close ran before the next one opened), the late ranked finish is not skipped.
+    const lone = await newSeason(60, b);
+    const v = await newUser();
+    const lateLone = new Date(lone.start + 61 * DAY);
+    const m2 = randomUUID();
+    await db.sql`
+      INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
+        old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
+      VALUES ('room', ${m2}, ${v}, ${v}, 'user', 'tenable', ${lone.id}, 'loss', false, 1000, 990, 100, 90, -10, null, 1, 'user', 1000, 0, 'paid', 1, ${lateLone})`;
+    await play(v, lateLone, { source: 'rank:room', ref: m2, game: 'ranked:tenable', kind: 'ranked', online: { win: false } });
+    expect((await ledger(v)).map((r) => [r.kind, r.season_id])).toEqual([['finish', lone.id]]);
   });
 
   it('a live finish first credits the earlier finishes of its Matchday the Road missed, in order: the same XP as if it had been on', async () => {

@@ -24,9 +24,10 @@ async function meetings(tx: TransactionSql, matchId: string, a: string, b: strin
   return row?.n ?? 0;
 }
 
-async function countFeat(tx: TransactionSql, userId: string, badgeKey: string, matchId: string): Promise<GrantChange | null> {
+/** One count per fact: the match by default; Perfect Ten passes its list, so the same list found again counts nothing. */
+async function countFeat(tx: TransactionSql, userId: string, badgeKey: string, matchId: string, factRef = `room:${matchId}`): Promise<GrantChange | null> {
   const ref = `room:${matchId}`;
-  if (!(await badgesRepo.insertFact(tx, userId, badgeKey, '', ref))) return null;
+  if (!(await badgesRepo.insertFact(tx, userId, badgeKey, '', factRef))) return null;
   const counter = await badgesRepo.addToCounter(tx, userId, badgeKey, '', { count: 1 });
   const def = BADGE_BY_KEY.get(badgeKey)!;
   return badgesRepo.upsertGrant(tx, { userId, badgeKey, grade: gradeFor(def, counter.count), ruleVersion: def.ruleVersion, sourceRef: ref, evidence: { count: counter.count } });
@@ -58,7 +59,8 @@ export async function recordRoomBadgeFacts(
   try {
     return await (tx as unknown as { savepoint<T>(fn: (sp: TransactionSql) => Promise<T>): Promise<T> }).savepoint(async (sp) => {
       if (!(await badgesRepo.insertMatchReceipt(sp, matchId, FEAT_RULE_VERSION))) return [];
-      if (!facts) return [];
+      // Nothing to credit (most matches of a game whose feats are rare): the receipt is the only write.
+      if (!facts?.length) return [];
       const [match] = await db(sp)<Array<{ origin: string | null }>>`SELECT origin FROM room_matches WHERE id = ${matchId}`;
       if (match?.origin !== 'queue') return [];
       const humans = seats.filter((s) => s.admitted && s.seat !== null && !s.is_guest && !s.is_ai);
@@ -85,6 +87,10 @@ export async function recordRoomBadgeFacts(
             const c = await countFeat(sp, userId, 'comeback', matchId);
             if (c) changes.push(c);
           }
+        }
+        for (const list of f.perfectTen ?? []) {
+          const c = await countFeat(sp, userId, 'perfect_ten', matchId, `tenable_list:${list}`);
+          if (c) changes.push(c);
         }
         for (const s of f.specialist) {
           const c = await countSpecialist(sp, userId, matchId, s);

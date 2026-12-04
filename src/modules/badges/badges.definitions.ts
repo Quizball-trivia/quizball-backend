@@ -8,13 +8,14 @@ import { config } from '../../core/config.js';
  * - facts: per-match evidence counted once (badge_facts → badge_counters → badge_grants);
  * - derived: a pure function of source tables, recomputed per user (grade only rises);
  * - road: granted by the Season Road level-up (season-road module), one grant per rank season;
+ * - job: granted by a by-hand job (modules/top-fan: the Top Fan monthly writer, the Old Guard cutover snapshot);
  * - hook: designed, but its source does not exist yet (shown as "coming", never earnable).
  */
 
 export type BadgeFamily =
   | 'classics' | 'events' | 'feats' | 'specialist' | 'streak' | 'mastery' | 'breadth' | 'rank' | 'collect'
   | 'time' | 'road' | 'topfan' | 'album' | 'community' | 'career';
-export type BadgeSource = 'legacy' | 'event' | 'facts' | 'derived' | 'road' | 'hook';
+export type BadgeSource = 'legacy' | 'event' | 'facts' | 'derived' | 'road' | 'job' | 'hook';
 /** What a grant's scope_key names: nothing (''), a Quiz Match category, a game, a season, a calendar month. */
 export type BadgeScope = 'none' | 'category' | 'game' | 'season' | 'month';
 
@@ -48,11 +49,11 @@ const def = (key: string, family: BadgeFamily, source: BadgeSource, scope: Badge
   ({ key, family, source, scope, thresholds, ruleVersion: 1, ...extra });
 
 export const BADGE_DEFS: readonly BadgeDef[] = [
-  // Feats (Quiz Match queue matches, server facts).
+  // Feats (queue matches, server facts: Quiz Match; Perfect Ten from Tenable's online tables, once per list).
   def('perfect_match', 'feats', 'facts', 'none', [1, 5, 25]),
   def('comeback', 'feats', 'facts', 'none', [1, 5, 25]),
   def('clean_sweep', 'feats', 'hook', 'none', [1, 5, 25]),
-  def('perfect_ten', 'feats', 'hook', 'none', [1, 5, 25]),
+  def('perfect_ten', 'feats', 'facts', 'none', [1, 5, 25]),
   // Knowledge. Grades are decided by faced + accuracy (SPECIALIST_*), not by these thresholds.
   def('specialist', 'specialist', 'facts', 'category', [SPECIALIST_BRONZE.faced, SPECIALIST_SILVER.faced]),
   def('professor', 'specialist', 'derived', 'none', [3], { meta: true }),
@@ -75,11 +76,12 @@ export const BADGE_DEFS: readonly BadgeDef[] = [
   // Halfway Hero, Road Finisher), each one grant per rank season (scope 'S<season number>').
   def('season_road', 'road', 'road', 'season', [6, 25, 45]),
   def('road_title', 'road', 'road', 'season', [6, 25, 50], { meta: true, titleOnly: true }),
-  def('top_fan', 'topfan', 'hook', 'game', [1]),
+  // One grant per game and month (scope 'topfan:<game>:<yyyy-mm>'), valid the following month.
+  def('top_fan', 'topfan', 'job', 'game', [1]),
   def('first_edition', 'album', 'hook', 'none', [1]),
   def('voice_of_the_fans', 'community', 'hook', 'none', [30]),
   def('bug_hunter', 'community', 'hook', 'none', [1, 5, 15]),
-  def('old_guard', 'career', 'hook', 'none', [1]),
+  def('old_guard', 'career', 'job', 'none', [1]),
 ];
 
 export const BADGE_BY_KEY = new Map(BADGE_DEFS.map((d) => [d.key, d]));

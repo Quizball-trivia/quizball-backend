@@ -36,6 +36,9 @@ scripts/*
 # and the api:export npm script; must ship or the baseline rots unregenerable.
 !scripts/export-openapi.ts
 !scripts/season-road-backcredit.ts
+!scripts/season-close.ts
+!scripts/top-fan-month.ts
+!scripts/old-guard-snapshot.ts
 !scripts/import-spanish-content.ts
 !scripts/import-turkish-content.ts
 !scripts/bench/

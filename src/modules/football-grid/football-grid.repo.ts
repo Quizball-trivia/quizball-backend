@@ -23,6 +23,7 @@ import {
   FOOTBALL_GRID_SERVICE_INTERRUPTION_MS,
 } from './football-grid.engine.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
+import { pinGridRankSeasonTx } from './football-grid.rank.js';
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import {
   DEFAULT_FOOTBALL_GRID_SETTINGS,
@@ -2013,6 +2014,7 @@ export const footballGridRepo = {
           [input.origin, input.lobbyId, theme, seriesFormat, sql.json(storedFootballGridSettings(settings) as Json)],
         );
         seriesId = created[0].id;
+        await pinGridRankSeasonTx(tx, seriesId, input.origin);
       }
       const usedBoardIds = (await tx.unsafe<Array<{ board_id: string }>>(
         `SELECT board_id FROM football_grid_matches WHERE series_id = $1`,

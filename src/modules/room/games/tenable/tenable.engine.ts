@@ -5,7 +5,7 @@ import { formatFigure } from '../../../tenable/tenable.figures.js';
 import { judge, type Directory } from '../../../tenable/tenable.identify.js';
 import { shownName } from '../../../tenable/tenable.names.js';
 import { textIn } from '../../../tenable/tenable.text.js';
-import type { RoomEngineStanding, RoomEngineState, RoomSeatChange } from '../../room.engine.js';
+import type { RoomEngineStanding, RoomEngineState, RoomSeatBadgeFacts, RoomSeatChange } from '../../room.engine.js';
 
 /**
  * Football Tenable as a room game (2–6 seats), pure: time comes in as `now` (the database clock read under the match
@@ -78,6 +78,11 @@ export interface TenableState extends RoomEngineState {
   /** Per seat: turns it has had, and those it answered in (absent on matches started before this was counted). Never in a view. */
   turnsHad?: number[];
   turnsTried?: number[];
+  /**
+   * Season 3 badge evidence, on online tables started while badges project (absent otherwise): every list a seat found
+   * all ten answers of on its own, by list id. Never in a view.
+   */
+  perfectLists?: Array<{ seat: number; list: string }>;
 }
 
 /** One more turn for `seat`, tried or not. Counted only in a match that started with the counters (a ranked table). */
@@ -88,6 +93,9 @@ const countTurn = (s: TenableState, seat: number, tried: boolean): Pick<TenableS
 
 /** The same match with its per-seat turn counters switched on (ranked tables: the payout's participation rule reads them). */
 export const withTurnCounters = (s: TenableState): TenableState => ({ ...s, turnsHad: s.status.map(() => 0), turnsTried: s.status.map(() => 0) });
+
+/** The same match keeping Perfect Ten evidence (see `perfectLists`). */
+export const withPerfectLists = (s: TenableState): TenableState => ({ ...s, perfectLists: [] });
 
 /** How much each seat really played: turns had and answered in, and whether it found anything. */
 export const participationOf = (s: TenableState): Array<{ attempted: number; total: number | null; scored: boolean }> =>
@@ -252,7 +260,10 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
   if (verdict.kind === 'repeat' || verdict.kind === 'ambiguous' || verdict.kind === 'unknown') return { state: { ...s, attempts: s.attempts + 1, last: feedback } };
   if (verdict.kind === 'right') {
     const claimed = s.claimed.map((by, i) => (i === verdict.slot ? seat : by));
-    return { state: afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now) };
+    const next = afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now);
+    // Only a right answer completes a list; every slot taken by this seat is a Perfect Ten.
+    const perfect = s.perfectLists && claimed.every((by) => by === seat);
+    return { state: perfect ? { ...next, perfectLists: [...s.perfectLists!, { seat, list: list.id }] } : next };
   }
   return { state: afterMove({ ...s, ...countTurn(s, seat, true), lives: s.lives.map((l, i) => (i === seat ? l - 1 : l)), last: feedback }, seat, now) };
 }
@@ -264,6 +275,19 @@ export function standings(s: TenableState): RoomEngineStanding[] {
   return rows
     .sort((a, b) => Number(a.quit) - Number(b.quit) || b.points - a.points || b.found - a.found || a.seat - b.seat)
     .map((r) => ({ seat: r.seat, points: r.points, roundWins: r.found, place: r.quit ? stayed.length + 1 : 1 + stayed.filter((o) => o.points > r.points).length }));
+}
+
+/**
+ * Season 3 badge evidence of a finished match: each seat that stayed and found all ten of a list on its own, with those
+ * lists; null when the match kept no evidence (friend rooms, tables started while badges were off).
+ */
+export function badgeFacts(s: TenableState): RoomSeatBadgeFacts[] | null {
+  const lists = s.perfectLists;
+  if (!lists || s.phase !== 'over') return null;
+  return s.status.flatMap((_, seat) => {
+    const mine = s.quit[seat] ? [] : [...new Set(lists.filter((p) => p.seat === seat).map((p) => p.list))];
+    return mine.length > 0 ? [{ seat, perfect: false, comeback: false, specialist: [], perfectTen: mine }] : [];
+  });
 }
 
 /** Revealed: the list is over (its listEnd is on screen or past). Before that only claimed slots carry a name. */

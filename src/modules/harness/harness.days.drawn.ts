@@ -62,6 +62,17 @@ export function draftDay(day: string, release: string, leagueIds: readonly strin
   return { day, number, contentVersion, content };
 }
 
+/**
+ * Pure: the statement that stores one day. The content goes in as the object itself: the driver writes a jsonb
+ * parameter as JSON, so a string here would be stored as a JSON string, which the day tables refuse.
+ */
+export function insertOf(table: string, payload: 'chain' | 'setup', r: DrawnRow): { text: string; params: unknown[] } {
+  return {
+    text: `INSERT INTO public.${table} (day, number, content_version, ${payload}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
+    params: [r.day, r.number, r.contentVersion, r.content],
+  };
+}
+
 async function policy(db: Db, key: string): Promise<unknown> {
   const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`;
   return row?.value;
@@ -86,7 +97,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     if (days.length === 0) return [];
 
     let rows: DrawnRow[];
-    let payload: string;
+    let payload: 'chain' | 'setup';
     if (game === 'name-chain') {
       payload = 'chain';
       // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
@@ -110,10 +121,8 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
 
     const added: string[] = [];
     for (const r of rows) {
-      const out = await tx.unsafe<Array<{ day: string }>>(
-        `INSERT INTO public.${def.table} (day, number, content_version, ${payload}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
-        [r.day, r.number, r.contentVersion, JSON.stringify(r.content)],
-      );
+      const q = insertOf(def.table, payload, r);
+      const out = await tx.unsafe<Array<{ day: string }>>(q.text, q.params as never[]);
       if (out.length) added.push(r.day);
     }
     if (added.length) {

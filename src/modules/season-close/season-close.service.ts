@@ -102,9 +102,11 @@ export async function preflight(seasonNumber: number, endNow: boolean): Promise<
   const [schema] = await sql<Array<{ ok: boolean; goat: boolean }>>`
     SELECT to_regclass('public.season_close_receipts') IS NOT NULL AND to_regclass('public.game_ratings') IS NOT NULL
        AND to_regclass('public.rated_outcomes') IS NOT NULL AND to_regclass('public.badge_grants') IS NOT NULL
-       AND to_regclass('public.item_grant_receipts') IS NOT NULL AS ok,
+       AND to_regclass('public.item_grant_receipts') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'rank_claims' AND column_name = 'link_clock_at')
+       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name = 'rank_evaluated_at') AS ok,
            COALESCE((SELECT pg_get_constraintdef(oid) LIKE '%<= 11)%' FROM pg_constraint WHERE conname = 'chk_badge_grants_grade'), false) AS goat`;
-  if (!schema?.ok || !schema.goat) throw new SeasonCloseRefused('not_migrated', 'Refused: the season-close migrations (20261205170000…170020) are not applied here');
+  if (!schema?.ok || !schema.goat) throw new SeasonCloseRefused('not_migrated', 'Refused: the season-close migrations (20261205170000…170060) are not applied here');
   const frames = await sql<Array<{ slug: string }>>`
     SELECT slug FROM store_products WHERE slug LIKE 'avatar\\_frame\\_season\\_%' AND metadata->'earn'->>'source' = 'season_tier'`;
   const missing = TIER_NAMES.map((_, i) => frameSlugOf(i + 1)!).filter((slug) => !frames.some((f) => f.slug === slug));
@@ -236,7 +238,13 @@ async function livePlacements(q: Q, season: Pick<SeasonRow, 'id' | 'ends_at'>): 
       AND NOT EXISTS (
         SELECT 1 FROM rank_claims c
         WHERE c.member_user_id = g.subject_id AND c.guest_user_id <> c.member_user_id
-          AND COALESCE((SELECT min(j.linked_at) FROM guest_journeys j WHERE j.guest_user_id = c.guest_user_id AND j.linked_user_id = c.member_user_id), c.claimed_at)
+          -- When the link was made: the wall clock stamped by a claim made inside its link (linked_at is that
+          -- transaction's start, which can be before the end for a sign-up that waited on a lock past it); else the
+          -- link's own linked_at (a claim repaired later by the reconciler keeps the link's time, not the repair's);
+          -- else the claim's.
+          AND COALESCE(c.link_clock_at,
+                (SELECT min(j.linked_at) FROM guest_journeys j WHERE j.guest_user_id = c.guest_user_id AND j.linked_user_id = c.member_user_id),
+                c.claimed_at)
               > (SELECT e.ends_at FROM seasons e WHERE e.id = ${season.id}))
     ORDER BY g.subject_id, g.game_key`;
   return rows.map((r) => ({ ...r, grade: gradeOfPeak(r.game_key, Number(r.peak_rp)) }));

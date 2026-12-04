@@ -5,5 +5,5 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 DROP TABLE IF EXISTS public.unlock_feed_state;
-ALTER TABLE public.unlock_events DROP COLUMN IF EXISTS claim_token;
+ALTER TABLE IF EXISTS public.unlock_events DROP COLUMN IF EXISTS claim_token;
 COMMIT;

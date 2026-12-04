@@ -3,7 +3,7 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import type { RoomResult } from '../room/room.types.js';
 import { formulaFor, PLACEMENT_GAMES, REPEAT_FACTOR, REPEAT_FROM_MEETING, START_MMR } from './rank.formula.js';
 import { coinsFor, rankedGame } from './rank.games.js';
-import { claimGuestRankTx } from './rank.claim.js';
+import { claimGuestRankTx, rankClaimsOn } from './rank.claim.js';
 import { observeBotResult } from './rank.governor.js';
 import { writeRoomOutcomeTx } from './rank.outcome.js';
 import { db, lockRankSubject, rankLayerKnown, rankLayerReady } from './rank.db.js';
@@ -169,7 +169,7 @@ export const rankSettleService = {
     for (const due of await rankRepo.dueOutcomes(limit)) if (await this.settle(due.source, due.match_id)) done += 1;
     // A sign-up whose claim failed inside it (the sign-up never waits on the rank layer) is claimed here, after the
     // settlements above (a guest whose only match came to nothing has no record to claim).
-    for (const signup of await rankRepo.unclaimedSignups(limit)) {
+    for (const signup of rankClaimsOn() ? await rankRepo.unclaimedSignups(limit) : []) {
       await sql.begin((tx) => claimGuestRankTx(tx, signup.guest_user_id, signup.member_user_id, 'signup')).catch((error) => logger.warn({ err: error }, 'Guest rank claim retry failed'));
     }
     return done;

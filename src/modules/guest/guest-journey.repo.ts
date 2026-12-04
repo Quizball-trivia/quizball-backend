@@ -3,8 +3,9 @@ import type { TransactionSql } from 'postgres';
 import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
 import { parseClientPlatform, type ClientPlatform } from '../../core/client-platform.js';
-import { claimGuestRankTx } from '../rank/rank.claim.js';
+import { claimGuestRankTx, rankClaimsOn } from '../rank/rank.claim.js';
 import { claimGuestTrayTx } from '../rewards/rewards.guest.js';
+import { isRewardsEnabled } from '../rewards/rewards.service.js';
 
 export function guestTokenHash(value: unknown): string | null {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -44,11 +45,11 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
     AND is_guest = false AND is_ai = false AND is_seed = false AND is_deleted = false
     AND deleted_at IS NULL AND pending_deletion_at IS NULL`, [userId]);
   if (!member) return null;
-  // clock_timestamp(), not now(): the link is dated when it is written (after the row locks), not when the
-  // transaction began, so a season close can tell a link made after its cut-off.
-  const [linked] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET linked_user_id = $2,
+  // With a ranked game configured the same statement also returns the wall clock of this write: a season close needs
+  // the moment the link was written (after the row locks), while linked_at keeps the transaction start as before.
+  const [linked] = await tx.unsafe<Array<Journey & { link_clock?: Date }>>(`UPDATE guest_journeys SET linked_user_id = $2,
     guest_user_id = (SELECT user_id FROM user_identities WHERE provider = 'guest' AND subject = guest_journeys.guest_id::text),
-    linked_at = clock_timestamp(), link_type = $3 WHERE guest_id = $1 RETURNING *`, [session.id, userId, signup ? 'signup' : 'existing_member']);
+    linked_at = now(), link_type = $3 WHERE guest_id = $1 RETURNING *${rankClaimsOn() ? ', clock_timestamp() AS link_clock' : ''}`, [session.id, userId, signup ? 'signup' : 'existing_member']);
   await tx.unsafe('UPDATE guest_sessions SET linked_user_id = $2 WHERE id = $1', [session.id, userId]);
   await enqueueJourneyEvent(tx, linked, 'link', signup ? 'guest_converted' : 'guest_returning_member_linked', {
     member_id: userId, had_guest_play: Boolean(linked.first_play_at), access_type: 'member',
@@ -58,7 +59,8 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
   // recorded as a returning member; for the rank it is the sign-up it really is. Whichever way, an account takes ONE
   // guest record, ever: rank_claims is unique per account and per guest, so a second guest session linking to the
   // same new account brings nothing.)
-  if (linked.guest_user_id) {
+  // (Nothing of this with no ranked game configured: the link is exactly the legacy one.)
+  if (linked.guest_user_id && rankClaimsOn()) {
     // New to ranked: created within a day, and with no rated result of its own yet.
     // Asked in two steps: a database without the rank layer yet must never see a query that names its tables (the
     // link itself would fail), and then there is nothing to claim anyway.
@@ -67,14 +69,16 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
       const [fresh] = signup ? [{ ok: true }] : await tx.unsafe<{ ok: boolean }[]>(
         `SELECT u.created_at > now() - interval '24 hours' AND NOT EXISTS (SELECT 1 FROM rating_changes c WHERE c.rated_user_id = u.id) AS ok
          FROM users u WHERE u.id = $1`, [userId]);
-      if (fresh?.ok) await claimGuestRankTx(tx, linked.guest_user_id, userId, 'signup');
+      if (fresh?.ok) await claimGuestRankTx(tx, linked.guest_user_id, userId, 'signup', linked.link_clock);
     }
   }
   // Season 3 rewards: the guest tray (Matchday 1, Debut, coins) goes with a genuine sign-up too, after the rank claim
   // (the coins share its 3,000 cap). Same "new account" test as the rank claim; never fails the link.
-  const [newAccount] = signup ? [{ ok: true }] : await tx.unsafe<{ ok: boolean }[]>(
-    `SELECT created_at > now() - interval '24 hours' AS ok FROM users WHERE id = $1`, [userId]);
-  if (newAccount?.ok) await claimGuestTrayTx(tx, session.id, userId, linked.guest_user_id ?? null);
+  if (isRewardsEnabled()) {
+    const [newAccount] = signup ? [{ ok: true }] : await tx.unsafe<{ ok: boolean }[]>(
+      `SELECT created_at > now() - interval '24 hours' AS ok FROM users WHERE id = $1`, [userId]);
+    if (newAccount?.ok) await claimGuestTrayTx(tx, session.id, userId, linked.guest_user_id ?? null);
+  }
   return linked;
 }
 export const guestJourneyRepo = {

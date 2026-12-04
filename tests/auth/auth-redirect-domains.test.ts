@@ -11,6 +11,8 @@ async function loadAllowedRedirectDomains(nodeEnv: 'local' | 'staging' | 'prod',
   // src/core/config.ts); tests/core/config.guard.test.ts covers the guard
   // itself, here we just need config parsing to succeed.
   process.env.SUPABASE_SMS_HOOK_SECRET = 'test-sms-hook-secret';
+  // Same guard for Grid coins/points, which a developer's .env (loaded by config.ts) may switch on.
+  process.env.FOOTBALL_GRID_RISK_HASH_SECRET = 'test-football-grid-risk-hash-secret-32';
 
   const { ALLOWED_REDIRECT_DOMAINS } = await import('../../src/core/constants.js');
   return ALLOWED_REDIRECT_DOMAINS;

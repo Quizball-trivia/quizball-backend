@@ -26,6 +26,7 @@ const { SeasonCloseRefused, runSeasonClose } = await import('../../src/modules/s
 const gridRank = await import('../../src/modules/football-grid/football-grid.rank.js');
 const { rankSettleService } = await import('../../src/modules/rank/rank.settle.js');
 const { claimGuestRankTx } = await import('../../src/modules/rank/rank.claim.js');
+const { guestTokenHash, linkGuestInTx } = await import('../../src/modules/guest/guest-journey.repo.js');
 
 const TIERS = ['academy', 'youth_prospect', 'reserve', 'bench', 'rotation', 'starting11', 'key_player', 'captain', 'world_class', 'legend', 'goat'];
 
@@ -601,6 +602,109 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect((await closing).completed).toBe(true);
     expect((await grants(member)).map((g) => g.grade)).toEqual([8]);
     expect(await receipts(season, guest)).toEqual([]);
+  });
+
+  /* ── the guest link itself (guest-journey.repo linkGuestInTx) ── */
+
+  /** A guest session with a rated guest in `season`, and a brand-new account to link it to. */
+  const guestSession = async (season: { id: number }, peak: number) => {
+    const guest = await newUser({ guest: true });
+    const member = await newUser();
+    await rate(guest, 'tenable', season.id, { rp: peak, peak, kind: 'guest' });
+    const token = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+    const [session] = await db.sql<Array<{ id: string }>>`INSERT INTO guest_sessions (token_hash, locale) VALUES (${guestTokenHash(token)!}, 'en') RETURNING id`;
+    await db.sql`INSERT INTO user_identities (user_id, provider, subject) VALUES (${guest}, 'guest', ${session!.id})`;
+    return { guest, member, session: session!.id, hash: guestTokenHash(token)! };
+  };
+  /** The link as the sign-up runs it, with every statement it sends recorded, and the transaction's start. */
+  const link = (g: { hash: string; member: string }) => db.sql.begin(async (tx) => {
+    const sent: string[] = [];
+    const counted = new Proxy(tx, {
+      get: (t, k) => (k === 'unsafe' ? (q: string, p?: unknown[]) => { sent.push(q); return t.unsafe(q, p as never); } : Reflect.get(t, k)),
+      apply: (t, self, args) => { sent.push(String((args[0] as string[])[0])); return Reflect.apply(t as never, self, args); },
+    });
+    const journey = await linkGuestInTx(counted as never, g.hash, g.member, true);
+    const [{ started }] = await tx<Array<{ started: Date }>>`SELECT now() AS started`;
+    return { journey, sent, started };
+  });
+  const claimOf = async (guest: string) => (await db.sql<Array<{ member_user_id: string; link_clock_at: Date | null }>>`
+    SELECT member_user_id, link_clock_at FROM rank_claims WHERE guest_user_id = ${guest}`)[0] ?? null;
+
+  it('the legacy link with no ranked game and rewards off: the statements and the row of the build before Season 3', async () => {
+    config.SEASON3_RANKED_GAMES = [];
+    config.SEASON3_REWARDS_ENABLED = false;
+    const season = await newSeason();
+    const g = await guestSession(season, 1460);
+    const { journey, sent, started } = await link(g);
+    expect(journey).toMatchObject({ linked_user_id: g.member, link_type: 'signup', guest_user_id: g.guest });
+    // linked_at = now(): the transaction's start.
+    expect(new Date(journey!.linked_at!).getTime()).toBe(started.getTime());
+    expect(sent.map((q) => q.replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' '))).toEqual([
+      'SELECT id FROM', 'INSERT INTO guest_journeys', 'SELECT * FROM', 'SELECT id FROM', 'UPDATE guest_journeys SET', 'UPDATE guest_sessions SET', 'INSERT INTO guest_journey_events',
+    ]);
+    expect(sent.join('\n')).not.toMatch(/rank|reward|clock_timestamp|rating/i);
+    expect(await claimOf(g.guest)).toBeNull();
+    expect((await db.sql`SELECT subject_id FROM game_ratings WHERE season_id = ${season.id}`).map((r) => r.subject_id)).toEqual([g.guest]);
+  });
+
+  it('with a ranked game configured the link claims the rank and stamps its wall clock; linked_at stays the transaction start', async () => {
+    const season = await newSeason();
+    const g = await guestSession(season, 1460);
+    const { journey, started } = await link(g);
+    expect(new Date(journey!.linked_at!).getTime()).toBe(started.getTime());
+    const claim = await claimOf(g.guest);
+    expect(claim?.member_user_id).toBe(g.member);
+    expect(claim!.link_clock_at!.getTime()).toBeGreaterThanOrEqual(started.getTime());
+    expect((await db.sql`SELECT subject_id FROM game_ratings WHERE season_id = ${season.id}`).map((r) => r.subject_id)).toEqual([g.member]);
+  });
+
+  it('a sign-up that began before the season ended but wrote its link after it (waiting on the session lock) is not paid', async () => {
+    const season = await newSeason('open');
+    const g = await guestSession(season, 1460);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const holding = new Promise<void>((resolve) => { locked = resolve; });
+    const locker = db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM guest_sessions WHERE id = ${g.session} FOR UPDATE`;
+      locked();
+      await gate;
+    });
+    await holding;
+    const signup = link(g);
+    for (let i = 0; ; i++) {
+      const waiting = await db.sql`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FROM guest_sessions%FOR UPDATE%'`;
+      if (waiting.length > 0) break;
+      if (i > 500) throw new Error('the sign-up never waited');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // The season ends (the close's first step) while the sign-up waits.
+    await db.sql`UPDATE seasons SET status = 'closed', ends_at = clock_timestamp() WHERE id = ${season.id}`;
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    await locker;
+    const { journey, started } = await signup;
+    const end = await endsAt(season);
+    expect(started.getTime()).toBeLessThan(end.getTime());
+    expect(new Date(journey!.linked_at!).getTime()).toBeLessThan(end.getTime());
+    const claim = await claimOf(g.guest);
+    expect(claim!.link_clock_at!.getTime()).toBeGreaterThan(end.getTime());
+    expect((await close(season)).completed).toBe(true);
+    expect(await receipts(season, g.member)).toEqual([]);
+    expect(await grants(g.member)).toEqual([]);
+  });
+
+  it('no ranked game configured: no claim and no query, at the link and in the reconciler', async () => {
+    config.SEASON3_RANKED_GAMES = [];
+    const untouched = new Proxy(() => undefined, { get: () => { throw new Error('queried'); }, apply: () => { throw new Error('queried'); } });
+    expect(await claimGuestRankTx(untouched as never, randomUUID(), randomUUID(), 'signup')).toBe(false);
+    const season = await newSeason();
+    const s = await guestSignup(season, new Date(Date.now() - 60_000), 900);
+    await rankSettleService.reconcile(100);
+    expect(await claimOf(s.guest)).toBeNull();
+    config.SEASON3_RANKED_GAMES = ['tenable'];
+    await rankSettleService.reconcile(100);
+    expect((await claimOf(s.guest))?.member_user_id).toBe(s.member);
   });
 
   /* ── options ── */

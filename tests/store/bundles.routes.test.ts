@@ -1,9 +1,11 @@
 import 'express-async-errors';
+import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import express, { type Express } from 'express';
+import express from 'express';
 import { errorHandler, requestIdMiddleware } from '../../src/http/middleware/index.js';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import '../setup.js';
 
 // Token verification is faked; the real account-mismatch guard runs as in authMiddleware.
@@ -42,15 +44,17 @@ const listed = {
 };
 
 describe('coin bundle routes', () => {
-  let app: Express;
+  let app: Server;
   const auth = { Authorization: 'Bearer member' };
-  beforeAll(() => {
-    app = express();
-    app.use(express.json());
-    app.use(requestIdMiddleware);
-    app.use('/api/v1/store', storeRoutes);
-    app.use(errorHandler);
+  beforeAll(async () => {
+    const server = express();
+    server.use(express.json());
+    server.use(requestIdMiddleware);
+    server.use('/api/v1/store', storeRoutes);
+    server.use(errorHandler);
+    app = await listenOnLoopback(server);
   });
+  afterAll(() => closeServer(app));
   beforeEach(() => {
     config.SEASON3_ITEMS_ENABLED = true;
     authCalls.n = 0;

@@ -1,4 +1,5 @@
 import { publicBadgesFor } from '../badges/badges.compose.js';
+import { badgesMode, badgesVisible } from '../badges/badges.definitions.js';
 import { cabinetHiddenFrom } from '../profile-items/profile-collection.service.js';
 import { assertCapability } from './capabilities.js';
 import type { Request, Response } from 'express';
@@ -98,6 +99,12 @@ export const usersController = {
 
   async getUserBadges(req: Request, res: Response): Promise<void> {
     const { userId } = req.validated.params as UserIdParam;
+    // Badges off: this Season 3 route does not exist (no read). Shadow: nothing is on show yet (no read either).
+    if (badgesMode() === 'off') throw new NotFoundError('Not found');
+    if (!badgesVisible()) {
+      res.json({ badges: [], tier: { grade: 0, count: 0 } });
+      return;
+    }
     await usersService.assertPublicUserVisible(userId);
     const target = await usersRepo.getById(userId);
     // Banned players and bots show no honours (a persistent bot keeps its legacy record, never on show).

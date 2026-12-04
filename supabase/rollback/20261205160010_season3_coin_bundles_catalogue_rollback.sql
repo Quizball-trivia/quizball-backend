@@ -4,6 +4,7 @@
 -- The cash Starter Kit / Season Set rows are NOT re-activated (whether they were on sale before is not known here);
 -- to sell them for cash again: UPDATE public.store_products SET is_active = true WHERE slug IN ('s3_starter_kit', 's3_season_set');
 -- Re-runnable.
+BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 DO $$
@@ -16,3 +17,4 @@ BEGIN
   DELETE FROM public.store_products WHERE type = 'coin_bundle'
     AND slug IN ('s3_bundle_starter_kit', 's3_bundle_season_set', 's3_bundle_matchday_moves', 's3_bundle_terrace_kit', 's3_bundle_golden_night');
 END $$;
+COMMIT;

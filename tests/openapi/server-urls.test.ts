@@ -34,6 +34,7 @@ describe('OpenAPI Server URLs', () => {
     process.env.DOCS_USERNAME = 'test';
     process.env.DOCS_PASSWORD = 'test';
     process.env.SUPABASE_SMS_HOOK_SECRET = 'test-sms-secret'; // Required outside local
+    process.env.FOOTBALL_GRID_RISK_HASH_SECRET = 'test-football-grid-risk-hash-secret-32'; // Required outside local when a developer .env enables Grid coins/points
 
     const { generateOpenApiDocument } = await import('../../src/http/openapi/registry.js');
     const doc = generateOpenApiDocument();
@@ -57,6 +58,7 @@ describe('OpenAPI Server URLs', () => {
     process.env.DOCS_USERNAME = 'test';
     process.env.DOCS_PASSWORD = 'test';
     process.env.SUPABASE_SMS_HOOK_SECRET = 'test-sms-secret'; // Required outside local
+    process.env.FOOTBALL_GRID_RISK_HASH_SECRET = 'test-football-grid-risk-hash-secret-32'; // Required outside local when a developer .env enables Grid coins/points
 
     const { generateOpenApiDocument } = await import('../../src/http/openapi/registry.js');
     const doc = generateOpenApiDocument();

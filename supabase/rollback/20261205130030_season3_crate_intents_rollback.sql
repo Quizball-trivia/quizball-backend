@@ -3,6 +3,7 @@
 -- refused intents only record refusals. A pending intent is a confirmed open that has not settled: while any exists the
 -- table is kept (this refuses), so a delayed request can't be run later without its intent. The lock is taken NOWAIT.
 -- Re-runnable: a second run finds no table and does nothing.
+BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 DO $$
@@ -16,3 +17,4 @@ BEGIN
   END IF;
   DROP TABLE public.store_crate_intents;
 END $$;
+COMMIT;

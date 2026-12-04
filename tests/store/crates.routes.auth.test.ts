@@ -1,9 +1,11 @@
 import 'express-async-errors';
+import type { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import express, { type Express } from 'express';
+import express from 'express';
 import { errorHandler, requestIdMiddleware } from '../../src/http/middleware/index.js';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import '../setup.js';
 
 /**
@@ -30,14 +32,16 @@ const { config } = await import('../../src/core/config.js');
 const { cratesService } = await import('../../src/modules/store/crates.service.js');
 
 describe('crate routes behind the real auth middleware', () => {
-  let app: Express;
-  beforeAll(() => {
-    app = express();
-    app.use(express.json());
-    app.use(requestIdMiddleware);
-    app.use('/api/v1/store', storeRoutes);
-    app.use(errorHandler);
+  let app: Server;
+  beforeAll(async () => {
+    const server = express();
+    server.use(express.json());
+    server.use(requestIdMiddleware);
+    server.use('/api/v1/store', storeRoutes);
+    server.use(errorHandler);
+    app = await listenOnLoopback(server);
   });
+  afterAll(() => closeServer(app));
   beforeEach(() => {
     m.verify.mockResolvedValue({ provider: 'test', subject: 'crate-sub' });
     m.geo.mockResolvedValue('GE');

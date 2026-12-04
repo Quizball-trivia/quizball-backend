@@ -1,10 +1,16 @@
 import type { TransactionSql } from '../../db/index.js';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { db, lockRankSubject } from './rank.db.js';
 import { PLACEMENT_GAMES } from './rank.formula.js';
 import { rankRepo } from './rank.repo.js';
 import { creditRankedCoins, moveRankedDays } from './rank.payout.js';
 import type { GameRatingRow } from './rank.types.js';
+
+/** Guest ranks move to accounts only while a ranked game is configured (none: no claim, no query). */
+export const rankClaimsOn = (): boolean => config.SEASON3_RANKED_GAMES.length > 0;
+
+let clockColumn = false;
 
 /** Which of two records of one game and season an account keeps: the placed one, then more RP, then more games. */
 const better = (a: GameRatingRow, b: GameRatingRow): GameRatingRow => {
@@ -26,8 +32,8 @@ const better = (a: GameRatingRow, b: GameRatingRow): GameRatingRow => {
  * nothing, so neither the rank nor the coin cap can be multiplied. Late results and retries read that same claim row.
  * Never throws for missing tables' sake: sign-up must not depend on the rank layer being deployed.
  */
-export async function claimGuestRankTx(tx: TransactionSql, guestUserId: string, memberUserId: string, linkType: 'signup' | 'existing_member'): Promise<boolean> {
-  if (guestUserId === memberUserId) return false;
+export async function claimGuestRankTx(tx: TransactionSql, guestUserId: string, memberUserId: string, linkType: 'signup' | 'existing_member', linkClockAt?: Date): Promise<boolean> {
+  if (guestUserId === memberUserId || !rankClaimsOn()) return false;
   // A savepoint: a failure here (the tables not deployed yet, a lock timeout) rolls back only the claim.
   try {
     return await (tx as unknown as { savepoint<T>(fn: (sp: TransactionSql) => Promise<T>): Promise<T> }).savepoint(async (sp) => {
@@ -42,9 +48,20 @@ export async function claimGuestRankTx(tx: TransactionSql, guestUserId: string, 
       await db(sp)`UPDATE room_searches SET status = 'cancelled', reason = 'claimed', updated_at = now() WHERE user_id = ${guestUserId} AND status = 'searching'`;
       // A guest record with nothing in it does not use up the account's one claim (a guest who plays later is claimed then).
       if (!(await rankRepo.hasGuestRecord(sp, guestUserId))) return false;
-      const claimed = await db(sp)`
-        INSERT INTO rank_claims (guest_user_id, member_user_id, link_type) VALUES (${guestUserId}, ${memberUserId}, ${linkType})
-        ON CONFLICT DO NOTHING`;
+      // Made inside the link: the link's wall-clock time goes with it (a season close's cut-off). A claim repaired later
+      // has none (the close then uses the link's own linked_at).
+      if (linkClockAt && !clockColumn) {
+        const [col] = await db(sp)<Array<{ ok: boolean }>>`
+          SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'rank_claims' AND column_name = 'link_clock_at') AS ok`;
+        clockColumn = col?.ok === true;
+      }
+      const claimed = linkClockAt && clockColumn
+        ? await db(sp)`
+            INSERT INTO rank_claims (guest_user_id, member_user_id, link_type, link_clock_at) VALUES (${guestUserId}, ${memberUserId}, ${linkType}, ${linkClockAt})
+            ON CONFLICT DO NOTHING`
+        : await db(sp)`
+            INSERT INTO rank_claims (guest_user_id, member_user_id, link_type) VALUES (${guestUserId}, ${memberUserId}, ${linkType})
+            ON CONFLICT DO NOTHING`;
       if (claimed.count === 0) return false;
       const rows = await db(sp)<GameRatingRow[]>`
         SELECT subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played, games, wins, draws, losses, peak_rp, last_played_at

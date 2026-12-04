@@ -4,6 +4,7 @@
 -- only reports it. Otherwise the check and the three columns are dropped. The table lock is taken NOWAIT first, so the
 -- check and the drop see the same rows and the rollback never queues behind an open.
 -- Re-runnable: a second run finds no columns and does nothing.
+BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 DO $$
@@ -31,3 +32,4 @@ BEGIN
     DROP COLUMN IF EXISTS crate_hash,
     DROP COLUMN IF EXISTS prize_snapshot;
 END $$;
+COMMIT;

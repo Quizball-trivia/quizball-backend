@@ -1,9 +1,10 @@
+import { NotFoundError } from '../../core/errors.js';
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
 import { storeService } from './store.service.js';
 import { cratesService, crateRequestCountry } from './crates.service.js';
 import { bundlesService } from './bundles.service.js';
-import { realMoneyService } from './real-money.service.js';
+import { assertRealMoneyEnabled, realMoneyService } from './real-money.service.js';
 import { pricingCountryForRequest } from './price-tier.js';
 import { isSeason3ItemsEnabled } from './game-items.js';
 import type {
@@ -43,6 +44,9 @@ export const storeController = {
   },
 
   async listRealMoneyOffers(req: Request, res: Response): Promise<void> {
+    // Switched off: refused before the country lookup, which can send the caller's address to the geo provider.
+    if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    assertRealMoneyEnabled();
     const query = req.validated.query as RealMoneyOffersQuery;
     const country = await pricingCountryForRequest(req, req.user!.id);
     res.json(await realMoneyService.listOffers(req.user!.id, { country, standard: query.tier === 'standard' }));

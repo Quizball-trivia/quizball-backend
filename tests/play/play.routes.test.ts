@@ -1,23 +1,36 @@
 import 'express-async-errors';
+import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import request from 'supertest';
-import express, { type Express } from 'express';
+import express from 'express';
 import { requestIdMiddleware, errorHandler } from '../../src/http/middleware/index.js';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import '../setup.js';
 
 const auth = vi.hoisted(() => ({ user: null as null | { id: string; role: string; is_guest?: boolean } }));
 
-vi.mock('../../src/http/middleware/auth.js', () => ({
-  authMiddleware: vi.fn((req, res, next) => {
-    if (!auth.user) {
-      res.status(401).json({ code: 'UNAUTHORIZED' });
-      return;
-    }
-    req.user = auth.user;
-    next();
-  }),
-  optionalAuthMiddleware: vi.fn((_req, _res, next) => next()),
-}));
+// Token verification is faked; the real account-mismatch guard runs as in authMiddleware.
+vi.mock('../../src/http/middleware/auth.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/http/middleware/auth.js')>();
+  return {
+    ...real,
+    authMiddleware: vi.fn((req, res, next) => {
+      if (!auth.user) {
+        res.status(401).json({ code: 'UNAUTHORIZED' });
+        return;
+      }
+      req.user = auth.user;
+      try {
+        real.assertExpectedUser(req);
+      } catch (error) {
+        next(error);
+        return;
+      }
+      next();
+    }),
+    optionalAuthMiddleware: vi.fn((_req, _res, next) => next()),
+  };
+});
 
 vi.mock('../../src/modules/play/play.service.js', () => ({
   playService: { favourites: vi.fn(), saveFavourites: vi.fn(), doneToday: vi.fn() },
@@ -29,21 +42,24 @@ const { playRoutes } = await import('../../src/modules/play/play.routes.js');
 const { playService } = await import('../../src/modules/play/play.service.js');
 
 describe('Play routes', () => {
-  let app: Express;
-  beforeAll(() => {
-    app = express();
-    app.use(express.json());
-    app.use(requestIdMiddleware);
-    app.use('/api/v1/play', playRoutes);
-    app.use(errorHandler);
+  // A loopback listener, not request(app): see listenOnLoopback (a stray 404 in a full run came from another app).
+  let app: Server;
+  beforeAll(async () => {
+    const server = express();
+    server.use(express.json());
+    server.use(requestIdMiddleware);
+    server.use('/api/v1/play', playRoutes);
+    server.use(errorHandler);
+    app = await listenOnLoopback(server);
   });
   beforeEach(() => {
     vi.clearAllMocks();
     config.SEASON3_PLAY_ENABLED = true;
     auth.user = { id: 'member-1', role: 'user' };
   });
-  afterAll(() => {
+  afterAll(async () => {
     config.SEASON3_PLAY_ENABLED = false;
+    await closeServer(app);
   });
 
   it('switched off: all three routes answer 404 feature_disabled before sign-in, validation or the database', async () => {
@@ -68,6 +84,21 @@ describe('Play routes', () => {
     expect((await request(app).put('/api/v1/play/favourites').send({ games: [] })).status).toBe(401);
     expect((await request(app).get('/api/v1/play/done-today')).status).toBe(401);
     expect(playService.favourites).not.toHaveBeenCalled();
+  });
+
+  it('another account signed in (X-Expected-User): 409 account_mismatch on every route, nothing runs', async () => {
+    const other = { 'X-Expected-User': 'someone-else' };
+    const responses = [
+      await request(app).get('/api/v1/play/favourites').set(other),
+      await request(app).put('/api/v1/play/favourites').set(other).send({ games: ['minuto'] }),
+      await request(app).get('/api/v1/play/done-today').set(other),
+    ];
+    expect(responses.map((response) => response.status)).toEqual([409, 409, 409]);
+    expect(responses.map((response) => response.body.code)).toEqual(['account_mismatch', 'account_mismatch', 'account_mismatch']);
+    expect(playService.favourites).not.toHaveBeenCalled();
+    expect(playService.saveFavourites).not.toHaveBeenCalled();
+    expect(playService.doneToday).not.toHaveBeenCalled();
+    expect((await request(app).get('/api/v1/play/done-today').set({ 'X-Expected-User': 'MEMBER-1' })).status).not.toBe(409);
   });
 
   it('refuses guest accounts (their favourites stay in the browser)', async () => {

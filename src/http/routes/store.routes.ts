@@ -17,9 +17,8 @@ import {
   resetTicketWindowBodySchema,
   storeController,
 } from '../../modules/store/index.js';
-import { coinBundleParamsSchema, coinBundlePurchaseBodySchema, crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/store/store.schemas.js';
+import { crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/store/store.schemas.js';
 import { cratesOn, featureOff } from '../../modules/store/crates.service.js';
-import { bundlesOff, bundlesOn } from '../../modules/store/bundles.service.js';
 
 const router = Router();
 
@@ -88,15 +87,6 @@ router.get('/crates/history', cratesGate, authMiddleware, validate({ query: crat
 router.get('/crates/pending', cratesGate, authMiddleware, storeController.listPendingCrateIntents);
 router.post('/crates/:crateId/intent', cratesGate, authMiddleware, validate({ params: openCrateParamsSchema, body: crateIntentBodySchema }), storeController.createCrateIntent);
 router.post('/crates/:crateId/open', cratesGate, authMiddleware, validate({ params: openCrateParamsSchema, body: openCrateBodySchema }), storeController.openCrate);
-
-/**
- * GET /api/v1/store/bundles — the coin bundles with this member's price (Season 3).
- * POST /api/v1/store/bundles/:slug/purchase — buy one for coins (one charge per requestId).
- */
-// Checked before sign-in: with Season 3 items off nothing else runs.
-const bundlesGate: RequestHandler = (_req, _res, next) => next(bundlesOn() ? undefined : bundlesOff());
-router.get('/bundles', bundlesGate, authMiddleware, storeController.listBundles);
-router.post('/bundles/:slug/purchase', bundlesGate, authMiddleware, validate({ params: coinBundleParamsSchema, body: coinBundlePurchaseBodySchema }), storeController.purchaseBundle);
 
 /**
  * GET /api/v1/store/wallet

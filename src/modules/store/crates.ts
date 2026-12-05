@@ -37,7 +37,7 @@ const c = (rarity: CrateRarity, ...slugs: string[]): CrateItemDef[] => slugs.map
 export const CRATES: readonly CrateDef[] = [
   {
     // Matchday: balls, celebrations, card moves.
-    id: 'kickoff', version: 2, name: { en: 'Kickoff Crate' }, price: 300, odds: { common: 80, rare: 16, epic: 3.5, legendary: 0.5 }, duplicateCoins: 100,
+    id: 'kickoff', version: 2, name: { en: 'Kickoff Draw' }, price: 300, odds: { common: 80, rare: 16, epic: 3.5, legendary: 0.5 }, duplicateCoins: 100,
     items: [
       ...c('common', 'zm_ball_pixels18', 'zm_ball_streaks16', 'zm_ball_white74', 'zm_cel_aeroplane', 'zm_cel_robot', 'card_anim_keepy_ups'),
       ...c('rare', 'zm_ball_aztec86', 'zm_cel_samba', 'card_anim_rabona_lift'),
@@ -47,7 +47,7 @@ export const CRATES: readonly CrateDef[] = [
   },
   {
     // The terraces: frames, tifos, a stadium.
-    id: 'derby', version: 2, name: { en: 'Derby Crate' }, price: 750, odds: { common: 60, rare: 30, epic: 8.5, legendary: 1.5 }, duplicateCoins: 250,
+    id: 'derby', version: 2, name: { en: 'Derby Draw' }, price: 750, odds: { common: 60, rare: 30, epic: 8.5, legendary: 1.5 }, duplicateCoins: 250,
     items: [
       ...c('common', 'profile_frame_kit_spain', 'profile_frame_kit_italy', 'zm_tifo_hoops', 'zm_tifo_scarf_wall'),
       ...c('rare', 'profile_frame_england', 'profile_frame_kit_brazil', 'zm_tifo_inferno', 'zm_tifo_twelfth_man'),
@@ -57,7 +57,7 @@ export const CRATES: readonly CrateDef[] = [
   },
   {
     // The big night: boots, a jersey, stadiums.
-    id: 'final', version: 2, name: { en: 'Final Crate' }, price: 1500, odds: { common: 0, rare: 70, epic: 25, legendary: 5 }, duplicateCoins: 500,
+    id: 'final', version: 2, name: { en: 'Final Draw' }, price: 1500, odds: { common: 0, rare: 70, epic: 25, legendary: 5 }, duplicateCoins: 500,
     items: [
       ...c('rare', 'zm_ball_silversweep04', 'card_anim_groove', 'profile_frame_world', 'zm_cel_cradle'),
       ...c('epic', 'avatar_boots_phenomenon_98', 'avatar_boots_champagne_02', 'profile_stadium_lisbon'),

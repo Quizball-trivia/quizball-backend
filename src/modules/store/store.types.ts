@@ -20,10 +20,7 @@ export const GAME_ITEM_PRODUCT_TYPES = [
 /** Season 3 real-money chests (Stripe): fixed contents. Skipped by readers unless SEASON3_ITEMS_ENABLED. */
 export const REAL_MONEY_PRODUCT_TYPES = ['chest'] as const;
 
-/** Season 3 coin bundles (bundles.service.ts): listed and sold only by /store/bundles, under SEASON3_ITEMS_ENABLED. */
-export const COIN_BUNDLE_PRODUCT_TYPE = 'coin_bundle' as const;
-
-export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES, COIN_BUNDLE_PRODUCT_TYPE] as const;
+export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES] as const;
 
 export type StoreProductType = typeof STORE_PRODUCT_TYPES[number];
 export type LegacyStoreProductType = typeof LEGACY_STORE_PRODUCT_TYPES[number];

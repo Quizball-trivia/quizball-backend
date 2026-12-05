@@ -208,7 +208,7 @@ describe('price tiers', () => {
 
 describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', () => {
   let stripe: ReturnType<typeof fakeStripe>;
-  // The cash Starter Kit and Season Set this suite sells (20261205160010 took them off sale for the coin bundles), as
+  // The cash Starter Kit and Season Set this suite sells (seeded off sale, switched on at launch with the coin packs), as
   // they were before, and every account it made: put back and removed afterwards.
   const CASH_BUNDLES = ['s3_starter_kit', 's3_season_set'];
   let cashBundlesActive: Array<{ slug: string; is_active: boolean }> = [];

@@ -57,7 +57,6 @@ import type {
   WalletRow,
   WalletStateRow,
 } from './store.types.js';
-import { COIN_BUNDLE_PRODUCT_TYPE } from './store.types.js';
 
 const manualAdjustmentLogMetadataSchema = z.object({
   walletAfter: storeWalletResponseSchema.or(
@@ -331,8 +330,6 @@ function visibleProductMetadata(
     if (!parsed.success) logger.warn({ ...context, productType: type }, 'Skipping Season 3 coin pack with invalid metadata');
     return parsed.success ? parsed.data : null;
   }
-  // Coin bundles are listed with this buyer's price by /store/bundles only.
-  if (type === COIN_BUNDLE_PRODUCT_TYPE) return null;
   if (type === 'chest') {
     if (!isSeason3ItemsEnabled()) return null;
     const parsed = chestMetadataSchema.safeParse(rawMetadata);
@@ -703,8 +700,7 @@ export const storeService = {
     }
 
     const product = await storeRepo.getProductBySlug(productSlug);
-    // Coin bundles are never sold for cash (as before they existed).
-    if (!product || !product.is_active || product.type === COIN_BUNDLE_PRODUCT_TYPE) {
+    if (!product || !product.is_active) {
       throw new NotFoundError('Store product not found');
     }
     if (realMoneyService.isSeason3RealMoneyRow(product)) {
@@ -883,8 +879,7 @@ export const storeService = {
 
         productForError = product;
 
-        // Coin bundles are bought through /store/bundles (as before they existed, this path doesn't know them).
-        if (!product || !product.is_active || product.type === COIN_BUNDLE_PRODUCT_TYPE) {
+        if (!product || !product.is_active) {
           throw new NotFoundError('Store product not found');
         }
 

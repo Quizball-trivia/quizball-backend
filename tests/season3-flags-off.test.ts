@@ -65,8 +65,6 @@ const BEFORE_SIGN_IN: Case[] = [
   { method: 'get', path: '/api/v1/store/crates/pending', status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/store/crates/kickoff/intent', body: { version: 1 }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/store/crates/kickoff/open', body: { requestId: randomUUID(), version: 1 }, status: 404, code: 'feature_disabled' },
-  { method: 'get', path: '/api/v1/store/bundles', status: 404, code: 'feature_disabled' },
-  { method: 'post', path: '/api/v1/store/bundles/zz_bundle/purchase', body: { requestId: randomUUID(), maxPrice: 100 }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/rewards/streak/freeze', body: { requestId: randomUUID() }, status: 404, json: { enabled: false } },
   { method: 'post', path: '/api/v1/rewards/streak/repair', body: { requestId: randomUUID(), lostDay: '2026-12-01' }, status: 404, json: { enabled: false } },
 ];
@@ -211,7 +209,6 @@ describe('every Season 3 flag at its default', () => {
     const season3Rows = [
       row('coin_pack', 's3_coin_pack', { coins: 1000, season: 3, reducedPriceCents: 299 }, 499),
       row('chest', 's3_chest', { season: 3, chestId: 'starter', coins: 500, reducedPriceCents: 199, contents: [] }, 499),
-      row('coin_bundle', 's3_bundle', { lines: [] }, 0),
       row('cosmetic', 'zm_ball_pebble', { game: 'zone_match', slot: 'ball', itemId: 'pebble' }, 0),
     ];
 

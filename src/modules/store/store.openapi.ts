@@ -32,10 +32,6 @@ import {
   crateIntentBodySchema,
   crateIntentResponseSchema,
   cratePendingResponseSchema,
-  coinBundleParamsSchema,
-  coinBundlePurchaseBodySchema,
-  coinBundlePurchaseResponseSchema,
-  coinBundlesResponseSchema,
 } from './store.schemas.js';
 import { earnItemsResponseSchema } from '../items/items.controller.js';
 
@@ -131,43 +127,6 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       404: { description: 'Product not found', schema: errorResponseSchema },
       409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)', schema: errorResponseSchema },
-    },
-  });
-
-  registry.register('CoinBundlesResponse', coinBundlesResponseSchema);
-  registry.register('CoinBundlePurchaseResponse', coinBundlePurchaseResponseSchema);
-
-  registerEndpoint(registry, {
-    method: 'get',
-    path: '/api/v1/store/bundles',
-    summary: 'Season 3 coin bundles with this member\'s price',
-    description: 'Each bundle\'s list price, its lines (fixed, then the options on offer) with what the member owns, and the price for this member: floor(listPrice × value of the lines not owned / value of every line). A bundle with a pick has one quote per option (choices); quote is the option the member owns least of. price is null when every line is owned (not sold). claimed: a once-only bundle already had (cash or coins); checkoutOpen: a cash checkout of it is still open.',
-    tags: ['Store'],
-    security: [{ bearerAuth: [] }],
-    responses: {
-      200: { description: 'Coin bundles for this member', schema: coinBundlesResponseSchema },
-      401: { description: 'Not authenticated', schema: errorResponseSchema },
-      404: { description: 'Season 3 items are off (feature_disabled)', schema: errorResponseSchema },
-      409: { description: 'Another account is signed in (account_mismatch)', schema: errorResponseSchema },
-    },
-  });
-
-  registerEndpoint(registry, {
-    method: 'post',
-    path: '/api/v1/store/bundles/{slug}/purchase',
-    summary: 'Buy a coin bundle (one charge per requestId)',
-    description: 'Under the member\'s wallet lock: a known requestId returns its first receipt (replayed: true; the same slug and choice only). Otherwise every check runs before anything is written, so a refusal charges nothing and the same requestId may be sent again. Only the lines not owned are charged and granted; coins are never paid out. Once-only bundles share their claim with the cash bundle of the same id.',
-    tags: ['Store'],
-    security: [{ bearerAuth: [] }],
-    pathParams: coinBundleParamsSchema,
-    body: coinBundlePurchaseBodySchema,
-    responses: {
-      200: { description: 'The receipt and the wallet after it', schema: coinBundlePurchaseResponseSchema },
-      400: { description: 'Not enough coins (not_enough_coins); pick missing, not an option, or given for a bundle without one (VALIDATION_ERROR)', schema: errorResponseSchema },
-      401: { description: 'Not authenticated', schema: errorResponseSchema },
-      403: { description: 'Guests cannot buy (CAPABILITY_REQUIRED)', schema: errorResponseSchema },
-      404: { description: 'Season 3 items are off (feature_disabled), or no such bundle', schema: errorResponseSchema },
-      409: { description: 'Everything owned (already_owned), once-only bundle already had (already_claimed), a cash checkout of it still open (CONFLICT, details.reason checkout_open), price above maxPrice (price_changed, details.price), a line off sale (item_unavailable) or earned (earn_only), requestId used for another purchase (request_id_reused), another account signed in (account_mismatch)', schema: errorResponseSchema },
     },
   });
 

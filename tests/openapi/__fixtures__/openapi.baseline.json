@@ -1097,8 +1097,7 @@
                     "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
-                    "chest",
-                    "coin_bundle"
+                    "chest"
                   ]
                 },
                 "name": {
@@ -1404,8 +1403,7 @@
                     "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
-                    "chest",
-                    "coin_bundle"
+                    "chest"
                   ]
                 },
                 "name": {
@@ -1686,8 +1684,7 @@
                   "helpline_pack",
                   "cosmetic",
                   "cosmetic_bundle",
-                  "chest",
-                  "coin_bundle"
+                  "chest"
                 ]
               },
               "coinsSpent": {
@@ -2143,311 +2140,6 @@
           "limit",
           "total",
           "totalPages"
-        ]
-      },
-      "CoinBundlesResponse": {
-        "type": "object",
-        "properties": {
-          "bundles": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "slug": {
-                  "type": "string"
-                },
-                "bundleId": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  }
-                },
-                "description": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  }
-                },
-                "listPrice": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "exclusiveMinimum": true
-                },
-                "limit": {
-                  "type": "string",
-                  "nullable": true,
-                  "enum": [
-                    "account",
-                    "season"
-                  ]
-                },
-                "claimed": {
-                  "type": "boolean"
-                },
-                "checkoutOpen": {
-                  "type": "boolean"
-                },
-                "lines": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "slug": {
-                        "type": "string"
-                      },
-                      "line": {
-                        "type": "string",
-                        "enum": [
-                          "fixed",
-                          "option"
-                        ]
-                      },
-                      "type": {
-                        "type": "string"
-                      },
-                      "name": {
-                        "type": "object",
-                        "additionalProperties": {
-                          "type": "string"
-                        }
-                      },
-                      "game": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "slot": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "itemId": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "rarity": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "value": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "exclusiveMinimum": true
-                      },
-                      "owned": {
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "slug",
-                      "line",
-                      "type",
-                      "name",
-                      "game",
-                      "slot",
-                      "itemId",
-                      "rarity",
-                      "value",
-                      "owned"
-                    ]
-                  }
-                },
-                "choices": {
-                  "type": "array",
-                  "nullable": true,
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "choice": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "fullValue": {
-                        "type": "integer",
-                        "minimum": 0
-                      },
-                      "missingValue": {
-                        "type": "integer",
-                        "minimum": 0
-                      },
-                      "price": {
-                        "type": "integer",
-                        "nullable": true,
-                        "minimum": 0,
-                        "exclusiveMinimum": true
-                      }
-                    },
-                    "required": [
-                      "choice",
-                      "fullValue",
-                      "missingValue",
-                      "price"
-                    ]
-                  }
-                },
-                "quote": {
-                  "type": "object",
-                  "properties": {
-                    "choice": {
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "fullValue": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "missingValue": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "price": {
-                      "type": "integer",
-                      "nullable": true,
-                      "minimum": 0,
-                      "exclusiveMinimum": true
-                    }
-                  },
-                  "required": [
-                    "choice",
-                    "fullValue",
-                    "missingValue",
-                    "price"
-                  ]
-                }
-              },
-              "required": [
-                "slug",
-                "bundleId",
-                "name",
-                "description",
-                "listPrice",
-                "limit",
-                "claimed",
-                "checkoutOpen",
-                "lines",
-                "choices",
-                "quote"
-              ]
-            }
-          }
-        },
-        "required": [
-          "bundles"
-        ]
-      },
-      "CoinBundlePurchaseResponse": {
-        "type": "object",
-        "properties": {
-          "wallet": {
-            "type": "object",
-            "properties": {
-              "coins": {
-                "type": "number",
-                "minimum": 0
-              },
-              "coinDebt": {
-                "type": "number",
-                "minimum": 0
-              },
-              "tickets": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "ticketPurchaseCooldown": {
-                "type": "object",
-                "properties": {
-                  "canBuy": {
-                    "type": "boolean"
-                  },
-                  "nextAvailableAt": {
-                    "type": "string",
-                    "nullable": true,
-                    "format": "date-time"
-                  },
-                  "remainingSeconds": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "ticketsRemainingInWindow": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "required": [
-                  "canBuy",
-                  "nextAvailableAt",
-                  "remainingSeconds",
-                  "ticketsRemainingInWindow"
-                ]
-              },
-              "ticketsEnabled": {
-                "type": "boolean",
-                "enum": [
-                  false
-                ]
-              }
-            },
-            "required": [
-              "coins",
-              "tickets",
-              "ticketPurchaseCooldown"
-            ]
-          },
-          "receipt": {
-            "type": "object",
-            "properties": {
-              "purchaseId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "requestId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "productSlug": {
-                "type": "string"
-              },
-              "productType": {
-                "type": "string",
-                "enum": [
-                  "coin_bundle"
-                ]
-              },
-              "choice": {
-                "type": "string",
-                "nullable": true
-              },
-              "coinsSpent": {
-                "type": "integer",
-                "minimum": 0,
-                "exclusiveMinimum": true
-              },
-              "granted": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              },
-              "replayed": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "purchaseId",
-              "requestId",
-              "productSlug",
-              "productType",
-              "choice",
-              "coinsSpent",
-              "granted",
-              "replayed"
-            ]
-          }
-        },
-        "required": [
-          "wallet",
-          "receipt"
         ]
       },
       "CratesListResponse": {
@@ -3479,8 +3171,7 @@
               "helpline_pack",
               "cosmetic",
               "cosmetic_bundle",
-              "chest",
-              "coin_bundle"
+              "chest"
             ]
           },
           "listPrice": {
@@ -21063,8 +20754,7 @@
                               "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
-                              "chest",
-                              "coin_bundle"
+                              "chest"
                             ]
                           },
                           "name": {
@@ -22120,8 +21810,7 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest",
-                        "coin_bundle"
+                        "chest"
                       ]
                     },
                     "quote": {
@@ -22592,8 +22281,7 @@
                             "helpline_pack",
                             "cosmetic",
                             "cosmetic_bundle",
-                            "chest",
-                            "coin_bundle"
+                            "chest"
                           ]
                         },
                         "coinsSpent": {
@@ -22660,479 +22348,6 @@
           },
           "409": {
             "description": "Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/store/bundles": {
-      "get": {
-        "summary": "Season 3 coin bundles with this member's price",
-        "description": "Each bundle's list price, its lines (fixed, then the options on offer) with what the member owns, and the price for this member: floor(listPrice × value of the lines not owned / value of every line). A bundle with a pick has one quote per option (choices); quote is the option the member owns least of. price is null when every line is owned (not sold). claimed: a once-only bundle already had (cash or coins); checkoutOpen: a cash checkout of it is still open.",
-        "tags": [
-          "Store"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Coin bundles for this member",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "bundles": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "slug": {
-                            "type": "string"
-                          },
-                          "bundleId": {
-                            "type": "string"
-                          },
-                          "name": {
-                            "type": "object",
-                            "additionalProperties": {
-                              "type": "string"
-                            }
-                          },
-                          "description": {
-                            "type": "object",
-                            "additionalProperties": {
-                              "type": "string"
-                            }
-                          },
-                          "listPrice": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "exclusiveMinimum": true
-                          },
-                          "limit": {
-                            "type": "string",
-                            "nullable": true,
-                            "enum": [
-                              "account",
-                              "season"
-                            ]
-                          },
-                          "claimed": {
-                            "type": "boolean"
-                          },
-                          "checkoutOpen": {
-                            "type": "boolean"
-                          },
-                          "lines": {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "slug": {
-                                  "type": "string"
-                                },
-                                "line": {
-                                  "type": "string",
-                                  "enum": [
-                                    "fixed",
-                                    "option"
-                                  ]
-                                },
-                                "type": {
-                                  "type": "string"
-                                },
-                                "name": {
-                                  "type": "object",
-                                  "additionalProperties": {
-                                    "type": "string"
-                                  }
-                                },
-                                "game": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "slot": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "itemId": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "rarity": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "value": {
-                                  "type": "integer",
-                                  "minimum": 0,
-                                  "exclusiveMinimum": true
-                                },
-                                "owned": {
-                                  "type": "boolean"
-                                }
-                              },
-                              "required": [
-                                "slug",
-                                "line",
-                                "type",
-                                "name",
-                                "game",
-                                "slot",
-                                "itemId",
-                                "rarity",
-                                "value",
-                                "owned"
-                              ]
-                            }
-                          },
-                          "choices": {
-                            "type": "array",
-                            "nullable": true,
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "choice": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "fullValue": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "missingValue": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "price": {
-                                  "type": "integer",
-                                  "nullable": true,
-                                  "minimum": 0,
-                                  "exclusiveMinimum": true
-                                }
-                              },
-                              "required": [
-                                "choice",
-                                "fullValue",
-                                "missingValue",
-                                "price"
-                              ]
-                            }
-                          },
-                          "quote": {
-                            "type": "object",
-                            "properties": {
-                              "choice": {
-                                "type": "string",
-                                "nullable": true
-                              },
-                              "fullValue": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "missingValue": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "price": {
-                                "type": "integer",
-                                "nullable": true,
-                                "minimum": 0,
-                                "exclusiveMinimum": true
-                              }
-                            },
-                            "required": [
-                              "choice",
-                              "fullValue",
-                              "missingValue",
-                              "price"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "slug",
-                          "bundleId",
-                          "name",
-                          "description",
-                          "listPrice",
-                          "limit",
-                          "claimed",
-                          "checkoutOpen",
-                          "lines",
-                          "choices",
-                          "quote"
-                        ]
-                      }
-                    }
-                  },
-                  "required": [
-                    "bundles"
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Season 3 items are off (feature_disabled)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Another account is signed in (account_mismatch)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/store/bundles/{slug}/purchase": {
-      "post": {
-        "summary": "Buy a coin bundle (one charge per requestId)",
-        "description": "Under the member's wallet lock: a known requestId returns its first receipt (replayed: true; the same slug and choice only). Otherwise every check runs before anything is written, so a refusal charges nothing and the same requestId may be sent again. Only the lines not owned are charged and granted; coins are never paid out. Once-only bundles share their claim with the cash bundle of the same id.",
-        "tags": [
-          "Store"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 120
-            },
-            "required": true,
-            "name": "slug",
-            "in": "path"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "requestId": {
-                    "type": "string",
-                    "format": "uuid"
-                  },
-                  "maxPrice": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "exclusiveMinimum": true
-                  },
-                  "choice": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 120
-                  }
-                },
-                "required": [
-                  "requestId",
-                  "maxPrice"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The receipt and the wallet after it",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "wallet": {
-                      "type": "object",
-                      "properties": {
-                        "coins": {
-                          "type": "number",
-                          "minimum": 0
-                        },
-                        "coinDebt": {
-                          "type": "number",
-                          "minimum": 0
-                        },
-                        "tickets": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "ticketPurchaseCooldown": {
-                          "type": "object",
-                          "properties": {
-                            "canBuy": {
-                              "type": "boolean"
-                            },
-                            "nextAvailableAt": {
-                              "type": "string",
-                              "nullable": true,
-                              "format": "date-time"
-                            },
-                            "remainingSeconds": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "ticketsRemainingInWindow": {
-                              "type": "integer",
-                              "minimum": 0
-                            }
-                          },
-                          "required": [
-                            "canBuy",
-                            "nextAvailableAt",
-                            "remainingSeconds",
-                            "ticketsRemainingInWindow"
-                          ]
-                        },
-                        "ticketsEnabled": {
-                          "type": "boolean",
-                          "enum": [
-                            false
-                          ]
-                        }
-                      },
-                      "required": [
-                        "coins",
-                        "tickets",
-                        "ticketPurchaseCooldown"
-                      ]
-                    },
-                    "receipt": {
-                      "type": "object",
-                      "properties": {
-                        "purchaseId": {
-                          "type": "string",
-                          "format": "uuid"
-                        },
-                        "requestId": {
-                          "type": "string",
-                          "format": "uuid"
-                        },
-                        "productSlug": {
-                          "type": "string"
-                        },
-                        "productType": {
-                          "type": "string",
-                          "enum": [
-                            "coin_bundle"
-                          ]
-                        },
-                        "choice": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "coinsSpent": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "exclusiveMinimum": true
-                        },
-                        "granted": {
-                          "type": "object",
-                          "additionalProperties": {
-                            "type": "integer"
-                          }
-                        },
-                        "replayed": {
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "purchaseId",
-                        "requestId",
-                        "productSlug",
-                        "productType",
-                        "choice",
-                        "coinsSpent",
-                        "granted",
-                        "replayed"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "wallet",
-                    "receipt"
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Not enough coins (not_enough_coins); pick missing, not an option, or given for a bundle without one (VALIDATION_ERROR)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Guests cannot buy (CAPABILITY_REQUIRED)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Season 3 items are off (feature_disabled), or no such bundle",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Everything owned (already_owned), once-only bundle already had (already_claimed), a cash checkout of it still open (CONFLICT, details.reason checkout_open), price above maxPrice (price_changed, details.price), a line off sale (item_unavailable) or earned (earn_only), requestId used for another purchase (request_id_reused), another account signed in (account_mismatch)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24213,8 +23428,7 @@
                               "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
-                              "chest",
-                              "coin_bundle"
+                              "chest"
                             ]
                           },
                           "name": {
@@ -26694,8 +25908,7 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest",
-                        "coin_bundle"
+                        "chest"
                       ]
                     },
                     "listPrice": {
@@ -27009,8 +26222,7 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest",
-                        "coin_bundle"
+                        "chest"
                       ]
                     },
                     "listPrice": {

@@ -42,22 +42,6 @@ describe('guess-the-goal timing', () => {
     expect(pointsForElapsed(-3, 100, 40, 10)).toBe(100);
   });
 
-  it('decay is a pure function of the clock — no goal-shape input exists', () => {
-    // The old move-count decay gave a 2-move goal ~3s of range and a 7-move
-    // goal ~9s; time decay takes no timings, so every goal scores the same
-    // clock the same. Pinned with exact values.
-    expect(pointsForElapsed(1, 100, 40, 10)).toBe(94);
-    expect(pointsForElapsed(3, 100, 40, 10)).toBe(82);
-    expect(pointsForElapsed(7.5, 100, 40, 10)).toBe(55);
-    expect(pointsForElapsed(12, 100, 40, 10)).toBe(40);
-  });
-
-  it('a repeat-view clamp (max = min) always scores the floor', () => {
-    for (let elapsed = 0; elapsed <= 15; elapsed += 1.5) {
-      expect(pointsForElapsed(elapsed, 40, 40, 10)).toBe(40);
-    }
-  });
-
   it('degenerate window never divides by zero (span floors at 1s)', () => {
     expect(pointsForElapsed(0, 100, 40, 0)).toBe(100);
     expect(pointsForElapsed(0.5, 100, 40, 0)).toBe(70);

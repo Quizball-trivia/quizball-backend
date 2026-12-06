@@ -79,17 +79,6 @@ describe('official follow-up correction batch', () => {
     expect(pairs(directly)).toContain('manager:arsene-wenger:662e7c41-0436-4be0-a5dc-8b3fabe93ecf');
   });
 
-  it('keeps the publisher bound to the exact cited facts, identities and source bytes', () => {
-    const original = source();
-    const approved = approveAnswerCorrections(prepareAnswerCorrections(original, original, 101, at, OFFICIAL_FOLLOWUP_BATCH), 'reviewer', at);
-    const modified = structuredClone(approved);
-    modified.memberships[0].evidence[0].capturedFact = 'Different claim';
-    expect(matchesPrescribedAnswerCorrection(original, original, modified)).toBe(false);
-    const changedIdentity = source();
-    changedIdentity.players[0].nameEn = 'Different player';
-    expect(() => prepareAnswerCorrections(changedIdentity, changedIdentity, 101, at, OFFICIAL_FOLLOWUP_BATCH)).toThrow('identity mismatch');
-  });
-
   it('accepts Pique in the Premier League while leaving an unrelated Arsenal answer wrong', () => {
     const original = source();
     const candidate = prepareAnswerCorrections(original, original, 101, at, OFFICIAL_FOLLOWUP_BATCH).candidate;

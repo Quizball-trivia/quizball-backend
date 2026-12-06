@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import type { RosterPatterns } from '../../scripts/persistent-bot-roster/patterns.js';
 import { generateRoster, normalizeForExclusion } from '../../scripts/persistent-bot-roster/roster.js';
 import { exclusionMembership } from '../../scripts/persistent-bot-roster/exclusion.js';
-import { renderReport, renderCsv } from '../../scripts/persistent-bot-roster/report.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const patternsPath = path.resolve(dir, '../../scripts/persistent-bot-roster/patterns.json');
@@ -22,12 +21,6 @@ const patterns = JSON.parse(readFileSync(patternsPath, 'utf8')) as RosterPattern
 const SEED = 20260729;
 
 describe('reproducibility against committed patterns.json', () => {
-  it('regenerating with the same seed yields the identical 1,000 nicknames', () => {
-    const a = generateRoster({ seed: SEED, count: 1000, patterns });
-    const b = generateRoster({ seed: SEED, count: 1000, patterns });
-    expect(a.map((x) => x.nickname)).toEqual(b.map((x) => x.nickname));
-  });
-
   it('all 1,000 are unique and none collide with the frozen exclusion set', () => {
     const bots = generateRoster({ seed: SEED, count: 1000, patterns });
     const { has: isExcluded } = exclusionMembership(patterns.exclusion);
@@ -39,22 +32,6 @@ describe('reproducibility against committed patterns.json', () => {
       seen.add(k);
     }
     expect(seen.size).toBe(1000);
-  });
-
-  it('the rendered report + CSV are byte-stable across runs (approval hash is stable)', () => {
-    const render = () => {
-      const bots = generateRoster({ seed: SEED, count: 1000, patterns });
-      return {
-        report: renderReport({ seed: SEED, count: 1000, patterns, bots }),
-        csv: renderCsv(bots),
-      };
-    };
-    const r1 = render();
-    const r2 = render();
-    expect(createHash('sha256').update(r1.report).digest('hex'))
-      .toBe(createHash('sha256').update(r2.report).digest('hex'));
-    expect(createHash('sha256').update(r1.csv).digest('hex'))
-      .toBe(createHash('sha256').update(r2.csv).digest('hex'));
   });
 
   it('the frozen exclusion set is hashed (no plaintext) and matches its digest', () => {

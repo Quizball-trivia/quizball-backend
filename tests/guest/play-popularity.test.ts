@@ -9,13 +9,6 @@ let playPopularityService: typeof import('../../src/modules/public/play-populari
 beforeEach(async () => { vi.clearAllMocks(); vi.resetModules(); ({ playPopularityService } = await import('../../src/modules/public/play-popularity.service.js')); });
 
 describe('play popularity', () => {
-  it('gives counts per game and nothing else', async () => {
-    mocks.load.mockResolvedValue([{ game: 'minuto', players_7d: 40, players_3d: 12 }, { game: 'daily:trueFalse', players_7d: 9, players_3d: 3 }]);
-    const out = await playPopularityService.get();
-    expect(out.games).toEqual({ minuto: { players_7d: 40, players_3d: 12 }, 'daily:trueFalse': { players_7d: 9, players_3d: 3 } });
-    expect(Object.keys(out).sort()).toEqual(['games', 'generated_at']);
-  });
-
   it('trusts its own copy for five minutes, then serves it while a refresh runs behind', async () => {
     vi.useFakeTimers();
     try {

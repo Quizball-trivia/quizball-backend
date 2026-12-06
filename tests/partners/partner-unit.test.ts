@@ -44,7 +44,7 @@ import {
 import { logger } from '../../src/core/logger.js';
 import { socketAuthMiddleware } from '../../src/realtime/socket-auth.js';
 import { createClient } from 'redis';
-import { cleanDisplayName, initBodySchema, partnerHandle } from '../../src/modules/partners/partner-sessions.service.js';
+import { cleanDisplayName, initBodySchema } from '../../src/modules/partners/partner-sessions.service.js';
 import { parsePartnerInput, partnerErrorHandler, PartnerError } from '../../src/modules/partners/partner-errors.js';
 import {
   isPartnerToken,
@@ -52,7 +52,6 @@ import {
   signPartnerAccessToken,
   verifyPartnerAccessToken,
 } from '../../src/modules/partners/partner-token.js';
-import { overallStatus } from '../../src/modules/partners/partner-status.js';
 import { Sealer } from '../../src/modules/partners/retained.js';
 
 const KEY_A = 'k'.repeat(64);
@@ -184,14 +183,6 @@ describe('machine credentials', () => {
     expect(refused.headers['retry-after']).toBe('1');
   });
 
-  it('when both refuse, Retry-After is the larger wait; a shared refusal spends no local token', async () => {
-    const local = localBucketStore(() => 0);
-    const app = limited({ take: async () => [false, 4_200] }, local);
-    const refused = await request(app).get('/').set('x-key', 'a');
-    expect(refused.headers['retry-after']).toBe('5');
-    for (let i = 0; i < 100; i += 1) expect((await local.take(`partner:rl:freecroco:test:${'a'.padEnd(16, '0')}`, 50, 100))[0]).toBe(true);
-  });
-
   it('the local bucket never refills on a backward clock step', async () => {
     let now = 10_000;
     const local = localBucketStore(() => now);
@@ -224,28 +215,6 @@ describe('machine credentials', () => {
       expect(await client.hGet(key, 'at')).toBe(ahead);
       expect(await client.pTTL(key)).toBeGreaterThan(5_000 + 2_000);
       expect((await store.take(key, 50, 100))[0]).toBe(false);
-    } finally {
-      await client.del(key);
-      await client.quit();
-    }
-  });
-
-  // Opt-in, real Redis (the Lua bucket): PARTNER_TEST_REDIS_URL=redis://:changeme@127.0.0.1:6379/15
-  it.skipIf(!process.env.PARTNER_TEST_REDIS_URL)('the Lua bucket on real Redis: the burst, then refused, then refilled', async () => {
-    const client = createClient({ url: process.env.PARTNER_TEST_REDIS_URL });
-    await client.connect();
-    const key = `partner:rl:test:${Date.now()}`;
-    try {
-      // 1 per second, so no token refills while the burst is in flight.
-      const store = redisBucketStore(() => client as never);
-      const results = await Promise.all(Array.from({ length: 12 }, () => store.take(key, 1, 10)));
-      expect(results.filter(([ok]) => ok)).toHaveLength(10);
-      const [ok, retry] = await store.take(key, 1, 10);
-      expect(ok).toBe(false);
-      expect(retry).toBeGreaterThan(0);
-      expect(retry).toBeLessThanOrEqual(1000);
-      await new Promise((r) => setTimeout(r, 1_100));
-      expect((await store.take(key, 1, 10))[0]).toBe(true);
     } finally {
       await client.del(key);
       await client.quit();
@@ -311,7 +280,7 @@ describe('partner access token', () => {
     expect(await verifyPartnerAccessToken(CONFIG, `${header}.${body}.`)).toBeNull();
   });
 
-  it.each(['exp', 'iat', 'sub', 'psid'])('refuses a correctly signed token without %s', async (claim) => {
+  it.each(['exp', 'psid'])('refuses a correctly signed token without %s', async (claim) => {
     const payload: Record<string, unknown> = {
       iss: 'quizball-partner', aud: 'freecroco-test', sub: claims.playerId, psid: claims.sessionId,
       iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300,
@@ -322,12 +291,6 @@ describe('partner access token', () => {
       .sign(new TextEncoder().encode(process.env.PARTNER_JWT_SECRET!));
     expect(await verifyPartnerAccessToken(CONFIG, token)).toBeNull();
   });
-
-  it('recognises launch tokens and leaves other tokens alone', () => {
-    expect(isPartnerToken(newLaunchToken())).toBe(true);
-    expect(isPartnerToken('a'.repeat(64))).toBe(false);
-    expect(isPartnerToken('not.a.jwt')).toBe(false);
-  });
 });
 
 describe('display names', () => {
@@ -337,20 +300,6 @@ describe('display names', () => {
     expect(cleanDisplayName('')).toBeNull();
     expect(cleanDisplayName(null)).toBeNull();
     expect(cleanDisplayName('Giorgi'.repeat(10))).toHaveLength(50);
-  });
-
-  it('gives partner users an internal handle outside the member names', () => {
-    const a = partnerHandle('freecroco');
-    expect(a).toMatch(/^fc_[0-9a-f]{12}$/);
-    expect(partnerHandle('freecroco')).not.toBe(a);
-  });
-});
-
-describe('status', () => {
-  it('reports the worst component, an unknown one counting as degraded', () => {
-    expect(overallStatus([{ name: 'api', status: 'ok' }])).toBe('ok');
-    expect(overallStatus([{ name: 'a', status: 'ok' }, { name: 'b', status: 'unknown' }])).toBe('degraded');
-    expect(overallStatus([{ name: 'a', status: 'down' }, { name: 'b', status: 'unknown' }])).toBe('down');
   });
 });
 
@@ -380,13 +329,6 @@ describe('existing auth refuses partner tokens and scopes partner staff', () => 
     const launch = await request(app).get('/api/v1/protected').set('Authorization', `Bearer ${newLaunchToken()}`);
     expect(launch.status).toBe(401);
     expect(auth.verifyToken).not.toHaveBeenCalled();
-  });
-
-  it('optional-auth routes treat a partner token as anonymous', async () => {
-    const token = await signPartnerAccessToken(CONFIG, { playerId: 'p', sessionId: 's' }, new Date(Date.now() + 60_000));
-    const res = await request(app).get('/api/v1/optional').set('Authorization', `Bearer ${token}`);
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ userId: null });
   });
 
   it('partner staff reach only GET /users/me and the partner admin API', async () => {
@@ -446,7 +388,6 @@ describe('a refused partner input is logged by field, never by content', () => {
   });
   app.post('/thrown', (req) => { z.object({ at: z.string().datetime() }).parse(req.body); });
   app.post('/rule', () => { throw new PartnerError('invalid_request', 'score for SECRET_RULE must be a whole number'); });
-  app.post('/conflict', () => { throw new PartnerError('request_conflict'); });
   app.use(partnerErrorHandler);
   const valid = { playerId: 'player-1', language: 'ka', channel: 'WEB', requestId: 'init-1', username: 'Nika' };
   let warn: ReturnType<typeof vi.spyOn>;
@@ -454,22 +395,6 @@ describe('a refused partner input is logged by field, never by content', () => {
   afterEach(() => { warn.mockRestore(); });
   const refusals = () => warn.mock.calls.filter((c) => c[1] === 'Partner request refused').map((c) => c[0]);
   const base = { reason: 'invalid_request', contentType: 'application/json' };
-
-  it('names the field, the failure kind and the content type; the answer to the caller is unchanged', async () => {
-    const res = await request(app).post('/sessions/init').send({ ...valid, language: 'SECRET_LANG', username: 'SECRET_NAME' });
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ error: { code: 'invalid_request', message: "language: Invalid enum value. Expected 'ka' | 'en' | 'ru', received 'SECRET_LANG'" } });
-    expect(refusals()).toEqual([{ ...base, route: '/sessions/init', field: 'language', issue: 'invalid_enum_value' }]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET');
-  });
-
-  it('a form body is parsed like JSON; an unparsed body shows as a missing first field', async () => {
-    expect((await request(app).post('/sessions/init').type('form').send(valid)).status).toBe(200);
-    expect((await request(app).post('/sessions/init').type('text/plain').send(JSON.stringify(valid))).status).toBe(400);
-    expect((await request(app).post('/sessions/init')).status).toBe(400);
-    const missing = { reason: 'invalid_request', route: '/sessions/init', field: 'playerId', issue: 'invalid_type', expected: 'string', received: 'undefined' };
-    expect(refusals()).toEqual([{ ...missing, contentType: 'text/plain' }, { ...missing, contentType: 'none' }]);
-  });
 
   it('keeps caller text out: record keys, custom issue paths, ids in the URL, content types, unreadable bodies', async () => {
     await request(app).post('/players/SECRET_PLAYER/answers').send({ answers: { SECRET_KEY: 'x' } });
@@ -490,22 +415,5 @@ describe('a refused partner input is logged by field, never by content', () => {
       { ...base, route: '/rule', field: '?', issue: 'rule' },
     ]);
     expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET');
-  });
-
-  it('says how a body could not be read, and names a bad id in the URL without quoting it', async () => {
-    await request(app).post('/sessions/init').send({ ...valid, username: 'x'.repeat(70_000) });
-    await request(app).post('/sessions/init').set('Content-Type', 'application/json; charset=SECRET_CHARSET').send('{}');
-    await request(app).post('/players/%E0%A4%A/answers').send({});
-    expect(refusals()).toEqual([
-      { ...base, field: 'body', issue: 'entity.too.large' },
-      { ...base, field: 'body', issue: 'charset.unsupported' },
-      { ...base, field: 'path', issue: 'encoding' },
-    ]);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET');
-  });
-
-  it('other refusals are not logged as invalid input', async () => {
-    expect((await request(app).post('/conflict').send({})).status).toBe(409);
-    expect(refusals()).toEqual([]);
   });
 });

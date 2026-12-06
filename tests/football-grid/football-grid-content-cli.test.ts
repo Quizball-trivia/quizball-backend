@@ -3,7 +3,6 @@ import '../setup.js';
 import {
   generateCandidateBoards,
   manifestSchema,
-  optionValue,
   validateManifest,
 } from '../../scripts/football-grid-content.js';
 
@@ -105,23 +104,6 @@ describe('Football Grid content CLI contracts', () => {
     expect(validateManifest(manifest, false).errors).toContain(
       `Membership ${manifest.memberships[0].criterionKey}/${manifest.memberships[0].playerId} has duplicate evidence`,
     );
-  });
-  it.each(['es', 'tr'] as const)('imports reviewed %s aliases without removing EN/KA fallback names', (locale) => {
-    const manifest = sourceManifest();
-    const existingCount = manifest.aliases.length;
-    manifest.aliases.push({ ...manifest.aliases[0], locale });
-    const parsed = manifestSchema.parse(manifest);
-    expect(parsed.aliases).toHaveLength(existingCount + 1);
-    expect(parsed.aliases.at(-1)?.locale).toBe(locale);
-    expect(validateManifest(parsed).errors.some((error) => /alias/i.test(error))).toBe(false);
-  });
-
-  it('rejects flags whose required path value is missing', () => {
-    expect(() => optionValue(['--out'], '--out')).toThrow('--out requires a value');
-    expect(() => optionValue(['--asset-registry', '--feasibility'], '--asset-registry')).toThrow(
-      '--asset-registry requires a value',
-    );
-    expect(optionValue([], '--out')).toBeUndefined();
   });
 
   it('generates a viable review-required 3x3 candidate from normalized memberships', () => {

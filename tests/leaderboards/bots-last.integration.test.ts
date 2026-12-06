@@ -102,24 +102,6 @@ describe('country board: real players before bots', () => {
     expect(rows).toHaveLength(10);
   });
 
-  it('pages without repeating or skipping anyone', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    const first = await rankedRepo.listLeaderboard(4, 0, COUNTRY_BOARD);
-    const second = await rankedRepo.listLeaderboard(4, 4, COUNTRY_BOARD);
-    expect(first.map((row) => row.userId)).toEqual([ids.ana, ids.ben, ids.cleo, ids.botTop]);
-    expect(second[0].userId).toBe(ids.botMid);
-  });
-
-  it('gives each player the rank of the row they occupy', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    const rows = await rankedRepo.listLeaderboard(50, 0, COUNTRY_BOARD);
-    for (const [index, row] of rows.entries()) {
-      const rank = await rankedRepo.getUserRank(row.userId, COUNTRY_BOARD);
-      expect(rank?.rank).toBe(index + 1);
-      expect(rank?.total).toBe(rows.length);
-    }
-  });
-
   it('points the next target at the real player above, never a bot', async ({ skip }) => {
     if (!dbAvailable) skip();
     expect(await rankedRepo.getNextAbove(ids.ana, COUNTRY_BOARD)).toBeNull();

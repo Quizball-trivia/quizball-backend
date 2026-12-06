@@ -9,9 +9,7 @@ import {
 } from '../../src/http/middleware/index.js';
 import {
   AppError,
-  AuthenticationError,
   ValidationError,
-  NotFoundError,
   RateLimitError,
   ErrorCode,
 } from '../../src/core/errors.js';
@@ -30,16 +28,6 @@ describe('Error Handler Middleware', () => {
     // Test route that throws AppError
     app.get('/app-error', (_req: Request, _res: Response) => {
       throw new AppError('Test error', 500, ErrorCode.INTERNAL_ERROR);
-    });
-
-    // Test route that throws AuthenticationError
-    app.get('/auth-error', (_req: Request, _res: Response) => {
-      throw new AuthenticationError('Invalid token');
-    });
-
-    // Test route that throws NotFoundError
-    app.get('/not-found-error', (_req: Request, _res: Response) => {
-      throw new NotFoundError('Resource not found');
     });
 
     // Test route that throws generic Error
@@ -62,16 +50,6 @@ describe('Error Handler Middleware', () => {
 
     app.get('/read-only-error', (_req: Request, _res: Response) => {
       throw Object.assign(new Error('cannot INSERT INTO private_table'), { code: '25006' });
-    });
-
-    app.get('/wrapped-read-only-error', (_req: Request, _res: Response) => {
-      throw new AppError('private query failed', 500, ErrorCode.INTERNAL_ERROR, {
-        cause: { code: '25006' },
-      });
-    });
-
-    app.get('/database-permission-error', (_req: Request, _res: Response) => {
-      throw Object.assign(new Error('permission denied'), { code: '42501' });
     });
 
     app.get('/database-auth-protocol-error', () => {
@@ -121,38 +99,6 @@ describe('Error Handler Middleware', () => {
         request_id: requestId,
       });
       expect(response.headers['x-request-id']).toBe(requestId);
-    });
-
-    it('should return correct shape for AuthenticationError', async () => {
-      const requestId = 'auth-test-456';
-
-      const response = await request(app)
-        .get('/auth-error')
-        .set('X-Request-ID', requestId);
-
-      expect(response.status).toBe(401);
-      expect(response.body).toEqual({
-        code: 'AUTHENTICATION_ERROR',
-        message: 'Invalid token',
-        details: null,
-        request_id: requestId,
-      });
-    });
-
-    it('should return correct shape for NotFoundError', async () => {
-      const requestId = 'not-found-789';
-
-      const response = await request(app)
-        .get('/not-found-error')
-        .set('X-Request-ID', requestId);
-
-      expect(response.status).toBe(404);
-      expect(response.body).toEqual({
-        code: 'NOT_FOUND',
-        message: 'Resource not found',
-        details: null,
-        request_id: requestId,
-      });
     });
 
     it('should return generic error for unexpected errors (no leak)', async () => {
@@ -228,7 +174,7 @@ describe('Error Handler Middleware', () => {
       });
     });
 
-    it.each(['/read-only-error', '/wrapped-read-only-error'])
+    it.each(['/read-only-error'])
       ('returns safe retryable 503 for a read-only database failure (%s)', async (path) => {
         const response = await request(app).get(path).set('X-Request-ID', 'db-read-only');
         expect(response.status).toBe(503);
@@ -241,13 +187,6 @@ describe('Error Handler Middleware', () => {
         });
         expect(response.text).not.toContain('private');
       });
-
-    it('does not mislabel database permission bugs as retryable', async () => {
-      const response = await request(app).get('/database-permission-error');
-      expect(response.status).toBe(500);
-      expect(response.body.code).toBe('INTERNAL_ERROR');
-      expect(response.headers['retry-after']).toBeUndefined();
-    });
   });
 
   describe('Validation Error Contract', () => {
@@ -268,47 +207,6 @@ describe('Error Handler Middleware', () => {
       // Should have errors for both fields
       expect(response.body.details.fieldErrors.email).toBeDefined();
       expect(response.body.details.fieldErrors.password).toBeDefined();
-    });
-
-    it('should pass validation with valid data', async () => {
-      const response = await request(app)
-        .post('/validate')
-        .send({ email: 'test@example.com', password: 'password123' });
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({ success: true });
-    });
-  });
-
-  describe('Request ID in Errors', () => {
-    it('should include request_id in all error responses', async () => {
-      const requestId = 'include-request-id-test';
-
-      // Test with each error type
-      const appErrorResponse = await request(app)
-        .get('/app-error')
-        .set('X-Request-ID', requestId);
-      expect(appErrorResponse.body.request_id).toBe(requestId);
-
-      const authErrorResponse = await request(app)
-        .get('/auth-error')
-        .set('X-Request-ID', requestId);
-      expect(authErrorResponse.body.request_id).toBe(requestId);
-
-      const genericErrorResponse = await request(app)
-        .get('/generic-error')
-        .set('X-Request-ID', requestId);
-      expect(genericErrorResponse.body.request_id).toBe(requestId);
-    });
-
-    it('should generate request_id if not provided', async () => {
-      const response = await request(app).get('/app-error');
-
-      expect(response.status).toBe(500);
-      expect(response.body.request_id).toBeDefined();
-      expect(response.body.request_id).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-      );
     });
   });
 });

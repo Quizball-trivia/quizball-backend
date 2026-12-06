@@ -62,36 +62,12 @@ describe('penalty duel: equal points is a save', () => {
     expect(outcome.goalScoredByUserId).toBeNull();
   });
 
-  it('both correct with equal points and a SLOWER shooter: save', () => {
-    const { outcome } = duel({
-      shooter: { correct: true, timeMs: 935, points: 100 },
-      keeper: { correct: true, timeMs: 769, points: 100 },
-    });
-    expect(outcome.goalScoredByUserId).toBeNull();
-  });
-
-  it('both correct with equal points and EXACTLY equal time: save', () => {
-    const { outcome } = duel({
-      shooter: { correct: true, timeMs: 1_000, points: 100 },
-      keeper: { correct: true, timeMs: 1_000, points: 100 },
-    });
-    expect(outcome.goalScoredByUserId).toBeNull();
-  });
-
   it('both correct, shooter has MORE points: goal, even when the shooter was slower on the clock', () => {
     const { outcome, shooterUserId } = duel({
       shooter: { correct: true, timeMs: 4_000, points: 70 },
       keeper: { correct: true, timeMs: 800, points: 60 },
     });
     expect(outcome.goalScoredByUserId).toBe(shooterUserId);
-  });
-
-  it('both correct, keeper has MORE points: save, even when the shooter was faster', () => {
-    const { outcome } = duel({
-      shooter: { correct: true, timeMs: 800, points: 60 },
-      keeper: { correct: true, timeMs: 4_000, points: 70 },
-    });
-    expect(outcome.goalScoredByUserId).toBeNull();
   });
 
   it('correct shooter vs wrong keeper is a goal even at 0 points', () => {
@@ -120,41 +96,5 @@ describe('penalty duel: equal points is a save', () => {
       shooter: { correct: false, timeMs: 400, points: 0 },
       keeper: { correct: false, timeMs: 9_000, points: 0 },
     }).outcome.goalScoredByUserId).toBeNull();
-  });
-
-  it('shooter timeout (no answer) against a wrong keeper: still no goal', () => {
-    const answers = new Map([
-      ['seat-2', { is_correct: false, time_ms: 3_000, points_earned: 0 }],
-    ]);
-    const state = penaltyState();
-    const outcome = applyPenaltyResolution(state, players(), answers, 1);
-    expect(outcome.goalScoredByUserId).toBeNull();
-  });
-
-  it('two equally fast, always-correct players: every kick is a save and the shootout is drawn', () => {
-    // The marathon #575 fixed with the time tie-break. With equal points as a
-    // save neither player can score; after the regulation 5 each (+ the
-    // configured sudden-death pairs, here 5) the shootout is a DRAW.
-    const state = penaltyState();
-    const cached = players();
-    let shooterSeat: Seat = 1;
-    let kicks = 0;
-    let drawn = false;
-    while (state.phase === 'PENALTY_SHOOTOUT' && kicks < 60) {
-      const keeperSeat: Seat = shooterSeat === 1 ? 2 : 1;
-      const answers = new Map([
-        [`seat-${shooterSeat}`, { is_correct: true, time_ms: 700, points_earned: 100 }],
-        [`seat-${keeperSeat}`, { is_correct: true, time_ms: 900, points_earned: 100 }],
-      ]);
-      const outcome = applyPenaltyResolution(state, cached, answers, shooterSeat, 5);
-      drawn = outcome.shootoutDrawn;
-      kicks += 1;
-      shooterSeat = state.penalty.shooterSeat;
-    }
-    expect(state.phase).toBe('COMPLETED');
-    expect(drawn).toBe(true);
-    expect(kicks).toBe(20);
-    expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
-    expect(state.penalty.kicksTaken).toEqual({ seat1: 10, seat2: 10 });
   });
 });

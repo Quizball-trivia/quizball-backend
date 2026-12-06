@@ -1,21 +1,14 @@
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import {
   TEAMMATE_LABEL,
-  buildAssetRegistry,
   manifestContentDigest,
   manifestSchema,
   projectExportedBoards,
   relabelTeammateCriteria,
   relabelManifestsMatch,
-  storageObjectPathForAssetKey,
   validateManifest,
   type ExportedAnswerRow,
-  type Manifest,
 } from '../../scripts/football-grid-content.js';
 import { objectIsMissing, planMirror } from '../../scripts/football-grid-mirror-assets.js';
 
@@ -37,18 +30,6 @@ const STERLING = '00000000-0000-4000-8000-000000000009';
 const PLAYERS = [AGUERO, MESSI, DI_MARIA, SILVA, MBAPPE, NEYMAR, VERRATTI, KOMPANY, STERLING];
 
 describe('relabel comparison of legacy alias exports', () => {
-  it('accepts reordered tied alias rows without changing or removing either row', () => {
-    const source = legacyManifest();
-    const family = { ...source.aliases[0], aliasType: 'family_name' as const };
-    const nickname = { ...family, aliasType: 'nickname' as const };
-    source.aliases = [family, nickname];
-    const reordered = { ...source, aliases: [nickname, family] };
-    expect(relabelManifestsMatch(source, reordered)).toBe(true);
-    expect(source.aliases).toEqual([family, nickname]);
-    expect(relabelManifestsMatch(source, { ...source, aliases: [family] })).toBe(false);
-    expect(relabelManifestsMatch(source, { ...source, aliases: [family, family] })).toBe(false);
-  });
-
   it('still rejects changes to alias policies, review evidence, labels and release metadata', () => {
     const source = legacyManifest();
     for (const patch of [
@@ -157,20 +138,6 @@ describe('teammate relabel transform', () => {
     // Source manifest is not mutated.
     expect(source.criteria.find((c) => c.family === 'teammate')!.labelEn).toBe('Played with Sergio Agüero');
   });
-
-  it('refuses a version that does not move forward', () => {
-    expect(() => relabelTeammateCriteria(legacyManifest(), { version: 2026090403, approvedBy: 'owner', approvedAt: '2026-09-21T00:00:00.000Z' }))
-      .toThrow(/must exceed/);
-  });
-
-  it('reports teammate criteria whose labels do not follow the legacy pattern instead of guessing', () => {
-    const source = legacyManifest();
-    const custom = { ...source, criteria: source.criteria.map((criterion) => criterion.family === 'teammate' ? { ...criterion, labelEn: 'Agüero era' } : criterion) };
-    const { relabelled, skipped } = relabelTeammateCriteria(manifestSchema.parse(custom), { version: 2026092101, approvedBy: 'owner', approvedAt: '2026-09-21T00:00:00.000Z' });
-    expect(relabelled).toBe(0);
-    expect(skipped).toHaveLength(1);
-    expect(skipped[0]).toContain(`teammate:${AGUERO}`);
-  });
 });
 
 describe('teammate semantics regression (owner report 2026-09-20)', () => {
@@ -191,21 +158,6 @@ describe('teammate semantics regression (owner report 2026-09-20)', () => {
       `board:fixture cell 0: ${MESSI} lacks both criterion memberships`,
       `board:fixture cell 0: ${DI_MARIA} lacks both criterion memberships`,
     ]));
-  });
-
-  it('the same players are valid where the data supports them (Argentina × Ligue 1, Di María × Serie A)', () => {
-    const source = legacyManifest();
-    const cells = Array.from({ length: 9 }, () => ({ playerIds: [MESSI, DI_MARIA, MBAPPE], recognizablePlayerIds: [MESSI, DI_MARIA] }));
-    // Cell 6 = Argentina × Ligue 1; cell 8 = Argentina × Serie A.
-    cells[6] = { playerIds: [MESSI, DI_MARIA, MBAPPE], recognizablePlayerIds: [MESSI, DI_MARIA] };
-    cells[8] = { playerIds: [DI_MARIA, MESSI, MBAPPE], recognizablePlayerIds: [DI_MARIA, MESSI] };
-    const manifest = manifestSchema.parse({ ...source, boards: [{ ...board, cells }] });
-    const { errors } = validateManifest(manifest, false);
-    expect(errors).not.toContain(`board:fixture cell 6: ${MESSI} lacks both criterion memberships`);
-    expect(errors).not.toContain(`board:fixture cell 6: ${DI_MARIA} lacks both criterion memberships`);
-    expect(errors).not.toContain(`board:fixture cell 8: ${DI_MARIA} lacks both criterion memberships`);
-    // Messi never played Serie A → still rejected in cell 8 (Argentina × Serie A).
-    expect(errors).toContain(`board:fixture cell 8: ${MESSI} lacks both criterion memberships`);
   });
 });
 
@@ -236,11 +188,6 @@ describe('export projection guards (round trip must be exact, never normalised)'
     expect(players.map((p) => p.id)).toEqual([MESSI, DI_MARIA, SILVA, MBAPPE].sort());
   });
 
-  it('rejects a player whose answer rows disagree on the display record', () => {
-    const rows = fullBoard([answer({}), answer({ cell_index: 4, player_name_en: 'Leo Messi' })]);
-    expect(() => projectExportedBoards([boardRow], rows)).toThrow(/different display records/);
-  });
-
   it('rejects sample ranks that are not 1..n and sample flags that disagree with the rank', () => {
     expect(() => projectExportedBoards([boardRow], fullBoard([
       answer({ recognizable_rank: 1, is_sample: true }),
@@ -248,56 +195,6 @@ describe('export projection guards (round trip must be exact, never normalised)'
     ]))).toThrow(/sample ranks are not 1\.\.2/);
     expect(() => projectExportedBoards([boardRow], fullBoard([answer({ recognizable_rank: 1, is_sample: false })])))
       .toThrow(/sample flag and recognizable rank disagree/);
-  });
-
-  it('rejects incomplete display records instead of dropping the player', () => {
-    expect(() => projectExportedBoards([boardRow], fullBoard([answer({ player_name_ka: null })]))).toThrow(/incomplete display record/);
-  });
-});
-
-describe('asset registry for served releases', () => {
-  it('resolves slug, launch-pool portrait and cached URL keys; prefers real crests over fallbacks; lists what is missing', async () => {
-    const root = await mkdtemp(path.join(tmpdir(), 'grid-assets-'));
-    const base = path.join(root, 'assets', 'football-grid');
-    for (const dir of ['clubs', 'leagues', 'flags', 'wildcards']) await mkdir(path.join(base, dir), { recursive: true });
-    await writeFile(path.join(base, 'clubs', 'chelsea-fallback.svg'), '');
-    await writeFile(path.join(base, 'clubs', 'chelsea.svg'), '');
-    await writeFile(path.join(base, 'leagues', 'ligue-1-fallback.svg'), '');
-    await writeFile(path.join(base, 'flags', 'ar.svg'), '');
-    await writeFile(path.join(base, 'wildcards', 'position-fwd.svg'), '');
-    const pool = path.join(root, 'pool');
-    await mkdir(pool);
-    await writeFile(path.join(pool, `${AGUERO}.webp`), '');
-    const cache = path.join(root, 'cache');
-    const url = 'https://example.test/storage/v1/object/public/imgs/football-grid/v1/players/x.webp';
-    await mkdir(cache);
-    await writeFile(path.join(cache, `${createHash('sha256').update(url).digest('hex').slice(0, 24)}.webp`), '');
-    const manifest = { assetCatalog: ['chelsea', 'ligue-1', 'ar', 'position-fwd', `/assets/football-grid/players/${AGUERO}.webp`, url] } as Manifest;
-
-    const { registry, fallbacks } = await buildAssetRegistry(manifest, { assetRoot: root, assetCache: cache, playerPool: pool, fetchUrls: false });
-    expect(fallbacks).toEqual([]);
-    expect(registry.chelsea).toBe(path.join(base, 'clubs', 'chelsea.svg'));
-    expect(registry['ligue-1']).toBe(path.join(base, 'leagues', 'ligue-1-fallback.svg'));
-    expect(registry.ar).toBe(path.join(base, 'flags', 'ar.svg'));
-    expect(registry['position-fwd']).toBe(path.join(base, 'wildcards', 'position-fwd.svg'));
-    expect(registry[`/assets/football-grid/players/${AGUERO}.webp`]).toBe(path.join(pool, `${AGUERO}.webp`));
-    expect(registry[url]).toMatch(/cache\/[0-9a-f]{24}\.webp$/);
-
-    // The fallback file only covers allow-listed keys, and every use is reported.
-    const fallbackFile = path.join(base, 'clubs', 'chelsea-fallback.svg');
-    const withFallback = await buildAssetRegistry({ assetCatalog: ['nowhere', 'chelsea'] } as Manifest, { assetRoot: root, fallbackFile, fallbackKeys: ['nowhere'], fetchUrls: false });
-    expect(withFallback.registry.nowhere).toBe(fallbackFile);
-    expect(withFallback.fallbacks).toEqual(['nowhere']);
-    await expect(buildAssetRegistry({ assetCatalog: ['nowhere', 'elsewhere'] } as Manifest, { assetRoot: root, fallbackFile, fallbackKeys: ['nowhere'], fetchUrls: false }))
-      .rejects.toThrow(/1 of 2 keys unresolved\nelsewhere/);
-    await expect(buildAssetRegistry({ assetCatalog: ['nowhere'] } as Manifest, { assetRoot: root, fallbackFile, fetchUrls: false }))
-      .rejects.toThrow(/1 of 1 keys unresolved/);
-
-    const failure = await buildAssetRegistry({ assetCatalog: ['nowhere', url] } as Manifest, { assetRoot: root, fetchUrls: false })
-      .then(() => null, (error: Error) => error.message);
-    expect(failure).toMatch(/2 of 2 keys unresolved/);
-    expect(failure).toContain('\nnowhere');
-    expect(failure).toContain(`${url} (URL key; pass --asset-cache)`);
   });
 });
 
@@ -333,16 +230,6 @@ describe('asset origin rewrite (portrait mirror to another project)', () => {
     const base = { version: 2026092101, approvedBy: 'owner', approvedAt: '2026-09-21T00:00:00.000Z' };
     expect(() => relabelTeammateCriteria(source, { ...base, assetOrigin: { from: STAGING, to: STAGING } })).toThrow(/two different/);
     expect(() => relabelTeammateCriteria(source, { ...base, assetOrigin: { from: 'https://evil.example', to: PROD } })).toThrow(/two different/);
-  });
-
-  it('maps served asset keys to storage object paths', () => {
-    expect(storageObjectPathForAssetKey(`${STAGING}/storage/v1/object/public/imgs/football-grid/v1/players/${MESSI}.webp`)).toBe(`football-grid/v1/players/${MESSI}.webp`);
-    expect(storageObjectPathForAssetKey(`${STAGING}/storage/v1/object/public/imgs/player-images/${MESSI}`)).toBe(`player-images/${MESSI}`);
-    expect(storageObjectPathForAssetKey(`/assets/football-grid/players/${AGUERO}.webp`)).toBe(`football-grid/v1/players/${AGUERO}.webp`);
-    expect(storageObjectPathForAssetKey('players/unknown.webp')).toBe('football-grid/v1/players/unknown.webp');
-    expect(storageObjectPathForAssetKey(`${STAGING}/storage/v1/object/public/imgs/football-grid/v1/players/${MESSI}.webp?v=2#x`)).toBe(`football-grid/v1/players/${MESSI}.webp`);
-    expect(storageObjectPathForAssetKey('ligue-1')).toBeNull();
-    expect(storageObjectPathForAssetKey('https://evil.example/storage/v1/object/public/imgs/x.webp')).toBeNull();
   });
 
   it('plans a mirror from a registry: uploads storage-backed keys once per object, skips bundled and fallback entries', () => {

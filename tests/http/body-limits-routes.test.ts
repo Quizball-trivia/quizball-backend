@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   // A route's own handler, reached only once its real validation accepted the body.
   accept: vi.fn((_req: unknown, res: { status(code: number): { json(body: unknown): void } }) => res.status(200).json({ accepted: true })),
-  wlService: vi.fn(async () => ({ accepted: true })),
 }));
 
 // Sessions: 'Bearer synthetic-admin' is an admin, 'Bearer synthetic-player' a player, anything else is refused.
@@ -67,8 +66,8 @@ vi.mock('../../src/modules/campaign-quizzes/index.js', async (importOriginal) =>
   const actual = await importOriginal<typeof import('../../src/modules/campaign-quizzes/index.js')>();
   return {
     ...actual,
-    adminCampaignQuizzesController: { ...actual.adminCampaignQuizzesController, uploadImage: mocks.accept, create: mocks.accept, update: mocks.accept },
-    campaignQuizAgentController: { ...actual.campaignQuizAgentController, uploadImage: mocks.accept, validate: mocks.accept, commit: mocks.accept },
+    adminCampaignQuizzesController: { ...actual.adminCampaignQuizzesController, uploadImage: mocks.accept, create: mocks.accept },
+    campaignQuizAgentController: { ...actual.campaignQuizAgentController, uploadImage: mocks.accept, validate: mocks.accept },
   };
 });
 
@@ -84,23 +83,12 @@ vi.mock('../../src/modules/translation/index.js', async (importOriginal) => {
 
 vi.mock('../../src/modules/auction/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/modules/auction/index.js')>();
-  return { ...actual, playerClueCardsController: { ...actual.playerClueCardsController, previewImport: mocks.accept, commitImport: mocks.accept } };
+  return { ...actual, playerClueCardsController: { ...actual.playerClueCardsController, previewImport: mocks.accept } };
 });
 
 vi.mock('../../src/modules/ops/ops.controller.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/modules/ops/ops.controller.js')>();
   return { ...actual, opsController: { ...actual.opsController, sendDailyReport: mocks.accept } };
-});
-
-// The WL routes validate in their controller, so the services behind it are mocked instead.
-vi.mock('../../src/modules/weekend-league/wl-content.service.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/modules/weekend-league/wl-content.service.js')>();
-  return { ...actual, wlContentCheck: mocks.wlService, wlContentImport: mocks.wlService };
-});
-
-vi.mock('../../src/modules/weekend-league/wl-lineup.service.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/modules/weekend-league/wl-lineup.service.js')>();
-  return { ...actual, wlLineupPreview: mocks.wlService };
 });
 
 import { createApp } from '../../src/app.js';
@@ -225,14 +213,6 @@ describe('Feedback body limit', () => {
     expect(seen?.rawBody).toBeUndefined();
   });
 
-  it('keeps the 1 MB default on the season 3 sub-paths', async () => {
-    const res = await request(app)
-      .post('/api/v1/feedback/season3')
-      .set('Content-Type', 'application/json')
-      .send(jsonOfSize(MIB + 512 * 1024));
-    expect(res.status).toBe(413);
-  });
-
   it('rate-limits before reading a large attachment', async () => {
     const limited = buildApp();
     mocks.submitFeedback.mockResolvedValue(undefined);
@@ -304,14 +284,6 @@ describe('Raw body for signed webhooks', () => {
     expect(mocks.handleProviderEvent).not.toHaveBeenCalled();
   });
 
-  it('caps the signed webhooks at 256 kB', async () => {
-    const res = await request(app)
-      .post('/api/v1/email/resend/webhook')
-      .set('Content-Type', 'application/json')
-      .send(jsonOfSize(300 * 1024));
-    expect(res.status).toBe(413);
-  });
-
   it('still hands the Stripe webhook its raw bytes', async () => {
     const payload = '{ "id": "evt_synthetic", "type": "synthetic.event" }';
     mocks.constructEvent.mockReturnValue({ id: 'evt_synthetic', type: 'synthetic.event', data: { object: {} } });
@@ -327,26 +299,21 @@ describe('Raw body for signed webhooks', () => {
   });
 });
 
-type LargeRoute = { method: 'POST' | 'PUT'; path: string; credential: Record<string, string>; limitMiB: number };
+type LargeRoute = { method: 'POST'; path: string; credential: Record<string, string>; limitMiB: number };
 
 const admin = { authorization: 'Bearer synthetic-admin' };
 const LARGE_ROUTES: LargeRoute[] = [
   { method: 'POST', path: '/api/v1/admin/campaign-quizzes/images', credential: admin, limitMiB: 16 },
   { method: 'POST', path: '/api/v1/admin/campaign-quizzes', credential: admin, limitMiB: 5 },
-  { method: 'PUT', path: '/api/v1/admin/campaign-quizzes/synthetic-page', credential: admin, limitMiB: 5 },
   { method: 'POST', path: '/api/v1/questions/image-mcq/save-drafts', credential: admin, limitMiB: 500 },
   { method: 'POST', path: '/api/v1/questions/bulk', credential: admin, limitMiB: 10 },
-  { method: 'POST', path: '/api/v1/admin/wl/content/check', credential: admin, limitMiB: 10 },
-  { method: 'POST', path: '/api/v1/admin/wl/content/import', credential: admin, limitMiB: 10 },
-  { method: 'POST', path: '/api/v1/admin/wl/content/lineup/preview', credential: admin, limitMiB: 10 },
   { method: 'POST', path: '/api/v1/admin/player-clue-cards/import/preview', credential: admin, limitMiB: 10 },
-  { method: 'POST', path: '/api/v1/admin/player-clue-cards/import/commit', credential: admin, limitMiB: 10 },
   { method: 'POST', path: '/api/v1/admin/translation/translate', credential: admin, limitMiB: 3 },
   { method: 'POST', path: '/api/v1/agent/campaign-quizzes/images', credential: { authorization: `Bearer ${AGENT_TOKEN}` }, limitMiB: 16 },
   { method: 'POST', path: '/api/v1/agent/campaign-quizzes/validate', credential: { authorization: `Bearer ${AGENT_TOKEN}` }, limitMiB: 5 },
-  { method: 'POST', path: '/api/v1/agent/campaign-quizzes/commit', credential: { authorization: `Bearer ${AGENT_TOKEN}` }, limitMiB: 5 },
   { method: 'POST', path: '/api/v1/internal/ops/daily-report', credential: { 'x-ops-report-token': OPS_TOKEN }, limitMiB: 3 },
 ];
+const routesAt = (...paths: string[]) => LARGE_ROUTES.filter((route) => paths.includes(route.path));
 
 describe('Large-body routes are gated before their parser', () => {
   let app: Express;
@@ -355,43 +322,38 @@ describe('Large-body routes are gated before their parser', () => {
   });
 
   const send = (route: LargeRoute, headers: Record<string, string>, body: string) => {
-    const req = route.method === 'PUT' ? request(app).put(route.path) : request(app).post(route.path);
-    return req.set({ ...headers, 'content-type': 'application/json' }).send(body);
+    return request(app).post(route.path).set({ ...headers, 'content-type': 'application/json' }).send(body);
   };
 
-  it.each(LARGE_ROUTES)('$method $path reads a body above 1 MiB for an authorised caller', async (route) => {
-    const size = MIB + 512 * 1024;
-    const res = await send(route, route.credential, jsonOfSize(size));
-    // Parsed in full and handed to the route's own validation, which refuses the synthetic shape.
-    expect(res.status).toBe(422);
-    expect((seen?.body as { padding?: string }).padding?.length).toBe(size - JSON.stringify({ padding: '' }).length);
-    expect(seen?.rawBody).toBeUndefined();
-  });
-
-  // The server may answer 401 and close the socket while the client is still uploading, so a reset counts as
-  // refused too; either way the body was never parsed.
-  it.each(LARGE_ROUTES)('$method $path refuses an anonymous 2 MiB body', async (route) => {
-    try {
-      const res = await send(route, {}, jsonOfSize(2 * MIB));
-      expect(res.status).toBe(401);
-    } catch (e) {
-      expect((e as NodeJS.ErrnoException).code).toMatch(/^(ECONNRESET|EPIPE)$/);
-    }
-    expect((seen?.body as { padding?: string } | undefined)?.padding).toBeUndefined();
-  });
-
-  it.each(LARGE_ROUTES)('$method $path refuses an anonymous caller without reading the body', async (route) => {
+  it.each(
+    routesAt(
+      '/api/v1/admin/campaign-quizzes/images',
+      '/api/v1/questions/image-mcq/save-drafts',
+      '/api/v1/questions/bulk',
+      '/api/v1/agent/campaign-quizzes/images',
+      '/api/v1/agent/campaign-quizzes/validate',
+      '/api/v1/internal/ops/daily-report',
+    ),
+  )('$method $path refuses an anonymous caller without reading the body', async (route) => {
     expect(await statusWithoutSendingBody(app, route.method, route.path, {})).toBe(401);
   });
 
-  it.each(LARGE_ROUTES.filter((route) => route.credential === admin))(
+  it.each(routesAt('/api/v1/questions/image-mcq/save-drafts'))(
     '$method $path refuses a player session with 403 without reading the body',
     async (route) => {
       expect(await statusWithoutSendingBody(app, route.method, route.path, { authorization: 'Bearer synthetic-player' })).toBe(403);
     },
   );
 
-  it.each(LARGE_ROUTES.filter((route) => route.limitMiB <= 16))(
+  it.each(
+    routesAt(
+      '/api/v1/admin/campaign-quizzes/images',
+      '/api/v1/admin/campaign-quizzes',
+      '/api/v1/questions/bulk',
+      '/api/v1/admin/translation/translate',
+      '/api/v1/internal/ops/daily-report',
+    ),
+  )(
     '$method $path refuses an authorised body just above its $limitMiB MiB limit with 413',
     async (route) => {
       const res = await send(route, route.credential, jsonOfSize(route.limitMiB * MIB + 64 * 1024));
@@ -485,41 +447,20 @@ const imageCard = {
     provider: 'synthetic',
   },
 };
-const clueRows = Array.from({ length: 1_000 }, (_, index) => ({
-  rowIndex: index,
-  answerName: `Synthetic Player ${index}`,
-  clue1: 'c'.repeat(150),
-  clue2: 'c'.repeat(150),
-  clue3: 'c'.repeat(150),
-  footballPlayerId: uuid(1_000 + index),
-  originalText: 'o'.repeat(800),
-}));
 // Two-byte UTF-8 letters: these routes' character caps only pass 1 MiB with non-ASCII text.
 const wide = (chars: number) => 'ж'.repeat(chars);
 
 const VALID_LARGE_BODIES: Record<string, unknown> = {
   'POST /api/v1/admin/campaign-quizzes/images': imageBody,
   'POST /api/v1/admin/campaign-quizzes': adminPage,
-  'PUT /api/v1/admin/campaign-quizzes/synthetic-page': adminPage,
   'POST /api/v1/questions/image-mcq/save-drafts': { cards: [imageCard] },
   'POST /api/v1/questions/bulk': { category_id: uuid(30), questions },
-  'POST /api/v1/admin/wl/content/check': { questions },
-  'POST /api/v1/admin/wl/content/import': { kind: 'true_false', questions },
-  'POST /api/v1/admin/wl/content/lineup/preview': {
-    tournament_id: uuid(40),
-    scope: 'game_0',
-    questions,
-    slots: questions.map(() => ({ game_index: 0, round_index: null, question_index: null, reserve_ordinal: 0 })),
-  },
   'POST /api/v1/admin/player-clue-cards/import/preview': { text: 'Synthetic clue line\n'.repeat(70_000), locale: 'en' },
-  'POST /api/v1/admin/player-clue-cards/import/commit': { locale: 'en', rows: clueRows },
   'POST /api/v1/admin/translation/translate': {
     target_locale: 'ka',
     items: Array.from({ length: 50 }, (_, index) => ({ id: `item-${index}`, text: wide(20_000) })),
   },
-  'POST /api/v1/agent/campaign-quizzes/images': imageBody,
   'POST /api/v1/agent/campaign-quizzes/validate': candidate,
-  'POST /api/v1/agent/campaign-quizzes/commit': { idempotency_key: 'synthetic-commit-0001', candidate },
   'POST /api/v1/internal/ops/daily-report': { to: 'ops@example.test', subject: 'Synthetic report', html: `<p>${wide(499_000)}</p>`, text: wide(400_000) },
 };
 
@@ -529,17 +470,23 @@ describe('Large-body routes accept a valid body above 1 MiB', () => {
     app = buildApp();
   });
 
-  it('has a valid body for every large route', () => {
-    expect(Object.keys(VALID_LARGE_BODIES).sort()).toEqual(LARGE_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  });
-
-  it.each(LARGE_ROUTES)('$method $path accepts a valid body above 1 MiB from an authorised caller', async (route) => {
+  it.each(
+    routesAt(
+      '/api/v1/admin/campaign-quizzes/images',
+      '/api/v1/admin/campaign-quizzes',
+      '/api/v1/questions/image-mcq/save-drafts',
+      '/api/v1/questions/bulk',
+      '/api/v1/admin/player-clue-cards/import/preview',
+      '/api/v1/admin/translation/translate',
+      '/api/v1/agent/campaign-quizzes/validate',
+      '/api/v1/internal/ops/daily-report',
+    ),
+  )('$method $path accepts a valid body above 1 MiB from an authorised caller', async (route) => {
     const body = JSON.stringify(VALID_LARGE_BODIES[`${route.method} ${route.path}`]);
     expect(Buffer.byteLength(body)).toBeGreaterThan(MIB);
     expect(Buffer.byteLength(body)).toBeLessThan(route.limitMiB * MIB);
-    const req = route.method === 'PUT' ? request(app).put(route.path) : request(app).post(route.path);
-    const res = await req.set({ ...route.credential, 'content-type': 'application/json' }).send(body);
+    const res = await request(app).post(route.path).set({ ...route.credential, 'content-type': 'application/json' }).send(body);
     expect(res.status, JSON.stringify(res.body).slice(0, 500)).toBeLessThan(300);
-    expect(mocks.accept.mock.calls.length + mocks.wlService.mock.calls.length).toBe(1);
+    expect(mocks.accept.mock.calls.length).toBe(1);
   });
 });

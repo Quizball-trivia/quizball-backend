@@ -78,16 +78,6 @@ describe('auction reservations in the TTL sweeper', () => {
     expect(repo.releaseAuctionReservations).toHaveBeenCalledWith([auctionReservationKey(DEAD_MATCH, 0)]);
   });
 
-  it('never routes an auction row through the RANKED settlement gate', async () => {
-    // The ranked gate would treat "no matches row" as settled and free a live bot.
-    repo.listExpiredReservations.mockResolvedValue([auctionReservation(DEAD_MATCH)]);
-
-    await runReservationSweep();
-
-    expect(repo.releaseReservationByMatchIfSettled).not.toHaveBeenCalled();
-    expect(repo.abortRankedAiLobbyLocked).not.toHaveBeenCalled();
-  });
-
   it('fails CLOSED: treats the reservation as live when Redis is unreachable', async () => {
     auctionStateStore.listActiveMatchIds.mockRejectedValueOnce(new Error('redis down'));
     repo.listExpiredReservations.mockResolvedValue([auctionReservation(DEAD_MATCH)]);

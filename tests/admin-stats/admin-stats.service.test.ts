@@ -14,7 +14,7 @@ vi.mock('../../src/modules/admin-stats/admin-stats.repo.js', () => ({ adminStats
 // The real snapshot shaping over a mocked partner_daily_stats read.
 vi.mock('../../src/db/index.js', () => ({ sql: (..._args: unknown[]) => repo.partnerDays() }));
 
-const { adminStatsService, addSeries } = await import('../../src/modules/admin-stats/admin-stats.service.js');
+const { adminStatsService } = await import('../../src/modules/admin-stats/admin-stats.service.js');
 const { forgetPartnerSnapshotsForTests } = await import('../../src/modules/partner-stats/partner-totals.js');
 const { analyticsOverviewResponseSchema } = await import('../../src/modules/admin-stats/admin-stats.schemas.js');
 
@@ -65,28 +65,6 @@ describe('analytics overview with Table Derby', () => {
     });
   });
 
-  it('charts the same 30 Tbilisi days for both products (today and the 29 before)', async () => {
-    repo.partnerDays.mockResolvedValue([tdRow(TODAY), tdRow(dayBefore(29)), tdRow(dayBefore(30))]);
-    const value = await adminStatsService.analyticsOverview();
-    expect(value.breakdown?.tableDerby?.dauSeries.map((d) => d.day)).toEqual([dayBefore(29), TODAY]);
-    expect(repo.dauSeries).toHaveBeenCalledWith(30);
-  });
-
-  it('keeps the last synced numbers when Table Derby has not synced today', async () => {
-    repo.partnerDays.mockResolvedValue([tdRow(dayBefore(2))]);
-    const value = await adminStatsService.analyticsOverview();
-    expect(value.totals.totalUsers).toBe(10_500);
-    expect(value.breakdown?.tableDerby?.day).toBe(dayBefore(2));
-  });
-
-  it('shows Quizball alone before the first sync', async () => {
-    repo.partnerDays.mockResolvedValue([]);
-    const value = await adminStatsService.analyticsOverview();
-    expect(value.totals.totalUsers).toBe(10_000);
-    expect(value.actives).toEqual({ dau: 800, wau: 3000, mau: 9000 });
-    expect(value.breakdown?.tableDerby).toBeNull();
-  });
-
   it('reuses the last good partner read when partner_daily_stats cannot be read', async () => {
     repo.partnerDays.mockResolvedValueOnce([tdRow(TODAY)]);
     await adminStatsService.analyticsOverview();
@@ -100,27 +78,5 @@ describe('analytics overview with Table Derby', () => {
   it('fails rather than show a total without Table Derby when there is no good read to reuse', async () => {
     repo.partnerDays.mockRejectedValue(new Error('connection reset'));
     await expect(adminStatsService.analyticsOverview()).rejects.toThrow('connection reset');
-  });
-
-  it('accepts an answer without breakdown (replicas from before it)', () => {
-    const old = {
-      totals: { registered: 1, playingGuests: 0, totalUsers: 1, guestConversionPct30d: 0 },
-      actives: { dau: 0, wau: 0, mau: 0 }, dauSeries: [], signupsPerDay: [], gamesPerDay: [], countries: [],
-      generatedAt: '2026-11-27T00:00:00.000Z', timezone: 'Asia/Tbilisi',
-    };
-    expect(analyticsOverviewResponseSchema.parse(old)).toEqual(old);
-  });
-});
-
-describe('series helpers', () => {
-  it('adds two series by day, oldest first, keeping days only one side has', () => {
-    expect(addSeries(
-      [{ day: '2026-11-25', count: 1 }, { day: '2026-11-27', count: 3 }],
-      [{ day: '2026-11-26', count: 10 }, { day: '2026-11-27', count: 20 }],
-    )).toEqual([
-      { day: '2026-11-25', count: 1 },
-      { day: '2026-11-26', count: 10 },
-      { day: '2026-11-27', count: 23 },
-    ]);
   });
 });

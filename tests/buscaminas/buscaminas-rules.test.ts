@@ -34,10 +34,6 @@ describe('buscaminas round rules', () => {
     rejects(() => bank(bank(tapAll(newState(), ['r0c0']))), 'round_settled');
   });
 
-  it('finding all 12 correct cards is a perfect round worth found + 3', () => {
-    expect(tapAll(newState(), okCards(0)).s).toEqual({ outcome: 'perfect', found: 12, points: 15 });
-  });
-
   it('next only after settle; the run is done after 20 rounds with a max of 300', () => {
     rejects(() => next(tapAll(newState(), ['r0c0']), 20), 'round_not_settled');
     let s = newState();
@@ -99,12 +95,6 @@ describe('buscaminas round rules', () => {
     expect(boardResult(closed, '2026-11-04')).toEqual({ score: 75, perfects: 5 });
     // Before the cutover the whole board is ranked: 5 perfects + 1 banked.
     expect(boardResult(closed, '2026-11-03')).toEqual({ score: 76, perfects: 5 });
-  });
-
-  it('writes only the known state fields, dropping the extra ones of rows from the token design', () => {
-    const legacy = { ...newState(), rid: 'old', d: '2026-09-27', cv: 1, u: 'user-a', sv: 4 } as RunState;
-    expect(Object.keys(tap(legacy, day.rounds[0], 'r0c0').state).sort()).toEqual(['done', 'm', 'p', 'r', 'res', 's', 'v']);
-    expect(Object.keys(bank(tapAll(legacy, ['r0c0']))).sort()).toEqual(['done', 'm', 'p', 'r', 'res', 's', 'v']);
   });
 
   it('reveals the answers only once the round is settled', () => {

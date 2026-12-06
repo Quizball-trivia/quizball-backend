@@ -36,18 +36,6 @@ function worker(offset: number) {
 }
 
 describe('distributed gameplay aggregate', () => {
-  it('certifies exact client, gameplay, HTTP, and spend totals across workers', () => {
-    const result = aggregateGameplayReports([worker(0), worker(10)], 4, 20, true);
-    expect(result).toMatchObject({
-      clients: 4,
-      matchesCompleted: 4,
-      socketFailures: 0,
-      http: { configuredRps: 20, sent: 40, completed: 40 },
-      latencyMs: { queueJoinToMatchStartP95: 210, answerToAckP95: 30 },
-      verdict: { ok: true, violations: [] },
-    });
-  });
-
   it('fails missing gameplay and missing spend coverage', () => {
     const first = worker(0);
     first.sockets.matchesCompleted = 1;

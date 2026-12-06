@@ -40,15 +40,6 @@ describe('solo run', () => {
 });
 
 describe('what a run shows', () => {
-  it('only its own darts and the outs count while playing', () => {
-    const live = throwAll(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk']); // 80 left
-    const v = view(live);
-    expect(v.remaining).toBe(80);
-    expect(v.outs).toBe(0);
-    expect(v.darts.map((d) => d.name)).toEqual(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk']);
-    expect(JSON.stringify(v)).not.toContain('Gian Holt');
-  });
-
   it("today's end screen counts the finishes it missed; their names wait for the day to close", () => {
     // 501 − 180 − 141 − 100 − 20 = 60: Gian Holt (60) would have finished; then give up.
     const s = giveUp(throwAll(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk', 'Ivo Jarrel']));

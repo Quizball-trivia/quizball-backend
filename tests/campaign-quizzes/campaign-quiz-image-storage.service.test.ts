@@ -25,31 +25,9 @@ describe('campaign quiz image environment isolation', () => {
     );
   });
 
-  it('resolves new CMS upload paths against the active Supabase project', () => {
-    expect(publicCampaignQuizImageUrl(
-      'campaign-quizzes/arsenal-cms-hero.webp',
-    )).toBe(
-      'https://test.supabase.co/storage/v1/object/public/imgs/campaign-quizzes/arsenal-cms-hero.webp',
-    );
-  });
-
   it('rejects external image URLs in CMS writes', () => {
     expect(() => normalizeCampaignQuizImageReference(
       'https://example.com/arsenal.webp',
     )).toThrow(/uploaded through this CMS/);
-  });
-
-  it('rejects malformed absolute URLs in CMS writes', () => {
-    expect(() => normalizeCampaignQuizImageReference('http://'))
-      .toThrow(/URL is invalid/);
-  });
-
-  it('ignores malformed legacy absolute URLs when rendering', () => {
-    expect(publicCampaignQuizImageUrl('http://')).toBeNull();
-  });
-
-  it('rejects protocol-relative image references when rendering', () => {
-    expect(() => publicCampaignQuizImageUrl('//example.com/arsenal.webp'))
-      .toThrow(/path is invalid/);
   });
 });

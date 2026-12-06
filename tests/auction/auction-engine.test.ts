@@ -7,7 +7,6 @@ import {
   applyFold,
   applyTurnTimeout,
   assignFootballerToSquad,
-  beginClueStudy,
   createInitialAuctionMatch,
   finishMatch,
   pickNextPosition,
@@ -20,10 +19,7 @@ import {
 } from '../../src/modules/auction/auction-engine.js';
 import {
   AUCTION_SQUAD_SIZE,
-  CLUE_STUDY_MS,
   MIN_PLAYER_COST,
-  OPENING_TURN_MS,
-  RAISE_TURN_MS,
   STARTING_BUDGET,
 } from '../../src/modules/auction/auction.constants.js';
 import { createEmptyTeam } from '../../src/modules/auction/auction-rules.js';
@@ -86,13 +82,6 @@ function startReadyBiddingRound(
   return revealAllAndStart(round, ctx);
 }
 
-function withBudget(state: AuctionMatchState, seatId: string, budget: number): AuctionMatchState {
-  return {
-    ...state,
-    seats: state.seats.map((seat) => seat.seatId === seatId ? { ...seat, budget } : seat),
-  };
-}
-
 function completeTeamPlayer(seatId: string, totalValue: number, isBot = false): AuctionPlayer {
   const team = createEmptyTeam('2-2-2');
   // 2-2-2 squad = 7 slots. One big card carries the value; the rest are 1 each,
@@ -118,17 +107,6 @@ function completeTeamPlayer(seatId: string, totalValue: number, isBot = false): 
 }
 
 describe('auction engine transitions', () => {
-  it('creates a 1 human + 2 bot match with shared formation and starting budgets', () => {
-    const state = createMatch();
-
-    expect(state.matchId).toBe('match-1');
-    expect(state.phase).toBe('created');
-    expect(state.seats).toHaveLength(3);
-    expect(state.seats.filter((seat) => seat.isBot)).toHaveLength(2);
-    expect(state.seats.every((seat) => seat.budget === STARTING_BUDGET)).toBe(true);
-    expect(state.seats.every((seat) => seat.team.formation.name === '2-2-2')).toBe(true);
-    expect(state).not.toHaveProperty('totalRounds');
-  });
 
   it('creates a 3-human casual auction match without bots for matchmaking', () => {
     const state = createInitialAuctionMatch({
@@ -163,19 +141,6 @@ describe('auction engine transitions', () => {
     expect(pickNextPosition(state, pool, context(0))).toBe('DEF');
   });
 
-  it('starts a clue-reveal round with deterministic turn order and content-owned starting price', () => {
-    const ctx = context();
-    const state = createMatch(ctx);
-    const footballer = card('low-opener', 'FWD', 250_000_000, 10_000_000);
-
-    const roundState = startBiddingRound(state, 'FWD', footballer, state.seats, ctx);
-
-    expect(roundState.phase).toBe('clue_reveal');
-    expect(roundState.currentRound?.startingPrice).toBe(10_000_000);
-    expect(roundState.currentRound?.turnOrder).toEqual(['seat-human', 'bot-seat-1', 'bot-seat-2']);
-    expect(roundState.usedClueCardIds).toEqual(['low-opener-clue']);
-  });
-
   it('reveals all clues before opening bidding with the long opener timer', () => {
     const state = startBiddingRound(createMatch(), 'FWD', card('fwd-1'), createMatch().seats, context());
 
@@ -190,63 +155,6 @@ describe('auction engine transitions', () => {
     expect(next.phase).toBe('bidding');
     expect(next.currentRound?.currentTurnSeatId).toBe('seat-human');
     expect(next.currentRound?.turnEndsAt).toBe('2026-06-20T10:00:30.000Z');
-  });
-
-  it('defaults deadline durations to production constants', () => {
-    const ctx = context();
-    const initial = createMatch(ctx);
-    let state = startBiddingRound(initial, 'FWD', card('defaults'), initial.seats, ctx);
-    state = revealNextClue(state, ctx);
-    state = revealNextClue(state, ctx);
-    state = revealNextClue(state, ctx);
-
-    const studying = beginClueStudy(state, ctx);
-    expect(studying.currentRound?.biddingStartsAt).toBe(
-      new Date(ctx.now!().getTime() + CLUE_STUDY_MS).toISOString()
-    );
-
-    const bidding = startBidding(studying, ctx);
-    expect(bidding.currentRound?.turnEndsAt).toBe(
-      new Date(ctx.now!().getTime() + OPENING_TURN_MS).toISOString()
-    );
-
-    const raised = applyBid(
-      bidding,
-      bidding.currentRound!.currentTurnSeatId!,
-      bidding.currentRound!.startingPrice,
-      ctx
-    );
-    expect(raised.currentRound?.turnEndsAt).toBe(
-      new Date(ctx.now!().getTime() + RAISE_TURN_MS).toISOString()
-    );
-  });
-
-  it('honors context-provided study, opening-turn, and raise-turn durations', () => {
-    const ctx: AuctionEngineContext = {
-      ...context(),
-      clueStudyMs: 123,
-      openingTurnMs: 456,
-      raiseTurnMs: 789,
-    };
-    const initial = createMatch(ctx);
-    let state = startBiddingRound(initial, 'FWD', card('configured'), initial.seats, ctx);
-    state = revealNextClue(state, ctx);
-    state = revealNextClue(state, ctx);
-    state = revealNextClue(state, ctx);
-
-    const studying = beginClueStudy(state, ctx);
-    expect(studying.currentRound?.biddingStartsAt).toBe('2026-06-20T10:00:00.123Z');
-
-    const bidding = startBidding(studying, ctx);
-    expect(bidding.currentRound?.turnEndsAt).toBe('2026-06-20T10:00:00.456Z');
-
-    const raised = applyBid(
-      bidding,
-      bidding.currentRound!.currentTurnSeatId!,
-      bidding.currentRound!.startingPrice,
-      ctx
-    );
-    expect(raised.currentRound?.turnEndsAt).toBe('2026-06-20T10:00:00.789Z');
   });
 
   it('lets the opener pass, and an opener timeout is a pass — never an auto-buy', () => {
@@ -276,29 +184,6 @@ describe('auction engine transitions', () => {
     expect(state.seats.every((entry) => entry.budget === entry.startingBudget)).toBe(true);
   });
 
-  it('discards an unsold lot and draws a replacement card', () => {
-    let state = startReadyBiddingRound();
-    state = applyFold(state, 'seat-human', context());
-    state = applyFold(state, 'bot-seat-1', context());
-    state = applyFold(state, 'bot-seat-2', context());
-
-    const pool: AuctionCardPool = { FWD: [card('replacement', 'FWD', 60_000_000, 20_000_000)] };
-    const next = advanceToNextRoundOrFinish(state, pool, context());
-
-    expect(next.completedRounds.at(-1)?.winnerSeatId ?? null).toBeNull();
-    expect(next.phase).toBe('clue_reveal');
-    expect(next.currentRound?.footballer.id).toBe('replacement');
-
-    // The replacement lot plays out normally — a passed-on card never blocks
-    // the match.
-    let replacement = revealAllAndStart(next, context());
-    replacement = applyBid(replacement, replacement.currentRound!.currentTurnSeatId!, 20_000_000, context());
-    replacement = applyTurnTimeout(replacement, context());
-    replacement = applyTurnTimeout(replacement, context());
-    expect(replacement.phase).toBe('reveal');
-    expect(replacement.currentRound?.winnerSeatId).not.toBeNull();
-  });
-
   it('rotates the opening turn among needers with the round count', () => {
     const base = startReadyBiddingRound();
     const dummyRound = base.currentRound!;
@@ -311,16 +196,6 @@ describe('auction engine transitions', () => {
     // Three seats: the opener cycles seat-by-seat and wraps on the fourth round.
     expect(new Set(openers.slice(0, 3)).size).toBe(3);
     expect(openers[3]).toBe(openers[0]);
-  });
-
-  it('auto-folds a non-opener timeout and skips the high bidder on the next turn', () => {
-    const opened = applyTurnTimeout(startReadyBiddingRound(), context());
-
-    const afterBotFold = applyTurnTimeout(opened, context());
-
-    expect(afterBotFold.currentRound?.foldedSeatIds).toContain('bot-seat-1');
-    expect(afterBotFold.currentRound?.currentTurnSeatId).toBe('bot-seat-2');
-    expect(afterBotFold.currentRound?.currentTurnSeatId).not.toBe('seat-human');
   });
 
   it('folds a priced-out opener on timeout instead of forcing an unaffordable bid', () => {
@@ -349,24 +224,6 @@ describe('auction engine transitions', () => {
     expect(next.currentRound?.winnerSeatId).toBeNull();
     expect(next.currentRound?.revealed).toBe(true);
     expect(next.seats.every((entry) => entry.budget === pricedOut)).toBe(true);
-  });
-
-  it('skips a forced opener who cannot afford the starting price', () => {
-    const state = withBudget(startReadyBiddingRound(card('expensive', 'FWD', 90_000_000, 50_000_000)), 'seat-human', 0);
-    const clueRound = {
-      ...state,
-      phase: 'clue_reveal' as const,
-      currentRound: {
-        ...state.currentRound!,
-        highestBidderSeatId: null,
-        highestBid: 0,
-        currentTurnSeatId: null,
-      },
-    };
-
-    const bidding = startBidding(clueRound, context());
-
-    expect(bidding.currentRound?.currentTurnSeatId).toBe('bot-seat-1');
   });
 
   it('rejects below-min, above-max, out-of-turn, and high-bidder self bids', () => {

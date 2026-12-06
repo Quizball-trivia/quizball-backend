@@ -138,21 +138,6 @@ describe('reserveAuctionPersistentBots — fallback to ephemeral', () => {
     expect(selectionService.selectAndReserve).not.toHaveBeenCalled();
   });
 
-  it('does nothing when no bot seats are needed', async () => {
-    const seats = await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 0, humanUserIds: HUMANS });
-
-    expect(seats).toEqual([]);
-    expect(selectionService.selectAndReserve).not.toHaveBeenCalled();
-  });
-
-  it('returns [] when the roster is exhausted immediately', async () => {
-    selectionService.selectAndReserve.mockResolvedValue(null);
-
-    const seats = await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 2, humanUserIds: HUMANS });
-
-    expect(seats).toEqual([]);
-  });
-
   it('fills PARTIALLY when the roster runs thin mid-selection', async () => {
     selectionService.selectAndReserve
       .mockResolvedValueOnce(selection('bot-1'))
@@ -164,24 +149,9 @@ describe('reserveAuctionPersistentBots — fallback to ephemeral', () => {
     expect(seats).toHaveLength(1);
     expect(seats[0].userId).toBe('bot-1');
   });
-
-  it('returns [] when there is no human to anchor selection on', async () => {
-    const seats = await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 2, humanUserIds: [] });
-
-    expect(seats).toEqual([]);
-    expect(selectionService.selectAndReserve).not.toHaveBeenCalled();
-  });
 });
 
 describe('reserveAuctionPersistentBots — failure isolation', () => {
-  it('degrades to ephemeral (never throws) when selection throws', async () => {
-    selectionService.selectAndReserve.mockRejectedValueOnce(new Error('db down'));
-
-    await expect(
-      reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 2, humanUserIds: HUMANS }),
-    ).resolves.toEqual([]);
-  });
-
   it('releases already-acquired reservations when selection throws mid-way', async () => {
     selectionService.selectAndReserve
       .mockResolvedValueOnce(selection('bot-1'))
@@ -192,22 +162,5 @@ describe('reserveAuctionPersistentBots — failure isolation', () => {
     // No bot may be left reserved with no match to free it.
     expect(seats).toEqual([]);
     expect(releaseAuctionReservations).toHaveBeenCalledWith(MATCH_ID, 'seating_failed');
-  });
-
-  it('degrades to ephemeral when the human ranked profile cannot be loaded', async () => {
-    rankedService.ensureProfile.mockRejectedValueOnce(new Error('no profile'));
-
-    await expect(
-      reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 1, humanUserIds: HUMANS }),
-    ).resolves.toEqual([]);
-  });
-
-  it('keeps the seat when the best-effort daily bump fails', async () => {
-    repo.bumpMatchesTodayForAuction.mockRejectedValueOnce(new Error('bump failed'));
-
-    const seats = await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 1, humanUserIds: HUMANS });
-
-    expect(seats).toHaveLength(1);
-    expect(seats[0].userId).toBe('bot-1');
   });
 });

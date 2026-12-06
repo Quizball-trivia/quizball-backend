@@ -8,7 +8,8 @@ export interface PlayPopularityRow { game: string; players_7d: number; players_3
 /**
  * Distinct real players of each Play-page game in the last 7 and 3 days. A player is a member who is not a bot,
  * a seeded account or deleted, or a guest session; "played" is one finished daily challenge, one run of a daily
- * game, one round of a coin game, or one Quiz Match / Tic Tac Toe / Auction match (`match`, `mini-football-grid`, `auction`). Distinct people per game is the one unit these tables share: some keep one
+ * game, one round of a coin game, or one Quiz Match / Tic Tac Toe / Auction match (`match`, `mini-football-grid`, `auction`), or one finished
+ * friend-room or online match of a room game. Distinct people per game is the one unit these tables share: some keep one
  * row per player and day, others a row per round.
  */
 export const playPopularityRepo = {
@@ -45,6 +46,18 @@ export const playPopularityRepo = {
             FROM matches m JOIN match_players mp ON mp.match_id = m.id
            WHERE m.started_at > now() - interval '7 days' AND NOT m.is_dev
              AND m.game_variant IN ('ranked_sim', 'friendly_possession', 'football_grid', 'auction')
+          -- Friend rooms and online seats count for the game's card. Closest Wins has no card of its own: the Stat Sniper
+          -- card opens it, so its players lift that card.
+          UNION ALL SELECT CASE rm.game
+                             WHEN 'aproximado' THEN 'daily:statSniper' WHEN 'shared_player' THEN 'shared-player'
+                             WHEN 'name_chain' THEN 'name-chain' WHEN 'tenable' THEN 'tenable'
+                             WHEN 'football_race' THEN 'football-horserace' WHEN 'codenames' THEN 'football-codenames'
+                             WHEN 'dato_falso' THEN 'dato-falso-futbolero' WHEN 'conexiones' THEN 'conexiones-futboleras'
+                             WHEN 'darts501' THEN 'football-darts-501' WHEN 'draft' THEN 'football-draft'
+                             ELSE rm.game END,
+                           rs.user_id, NULL, rm.ended_at
+            FROM room_matches rm JOIN room_seats rs ON rs.match_id = rm.id
+           WHERE rm.ended_at > now() - interval '7 days' AND rm.status = 'completed'
         ), linked AS (
           -- A guest who later signed in is counted as that member, not as a second player.
           SELECT p.game, COALESCE(p.user_id, g.linked_user_id) AS user_id, p.guest_id, p.at

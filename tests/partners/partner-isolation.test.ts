@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
 
 import '../setup.js';
@@ -13,8 +13,11 @@ vi.mock('../../src/modules/friends/friends.repo.js', () => ({ friendsRepo: frien
 vi.mock('../../src/modules/notifications/notifications.service.js', () => ({ notificationsService: { notify: vi.fn() } }));
 const stats = vi.hoisted(() => ({ getHeadToHead: vi.fn(async () => ({ ok: true })), getRecentMatchesForUser: vi.fn(async () => []) }));
 vi.mock('../../src/modules/stats/stats.service.js', () => ({ statsService: stats }));
+const sessions = vi.hoisted(() => ({ forget: vi.fn() }));
+vi.mock('../../src/modules/partners/partner-sessions.service.js', () => ({ forgetExpiredInitResponses: sessions.forget }));
 
 import { emitPartnerPlayerBlocked, onPartnerPlayerBlocked } from '../../src/modules/partners/partner-events.js';
+import { startPartnerJanitor, stopPartnerJanitor } from '../../src/modules/partners/partner-janitor.js';
 
 const MEMBER = { id: 'member', is_ai: false, is_guest: false, partner_slug: null, role: 'user' };
 const PARTNER = { id: 'partner', is_ai: false, is_guest: false, partner_slug: 'freecroco', role: 'user' };
@@ -78,5 +81,27 @@ describe('partner block hook', () => {
     offBroken();
     await emitPartnerPlayerBlocked(event);
     expect(seen).toEqual(['p']);
+  });
+});
+
+describe('partner janitor', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('runs on its interval and shutdown waits for a sweep in flight', async () => {
+    vi.useFakeTimers();
+    let finish!: (n: number) => void;
+    sessions.forget.mockImplementation(() => new Promise<number>((resolve) => { finish = resolve; }));
+    startPartnerJanitor();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sessions.forget).toHaveBeenCalledTimes(1);
+    let stopped = false;
+    const stopping = stopPartnerJanitor().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    finish(2);
+    await stopping;
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(sessions.forget).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

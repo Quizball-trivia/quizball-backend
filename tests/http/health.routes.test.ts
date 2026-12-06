@@ -62,6 +62,15 @@ describe('database readiness route', () => {
     mocks.withStatementTimeout.mockImplementation((fn) => fn({ unsafe: mocks.unsafe }));
   });
 
+  it('checks actual transaction writability without performing a write', async () => {
+    mocks.unsafe.mockResolvedValue([{ read_only: 'off' }]);
+    const response = await request(app).get('/health/db');
+    expect(response.status).toBe(200);
+    expect(response.body.ok).toBe(true);
+    expect(mocks.unsafe).toHaveBeenCalledWith("SELECT current_setting('transaction_read_only') AS read_only");
+    expect(mocks.withStatementTimeout).toHaveBeenCalledWith(expect.any(Function), 2000);
+  });
+
   it.each(['on'])('returns 503 instead of false healthy for %j', async (mode) => {
     mocks.unsafe.mockResolvedValue([{ read_only: mode }]);
     const response = await request(app).get('/health/db');

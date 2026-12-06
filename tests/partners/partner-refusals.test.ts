@@ -1,4 +1,5 @@
 import 'express-async-errors';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
@@ -79,6 +80,19 @@ describe('event cap', () => {
     trackPartnerRefusal(refusal, undefined, at(120_001));
     expect(await sent()).toBe(REFUSAL_EVENTS_PER_MINUTE + 2);
     expect(analytics.trackEvent.mock.calls.at(-1)?.[2]).toMatchObject({ dropped_before: 1 });
+  });
+
+  it('is counted when the event is sent: responses that finish together cannot pass the cap together', async () => {
+    let now = 1_000;
+    const stalled = Array.from({ length: 2 * REFUSAL_EVENTS_PER_MINUTE }, () => new EventEmitter() as unknown as express.Response);
+    stalled.forEach((res, i) => {
+      if (i === REFUSAL_EVENTS_PER_MINUTE) now = 62_000;
+      trackPartnerRefusal(refusal, res, () => now);
+    });
+    expect(await sent()).toBe(0);
+    for (const res of stalled) (res as unknown as EventEmitter).emit('finish');
+    for (const res of stalled) (res as unknown as EventEmitter).emit('close');
+    expect(await sent()).toBe(REFUSAL_EVENTS_PER_MINUTE);
   });
 
   it('nothing is sent before the caller has its answer, and a failing analytics client never reaches the caller', async () => {

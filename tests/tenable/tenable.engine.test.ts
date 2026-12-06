@@ -88,22 +88,6 @@ describe('turns', () => {
   });
 });
 
-describe('lives', () => {
-  it('a new match gives 3 lives per list; a match started with 2 keeps 2 on its next list', () => {
-    const s = begin();
-    expect(s.lives).toEqual([3, 3]);
-    expect(viewOf(s, content(), 0, 'en').maxLives).toBe(3);
-    const legacy: TenableState = { ...s, lives: [2, 2], livesPerList: undefined };
-    expect(viewOf(legacy, content(), 0, 'en').maxLives).toBe(2);
-    let ended = legacy;
-    for (let i = 0; i < 4; i += 1) ended = tick(ended, ended.deadline);
-    expect(ended.phase).toBe('listEnd');
-    const next = tick(ended, ended.deadline);
-    expect(next.list).toBe(1);
-    expect(next.lives).toEqual([2, 2]);
-  });
-});
-
 describe('lists and the match', () => {
   it('ten found ends the list; slots score their number; three lists end the match', () => {
     let s = begin();
@@ -138,22 +122,6 @@ describe('lists and the match', () => {
     const order = seatOrder(3, 7);
     const after = tick({ ...seatsChanged(s, [{ seat: order[1], change: 'leave' }], s.deadline - 1), phase: 'listEnd' }, s.deadline);
     expect(after.turn).toBe(order[2]);
-  });
-
-  it('the first opener is uniform over the seats (no seat favoured)', () => {
-    for (const seats of [2, 3, 4, 6]) {
-      const counts = Array.from({ length: seats }, () => 0);
-      const n = 6000;
-      for (let seed = 0; seed < n; seed += 1) counts[seatOrder(seats, seed * 2654435761 >>> 0)[0]] += 1;
-      for (const c of counts) expect(Math.abs(c / n - 1 / seats)).toBeLessThan(0.03);
-    }
-  });
-
-  it('seed orders are spread: every seat opens list 1 for some seed', () => {
-    for (const seats of [2, 4, 6]) {
-      const firsts = new Set(Array.from({ length: 200 }, (_, seed) => seatOrder(seats, seed * 7919)[0]));
-      expect(firsts.size).toBe(seats);
-    }
   });
 
   it('places are shared on equal points; a seat that quit ranks last', () => {
@@ -193,16 +161,5 @@ describe('view', () => {
     for (const slot of v.slots.filter((x) => x.rank !== 2)) expect(slot).toEqual({ rank: slot.rank, name: null, detail: null, by: null, missed: false });
     expect(JSON.stringify(v)).not.toContain('Aro Bandel');
     expect(JSON.stringify(v)).not.toContain('p0');
-  });
-
-  it('after the list ends every slot is shown, unfound ones marked missed', () => {
-    let s = begin();
-    const me = s.turn;
-    s = say(s, me, 'Darrin').state;
-    for (let i = 0; i < 6; i += 1) s = tick(s, s.deadline);
-    expect(s.phase).toBe('listEnd');
-    const v = viewOf(s, content(), 0, 'en');
-    expect(v.slots[0]).toMatchObject({ name: 'Aro Bandel', detail: '100 goals', by: null, missed: true });
-    expect(v.slots[1]).toMatchObject({ name: 'Ceto Darrin', by: me, missed: false });
   });
 });

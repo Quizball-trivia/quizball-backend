@@ -105,7 +105,7 @@ function generateName(
   );
 }
 
-function sampleAvatar(rng: Rng, patterns: RosterPatterns): AvatarCustomization | null {
+export function sampleAvatar(rng: Rng, patterns: RosterPatterns): AvatarCustomization | null {
   if (!chance(rng, patterns.avatar.presenceRate)) return null;
   const a = patterns.avatar;
   const av: AvatarCustomization = {
@@ -137,7 +137,7 @@ function sampleCountryCity(
   return { country, city: c.name, lat: c.lat, lng: c.lng };
 }
 
-function sampleSkillBand(rng: Rng, patterns: RosterPatterns): { band: number; baseSkill: number } {
+export function sampleSkillBand(rng: Rng, patterns: RosterPatterns): { band: number; baseSkill: number } {
   const weights = patterns.skill.bandWeights;
   const band = weightedPick(rng, weights.map((_, i) => i), weights);
   const [lo, hi] = patterns.skill.bandRanges[band]!;
@@ -145,7 +145,7 @@ function sampleSkillBand(rng: Rng, patterns: RosterPatterns): { band: number; ba
   return { band, baseSkill };
 }
 
-function sampleAffinities(rng: Rng, categories: string[]): Record<string, number> {
+export function sampleAffinities(rng: Rng, categories: string[]): Record<string, number> {
   const out: Record<string, number> = {};
   const shuffled = [...categories];
   // Fisher-Yates using the provided rng (fixed length => fixed draw count).

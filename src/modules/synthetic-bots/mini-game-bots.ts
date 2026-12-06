@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { isWithinScheduleWindow } from './activity-window.js';
 import { expectedArrivals, poisson } from './activity-model.js';
+import { isRosterBotStillActive } from './roster.js';
 
 /**
  * One bot worker for every house-banked mini game (Free Kicks, Road to Goal,
@@ -28,6 +29,8 @@ export interface MiniGameBotWorkerOptions<TBot extends MiniGameBotProfile> {
   dailySessions: () => number;
   pickIdleBots: (limit: number) => Promise<TBot[]>;
   runSession: (bot: TBot) => Promise<void>;
+  /** Re-checked after the stagger delay, just before the session starts. */
+  stillEligible?: (userId: string) => Promise<boolean>;
   maxConcurrent?: number;
   tickMs?: number;
 }
@@ -36,6 +39,7 @@ export function createMiniGameBotWorker<TBot extends MiniGameBotProfile>(options
   const tickMs = options.tickMs ?? 20_000;
   const maxConcurrent = options.maxConcurrent ?? 40;
   const active = new Set<string>();
+  const stillEligible = options.stillEligible ?? isRosterBotStillActive;
   let timer: NodeJS.Timeout | null = null;
   let stopping = false;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,7 +57,7 @@ export function createMiniGameBotWorker<TBot extends MiniGameBotProfile>(options
       if (active.has(bot.user_id)) continue;
       active.add(bot.user_id);
       void sleep(Math.random() * tickMs) // stagger arrivals so they look organic
-        .then(() => (stopping ? undefined : options.runSession(bot)))
+        .then(async () => (stopping || !(await stillEligible(bot.user_id)) ? undefined : options.runSession(bot)))
         .catch((error) => logger.debug({ bot: bot.user_id, error }, `${options.name} bot session ended with error`))
         .finally(() => active.delete(bot.user_id));
     }

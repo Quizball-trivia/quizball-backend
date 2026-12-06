@@ -117,4 +117,30 @@ The report labels every distribution as MEASURED (mimics real data) or OVERRIDDE
   nickname AND played a match — the population bots impersonate. Rates under ~3%
   (Georgian-script, underscore) are treated as rare/presence-only given the small
   sample.
-```
+
+## Localized batches: rollout order
+
+Bots for one country mix (`locales/`, `locale-patterns.json`, `out-locales/`) go live per environment in this
+order. Steps 3–5 check what they can (a batch label used once, a completed burn-in before activation, the batch's
+member digest); steps 1, 2 and 6 are the operator's to confirm, nothing enforces them.
+
+1. **Migrations, all of them** (`20261206120000` through `20261206120400`): the `staged` account kind, the nickname
+   index that covers staged bots, the drop of the claimable-name index, and the country-affinity tuning columns.
+   Confirm the migration runner finished through the last one before creating anything.
+2. **Deploy the backend to every replica.** An old replica would show a staged bot in search or on a profile, and
+   would not read the new tuning columns. Confirm no replica still runs the previous build.
+3. **Create the batch, staged and hidden**: `create-locales.ts --manifest … --approved-report <sha> --batch <id>`.
+   It writes the bots, their worn store parts as inventory (no purchases), and `receipt-<env>-<batch>.json`.
+4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --season-end … --execute` (`--allow-remote` and
+   `BURNIN_CONFIRM_ENV=<project ref>` for a remote database). The last transaction writes the achievements the
+   history earned and the batch's member digest.
+5. **Analytics must not move.** Take the analytics reports (HQ health and growth, CMS board tiles, admin person
+   timelines) over their full date range, uncached and after any rollups have been recomputed, before the batch is
+   created and again after its burn-in: they must be identical. Do it on staging first, together with a rollback
+   rehearsal on a burned-in batch (`locale-batch.ts rollback --receipt …`, then create and burn in again); repeat
+   the comparison on prod before activating there.
+6. **Activate** only after steps 1–2 hold, step 4 reported complete and step 5 matched on that environment:
+   `locale-batch.ts activate --batch <id>`. Prod needs the owner's explicit go for that release.
+
+Kill switch: `locale-batch.ts deactivate --batch <id>` (rerun until it reports done). A batch that never went live is
+removed with `locale-batch.ts rollback --receipt …`.

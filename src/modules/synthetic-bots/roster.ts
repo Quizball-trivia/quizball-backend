@@ -30,6 +30,14 @@ export async function pickIdleRosterBots(activeRoundsTable: string, limit: numbe
   return [...fans, ...others.filter((b) => !seen.has(b.user_id))];
 }
 
+/** Whether a picked bot may still start its (staggered) session: a freeze or batch deactivation may have come since. */
+export async function isRosterBotStillActive(userId: string): Promise<boolean> {
+  const [row] = await sql<{ ok: boolean }[]>`
+    SELECT (p.status = 'active' AND NOT p.selection_frozen AND u.ai_kind = 'persistent') AS ok
+    FROM synthetic_player_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ${userId}`;
+  return row?.ok ?? false;
+}
+
 async function pickIdle(activeRoundsTable: string, limit: number, gameIndex: number | null): Promise<MiniGameBotProfile[]> {
   return sql<MiniGameBotProfile[]>`
     SELECT p.user_id, p.base_skill, p.consistency, p.personality_seed, p.schedule, u.coins
@@ -39,7 +47,7 @@ async function pickIdle(activeRoundsTable: string, limit: number, gameIndex: num
     LEFT JOIN ${sql(activeRoundsTable)} r ON r.user_id = p.user_id AND r.status = 'active'
     WHERE p.status = 'active' AND NOT p.selection_frozen
       AND p.schedule->>'batch' IS NOT NULL
-      AND u.is_ai = true AND u.is_banned = false AND u.is_deleted = false
+      AND u.is_ai = true AND u.ai_kind = 'persistent' AND u.is_banned = false AND u.is_deleted = false
       AND u.nickname !~ ${HARNESS_NAME}
       AND res.bot_user_id IS NULL AND r.id IS NULL
       AND (${gameIndex}::int IS NULL OR (p.personality_seed::bigint % 4) = ${gameIndex}::int)

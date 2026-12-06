@@ -4,13 +4,13 @@ import type { HeadToHeadQuery, RecentMatchesQuery } from './stats.schemas.js';
 import { getPartyRewards } from './party-rewards.service.js';
 import { NotFoundError } from '../../core/errors.js';
 import { usersRepo } from '../users/users.repo.js';
-import { isPartnerOrStaff } from '../users/account-kind.js';
+import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 
-/** Partner players and partner staff have no public history: another caller gets the same 404 as a missing user. */
+/** Partner players, partner staff and unreleased bots have no public history: another caller gets the same 404 as a missing user. */
 async function assertStatsTargetVisible(targetUserId: string, callerId: string | undefined): Promise<void> {
   if (targetUserId === callerId) return;
   const user = await usersRepo.getById(targetUserId);
-  if (user && isPartnerOrStaff(user)) throw new NotFoundError('User not found');
+  if (user && (isPartnerOrStaff(user) || isUnreleasedBot(user))) throw new NotFoundError('User not found');
 }
 
 /**

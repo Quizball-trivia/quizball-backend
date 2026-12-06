@@ -1,0 +1,31 @@
+{
+  "kind": "locale-roster",
+  "seed": 20261206,
+  "anchorDay": "2026-12-06",
+  "count": 1700,
+  "quotas": {
+    "BR": 325,
+    "ES": 317,
+    "TR": 265,
+    "AR": 147,
+    "GB": 99,
+    "DE": 73,
+    "CO": 68,
+    "IN": 64,
+    "CL": 63,
+    "MX": 53,
+    "PE": 51,
+    "US": 45,
+    "VE": 32,
+    "FR": 31,
+    "EC": 20,
+    "UY": 17,
+    "PT": 15,
+    "IT": 15
+  },
+  "patternsSha256": "63754b321e7876373371e9aa164a17370eb614d55eaa975b6600247485425755",
+  "localePatternsSha256": "26c1576341f448894b0560919cb93d7fc4fbcb58677ccb03829542f41afc1fa7",
+  "exclusionSha256": "6d87d20fb9b8241269ecf522593bfb11ecb9b19f24e606cf989de2dea655eb6d",
+  "rosterSha256": "1ef43f001978ae7eb2c6912438d61a36f04f5d65bf3730e4c0375e52a6b2cfeb",
+  "reportSha256": "18b9cc09d712139c3ed396cc11ea0098258908d4b269c51965caee655ce51f9c"
+}

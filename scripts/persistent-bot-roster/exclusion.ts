@@ -32,16 +32,20 @@ export function exclusionDigest(sortedHashes: string[]): string {
  * plaintext stays in memory here and is never returned). Names are NFC-lowered,
  * hashed, deduped, and sorted.
  */
-export function buildExclusion(names: string[], salt: string): RosterPatterns['exclusion'] {
+/**
+ * `hexLength` < 64 stores truncated hashes: the localized set holds ~90k names and 64 bits keep a false "taken" at
+ * ~1e-10 per candidate while cutting the committed file to a quarter. create* still re-checks every name in the DB.
+ */
+export function buildExclusion(names: string[], salt: string, hexLength = 64): RosterPatterns['exclusion'] {
   const set = new Set<string>();
   for (const n of names) {
     if (n == null) continue;
-    set.add(hashName(salt, n));
+    set.add(hashName(salt, n).slice(0, hexLength));
   }
   const hashes = [...set].sort();
   return {
     count: hashes.length,
-    algorithm: 'sha256(salt+nfcLower)',
+    algorithm: hexLength === 64 ? 'sha256(salt+nfcLower)' : `sha256(salt+nfcLower)[0:${hexLength}]`,
     salt,
     sha256: exclusionDigest(hashes),
     hashes,
@@ -55,8 +59,9 @@ export function exclusionMembership(exclusion: RosterPatterns['exclusion']): {
 } {
   const set = new Set(exclusion.hashes);
   const salt = exclusion.salt;
+  const hexLength = exclusion.hashes[0]?.length ?? 64;
   return {
     set,
-    has: (name: string) => set.has(hashName(salt, name)),
+    has: (name: string) => set.has(hashName(salt, name).slice(0, hexLength)),
   };
 }

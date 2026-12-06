@@ -106,6 +106,7 @@ export function fixtureContentDigest(manifestHashHex: string, fixture: {
   decision: string;
   scoreA: PlannedFixture['scoreA'];
   scoreB: PlannedFixture['scoreB'];
+  questionsPlayed?: number;
 }): string {
   const canonical = stableStringify({
     m: manifestHashHex,
@@ -117,6 +118,8 @@ export function fixtureContentDigest(manifestHashHex: string, fixture: {
     d: fixture.decision,
     sa: fixture.scoreA,
     sb: fixture.scoreB,
+    // Only live-shaped forfeits and shootouts carry it, so the global engine's digests are unchanged.
+    ...(fixture.questionsPlayed !== undefined ? { q: fixture.questionsPlayed } : {}),
   });
   return createHash('sha256').update(canonical).digest('hex');
 }

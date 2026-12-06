@@ -44,7 +44,10 @@ export function winProbability(thetaA: number, thetaB: number, params: BotModelP
 
 export interface SimulatedFixture {
   winnerIsA: boolean;
-  decision: 'goals' | 'penalty_goals';
+  /** 'forfeit' (the loser quit) only from live-shape.ts; this module's simulateFixture never produces it. */
+  decision: 'goals' | 'penalty_goals' | 'forfeit';
+  /** Questions asked: rounds before the loser quit, or 12 plus the shootout kicks; absent means 12. */
+  questionsPlayed?: number;
   scoreA: FixtureScore;
   scoreB: FixtureScore;
 }

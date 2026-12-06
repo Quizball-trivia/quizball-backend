@@ -1,0 +1,6 @@
+# Report, CSV and manifest are committed for review; receipts (per-environment user ids) are not.
+*
+!.gitignore
+!REPORT.md
+!roster.csv
+!roster.manifest.json

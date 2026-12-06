@@ -10,7 +10,7 @@
  *   - one-winner acquire race: a lost acquire falls through to the next candidate
  *   - ladder exhausted (all acquires lost) → null
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '../setup.js';
 
 async function eligibleFromRoster(botUserId: string) {
@@ -19,6 +19,7 @@ async function eligibleFromRoster(botUserId: string) {
 }
 const repo = {
   listEligibleBots: vi.fn(),
+  getUserCountry: vi.fn(async () => null),
   // Selection loads the full row of the candidate it tries; serve it from the
   // roster fixture the test handed to listEligibleBots.
   getEligibleBot: vi.fn(eligibleFromRoster),
@@ -76,10 +77,10 @@ type BotOpts = Partial<{
   matches_day: string | null;
   status: string;
   schedule: unknown;
+  country: string;
 }>;
-// Roster day = Tbilisi calendar date after shifting back 7h (matches the
-// service's currentRosterDay). A bot whose matches_day equals this counts its
-// matches_today against the cap; a stale day is treated as 0.
+// Roster day = Tbilisi calendar date after shifting back 7h. listEligibleBots resets a stale day's count to 0 in
+// SQL, so these fixtures hand selection the already-effective matches_today.
 function rosterDay(): string {
   const shifted = new Date(Date.now() - 7 * 60 * 60 * 1000);
   return shifted.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });
@@ -117,7 +118,7 @@ function bot(id: string, opts: BotOpts = {}) {
     nickname: id,
     avatar_url: null,
     avatar_customization: null,
-    country: 'GE',
+    country: opts.country ?? 'GE',
   };
 }
 
@@ -964,5 +965,64 @@ describe('selectionTargetRpForHuman clamp fix (INC: 4900-RP human drew a 2403 bo
     expect(selectionTargetRpForHuman(placed(3585))).toBe(3575);
     expect(selectionTargetRpForHuman(placed(1200))).toBe(1200);
     expect(selectionTargetRpForHuman(placed(0))).toBe(150);
+  });
+});
+
+describe('home-country preference', () => {
+  const ranked = () => syntheticBotSelectionService.selectAndReserve({
+    humanUserId: 'human', humanProfile: placedHuman, lobbyId: 'lobby', allowOutOfBandFallback: true,
+  });
+  // Bots inside ±150 RP are shuffled on purpose, so each fixture bot sits alone in its band: only the preference
+  // can move a farther bot ahead of the closest one.
+  const roster = () => [
+    bot('ge-closest', { rp: 1500, country: 'GE' }),
+    bot('ar-far', { rp: 1720, country: 'AR' }),
+  ];
+
+  // Shares of 1 make the draw certain, so no randomness needs mocking.
+  const prefer = async (kind: 'country' | 'language' | 'any') => {
+    const tuning = await import('../../src/modules/bots/tuning/tuning-config.service.js');
+    vi.mocked(tuning.loadBotTuning).mockResolvedValue({
+      ...tuning.DEFAULT_RESOLVED_TUNING,
+      sameCountryShare: kind === 'country' ? 1 : 0,
+      sameLanguageShare: kind === 'language' ? 1 : 0,
+    });
+  };
+  afterEach(async () => {
+    const tuning = await import('../../src/modules/bots/tuning/tuning-config.service.js');
+    vi.mocked(tuning.loadBotTuning).mockResolvedValue(tuning.DEFAULT_RESOLVED_TUNING);
+  });
+
+  it('prefers a same-country bot inside the band over a closer foreign one', async () => {
+    repo.getUserCountry.mockResolvedValue('AR');
+    repo.listEligibleBots.mockResolvedValue(roster());
+    await prefer('country');
+    expect((await ranked())?.bot.user_id).toBe('ar-far');
+  });
+
+  it('prefers the language group on a language draw', async () => {
+    repo.getUserCountry.mockResolvedValue('AR');
+    repo.listEligibleBots.mockResolvedValue([bot('ge-closest', { rp: 1500 }), bot('cl-near', { rp: 1700, country: 'CL' })]);
+    await prefer('language');
+    expect((await ranked())?.bot.user_id).toBe('cl-near');
+  });
+
+  it('keeps nearest RP on an any-country draw, with no country, or when the lookup fails', async () => {
+    repo.listEligibleBots.mockResolvedValue(roster());
+    await prefer('any');
+    repo.getUserCountry.mockResolvedValue('AR');
+    expect((await ranked())?.bot.user_id).toBe('ge-closest');
+    await prefer('country');
+    repo.getUserCountry.mockResolvedValue(null);
+    expect((await ranked())?.bot.user_id).toBe('ge-closest');
+    repo.getUserCountry.mockRejectedValue(new Error('db down'));
+    expect((await ranked())?.bot.user_id).toBe('ge-closest');
+  });
+
+  it('never trades the RP band for a compatriot', async () => {
+    repo.getUserCountry.mockResolvedValue('AR');
+    repo.listEligibleBots.mockResolvedValue([bot('ge-closest', { rp: 1500 }), bot('ar-out', { rp: 2400, country: 'AR' })]);
+    await prefer('country');
+    expect((await ranked())?.bot.user_id).toBe('ge-closest');
   });
 });

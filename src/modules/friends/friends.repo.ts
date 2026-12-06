@@ -277,6 +277,7 @@ export const friendsRepo = {
         -- persistently failing accept.
         AND fr.created_at > NOW() - INTERVAL '3 days'
         AND receiver.is_ai = true
+        AND receiver.ai_kind IS DISTINCT FROM 'staged'
         AND receiver.is_deleted = false
         AND receiver.deleted_at IS NULL
         AND receiver.pending_deletion_at IS NULL

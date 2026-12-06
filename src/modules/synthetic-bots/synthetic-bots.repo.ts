@@ -73,7 +73,7 @@ export interface EligibleBotRow extends SyntheticPlayerProfileRow {
 /** The columns selection ranks and filters on; the winner is loaded in full with getEligibleBot. */
 export type EligibleBotCandidate = Pick<
   EligibleBotRow,
-  'user_id' | 'rp' | 'tier' | 'placement_status' | 'daily_cap' | 'matches_today' | 'matches_day' | 'schedule'
+  'user_id' | 'rp' | 'tier' | 'placement_status' | 'daily_cap' | 'matches_today' | 'matches_day' | 'schedule' | 'country'
 >;
 
 /** A roster bot the rename worker may consider this tick. */
@@ -109,9 +109,11 @@ export const syntheticBotsRepo = {
       INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, holder, expires_at)
       SELECT ${params.botUserId}, ${params.lobbyId}, ${params.holder}, ${params.expiresAt}
       FROM synthetic_player_profiles p
+      JOIN users u ON u.id = p.user_id
       WHERE p.user_id = ${params.botUserId}
         AND p.status = 'active'
         AND NOT p.selection_frozen
+        AND u.ai_kind = 'persistent'
       ON CONFLICT (bot_user_id) DO NOTHING
       RETURNING *
     `;
@@ -517,13 +519,24 @@ export const syntheticBotsRepo = {
    * profile columns are left to getEligibleBot for the candidate actually tried.
    * Empty roster → empty array → ephemeral fallback.
    */
+  /** The player's country (upper case) for the home-opponent preference; null when unset. */
+  async getUserCountry(userId: string): Promise<string | null> {
+    const [row] = await sql<{ country: string | null }[]>`SELECT upper(country) AS country FROM users WHERE id = ${userId}`;
+    return row?.country ?? null;
+  },
+
   async listEligibleBots(): Promise<EligibleBotCandidate[]> {
     return withSpan('db.synthetic_bots.list_eligible', {
       'db.operation.name': 'select',
     }, async () => {
       return sql<EligibleBotCandidate[]>`
         SELECT p.user_id, rp.rp AS rp, rp.tier AS tier, rp.placement_status AS placement_status,
-               p.daily_cap, p.matches_today, p.matches_day, p.schedule
+               p.daily_cap, p.matches_day::text AS matches_day, p.schedule, upper(u.country) AS country,
+               -- The day rolls over here with the same expression the bump writes, so a counter from an earlier
+               -- day reads as 0. Comparing in JS failed twice: postgres.js parses date as a Date (never equal to
+               -- a string), and JS and SQL disagree about 07:00 local on DST change days.
+               CASE WHEN p.matches_day = (now() AT TIME ZONE synthetic_bot_zone(p.schedule) - interval '7 hours')::date
+                    THEN p.matches_today ELSE 0 END AS matches_today
         FROM synthetic_player_profiles p
         JOIN users u ON u.id = p.user_id
         -- INNER JOIN: a persistent bot without a ranked_profile has no RP and
@@ -752,11 +765,11 @@ export const syntheticBotsRepo = {
         SET
           matches_today = CASE
             WHEN matches_day IS DISTINCT FROM (
-              (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date
+              (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date
             ) THEN 1
             ELSE matches_today + 1
           END,
-          matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+          matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
           last_selected_at = now(),
           updated_at = now()
       WHERE user_id = ${botUserId}
@@ -780,9 +793,9 @@ export const syntheticBotsRepo = {
          SET
            matches_today = CASE
              WHEN matches_day IS DISTINCT FROM
-               ((now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date)
+               ((now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date)
              THEN 1 ELSE matches_today + 1 END,
-           matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+           matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
            last_selected_at = now(),
            schedule = jsonb_set(
              COALESCE(schedule, '{}'::jsonb),
@@ -837,11 +850,11 @@ export const syntheticBotsRepo = {
         SET
           matches_today = CASE
             WHEN matches_day IS DISTINCT FROM (
-              (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date
+              (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date
             ) THEN 1
             ELSE matches_today + 1
           END,
-          matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+          matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
           last_selected_at = now(),
           schedule = jsonb_set(
             COALESCE(schedule, '{}'::jsonb),

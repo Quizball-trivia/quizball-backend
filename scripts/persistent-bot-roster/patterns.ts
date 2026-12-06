@@ -160,7 +160,7 @@ export interface RosterPatterns {
   exclusion: {
     count: number;
     /** Hash algorithm + construction, for forward-compat. */
-    algorithm: 'sha256(salt+nfcLower)';
+    algorithm: 'sha256(salt+nfcLower)' | `sha256(salt+nfcLower)[0:${number}]`;
     /** Random hex salt generated at measure time and committed. */
     salt: string;
     /** sha256 digest of the sorted hash list (stable content id). */

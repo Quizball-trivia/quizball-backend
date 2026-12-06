@@ -389,7 +389,8 @@ export function trackRankedDraftAborted(params: {
     cancelled: params.cancelled ?? false,
     absent_after_grace: params.absentAfterGrace ?? false,
     expected_user_id: params.expectedUserId ?? null,
-    ai_user_id: params.aiUserId ?? null,
+    // Some abort paths do not know the opponent: null there, never a false "human".
+    vs_ai: params.aiUserId ? true : null,
     ban_count: params.banCount ?? null,
     force_at_ms: params.forceAtMs ?? null,
     ms_after_force: params.forceAtMs ? Math.max(0, Date.now() - params.forceAtMs) : null,

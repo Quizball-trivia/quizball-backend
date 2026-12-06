@@ -3,6 +3,8 @@ import express, { Router, type NextFunction, type Request, type Response } from 
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { AuthenticationError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
+import { sql } from '../../db/index.js';
 import {
   buildWebEventRow,
   enqueueAnalyticsEvent,
@@ -83,7 +85,34 @@ export function resetRelayRateLimit(): void {
   rateWindows.clear();
 }
 
-function relayEvents(req: Request, res: Response): void {
+async function defaultBotLookup(ids: string[]): Promise<Set<string>> {
+  const rows = await sql<{ id: string }[]>`SELECT id::text FROM users WHERE id = ANY(${ids}::uuid[]) AND (is_ai OR is_seed)`;
+  return new Set(rows.map((r) => r.id));
+}
+let botLookup = defaultBotLookup;
+
+export function setRelayBotLookupForTests(fn: ((ids: string[]) => Promise<Set<string>>) | null): void {
+  botLookup = fn ?? defaultBotLookup;
+}
+
+/**
+ * Account ids among the rows' user ids (the cleaned distinct ids that are stored) that are bots or seed fillers. Bots never run a
+ * browser, so this only stops a client that sends a bot's id. Anonymous browser ids are UUID-shaped too and simply
+ * match nothing. A failed lookup keeps the batch: dropping every identified visitor's events on a database blip
+ * would cost real data.
+ */
+async function botUserIds(rows: { user_id: string | null }[]): Promise<Set<string>> {
+  const ids = [...new Set(rows.map((r) => r.user_id).filter((id): id is string => id !== null))];
+  if (ids.length === 0) return new Set();
+  try {
+    return await botLookup(ids);
+  } catch (error) {
+    logger.warn({ error }, 'Analytics relay: bot-account check failed; batch kept');
+    return new Set();
+  }
+}
+
+async function relayEvents(req: Request, res: Response): Promise<void> {
   const envelope = envelopeSchema.safeParse(req.body);
   if (!envelope.success) throw new ValidationError('Invalid analytics batch');
 
@@ -96,26 +125,29 @@ function relayEvents(req: Request, res: Response): void {
   const submitted = envelope.data.events;
   const granted = takeRelayBudget(clientKey, submitted.length);
   let dropped = submitted.length - granted;
-  const candidates: z.infer<typeof eventSchema>[] = [];
+  const rows: ReturnType<typeof buildWebEventRow>[] = [];
   for (const raw of submitted.slice(0, granted)) {
     const parsed = eventSchema.safeParse(raw);
     if (!parsed.success || !isFirstPartyEvent(parsed.data.event) || isServerOnlyEvent(parsed.data.event)) {
       dropped += 1;
       continue;
     }
-    candidates.push(parsed.data);
+    rows.push(buildWebEventRow(parsed.data, { receivedAt, country }));
   }
 
+  const bots = await botUserIds(rows);
   let accepted = 0;
-  for (const event of candidates) {
-    if (enqueueAnalyticsEvent(buildWebEventRow(event, { receivedAt, country }))) accepted += 1;
-    else dropped += 1;
+  for (const row of rows) {
+    if ((row.user_id !== null && bots.has(row.user_id)) || !enqueueAnalyticsEvent(row)) dropped += 1;
+    else accepted += 1;
   }
   res.status(202).json({ accepted, dropped });
 }
 
 const router = Router();
 
-router.post('/', relayAuth, express.json({ limit: '64kb' }), relayEvents);
+router.post('/', relayAuth, express.json({ limit: '64kb' }), (req, res, next) => {
+  relayEvents(req, res).catch(next);
+});
 
 export { router as analyticsRelayRoutes };

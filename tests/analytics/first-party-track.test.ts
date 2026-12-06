@@ -101,14 +101,12 @@ describe('trackEvent first-party mirror', () => {
     expect(firstParty.__test.peek()).toEqual([]);
   });
 
-  it('leaves user_id empty when the id is not a known user', async () => {
+  it('drops an account id with no users row (it may be a bot not committed yet); keeps anonymous ids', async () => {
     analytics.trackEvent('api_error', NO_ROW, { status: 500 });
     analytics.trackEvent('api_error', 'anon-web-id', { status: 500 });
     await settle();
-    expect(firstParty.__test.peek().map((r) => [r.distinct_id, r.user_id])).toEqual(expect.arrayContaining([
-      [NO_ROW, null], ['anon-web-id', null],
-    ]));
-    expect(firstParty.__test.peek()).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(firstParty.__test.peek().map((r) => [r.distinct_id, r.user_id])).toEqual([['anon-web-id', null]]);
   });
 
   it('uses the delivery uuid and occurrence time, falling back to a random id', async () => {

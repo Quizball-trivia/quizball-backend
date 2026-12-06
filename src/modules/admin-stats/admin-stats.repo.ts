@@ -547,6 +547,13 @@ export const adminPersonsRepo = {
     `;
   },
 
+  /** Bots and seed fillers have no journey: the person list never shows them, and neither does opening one by id. */
+  async isPerson(userId: string): Promise<boolean> {
+    const rows = await sql<{ ok: boolean }[]>`
+      SELECT true AS ok FROM users WHERE id = ${userId} AND NOT is_ai AND NOT is_seed`;
+    return rows.length > 0;
+  },
+
   /** A registered player's activity, newest first — the DB-truth "journey". */
   async registeredActivity(userId: string, limit: number): Promise<ActivityRow[]> {
     return sql<ActivityRow[]>`

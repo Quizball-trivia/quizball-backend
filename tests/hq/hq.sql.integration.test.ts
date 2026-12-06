@@ -1509,10 +1509,10 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
         await match('auction', 'auction', 4, [{ user: p, placement: 1 }, { user: bot, placement: 2 }, { user: bot2, placement: 3 }],
           { winner: p, seconds: 2 });
       }
-      // Auction rows without players: one completed without ended_at, one abandoned after 30 minutes, one dev match.
-      await match('auction', 'auction', 2, [], { seconds: null });
-      await match('auction', 'auction', 2, [], { status: 'abandoned', seconds: 1800 });
-      await match('auction', 'auction', 2, [], { dev: true });
+      // A veteran's Auction rows: one completed without ended_at, one abandoned after 30 minutes, one dev match.
+      await match('auction', 'auction', 2, [{ user: veteran }], { seconds: null });
+      await match('auction', 'auction', 2, [{ user: veteran }], { status: 'abandoned', seconds: 1800 });
+      await match('auction', 'auction', 2, [{ user: veteran }], { dev: true });
 
       // The report as it was before the breakdown (from its original migration), to compare the existing keys.
       const original = readFileSync(join(MIGRATIONS_DIR, '20261111190000_hq_growth_analyst.sql'), 'utf8');
@@ -1530,6 +1530,16 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
         else expect(r[key]).toEqual(before[key]);
       }
       expect(r.notes).toMatchObject(before.notes);
+
+      // Bot-only matches (burn-in history), bots signing up and rows with no seats are nobody's games: the report
+      // does not move.
+      const lateBot = await user('AR', { ai: true, daysOld: 1 });
+      await match('ranked', 'ranked_sim', 2, [{ user: bot }, { user: bot2 }], { winner: bot });
+      await match('ranked', 'ranked_sim', 9, [{ user: lateBot }, { user: bot2 }], { winner: lateBot });
+      await match('auction', 'auction', 3, [{ user: bot, placement: 1 }, { user: bot2, placement: 2 }], { winner: bot });
+      await match('auction', 'auction', 3, []);
+      const [{ r: withBots }] = await sql`SELECT hq.growth_report(7) AS r`;
+      expect({ ...withBots, generated_at: null }).toEqual({ ...r, generated_at: null });
       // The classic-match metric counts the BR guests as lost: only the five no-country guests came back (5 of 66).
       expect(r.first_game_comeback.find((g: any) => g.game === 'auction:auction'))
         .toEqual({ game: 'auction:auction', new_players: 66, came_back_next_day_pct: 8, first_match_abandoned_pct: 0 });
@@ -1627,11 +1637,37 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
     });
 
     it('health snapshot: aggregates only, against a week ago', async () => {
+      await sql`DELETE FROM public.match_players`;
       await sql`DELETE FROM public.matches`;
-      await sql`INSERT INTO public.matches (status, started_at) VALUES ('completed', now() - interval '5 minutes'), ('abandoned', now() - interval '10 minutes'), ('completed', now() - interval '7 days 10 minutes')`;
+      const [{ h: base }] = await sql`SELECT hq.health_snapshot() AS h`;
+      const [{ id: person }] = await sql`INSERT INTO public.users (nickname) VALUES ('t-health-person') RETURNING id`;
+      const [{ id: bot }] = await sql`INSERT INTO public.users (nickname, is_ai) VALUES ('t-health-bot', true) RETURNING id`;
+      const [{ id: bot2 }] = await sql`INSERT INTO public.users (nickname, is_ai) VALUES ('t-health-bot2', true) RETURNING id`;
+      const [{ id: seed }] = await sql`INSERT INTO public.users (nickname, is_seed, created_at)
+        VALUES ('t-health-seed', true, now() - interval '7 days 10 minutes') RETURNING id`;
+      const seated = async (status: string, ago: string, seats: string[]) => {
+        const [{ id }] = await sql`INSERT INTO public.matches (status, started_at) VALUES (${status}, now() - ${ago}::interval) RETURNING id`;
+        for (const user of seats) await sql`INSERT INTO public.match_players (match_id, user_id) VALUES (${id}, ${user})`;
+      };
+      await seated('completed', '5 minutes', [person, bot]);
+      await seated('abandoned', '10 minutes', [person]);
+      await seated('completed', '7 days 10 minutes', [person]);
+      // Bot-only matches (burn-in history) and matches with no seats never count, in either window.
+      await seated('completed', '6 minutes', [bot, bot2]);
+      await seated('abandoned', '11 minutes', [bot]);
+      await seated('completed', '7 days 12 minutes', [bot, bot2]);
+      await seated('completed', '7 minutes', [seed]);
+      await seated('completed', '8 minutes', []);
       const [{ h }] = await sql`SELECT hq.health_snapshot() AS h`;
-      expect(h).toMatchObject({ matches_30m: 2, matches_30m_week_ago: 1, matches_abandoned_60m: 1 });
+      expect(h).toMatchObject({ matches_30m: 2, matches_30m_week_ago: 1, matches_abandoned_60m: 1, matches_60m: 2 });
       expect(h.games).toMatchObject({ 'classic:?': [2, 1], grid: [0, 0] });
+      // Signups: people only, never a bot or a seed filler.
+      await sql`INSERT INTO public.users (nickname, is_ai, created_at) VALUES ('t-health-bot3', true, now() - interval '7 days 5 minutes')`;
+      const [{ h: hw }] = await sql`SELECT hq.health_snapshot() AS h`;
+      expect(hw.signups_60m - base.signups_60m).toBe(1);
+      expect(hw.signups_60m_week_ago - base.signups_60m_week_ago).toBe(0);
+      await sql`DELETE FROM public.match_players`;
+      await sql`DELETE FROM public.users WHERE nickname LIKE 't-health-%'`;
       await sql`INSERT INTO public.room_matches (started_at, game) VALUES (now() - interval '5 minutes', 'tenable'), (now() - interval '7 days 5 minutes', 'imposter')`;
       const [{ h: h2 }] = await sql`SELECT hq.health_snapshot() AS h`;
       expect(h2.games).toMatchObject({ 'rooms:tenable': [1, 0], 'rooms:imposter': [0, 1] });

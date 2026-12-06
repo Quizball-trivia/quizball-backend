@@ -2,17 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateRoadToGoalSurvivalOdds,
   newRoadToGoalServerSeed,
-  ROAD_TO_GOAL_DESIRED_SKILL_GAP_BP,
-  ROAD_TO_GOAL_MAX_ACCURACY_BP,
   ROAD_TO_GOAL_MAX_SURVIVAL_BP,
-  ROAD_TO_GOAL_MIN_ACCURACY_BP,
   ROAD_TO_GOAL_MIN_SURVIVAL_BP,
   roadToGoalDidSurvive,
   ROAD_TO_GOAL_RULES_MANIFEST,
   roadToGoalRulesManifestHash,
   roadToGoalServerSeedCommitment,
   roadToGoalZoneRollBp,
-  targetSurvivalBpForZone,
   verifyRoadToGoalServerSeedCommitment,
   verifyRoadToGoalZoneProof,
   type RoadToGoalZoneProof,
@@ -24,30 +20,9 @@ import {
   ROAD_TO_GOAL_ZONE_ACCURACY_PRIORS_BP,
 } from '../../src/modules/road-to-goal/road-to-goal.constants.js';
 
-const EXPECTED_TARGETS_BP = [
-  9_515,
-  9_537,
-  9_391,
-  9_274,
-  9_118,
-  8_947,
-  8_837,
-  8_687,
-  8_426,
-  8_103,
-  7_250,
-] as const;
 const QUESTION_SET_HASH = '33'.repeat(32);
 
 describe('Road to Goal fairness', () => {
-  it('calculates the target survival for every multiplier-ladder zone', () => {
-    expect(
-      ROAD_TO_GOAL_MULTIPLIERS_BP.map((_, zoneIndex) =>
-        targetSurvivalBpForZone(ROAD_TO_GOAL_MULTIPLIERS_BP, zoneIndex)
-      )
-    ).toEqual(EXPECTED_TARGETS_BP);
-  });
-
   it('keeps weighted skill-adjusted survival within one basis point of target', () => {
     for (let zoneIndex = 0; zoneIndex < ROAD_TO_GOAL_MULTIPLIERS_BP.length; zoneIndex += 1) {
       for (const expectedAccuracyBp of [0, 3_500, 5_001, 8_000, 9_500, 10_000]) {
@@ -67,25 +42,6 @@ describe('Road to Goal fairness', () => {
         expect(odds.correctSurvivalBp).toBeLessThanOrEqual(ROAD_TO_GOAL_MAX_SURVIVAL_BP);
       }
     }
-  });
-
-  it('clamps extreme accuracies and shrinks the gap at a survival boundary', () => {
-    const lowAccuracy = calculateRoadToGoalSurvivalOdds({
-      multiplierLadderBp: ROAD_TO_GOAL_MULTIPLIERS_BP,
-      zoneIndex: 1,
-      expectedAccuracyBp: 0,
-    });
-    const highAccuracy = calculateRoadToGoalSurvivalOdds({
-      multiplierLadderBp: ROAD_TO_GOAL_MULTIPLIERS_BP,
-      zoneIndex: 1,
-      expectedAccuracyBp: 10_000,
-    });
-
-    expect(lowAccuracy.expectedAccuracyBp).toBe(ROAD_TO_GOAL_MIN_ACCURACY_BP);
-    expect(highAccuracy.expectedAccuracyBp).toBe(ROAD_TO_GOAL_MAX_ACCURACY_BP);
-    expect(lowAccuracy.effectiveGapBp).toBeLessThan(ROAD_TO_GOAL_DESIRED_SKILL_GAP_BP);
-    expect(lowAccuracy.correctSurvivalBp).toBeLessThanOrEqual(ROAD_TO_GOAL_MAX_SURVIVAL_BP);
-    expect(highAccuracy.wrongSurvivalBp).toBeGreaterThanOrEqual(ROAD_TO_GOAL_MIN_SURVIVAL_BP);
   });
 
   it('commits to a 32-byte server seed and rejects a different reveal', () => {

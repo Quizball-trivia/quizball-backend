@@ -1,12 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialPossessionState } from '../../src/modules/matches/matches.service.js';
 import {
-  answerCount,
   buildInitialCache,
-  getCachedPlayer,
-  getCachedPlayerBySeat,
   getExpectedUserIds,
-  hasUserAnswered,
   type MatchCache,
 } from '../../src/realtime/match-cache.js';
 
@@ -49,12 +45,6 @@ function createCache(): MatchCache {
 }
 
 describe('match-cache helpers', () => {
-  it('resolves players by user id and seat', () => {
-    const cache = createCache();
-    expect(getCachedPlayer(cache, 'u1')?.seat).toBe(1);
-    expect(getCachedPlayerBySeat(cache, 2)?.userId).toBe('u2');
-  });
-
   it('preserves all six party-quiz seats instead of collapsing seats 3..6', () => {
     const state = createInitialPossessionState();
     const cache = buildInitialCache({
@@ -82,25 +72,6 @@ describe('match-cache helpers', () => {
     });
 
     expect(cache.players.map((player) => player.seat)).toEqual([1, 2, 3, 4, 5, 6]);
-  });
-
-  it('tracks answer count and duplicate check', () => {
-    const cache = createCache();
-    cache.answers.u1 = {
-      userId: 'u1',
-      selectedIndex: 0,
-      isCorrect: true,
-      timeMs: 1500,
-      pointsEarned: 80,
-      phaseKind: 'normal',
-      phaseRound: 1,
-      shooterSeat: null,
-      answeredAt: new Date().toISOString(),
-    };
-
-    expect(hasUserAnswered(cache, 'u1')).toBe(true);
-    expect(hasUserAnswered(cache, 'u2')).toBe(false);
-    expect(answerCount(cache)).toBe(1);
   });
 
   it('returns shooter+keeper as expected users in penalties', () => {

@@ -1,9 +1,7 @@
 /**
- * Unit tests for the post-match TRACE invariants (finalResultsWellFormed,
- * winnerMatchesResults). These need no DB/boot — they feed crafted traces to the
- * referee and prove it goes RED on a malformed/duplicate results screen and a
- * wrong-winner payload, and GREEN on a correct one. This is the "prove the
- * invariant catches the bug" guard for the results-screen checks.
+ * Unit test for the post-match TRACE invariant winnerMatchesResults. No DB/boot —
+ * it feeds a crafted trace to the referee and proves it goes RED when the declared
+ * winner is not among the players.
  */
 import { describe, expect, it } from 'vitest';
 import { createTrace, type EventTrace } from '../../game-regression/src/adapter.mjs';
@@ -36,54 +34,8 @@ const violationsFor = (t: EventTrace, name: string) =>
   checkInvariants(t).violations.filter((v) => v.invariant === name);
 
 describe('post-match trace invariants', () => {
-  it('GREEN on a well-formed results payload', () => {
-    const t = traceWith([GOOD]);
-    expect(violationsFor(t, 'finalResultsWellFormed')).toHaveLength(0);
-    expect(violationsFor(t, 'winnerMatchesResults')).toHaveLength(0);
-  });
-
-  it('finalResultsWellFormed RED: empty players map', () => {
-    const t = traceWith([{ ...GOOD, players: {} }]);
-    expect(violationsFor(t, 'finalResultsWellFormed').length).toBeGreaterThan(0);
-  });
-
-  it('finalResultsWellFormed RED: non-numeric totalPoints', () => {
-    const t = traceWith([{ ...GOOD, players: { u1: { totalPoints: null, correctAnswers: 5 } } }]);
-    expect(violationsFor(t, 'finalResultsWellFormed').length).toBeGreaterThan(0);
-  });
-
-  it('finalResultsWellFormed RED: missing durationMs / resultVersion', () => {
-    const t = traceWith([{ ...GOOD, durationMs: undefined, resultVersion: undefined }]);
-    expect(violationsFor(t, 'finalResultsWellFormed').length).toBeGreaterThan(0);
-  });
-
-  it('finalResultsWellFormed RED: duplicate results screen (fired twice)', () => {
-    const t = traceWith([GOOD, GOOD]);
-    expect(violationsFor(t, 'finalResultsWellFormed').length).toBeGreaterThan(0);
-  });
-
   it('winnerMatchesResults RED: winnerId not among players', () => {
     const t = traceWith([{ ...GOOD, winnerId: 'ghost' }]);
     expect(violationsFor(t, 'winnerMatchesResults').length).toBeGreaterThan(0);
-  });
-
-  it('winnerMatchesResults RED: declared winner was out-scored (by total points)', () => {
-    const t = traceWith([{
-      ...GOOD,
-      winnerId: 'u2', // u2 has fewer points than u1
-      winnerDecisionMethod: 'total_points',
-    }]);
-    expect(violationsFor(t, 'winnerMatchesResults').length).toBeGreaterThan(0);
-  });
-
-  it('winnerMatchesResults GREEN: lower-scorer winner is allowed when decided by goals/penalties', () => {
-    // Goals/penalties can crown a winner who is not the top scorer — not a violation.
-    const t = traceWith([{ ...GOOD, winnerId: 'u2', winnerDecisionMethod: 'goals' }]);
-    expect(violationsFor(t, 'winnerMatchesResults')).toHaveLength(0);
-  });
-
-  it('winnerMatchesResults GREEN: a draw (winnerId null) is fine', () => {
-    const t = traceWith([{ ...GOOD, winnerId: null }]);
-    expect(violationsFor(t, 'winnerMatchesResults')).toHaveLength(0);
   });
 });

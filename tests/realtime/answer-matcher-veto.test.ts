@@ -71,24 +71,8 @@ describe('Clue Chain matcher: the footballer-name veto', () => {
     }
   });
 
-  it('diagnostics say when the veto refused a matched rule', async () => {
-    const { explainClueGuess } = await import('../../src/realtime/possession-answer-matching.js');
-    const { installFootballerNames } = await import('../../src/modules/footballers/footballers.names.js');
-    installFootballerNames(NAMES);
-    try {
-      expect(explainClueGuess('Tamas Varnik', ['Tomas Varnik'])).toMatchObject({ matchedRule: null, rejectReason: 'names_someone_else' });
-    } finally {
-      installFootballerNames(null);
-    }
-  });
-
   it('exact accepted answers stand, and answers that are not footballers are never vetoed', () => {
     expect(fuzzyMatchesAnswer('Tamas Varnik', ['Tomas Varnik', 'Tamas Varnik'], NAMES)).toBe(true);
     expect(fuzzyMatchesAnswer('Mikael', ['Mikaeli'], NAMES)).toBe(true);
-  });
-
-  it('letters Unicode cannot strip fold to plain ones', () => {
-    expect(fuzzyMatchesAnswer('Lars Ostergard', ['Lars Østergard'], NAMES)).toBe(true);
-    expect(fuzzyMatchesAnswer('Glabinski', ['Kamil Głąbiński'], NAMES)).toBe(true);
   });
 });

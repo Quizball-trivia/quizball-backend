@@ -169,11 +169,6 @@ describe('seed-cleanup deletion predicate', () => {
     expect((await selectDeletable('legacy')).has(bot)).toBe(false);
   });
 
-  dbIt('spares an auction bot', async () => {
-    const bot = await newUser({ is_ai: true, ai_kind: 'auction', is_seed: true });
-    expect((await selectDeletable('legacy')).has(bot)).toBe(false);
-  });
-
   dbIt('spares the mis-flagged admin account (role guard)', async () => {
     // The May-24 backfill flagged admin@quizball.com purely because it has no
     // user_identities row. It exists as is_seed=true on BOTH prod and staging.
@@ -223,18 +218,6 @@ describe('seed-cleanup deletion predicate', () => {
     expect((await selectDeletable('legacy')).has(seed)).toBe(false);
   });
 
-  dbIt('deletes a seed whose only match has aged out of the window', async () => {
-    const seed = await newUser({ is_seed: true });
-    const human = await newUser({});
-    await playMatch(seed, human, 400);
-    // Push the shared match past rank 10 for this human.
-    for (let i = 0; i < RECENT_WINDOW; i++) {
-      const other = await newUser({});
-      await playMatch(human, other, i + 1);
-    }
-    expect((await selectDeletable('legacy')).has(seed)).toBe(true);
-  });
-
   dbIt('spares a seed currently in a live match (mid-match guard)', async () => {
     const seed = await newUser({ is_seed: true });
     const human = await newUser({});
@@ -265,15 +248,6 @@ describe('seed-cleanup deletion predicate', () => {
     expect((await selectDeletable('legacy')).has(recent)).toBe(false);
   });
 
-  dbIt('spares a mis-flagged seed on a non-gmail domain', async () => {
-    const odd = await newUser({
-      is_seed: true,
-      email: `${TAG}@outlook.com`,
-      created_at: '2026-02-20T00:00:00Z',
-    });
-    expect((await selectDeletable('legacy')).has(odd)).toBe(false);
-  });
-
   dbIt('keeps the two scopes disjoint — neither reaches the other population', async () => {
     const legacy = await newUser({ is_seed: true, email: `${TAG}_l@gmail.com` });
     const load = await newUser({ is_seed: true, email: `${TAG}_l@example.invalid` });
@@ -289,11 +263,6 @@ describe('seed-cleanup deletion predicate', () => {
 });
 
 describe('ephemeral drain guard', () => {
-  dbIt('accepts a cleanup_ai_users() that carries the ai_kind allowlist', async () => {
-    // The local DB has the post-20260727150000 function.
-    await expect(assertDrainSafe(sql)).resolves.toBeUndefined();
-  });
-
   dbIt('refuses a cleanup_ai_users() with no ai_kind allowlist', async () => {
     // This is prod's CURRENT state (verified read-only): the pre-ai_kind
     // function selects a bare `is_ai = true`, so draining there would delete

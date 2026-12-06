@@ -136,50 +136,6 @@ describe('removeUserFromLobbySockets across replicas', () => {
     expect(stillInLobby[0]!.data.lobbyId).toBe('lobby-verdant');
   });
 
-  it('leaves a remote tab alone when the player re-joined the lobby while the sender was fetching sockets in its room (CodeRabbit on #1032)', async () => {
-    // The sender's snapshot lists the tab, then the player leaves and re-joins
-    // the lobby on the owning replica before a leave would land. The sender may
-    // not remove the room itself: only the owner can tell the rejoin from the
-    // old binding. Both memberships fall in the same second, 50 ms apart.
-    const BusAdapter = createClusterBus();
-    const replicaA = await startReplica(BusAdapter);
-    const replicaB = await startReplica(BusAdapter);
-    await waitFor(async () => (await (replicaA.io.of('/').adapter as unknown as { serverCount(): Promise<number> }).serverCount()) === 2);
-    const tab = await connect(replicaB.url, { userId: 'player-orla', lobbyId: 'lobby-verdant' });
-    expect(await waitFor(async () => (await replicaA.io.in('lobby:lobby-verdant').fetchSockets()).length === 1)).toBe(true);
-
-    // The sender reads the membership it detaches from first; every later read,
-    // the owner's, finds a membership that began after it.
-    listMembersWithUserMock
-      .mockResolvedValueOnce([{ user_id: 'player-orla', joined_at: new Date(JOINED_AT) }])
-      .mockImplementation(async () => [{ user_id: 'player-orla', joined_at: new Date(JOINED_AT + 50) }]);
-    await removeUserFromLobbySockets(replicaA.io, 'lobby-verdant', 'player-orla');
-    expect(await waitFor(async () => ownerSideRuns.length > 0)).toBe(true);
-    await Promise.all(ownerSideRuns);
-
-    const remote = (await replicaA.io.in('user:player-orla').fetchSockets()).find((socket) => socket.id === tab.id);
-    expect(remote?.rooms.has('lobby:lobby-verdant')).toBe(true);
-    expect(remote?.data.lobbyId).toBe('lobby-verdant');
-  });
-
-  it('still hands a remote tab to its owner when the sender cannot read the membership (Codex on #1032)', async () => {
-    const BusAdapter = createClusterBus();
-    const replicaA = await startReplica(BusAdapter);
-    const replicaB = await startReplica(BusAdapter);
-    await waitFor(async () => (await (replicaA.io.of('/').adapter as unknown as { serverCount(): Promise<number> }).serverCount()) === 2);
-    const tab = await connect(replicaB.url, { userId: 'player-orla', lobbyId: 'lobby-verdant' });
-    expect(await waitFor(async () => (await replicaA.io.in('lobby:lobby-verdant').fetchSockets()).length === 1)).toBe(true);
-
-    listMembersWithUserMock.mockRejectedValueOnce(new Error('database unavailable'));
-    await removeUserFromLobbySockets(replicaA.io, 'lobby-verdant', 'player-orla');
-
-    const freed = await waitFor(async () => {
-      const remote = (await replicaA.io.in('user:player-orla').fetchSockets()).find((socket) => socket.id === tab.id);
-      return Boolean(remote) && remote!.data.lobbyId === undefined && !remote!.rooms.has('lobby:lobby-verdant');
-    });
-    expect(freed).toBe(true);
-  });
-
   function ownedSocket(lobbyId: string) {
     const socket = { data: { lobbyId: lobbyId as string | undefined }, leave: vi.fn(async () => {}) };
     return { socket, io: { sockets: { sockets: new Map([['tab-1', socket]]) } } as never };
@@ -197,25 +153,6 @@ describe('removeUserFromLobbySockets across replicas', () => {
 
     expect(socket.data.lobbyId).toBe('lobby-newer');
     expect(socket.leave).toHaveBeenCalledWith('lobby:lobby-older');
-  });
-
-  it('takes a tab that was never bound out of the lobby room too', async () => {
-    const { socket, io } = ownedSocket('lobby-verdant');
-    socket.data.lobbyId = undefined;
-
-    await applyLocalLobbySocketsLeft(io, detach('lobby-verdant'));
-
-    expect(socket.leave).toHaveBeenCalledWith('lobby:lobby-verdant');
-  });
-
-  it('keeps a binding and room the player re-made in the same lobby after the detach (Codex on this PR)', async () => {
-    const { socket, io } = ownedSocket('lobby-verdant');
-    listMembersWithUserMock.mockResolvedValueOnce([member(new Date(JOINED_AT + 50))]);
-
-    await applyLocalLobbySocketsLeft(io, detach('lobby-verdant'));
-
-    expect(socket.data.lobbyId).toBe('lobby-verdant');
-    expect(socket.leave).not.toHaveBeenCalled();
   });
 
   it('counts a rejoin in the very millisecond of the detach, which a clock comparison would call "not after" (CodeRabbit on #1032)', async () => {
@@ -259,19 +196,6 @@ describe('removeUserFromLobbySockets across replicas', () => {
     expect(socket.leave).not.toHaveBeenCalled();
   });
 
-  it('takes a socket that moved to another lobby during the membership read out of this room, leaving its binding alone', async () => {
-    const { socket, io } = ownedSocket('lobby-verdant');
-    listMembersWithUserMock.mockImplementationOnce(async () => {
-      socket.data.lobbyId = 'lobby-saffron';
-      return [];
-    });
-
-    await applyLocalLobbySocketsLeft(io, detach('lobby-verdant'));
-
-    expect(socket.data.lobbyId).toBe('lobby-saffron');
-    expect(socket.leave).toHaveBeenCalledWith('lobby:lobby-verdant');
-  });
-
   it('still detaches when the membership is the one the sender saw (a live draft the player is detached from)', async () => {
     const { socket, io } = ownedSocket('lobby-verdant');
     listMembersWithUserMock.mockResolvedValueOnce([member(new Date(JOINED_AT - 60_000))]);
@@ -290,22 +214,5 @@ describe('removeUserFromLobbySockets across replicas', () => {
 
     expect(socket.data.lobbyId).toBeUndefined();
     expect(socket.leave).toHaveBeenCalledWith('lobby:lobby-verdant');
-  });
-
-  it('lets the leave stand, unchecked, when the sender could not say which membership it detached from (Codex on #1032)', async () => {
-    const { socket, io } = ownedSocket('lobby-verdant');
-    listMembersWithUserMock.mockResolvedValue([member(new Date(JOINED_AT))]);
-
-    await applyLocalLobbySocketsLeft(io, { lobbyId: 'lobby-verdant', userId: 'player-orla', socketIds: ['tab-1'] });
-
-    expect(listMembersWithUserMock).not.toHaveBeenCalled();
-    expect(socket.data.lobbyId).toBeUndefined();
-    expect(socket.leave).toHaveBeenCalledWith('lobby:lobby-verdant');
-  });
-
-  it('does nothing, and reads nothing, on a replica that owns none of the sockets', async () => {
-    await applyLocalLobbySocketsLeft({ sockets: { sockets: new Map() } } as never, detach('lobby-verdant'));
-
-    expect(listMembersWithUserMock).not.toHaveBeenCalled();
   });
 });

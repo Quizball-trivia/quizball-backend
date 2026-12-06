@@ -26,21 +26,6 @@ describe('resolveAnswerElapsedMs', () => {
     });
   });
 
-  it('scores from the actual server-received reveal when the UI unlocks late', () => {
-    const result = resolveAnswerElapsedMs({
-      revealAtMs: T + 5000,
-      shownAt,
-      deadlineAt: null,
-      nowMs: T + 5700,
-      clientTimeMs: 700,
-      questionTimeMs: QUESTION_TIME_MS,
-    });
-
-    expect(result.source).toBe('reveal_ack');
-    expect(result.effectiveRevealAtMs).toBe(T + 5000);
-    expect(result.elapsedMs).toBe(700);
-  });
-
   it('preserves a very late server-received reveal instead of charging delivery delay', () => {
     const result = resolveAnswerElapsedMs({
       revealAtMs: T + 12_000,

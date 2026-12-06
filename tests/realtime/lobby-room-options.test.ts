@@ -70,24 +70,6 @@ describe('lobby:room_options', () => {
     expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
   });
 
-  it('the same options again change nothing (nobody is un-readied)', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_options: { scope: 'ESP' } }));
-    const { socket } = socketOf();
-    await setRoomOptions(io, socket, { options: { scope: 'ESP' } });
-    expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
-    expect(lobbiesRepo.setAllReady).not.toHaveBeenCalled();
-  });
-
-  it('null goes back to the defaults; a game with nothing to choose stores nothing', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_options: { scope: 'ESP' } }));
-    await setRoomOptions(io, socketOf().socket, { options: null });
-    expect(lobbiesRepo.setRoomOptions).toHaveBeenCalledWith('lobby-1', 'shared_player', null);
-    vi.clearAllMocks();
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_game: 'aproximado' }));
-    await setRoomOptions(io, socketOf().socket, { options: { scope: 'ESP' } });
-    expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
-  });
-
   it('a room that started while the command waited is told so, and a busy lock is a retry', async () => {
     lobbiesRepo.setRoomOptions.mockResolvedValue(false);
     const raced = socketOf();

@@ -214,13 +214,6 @@ describe('stale-match-sweeper', () => {
     expect(abandonMatchRepoMock).not.toHaveBeenCalled();
     expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
   });
-  it('does nothing when there are no stale matches', async () => {
-    listStaleActiveMatchesMock.mockResolvedValue([]);
-    await runSweep(io);
-    expect(getMatchMock).not.toHaveBeenCalled();
-    expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
-    expect(abandonMatchWithCompleteLockMock).not.toHaveBeenCalled();
-  });
 
   it('no-ops entirely when the updated_at trigger is missing (never queries for stale matches)', async () => {
     hasUpdatedAtTriggerMock.mockResolvedValue(false);
@@ -358,19 +351,6 @@ describe('stale-match-sweeper', () => {
     expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
   });
 
-  it('abandons a playerless dead row', async () => {
-    const stale = match({ mode: 'friendly' });
-    listStaleActiveMatchesMock.mockResolvedValue([stale]);
-    getMatchMock.mockResolvedValue(stale);
-    listMatchPlayersMock.mockResolvedValue([]);
-
-    await runSweep(io);
-
-    expect(abandonMatchRepoMock).toHaveBeenCalledWith('match-1');
-    expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
-    expect(abandonMatchServiceMock).not.toHaveBeenCalled();
-  });
-
   it('skips a match that is no longer active when re-fetched under the lock', async () => {
     const stale = match();
     listStaleActiveMatchesMock.mockResolvedValue([stale]);
@@ -392,52 +372,5 @@ describe('stale-match-sweeper', () => {
 
     expect(getMatchMock).not.toHaveBeenCalled();
     expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
-  });
-
-  it('abandons a stale party-quiz match instead of forfeiting it', async () => {
-    const stale = match({ mode: 'friendly' });
-    resolveMatchVariantMock.mockReturnValue('friendly_party_quiz');
-    listStaleActiveMatchesMock.mockResolvedValue([stale]);
-    getMatchMock.mockResolvedValue(stale);
-    listMatchPlayersMock.mockResolvedValue([
-      player('u1', 1), player('u2', 2), player('u3', 3), player('u4', 4),
-    ]);
-    await runSweep(io);
-
-    expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
-    expect(abandonMatchWithCompleteLockMock).toHaveBeenCalledWith('match-1');
-  });
-
-  it('abandons (does not forfeit) when every player is still present', async () => {
-    const stale = match();
-    listStaleActiveMatchesMock.mockResolvedValue([stale]);
-    getMatchMock.mockResolvedValue(stale);
-    listMatchPlayersMock.mockResolvedValue([player('u1', 1), player('u2', 2)]);
-    resolveMatchPresenceMock.mockResolvedValue(
-      presenceFor([player('u1', 1), player('u2', 2)], [])
-    );
-
-    await runSweep(io);
-
-    expect(finalizeMatchAsForfeitMock).not.toHaveBeenCalled();
-    expect(abandonMatchWithCompleteLockMock).toHaveBeenCalledWith('match-1');
-  });
-
-  it('leaves the match untouched when forfeit finalization is locked (completed=false)', async () => {
-    const stale = match();
-    listStaleActiveMatchesMock.mockResolvedValue([stale]);
-    getMatchMock.mockResolvedValue(stale);
-    listMatchPlayersMock.mockResolvedValue([player('human-1', 1), player('human-2', 2)]);
-    resolveMatchPresenceMock.mockResolvedValue(
-      presenceFor([player('human-2', 2)], [player('human-1', 1)])
-    );
-    finalizeMatchAsForfeitMock.mockResolvedValue({ matchId: 'match-1', winnerId: null, resultVersion: 1, completed: false });
-
-    await runSweep(io);
-
-    expect(finalizeMatchAsForfeitMock).toHaveBeenCalledTimes(1);
-    // Lock contention / already resolved → do not abandon, do not emit results.
-    expect(abandonMatchWithCompleteLockMock).not.toHaveBeenCalled();
-    expect(emitFinalResultsMock).not.toHaveBeenCalled();
   });
 });

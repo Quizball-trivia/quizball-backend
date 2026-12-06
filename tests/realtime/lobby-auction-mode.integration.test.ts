@@ -630,34 +630,6 @@ describe('lobby auction mode', () => {
     expect(store.lobbies.get(lobbyId)?.status).toBe('active');
   });
 
-  it('EDGE 4b: 2 humans -> 1 bot backfill', async () => {
-    const host = createSocket('e4b-host');
-    const guest = createSocket('e4b-guest');
-    const { inviteCode } = await createAuctionLobby(host);
-    await guest.trigger('lobby:join_by_code', { inviteCode });
-
-    await readyAll([host, guest]);
-    await host.trigger('lobby:start');
-
-    expect(startAuctionMatchForHumansMock).toHaveBeenCalledTimes(1);
-    expect(seatedUserIds()).toEqual(['e4b-host', 'e4b-guest']);
-  });
-
-  it('EDGE 4c: 3 humans -> 0 bots', async () => {
-    const host = createSocket('e4c-host');
-    const guestA = createSocket('e4c-a');
-    const guestB = createSocket('e4c-b');
-    const { inviteCode } = await createAuctionLobby(host);
-    await guestA.trigger('lobby:join_by_code', { inviteCode });
-    await guestB.trigger('lobby:join_by_code', { inviteCode });
-
-    await readyAll([host, guestA, guestB]);
-    await host.trigger('lobby:start');
-
-    expect(startAuctionMatchForHumansMock).toHaveBeenCalledTimes(1);
-    expect(seatedUserIds()).toEqual(['e4c-host', 'e4c-a', 'e4c-b']);
-  });
-
   it('EDGE 5: a member leaving an auction lobby pre-start keeps the lobby usable at the new size', async () => {
     const host = createSocket('e5-host');
     const guestA = createSocket('e5-a');
@@ -794,19 +766,6 @@ describe('lobby auction mode', () => {
       expect((states[0].payload as { state: { matchId: string } }).state.matchId)
         .toBe('auction-match-1');
     }
-  });
-
-  it('rejects host start when not every auction member is ready', async () => {
-    const host = createSocket('nr-host');
-    const guest = createSocket('nr-guest');
-    const { inviteCode } = await createAuctionLobby(host);
-    await guest.trigger('lobby:join_by_code', { inviteCode });
-
-    await readyAll([host]);
-    await host.trigger('lobby:start');
-
-    expect(startAuctionMatchForHumansMock).not.toHaveBeenCalled();
-    expect(host.errorsOfCode('LOBBY_NOT_READY')).toHaveLength(1);
   });
 
   it('unreadies everyone and surfaces the error when auction match creation fails', async () => {

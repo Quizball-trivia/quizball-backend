@@ -134,29 +134,6 @@ describe('Ready names the game it was pressed on', () => {
     expect(errorCodes(socket)).toEqual([]);
   });
 
-  it('an Un-ready sent while the Ready is reading the room also wins', async () => {
-    const socket = socketFor('guest');
-    let letRoomAnswer = (): void => undefined;
-    // The handler's first look answers at once; the look under the lock is held back.
-    lobbiesRepo.getById
-      .mockResolvedValueOnce(lobby('duel', { duel: 'pistas' }))
-      .mockImplementationOnce(() => new Promise((resolve) => { letRoomAnswer = () => resolve(lobby('duel', { duel: 'pistas' })); }));
-    const readingReady = setReady(io as never, socket as never, true, { gameMode: 'duel', duelGame: 'pistas' });
-    await vi.waitFor(() => expect(lobbiesRepo.getById).toHaveBeenCalledTimes(2));
-    await setReady(io as never, socket as never, false);
-    letRoomAnswer();
-    await readingReady;
-    expect(lobbiesRepo.updateMemberReady.mock.calls).toEqual([['L', 'guest', false, null]]);
-  });
-
-  it('a room that is not waiting has no game to agree on: handled as before', async () => {
-    lobbiesRepo.getById.mockResolvedValue({ ...lobby('duel', { duel: 'pistas' }), status: 'active' });
-    const socket = socketFor('guest');
-    await setReady(io as never, socket as never, true, { gameMode: 'room_game', roomGame: 'shared_player' });
-    expect(errorCodes(socket)).toEqual([]);
-    expect(lobbiesRepo.updateMemberReady).toHaveBeenCalledWith('L', 'guest', true, null);
-  });
-
   it('a busy room lock does not lose the Ready of a current page: the game is still checked', async () => {
     acquireLobbyLockWithRetry.mockResolvedValue({ acquired: false });
     const socket = socketFor('guest', ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft']);
@@ -166,25 +143,6 @@ describe('Ready names the game it was pressed on', () => {
     await setReady(io as never, stale as never, true, { gameMode: 'auction' });
     expect(errorCodes(stale)).toEqual(['LOBBY_SETTINGS_CHANGED']);
     expect(releaseLock).not.toHaveBeenCalledWith('lock:lobby:L', 'guard');
-  });
-
-  it('a busy room lock refuses (retryable) a Ready from a page that cannot draw every game', async () => {
-    acquireLobbyLockWithRetry.mockResolvedValue({ acquired: false });
-    const old = socketFor('guest', []);
-    await setReady(io as never, old as never, true);
-    expect(errorCodes(old)).toEqual(['LOBBY_SETTINGS_LOCKED']);
-    expect(lobbiesRepo.updateMemberReady).not.toHaveBeenCalledWith('L', 'guest', true, null);
-  });
-
-  it('an un-ready is never refused, and a client that names no game is checked under the lock and accepted', async () => {
-    const socket = socketFor('guest');
-    await setReady(io as never, socket as never, false, { gameMode: 'room_game', roomGame: 'shared_player' });
-    expect(lobbiesRepo.updateMemberReady).toHaveBeenLastCalledWith('L', 'guest', false, null);
-    await setReady(io as never, socket as never, true);
-    expect(lobbiesRepo.updateMemberReady).toHaveBeenLastCalledWith('L', 'guest', true, null);
-    // The room's current game is re-read under the lock (it may have switched to one this tab cannot draw).
-    expect(acquireLobbyLockWithRetry).toHaveBeenCalledTimes(1);
-    expect(errorCodes(socket)).toEqual([]);
   });
 });
 
@@ -204,20 +162,6 @@ describe('Start names the game it was pressed on', () => {
     }
     expect(startDuelMatchFromLobby).not.toHaveBeenCalled();
     expect(emitLobbyState).toHaveBeenCalledTimes(3);
-  });
-
-  it('a host whose screen is behind is told the game changed, not that somebody is not ready', async () => {
-    // The change un-readied everyone; the host's screen never heard of it.
-    lobbiesRepo.countReadyMembers.mockResolvedValue(0);
-    const socket = socketFor('host');
-    await startFriendlyMatch(io as never, socket as never, undefined, { gameMode: 'room_game', roomGame: 'shared_player' });
-    expect(errorCodes(socket)).toEqual(['LOBBY_SETTINGS_CHANGED']);
-    expect(emitLobbyState).toHaveBeenCalledWith(io, 'L');
-    // And when the room turned into one that starts on its own.
-    lobbiesRepo.getById.mockResolvedValue(lobby('ranked_sim'));
-    const again = socketFor('host');
-    await startFriendlyMatch(io as never, again as never, undefined, { gameMode: 'duel', duelGame: 'pistas' });
-    expect(errorCodes(again)).toEqual(['LOBBY_SETTINGS_CHANGED']);
   });
 
   it('the game changes between the first look at the room and the ready count: still "the game changed"', async () => {

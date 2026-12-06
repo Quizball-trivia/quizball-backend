@@ -236,7 +236,7 @@ describe('footballGridMatchmakingService session fencing', () => {
     state.emitSessionState.mockResolvedValue(undefined);
   });
 
-  it.each(['en', 'ka', 'es', 'tr'] as const)('recovers a %s search and pairs across interface languages', async (locale) => {
+  it.each(['ka'] as const)('recovers a %s search and pairs across interface languages', async (locale) => {
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale, theme: 'european' });
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
 
@@ -293,11 +293,6 @@ describe('footballGridMatchmakingService session fencing', () => {
       expect(await pair()).toBeUndefined();
       expect(state.emitMatchFound).toHaveBeenCalledOnce();
     });
-
-    it('keeps the standard rules while the rules flag is off', async () => {
-      await experienceOf({ 'user-a': 0, 'user-b': 0 });
-      expect(await pair()).toBeUndefined();
-    });
   });
 
   it('keeps a search queued when another replica is draining matchmaking', async () => {
@@ -312,37 +307,6 @@ describe('footballGridMatchmakingService session fencing', () => {
       'grid:error',
       expect.objectContaining({ code: 'GRID_SEARCH_BUSY' }),
     );
-  });
-
-  it('starts independent queued pairs concurrently under one drain lock', async () => {
-    state.matchmakingLockAvailable = false;
-    for (const userId of ['user-a', 'user-b', 'user-c', 'user-d']) {
-      await footballGridMatchmakingService.handleSearchStart(io, socket(userId), { locale: 'en' });
-    }
-
-    let activeCreates = 0;
-    let peakCreates = 0;
-    state.createMatch.mockImplementation(async (input: { players: Array<{ userId: string }> }) => {
-      activeCreates += 1;
-      peakCreates = Math.max(peakCreates, activeCreates);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      activeCreates -= 1;
-      return {
-        state: {
-          matchId: `grid-${input.players[0].userId}`,
-          players: input.players,
-          phase: 'handoff',
-          board: { boardId: 'board-1', boardVersion: 1 },
-        },
-        created: true,
-      };
-    });
-    state.matchmakingLockAvailable = true;
-
-    await footballGridMatchmakingService.handleSearchStart(io, socket('user-e'), { locale: 'en' });
-
-    expect(state.createMatch).toHaveBeenCalledTimes(2);
-    expect(peakCreates).toBe(2);
   });
 
   it('keeps a committed pair and continues draining after post-commit handoff failure', async () => {

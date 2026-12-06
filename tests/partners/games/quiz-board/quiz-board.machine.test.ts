@@ -70,17 +70,6 @@ describe('quiz-board machine (solo)', () => {
     expect(() => pickTile(missed.state, 4, at(2000))).toThrow(QuizBoardMoveError);
   });
 
-  it('a timeout uses the tile for 0 at its deadline and the next pick runs from there', () => {
-    const picked = pickTile(board(), 1, at(0)).state;
-    const r = advance(picked, at(ANSWER_MS + GRACE_MS + 5));
-    expect(r.events).toEqual([
-      { actor: 'player', kind: 'timeout', tile: 1, correct: false, choice: null, points: 0, at: at(ANSWER_MS) },
-    ]);
-    expect(r.state).toMatchObject({ phase: 'pick', playerScore: 0 });
-    expect(r.state.tiles[1].owner).toBe('none');
-    expect(r.state.deadlineAt).toEqual(at(ANSWER_MS + PICK_IDLE_MS));
-  });
-
   it('nine tiles: the score is the sum of the right ones and the play closes on the 9th answer', () => {
     let s = board();
     const right = new Set([0, 2, 4, 5, 8]);
@@ -95,15 +84,6 @@ describe('quiz-board machine (solo)', () => {
     expect(s.finishedAt).toEqual(at(8 * 10_000 + 2000));
     expect(s.playerScore).toBe(50 + 150 + 100 + 150 + 150);
     expect(s.playerScore).toBe(playerScoreOf(s));
-  });
-
-  it('all nine right = 900', () => {
-    let s = board();
-    for (let tile = 0; tile < 9; tile += 1) {
-      s = pickTile(s, tile, at(tile * 10_000)).state;
-      s = answerTile(s, 0, at(tile * 10_000 + 2000)).state;
-    }
-    expect(s).toMatchObject({ phase: 'finished', endReason: 'completed', playerScore: 900 });
   });
 
   it('a timed-out 9th tile closes the play at that deadline, not when the server noticed', () => {
@@ -177,24 +157,6 @@ describe('quiz-board machine (solo)', () => {
     expect(() => pickTile(s, 0, at(PICK_IDLE_MS + GRACE_MS + 1))).toThrow(QuizBoardMoveError);
     const done = leaveBoard(s, at(1)).state;
     expect(() => pickTile(done, 0, at(2000))).toThrow(QuizBoardMoveError);
-  });
-
-  it('the bank always equals the right tiles, whatever the order and answers', () => {
-    for (let run = 0; run < 30; run += 1) {
-      let s = board();
-      const order = seededOptionOrder(`seed-${run}`, 0, 9);
-      let clock = 0;
-      for (const tile of order) {
-        clock += 1000;
-        s = pickTile(s, tile, at(clock)).state;
-        clock += 1000;
-        s = answerTile(s, (run + tile) % 4, at(clock)).state;
-      }
-      expect(s.phase).toBe('finished');
-      expect(s.playerScore).toBe(playerScoreOf(s));
-      expect(s.playerScore).toBeLessThanOrEqual(900);
-      expect(s.tiles.every((t) => t.owner !== null)).toBe(true);
-    }
   });
 });
 

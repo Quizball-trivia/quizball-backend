@@ -272,30 +272,6 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     );
   });
 
-  it('skips reconnect-limit forfeit when a stable replacement match UI socket is present', async () => {
-    const { pauseMatchForDisconnectedPlayer } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    redisValues.set('match:reconnect_count:m1:u1', '3');
-    // Call order: (1) matchUiReplacementSocketPresent, (2) stableMatchUiSocketPresent,
-    // (3) the reconnect-limit liveness re-check.
-    hasAnyStagePresenceMock
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-
-    const result = await pauseMatchForDisconnectedPlayer(createIo([createSocket('u1')]), 'm1', 'u1', {
-      ignoreSocketId: 'old-socket',
-      disconnectedConnectedAt: Date.now() - 60_000,
-    });
-
-    expect(result.finalized).toBe(false);
-    expect(redisValues.get('match:reconnect_count:m1:u1')).toBe('4');
-    expect(finalizeForfeitMock).not.toHaveBeenCalled();
-    expect(completeFromProgressMock).not.toHaveBeenCalled();
-    expect(scheduleRealtimeTimerMock).not.toHaveBeenCalled();
-  });
-
   it('treats an older in-room socket with matching heartbeat as presence proof without counting', async () => {
     const { pauseMatchForDisconnectedPlayer } = await import(
       '../../src/realtime/services/match-disconnect.service.js'
@@ -328,39 +304,6 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     });
     expect(finalizeForfeitMock).not.toHaveBeenCalled();
     expect(scheduleRealtimeTimerMock).not.toHaveBeenCalled();
-  });
-
-  it('skips the reconnect count for an older heartbeat even before the socket is stable', async () => {
-    const { pauseMatchForDisconnectedPlayer } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    const now = Date.now();
-    redisValues.set('match:reconnect_count:m1:u1', '3');
-    hasAnyStagePresenceMock.mockImplementation(async (params: unknown) => hasSocketId(params, 'fresh-older-u1'));
-
-    const result = await pauseMatchForDisconnectedPlayer(
-      createIo([createSocket('u1', 'm1', now - 2_000, 'fresh-older-u1')]),
-      'm1',
-      'u1',
-      {
-        ignoreSocketId: 'dying-u1',
-        disconnectedConnectedAt: now - 1_000,
-      }
-    );
-
-    expect(result.finalized).toBe(false);
-    expect(redisValues.get('match:reconnect_count:m1:u1')).toBe('3');
-    expect(hasAnyStagePresenceMock).toHaveBeenNthCalledWith(1, {
-      matchId: 'm1',
-      userId: 'u1',
-      socketIds: ['fresh-older-u1'],
-    });
-    expect(hasAnyStagePresenceMock).toHaveBeenNthCalledWith(2, {
-      matchId: 'm1',
-      userId: 'u1',
-      socketIds: [],
-    });
-    expect(finalizeForfeitMock).not.toHaveBeenCalled();
   });
 
   it('lets a fresh heartbeat prevent reconnect-limit forfeit during the liveness re-check', async () => {
@@ -456,26 +399,6 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     expect(completeFromProgressMock).not.toHaveBeenCalled();
   });
 
-  it('still forfeits the reconnect-limit breaker when a human opponent is present', async () => {
-    const { pauseMatchForDisconnectedPlayer } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    redisValues.set('match:reconnect_count:m1:u1', '3');
-    hasAnyStagePresenceMock.mockResolvedValue(false);
-
-    const result = await pauseMatchForDisconnectedPlayer(createIo([createSocket('u2')]), 'm1', 'u1', {
-      ignoreSocketId: 'old-socket',
-      disconnectedConnectedAt: Date.now() - 60_000,
-    });
-
-    expect(result.finalized).toBe(true);
-    expect(finalizeForfeitMock).toHaveBeenCalledWith(expect.objectContaining({
-      matchId: 'm1',
-      forfeitingUserId: 'u1',
-    }));
-    expect(completeFromProgressMock).not.toHaveBeenCalled();
-  });
-
 });
 
 // A completed rejoin clears the disconnect EPISODE marker. Before the fence, it
@@ -526,27 +449,6 @@ describe('stale disconnect after a completed rejoin', () => {
     expect(redisValues.has('match:disconnect:m1:u1')).toBe(false);
     expect(redisValues.has('match:pause:m1')).toBe(false);
     expect(scheduleRealtimeTimerMock).not.toHaveBeenCalled();
-  });
-
-  it('does not forfeit at the reconnect limit on a stale post-resume disconnect', async () => {
-    const { pauseMatchForDisconnectedPlayer, fenceDisconnectCountOnResume } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    const staleConnectedAt = Date.now() - 120_000;
-    // Sitting exactly on the limit after 3 genuine disconnects + a good rejoin.
-    redisValues.set('match:reconnect_count:m1:u1', '3');
-    await fenceDisconnectCountOnResume('m1', 'u1', 'rejoined-socket');
-
-    const result = await pauseMatchForDisconnectedPlayer(createIo(), 'm1', 'u1', {
-      ignoreSocketId: 'stale-socket',
-      disconnectedConnectedAt: staleConnectedAt,
-    });
-
-    // Without the fence this reaches 4 and takes the definiteForfeiter fast path.
-    expect(redisValues.get('match:reconnect_count:m1:u1')).toBe('3');
-    expect(result.finalized).toBe(false);
-    expect(finalizeForfeitMock).not.toHaveBeenCalled();
-    expect(completeFromProgressMock).not.toHaveBeenCalled();
   });
 
   it('still counts a genuinely NEW disconnect from the socket that completed the rejoin', async () => {

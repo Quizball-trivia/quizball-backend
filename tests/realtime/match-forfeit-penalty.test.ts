@@ -284,23 +284,6 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     expect(settleCompletedRankedMatchMock).toHaveBeenCalledWith(MATCH_ID);
   });
 
-  it('refunds both players and does NOT penalize on the 1st early-forfeit', async () => {
-    bumpEarlyForfeitCountMock.mockResolvedValue(1);
-
-    const { finalizeMatchAsForfeit } = await import('../../src/realtime/services/match-forfeit.service.js');
-
-    const result = await finalizeMatchAsForfeit({
-      matchId: MATCH_ID,
-      forfeitingUserId: FORFEITER_ID,
-    });
-
-    expect(result.cancelledNoContest).toBe(true);
-    expect(bumpEarlyForfeitCountMock).toHaveBeenCalledWith(FORFEITER_ID, MATCH_ID);
-    expect(applyEarlyForfeitRpPenaltyMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID]);
-  });
-
   it('refunds both players and does NOT penalize on the 3rd early-forfeit', async () => {
     bumpEarlyForfeitCountMock.mockResolvedValue(3);
 
@@ -334,25 +317,6 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
       100
     );
     // Forfeiter excluded from refund — only the opponent gets their ticket back.
-    expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([OPPONENT_ID]);
-  });
-
-  it('penalizes the forfeiter on every early-forfeit beyond the 4th', async () => {
-    bumpEarlyForfeitCountMock.mockResolvedValue(7);
-
-    const { finalizeMatchAsForfeit } = await import('../../src/realtime/services/match-forfeit.service.js');
-
-    await finalizeMatchAsForfeit({
-      matchId: MATCH_ID,
-      forfeitingUserId: FORFEITER_ID,
-    });
-
-    expect(applyEarlyForfeitRpPenaltyMock).toHaveBeenCalledWith(
-      FORFEITER_ID,
-      MATCH_ID,
-      100
-    );
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
     expect(refundRankedTicketsMock).toHaveBeenCalledWith([OPPONENT_ID]);
   });

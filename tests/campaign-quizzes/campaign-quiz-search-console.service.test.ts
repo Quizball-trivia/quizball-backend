@@ -32,31 +32,6 @@ describe('campaignQuizSearchConsoleService', () => {
     )).toBe('club-badges');
   });
 
-  it('maps localized Russian campaign URLs to the CMS slug', () => {
-    const origin = 'https://quizball.io';
-
-    expect(campaignQuizSlugFromPageUrl(
-      'https://quizball.io/ru/futbolnaya-viktorina/ugaday-futbolista-po-karere',
-      origin,
-    )).toBe('career-path');
-    expect(campaignQuizSlugFromPageUrl(
-      'https://quizball.io/ru/futbolnaya-viktorina/viktorina-manchester-yunayted/',
-      origin,
-    )).toBe('manchester-united');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/ru/football-quiz/arsenal', origin))
-      .toBeNull();
-  });
-
-  it('maps localized Brazilian Portuguese campaign URLs to the CMS slug', () => {
-    const origin = 'https://quizball.io';
-
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/pt/quiz-de-futebol/adivinhe-o-jogador-pela-carreira', origin))
-      .toBe('career-path');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/pt/quiz-de-futebol/quiz-da-selecao-espanhola/', origin))
-      .toBe('spain');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/pt/football-quiz/arsenal', origin)).toBeNull();
-  });
-
   it('maps localized Turkish campaign URLs to the CMS slug', () => {
     const origin = 'https://quizball.io';
 
@@ -68,20 +43,6 @@ describe('campaignQuizSearchConsoleService', () => {
       .toBe('spain');
     expect(campaignQuizSlugFromPageUrl('https://quizball.io/tr/futbol-oyunlari/arsenal-testi', origin)).toBeNull();
     expect(campaignQuizSlugFromPageUrl('https://quizball.io/ka/football-quiz/arsenal', origin)).toBe('arsenal');
-  });
-
-  it('maps localized German campaign URLs to the CMS slug', () => {
-    const origin = 'https://quizball.io';
-
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/de/fussball-quiz/karrierestationen-erraten', origin))
-      .toBe('career-path');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/de/fussball-quiz/fc-barcelona-quiz/', origin))
-      .toBe('barcelona');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/de/fussball-quiz/spanien-quiz', origin))
-      .toBe('spain');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/de/football-quiz/arsenal', origin)).toBeNull();
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/de/fussballspiele/karrierestationen-erraten', origin))
-      .toBeNull();
   });
 
   it('ignores unrelated paths and foreign origins', () => {

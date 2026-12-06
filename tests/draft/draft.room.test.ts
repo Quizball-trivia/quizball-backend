@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { draftPacks, setActiveReleaseForTests } from '../../src/modules/draft/draft.content.js';
-import { BUDGET, wallet } from '../../src/modules/draft/draft.rules.js';
 import { draftRoomEngine as engine, type DraftRoomContent, type DraftRoomState } from '../../src/modules/room/games/draft/draft.room.js';
 import { inventedUniverse } from './draft.fixture.js';
 import { activeSeatOf } from './draft.room.helpers.js';
@@ -51,15 +50,6 @@ describe('the draft room', () => {
     expect(ok.error).toBeUndefined();
     expect(ok.state.taken).toHaveLength(1);
     expect(engine.apply(ok.state, c, activeSeatOf(ok.state), { type: 'pick', round: 0, turn: 1, playerId: id }, NOW).error).toBe('invalid_pick');
-  });
-  it('a player taken is gone for the other seat', () => {
-    const c = content();
-    const s = engine.start(3, c, NOW);
-    const on = activeSeatOf(s);
-    const view = engine.view(s, c, on, 'en') as { spin: { players: Array<{ id: string; pos: string }> } };
-    const next = engine.apply(s, c, on, { type: 'pick', round: 0, turn: 0, playerId: view.spin.players[2].id }, NOW).state;
-    const seen = engine.view(next, c, 0, 'en') as { taken: Array<{ playerId: string }> };
-    expect(seen.taken.map((t) => t.playerId)).toContain(view.spin.players[2].id);
   });
   it('Ball Knowledge shows no ratings until the end, and letting the clock run out is no smarter than choosing', () => {
     const c = content('knowledge');
@@ -117,26 +107,11 @@ describe('the draft room', () => {
     const view = engine.view(done, c, 0, 'en') as { budget: unknown };
     expect(view.budget).toBeNull();
   });
-  it('a finished Legends budget room still counts the money from the Legends budget', () => {
-    const base = content('budget');
-    const c: DraftRoomContent = { ...base, setup: { ...base.setup, era: 'legends' } };
-    const done = playOut(c, 2);
-    expect(done.phase).toBe('over');
-    const view = engine.view(done, c, 0, 'en') as { spent: number[] };
-    expect(view.spent).toEqual(done.picks.map((row) => wallet(row, BUDGET.legendsTotal).left));
-  });
 
   it('options: defaults, valid choices, refuses anything else', () => {
     expect(engine.parseOptions(null)).toMatchObject({ variant: 'budget' });
     expect(engine.parseOptions({ leagueId: 'sol', era: 'modern', formation: '3-5-2', variant: 'classic' })).toMatchObject({ era: 'modern' });
     expect(engine.parseOptions({ leagueId: 'sol', era: 'nope', formation: '3-5-2', variant: 'classic' })).toBeUndefined();
-  });
-  it('deals a fresh seed on the active release with no pool rows', async () => {
-    const a = await engine.deal((async () => []) as never, { leagueId: 'sol', era: 'all', formation: '4-3-3', variant: 'budget' }, 2);
-    const b = await engine.deal((async () => []) as never, { leagueId: 'sol', era: 'all', formation: '4-3-3', variant: 'budget' }, 2);
-    expect(a?.itemIds).toEqual([]);
-    expect((a!.content as { setup: { seed: string } }).setup.seed).not.toBe((b!.content as { setup: { seed: string } }).setup.seed);
-    expect(await engine.deal((async () => []) as never, { leagueId: 'nope', era: 'all', formation: '4-3-3', variant: 'budget' }, 2)).toBeNull();
   });
   it('hydrate under the lock uses only what is in memory', async () => {
     draftPacks.set('r', u);

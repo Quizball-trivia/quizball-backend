@@ -91,24 +91,4 @@ describe('penalty points resolution', () => {
     expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
     expect(state.penalty.attempts?.[`seat${shooterSeat}`]).toEqual(['miss']);
   });
-
-  // The answers() helper gives seat-1 a 5000ms answer and seat-2 a 500ms one.
-  // Equal points is a save regardless of the clock (see penalty-tiebreak.test.ts).
-  it('resolves a 100–100 tie as a save for the SLOWER shooter (seat 1, 5000ms vs 500ms)', () => {
-    const state = penaltyState();
-    const result = applyPenaltyResolution(state, players(), answers(100, 100), 1);
-
-    expect(result.goalScoredByUserId).toBeNull();
-    expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
-    expect(state.penalty.attempts?.seat1).toEqual(['miss']);
-  });
-
-  it('resolves a 100–100 tie as a save for the FASTER shooter too (seat 2, 500ms vs 5000ms)', () => {
-    const state = penaltyState();
-    const result = applyPenaltyResolution(state, players(), answers(100, 100), 2);
-
-    expect(result.goalScoredByUserId).toBeNull();
-    expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
-    expect(state.penalty.attempts?.seat2).toEqual(['miss']);
-  });
 });

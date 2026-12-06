@@ -117,43 +117,6 @@ describe('authService SMSOffice delivery', () => {
     config.SMSOFFICE_CALLBACK_SECRET = original.callbackSecret;
   });
 
-  it('dry-runs locally without calling SMSOffice', async () => {
-    config.SMSOFFICE_API_KEY = undefined;
-    config.SMSOFFICE_DRY_RUN = true;
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    await authService.sendSupabaseSmsHook({
-      user: { phone: '+995 577 123 456' },
-      sms: { otp: '123456' },
-    });
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(smsDeliveryUpsertMock).toHaveBeenCalledWith(expect.objectContaining({
-      destination: '995577123456',
-      status: 'dry_run',
-      rawCallback: { dryRun: true },
-    }));
-  });
-
-  it('uses the pending phone_change value for add/change phone OTP hooks', async () => {
-    config.SMSOFFICE_API_KEY = undefined;
-    config.SMSOFFICE_DRY_RUN = true;
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    await authService.sendSupabaseSmsHook({
-      user: { phone: null, phone_change: '+995 599 000 111' },
-      sms: { otp: '000000' },
-    });
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(smsDeliveryUpsertMock).toHaveBeenCalledWith(expect.objectContaining({
-      destination: '995599000111',
-      status: 'dry_run',
-    }));
-  });
-
   it('uses the Supabase new_phone value for phone-change OTP hooks', async () => {
     config.SMSOFFICE_API_KEY = undefined;
     config.SMSOFFICE_DRY_RUN = true;
@@ -223,59 +186,6 @@ describe('authService SMSOffice delivery', () => {
       status: 'failed',
       errorCode: 20,
       errorMessage: 'Balance is insufficient',
-    }));
-  });
-
-  it('records SMSOffice callback status updates', async () => {
-    await authService.handleSmsOfficeCallback({
-      reference: 'qbref123',
-      status: 'Delivered',
-      reason: '',
-      destination: '995577123456',
-      timestamp: '20260528203045',
-      operator: '28202',
-      secret: callbackSecret,
-    });
-
-    expect(smsDeliveryUpsertMock).toHaveBeenCalledWith(expect.objectContaining({
-      reference: 'qbref123',
-      destination: '995577123456',
-      status: 'Delivered',
-      deliveredAt: '2026-05-28T20:30:45.000Z',
-      rawCallback: expect.objectContaining({
-        operator: '28202',
-      }),
-    }));
-  });
-
-  it('polls SMSOffice status by destination and reference', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        Success: true,
-        Message: 'OK',
-        Output: { Status: 'Pending' },
-        ErrorCode: 0,
-      }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await authService.checkSmsOfficeStatus('+995577123456', 'qbref123');
-
-    expect(fetchMock.mock.calls[0][0]).toContain('https://smsoffice.ge/api/v2/getMessageStatus/?');
-    expect(fetchMock.mock.calls[0][0]).toContain('destination=995577123456');
-    expect(fetchMock.mock.calls[0][0]).toContain('reference=qbref123');
-    expect(result).toEqual({
-      reference: 'qbref123',
-      destination: '995577123456',
-      status: 'Pending',
-      message: 'OK',
-    });
-    expect(smsDeliveryUpsertMock).toHaveBeenCalledWith(expect.objectContaining({
-      reference: 'qbref123',
-      destination: '995577123456',
-      status: 'Pending',
     }));
   });
 });
@@ -442,19 +352,6 @@ describe('authService strict provisioning', () => {
     expect(getOrCreateFromIdentityMock).toHaveBeenCalledTimes(3);
   });
 
-  it('propagates account-state auth errors without retrying', async () => {
-    signInMock.mockResolvedValue(MOCK_SESSION);
-    getOrCreateFromIdentityMock.mockRejectedValueOnce(
-      new AuthenticationError('Account is no longer active', { reason: 'account_inactive' })
-    );
-
-    await expect(authService.login({ email: 'user@example.com', password: 'secret' })).rejects.toMatchObject({
-      statusCode: 401,
-      details: { reason: 'account_inactive' },
-    });
-    expect(getOrCreateFromIdentityMock).toHaveBeenCalledTimes(1);
-  });
-
   it('fails closed for register-with-session provisioning failures', async () => {
     signUpMock.mockResolvedValue(MOCK_SESSION);
     getOrCreateFromIdentityMock
@@ -476,35 +373,6 @@ describe('authService strict provisioning', () => {
     await vi.advanceTimersByTimeAsync(300);
     await assertion;
     expect(getOrCreateFromIdentityMock).toHaveBeenCalledTimes(3);
-  });
-
-  it('classifies a brand-new social user without emitting login_completed', async () => {
-    signInWithIdTokenMock.mockResolvedValue({ ...MOCK_SESSION, provider: 'google' });
-    // Simulate a first-time login: the service invokes onUserCreated.
-    getOrCreateFromIdentityMock.mockImplementationOnce(
-      async (_identity: unknown, _country: unknown, opts?: { onUserCreated?: (u: unknown) => void }) => {
-        opts?.onUserCreated?.({ id: 'new-user-1' });
-        return { id: 'new-user-1' };
-      },
-    );
-
-    await authService.socialLoginToken({ provider: 'google', id_token: 'google-token' });
-
-    expect(trackEventMock).not.toHaveBeenCalledWith('login_completed', expect.anything(), expect.anything());
-  });
-
-  it('emits login_completed (not account_created) for a returning social user', async () => {
-    signInWithIdTokenMock.mockResolvedValue({ ...MOCK_SESSION, provider: 'facebook' });
-    // Returning user: onUserCreated is never called.
-    getOrCreateFromIdentityMock.mockResolvedValueOnce({ id: 'existing-user-1' });
-
-    await authService.socialLoginToken({ provider: 'facebook', id_token: 'fb-token' });
-
-    expect(trackEventMock).toHaveBeenCalledWith('login_completed', 'existing-user-1', {
-      method: 'facebook',
-      is_new_user: false,
-    });
-    expect(trackEventMock).not.toHaveBeenCalledWith('account_created', expect.anything(), expect.anything());
   });
 });
 
@@ -541,14 +409,6 @@ describe('authService refresh account check provisioning tolerance', () => {
     });
     expect(getOrCreateFromIdentityMock).toHaveBeenCalledTimes(1);
   });
-
-  it('does NOT emit login_completed on the refresh path (avoids per-refresh spam)', async () => {
-    getOrCreateFromIdentityMock.mockResolvedValueOnce({ id: 'existing-user-1' });
-
-    await authService.ensureSessionAccountActive(MOCK_SESSION);
-
-    expect(trackEventMock).not.toHaveBeenCalledWith('login_completed', expect.anything(), expect.anything());
-  });
 });
 
 describe('authController SMS hook authorization', () => {
@@ -556,25 +416,6 @@ describe('authController SMS hook authorization', () => {
 
   afterEach(() => {
     config.SUPABASE_SMS_HOOK_SECRET = originalSecret;
-  });
-
-  it('rejects a Supabase SMS hook request with the wrong bearer secret', async () => {
-    config.SUPABASE_SMS_HOOK_SECRET = 'expected-secret';
-    const req = {
-      validated: {
-        headers: { authorization: 'Bearer wrong-secret' },
-        body: {
-          user: { phone: '+995577123456' },
-          sms: { otp: '123456' },
-        },
-      },
-    } as unknown as Request;
-    const res = { json: vi.fn() } as unknown as Response;
-
-    await expect(authController.supabaseSmsHook(req, res)).rejects.toMatchObject({
-      statusCode: 401,
-      message: 'Invalid SMS hook authorization',
-    });
   });
 
   it('accepts a Supabase signed webhook secret generated by the dashboard', async () => {

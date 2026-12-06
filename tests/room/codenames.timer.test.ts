@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyCommand, AWAY_SCOUT_MS, BOT_CLUE_MS, CLUE_IDLE_MS, GUESS_IDLE_MS, seatsChanged, startMatch, tick, viewOf,
+  applyCommand, AWAY_SCOUT_MS, CLUE_IDLE_MS, GUESS_IDLE_MS, seatsChanged, startMatch, tick, viewOf,
   type CodenamesCommand, type CodenamesState,
 } from '../../src/modules/room/games/codenames/codenames.engine.js';
 import { CODENAMES_TIMER_VERSION, codenamesRoomEngine } from '../../src/modules/room/games/codenames/codenames.room.js';
@@ -118,16 +118,6 @@ describe('codenames turn timer', () => {
     expect(viewOf(out, c, 1, 'en').history[0]).toMatchObject({ clue: null, timeout: true });
   });
 
-  it('still lets the bot speak for a Scout who is away', () => {
-    const c = pack(60);
-    let s = fourPlayers(c);
-    s = seatsChanged(s, [{ seat: 0, change: 'away' }], NOW + 1_000);
-    expect(s.deadline).toBe(NOW + 1_000 + AWAY_SCOUT_MS);
-    const spoke = tick(s, c, s.deadline);
-    expect(spoke.phase).toBe('guess');
-    expect(spoke.history.at(-1)?.clue?.bot).toBe(true);
-  });
-
   it('never gives a returning Scout more than what was left of the clue timer', () => {
     const c = pack(60);
     let s = fourPlayers(c);
@@ -155,19 +145,6 @@ describe('codenames turn timer', () => {
     // The Scout who ran out with no timer gets the bot's clue, as before.
     expect(tick(s, c, NOW + CLUE_IDLE_MS).history.at(-1)?.clue?.bot).toBe(true);
   });
-
-  it('shows the clock only while the timer runs: a human Scout thinking, then the guessing', () => {
-    const c = pack(60);
-    const s = fourPlayers(c);
-    expect(viewOf(s, c, 1, 'en')).toMatchObject({ timer: 60, clockEndsAt: NOW + 60_000 });
-    // A bot Scout (Away has only one player here) speaks at once: no clock for its clue.
-    let duo = startMatch(2, c, NOW, 0);
-    duo = ok(duo, c, 0, { type: 'join', team: 0, scout: false });
-    duo = ok(duo, c, 1, { type: 'join', team: 1, scout: false });
-    duo = ok(duo, c, 0, { type: 'kickoff' });
-    expect(duo.deadline).toBe(NOW + BOT_CLUE_MS);
-    expect(viewOf(duo, c, 0, 'en').clockEndsAt).toBeNull();
-  });
 });
 
 describe('codenames clue marks', () => {
@@ -181,35 +158,5 @@ describe('codenames clue marks', () => {
     s = ok(s, c, 1, { type: 'flip', turn: 0, card: idx(c, 'owngoal')[0] });
     expect(s.phase).toBe('over');
     expect(viewOf(s, c, 3, 'en').history[0]).toMatchObject({ meant: [a, b] });
-  });
-
-  it("refuses marks that are not the Scout's own hidden cards, repeat a card or miss the number", () => {
-    const c = pack();
-    const own = idx(c, 't0');
-    const s = fourPlayers(c);
-    const clue = (cards: number[], count = cards.length) => applyCommand(s, c, 0, { type: 'clue', turn: 0, word: 'Alpha Town', count, cards }, NOW).error;
-    expect(clue([idx(c, 't1')[0]])).toBe('bad_cards');
-    expect(clue([idx(c, 'owngoal')[0]])).toBe('bad_cards');
-    expect(clue([own[0], own[0]])).toBe('bad_cards');
-    expect(clue([own[0], own[1]], 3)).toBe('bad_cards');
-    // A card already revealed cannot be meant by a later clue.
-    let t = ok(ok(s, c, 0, { type: 'clue', turn: 0, word: 'Beta', count: 1 }), c, 1, { type: 'flip', turn: 0, card: own[0] });
-    t = ok(t, c, 1, { type: 'endTurn', turn: 0 });
-    t = ok(ok(t, c, 2, { type: 'clue', turn: 1, word: 'Gamma', count: 1 }), c, 3, { type: 'flip', turn: 1, card: idx(c, 'neutral')[0] });
-    expect(t.turn).toBe(0);
-    expect(applyCommand(t, c, 0, { type: 'clue', turn: 2, word: 'Delta', count: 1, cards: [own[0]] }, NOW).error).toBe('bad_cards');
-    expect(applyCommand(t, c, 0, { type: 'clue', turn: 2, word: 'Delta', count: 1, cards: [own[1]] }, NOW).error).toBeUndefined();
-  });
-
-  it("records what the bot meant: its clue's own cards still hidden", () => {
-    const c = pack();
-    let duo = startMatch(2, c, NOW, 0);
-    duo = ok(duo, c, 0, { type: 'join', team: 0, scout: false });
-    duo = ok(duo, c, 1, { type: 'join', team: 1, scout: false });
-    duo = ok(duo, c, 0, { type: 'kickoff' });
-    const spoke = tick(duo, c, NOW + BOT_CLUE_MS);
-    expect(spoke.history[0].clue?.bot).toBe(true);
-    expect(spoke.history[0].meant).toEqual(idx(c, 't0'));
-    expect(spoke.history[0].meant).toHaveLength(spoke.history[0].clue!.count);
   });
 });

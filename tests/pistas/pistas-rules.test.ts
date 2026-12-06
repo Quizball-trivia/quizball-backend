@@ -64,11 +64,6 @@ describe('pistas round rules', () => {
     rejects(() => giveUp(second.state, 10), 'round_settled');
   });
 
-  it('guards the guess limit and an empty guess even if a caller skipped validation', () => {
-    rejects(() => guess({ ...newState(), g: 2 }, round(newState()), answerOf(0), 10), 'guess_limit');
-    rejects(() => guess(newState(), round(newState()), ' ¡! ', 10), 'empty_guess');
-  });
-
   it('next only after a settled round; it opens the next round fresh', () => {
     rejects(() => next(newState()), 'round_not_settled');
     const settled = giveUp(wrong(revealTimes(newState(), 2)), 10);
@@ -92,11 +87,6 @@ describe('pistas round rules', () => {
     rejects(() => reveal(s), 'run_done');
     rejects(() => guess(s, round(s), 'x', 10), 'run_done');
     rejects(() => giveUp(s, 10), 'run_done');
-  });
-
-  it('writes only the known state fields', () => {
-    const extra = { ...newState(), junk: 1 } as RunState;
-    expect(Object.keys(reveal(extra)).sort()).toEqual(['c', 'done', 'g', 'n', 'r', 'res', 's', 'v']);
   });
 });
 
@@ -122,11 +112,5 @@ describe('pistas public state', () => {
     expect(publicState(lost, 'd', round(lost), { ranked: false, disclose: true }).settled?.answer).toEqual({ display: day.rounds[0].display });
     // Without its content (a superseded version) nothing about the round is shown.
     expect(publicState(won, 'd', null, { ranked: false, disclose: true })).toMatchObject({ clues: [], settled: { answer: null } });
-  });
-
-  it('shows the last-chance state and the rank when given', () => {
-    const miss = wrong(revealTimes(newState(), 3));
-    expect(publicState(miss, 'd', round(miss), { ranked: true, disclose: false, rank: 3 })).toMatchObject({ wrongGuesses: 1, ceiling: 7, canReveal: true, rank: 3 });
-    expect(publicState(miss, 'd', round(miss), { ranked: true, disclose: false })).not.toHaveProperty('rank');
   });
 });

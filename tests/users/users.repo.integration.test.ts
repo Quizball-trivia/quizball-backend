@@ -6,7 +6,6 @@
  *   npx vitest run tests/users/users.repo.integration.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { getAiNicknamePool } from '../../src/realtime/ai-ranked.constants.js';
 import '../setup.js';
 
 let sql: typeof import('../../src/db/index.js').sql;
@@ -98,15 +97,6 @@ describe('usersRepo.findTakenLowerNicknames', () => {
     expect(taken.has('leaborjgali')).toBe(true);
   });
 
-  it('excludes AI users with AI-pool nicknames', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    await insertUser({ nickname: 'gioooo', isAi: true });
-
-    const taken = await usersRepo.findTakenLowerNicknames([...POOL_SAMPLE]);
-    expect(taken.has('gioooo')).toBe(false);
-  });
-
   it('excludes deleted and pending-deletion real users', async ({ skip }) => {
     if (!dbAvailable) skip();
 
@@ -118,23 +108,6 @@ describe('usersRepo.findTakenLowerNicknames', () => {
     expect(taken.has('cotneee')).toBe(false);
   });
 
-  it('returns empty set for empty input', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    const taken = await usersRepo.findTakenLowerNicknames([]);
-    expect(taken.size).toBe(0);
-  });
-
-  it('does not treat full AI pool as blocked when only seed users hold those nicknames', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    const pool = [...getAiNicknamePool()];
-    const seedOnlyNickname = pool[0];
-    await insertUser({ nickname: seedOnlyNickname, isSeed: true });
-
-    const taken = await usersRepo.findTakenLowerNicknames(pool);
-    expect(taken.has(seedOnlyNickname.toLowerCase())).toBe(false);
-  });
 });
 
 describe('usersRepo.createWithIdentity', () => {

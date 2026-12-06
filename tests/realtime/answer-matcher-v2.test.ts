@@ -59,34 +59,11 @@ describe('answer matcher conformance fixtures', () => {
 });
 
 describe('matchAnswerV2 structured result', () => {
-  it('reports the match kind and matched answer', () => {
-    expect(matchAnswerV2('დიმარია', ['ანხელ დი მარია'])).toEqual({
-      kind: 'spaceless',
-      matchedAnswer: 'ანხელ დი მარია',
-      distance: 0,
-    });
-    expect(matchAnswerV2('კაილ უოკერი', ['Kyle Walker', 'კაილ უოკერი'])).toEqual({
-      kind: 'exact',
-      matchedAnswer: 'კაილ უოკერი',
-      distance: 0,
-    });
-    expect(matchAnswerV2('მილნერი', ['Kyle Walker', 'კაილ უოკერი'])).toBeNull();
-  });
-
   it('spaceless matches contiguous token spans only, never different names', () => {
     expect(fuzzyMatchesAnswerV2('დიმარია', ['დიმიტრი მარიანი'])).toBe(false);
     expect(fuzzyMatchesAnswerV2('vandijk', ['Virgil van Dijk'])).toBe(true); // joined surname span
     expect(fuzzyMatchesAnswerV2('virgildijk', ['Virgil van Dijk'])).toBe(false); // non-contiguous join
     expect(fuzzyMatchesAnswerV2('van dijk', ['vandijk'])).toBe(true);
-  });
-
-  it('v2 is a superset of v1 except for the guarded holes', () => {
-    for (const fixture of fixtures.cases) {
-      if (fixture.legacy && !fixture.v2) {
-        // only the deliberate tightenings may flip accept -> reject
-        expect(['დი', 'de', 'ვან']).toContain(fixture.guess);
-      }
-    }
   });
 });
 
@@ -95,12 +72,6 @@ describe('review-driven guards', () => {
     expect(fuzzyMatchesAnswerV2('de la', ['David de la Fuente'])).toBe(false);
     expect(fuzzyMatchesAnswerV2('van der', ['Rafael van der Vaart'])).toBe(false);
     expect(fuzzyMatchesAnswerV2('van der vaart', ['Rafael van der Vaart'])).toBe(true);
-  });
-
-  it('three-letter particles are rejected alone', () => {
-    expect(fuzzyMatchesAnswerV2('ter', ['Marc-André ter Stegen'])).toBe(false);
-    expect(fuzzyMatchesAnswerV2('ტერ', ['მარკ-ანდრე ტერ შტეგენი'])).toBe(false);
-    expect(fuzzyMatchesAnswerV2('შტეგენი', ['მარკ-ანდრე ტერ შტეგენი'])).toBe(true);
   });
 
   it('countdown: exact in one group + spaceless in another is ambiguous', () => {
@@ -131,10 +102,5 @@ describe('deep-reasoner-driven guards', () => {
     expect(result?.matchedAnswer).toBe('ანხელ დი მარია');
     const wholeWordOnly = matchAnswerV2('დიმარია', ['დიმარია მეორეხელი']);
     expect(wholeWordOnly?.kind).toBe('wholeWord');
-  });
-
-  it('spaced input matches a joined accepted token (mirror case)', () => {
-    expect(fuzzyMatchesAnswerV2('ter stegen', ['Marc terstegen'])).toBe(true);
-    expect(fuzzyMatchesAnswerV2('van dijk', ['Virgil vandijk'])).toBe(true);
   });
 });

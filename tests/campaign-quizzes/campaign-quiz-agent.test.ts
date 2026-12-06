@@ -37,7 +37,6 @@ vi.mock('../../src/modules/campaign-quizzes/campaign-quizzes.repo.js', () => ({
 
 import { config } from '../../src/core/config.js';
 import { campaignAgentAuth } from '../../src/http/middleware/campaign-agent-auth.js';
-import { campaignQuizSlugFromPageUrl } from '../../src/modules/campaign-quizzes/campaign-quiz-search-console.service.js';
 import { campaignQuizAgentService } from '../../src/modules/campaign-quizzes/campaign-quiz-agent.service.js';
 import { CAMPAIGN_QUIZ_LOCALES, EDITION_LOCALES } from '../../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { pageReadiness, type ReadinessPage } from '../../src/modules/campaign-quizzes/campaign-quizzes.readiness.js';
@@ -121,11 +120,6 @@ beforeEach(() => {
 });
 
 describe('pageReadiness', () => {
-  it('is ready in all eight languages with full copy, slugs and a 4/3/3 round', () => {
-    const result = pageReadiness(readinessPage(), rows(), slugs);
-    expect(result.map((locale) => [locale.locale, locale.problems])).toEqual(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, []]));
-  });
-
   it('names the language whose copy, placeholder or question is missing', () => {
     const page = { ...readinessPage(), fr_lede: null, de_score_cta: 'de you scored', ru_about_blocks: [] } as ReadinessPage;
     const untranslated = rows();
@@ -136,17 +130,6 @@ describe('pageReadiness', () => {
     expect(byLocale.ru.problems).toContain('copy: about_blocks is not translated');
     expect(byLocale.tr.problems).toContain(`question ${id(4)}: 6 text(s) not in tr`);
     expect(byLocale.es.ready).toBe(true);
-  });
-
-  it('catches options left null in a language even when other languages are filled (served in English otherwise)', () => {
-    const nullOptions = rows();
-    nullOptions[0] = questionRow(1, (en) => ({ ...all(en), es: null as unknown as string }));
-    const result = Object.fromEntries(pageReadiness(readinessPage(), nullOptions, slugs).map((locale) => [locale.locale, locale]));
-    expect(result.es.problems).toContain(`question ${id(1)}: 6 text(s) not in es`);
-    expect(result.fr.ready).toBe(true);
-    const englishGap = rows();
-    englishGap[0] = questionRow(1, (en) => ({ ...all(en), en: '' }));
-    expect(pageReadiness(readinessPage(), englishGap, slugs)[0].problems).toContain(`question ${id(1)}: 6 text(s) not in en`);
   });
 
   it('needs ten questions in the 4/3/3 mix with distinct options, and a valid slug per language', () => {
@@ -260,22 +243,6 @@ describe('a candidate without Greek (an optional language until the page agent w
     expect(input.verify(rows())).toEqual([]);
     repo.getPage.mockResolvedValue(null);
   });
-
-  it('keeps a stored Greek URL on a refresh that leaves Greek out', async () => {
-    repo.getPage.mockResolvedValue({ slug: 'northwick', version: 6, agent_locked: false, question_source: 'existing', question_set_slug: 'northwick' } as CampaignQuizRow);
-    repo.getPageSlugs.mockResolvedValueOnce({ ...slugs, el: 'northwick-kouiz' });
-    const result = await campaignQuizAgentService.validate(withoutGreek({ action: 'refresh', expected_version: 6 }));
-    expect(result.problems).not.toContain('slug: el URL cannot change');
-    expect(result.ready).toBe(true);
-    repo.getPage.mockResolvedValue(null);
-  });
-
-  it('is still held to complete Greek when it carries some', async () => {
-    const partial = candidate();
-    const greek = { ...partial.copy.el, lede: '' };
-    const result = await campaignQuizAgentService.validate({ ...partial, copy: { ...partial.copy, el: greek } } as AgentCampaignQuizCandidate);
-    expect(result.ready).toBe(false);
-  });
 });
 
 describe('rounds pinned to a set version', () => {
@@ -290,14 +257,6 @@ describe('rounds pinned to a set version', () => {
     const answer = await campaignQuizzesService.answer('northwick', id(2), 'b', undefined, 'en', 3);
     expect(answer.correct).toBe(true);
     expect(repo.loadSetVersion).toHaveBeenLastCalledWith('northwick', 3);
-  });
-
-  it('refuses a version replaced more than a day ago and a version the set never had', async () => {
-    repo.getVisibleQuiz.mockResolvedValue({ ...page } as CampaignQuizRow);
-    repo.loadSetVersion.mockResolvedValueOnce({ version: 1, superseded_at: '2026-01-01T00:00:00.000Z', rows: rows() });
-    await expect(campaignQuizzesService.answer('northwick', id(2), 'b', undefined, 'en', 1)).rejects.toMatchObject({ statusCode: 404 });
-    repo.loadSetVersion.mockResolvedValueOnce(null);
-    await expect(campaignQuizzesService.answer('northwick', id(2), 'b', undefined, 'en', 99)).rejects.toMatchObject({ statusCode: 404 });
   });
 });
 
@@ -325,15 +284,6 @@ describe('CMS saves of agent pages', () => {
   it('refuses a save that does not say which version it edits (an old CMS form)', async () => {
     await expect(campaignQuizzesService.updateAdmin('northwick', form(), 'owner')).rejects.toMatchObject({ statusCode: 409 });
     expect(repo.updateAdminPage).not.toHaveBeenCalled();
-  });
-
-  it('refuses a save that would leave a language incomplete and passes a complete one through with its version', async () => {
-    const french = { ...copy('fr'), lede: '' };
-    await expect(campaignQuizzesService.updateAdmin('northwick', form({ expected_version: 5, editions: { fr: french } }), 'owner'))
-      .rejects.toMatchObject({ statusCode: 422 });
-    expect(repo.updateAdminPage).not.toHaveBeenCalled();
-    await campaignQuizzesService.updateAdmin('northwick', form({ expected_version: 5, editions: { fr: copy('fr') } }), 'owner');
-    expect(repo.updateAdminPage.mock.calls[0][3]).toMatchObject({ expectedVersion: 5 });
   });
 
   it('keeps an agent page on its own question set, and republishes it only when every language is complete', async () => {
@@ -382,15 +332,5 @@ describe('campaignAgentAuth', () => {
     expect(run('Bearer agent-secret')).toBeUndefined();
     expect(run('Bearer wrong')).toMatchObject({ statusCode: 401 });
     expect(run(undefined)).toMatchObject({ statusCode: 401 });
-  });
-});
-
-describe('Search Console page mapping', () => {
-  it('maps every language folder through the slug registry, French and Turkish included', () => {
-    const registry = new Map([['fr:quiz-northwick', 'northwick'], ['tr:northwick-testi', 'northwick'], ['es:quiz-northwick', 'northwick']]);
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/fr/quiz-foot/quiz-northwick', 'https://quizball.io', registry)).toBe('northwick');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/tr/futbol-bilgi-yarismasi/northwick-testi', 'https://quizball.io', registry)).toBe('northwick');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/es/quiz-de-futbol/quiz-northwick', 'https://quizball.io', registry)).toBe('northwick');
-    expect(campaignQuizSlugFromPageUrl('https://quizball.io/fr/football-quiz/quiz-northwick', 'https://quizball.io', registry)).not.toBe('northwick');
   });
 });

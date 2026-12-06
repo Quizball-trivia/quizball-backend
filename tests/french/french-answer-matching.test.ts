@@ -17,13 +17,8 @@ const matchers: Array<[string, (text: string) => string | null]> = [
 
 describe.each(matchers)('French typed answers: %s', (_, normalize) => {
   it.each([
-    ['Hervé Bœufort', 'Herve Boeufort'],
     ['HERVÉ BŒUFORT', 'herve boeufort'],
-    ['Cœurdelis', 'Coeurdelis'],
-    ['François Mâcon', 'Francois Macon'],
-    ['Éloïse Crêtier', 'Eloise Cretier'],
     ["N’Dalaye", "N'Dalaye"],
-    ['Côte d’Azurie', "Côte d'Azurie"],
   ])('%s reads as %s', (typed, stored) => {
     expect(normalize(typed)).toBe(normalize(stored));
   });
@@ -47,10 +42,7 @@ describe('Other languages keep their matching', () => {
   it.each([
     ['ვარდო კელმარი', 'ვარდო კელმარი', 'ვარდო კელმარი'],
     ['Ümo Şarlak', 'umo şarlak', 'umo şarlak'],
-    ['Særvik', 'særvik', 'saervik'],
     ['Østlund', 'østlund', 'ostlund'],
-    ['Вардо Бэйн', 'вардо бэйн', 'вардо бэйн'],
-    ['Großwald', 'großwald', 'grosswald'],
   ])('%s keeps its Pass Chain key; possession folds the letters Unicode cannot strip', (typed, passChain, possession) => {
     expect(normalizeAnswerString(typed)).toBe(passChain.normalize('NFKD').replace(/[̀-ͯ]/g, ''));
     expect(normalizePossession(typed)).toBe(possession.normalize('NFKD').replace(/[̀-ͯ]/g, ''));

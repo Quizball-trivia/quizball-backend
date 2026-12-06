@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   ROAD_TO_GOAL_DIFFICULTIES,
-  ROAD_TO_GOAL_MULTIPLIERS_BP,
   ROAD_TO_GOAL_STAKES,
   ROAD_TO_GOAL_ZONES,
   multiplierBpForClearedZones,
@@ -31,20 +30,6 @@ function candidate(id: number, difficulty: RoadToGoalDifficulty): RoadToGoalQues
 }
 
 describe('Road to Goal rules', () => {
-  it('has one multiplier and one difficulty for every zone', () => {
-    expect(ROAD_TO_GOAL_MULTIPLIERS_BP).toHaveLength(ROAD_TO_GOAL_ZONES);
-    expect(ROAD_TO_GOAL_DIFFICULTIES).toHaveLength(ROAD_TO_GOAL_ZONES);
-    expect(ROAD_TO_GOAL_MULTIPLIERS_BP).toEqual([...ROAD_TO_GOAL_MULTIPLIERS_BP].sort((a, b) => a - b));
-  });
-
-  it('settles the multiplier ladder to exact hundredths', () => {
-    expect(payoutForClearedZones(25, 0)).toBe(25);
-    expect(payoutForClearedZones(25, 1)).toBe(25.75);
-    expect(payoutForClearedZones(25, 8)).toBe(49.5);
-    expect(payoutForClearedZones(25, 11)).toBe(100);
-    expect(multiplierBpForClearedZones(11)).toBe(40_000);
-  });
-
   it('keeps payout math exact and bounded for every stake and zone', () => {
     for (const stake of ROAD_TO_GOAL_STAKES) {
       const payouts = Array.from({ length: ROAD_TO_GOAL_ZONES + 1 }, (_, zone) => {

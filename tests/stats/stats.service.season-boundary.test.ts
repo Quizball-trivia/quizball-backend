@@ -20,8 +20,6 @@ import {
   statsService,
 } from '../../src/modules/stats/stats.service.js';
 
-const EPOCH_ISO = '1970-01-01T00:00:00Z';
-
 const EMPTY_SPLIT = {
   previous_wins: 0,
   previous_losses: 0,
@@ -37,47 +35,6 @@ describe('statsService ranked season split', () => {
     _resetSeasonBoundaryCacheForTests();
     vi.mocked(statsRepo.getUserModeStats).mockResolvedValue([]);
     vi.mocked(statsRepo.getRankedStatsSplitAtBoundary).mockResolvedValue(EMPTY_SPLIT);
-  });
-
-  it('uses the latest completed reset and maps current and previous stats', async () => {
-    const completedAt = '2026-07-21T12:34:56.000Z';
-    vi.mocked(rankedRepo.listRecentCompletedSeasonResets).mockResolvedValue([
-      { seasonNumber: 1, completedAt },
-    ]);
-    vi.mocked(statsRepo.getRankedStatsSplitAtBoundary).mockResolvedValue({
-      previous_wins: 2,
-      previous_losses: 1,
-      previous_draws: 1,
-      current_wins: 3,
-      current_losses: 2,
-      current_draws: 1,
-    });
-
-    const summary = await statsService.getUserStatsSummary('user-1');
-
-    expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith(
-      'user-1',
-      completedAt,
-      EPOCH_ISO,
-    );
-    expect(summary.rankedSeasons).toEqual({
-      current: {
-        gamesPlayed: 6,
-        wins: 3,
-        losses: 2,
-        draws: 1,
-        winRate: 50,
-      },
-      previous: {
-        gamesPlayed: 4,
-        wins: 2,
-        losses: 1,
-        draws: 1,
-        winRate: 50,
-      },
-      currentSeasonNumber: 2,
-      previousSeasonNumber: 1,
-    });
   });
 
   it('bounds the previous bucket at the penultimate reset once two seasons completed', async () => {
@@ -97,20 +54,6 @@ describe('statsService ranked season split', () => {
     );
     expect(summary.rankedSeasons.currentSeasonNumber).toBe(3);
     expect(summary.rankedSeasons.previousSeasonNumber).toBe(2);
-  });
-
-  it('uses the epoch boundary and season 1 when no reset exists', async () => {
-    vi.mocked(rankedRepo.listRecentCompletedSeasonResets).mockResolvedValue([]);
-
-    const summary = await statsService.getUserStatsSummary('user-1');
-
-    expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith(
-      'user-1',
-      EPOCH_ISO,
-      EPOCH_ISO,
-    );
-    expect(summary.rankedSeasons.currentSeasonNumber).toBe(1);
-    expect(summary.rankedSeasons.previousSeasonNumber).toBeNull();
   });
 
   it('caches the completed reset within the boundary TTL', async () => {

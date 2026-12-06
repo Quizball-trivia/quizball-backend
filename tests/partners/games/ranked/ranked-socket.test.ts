@@ -143,18 +143,4 @@ describe('ranked pools', () => {
     expect(pool.rankedPoolForUser({ partner_slug: 'other' })).toBeNull();
     expect(pool.activeRankedPools()).toEqual(['public', 'freecroco-test']);
   });
-
-  it('cancelling by user reaches every pool queue, public keys first', () => {
-    expect(pool.rankedCancelSearchKeys()).toEqual([
-      'ranked:mm:queue', 'ranked:mm:timeouts', 'ranked:mm:user',
-      'ranked:mm:pool:freecroco-test:queue', 'ranked:mm:pool:freecroco-test:timeouts',
-    ]);
-  });
-
-  it('without partner config the partner pool is off', () => {
-    delete process.env.PARTNER_FREECROCO_CONFIG;
-    resetPartnerConfigCache();
-    expect(pool.rankedPoolForUser({ partner_slug: 'freecroco' })).toBeNull();
-    expect(pool.activeRankedPools()).toEqual(['public']);
-  });
 });

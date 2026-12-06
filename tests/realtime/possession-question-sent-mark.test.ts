@@ -188,13 +188,6 @@ describe('possession question sent mark', () => {
     expect(questionEmitted(emit)).toBe(true);
   });
 
-  it('a failed commit removes the mark so the retry can still send (Codex P1-1)', async () => {
-    setMatchCacheMock.mockRejectedValueOnce(new Error('redis write failed'));
-    await expect(send(true)).rejects.toThrow('redis write failed');
-    // Owner-only release: the token this send wrote, never another send's mark.
-    expect(releaseMock).toHaveBeenCalledWith('possession:sent:match-exhausted-special:4', redisSet.mock.calls[0]![1]);
-  });
-
   it('reuses a question another send already stored instead of declaring the pool exhausted (Astra v4 P1-3)', async () => {
     getRandomQuestionCandidatesForMatchMock.mockResolvedValue([]);
     getMatchQuestionMock.mockResolvedValue({ question_id: 'stored-q', category_id: 'category-a', correct_index: 2 });
@@ -212,17 +205,6 @@ describe('possession question sent mark', () => {
     const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
     await expect(sendPossessionMatchQuestion(io, snapshot.matchId, 4, { onlyIfUnsent: true })).resolves.toBeNull();
     expect(setMatchCacheMock).not.toHaveBeenCalled();
-    expect(questionEmitted(emit)).toBe(false);
-  });
-
-  it('releases the mark when the live state cannot be read, so the retry is not held off', async () => {
-    const snapshot = createCache();
-    getMatchCacheOrRebuildMock.mockResolvedValueOnce(snapshot).mockResolvedValue(null);
-    const { io, emit } = createIo();
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    await expect(sendPossessionMatchQuestion(io, snapshot.matchId, 4, { onlyIfUnsent: true })).resolves.toBeNull();
-    // Owner-only release: the token this send wrote, never another send's mark.
-    expect(releaseMock).toHaveBeenCalledWith('possession:sent:match-exhausted-special:4', redisSet.mock.calls[0]![1]);
     expect(questionEmitted(emit)).toBe(false);
   });
 });

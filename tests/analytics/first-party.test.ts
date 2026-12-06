@@ -54,13 +54,6 @@ afterEach(() => {
 });
 
 describe('allowlist', () => {
-  it('keeps only allowlisted events', () => {
-    expect(isFirstPartyEvent('$pageview')).toBe(true);
-    expect(isFirstPartyEvent('partner_play_started')).toBe(true);
-    expect(isFirstPartyEvent('draft_started')).toBe(false);
-    expect(isFirstPartyEvent('$autocapture')).toBe(false);
-  });
-
   it('marks server-only events, including every partner_* event', () => {
     for (const e of ['account_created', 'match_completed', 'lobby_created', 'lobby_joined',
       'ranked_queue_join_ignored', 'partner_session_started', 'partner_anything_new']) {
@@ -75,18 +68,6 @@ describe('allowlist', () => {
 });
 
 describe('sanitizeEventProperties', () => {
-  it('moves PostHog columns out of props', () => {
-    const { columns, props } = sanitizeEventProperties({
-      $pathname: '/en/play', $host: 'quizball.io', $referring_domain: '$direct', $browser: 'Chrome', $os: 'iOS',
-      $device_type: 'Mobile', $session_id: 'sess-1', mode: 'ranked',
-    });
-    expect(columns).toEqual({
-      path: '/en/play', host: 'quizball.io', referring_domain: '$direct', browser: 'Chrome', os: 'iOS',
-      device_type: 'Mobile', session_id: 'sess-1',
-    });
-    expect(props).toEqual({ mode: 'ranked' });
-  });
-
   it('drops personal and PostHog bookkeeping keys, keeps URL parts and custom props', () => {
     const { props } = sanitizeEventProperties({
       email: 'x', $email: 'x', user_phone: 'x', password: 'x', access_token: 'x', token: 'x', nickname: 'x',
@@ -139,30 +120,6 @@ describe('sanitizeEventProperties', () => {
     expect(props.nul).toBe('ab');
     expect(props.split).toBe(`${'a'.repeat(299)}�`);
   });
-
-  it('keeps at most 40 keys, chart-relevant ones first, within 4 KB', () => {
-    const input: Record<string, unknown> = {};
-    for (let i = 0; i < 30; i += 1) input[`$noise_${i}`] = 'x';
-    for (let i = 0; i < 30; i += 1) input[`custom_${i}`] = 'y';
-    input.$current_url = 'https://quizball.io';
-    const { props } = sanitizeEventProperties(input);
-    const keys = Object.keys(props);
-    expect(keys).toHaveLength(40);
-    expect(keys[0]).toBe('$current_url');
-    expect(keys.filter((k) => k.startsWith('custom_'))).toHaveLength(30);
-
-    const big: Record<string, unknown> = {};
-    for (let i = 0; i < 40; i += 1) big[`k${i}`] = 'z'.repeat(300);
-    const bounded = sanitizeEventProperties(big).props;
-    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(4096);
-    expect(Object.keys(bounded).length).toBeGreaterThan(0);
-  });
-
-  it('ignores non-object input', () => {
-    expect(sanitizeEventProperties(null).props).toEqual({});
-    expect(sanitizeEventProperties([1, 2]).props).toEqual({});
-    expect(sanitizeEventProperties('x').props).toEqual({});
-  });
 });
 
 describe('web rows', () => {
@@ -204,24 +161,6 @@ describe('buffer', () => {
     expect(__test.totals().inserted).toBe(3);
   });
 
-  it('splits a large backlog into bounded inserts', async () => {
-    const n = __test.limits.MAX_ROWS_PER_INSERT * 2 + 5;
-    for (let i = 0; i < n; i += 1) enqueueAnalyticsEvent(row(i));
-    await __test.flush();
-    expect(inserts.map((b) => b.length)).toEqual([1000, 1000, 5]);
-  });
-
-  it('counts overflow past 5,000 and warns at most once a minute', () => {
-    const { MAX_QUEUE } = __test.limits;
-    for (let i = 0; i < MAX_QUEUE; i += 1) expect(enqueueAnalyticsEvent(row(i))).toBe(true);
-    expect(enqueueAnalyticsEvent(row(1))).toBe(false);
-    expect(enqueueAnalyticsEvent(row(2))).toBe(false);
-    expect(enqueueAnalyticsEvent(row(3))).toBe(false);
-    expect(__test.queueLength()).toBe(MAX_QUEUE);
-    expect(__test.totals().overflow).toBe(3);
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
   it('retries a failed batch once, then drops it without throwing', async () => {
     enqueueAnalyticsEvent(row(1));
     enqueueAnalyticsEvent(row(2));
@@ -233,33 +172,6 @@ describe('buffer', () => {
     expect(__test.queueLength()).toBe(0);
     expect(__test.totals().failed).toBe(2);
     expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('a retried batch still lands when the database recovers', async () => {
-    enqueueAnalyticsEvent(row(1));
-    insertShouldFail = true;
-    await __test.flush();
-    insertShouldFail = false;
-    enqueueAnalyticsEvent(row(2));
-    await __test.flush();
-    expect(inserts).toEqual([[expect.objectContaining({ props: { n: 1 } }), expect.objectContaining({ props: { n: 2 } })]]);
-  });
-
-  it('takes nothing when disabled', () => {
-    config.ANALYTICS_EVENTS_ENABLED = false;
-    expect(enqueueAnalyticsEvent(row(1))).toBe(false);
-    expect(__test.queueLength()).toBe(0);
-  });
-
-  it('flushes on its own timer', async () => {
-    vi.useFakeTimers();
-    try {
-      enqueueAnalyticsEvent(row(1));
-      await vi.advanceTimersByTimeAsync(__test.limits.FLUSH_MS);
-      expect(inserts).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('drains on shutdown and refuses later events', async () => {

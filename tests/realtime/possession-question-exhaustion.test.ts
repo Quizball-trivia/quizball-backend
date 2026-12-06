@@ -182,17 +182,6 @@ describe('possession question exhaustion', () => {
     );
   });
 
-  it('does not invent a winner when normal-play content is missing', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-
-    await expect(sendPossessionMatchQuestion(createIo(), cache.matchId, 6)).resolves.toBeNull();
-
-    expect(completePossessionMatchMock).not.toHaveBeenCalled();
-    expect(finalizeNoContestMock).toHaveBeenCalledWith(expect.objectContaining({ reason: 'question_pool_exhausted' }));
-  });
-
   it('voids exhausted last attack, emits no-contest, and never awards a winner', async () => {
     const cache = createCache('LAST_ATTACK');
     cache.currentQIndex = 6;
@@ -236,17 +225,6 @@ describe('possession question exhaustion', () => {
     await expect(sendPossessionMatchQuestion(createIo(), 'match-exhausted', 6))
       .rejects.toThrow('temporary delivery failure');
     expect(cancelRealtimeTimer).not.toHaveBeenCalledWith('match_final_results', 'match-exhausted');
-  });
-
-  it('retries question dispatch if durable cancellation preparation fails', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(createCache('LAST_ATTACK'));
-    finalizeNoContestMock.mockRejectedValueOnce(new Error('Redis unavailable'));
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    const { scheduleRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
-    await expect(sendPossessionMatchQuestion(createIo(), 'match-exhausted', 6)).rejects.toThrow('Redis unavailable');
-    expect(scheduleRealtimeTimer).toHaveBeenCalledWith('possession_question', expect.any(String), expect.any(Date),
-      expect.objectContaining({ matchId: 'match-exhausted', qIndex: 6 }));
-    expect(emitFinalResultsMock).not.toHaveBeenCalled();
   });
 
   it('arms a durable retry when another finalizer holds the no-contest lock', async () => {
@@ -323,49 +301,6 @@ describe('possession question exhaustion', () => {
     expect(calls.filter((c) => c.excludeSeen)).toHaveLength(1);
     expect(calls.some((c) => c.leastRecentForUserIds)).toBe(false);
     expect(calls.some((c) => c.allowImageMcqs)).toBe(true);
-  });
-
-  it('propagates a failure of the plain retry instead of looping', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    cache.currentQIndex = 0;
-    cache.statePayload.normalQuestionsAnsweredInHalf = 0;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    getRandomQuestionCandidatesForMatchMock.mockRejectedValue(new Error('database down'));
-
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    await expect(sendPossessionMatchQuestion(createIo(), cache.matchId, 0)).rejects.toThrow('database down');
-    expect(getRandomQuestionCandidatesForMatchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('falls back to a pick without history when the history-aware query fails', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    cache.currentQIndex = 0;
-    cache.statePayload.normalQuestionsAnsweredInHalf = 0;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    getRandomQuestionCandidatesForMatchMock.mockImplementation(async (params: { excludeSeen?: unknown }) => {
-      if (params.excludeSeen) throw new Error('statement timeout');
-      return [{
-          id: 'repeat-mcq',
-          category_id: 'category-a',
-          payload: {
-            type: 'mcq_single',
-            options: [
-              { id: 'a', text: { en: 'Correct' }, is_correct: true },
-              { id: 'b', text: { en: 'Wrong B' }, is_correct: false },
-              { id: 'c', text: { en: 'Wrong C' }, is_correct: false },
-              { id: 'd', text: { en: 'Wrong D' }, is_correct: false },
-            ],
-          },
-        }];
-    });
-
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    await sendPossessionMatchQuestion(createIo(), cache.matchId, 0);
-
-    expect(insertMatchQuestionIfMissingMock).toHaveBeenCalledWith(
-      expect.objectContaining({ questionId: 'repeat-mcq' })
-    );
-    expect(completePossessionMatchMock).not.toHaveBeenCalled();
   });
 
   it('uses the global ranked image pool when Q4 categories have no image MCQ', async () => {

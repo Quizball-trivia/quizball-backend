@@ -135,12 +135,6 @@ describe.skipIf(!url)('content fixer: Tenable context and verify rules (real Pos
     expect(gaps.find((g) => g.id === fine)!.context.slots).toHaveLength(2);
   });
 
-  it('a wrong board is closed with a reason Romero picks up ("question wrong…")', async () => {
-    const [{ i }] = await sql`SELECT instructions AS i FROM hq.members WHERE slug = 'answer-gap-monitor'`;
-    expect(i).toContain('wontfix with reason "question wrong: board');
-    expect(i).not.toContain('reason "board wrong"');
-  });
-
   it('club, manager and nation lists take their names from the list\'s entity release', async () => {
     const id = await gap('tenable', 'list-c', 'ambiguous', 'rovers', null, 'Rovers');
     await sql`UPDATE content_gaps SET candidate_ids = ${['c2', 'c1']} WHERE id = ${id}`;

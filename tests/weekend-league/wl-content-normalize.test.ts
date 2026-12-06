@@ -73,6 +73,15 @@ describe('wlShapeIssues', () => {
 });
 
 describe('crest registry', () => {
+  it('resolves canonical names, aliases and generic-token variants', () => {
+    expect(findCrestClub('Manchester United')?.id).toBe('manchester-united');
+    expect(findCrestClub('Man Utd')?.id).toBe('manchester-united');
+    expect(findCrestClub('Inter')?.id).toBe('inter-milan');
+    expect(findCrestClub('AC Milan')?.id).toBe('ac-milan');
+    expect(findCrestClub('FC Barcelona')?.id).toBe('fc-barcelona');
+    expect(findCrestClub('Atalanta')?.id).toBe('atalanta-bc');
+  });
+
   it('does not invent badges by loose prefix matching', () => {
     // Both were false crests in the 2026-09-11 batch under the web app's looser rule.
     expect(findCrestClub('Santos Laguna')).toBeNull();
@@ -88,6 +97,9 @@ describe('image probe address policy', () => {
       '64:ff9b::a9fe:a9fe', '64:ff9b:1::a00:1', '2002:7f00:1::', '192.0.2.10', '198.51.100.7', '203.0.113.9', 'not-an-ip']) {
       expect(isPrivateAddress(ip), ip).toBe(true);
     }
+  });
+  it('allows public addresses', () => {
+    for (const ip of ['8.8.8.8', '185.199.108.153', '2606:4700::6810:85e5', '::ffff:8.8.8.8']) expect(isPrivateAddress(ip), ip).toBe(false);
   });
   it('refuses local hostnames outright', () => {
     expect(isForbiddenHostname('localhost')).toBe(true);

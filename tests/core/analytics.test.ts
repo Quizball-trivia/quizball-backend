@@ -358,7 +358,7 @@ describe('analytics AI-user suppression', () => {
   });
 
   it('a daily-deduped /me still re-warms the cache, so a later DB outage keeps the person', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ now: new Date('2026-12-06T12:00:00.000Z'), toFake: ['Date'] });
     try {
       const row = { id: REAL_USER, nickname: 'real', is_ai: false, is_seed: false, is_guest: false };
       await maybeIdentifyUserProfile(row);

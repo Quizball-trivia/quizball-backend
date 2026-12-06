@@ -90,9 +90,23 @@ async function defaultBotLookup(ids: string[]): Promise<Set<string>> {
   return new Set(rows.map((r) => r.id));
 }
 let botLookup = defaultBotLookup;
+/** The pool bounds acquiring a connection, not a query that hangs once running; the batch must not wait on one. */
+const BOT_LOOKUP_DEADLINE_MS = 1500;
+let botLookupDeadlineMs = BOT_LOOKUP_DEADLINE_MS;
 
-export function setRelayBotLookupForTests(fn: ((ids: string[]) => Promise<Set<string>>) | null): void {
+export function setRelayBotLookupForTests(fn: ((ids: string[]) => Promise<Set<string>>) | null, deadlineMs?: number): void {
   botLookup = fn ?? defaultBotLookup;
+  botLookupDeadlineMs = deadlineMs ?? BOT_LOOKUP_DEADLINE_MS;
+}
+
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`bot-account check exceeded ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  work.catch(() => undefined);
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -105,7 +119,7 @@ async function botUserIds(rows: { user_id: string | null }[]): Promise<Set<strin
   const ids = [...new Set(rows.map((r) => r.user_id).filter((id): id is string => id !== null))];
   if (ids.length === 0) return new Set();
   try {
-    return await botLookup(ids);
+    return await withDeadline(botLookup(ids), botLookupDeadlineMs);
   } catch (error) {
     logger.warn({ error }, 'Analytics relay: bot-account check failed; batch kept');
     return new Set();

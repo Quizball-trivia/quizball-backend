@@ -72,6 +72,14 @@ describe('POST /api/v1/e', () => {
   const post = (body: unknown, headers: Record<string, string> = { 'x-qb-relay-secret': SECRET }) =>
     request(app).post('/api/v1/e').set(headers).send(body as object);
 
+  it('keeps the batch when the bot-account check hangs past its deadline', async () => {
+    setRelayBotLookupForTests(() => new Promise<Set<string>>(() => undefined), 50);
+    const started = Date.now();
+    expect((await post({ events: [event({ distinct_id: '11111111-1111-4111-8111-111111111111' })] })).body)
+      .toEqual({ accepted: 1, dropped: 0 });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it('is 404 when no relay secret is configured', async () => {
     config.ANALYTICS_RELAY_SECRET = undefined;
     const res = await post({ events: [event()] });

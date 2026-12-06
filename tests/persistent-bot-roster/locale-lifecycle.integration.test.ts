@@ -2,7 +2,8 @@
  * A localized batch end to end against the test DB: created STAGED it is invisible (not on the board, no search hit, no
  * reservation even with its profile forced active) while its names stay reserved; activation refuses without a
  * completed burn-in, then makes it selectable; deactivation hides it again; rollback by receipt deletes exactly it.
- * Skips when the DB is unavailable or lacks the staged migration.
+ * Skips when the DB is unavailable or lacks the staged migrations. The steps share one batch and run in order; a step
+ * selected alone skips because the batch it needs was not created.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -45,16 +46,18 @@ let repos: {
 };
 
 beforeAll(async () => {
+  sql = (await import('../../src/db/index.js')).sql as unknown as postgres.Sql;
+  repos = {
+    users: (await import('../../src/modules/users/users.repo.js')).usersRepo,
+    ranked: (await import('../../src/modules/ranked/ranked.repo.js')).rankedRepo,
+    bots: (await import('../../src/modules/synthetic-bots/synthetic-bots.repo.js')).syntheticBotsRepo,
+  };
   try {
-    sql = (await import('../../src/db/index.js')).sql as unknown as postgres.Sql;
-    const [c] = await sql<{ def: string }[]>`
-      SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'users_ai_kind_check'`;
-    ready = Boolean(c?.def.includes('staged'));
-    repos = {
-      users: (await import('../../src/modules/users/users.repo.js')).usersRepo,
-      ranked: (await import('../../src/modules/ranked/ranked.repo.js')).rankedRepo,
-      bots: (await import('../../src/modules/synthetic-bots/synthetic-bots.repo.js')).syntheticBotsRepo,
-    };
+    const [c] = await sql<{ staged: boolean; reserved: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_ai_kind_check'
+                       AND pg_get_constraintdef(oid) LIKE '%staged%') AS staged,
+             to_regclass('public.uq_users_lower_nickname_reserved') IS NOT NULL AS reserved`;
+    ready = Boolean(c?.staged && c.reserved);
   } catch {
     ready = false;
   }
@@ -139,14 +142,14 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
   });
 
   it('refuses a human claiming a staged name at the index', async (ctx) => {
-    if (!ready) ctx.skip();
+    if (!ready || ids.length === 0) ctx.skip();
     await expect(sql`
       INSERT INTO users (id, nickname, is_ai, onboarding_complete) VALUES (${randomUUID()}, ${bots[2]!.nickname.toLowerCase()}, false, true)
     `).rejects.toThrow(/uq_users_lower_nickname_reserved|duplicate key/);
   });
 
   it('activates only after a completed burn-in, then the bots are live', async (ctx) => {
-    if (!ready) ctx.skip();
+    if (!ready || ids.length === 0) ctx.skip();
     await expect(activateBatch(sql as unknown as SqlLike, BATCH)).rejects.toThrow(/no completed localized burn-in/);
     await expect(deactivateBatch(sql as unknown as SqlLike, BATCH, { settleMs: 0 })).rejects.toThrow(/no completed localized burn-in/);
     await sql`
@@ -156,6 +159,16 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     await expect(activateBatch(sql as unknown as SqlLike, BATCH)).rejects.toThrow(/different members/);
     await sql`UPDATE bot_model_params SET params = params || ${sql.json({ memberDigest: memberDigest(ids) })}
               WHERE note = ${`persistent-bot-burnin:batch:${BATCH}`}`;
+    // A player who took a staged name spelled with a decomposed accent blocks activation until the bot is renamed.
+    const accented = `Jos\u00e9_${tag}x`;
+    await sql`UPDATE users SET nickname = ${accented} WHERE id = ${ids[3]!}`;
+    const lookalike = randomUUID();
+    await sql`INSERT INTO users (id, nickname, onboarding_complete) VALUES (${lookalike}, ${`Jose\u0301_${tag}x`}, true)`;
+    try {
+      await expect(activateBatch(sql as unknown as SqlLike, BATCH)).rejects.toThrow(/look identical to other accounts/);
+    } finally {
+      await sql`DELETE FROM users WHERE id = ${lookalike}`;
+    }
     expect(await activateBatch(sql as unknown as SqlLike, BATCH)).toBe(bots.length);
     expect(await onBoard(ids[0]!)).toBe(true);
     expect(await repos.users.findClaimableByNickname(bots[0]!.nickname)).not.toBeNull();
@@ -164,12 +177,21 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     const reservation = await reserve(ids[1]!);
     expect(reservation?.bot_user_id).toBe(ids[1]);
     await sql`DELETE FROM synthetic_bot_reservations WHERE bot_user_id = ${ids[1]!}`;
-    // Activating again is harmless: the same members, all persistent.
+    // Activating again is harmless: the same members, all persistent, and today's used quota is kept.
+    await sql`
+      UPDATE synthetic_player_profiles SET matches_today = 3,
+        matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date
+      WHERE user_id = ${ids[0]!}`;
+    const quota = () => sql<{ matches_today: number; matches_day: string }[]>`
+      SELECT matches_today, matches_day::text FROM synthetic_player_profiles WHERE user_id = ${ids[0]!}`;
+    const before = await quota();
     expect(await activateBatch(sql as unknown as SqlLike, BATCH)).toBe(bots.length);
+    expect(await quota()).toEqual(before);
+    expect(before[0]!.matches_today).toBe(3);
   });
 
   it('refuses rollback while live; deactivates; rollback deletes exactly the receipt', async (ctx) => {
-    if (!ready) ctx.skip();
+    if (!ready || ids.length === 0) ctx.skip();
     const receipt = await exportReceipt(sql as unknown as SqlLike, BATCH);
     expect([...receipt.userIds].sort()).toEqual([...ids].sort());
     expect(receipt.manifestDigest).toBe('test-digest');
@@ -181,6 +203,12 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     expect(await reserve(ids[2]!)).toBeNull();
     expect(await onBoard(ids[0]!)).toBe(true);
     await sql`DELETE FROM synthetic_bot_reservations WHERE bot_user_id = ${ids[1]!}`;
+
+    // An activation that lands during the settle wait is not silently overridden: deactivation fails, a rerun finishes.
+    const racing = deactivateBatch(sql as unknown as SqlLike, BATCH, { settleMs: 400 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await activateBatch(sql as unknown as SqlLike, BATCH)).toBe(bots.length);
+    await expect(racing).rejects.toThrow(/re-activated during deactivation/);
 
     // A bot a player befriended stays visible (resting, like a player who stopped); the rest are hidden again.
     const human = randomUUID();

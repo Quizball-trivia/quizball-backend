@@ -118,19 +118,31 @@ The report labels every distribution as MEASURED (mimics real data) or OVERRIDDE
   (Georgian-script, underscore) are treated as rare/presence-only given the small
   sample.
 
+## Localized batches: the taken-names set
+
+`measure-locales.ts` writes every taken nickname (salted hashes) to `out-locales/exclusion.json`, which is never
+committed: with the salt public, anyone could test guesses against it. `generate-locales.ts` checks names against it
+when present and narrows `locale-patterns.json` to the few hundred taken names this roster ran into, which is enough
+to regenerate the same roster anywhere. Keep a copy of `exclusion.json` in the private store to measure again later.
+
 ## Localized batches: rollout order
 
 Bots for one country mix (`locales/`, `locale-patterns.json`, `out-locales/`) go live per environment in this
 order. Steps 3–5 check what they can (a batch label used once, a completed burn-in before activation, the batch's
-member digest); steps 1, 2 and 6 are the operator's to confirm, nothing enforces them.
+member digest); steps 0, 1, 2 and 6 are the operator's to confirm, nothing enforces them.
+
+0. **Human-only analytics (#1110) live on that environment** before anything else: its migrations applied and its
+   backend deployed to every replica. Without it, a burned-in or active batch shows up in HQ health, growth reports,
+   CMS tiles and PostHog as players and matches.
 
 1. **Migrations, all of them** (`20261206120000` through `20261206120400`): the `staged` account kind, the nickname
-   index that covers staged bots, the drop of the claimable-name index, and the country-affinity tuning columns.
+   index that covers staged bots, a check that it built valid, the drop of the claimable-name index, and the
+   country-affinity tuning columns.
    Confirm the migration runner finished through the last one before creating anything.
 2. **Deploy the backend to every replica.** An old replica would show a staged bot in search or on a profile, and
    would not read the new tuning columns. Confirm no replica still runs the previous build.
 3. **Create the batch, staged and hidden**: `create-locales.ts --manifest … --approved-report <sha> --batch <id>`.
-   It writes the bots, their worn store parts as inventory (no purchases), and `receipt-<env>-<batch>.json`.
+   It writes the bots, their worn store parts as inventory (no purchases), and `receipt-<env>-<port>-<batch>.json`.
 4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --season-end … --execute` (`--allow-remote` and
    `BURNIN_CONFIRM_ENV=<project ref>` for a remote database). The last transaction writes the achievements the
    history earned and the batch's member digest.
@@ -139,7 +151,7 @@ member digest); steps 1, 2 and 6 are the operator's to confirm, nothing enforces
    created and again after its burn-in: they must be identical. Do it on staging first, together with a rollback
    rehearsal on a burned-in batch (`locale-batch.ts rollback --receipt …`, then create and burn in again); repeat
    the comparison on prod before activating there.
-6. **Activate** only after steps 1–2 hold, step 4 reported complete and step 5 matched on that environment:
+6. **Activate** only after steps 0–2 hold, step 4 reported complete and step 5 matched on that environment:
    `locale-batch.ts activate --batch <id>`. Prod needs the owner's explicit go for that release.
 
 Kill switch: `locale-batch.ts deactivate --batch <id>` (rerun until it reports done). A batch that never went live is

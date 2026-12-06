@@ -79,7 +79,7 @@ export function parseNickname(nickname: string, dict: NameDictionary): ParsedNam
   let raw = base.split(SEPARATORS).filter(Boolean);
   if (raw.length === 1 && /[a-zà-ÿ][A-ZÀ-Þ]/.test(raw[0]!)) raw = raw[0]!.split(/(?<=[a-zà-ÿ])(?=[A-ZÀ-Þ])/);
   const keys = raw.map(fold);
-  if (keys.some((k) => !/^[a-z]+$/.test(k))) return { template: null, parts: [], digits };
+  if (keys.length === 0 || keys.some((k) => !/^[a-z]+$/.test(k))) return { template: null, parts: [], digits };
 
   let expanded = keys;
   if (keys.length === 1) expanded = splitJoined(keys[0]!, dict) ?? keys;

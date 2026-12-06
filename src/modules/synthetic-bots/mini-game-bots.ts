@@ -57,7 +57,12 @@ export function createMiniGameBotWorker<TBot extends MiniGameBotProfile>(options
       if (active.has(bot.user_id)) continue;
       active.add(bot.user_id);
       void sleep(Math.random() * tickMs) // stagger arrivals so they look organic
-        .then(async () => (stopping || !(await stillEligible(bot.user_id)) ? undefined : options.runSession(bot)))
+        .then(async () => {
+          if (stopping) return;
+          const stillOk = await stillEligible(bot.user_id);
+          if (!stillOk || stopping) return; // stop() may have run during the lookup
+          await options.runSession(bot);
+        })
         .catch((error) => logger.debug({ bot: bot.user_id, error }, `${options.name} bot session ended with error`))
         .finally(() => active.delete(bot.user_id));
     }

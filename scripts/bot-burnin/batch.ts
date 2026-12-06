@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { sql } from '../../src/db/index.js';
 import { botModelParamsRepo } from '../../src/modules/bots/bot-model-params.repo.js';
@@ -67,7 +68,7 @@ async function readRunningInputs(note: string): Promise<
 
 /** Every source file the burn-in reads its rules from: this folder, ranked settlement and progression. */
 function codeDigest(): string {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dirs = ['scripts/bot-burnin', 'src/modules/ranked', 'src/modules/progression'];
   const files = dirs.flatMap((d) => readdirSync(path.join(root, d), { recursive: true, encoding: 'utf8' })
     .filter((f) => f.endsWith('.ts')).map((f) => path.join(d, f))).sort();
@@ -153,7 +154,7 @@ async function main(): Promise<void> {
   const marginRp = Number(argVal('--margin-rp') ?? DEFAULT_MARGIN);
   assertDbTarget(poolDsn(), { allowRemote: argv.includes('--allow-remote') });
 
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
   const ladderRaw = readFileSync(path.resolve(argVal('--ladder') ?? path.join(dir, 'ladder.json')), 'utf8');
   const ladder = JSON.parse(ladderRaw) as HumanLadder;
   const note = batchMarkerNote(batch);

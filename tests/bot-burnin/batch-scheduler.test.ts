@@ -6,16 +6,17 @@ import { describe, expect, it } from 'vitest';
 
 import { parseBotModelParams } from '../../src/modules/bots/calibration/params-schema.js';
 import { computeParticipantSettlement } from '../../src/modules/ranked/season-rp-formula.js';
-import { buildBatchSchedule, COHORT_DEPTH, type BatchBot, type Cohort } from '../../scripts/bot-burnin/batch-scheduler.js';
+import { buildBatchSchedule, offsetResolver, playDay, windowBounds, COHORT_DEPTH, type BatchBot, type Cohort } from '../../scripts/bot-burnin/batch-scheduler.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const params = parseBotModelParams(JSON.parse(readFileSync(path.join(here, 'fixtures/params.json'), 'utf8')));
 const ladder = Array.from({ length: 101 }, (_, q) => Math.round(100 + q * q * 0.6));
 
-// Santiago and New York change clocks inside the season (Sep 6, Nov 1), Santiago at local midnight inside a window.
+// Santiago and New York change clocks inside the season (Sep 6, Nov 1), Santiago at local midnight inside a window:
+// its 19:00–02:00 window loses an hour that night and must still close at 02:00.
 const ZONES: [string, number, number][] = [
   ['America/Sao_Paulo', 18, 24], ['Europe/Madrid', 19, 25], ['Asia/Kolkata', 12, 22],
-  ['America/Santiago', 23, 25], ['America/New_York', 19, 25],
+  ['America/Santiago', 23, 25], ['America/New_York', 19, 25], ['America/Santiago', 19, 26],
 ];
 const COHORTS: Cohort[] = ['new', 'regular', 'veteran'];
 const seasonStart = new Date('2026-07-21T00:00:00Z');
@@ -70,11 +71,26 @@ describe('batch burn-in plan', () => {
     for (const f of result.fixtures) {
       for (const id of [f.botAUserId, f.botBUserId]) {
         const b = byId.get(id)!;
-        const h = localHour(b.tz, f.startedAt);
-        const inWindow = b.endHour > 24 ? h >= b.startHour || h < b.endHour - 24 : h >= b.startHour && h < b.endHour;
-        expect(inWindow, `${b.nickname} ${b.tz} ${f.startedAt.toISOString()}`).toBe(true);
+        const inWindow = (at: Date) => {
+          const h = localHour(b.tz, at);
+          return b.endHour > 24 ? h >= b.startHour || h < b.endHour - 24 : h >= b.startHour && h < b.endHour;
+        };
+        const lastMinute = new Date(f.startedAt.getTime() + 7 * 60_000 - 1);
+        expect(inWindow(f.startedAt), `${b.nickname} ${b.tz} ${f.startedAt.toISOString()}`).toBe(true);
+        expect(inWindow(lastMinute), `${b.nickname} ${b.tz} ends ${lastMinute.toISOString()}`).toBe(true);
       }
     }
+  });
+
+  it('closes a window at its local end on the night clocks go forward', () => {
+    // Santiago skips 00:00–01:00 on 2026-09-06: the 19:00–02:00 window opened on the 5th lasts six hours, not seven.
+    const offset = offsetResolver();
+    const w = { tz: 'America/Santiago', startHour: 19, endHour: 26 };
+    const at = Date.parse('2026-09-06T05:30:00Z'); // 02:30 local, after the close
+    const { start, end } = windowBounds(offset, w, playDay(offset, w, at));
+    expect(new Date(start).toISOString()).toBe('2026-09-05T23:00:00.000Z');
+    expect(new Date(end).toISOString()).toBe('2026-09-06T05:00:00.000Z');
+    expect(at).toBeGreaterThan(end);
   });
 
   it('respects cohort depth and starts everyone unplaced at 450', () => {

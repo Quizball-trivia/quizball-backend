@@ -7,6 +7,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { openReadOnlyDb } from '../persistent-bot-roster/readonly-db.js';
 
@@ -27,7 +28,7 @@ function argVal(flag: string, fallback: string): string {
 async function main() {
   const days = Number(argVal('--days', '14'));
   if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('--days must be 1..90');
-  const out = path.resolve(argVal('--out', path.join(path.dirname(new URL(import.meta.url).pathname), 'ladder.json')));
+  const out = path.resolve(argVal('--out', path.join(path.dirname(fileURLToPath(import.meta.url)), 'ladder.json')));
   const db = openReadOnlyDb({ statementTimeoutMs: 30_000 });
   const [row] = await db.query<{ seats: number; placement: number; q: number[] }[]>(`
     WITH c AS (

@@ -1,17 +1,19 @@
 /**
- * Measure what real players of each locale country look like (read-only, aggregates only) and freeze every taken
- * nickname as salted hashes, into locale-patterns.json.
+ * Measure what real players of each locale country look like (read-only, aggregates only) into locale-patterns.json,
+ * and freeze every taken nickname as salted hashes into out-locales/exclusion.json, which is never committed: anyone
+ * holding the public salt could test guesses against it. generate-locales.ts then commits only the names it hit.
  *
  *   ROSTER_MEASURE_DATABASE_URL=<prod, read-only>            shapes, clubs, hours, languages, exclusion
  *   ROSTER_MEASURE_EXCLUSION_DATABASE_URLS=<staging,...>     extra environments whose nicknames are also excluded
- *   npx tsx scripts/persistent-bot-roster/measure-locales.ts --out scripts/persistent-bot-roster/locale-patterns.json
+ *   npx tsx scripts/persistent-bot-roster/measure-locales.ts --out scripts/persistent-bot-roster/locale-patterns.json \
+ *     --exclusion-out scripts/persistent-bot-roster/out-locales/exclusion.json
  */
 
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { buildExclusion } from './exclusion.js';
+import { buildExclusion, exclusionDigest } from './exclusion.js';
 import type { LocaleCountryPatterns, LocaleNameShape, LocalePatterns } from './locale-patterns.js';
 import { LOCALE_COUNTRIES, MAIN_TZ } from './locales/index.js';
 import { measureNames, registeredNicknames } from './measure-name-templates.js';
@@ -47,7 +49,7 @@ async function nameShapes(db: ReadOnlyDb): Promise<Record<string, LocaleNameShap
       avg((n = upper(n) AND n ~ '[A-Za-z]')::int)::float8 AS upper,
       avg((n ~ '_')::int)::float8 AS us,
       avg((n ~ '\\.')::int)::float8 AS dot,
-      avg((n ~ '[À-ÿĀ-ž]')::int)::float8 AS accent,
+      avg((octet_length(n) > char_length(n))::int)::float8 AS accent,
       avg((n ~ '(19|20)[0-9]{2}$')::int)::float8 AS year
     FROM u GROUP BY c`);
   const out: Record<string, LocaleNameShape> = {};
@@ -123,6 +125,7 @@ async function takenNames(db: ReadOnlyDb): Promise<string[]> {
 
 async function main() {
   const out = path.resolve(process.cwd(), argVal('--out', 'scripts/persistent-bot-roster/locale-patterns.json'));
+  const exclusionOut = path.resolve(process.cwd(), argVal('--exclusion-out', 'scripts/persistent-bot-roster/out-locales/exclusion.json'));
   const label = argVal('--label', process.env.ROSTER_ENV_TAG ?? 'prod');
   const db = openReadOnlyDb({ statementTimeoutMs: 30_000 });
   const extra = (process.env.ROSTER_MEASURE_EXCLUSION_DATABASE_URLS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -135,6 +138,7 @@ async function main() {
   const nameTemplates = { generatedAt: new Date().toISOString(), ...measureNames(await registeredNicknames(db)) };
   const names = await takenNames(db);
   for (const dsn of extra) names.push(...(await takenNames(openReadOnlyDb({ statementTimeoutMs: 30_000, dsn }))));
+  const full = buildExclusion(names, randomBytes(16).toString('hex'), 16);
 
   const countries: Record<string, LocaleCountryPatterns> = {};
   for (const c of LOCALE_COUNTRIES) {
@@ -148,11 +152,13 @@ async function main() {
     measuredAgainst: `${label}${extra.length ? ` (+${extra.length} env for exclusion)` : ''}`,
     countries,
     trailingDigitTokens: digits,
-    exclusion: buildExclusion(names, randomBytes(16).toString('hex'), 16),
+    // Filled with the names the roster runs into by generate-locales.ts.
+    exclusion: { ...full, count: 0, sha256: exclusionDigest([]), hashes: [], measuredCount: full.count, measuredSha256: full.sha256 },
     nameTemplates,
   };
+  writeFileSync(exclusionOut, `${JSON.stringify(full)}\n`);
   writeFileSync(out, `${JSON.stringify(patterns, null, 2)}\n`);
-  process.stdout.write(`Wrote ${out}: ${LOCALE_COUNTRIES.length} countries, ${patterns.exclusion.count} taken names\n`);
+  process.stdout.write(`Wrote ${out}: ${LOCALE_COUNTRIES.length} countries; ${full.count} taken names to ${exclusionOut}\n`);
 }
 
 main().catch((error) => {

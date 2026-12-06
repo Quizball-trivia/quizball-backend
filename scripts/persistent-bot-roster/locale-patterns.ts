@@ -38,11 +38,17 @@ export interface LocalePatterns {
   countries: Record<string, LocaleCountryPatterns>;
   /** Trailing number tokens on real nicknames across these countries (top 60). */
   trailingDigitTokens: WeightedString[];
-  /** Every nickname ever used (users + nickname_history) in every measured environment. */
-  exclusion: RosterPatterns['exclusion'];
+  /**
+   * The taken nicknames this roster's generation ran into, as salted hashes: enough to regenerate it exactly. The full
+   * measured set (every nickname in users + nickname_history of every measured environment) stays out of the
+   * repository, in out-locales/exclusion.json; measuredCount and measuredSha256 identify it.
+   */
+  exclusion: LocaleExclusion;
   /** How real players build their nicknames from real names (measure-name-templates.ts). */
   nameTemplates: NameTemplatePatterns;
 }
+
+export type LocaleExclusion = RosterPatterns['exclusion'] & { measuredCount: number; measuredSha256: string };
 
 /** Measured share of one value: a template key, a root name, an affix. */
 export type Weighted = { value: string; weight: number };

@@ -56,6 +56,8 @@ export interface LocaleRosterOptions {
   quotas?: Record<string, number>;
   /** The day the batch goes live (YYYY-MM-DD); new players joined in the weeks before it. */
   anchorDay?: string;
+  /** Membership in the full measured set; defaults to the committed hits, which reproduce the same roster. */
+  isTaken?: (name: string) => boolean;
 }
 
 export const DEFAULT_ANCHOR_DAY = '2026-12-06';
@@ -174,7 +176,7 @@ export function generateLocaleRoster(options: LocaleRosterOptions): LocaleBot[] 
   const quotas = options.quotas ?? QUOTAS;
   const anchorDay = options.anchorDay ?? DEFAULT_ANCHOR_DAY;
   const categories = base.categorySlugs ?? [];
-  const { has: isTaken } = exclusionMembership(locale.exclusion);
+  const isTaken = options.isTaken ?? exclusionMembership(locale.exclusion).has;
   const emitted = new Set<string>();
   const bots: LocaleBot[] = [];
   let index = 0;

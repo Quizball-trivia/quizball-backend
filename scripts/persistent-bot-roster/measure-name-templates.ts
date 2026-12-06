@@ -17,6 +17,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { LOCALE_COUNTRIES, LOCALES } from './locales/index.js';
 import type { CountryNameTemplates, LocalePatterns, NameTemplatePatterns, Weighted } from './locale-patterns.js';
@@ -96,6 +97,13 @@ export function measureNames(rows: { c: string; n: string }[]): Omit<NameTemplat
       const e = explainNickname(n, dict, roots);
       if (!e) continue;
       explained += 1;
+      // One nickname is one player: an affix it repeats counts once toward the three-player threshold.
+      const once = new Set<string>();
+      const seeOnce = (t: AffixTally, key: string, root: string, scope: string) => {
+        if (once.has(`${scope}:${key}`)) return;
+        once.add(`${scope}:${key}`);
+        see(t, key, root);
+      };
       bump(templates, templateKey(e));
       for (const p of e.parts) {
         if (p.kind === 'name' || p.kind === 'suffixed' || p.kind === 'prefixed' || p.kind === 'stretched') bump(rootUse[p.cls], p.root);
@@ -105,13 +113,13 @@ export function measureNames(rows: { c: string; n: string }[]): Omit<NameTemplat
         }
         if (p.kind === 'suffixed') {
           const key = `${p.suffix}|${p.trunc}`;
-          see(own.suffixes, key, p.root);
-          see(g.suffixes, key, p.root);
+          seeOnce(own.suffixes, key, p.root, 'own-s');
+          seeOnce(g.suffixes, key, p.root, 'group-s');
           usedIn(`s:${key}`);
         }
         if (p.kind === 'prefixed') {
-          see(own.prefixes, p.prefix, p.root);
-          see(g.prefixes, p.prefix, p.root);
+          seeOnce(own.prefixes, p.prefix, p.root, 'own-p');
+          seeOnce(g.prefixes, p.prefix, p.root, 'group-p');
           usedIn(`p:${p.prefix}`);
         }
         if (p.kind === 'initials') bump(initials, String(p.length));
@@ -161,7 +169,7 @@ async function main() {
   process.stdout.write(`Wrote nameTemplates into ${file}\n${summary}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(`measure-name-templates failed: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

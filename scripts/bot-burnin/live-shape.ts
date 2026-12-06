@@ -248,10 +248,10 @@ export function simulateLiveShapedFixture(
     const f = card('goals', goalsL + margin, goalsL, cW, cL);
     if (f) return f;
   }
-  // Practically unreachable (a winner who keeps answering nothing): the smallest result its answers allow, with the
-  // one goal worth a 100-point answer.
-  const answered = Math.max(cW, 1);
-  const w = { goals: forfeit ? 0 : 1, penaltyGoals: 0, totalPoints: 100 * answered, correctAnswers: answered };
+  // Practically unreachable (a winner who keeps answering nothing): 1-0 against a loser who answered nothing, the goal
+  // from one 100-point answer and every other answer worth 10, which the possession rules allow at any length.
+  const answered = Math.min(Math.max(cW, 1), rounds);
+  const w = { goals: 1, penaltyGoals: 0, totalPoints: 100 + 10 * (answered - 1), correctAnswers: answered };
   const l = { goals: 0, penaltyGoals: 0, totalPoints: 0, correctAnswers: 0 };
   return {
     winnerIsA, decision: forfeit ? 'forfeit' : 'goals', scoreA: winnerIsA ? w : l, scoreB: winnerIsA ? l : w,

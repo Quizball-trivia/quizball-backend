@@ -91,7 +91,27 @@ interface State extends BatchBot {
  * UTC offset of a zone at an instant, in ms, sampled once per UTC hour. Zones switch DST on an hour boundary, so this
  * is exact; a per-day sample put a Santiago fixture an hour outside its window on the night Chile changed clocks.
  */
-function offsetResolver(): (tz: string, atMs: number) => number {
+type Offset = (tz: string, atMs: number) => number;
+type LocalWindow = { tz: string; startHour: number; endHour: number };
+
+/** Play-day index: the local date the window opened on, so a session past midnight stays on its day. */
+export function playDay(offset: Offset, w: LocalWindow, t: number): number {
+  return Math.floor((t + offset(w.tz, t) - w.startHour * HOUR_MS) / DAY_MS);
+}
+
+/**
+ * The instants local day d's window opens and closes: local wall time → UTC, re-resolved once for a DST-day offset.
+ * It closes at the local end hour, not a fixed span after opening, so a DST switch inside the window moves the close.
+ */
+export function windowBounds(offset: Offset, w: LocalWindow, d: number): { start: number; end: number } {
+  const toUtc = (local: number) => local - offset(w.tz, local - offset(w.tz, local));
+  return {
+    start: toUtc(d * DAY_MS + w.startHour * HOUR_MS),
+    end: toUtc(d * DAY_MS + (w.startHour + Math.max(1, w.endHour - w.startHour)) * HOUR_MS),
+  };
+}
+
+export function offsetResolver(): (tz: string, atMs: number) => number {
   const cache = new Map<string, number>();
   const formatters = new Map<string, Intl.DateTimeFormat>();
   return (tz, atMs) => {
@@ -134,14 +154,9 @@ export function buildBatchSchedule(opts: {
   const endMs = opts.seasonEnd.getTime();
   const offset = offsetResolver();
   const windowMs = (b: State) => Math.max(1, b.endHour - b.startHour) * HOUR_MS;
-  /** Play-day index: the local date the window opened on, so a session past midnight stays on its day. */
-  const dayKey = (b: State, t: number) => Math.floor((t + offset(b.tz, t) - b.startHour * HOUR_MS) / DAY_MS);
-  /** The instant the window of local day d opens: local wall time → UTC, re-resolved once for a DST-day offset. */
-  const windowStart = (b: State, d: number) => {
-    const local = d * DAY_MS + b.startHour * HOUR_MS;
-    const guess = local - offset(b.tz, local);
-    return local - offset(b.tz, guess);
-  };
+  const dayKey = (b: State, t: number) => playDay(offset, b, t);
+  const windowStart = (b: State, d: number) => windowBounds(offset, b, d).start;
+  const windowEnd = (b: State, d: number) => windowBounds(offset, b, d).end;
 
   const states: State[] = [...opts.bots]
     .sort((a, b) => (a.userId < b.userId ? -1 : 1))
@@ -195,8 +210,8 @@ export function buildBatchSchedule(opts: {
     });
 
   const inWindow = (b: State, t: number) => {
-    const start = windowStart(b, dayKey(b, t));
-    return t >= start && t + MAX_FIXTURE_MS <= start + windowMs(b) && t + MAX_FIXTURE_MS <= endMs;
+    const d = dayKey(b, t);
+    return t >= windowStart(b, d) && t + MAX_FIXTURE_MS <= windowEnd(b, d) && t + MAX_FIXTURE_MS <= endMs;
   };
   const sessionSpent = (b: State, t: number) => t - b.sessionLastEnd <= SESSION_REST_MS && b.sessionCount >= b.sessionMax;
 

@@ -3,15 +3,21 @@
  * real players, cities, clubs, languages, local hours), roster.csv and a manifest binding seed + inputs + roster digest.
  *
  *   npx tsx scripts/persistent-bot-roster/generate-locales.ts --seed 20261206 --out-dir scripts/persistent-bot-roster/out-locales
+ *
+ * With the full measured exclusion set present (out-locales/exclusion.json, written by measure-locales.ts and never
+ * committed), names are checked against it and locale-patterns.json's exclusion is narrowed to the names this roster
+ * actually ran into. Without it, the committed hits reproduce the same roster.
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { isNicknameAllowed } from '../../src/modules/moderation/text-moderation.js';
 import { isFamousName, toAscii } from './locale-name-generator.js';
-import type { LocalePatterns } from './locale-patterns.js';
+import { exclusionDigest, hashName } from './exclusion.js';
+import type { LocaleExclusion, LocalePatterns } from './locale-patterns.js';
 import { DEFAULT_ANCHOR_DAY, generateLocaleRoster, localeRosterDigest, quotaOrder, type LocaleBot } from './locale-roster.js';
 import { LOCALES, QUOTAS } from './locales/index.js';
 import { templateKey } from './measure-name-templates.js';
@@ -88,7 +94,7 @@ function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest:
   const keys = new Set(bots.map((b) => b.nickname.normalize('NFC').toLowerCase()));
   lines.push('# Localized bot roster — dry run', '');
   lines.push(`Seed ${seed} · ${bots.length} bots · roster sha256 \`${digest}\``);
-  lines.push(`Measured: ${locale.measuredAgainst} at ${locale.generatedAt} · ${locale.exclusion.count} taken names excluded`, '');
+  lines.push(`Measured: ${locale.measuredAgainst} at ${locale.generatedAt} · ${locale.exclusion.measuredCount} taken names excluded`, '');
   lines.push('## Checks', '');
   lines.push(`- Unique names (case-insensitive): ${keys.size === bots.length ? 'yes' : `NO (${bots.length - keys.size} duplicates)`}`);
   lines.push(`- None taken in prod or staging (users + nickname history): yes, by construction`);
@@ -145,16 +151,45 @@ function csv(bots: LocaleBot[]): string {
 }
 
 function main() {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
   const seed = Number(argVal('--seed', '20261206'));
   const outDir = path.resolve(process.cwd(), argVal('--out-dir', path.join(dir, 'out-locales')));
   const baseRaw = readFileSync(argVal('--patterns', path.join(dir, 'patterns.json')));
-  const localeRaw = readFileSync(argVal('--locale-patterns', path.join(dir, 'locale-patterns.json')));
+  const localePath = argVal('--locale-patterns', path.join(dir, 'locale-patterns.json'));
+  const exclusionPath = argVal('--exclusion', path.join(dir, 'out-locales', 'exclusion.json'));
   const base = JSON.parse(baseRaw.toString()) as RosterPatterns;
-  const locale = JSON.parse(localeRaw.toString()) as LocalePatterns;
+  let localeRaw = readFileSync(localePath);
+  let locale = JSON.parse(localeRaw.toString()) as LocalePatterns;
+
+  let recorded: string | null = null;
+  if (existsSync(exclusionPath)) {
+    const full = JSON.parse(readFileSync(exclusionPath, 'utf8')) as RosterPatterns['exclusion'];
+    if (exclusionDigest(full.hashes) !== full.sha256 || full.sha256 !== locale.exclusion.measuredSha256) {
+      throw new Error(`${exclusionPath} is not the set locale-patterns.json was measured with. Refusing.`);
+    }
+    const all = new Set(full.hashes);
+    const hexLength = full.hashes[0]?.length ?? 64;
+    const hits = new Set<string>();
+    const isTaken = (name: string) => {
+      const h = hashName(full.salt, name).slice(0, hexLength);
+      if (!all.has(h)) return false;
+      hits.add(h);
+      return true;
+    };
+    recorded = localeRosterDigest(generateLocaleRoster({ seed, base, locale, isTaken }));
+    const hashes = [...hits].sort();
+    const exclusion: LocaleExclusion = {
+      count: hashes.length, algorithm: full.algorithm, salt: full.salt, sha256: exclusionDigest(hashes), hashes,
+      measuredCount: full.count, measuredSha256: full.sha256,
+    };
+    writeFileSync(localePath, `${JSON.stringify({ ...locale, exclusion }, null, 2)}\n`);
+    localeRaw = readFileSync(localePath);
+    locale = JSON.parse(localeRaw.toString()) as LocalePatterns;
+  }
 
   const bots = generateLocaleRoster({ seed, base, locale });
   const digest = localeRosterDigest(bots);
+  if (recorded && recorded !== digest) throw new Error('The committed exclusion hits do not reproduce the roster. Refusing.');
   const reportText = report(bots, locale, seed, digest);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, 'REPORT.md'), reportText);
@@ -167,7 +202,7 @@ function main() {
     quotas: QUOTAS,
     patternsSha256: sha256(baseRaw),
     localePatternsSha256: sha256(localeRaw),
-    exclusionSha256: locale.exclusion.sha256,
+    exclusionSha256: locale.exclusion.measuredSha256,
     rosterSha256: digest,
     reportSha256: sha256(reportText),
   }, null, 2)}\n`);

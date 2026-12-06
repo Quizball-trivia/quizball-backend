@@ -10,7 +10,7 @@ import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 async function assertStatsTargetVisible(targetUserId: string, callerId: string | undefined): Promise<void> {
   if (targetUserId === callerId) return;
   const user = await usersRepo.getById(targetUserId);
-  if (user && (isPartnerOrStaff(user) || isUnreleasedBot(user))) throw new NotFoundError('User not found');
+  if (!user || isPartnerOrStaff(user) || isUnreleasedBot(user)) throw new NotFoundError('User not found');
 }
 
 /**

@@ -15,6 +15,8 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import postgres from 'postgres';
 
@@ -61,10 +63,21 @@ export async function activateBatch(sql: SqlLike, batch: string): Promise<number
     const [{ n }] = await tx<{ n: number }[]>`
       SELECT count(*)::int AS n FROM users WHERE id = ANY(${ids}::uuid[]) AND ai_kind NOT IN ('staged', 'persistent')`;
     if (n > 0) throw new Error(`${n} bot(s) of ${batch} are neither staged nor persistent; refusing.`);
+    // The unique index compares lower(nickname) only: a player who later took a staged name spelled with a decomposed
+    // accent would go live next to a visually identical bot.
+    const clashes = await tx<{ bot: string; other: string }[]>`
+      SELECT b.nickname AS bot, o.nickname AS other FROM users b
+      JOIN users o ON o.id <> b.id AND o.id <> ALL(${ids}::uuid[])
+        AND lower(normalize(o.nickname, NFC)) = lower(normalize(b.nickname, NFC))
+        AND (o.is_ai = false OR o.ai_kind IN ('persistent', 'staged'))
+        AND o.is_deleted = false AND o.deleted_at IS NULL AND o.pending_deletion_at IS NULL
+      WHERE b.id = ANY(${ids}::uuid[]) LIMIT 20`;
+    if (clashes.length > 0) {
+      throw new Error(`Nickname(s) of ${batch} now look identical to other accounts: ${clashes.map((c) => `${c.bot} ~ ${c.other}`).join(', ')}; rename the bot(s) first.`);
+    }
     await tx`UPDATE users SET ai_kind = 'persistent', updated_at = now() WHERE id = ANY(${ids}::uuid[])`;
-    await tx`
-      UPDATE synthetic_player_profiles SET status = 'active', matches_today = 0, matches_day = NULL, updated_at = now()
-      WHERE user_id = ANY(${ids}::uuid[])`;
+    // Daily counters are keyed by the bot's day, so a same-day re-activation keeps the quota it already used.
+    await tx`UPDATE synthetic_player_profiles SET status = 'active', updated_at = now() WHERE user_id = ANY(${ids}::uuid[])`;
     return ids.length;
   })) as number;
 }
@@ -96,6 +109,9 @@ export async function deactivateBatch(
   return (await sql.begin(async (rawTx) => {
     const tx = rawTx as unknown as Tx;
     const ids = await lockedBurnedInMembers(tx, batch);
+    const [{ live }] = await tx<{ live: number }[]>`
+      SELECT count(*)::int AS live FROM synthetic_player_profiles WHERE user_id = ANY(${ids}::uuid[]) AND status <> 'resting'`;
+    if (live > 0) throw new Error(`${live} bot(s) of ${batch} were re-activated during deactivation; rerun deactivate.`);
     const [{ busy }] = await tx<{ busy: number }[]>`
       SELECT count(DISTINCT x.id)::int AS busy FROM (
         SELECT r.bot_user_id AS id FROM synthetic_bot_reservations r WHERE r.bot_user_id = ANY(${ids}::uuid[])
@@ -213,7 +229,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(`locale-batch failed: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

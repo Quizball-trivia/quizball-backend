@@ -119,7 +119,8 @@ function keepAccentP(pool: LocalePool, measured: number): number {
 /** True when the candidate is a famous person's bare name or full name. */
 export function isFamousName(candidate: string): boolean {
   const core = letters(candidate);
-  return FAMOUS_MONONYMS.has(core) || FAMOUS_FULL_NAMES.has(core);
+  const alphanumeric = toAscii(candidate).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return FAMOUS_MONONYMS.has(core) || FAMOUS_MONONYMS.has(alphanumeric) || FAMOUS_FULL_NAMES.has(core);
 }
 
 /** True when the letters alone spell a famous person's full name, decorated or not ("LionelMessi10"). */

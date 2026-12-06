@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import postgres from 'postgres';
 
@@ -289,12 +290,14 @@ export async function exportReceipt(sql: SqlLike, batch: string) {
 
 /** Receipts are per environment, so a staging and a prod run of the same label never overwrite each other. */
 function receiptPath(dir: string, batch: string, databaseUrl: string): string {
-  const env = resolveTarget(databaseUrl).confirmToken.replace(/[^a-z0-9.-]/gi, '_');
+  // The port too: two local databases share the host token.
+  const port = new URL(databaseUrl).port || '5432';
+  const env = `${resolveTarget(databaseUrl).confirmToken}-${port}`.replace(/[^a-z0-9.-]/gi, '_');
   return path.join(dir, `receipt-${env}-${batch}.json`);
 }
 
 async function main() {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
   if (process.argv[2] === 'export-receipt') {
     const batch = argVal('--batch');
     const databaseUrl = process.env.DATABASE_URL;
@@ -349,7 +352,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(`create-locales failed: ${error instanceof Error ? error.stack : String(error)}\n`);
     process.exit(1);

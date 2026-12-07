@@ -57,7 +57,7 @@ export function listPriceFor(rating: number): number {
 }
 
 /**
- * Price of a signing nobody competed for: the player's list price, never more
+ * Price of a lot assigned after the table kept passing: the player's list price, never more
  * than the seat may spend. A seat that is down to its reserve therefore still
  * signs at the minimum, so a squad can always be completed.
  */

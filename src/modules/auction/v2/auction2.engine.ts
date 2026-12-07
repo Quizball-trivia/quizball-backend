@@ -22,10 +22,10 @@ import type {
 } from '../auction.types.js';
 import {
   AUCTION2_ACADEMY_RATING,
-  AUCTION2_DEFAULT_RATING,
   AUCTION2_FORMATION,
   AUCTION2_FORMATIONS,
   AUCTION2_MAX_CONSECUTIVE_UNSOLD,
+  AUCTION2_MIN_PLAYER_COST,
   AUCTION2_TACTICS,
   AUCTION2_TACTICS_MS,
   AUCTION2_SEAT_COUNT,
@@ -37,8 +37,6 @@ import {
   cardKeyOf,
   isBidAmountValid,
   isLiveBidder,
-  listPriceFor,
-  maxBidFor,
   noBidPenaltyFor,
 } from './auction2.rules.js';
 import { playTournament, rankTournament } from './auction2.tournament.js';
@@ -233,17 +231,10 @@ export function openNextLotOrFinish(
     }, context);
   }
 
-  // Only one manager still needs this position: nobody to bid against, so he
-  // signs at list price. He is offered a player he can afford; when he can
-  // afford none, he takes the weakest one left for whatever he may spend.
+  // Only one manager still needs this position: nobody to bid against, so the
+  // player is his for the minimum price, whoever comes up. His reserve always covers it.
   const lone = needers.length === 1 ? needers[0] : null;
-  const affordable = lone
-    ? options.filter((card) => listPriceFor(card.rating ?? AUCTION2_DEFAULT_RATING) <= maxBidFor(lone))
-    : options;
-  const candidates = affordable.length > 0
-    ? affordable
-    : [[...options].sort((x, y) => (x.rating ?? AUCTION2_DEFAULT_RATING) - (y.rating ?? AUCTION2_DEFAULT_RATING))[0]];
-  const footballer = candidates[Math.floor(context.random() * candidates.length)];
+  const footballer = options[Math.floor(context.random() * options.length)];
   const lot = openLot(next, position, footballer, needers, now, context);
   const opened: Auction2MatchState = {
     ...next,
@@ -252,7 +243,7 @@ export function openNextLotOrFinish(
 
   if (lone) {
     return settle(opened, lot, {
-      resolution: 'assigned', winnerSeatId: lone.seatId, price: assignedPriceFor(lone, footballer),
+      resolution: 'assigned', winnerSeatId: lone.seatId, price: AUCTION2_MIN_PLAYER_COST,
     }, context);
   }
 

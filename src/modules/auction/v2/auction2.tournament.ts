@@ -405,16 +405,33 @@ export function playTournament(seats: readonly AuctionPlayer[], seed: string): A
   });
 
   const table = buildTable(seats, league, seed);
-  const final = playFixture({
-    seed,
+  const finalists = [table[0], table[1]];
+  // Only one manager is left: the squad of someone who quit fills the other place in the final and must not win it.
+  // His side plays the final as an academy eleven, and the final is replayed until the manager who stayed has won.
+  const stayed = finalists.filter((row) => !bySeat.get(row.seatId)?.forfeited);
+  const walkover = stayed.length === 1 ? stayed[0].seatId : null;
+  const finalStrengths = new Map(strengths);
+  if (walkover) {
+    for (const row of finalists) {
+      if (row.seatId === walkover) continue;
+      const lines = AUCTION2_ACADEMY_RATING;
+      finalStrengths.set(row.seatId, { ...strengths.get(row.seatId)!, gk: lines, def: lines, mid: lines, att: lines, overall: lines });
+    }
+  }
+  const playFinal = (finalSeed: string) => playFixture({
+    seed: finalSeed,
     fixtureId: 'final',
     stage: 'final',
     matchday: 0,
     home: bySeat.get(table[0].seatId)!,
     away: bySeat.get(table[1].seatId)!,
-    strengths,
+    strengths: finalStrengths,
     hot,
   });
+  let final = playFinal(seed);
+  for (let replay = 1; walkover && final.winnerSeatId !== walkover && replay <= 500; replay++) {
+    final = playFinal(`${seed}|replay-${replay}`);
+  }
 
   return { seed, teams, league, table, final, championSeatId: final.winnerSeatId!, awards: awardsOf([...league, final]) };
 }

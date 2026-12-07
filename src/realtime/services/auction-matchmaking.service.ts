@@ -30,11 +30,13 @@ import {
   auctionMatchExists,
   auctionQueueSeatCount,
   clearAuctionUserMatchIndexAnyMode,
+  isAuction2Enabled,
   isUserInLiveAuctionMatchAnyMode,
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
+import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import type {
   AuctionMatchFoundPayload,
   AuctionSearchCancelledPayload,
@@ -243,7 +245,9 @@ export const auctionMatchmakingService = {
     try {
       // Resolved only once the guards pass: a refused request reads nothing, and a failure answers as a content error.
       input.locale = await auctionContentService.resolveContentLocale(rawInput.locale);
-      try {
+      // Auction 2.0 plays from packs: clue cards and prices in the player's language are not needed, a playable pack is.
+      if (isAuction2Enabled()) await auction2ContentService.pickRankedPool();
+      else try {
         await auctionContentService.assertPublishedAuctionContentAvailable(input.locale);
       } catch (error) {
         // Optional-language cards went away since availability was cached: read it again; English stands in when they are gone.

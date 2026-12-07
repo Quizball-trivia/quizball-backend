@@ -5,6 +5,7 @@ import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.repo.js';
 import { isAuctionReservationHolder } from '../../modules/synthetic-bots/reservation.service.js';
 import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { allAuctionReservationKeys } from './auction-bot-reservation.service.js';
 
 /**
@@ -62,7 +63,8 @@ const MAX_LOBBY_KEYED_AGE_MS = 15 * 60 * 1000;
  */
 async function isAuctionReservationLive(lobbyId: string): Promise<boolean> {
   try {
-    const activeMatchIds = await auctionStateStore.listActiveMatchIds();
+    // Both auction modes hold bots under the same keys.
+    const activeMatchIds = (await Promise.all([auctionStateStore.listActiveMatchIds(), auction2StateStore.listActiveMatchIds()])).flat();
     return activeMatchIds.some((matchId) => allAuctionReservationKeys(matchId).includes(lobbyId));
   } catch (err) {
     logger.warn({ err, lobbyId }, 'auction reservation liveness check failed; treating as live');

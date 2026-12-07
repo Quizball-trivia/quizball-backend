@@ -30,6 +30,9 @@ vi.mock('../../src/modules/auction/auction-state.store.js', async (importOrigina
   return { ...actual, auctionStateStore };
 });
 
+const auction2StateStore = { listActiveMatchIds: vi.fn().mockResolvedValue([]) };
+vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore }));
+
 const { AUCTION_HOLDER_PREFIX } = await import('../../src/modules/synthetic-bots/reservation.service.js');
 const { auctionReservationKey } = await import('../../src/realtime/services/auction-bot-reservation.service.js');
 const { runReservationSweep } = await import(
@@ -55,6 +58,7 @@ beforeEach(() => {
   repo.heartbeatReservationFenced.mockResolvedValue(true);
   repo.releaseAuctionReservations.mockResolvedValue(['bot-1']);
   auctionStateStore.listActiveMatchIds.mockResolvedValue([LIVE_MATCH]);
+  auction2StateStore.listActiveMatchIds.mockResolvedValue([]);
 });
 
 describe('auction reservations in the TTL sweeper', () => {
@@ -68,6 +72,16 @@ describe('auction reservations in the TTL sweeper', () => {
     expect(repo.heartbeatReservationFenced).toHaveBeenCalledWith(
       expect.objectContaining({ botUserId: 'bot-1', expectedFence: 3 }),
     );
+  });
+
+  it('keeps a reservation whose Auction 2.0 match is still being played', async () => {
+    auctionStateStore.listActiveMatchIds.mockResolvedValue([]);
+    auction2StateStore.listActiveMatchIds.mockResolvedValueOnce([LIVE_MATCH]);
+    repo.listExpiredReservations.mockResolvedValue([auctionReservation(LIVE_MATCH)]);
+
+    await runReservationSweep();
+
+    expect(repo.releaseAuctionReservations).not.toHaveBeenCalled();
   });
 
   it('reaps a reservation whose auction match state is gone', async () => {

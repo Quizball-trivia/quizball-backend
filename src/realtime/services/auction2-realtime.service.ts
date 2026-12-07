@@ -193,6 +193,12 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   }));
 }
 
+async function armBidClock(matchId: string, lotId: string, clockEndsAt: string): Promise<void> {
+  await scheduleRealtimeTimer('auction2_clock', matchId, new Date(Date.parse(clockEndsAt) + BID_GRACE_MS), {
+    kind: 'auction2_clock', matchId, lotId, clockEndsAt,
+  });
+}
+
 /** Arms whatever the current phase is waiting for. Safe to call again for the same state (boot, reconnect). */
 export async function scheduleAuction2Timers(state: Auction2MatchState, now: Date = new Date()): Promise<void> {
   const advanceAt = (at: number) => scheduleRealtimeTimer(
@@ -205,12 +211,7 @@ export async function scheduleAuction2Timers(state: Auction2MatchState, now: Dat
     case 'bidding': {
       const lot = state.currentLot;
       if (!lot?.clockEndsAt) return;
-      await scheduleRealtimeTimer('auction2_clock', state.matchId, new Date(Date.parse(lot.clockEndsAt) + BID_GRACE_MS), {
-        kind: 'auction2_clock',
-        matchId: state.matchId,
-        lotId: lot.lotId,
-        clockEndsAt: lot.clockEndsAt,
-      });
+      await armBidClock(state.matchId, lot.lotId, lot.clockEndsAt);
       await scheduleBots(state, now);
       return;
     }
@@ -282,7 +283,16 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
     },
     { now: context.now, onMissingState: () => null }
   );
-  if (!result) return;
+  if (!result) {
+    // This timer was stale. If it had replaced a newer one (a reconnect re-arming an older snapshot while a
+    // bid moved the clock), nothing would be left to close the lot: arm the deadline the match has now.
+    const current = await auction2StateStore.load(payload.matchId).catch(() => null);
+    const lot = current?.currentLot;
+    if (current?.phase === 'bidding' && lot?.clockEndsAt && (lot.lotId !== payload.lotId || lot.clockEndsAt !== payload.clockEndsAt)) {
+      await armBidClock(current.matchId, lot.lotId, lot.clockEndsAt);
+    }
+    return;
+  }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
 }
 
@@ -581,6 +591,8 @@ export async function syncAuction2Socket(
     stateVersion: state.version,
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
+    // His own choices, which the shared state keeps from everyone until they are revealed.
+    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady) },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state).catch((error) => {

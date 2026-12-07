@@ -125,6 +125,17 @@ describe('auction 2.0 tournament', () => {
     expect(rankTournament(withQuitter, quit).at(-1)).toMatchObject({ seatId: 'seat-1', forfeited: true });
   });
 
+  it('never crowns a manager who quit when only one stayed', () => {
+    for (let seed = 0; seed < 150; seed++) {
+      // The one who stayed has the weakest squad by far: on merit he would lose most finals.
+      const seats = [squad('seat-1', 62), squad('seat-2', 92, { forfeited: true }), squad('seat-3', 90, { forfeited: true }), squad('seat-4', 88, { forfeited: true })];
+      const t = playTournament(seats, `alone-${seed}`);
+      expect(t.championSeatId).toBe('seat-1');
+      expect(t.final.winnerSeatId).toBe('seat-1');
+      expect(rankTournament(seats, t)[0].seatId).toBe('seat-1');
+    }
+  });
+
   it('gives each tactic the better of one match-up and makes aggressive games higher-scoring', () => {
     const lines = { att: 80, def: 80 };
     expect(withTactic(lines)).toEqual(lines);

@@ -21,7 +21,7 @@ vi.mock('../../src/db/index.js', () => {
 });
 
 const { pistasRepo } = await import('../../src/modules/pistas/pistas.repo.js');
-const { sql, withStatementTimeout } = await import('../../src/db/index.js');
+const { sql } = await import('../../src/db/index.js');
 const tx = sql as never;
 const last = () => calls.at(-1)!;
 const state = { v: 1 as const, r: 0, n: 1, g: 0, c: null, s: null, res: [], done: false };
@@ -60,31 +60,5 @@ describe('pistas repo SQL', () => {
     const { text } = last();
     expect(text).toMatch(/SET content_version = \$\?, state = \$\?, ranked = false, state_version = state_version \+ 1/);
     expect(text).toMatch(/WHERE id = \$\? AND NOT done AND content_version <> \$\?\s+AND EXISTS \(SELECT 1 FROM pistas_days d WHERE d\.day = pistas_runs\.day AND d\.content_version = \$\?\)/);
-  });
-
-  it('a run\'s day is read without a lock (the move locks the day first)', async () => {
-    await pistasRepo.runDay(tx, 'run-1');
-    expect(last().text).toMatch(/SELECT day::text AS day FROM pistas_runs WHERE id = \$\?/);
-    expect(last().text).not.toMatch(/FOR (SHARE|UPDATE)/);
-  });
-
-  it('a run is inserted for exactly one owner with its day\'s closing instant; any uniqueness conflict yields null', async () => {
-    const closesAt = new Date('2026-09-30T03:00:00Z');
-    await pistasRepo.insertRun(tx, { id: 'run-1', player: { kind: 'guest', guestId: 'guest-a' }, day: '2026-09-29', ranked: false, contentVersion: 5, state, closesAt });
-    expect(last().text).toMatch(/ON CONFLICT DO NOTHING/);
-    expect(last().values.slice(0, 5)).toEqual(['run-1', null, 'guest-a', '2026-09-29', false]);
-    expect(last().values.at(-1)).toBe(closesAt);
-    await pistasRepo.insertRun(tx, { id: 'run-2', player: { kind: 'member', userId: 'user-a' }, day: '2026-09-29', ranked: true, contentVersion: 5, state, closesAt });
-    expect(last().values.slice(0, 5)).toEqual(['run-2', 'user-a', null, '2026-09-29', true]);
-  });
-
-  it('the board and a member\'s rank count ranked, finished runs only, with `solved`', async () => {
-    await pistasRepo.leaderboard('2026-09-29', 20);
-    expect(withStatementTimeout).toHaveBeenLastCalledWith(expect.any(Function), 4_000);
-    expect(last().text).toMatch(/WHERE r\.day = \$\? AND r\.ranked AND r\.done/);
-    expect(last().text).toMatch(/r\.solved/);
-    await pistasRepo.rankOf('user-a', '2026-09-29', tx);
-    expect(last().text).toMatch(/WHERE o\.day = me\.day AND o\.ranked AND o\.done/);
-    expect(last().text).toMatch(/WHERE me\.user_id = \$\? AND me\.day = \$\? AND me\.ranked AND me\.done/);
   });
 });

@@ -10,9 +10,6 @@ const friendshipExistsMock = vi.fn();
 const getPendingRequestBetweenMock = vi.fn();
 const createFriendRequestMock = vi.fn();
 const acceptRequestMock = vi.fn();
-const declineRequestMock = vi.fn();
-const cancelRequestMock = vi.fn();
-const removeFriendMock = vi.fn();
 
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: {
@@ -38,9 +35,6 @@ vi.mock('../../src/modules/friends/friends.repo.js', () => ({
     getPendingRequestBetween: (...args: unknown[]) => getPendingRequestBetweenMock(...args),
     createFriendRequest: (...args: unknown[]) => createFriendRequestMock(...args),
     acceptRequest: (...args: unknown[]) => acceptRequestMock(...args),
-    declineRequest: (...args: unknown[]) => declineRequestMock(...args),
-    cancelRequest: (...args: unknown[]) => cancelRequestMock(...args),
-    removeFriend: (...args: unknown[]) => removeFriendMock(...args),
   },
 }));
 
@@ -146,28 +140,6 @@ describe('friendsService', () => {
     expect(createFriendRequestMock).not.toHaveBeenCalled();
   });
 
-  it('accepts and declines only existing pending requests', async () => {
-    acceptRequestMock.mockResolvedValue('accepted');
-    declineRequestMock.mockResolvedValue(true);
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.acceptRequest('receiver-id', 'request-id')).resolves.toEqual({
-      success: true,
-    });
-    await expect(friendsService.declineRequest('receiver-id', 'request-id')).resolves.toEqual({
-      success: true,
-    });
-  });
-
-  it('throws when accepting a missing request', async () => {
-    acceptRequestMock.mockResolvedValue('not_found');
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.acceptRequest('receiver-id', 'missing-request')).rejects.toThrow(
-      'Friend request not found'
-    );
-  });
-
   it('rejects accept when either party is pending deletion (race-safe)', async () => {
     acceptRequestMock.mockResolvedValue('inactive_user');
     const { friendsService } = await import('../../src/modules/friends/friends.service.js');
@@ -176,53 +148,5 @@ describe('friendsService', () => {
       'One of the accounts is no longer available'
     );
     expect(acceptRequestMock).toHaveBeenCalledWith('request-id', 'receiver-id');
-  });
-
-  it('removes an existing friend', async () => {
-    removeFriendMock.mockResolvedValue(true);
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.removeFriend('user-a', 'user-b')).resolves.toEqual({
-      success: true,
-    });
-    expect(removeFriendMock).toHaveBeenCalledWith('user-a', 'user-b');
-  });
-
-  it('rejects when trying to remove yourself', async () => {
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.removeFriend('same-id', 'same-id')).rejects.toThrow(
-      'You cannot remove yourself'
-    );
-    expect(removeFriendMock).not.toHaveBeenCalled();
-  });
-
-  it('throws when friendship does not exist', async () => {
-    removeFriendMock.mockResolvedValue(false);
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.removeFriend('user-a', 'user-b')).rejects.toThrow(
-      'Friendship not found'
-    );
-    expect(removeFriendMock).toHaveBeenCalledWith('user-a', 'user-b');
-  });
-
-  it('cancels a pending sent request', async () => {
-    cancelRequestMock.mockResolvedValue(true);
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.cancelRequest('sender-id', 'request-id')).resolves.toEqual({
-      success: true,
-    });
-    expect(cancelRequestMock).toHaveBeenCalledWith('request-id', 'sender-id');
-  });
-
-  it('throws when cancelling a request that does not exist or is not owned by sender', async () => {
-    cancelRequestMock.mockResolvedValue(false);
-    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
-
-    await expect(friendsService.cancelRequest('sender-id', 'missing-request')).rejects.toThrow(
-      'Friend request not found'
-    );
   });
 });

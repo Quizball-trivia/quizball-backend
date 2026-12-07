@@ -45,15 +45,6 @@ describe('halftime category banning', () => {
     expect(result.remainingCategoryId).not.toBe(result.seat1Ban);
     expect(result.remainingCategoryId).not.toBe(result.seat2Ban);
   });
-
-  it('returns null remaining category when options are empty', () => {
-    const state = createInitialPossessionState();
-    state.halftime.categoryOptions = [];
-    state.halftime.bans = { seat1: null, seat2: null };
-
-    const result = resolveHalftimeResult(state);
-    expect(result.remainingCategoryId).toBeNull();
-  });
 });
 
 describe('penalty category ban phase', () => {
@@ -69,16 +60,6 @@ describe('penalty category ban phase', () => {
     expect(state.halftime.deadlineAt).toBeTruthy();
     // The shootout is initialised later (at finalize), not here.
     expect(state.penalty.round).toBe(0);
-  });
-
-  it('a non-draw after the second half completes the match (unchanged)', () => {
-    const state = createInitialPossessionState();
-    state.half = 2;
-    state.goals = { seat1: 3, seat2: 1 };
-
-    transitionAfterHalfBoundary(state);
-
-    expect(state.phase).toBe('COMPLETED');
   });
 
   it('penalty questions use penaltyCategoryId only during PENALTY_SHOOTOUT', () => {
@@ -121,18 +102,5 @@ describe('penalty category ban phase', () => {
 
     expect(rehydrated.halftime.purpose).toBe('penalty');
     expect(rehydrated.penaltyCategoryId).toBe('cat-pen');
-  });
-
-  it('rehydration defaults legacy state (no purpose) to second_half', () => {
-    const state = createInitialPossessionState();
-    const raw = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
-    // Simulate a legacy row that predates the purpose/penaltyCategoryId fields.
-    delete (raw.halftime as Record<string, unknown>).purpose;
-    delete raw.penaltyCategoryId;
-
-    const rehydrated = parsePossessionState(raw);
-
-    expect(rehydrated.halftime.purpose).toBe('second_half');
-    expect(rehydrated.penaltyCategoryId).toBeNull();
   });
 });

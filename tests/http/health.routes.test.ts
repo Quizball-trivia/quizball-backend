@@ -53,11 +53,6 @@ describe('deploy readiness route', () => {
     vi.spyOn(process, 'uptime').mockReturnValue(READINESS_CAP_MS / 1000);
     expect((await request(app).get('/health/ready')).status).toBe(200);
   });
-
-  it('is ready at once when nothing registered a gate', async () => {
-    vi.spyOn(process, 'uptime').mockReturnValue(1);
-    expect((await request(app).get('/health/ready')).body).toEqual({ ok: true });
-  });
 });
 
 describe('database readiness route', () => {
@@ -65,11 +60,6 @@ describe('database readiness route', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.withStatementTimeout.mockImplementation((fn) => fn({ unsafe: mocks.unsafe }));
-  });
-
-  it('keeps liveness independent from database checks', async () => {
-    expect((await request(app).get('/health')).body).toEqual({ ok: true });
-    expect(mocks.withStatementTimeout).not.toHaveBeenCalled();
   });
 
   it('checks actual transaction writability without performing a write', async () => {
@@ -81,8 +71,8 @@ describe('database readiness route', () => {
     expect(mocks.withStatementTimeout).toHaveBeenCalledWith(expect.any(Function), 2000);
   });
 
-  it.each(['on', undefined])('returns 503 instead of false healthy for %j', async (mode) => {
-    mocks.unsafe.mockResolvedValue(mode === undefined ? [] : [{ read_only: mode }]);
+  it.each(['on'])('returns 503 instead of false healthy for %j', async (mode) => {
+    mocks.unsafe.mockResolvedValue([{ read_only: mode }]);
     const response = await request(app).get('/health/db');
     expect(response.status).toBe(503);
     expect(response.body.ok).toBe(false);

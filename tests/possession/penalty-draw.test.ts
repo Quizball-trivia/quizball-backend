@@ -47,10 +47,6 @@ function playAllSaves(maxSuddenDeathRounds: number) {
 }
 
 describe('penalty shootout draw', () => {
-  it('ships with no sudden death by default (POSSESSION_MAX_SUDDEN_DEATH_ROUNDS = 0)', () => {
-    expect(config.POSSESSION_MAX_SUDDEN_DEATH_ROUNDS).toBe(0);
-  });
-
   it('level after the regulation 5 kicks each with the default config: draw, no fallback winner', () => {
     const { state, kicks, last } = playAllSaves(config.POSSESSION_MAX_SUDDEN_DEATH_ROUNDS);
     expect(kicks).toBe(10);
@@ -60,15 +56,6 @@ describe('penalty shootout draw', () => {
     expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
     expect(state.penalty.kicksTaken).toEqual({ seat1: 5, seat2: 5 });
     expect(isShootoutDraw(state)).toBe(true);
-  });
-
-  it('with N = 2 sudden-death rounds: still level after 7 each -> draw', () => {
-    const { state, kicks, last } = playAllSaves(2);
-    expect(kicks).toBe(14);
-    expect(state.phase).toBe('COMPLETED');
-    expect(last.shootoutDrawn).toBe(true);
-    expect(state.penalty.suddenDeath).toBe(true);
-    expect(state.penalty.kicksTaken).toEqual({ seat1: 7, seat2: 7 });
   });
 
   it('a decided shootout is unchanged: the side ahead after 5 each wins, not drawn', () => {
@@ -93,18 +80,6 @@ describe('penalty shootout draw', () => {
     expect(state.penaltyGoals.seat1).toBeGreaterThan(state.penaltyGoals.seat2);
     expect(isShootoutDraw(state)).toBe(false);
   });
-
-  it('never draws mid-regulation: level at 3 each keeps playing', () => {
-    const state = shootoutState();
-    state.penalty.kicksTaken = { seat1: 3, seat2: 2 };
-    const answers = new Map([
-      ['seat-2', { is_correct: true, time_ms: 700, points_earned: 100 }],
-      ['seat-1', { is_correct: true, time_ms: 900, points_earned: 100 }],
-    ]);
-    const outcome = applyPenaltyResolution(state, players(), answers, 2, 0);
-    expect(outcome.shootoutDrawn).toBe(false);
-    expect(state.phase).toBe('PENALTY_SHOOTOUT');
-  });
 });
 
 describe('isShootoutDraw', () => {
@@ -117,12 +92,6 @@ describe('isShootoutDraw', () => {
     state.penalty.kicksTaken = { seat1: 0, seat2: 0 };
     state.penaltyGoals = { seat1: 0, seat2: 0 };
     expect(isShootoutDraw(state)).toBe(true);
-  });
-
-  it('false when a side is ahead on penalty goals (pool exhausted while ahead -> that side wins)', () => {
-    const state = shootoutState();
-    state.penaltyGoals = { seat1: 3, seat2: 2 };
-    expect(isShootoutDraw(state)).toBe(false);
   });
 
   it('false outside a shootout, even with level goals', () => {

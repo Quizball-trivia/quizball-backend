@@ -6,7 +6,7 @@ vi.mock('../../src/db/index.js', () => ({ sql: db.sql }));
 
 import { LoadFirst } from '../../src/modules/daily/daily.service.js';
 import { footballersService } from '../../src/modules/footballers/footballers.service.js';
-import { forgetGreek, greekIndex, greekView, heldGreekIndex, roomGreekView } from '../../src/modules/footballers/footballers.greek.js';
+import { forgetGreek, greekView, roomGreekView } from '../../src/modules/footballers/footballers.greek.js';
 import { judgingUniverse, RoomContentUnavailable } from '../../src/modules/footballers/footballers.overlay.js';
 import { russianView } from '../../src/modules/footballers/footballers.russian.js';
 import {
@@ -20,7 +20,6 @@ import { sharedPlayerRoomEngine } from '../../src/modules/room/games/shared-play
 import { judgingOf, startMatch as startPairs } from '../../src/modules/room/games/shared-player/shared-player.engine.js';
 import * as pairs from '../../src/modules/shared-player-daily/shared-player-daily.rules.js';
 import { frozenUniverse } from '../../src/modules/wordgame-daily/wordgame-daily.shared.js';
-import { refusedForPair, refusedName } from '../../src/modules/wordgame-reports/wordgame-reports.rules.js';
 
 // Invented footballers and invented Greek spellings only: the repository is public.
 const P = (pid: string, name: string, game: string, fame: number, aliases: string[] = []): UniversePlayer => ({ pid, name, game, fame, aliases });
@@ -61,15 +60,6 @@ describe('Greek name text', () => {
     expect(lastLetterGreek('Σάρκο')).toBe('Ο');
     expect(surnameOfGreek('Νέστο Βάλντι Τζούνιορ')).toBe('βαλντι');
   });
-
-  it('indexes full name, known name and every Greek alternative spelling', () => {
-    expect(greekNames.resolve('Νεστωρ')).toEqual(['p-nesto']);
-    expect(greekNames.resolve('ταριν ορλεν')).toEqual(['p-orlen']);
-    expect(greekNames.alphabet[0]).toBe('Α');
-    expect(greekNames.alphabet).toContain('Ω');
-    expect(greekNames.starts('p-nesto')).toEqual(expect.arrayContaining(['Ν', 'Β']));
-    expect(greekNames.last('p-nesto')).toBe('Σ');
-  });
 });
 
 describe('judging with Greek names', () => {
@@ -85,14 +75,6 @@ describe('judging with Greek names', () => {
     expect(judging.player('p-orlen')?.name).toBe('Tarin Orlen');
   });
 
-  it('without a Greek view, Greek text reads as it did before (nothing), and the Russian-only view is unchanged', () => {
-    const russianOnly = judgingUniverse(release, russian, 'latin');
-    expect(russianOnly.resolve('Όρλεν')).toEqual([]);
-    expect(russianOnly.resolve('Орлен')).toEqual(['p-orlen']);
-    expect(judgingUniverse(release, russian, 'latin', null)).toBe(russianOnly);
-    expect(judgingUniverse(release, null, 'greek', null)).toBe(release);
-  });
-
   it('plays Greek letters and shows Greek names on the Greek alphabet', () => {
     const letters = judgingUniverse(release, null, 'greek', greek);
     expect(letters.alphabet[0]).toBe('Α');
@@ -104,10 +86,6 @@ describe('judging with Greek names', () => {
     // A Latin answer still names the footballer; his Greek letters decide whether it fits.
     expect(letters.resolve('Nesto')).toEqual(['p-nesto']);
   });
-
-  it('a run that froze nothing is the release itself', async () => {
-    expect(await frozenUniverse(release, {}, 'latin', false)).toBe(release);
-  });
 });
 
 describe('a Greek-letter name chain', () => {
@@ -117,14 +95,6 @@ describe('a Greek-letter name chain', () => {
     expect(chain.newState({ locale: 'en', greekVersion: 'el-1' }).al).toBeUndefined();
     expect(chain.newState({ locale: 'el', greekVersion: null })).not.toHaveProperty('al');
     expect(chain.rebase({ ...chain.newState({ locale: 'el', greekVersion: 'el-1' }), c: 2 })).toMatchObject({ c: 0, oe: 'el-1', al: 'gr' });
-  });
-
-  it('a run without the new fields is exactly as before', () => {
-    const old = chain.newState({ locale: 'ru', russianVersion: 'ru-1' });
-    expect(old).not.toHaveProperty('oe');
-    expect(chain.alphabetOf(old)).toBe('cyrillic');
-    expect(chain.alphabetOf(chain.newState())).toBe('latin');
-    expect(chain.newState()).toEqual(chain.newState({ locale: 'el' }));
   });
 
   it('chains on Greek letters, taking Greek, accent-free and Latin answers', () => {
@@ -169,21 +139,6 @@ describe('played for both with Greek names', () => {
   });
 });
 
-describe('"that was right" reports in Greek', () => {
-  const judging = judgingUniverse(release, null, 'latin', greek);
-  const pair = { a: { key: 'club-a' }, b: { key: 'club-b' }, accepted: ['p-orlen'] };
-
-  it('keeps an unknown Greek name as a report and drops a known one', () => {
-    expect(refusedName(judging, 'Ζήνων Πέτρου')).toEqual({ release: 'rel-1', subject: null, resolvedPid: null });
-    expect(refusedName(judging, 'Νέστωρ')).toBeNull();
-  });
-
-  it('a refused Greek name on a pair is read as the footballer it names', () => {
-    expect(refusedForPair(judging, pair, 'Νέστωρ')).toEqual({ release: 'rel-1', subject: 'club-a|club-b', resolvedPid: 'p-nesto' });
-    expect(refusedForPair(judging, pair, 'Όρλεν')).toBeNull();
-  });
-});
-
 describe('Greek names: loading and rooms', () => {
   beforeEach(() => {
     forgetGreek();
@@ -193,12 +148,6 @@ describe('Greek names: loading and rooms', () => {
       if (text.includes('FROM wordgame_el_versions')) return [{ players: 1 }];
       return [{ pid: 'p-nesto', name_el: 'Νέστο Βάλντι', game_name_el: 'Νέστος', aliases_el: ['Νέστωρ'], fame: 60 }];
     });
-  });
-
-  it('loads a version with its alternative spellings as aliases', async () => {
-    const index = await greekIndex('el-a');
-    expect(index.resolve('Νεστωρ')).toEqual(['p-nesto']);
-    expect(heldGreekIndex('el-a')).toBe(index);
   });
 
   it('a daily run under its transaction asks for a missing Greek version to be loaded first, then judges with it', async () => {

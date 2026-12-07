@@ -100,11 +100,12 @@ async function replay(x: string, y: string, list: Result[] = HISTORY): Promise<s
 const derive = (ids: string[], plan: string[]) => sql.begin((tx) => write(tx as unknown as Tx, ids, plan));
 
 beforeAll(async () => {
+  // Only an unreachable database skips the suite; a module that fails to load fails it.
+  sql = (await import('../../src/db/index.js')).sql as unknown as postgres.Sql;
+  lightning = await import('../../scripts/bot-burnin/history-achievements.js');
+  write = lightning.writeHistoryAchievementsInTx;
+  service = (await import('../../src/modules/achievements/achievements.service.js')).achievementsService;
   try {
-    sql = (await import('../../src/db/index.js')).sql as unknown as postgres.Sql;
-    lightning = await import('../../scripts/bot-burnin/history-achievements.js');
-    write = lightning.writeHistoryAchievementsInTx;
-    service = (await import('../../src/modules/achievements/achievements.service.js')).achievementsService;
     await sql`SELECT 1`;
     ready = true;
   } catch {

@@ -62,8 +62,8 @@ function bump(m: Map<string, number>, k: string, by = 1) {
 type AffixTally = { users: Map<string, number>; roots: Map<string, Set<string>> };
 const tally = (): AffixTally => ({ users: new Map(), roots: new Map() });
 
-function see(t: AffixTally, key: string, root: string) {
-  bump(t.users, key);
+function see(t: AffixTally, key: string, root: string, newUser = true) {
+  if (newUser) bump(t.users, key);
   if (!t.roots.has(key)) t.roots.set(key, new Set());
   t.roots.get(key)!.add(root);
 }
@@ -97,12 +97,13 @@ export function measureNames(rows: { c: string; n: string }[]): Omit<NameTemplat
       const e = explainNickname(n, dict, roots);
       if (!e) continue;
       explained += 1;
-      // One nickname is one player: an affix it repeats counts once toward the three-player threshold.
+      // One nickname is one player: an affix it repeats counts once toward the three-player threshold, but every name
+      // it decorates still counts toward the three-name one.
       const once = new Set<string>();
       const seeOnce = (t: AffixTally, key: string, root: string, scope: string) => {
-        if (once.has(`${scope}:${key}`)) return;
+        const newUser = !once.has(`${scope}:${key}`);
         once.add(`${scope}:${key}`);
-        see(t, key, root);
+        see(t, key, root, newUser);
       };
       bump(templates, templateKey(e));
       for (const p of e.parts) {

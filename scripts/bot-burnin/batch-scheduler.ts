@@ -60,6 +60,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const MAX_FIXTURE_MS = 7 * 60 * 1000;
 const SESSION_REST_MS = 90 * 60 * 1000;
 const RECENT_OPPONENTS = 5;
+const MIN_ACCURACY_CAP = 0.5;
 const RETRY_NUDGE_MS = 37 * 60 * 1000;
 
 interface State extends BatchBot {
@@ -151,6 +152,11 @@ export function buildBatchSchedule(opts: {
   manifestHash: string;
 }): { fixtures: PlannedFixture[]; outcomes: BatchBotOutcome[] } {
   const { params, seed, ceilingRp, categoryIds, manifestHash } = opts;
+  // The schema allows any cap in [0, 1]; under about a coin flip per question the live-shaped matches cannot be drawn
+  // (every scorecard is redrawn until the fallback). The shipped calibration carries 0.93.
+  if (!(params.clamps.finalProbCap >= MIN_ACCURACY_CAP)) {
+    throw new Error(`params.clamps.finalProbCap ${params.clamps.finalProbCap} is under ${MIN_ACCURACY_CAP}; refusing to plan.`);
+  }
   const endMs = opts.seasonEnd.getTime();
   const offset = offsetResolver();
   const windowMs = (b: State) => Math.max(1, b.endHour - b.startHour) * HOUR_MS;
@@ -262,7 +268,8 @@ export function buildBatchSchedule(opts: {
     const at = bot.slot!;
     const botUnsafe = bot.rp + MAX_WIN_DELTA > ceilingRp;
     const finalMatch = bot.finalDay !== null && dayKey(bot, at) >= bot.finalDay;
-    const candidates = states.filter((o) => o !== bot && admissibleAt(o, at, finalMatch) && !bot!.recent.includes(o.userId)
+    const candidates = states.filter((o) => o !== bot && admissibleAt(o, at, finalMatch)
+      && !bot!.recent.includes(o.userId) && !o.recent.includes(bot!.userId)
       && !(botUnsafe && o.rp + MAX_WIN_DELTA > ceilingRp));
     if (candidates.length === 0) {
       bot.freeAt = at + RETRY_NUDGE_MS;

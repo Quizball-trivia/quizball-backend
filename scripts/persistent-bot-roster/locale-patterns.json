@@ -3603,7 +3603,7 @@
     "countries": {
       "ES": {
         "sample": 2136,
-        "explained": 772,
+        "explained": 771,
         "templates": [
           {
             "value": "F+",
@@ -3776,10 +3776,6 @@
           {
             "value": "S~",
             "weight": 2
-          },
-          {
-            "value": "",
-            "weight": 1
           },
           {
             "value": "+F#",
@@ -4912,7 +4908,7 @@
       },
       "AR": {
         "sample": 3231,
-        "explained": 1262,
+        "explained": 1261,
         "templates": [
           {
             "value": "D+",
@@ -5157,10 +5153,6 @@
           {
             "value": "I*S+#",
             "weight": 2
-          },
-          {
-            "value": "",
-            "weight": 1
           },
           {
             "value": "D S",
@@ -10806,7 +10798,7 @@
       },
       "BR": {
         "sample": 2221,
-        "explained": 853,
+        "explained": 851,
         "templates": [
           {
             "value": "F+",
@@ -10967,10 +10959,6 @@
           {
             "value": "IS",
             "weight": 2
-          },
-          {
-            "value": "",
-            "weight": 1
           },
           {
             "value": "D_#",
@@ -13192,7 +13180,7 @@
       },
       "GB": {
         "sample": 360,
-        "explained": 142,
+        "explained": 141,
         "templates": [
           {
             "value": "I*",

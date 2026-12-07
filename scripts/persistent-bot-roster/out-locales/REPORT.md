@@ -6,7 +6,7 @@ Measured: prod (+1 env for exclusion) at 2026-12-06T12:26:36.266Z · 90389 taken
 ## Checks
 
 - Unique names (case-insensitive): yes
-- None taken in prod or staging (users + nickname history): yes, by construction
+- None taken where measured (prod (+1 env for exclusion); users + nickname history): yes, every draw was checked against all 90389 measured names
 - App nickname moderator: all pass
 - Bare famous names / famous full names: none
 - Name draws needed: median 1, max 33
@@ -53,14 +53,14 @@ Names: `Ymm2010` · `luis09` · `Joaozx` · `joaomaia` · `arlc` · `arthur lins
 
 | Built as | name | name + surname | with an ending | stretched | initials |
 |---|---|---|---|---|---|
-| Real players (853 of 2221 read as names) | 25% | 8% | 44% | 1% | 23% |
+| Real players (851 of 2221 read as names) | 25% | 8% | 44% | 1% | 23% |
 | These bots | 25% | 13% | 38% | 1% | 23% |
 
 Clubs: Arsenal 49 · Flamengo 47 · Corinthians 44 · FC Barcelona 32 · Real Madrid CF 28 · São Paulo FC 20
 
 Time zones: America/Sao_Paulo 221 · America/Fortaleza 28 · America/Bahia 14 · America/Maceio 13
 
-Local hours 0→23, real players `▄▃▂▁   ▂▅▅▇▇▅▆█▆█▅▅▄▆▆▅▅` · bots online `▅▄▄▁▁▁▁▂▃▄▅▆▇▇██▇▇▇▇▆▆▆▅`
+Local hours 0→23, real players (America/Sao_Paulo) `▄▃▂▁   ▂▅▅▇▇▅▆█▆█▅▅▄▆▆▅▅` · bots online (own city) `▅▄▄▁▁▁▁▂▃▄▅▆▇▇██▇▇▇▇▆▆▆▅`
 
 ### ES — 317 bots
 
@@ -73,14 +73,14 @@ Names: `Avd` · `carla` · `Chuste` · `rios_3` · `Gcp` · `Franete` · `carlit
 
 | Built as | name | name + surname | with an ending | stretched | initials |
 |---|---|---|---|---|---|
-| Real players (772 of 2136 read as names) | 21% | 4% | 55% | 1% | 19% |
+| Real players (771 of 2136 read as names) | 21% | 4% | 55% | 1% | 19% |
 | These bots | 33% | 9% | 30% | 4% | 24% |
 
 Clubs: FC Barcelona 93 · Real Madrid CF 86 · Atlético de Madrid 22 · Athletic Club 17 · Arsenal 11 · (none) 9
 
 Time zones: Europe/Madrid 304 · Atlantic/Canary 13
 
-Local hours 0→23, real players `▁▁▁     ▂▅▆▆█▆▄▃▄▄▃▃▃▂▂▂` · bots online `▃▂▁     ▁▃▄▆▇▇▇██▇▆▆▅▅▅▄`
+Local hours 0→23, real players (Europe/Madrid) `▁▁▁     ▂▅▆▆█▆▄▃▄▄▃▃▃▂▂▂` · bots online (own city) `▃▂▁     ▁▃▄▆▇▇▇██▇▆▆▅▅▅▄`
 
 ### TR — 265 bots
 
@@ -100,7 +100,7 @@ Clubs: Galatasaray 84 · Beşiktaş 43 · Fenerbahçe 41 · Arsenal 30 · (none)
 
 Time zones: Europe/Istanbul 265
 
-Local hours 0→23, real players `▇▄▃▃▁▁  ▁▃▅▅▆▆▇██▅▆▅▇▇▇█` · bots online `▇▆▆▅▁▁▁▁▁▁▂▃▄▄▆▆▇▇██████`
+Local hours 0→23, real players (Europe/Istanbul) `▇▄▃▃▁▁  ▁▃▅▅▆▆▇██▅▆▅▇▇▇█` · bots online (own city) `▇▆▆▅▁▁▁▁▁▁▂▃▄▄▆▆▇▇██████`
 
 ### AR — 147 bots
 
@@ -113,14 +113,14 @@ Names: `juliii` · `Enzo67` · `DanteRamiro` · `mati.gg` · `tanojtm` · `santi
 
 | Built as | name | name + surname | with an ending | stretched | initials |
 |---|---|---|---|---|---|
-| Real players (1262 of 3231 read as names) | 24% | 4% | 53% | 3% | 15% |
+| Real players (1261 of 3231 read as names) | 24% | 4% | 53% | 3% | 15% |
 | These bots | 41% | 9% | 27% | 6% | 18% |
 
 Clubs: Boca Juniors 51 · River Plate 28 · Arsenal 12 · FC Barcelona 12 · Independiente 8 · Real Madrid CF 5
 
 Time zones: America/Argentina/Buenos_Aires 95 · America/Argentina/Cordoba 34 · America/Argentina/Salta 7 · America/Argentina/Mendoza 4
 
-Local hours 0→23, real players `▇▅▄▃▁▁ ▁▁▂▂▃▄▄▅▄▄▃▅▃▅▄▆█` · bots online `█▇▆▅▄▁▁▁▁▂▂▂▃▄▄▆▆▆▇█▇███`
+Local hours 0→23, real players (America/Argentina/Buenos_Aires) `▇▅▄▃▁▁ ▁▁▂▂▃▄▄▅▄▄▃▅▃▅▄▆█` · bots online (own city) `█▇▆▅▄▁▁▁▁▂▂▂▃▄▄▆▆▆▇█▇███`
 
 ### GB — 99 bots
 
@@ -133,14 +133,14 @@ Names: `ejp7` · `Jkk01` · `glh13` · `ork` · `cj7` · `dlaj67` · `RAWR7` · 
 
 | Built as | name | name + surname | with an ending | stretched | initials |
 |---|---|---|---|---|---|
-| Real players (142 of 360 read as names) | 17% | 1% | 32% | 1% | 49% |
+| Real players (141 of 360 read as names) | 17% | 1% | 32% | 1% | 49% |
 | These bots | 22% | 2% | 0% | 2% | 74% |
 
 Clubs: Manchester United 21 · Liverpool 16 · Chelsea 13 · Manchester City 6 · Tottenham Hotspur 6 · Arsenal 4
 
 Time zones: Europe/London 99
 
-Local hours 0→23, real players `▃▁      ▁▅▇█▄▅█▄▂▂▂▂▁▁▄▂` · bots online `▄▄      ▂▃▄▇███▇▆▅▄▄▄▄▅▄`
+Local hours 0→23, real players (Europe/London) `▃▁      ▁▅▇█▄▅█▄▂▂▂▂▁▁▄▂` · bots online (own city) `▄▄      ▂▃▄▇███▇▆▅▄▄▄▄▅▄`
 
 ### DE — 73 bots
 
@@ -160,7 +160,7 @@ Clubs: FC Barcelona 14 · FC Bayern Munich 11 · Real Madrid CF 9 · Borussia Do
 
 Time zones: Europe/Berlin 73
 
-Local hours 0→23, real players `▂▁▁▁▁▁  ▅▅▇▅▆▅█▇▄▃▂▂▁▂▂▃` · bots online `▄▃▁▁▂▁▁▁▂▄▄▆▇███▇▅▅▄▄▄▅▄`
+Local hours 0→23, real players (Europe/Berlin) `▂▁▁▁▁▁  ▅▅▇▅▆▅█▇▄▃▂▂▁▂▂▃` · bots online (own city) `▄▃▁▁▂▁▁▁▂▄▄▆▇███▇▅▅▄▄▄▅▄`
 
 ### CO — 68 bots
 
@@ -180,7 +180,7 @@ Clubs: FC Barcelona 25 · Real Madrid CF 23 · Manchester United 5 · Liverpool 
 
 Time zones: America/Bogota 68
 
-Local hours 0→23, real players `▄▂▁▁▂   ▁▂▂▄▄▆█▄▄▇▆▆▇▅▄▄` · bots online `▄▃▁▂▂▁▁▁▂▂▂▃▅▆▇██▇█▇▆▅▅▅`
+Local hours 0→23, real players (America/Bogota) `▄▂▁▁▂   ▁▂▂▄▄▆█▄▄▇▆▆▇▅▄▄` · bots online (own city) `▄▃▁▂▂▁▁▁▂▂▂▃▅▆▇██▇█▇▆▅▅▅`
 
 ### IN — 64 bots
 
@@ -200,7 +200,7 @@ Clubs: FC Barcelona 29 · Real Madrid CF 9 · Manchester City 6 · Manchester Un
 
 Time zones: Asia/Kolkata 64
 
-Local hours 0→23, real players `▄▄▂▁ ▁▁▁▁▂▄▅▅▇▇▆▇▄▆█▇█▆▇` · bots online `▅▄▃▃▁▁▁▁▁▂▃▅▇▇███▇▇▇▇▇▆▇`
+Local hours 0→23, real players (Asia/Kolkata) `▄▄▂▁ ▁▁▁▁▂▄▅▅▇▇▆▇▄▆█▇█▆▇` · bots online (own city) `▅▄▃▃▁▁▁▁▁▂▃▅▇▇███▇▇▇▇▇▆▇`
 
 ### CL — 63 bots
 
@@ -220,7 +220,7 @@ Clubs: FC Barcelona 22 · Real Madrid CF 16 · Manchester United 6 · (none) 3 �
 
 Time zones: America/Santiago 63
 
-Local hours 0→23, real players `▃▄▂▂▂ ▁ ▃▄▅▆▆▃▅█▄▅▃▂▂▃▇▆` · bots online `▄▄▄▄▄▂▂▂▄▄▆▅▆███▇▇▅▅▆▅▄▅`
+Local hours 0→23, real players (America/Santiago) `▃▄▂▂▂ ▁ ▃▄▅▆▆▃▅█▄▅▃▂▂▃▇▆` · bots online (own city) `▄▄▄▄▄▂▂▂▄▄▆▅▆███▇▇▅▅▆▅▄▅`
 
 ### MX — 53 bots
 
@@ -240,7 +240,7 @@ Clubs: FC Barcelona 20 · Real Madrid CF 20 · Atlético de Madrid 2 · Chelsea 
 
 Time zones: America/Mexico_City 33 · America/Monterrey 10 · America/Ciudad_Juarez 5 · America/Cancun 1
 
-Local hours 0→23, real players `▃▂▁ ▁  ▁▅█▄▇██▄▃▅▄▃▂▂▂▄▂` · bots online `▂▁▁    ▂▃▅▆▇███▆▅▄▃▂▂▁▁▂`
+Local hours 0→23, real players (America/Mexico_City) `▃▂▁ ▁  ▁▅█▄▇██▄▃▅▄▃▂▂▂▄▂` · bots online (own city) `▂▁▁    ▂▃▅▆▇███▆▅▄▃▂▂▁▁▂`
 
 ### PE — 51 bots
 
@@ -260,7 +260,7 @@ Clubs: FC Barcelona 18 · Real Madrid CF 13 · Arsenal 5 · Chelsea 5 · Manches
 
 Time zones: America/Lima 51
 
-Local hours 0→23, real players `▆▅▃▃▁  ▂▅▃▇▇█▇█▄▅▄█▆▇▄█▇` · bots online `▅▃▃▁   ▁▁▃▃▄▄▄▅▅▆▅▆██▇▆▆`
+Local hours 0→23, real players (America/Lima) `▆▅▃▃▁  ▂▅▃▇▇█▇█▄▅▄█▆▇▄█▇` · bots online (own city) `▅▃▃▁   ▁▁▃▃▄▄▄▅▅▆▅▆██▇▆▆`
 
 ### US — 45 bots
 
@@ -280,7 +280,7 @@ Clubs: Real Madrid CF 15 · FC Barcelona 9 · Arsenal 4 · Aston Villa 3 · Chel
 
 Time zones: America/New_York 20 · America/Chicago 12 · America/Los_Angeles 10 · America/Denver 1
 
-Local hours 0→23, real players `▅▂▂▂ ▁▁▁▃▅▆▆██▇▆▅▃▄▄▅▆▅▅` · bots online `▃▃▃▃▂▂▃▃▄▅▆▆▇▇▇██▇▆▆▅▅▄▃`
+Local hours 0→23, real players (America/New_York) `▅▂▂▂ ▁▁▁▃▅▆▆██▇▆▅▃▄▄▅▆▅▅` · bots online (own city) `▃▃▃▃▂▂▃▃▄▅▆▆▇▇▇██▇▆▆▅▅▄▃`
 
 ### VE — 32 bots
 
@@ -300,7 +300,7 @@ Clubs: FC Barcelona 15 · Real Madrid CF 11 · (none) 2 · Arsenal 1 · Chelsea 
 
 Time zones: America/Caracas 32
 
-Local hours 0→23, real players `█▆▂     ▁▃▄▃▅▄▃▂▃▃▃▂▃▄▄▅` · bots online `▇▅▄     ▁▂▂▂▃▃▄▄▅▄▅▅▇███`
+Local hours 0→23, real players (America/Caracas) `█▆▂     ▁▃▄▃▅▄▃▂▃▃▃▂▃▄▄▅` · bots online (own city) `▇▅▄     ▁▂▂▂▃▃▄▄▅▄▅▅▇███`
 
 ### FR — 31 bots
 
@@ -320,7 +320,7 @@ Clubs: Paris Saint-Germain 9 · Real Madrid CF 7 · Manchester United 3 · Olymp
 
 Time zones: Europe/Paris 31
 
-Local hours 0→23, real players `       ▁▂▄▇▆▄▄▄█▆▃▄▆▅▃▄▂` · bots online `       ▁▂▂▃▃▄▆▇█▇▇▇██▆▅▃`
+Local hours 0→23, real players (Europe/Paris) `       ▁▂▄▇▆▄▄▄█▆▃▄▆▅▃▄▂` · bots online (own city) `       ▁▂▂▃▃▄▆▇█▇▇▇██▆▅▃`
 
 ### EC — 20 bots
 
@@ -340,7 +340,7 @@ Clubs: FC Barcelona 6 · Manchester City 4 · Real Madrid CF 3 · Atlético de M
 
 Time zones: America/Guayaquil 20
 
-Local hours 0→23, real players `█▄▂▁    ▁▂▄▇▂▅▅▅▅▃▂▄▃▇▅█` · bots online `▅▄▄▃    ▁▁▁▁▃▄▄▇██▇▇▇▇▇▆`
+Local hours 0→23, real players (America/Guayaquil) `█▄▂▁    ▁▂▄▇▂▅▅▅▅▃▂▄▃▇▅█` · bots online (own city) `▅▄▄▃    ▁▁▁▁▃▄▄▇██▇▇▇▇▇▆`
 
 ### UY — 17 bots
 
@@ -360,7 +360,7 @@ Clubs: Real Madrid CF 5 · Manchester United 3 · Liverpool 2 · (none) 1 · AC 
 
 Time zones: America/Montevideo 17
 
-Local hours 0→23, real players `▆▄▁▁ ▃▃  ▁▁▃▄▂▆▃▂▅▇▄▄▂█▅` · bots online `▇▅▆▆▄▄▃▂▂▂▂▂▃▄▄▄▄▅▄▆▇▇██`
+Local hours 0→23, real players (America/Montevideo) `▆▄▁▁ ▃▃  ▁▁▃▄▂▆▃▂▅▇▄▄▂█▅` · bots online (own city) `▇▅▆▆▄▄▃▂▂▂▂▂▃▄▄▄▄▅▄▆▇▇██`
 
 ### IT — 15 bots
 
@@ -380,7 +380,7 @@ Clubs: Juventus 3 · Real Madrid CF 3 · AC Milan 2 · AS Roma 2 · FC Barcelona
 
 Time zones: Europe/Rome 15
 
-Local hours 0→23, real players `▃       ▂▄▆▄█▃▁▄▅▄▄▃▂▂▃▅` · bots online `▃       ▁▂▃▄▆███▇▇▇▅▄▄▄▄`
+Local hours 0→23, real players (Europe/Rome) `▃       ▂▄▆▄█▃▁▄▅▄▄▃▂▂▃▅` · bots online (own city) `▃       ▁▂▃▄▆███▇▇▇▅▄▄▄▄`
 
 ### PT — 15 bots
 
@@ -400,5 +400,5 @@ Clubs: SL Benfica 6 · Arsenal 2 · FC Porto 2 · Manchester United 2 · Real Ma
 
 Time zones: Europe/Lisbon 15
 
-Local hours 0→23, real players `        ▁▁▂▂▁ ▂▂▄▂▃▁▃█▃▁` · bots online `▁▁         ▁▁▂▃▄▆▆▇█▇▇▅▄`
+Local hours 0→23, real players (Europe/Lisbon) `        ▁▁▂▂▁ ▂▂▄▂▃▁▃█▃▁` · bots online (own city) `▁▁         ▁▁▂▃▄▆▆▇█▇▇▅▄`
 

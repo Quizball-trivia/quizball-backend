@@ -181,7 +181,7 @@ export function explainNickname(nickname: string, dict: NameDictionary, roots: s
     raw = raw[0]!.split(/(?<=[a-zà-ÿ])(?=[A-ZÀ-Þ])/);
     sep = '';
   }
-  if (raw.length > 2) return null;
+  if (raw.length === 0 || raw.length > 2) return null;
   const keys = raw.map(fold);
   if (keys.some((k) => !/^[a-z]+$/.test(k))) return null;
   const parts = keys.map((k, i) => explainPart(k, dict, roots, i));

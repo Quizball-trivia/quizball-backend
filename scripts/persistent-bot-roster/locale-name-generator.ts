@@ -70,16 +70,16 @@ const FAMOUS_FULL_NAMES = new Set([
   'viniciusjunior', 'gabrieljesus', 'robertofirmino', 'thiagosilva', 'danialves', 'gabrielmartinelli', 'lucaspaqueta',
   'ardaguler', 'keremakturkoglu', 'hakancalhanoglu', 'cengizunder', 'burakyilmaz', 'ardaturan', 'hakansukur',
   'harrykane', 'judebellingham', 'marcusrashford', 'philfoden', 'bukayosaka', 'declanrice', 'waynerooney',
-  'davidbeckham', 'stevengerrard', 'franklampard', 'thomasmuller', 'toniKroos', 'manuelneuer', 'jamalmusiala',
+  'davidbeckham', 'stevengerrard', 'franklampard', 'thomasmuller', 'tonikroos', 'manuelneuer', 'jamalmusiala',
   'florianwirtz', 'kaihavertz', 'kylianmbappe', 'antoinegriezmann', 'paulpogba', 'karimbenzema', 'oliviergiroud',
-  'thierryhenry', 'zinedinezidane', 'ousmanedembele', 'raoljimenez', 'raujimenez', 'guillermoochoa', 'hirvinglozano',
+  'thierryhenry', 'zinedinezidane', 'ousmanedembele', 'rauljimenez', 'guillermoochoa', 'hirvinglozano',
   'javierhernandez', 'jamesrodriguez', 'radamelfalcao', 'luisdiaz', 'juancuadrado', 'davidospina', 'alexissanchez',
   'arturovidal', 'claudiobravo', 'edinsoncavani', 'federicovalverde', 'darwinnunez', 'ronaldaraujo',
   'sergioramos', 'andresiniesta', 'xavihernandez', 'fernandotorres', 'davidvilla', 'ikercasillas', 'gerardpique',
   'carlespuyol', 'lamineyamal', 'pedrigonzalez', 'alvaromorata', 'rodrihernandez', 'sunilchhetri',
   'gianluigibuffon', 'francescototti', 'andreapirlo', 'paolomaldini', 'alessandrodelpiero', 'robertobaggio',
   'christianpulisic', 'landondonovan', 'clintdempsey', 'joaofelix', 'brunofernandes', 'bernardosilva', 'rubendias',
-  'rafaelleao', 'diogojota', 'joaocancelo', 'pepeguardiola', 'carloancelotti', 'josemourinho', 'jurgenklopp',
+  'rafaelleao', 'diogojota', 'joaocancelo', 'pepguardiola', 'carloancelotti', 'josemourinho', 'jurgenklopp',
 ].map((s) => s.toLowerCase()));
 
 const TURKISH_ASCII: Record<string, string> = { ı: 'i', İ: 'I', ğ: 'g', Ğ: 'G', ş: 's', Ş: 'S', ß: 'ss' };

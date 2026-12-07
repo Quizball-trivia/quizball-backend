@@ -114,6 +114,10 @@ export const syntheticBotsRepo = {
         AND p.status = 'active'
         AND NOT p.selection_frozen
         AND u.ai_kind = 'persistent'
+      -- Batch deactivation locks the user row in both of its steps: a reservation holding it lands before the busy
+      -- check, one that waited re-reads a hidden bot. Not the profile: match creation updates the reservation, then
+      -- the profile, so holding the profile here while the insert waits on that reservation would invert the order.
+      FOR SHARE OF u
       ON CONFLICT (bot_user_id) DO NOTHING
       RETURNING *
     `;

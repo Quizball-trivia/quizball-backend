@@ -43,6 +43,7 @@ let repos: {
   users: typeof import('../../src/modules/users/users.repo.js').usersRepo;
   ranked: typeof import('../../src/modules/ranked/ranked.repo.js').rankedRepo;
   bots: typeof import('../../src/modules/synthetic-bots/synthetic-bots.repo.js').syntheticBotsRepo;
+  roster: typeof import('../../src/modules/synthetic-bots/roster.js');
 };
 
 beforeAll(async () => {
@@ -51,6 +52,7 @@ beforeAll(async () => {
     users: (await import('../../src/modules/users/users.repo.js')).usersRepo,
     ranked: (await import('../../src/modules/ranked/ranked.repo.js')).rankedRepo,
     bots: (await import('../../src/modules/synthetic-bots/synthetic-bots.repo.js')).syntheticBotsRepo,
+    roster: await import('../../src/modules/synthetic-bots/roster.js'),
   };
   try {
     const [c] = await sql<{ staged: boolean; reserved: boolean }[]>`
@@ -71,6 +73,8 @@ afterAll(async () => {
   }
 });
 
+const mayStart = (userId: string) =>
+  sql.begin((tx) => repos.roster.assertRosterBotMayStartInTx(tx as never, userId)) as Promise<void>;
 const onBoard = async (userId: string) =>
   (await repos.ranked.listLeaderboard(5000, 0)).some((entry) => entry.userId === userId);
 
@@ -151,7 +155,7 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
   it('activates only after a completed burn-in, then the bots are live', async (ctx) => {
     if (!ready || ids.length === 0) ctx.skip();
     await expect(activateBatch(sql as unknown as SqlLike, BATCH)).rejects.toThrow(/no completed localized burn-in/);
-    await expect(deactivateBatch(sql as unknown as SqlLike, BATCH, { settleMs: 0 })).rejects.toThrow(/no completed localized burn-in/);
+    await expect(deactivateBatch(sql as unknown as SqlLike, BATCH)).rejects.toThrow(/no completed localized burn-in/);
     await sql`
       INSERT INTO bot_model_params (params, active, note)
       VALUES (${sql.json({ kind: 'burnin-marker', status: 'complete', memberDigest: memberDigest([...ids, randomUUID()]) })}, false,
@@ -198,17 +202,18 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     await expect(rollbackBatch(sql as unknown as SqlLike, receipt)).rejects.toThrow(/deactivate first/);
     const reservation = await reserve(ids[1]!);
     expect(reservation?.bot_user_id).toBe(ids[1]);
-    const deactivate = () => deactivateBatch(sql as unknown as SqlLike, BATCH, { settleMs: 0 });
+    const deactivate = () => deactivateBatch(sql as unknown as SqlLike, BATCH);
     expect(await deactivate()).toEqual({ bots: bots.length, busy: 1, hidden: 0, keptVisible: 0 });
     expect(await reserve(ids[2]!)).toBeNull();
     expect(await onBoard(ids[0]!)).toBe(true);
     await sql`DELETE FROM synthetic_bot_reservations WHERE bot_user_id = ${ids[1]!}`;
 
-    // An activation that lands during the settle wait is not silently overridden: deactivation fails, a rerun finishes.
-    const racing = deactivateBatch(sql as unknown as SqlLike, BATCH, { settleMs: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(await activateBatch(sql as unknown as SqlLike, BATCH)).toBe(bots.length);
+    // An activation that lands after the resting commit is not silently overridden: deactivation fails, a rerun finishes.
+    const racing = deactivateBatch(sql as unknown as SqlLike, BATCH, {
+      afterRest: async () => { expect(await activateBatch(sql as unknown as SqlLike, BATCH)).toBe(bots.length); },
+    });
     await expect(racing).rejects.toThrow(/re-activated during deactivation/);
+    await expect(mayStart(ids[1]!)).resolves.toBeUndefined();
 
     // A bot a player befriended stays visible (resting, like a player who stopped); the rest are hidden again.
     const human = randomUUID();
@@ -216,7 +221,14 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     const [low, high] = [human, ids[0]!].sort();
     await sql`INSERT INTO friendships (user_low_id, user_high_id) VALUES (${low!}, ${high!})`;
     try {
-      expect(await deactivate()).toEqual({ bots: bots.length, busy: 0, hidden: bots.length - 1, keptVisible: 1 });
+      // A mini-game worker that picked a bot before it rested cannot start a round once it has; players still can.
+      const restedThenStart = deactivateBatch(sql as unknown as SqlLike, BATCH, {
+        afterRest: async () => {
+          await expect(mayStart(ids[1]!)).rejects.toThrow(/no longer playing/);
+          await expect(mayStart(human)).resolves.toBeUndefined();
+        },
+      });
+      expect(await restedThenStart).toEqual({ bots: bots.length, busy: 0, hidden: bots.length - 1, keptVisible: 1 });
       expect(await onBoard(ids[0]!)).toBe(true);
       expect(await onBoard(ids[1]!)).toBe(false);
       expect(await reserve(ids[0]!)).toBeNull();
@@ -226,6 +238,15 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     }
     expect(await deactivate()).toEqual({ bots: bots.length, busy: 0, hidden: bots.length, keptVisible: 0 });
     expect(await onBoard(ids[0]!)).toBe(false);
+    // A request that reaches the insert after the bot was hidden is refused there, not stored.
+    const asker = randomUUID();
+    await sql`INSERT INTO users (id, nickname, onboarding_complete) VALUES (${asker}, ${`asker_${tag}`}, true)`;
+    try {
+      const { friendsRepo } = await import('../../src/modules/friends/friends.repo.js');
+      expect(await friendsRepo.createFriendRequest(asker, ids[0]!)).toBeNull();
+    } finally {
+      await sql`DELETE FROM users WHERE id = ${asker}`;
+    }
     expect(await reserve(ids[1]!)).toBeNull();
     // The marker belongs to the whole batch: a receipt missing members, or listing none, deletes nothing.
     const partial = { ...receipt, userIds: receipt.userIds.slice(0, 1), count: 1 };

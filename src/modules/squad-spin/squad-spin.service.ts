@@ -7,6 +7,7 @@ import type { GapObservation } from '../content-gaps/content-gaps.buffer.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { createLiveStats, type LiveStats } from '../synthetic-bots/live-stats.js';
+import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import { squadSpinRepo } from './squad-spin.repo.js';
 import { ensureDailyCalibration } from './squad-spin.calibration.js';
 import { resolveSquadSpinAnswer } from './squad-spin.resolver.js';
@@ -286,6 +287,7 @@ export const squadSpinService = {
       const calibration = await ensureDailyCalibration(tx);
       const wallet = await storeRepo.adjustWalletInTx(tx, userId, -input.stakeCoins, 0);
       if (!wallet) throw new BadRequestError('Not enough coins');
+      await assertRosterBotMayStartInTx(tx, userId);
       const roundId = randomUUID();
       const serverSeed = newServerSeed();
       const combo = await pickCombo(tx, { roundId, userId, clientNonce: input.clientNonce, serverSeed, reels: input.reels, spinIndex: 1, seen: [] });

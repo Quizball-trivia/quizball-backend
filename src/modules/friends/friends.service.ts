@@ -106,6 +106,7 @@ export const friendsService = {
     }
 
     const request = await friendsRepo.createFriendRequest(senderUserId, targetUserId);
+    if (!request) throw new NotFoundError('Target user not found');
 
     // Persist a feed notification for the recipient (additive to the interactive
     // friend-request row; this gives the bell badge + toast + 3-day retention).

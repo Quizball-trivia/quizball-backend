@@ -26,6 +26,7 @@ import type { DealtQuestionSnapshot, TriviaMinesRoundRow } from './trivia-mines.
 import { AppError, BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { createLiveStats, type LiveStats } from '../synthetic-bots/live-stats.js';
+import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import type { I18nField } from '../../db/types.js';
 
 interface McqOptionShape { id: string; text: I18nField; is_correct: boolean }
@@ -230,6 +231,7 @@ export const triviaMinesService = {
       }
       const wallet = await storeRepo.adjustWalletInTx(tx, userId, -stakeCoins, 0);
       if (!wallet) throw new BadRequestError('Not enough coins');
+      await assertRosterBotMayStartInTx(tx, userId);
       const serverSeed = newServerSeed();
       const round = await triviaMinesRepo.insertRound(tx, { userId, stakeCoins, serverSeed, commitHash: commitmentFor(serverSeed), clientNonce });
       await storeRepo.insertTransactionLogInTx(tx, {

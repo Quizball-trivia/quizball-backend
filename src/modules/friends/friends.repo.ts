@@ -222,12 +222,13 @@ export const friendsRepo = {
     return row ?? null;
   },
 
-  async createFriendRequest(senderUserId: string, receiverUserId: string): Promise<FriendRequestRow> {
+  /** Null when the receiver is an unreleased (staged) bot by the time the request would land. */
+  async createFriendRequest(senderUserId: string, receiverUserId: string): Promise<FriendRequestRow | null> {
     // Run the expire-then-insert in one transaction. If a previous request
     // between this pair has aged past 14 days but the hourly cron hasn't run
     // yet, the bidirectional unique partial index would block this insert —
     // sweep those rows first so the new request can proceed.
-    return sql.begin<FriendRequestRow>(async (tx) => {
+    return sql.begin<FriendRequestRow | null>(async (tx) => {
       await tx.unsafe(
         `
         UPDATE friend_requests
@@ -241,6 +242,13 @@ export const friendsRepo = {
         `,
         [senderUserId, receiverUserId]
       );
+      // Bot batch deactivation stages bots under this row lock: either this request lands first (and keeps the bot
+      // visible) or it sees the bot staged and stops. Taken after the sweep, in acceptRequest's order (request, users).
+      const [receiver] = await tx.unsafe<{ staged: boolean }[]>(
+        `SELECT (is_ai AND ai_kind = 'staged') AS staged FROM users WHERE id = $1 FOR SHARE`,
+        [receiverUserId]
+      );
+      if (!receiver || receiver.staged) return null;
       const rows = await tx.unsafe<FriendRequestRow[]>(
         `
         INSERT INTO friend_requests (sender_user_id, receiver_user_id, status)
@@ -250,7 +258,7 @@ export const friendsRepo = {
         [senderUserId, receiverUserId]
       );
       return rows[0];
-    }) as Promise<FriendRequestRow>;
+    }) as Promise<FriendRequestRow | null>;
   },
 
   async getPendingRequestById(requestId: string): Promise<FriendRequestRow | null> {

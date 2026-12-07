@@ -52,6 +52,13 @@ const localHour = (tz: string, at: Date) =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(at));
 
 describe('batch burn-in plan', () => {
+  it('refuses a calibration whose accuracy cap cannot produce live-shaped matches', () => {
+    const capped = { ...params, clamps: { ...params.clamps, finalProbCap: 0 } };
+    expect(() => buildBatchSchedule({
+      bots, params: capped, seed: 11, seasonStart, seasonEnd, ceilingRp: 16_000, ladder, categoryIds: ['c1'], manifestHash: 'h',
+    })).toThrow(/finalProbCap/);
+  });
+
   it('is deterministic', () => {
     expect(plan().fixtures.map((f) => f.matchId)).toEqual(result.fixtures.map((f) => f.matchId));
     expect(result.fixtures.length).toBeGreaterThan(500);
@@ -64,6 +71,17 @@ describe('batch burn-in plan', () => {
       expect(f.endedAt.getTime()).toBeLessThanOrEqual(seasonEnd.getTime());
       for (const id of [f.botAUserId, f.botBUserId]) expect(f.startedAt.getTime()).toBeGreaterThan(byId.get(id)!.joinedAt.getTime());
       expect(f.botAUserId).not.toBe(f.botBUserId);
+    }
+  });
+
+  it('never pairs a bot with one of either side\'s last five opponents', () => {
+    const recent = new Map<string, string[]>();
+    for (const f of result.fixtures) {
+      const a = recent.get(f.botAUserId) ?? [];
+      const b = recent.get(f.botBUserId) ?? [];
+      expect(a.includes(f.botBUserId) || b.includes(f.botAUserId), `${f.botAUserId} vs ${f.botBUserId}`).toBe(false);
+      recent.set(f.botAUserId, [f.botBUserId, ...a].slice(0, 5));
+      recent.set(f.botBUserId, [f.botAUserId, ...b].slice(0, 5));
     }
   });
 

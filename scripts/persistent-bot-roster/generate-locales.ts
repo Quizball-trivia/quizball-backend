@@ -19,7 +19,7 @@ import { isFamousName, toAscii } from './locale-name-generator.js';
 import { exclusionDigest, hashName } from './exclusion.js';
 import type { LocaleExclusion, LocalePatterns } from './locale-patterns.js';
 import { DEFAULT_ANCHOR_DAY, generateLocaleRoster, localeRosterDigest, quotaOrder, type LocaleBot } from './locale-roster.js';
-import { LOCALES, QUOTAS } from './locales/index.js';
+import { LOCALES, MAIN_TZ, QUOTAS } from './locales/index.js';
 import { templateKey } from './measure-name-templates.js';
 import { dictionaryFor, explainNickname } from './name-templates.js';
 import type { RosterPatterns } from './patterns.js';
@@ -73,7 +73,7 @@ function top<T>(items: T[], key: (t: T) => string, k: number): string {
     .map(([v, c]) => `${v} ${c}`).join(' · ');
 }
 
-/** Share of a country's bots whose window covers each local hour. */
+/** Share of a country's bots whose window covers each hour of their own city's clock. */
 function hourCoverage(bots: LocaleBot[]): number[] {
   const cover = new Array(24).fill(0);
   for (const b of bots) {
@@ -87,7 +87,7 @@ const bar = (xs: number[]) => {
   return xs.map((x) => ' ▁▂▃▄▅▆▇█'[Math.round((x / max) * 8)]).join('');
 };
 
-function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest: string): string {
+function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest: string, fullSetChecked: boolean): string {
   const lines: string[] = [];
   const flagged = bots.filter((b) => !isNicknameAllowed(b.nickname));
   const famous = bots.filter((b) => isFamousName(b.nickname));
@@ -97,7 +97,9 @@ function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest:
   lines.push(`Measured: ${locale.measuredAgainst} at ${locale.generatedAt} · ${locale.exclusion.measuredCount} taken names excluded`, '');
   lines.push('## Checks', '');
   lines.push(`- Unique names (case-insensitive): ${keys.size === bots.length ? 'yes' : `NO (${bots.length - keys.size} duplicates)`}`);
-  lines.push(`- None taken in prod or staging (users + nickname history): yes, by construction`);
+  lines.push(`- None taken where measured (${locale.measuredAgainst}; users + nickname history): ${fullSetChecked
+    ? `yes, every draw was checked against all ${locale.exclusion.measuredCount} measured names`
+    : 'NOT CHECKED: the full measured set (out-locales/exclusion.json) is absent, so only the recorded run\'s hits applied'}`);
   lines.push(`- App nickname moderator: ${flagged.length === 0 ? 'all pass' : `${flagged.length} FLAGGED`}`);
   lines.push(`- Bare famous names / famous full names: ${famous.length === 0 ? 'none' : `${famous.length} FOUND`}`);
   const attempts = bots.map((b) => b.nameAttempts);
@@ -138,7 +140,9 @@ function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest:
     lines.push(`| These bots | ${builtMix(botKeys.map((key) => ({ key, weight: 1 })))} |`, '');
     lines.push(`Clubs: ${top(list, (b) => b.favoriteClub ?? '(none)', 6)}`, '');
     lines.push(`Time zones: ${top(list, (b) => b.tz, 4)}`, '');
-    lines.push(`Local hours 0→23, real players \`${bar(m.localHourShare)}\` · bots online \`${bar(hourCoverage(list))}\``, '');
+    // Players play in their own evening: the measured profile is applied on each bot's city clock, so the two rows
+    // agree on local hours; they differ by up to the country's zone spread in absolute time.
+    lines.push(`Local hours 0→23, real players (${MAIN_TZ[c]}) \`${bar(m.localHourShare)}\` · bots online (own city) \`${bar(hourCoverage(list))}\``, '');
   }
   return `${lines.join('\n')}\n`;
 }
@@ -190,7 +194,7 @@ function main() {
   const bots = generateLocaleRoster({ seed, base, locale });
   const digest = localeRosterDigest(bots);
   if (recorded && recorded !== digest) throw new Error('The committed exclusion hits do not reproduce the roster. Refusing.');
-  const reportText = report(bots, locale, seed, digest);
+  const reportText = report(bots, locale, seed, digest, recorded !== null);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, 'REPORT.md'), reportText);
   writeFileSync(path.join(outDir, 'roster.csv'), csv(bots));

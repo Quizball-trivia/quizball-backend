@@ -33,7 +33,9 @@ async function main() {
   const [row] = await db.query<{ seats: number; placement: number; q: number[] }[]>(`
     WITH c AS (
       SELECT c.old_rp, c.is_placement
-      FROM ranked_rp_changes c JOIN users u ON u.id = c.user_id
+      -- Early-forfeit penalties are ledger rows on abandoned (no-contest) matches, often for unplaced players: not a
+      -- placed seat. Completed forfeits stay in.
+      FROM ranked_rp_changes c JOIN users u ON u.id = c.user_id JOIN matches m ON m.id = c.match_id AND m.status = 'completed'
       WHERE c.created_at > now() - interval '${days} days' AND NOT u.is_ai AND NOT coalesce(u.is_seed, false)
     )
     SELECT count(*)::int AS seats,

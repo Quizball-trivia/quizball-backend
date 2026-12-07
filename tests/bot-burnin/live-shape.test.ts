@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { parseBotModelParams } from '../../src/modules/bots/calibration/params-schema.js';
-import { simulateLiveShapedFixture } from '../../scripts/bot-burnin/live-shape.js';
+import type { PossessionStatePayload } from '../../src/modules/matches/matches.service.js';
+import { applyDeltaAndGoalCheck, penaltyWinnerSeat, resolveSpeedStreak } from '../../src/realtime/possession-resolution.js';
+import { kickOff, resolveRound, simulateLiveShapedFixture } from '../../scripts/bot-burnin/live-shape.js';
 import { makeRng } from '../../scripts/bot-burnin/rng.js';
 import { winProbability } from '../../scripts/bot-burnin/simulator.js';
 
@@ -23,6 +25,79 @@ function sample(n: number, seed: number) {
 }
 
 type Fixture = ReturnType<typeof simulateLiveShapedFixture>;
+
+type Seat = 1 | 2;
+type LiveState = { diff: number; holder: Seat | null; candidate: Seat | null; count: number };
+const LIVE_KICK_OFF: LiveState = { diff: 0, holder: null, candidate: null, count: 0 };
+
+/** One regular round through the live resolver's own functions. */
+function liveRound(st: LiveState, base1: number, base2: number): LiveState & { goal: Seat | null } {
+  const state = { possessionDiff: st.diff, goals: { seat1: 0, seat2: 0 }, kickOffSeat: 1 } as unknown as PossessionStatePayload;
+  const { goalScoredBySeat } = applyDeltaAndGoalCheck(state, base1 * (st.holder === 1 ? 2 : 1), base2 * (st.holder === 2 ? 2 : 1));
+  const streak = resolveSpeedStreak({
+    previousHolderSeat: st.holder, previousCandidateSeat: st.candidate, previousCandidateCount: st.count,
+    seat1: { basePoints: base1 }, seat2: { basePoints: base2 }, goalScoredBySeat,
+  });
+  return {
+    diff: state.possessionDiff, holder: streak.nextHolderSeat, candidate: streak.nextCandidateSeat,
+    count: streak.nextCandidateCount, goal: goalScoredBySeat,
+  };
+}
+
+/**
+ * Whether some order of these kicks (seat 1 first, alternating) ends the shootout exactly at the last one, as the live
+ * penaltyWinnerSeat decides it, with these goals.
+ */
+function shootoutClinches(kicks: number, goals1: number, goals2: number): boolean {
+  const decided = (p1: number, p2: number, k1: number, k2: number) => penaltyWinnerSeat({
+    penaltyGoals: { seat1: p1, seat2: p2 }, penalty: { kicksTaken: { seat1: k1, seat2: k2 }, suddenDeath: false },
+  } as unknown as PossessionStatePayload);
+  for (let mask = 0; mask < 1 << kicks; mask++) {
+    let [p1, p2, k1, k2] = [0, 0, 0, 0];
+    let endedAt = -1;
+    for (let i = 0; i < kicks && endedAt < 0; i++) {
+      const goal = (mask >> i) & 1;
+      if (i % 2 === 0) { k1++; p1 += goal; } else { k2++; p2 += goal; }
+      if (decided(p1, p2, k1, k2) !== null) endedAt = i;
+    }
+    if (endedAt === kicks - 1 && p1 === goals1 && p2 === goals2) return true;
+  }
+  return false;
+}
+
+type Side = { correct: number; points: number; goals: number };
+
+/**
+ * Whether any order of rounds and answer speeds (10-100 points per correct answer) plays to exactly these totals under
+ * the live rules, without a last attack: an exhaustive search, for short matches.
+ */
+function realizable(rounds: number, w: Side, l: Side): boolean {
+  const seen = new Set<string>();
+  const go = (r: number, st: LiveState, cW: number, cL: number, pW: number, pL: number, gW: number, gL: number): boolean => {
+    if (gW > w.goals || gL > l.goals) return false;
+    if (r === rounds) return cW === 0 && cL === 0 && pW === 0 && pL === 0 && gW === w.goals && gL === l.goals;
+    const left = rounds - r;
+    if (cW > left || cL > left || pW < 10 * cW || pW > 100 * cW || pL < 10 * cL || pL > 100 * cL) return false;
+    const key = JSON.stringify([r, st, cW, cL, pW, pL, gW, gL]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const from = r === 6 ? LIVE_KICK_OFF : st;
+    // Question types by slot of the half: speed-scored multiple choice, then put-in-order (100), then a clue chain.
+    const values = r % 6 === 4 ? [100] : r % 6 === 5 ? [20, 40, 60, 80, 100] : Array.from({ length: 10 }, (_, i) => 10 * (i + 1));
+    const options = (c: number) => [0, ...(c > 0 ? values : [])];
+    for (const a of options(cW)) {
+      for (const b of options(cL)) {
+        const next = liveRound(from, a, b);
+        const lastAttack = (r + 1) % 6 === 0 && ((next.diff >= 50 && a > 0 && b === 0) || (next.diff <= -50 && b > 0 && a === 0));
+        if (lastAttack) continue;
+        if (go(r + 1, next, cW - (a > 0 ? 1 : 0), cL - (b > 0 ? 1 : 0), pW - a, pL - b,
+          gW + (next.goal === 1 ? 1 : 0), gL + (next.goal === 2 ? 1 : 0))) return true;
+      }
+    }
+    return false;
+  };
+  return go(0, LIVE_KICK_OFF, w.correct, l.correct, w.points, l.points, 0, 0);
+}
 
 /** What a real ranked match could have produced: the result, the answers and the points behind it. */
 function expectRealizable(f: Fixture) {
@@ -51,26 +126,24 @@ function expectRealizable(f: Fixture) {
   // A round scores at most one goal between both sides, and nobody scores more goals than correct answers.
   expect(w.goals + l.goals).toBeLessThanOrEqual(rounds);
   if (f.decision !== 'penalty_goals') {
-    // Each goal came in a round the other side got wrong (a shootout's answers include the kicks).
+    // Shaped like live (99.3% of matches): each goal came in a round the other side got wrong.
     expect(w.goals).toBeLessThanOrEqual(rounds - l.correctAnswers);
     expect(l.goals).toBeLessThanOrEqual(rounds - w.correctAnswers);
-    // The points must be able to move possession for exactly these goals (2x streak, half-time and end resets).
-    const halves = rounds > 6 ? 2 : 1;
-    for (const [x, y] of [[w, l], [l, w]] as const) {
-      expect(x.totalPoints - 2 * y.totalPoints).toBeLessThan(299 * x.goals - 100 * y.goals + 100 * halves);
-      expect(2 * x.totalPoints - y.totalPoints).toBeGreaterThan(100 * x.goals - 299 * y.goals - 100 * halves);
-    }
+  }
+  // After question 12 an unequal score is full time; a quit then is only possible from a level match.
+  if (f.decision === 'forfeit' && f.questionsPlayed === 12) expect(w.goals).toBe(l.goals);
+  if (f.decision === 'penalty_goals') {
+    expect(shootoutClinches(f.questionsPlayed! - 12, f.scoreA.penaltyGoals, f.scoreB.penaltyGoals), JSON.stringify(f)).toBe(true);
   }
   for (const s of [w, l]) {
-    expect(s.goals).toBeLessThanOrEqual(s.correctAnswers);
+    // A goal needs this side's own points that round, and a penalty goal a correct kick.
+    expect(s.goals + s.penaltyGoals).toBeLessThanOrEqual(s.correctAnswers);
     expect(s.correctAnswers).toBeGreaterThanOrEqual(0);
     expect(s.correctAnswers).toBeLessThanOrEqual(asked);
-    // 10 to 100 points per correct answer, by speed; nothing for goals.
+    // 10 to 100 points per correct answer, by speed, clue or order; nothing for goals.
     expect(s.totalPoints % 10).toBe(0);
     expect(s.totalPoints).toBeGreaterThanOrEqual(s.correctAnswers * 10);
     expect(s.totalPoints).toBeLessThanOrEqual(s.correctAnswers * 100);
-    // Each goal took a 100-point possession swing from this side's own answers.
-    expect(s.totalPoints).toBeGreaterThanOrEqual(s.goals * 100);
   }
 }
 
@@ -86,6 +159,42 @@ describe('live-shaped fixture', () => {
       const rng = makeRng(7);
       for (let i = 0; i < 20; i++) expectRealizable(simulateLiveShapedFixture(-40, 40, params, rng, true, { forfeitShare }));
     }
+  });
+
+  it('plays a round exactly as the live possession resolver does', () => {
+    const rng = makeRng(5);
+    for (let m = 0; m < 2000; m++) {
+      const mine = kickOff();
+      let live = LIVE_KICK_OFF;
+      for (let r = 0; r < 12; r++) {
+        if (r === 6) {
+          Object.assign(mine, kickOff());
+          live = LIVE_KICK_OFF;
+        }
+        const pts = () => (rng.bernoulli(0.6) ? 10 * rng.int(1, 10) : 0);
+        const [a, b] = [pts(), pts()];
+        const goal = resolveRound(mine, [a, b]);
+        live = liveRound(live, a, b);
+        const seat = (x: 0 | 1 | null) => (x === null ? null : x === 0 ? 1 : 2);
+        expect({ diff: mine.diff, holder: seat(mine.holder), candidate: seat(mine.candidate), count: mine.count, goal: seat(goal) })
+          .toEqual({ diff: live.diff, holder: live.holder, candidate: live.candidate, count: live.count, goal: live.goal });
+      }
+    }
+  });
+
+  it('only writes short matches some round order could have produced', { timeout: 60_000 }, () => {
+    expect(realizable(2, { correct: 2, points: 200, goals: 1 }, { correct: 0, points: 0, goals: 0 })).toBe(false);
+    expect(realizable(2, { correct: 2, points: 200, goals: 2 }, { correct: 0, points: 0, goals: 0 })).toBe(true);
+    const rng = makeRng(13);
+    let checked = 0;
+    for (let i = 0; i < 1500; i++) {
+      const f = simulateLiveShapedFixture((rng.next() - 0.5) * 2, (rng.next() - 0.5) * 2, params, rng, rng.bernoulli(0.5), { forfeitShare: 1 });
+      if ((f.questionsPlayed ?? 12) > 6) continue;
+      checked++;
+      const side = (s: Fixture['scoreA']) => ({ correct: s.correctAnswers, points: s.totalPoints, goals: s.goals });
+      expect(realizable(f.questionsPlayed!, side(f.scoreA), side(f.scoreB)), JSON.stringify(f)).toBe(true);
+    }
+    expect(checked).toBeGreaterThan(600);
   });
 
   it('is deterministic for a seed', () => {

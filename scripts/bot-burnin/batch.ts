@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { sql } from '../../src/db/index.js';
 import { botModelParamsRepo } from '../../src/modules/bots/bot-model-params.repo.js';
@@ -44,9 +45,43 @@ const MAX_STALE_SHARE = 0.02;
 const DEFAULT_SEASON_START = '2026-07-21T00:00:00Z';
 const DEFAULT_MARGIN = 50;
 
-function argVal(flag: string): string | undefined {
-  const i = process.argv.indexOf(flag);
-  return i >= 0 && process.argv[i + 1] && !process.argv[i + 1]!.startsWith('--') ? process.argv[i + 1] : undefined;
+const VALUE_FLAGS = ['batch', 'season-end', 'season-start', 'seed', 'margin-rp', 'ladder', 'params', 'human-top10-rp'] as const;
+type ValueFlag = (typeof VALUE_FLAGS)[number];
+const OPTIONS = {
+  batch: { type: 'string' }, 'season-end': { type: 'string' }, 'season-start': { type: 'string' }, seed: { type: 'string' },
+  'margin-rp': { type: 'string' }, ladder: { type: 'string' }, params: { type: 'string' }, 'human-top10-rp': { type: 'string' },
+  execute: { type: 'boolean' }, 'allow-remote': { type: 'boolean' },
+} as const;
+
+/**
+ * The whole command line, checked before any planning or DB work: an unknown, repeated or valueless flag is refused,
+ * and the numbers must make sense (a negative margin would lift bots above the human frontier).
+ */
+export function parseBatchArgs(argv: string[]): { values: Partial<Record<ValueFlag, string>>; execute: boolean; allowRemote: boolean } {
+  const { values, tokens } = parseArgs({ args: argv, strict: true, allowPositionals: false, tokens: true, options: OPTIONS });
+  const seen = new Set<string>();
+  for (const t of tokens) {
+    if (t.kind !== 'option') continue;
+    if (seen.has(t.name)) throw new Error(`--${t.name} given twice`);
+    seen.add(t.name);
+  }
+  const picked: Partial<Record<ValueFlag, string>> = {};
+  for (const f of VALUE_FLAGS) {
+    const v = values[f];
+    if (v === undefined) continue;
+    if (v.trim() === '' || v.startsWith('--')) throw new Error(`--${f} needs a value`);
+    picked[f] = v;
+  }
+  const integer = (f: ValueFlag, min: number) => {
+    const v = picked[f];
+    if (v !== undefined && !(/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v) >= min)) {
+      throw new Error(`--${f} must be an integer >= ${min}`);
+    }
+  };
+  integer('seed', 0);
+  integer('margin-rp', 0);
+  integer('human-top10-rp', 1);
+  return { values: picked, execute: values.execute === true, allowRemote: values['allow-remote'] === true };
 }
 
 function stableStringify(value: unknown): string {
@@ -136,10 +171,11 @@ function report(outcomes: BatchBotOutcome[], fixtures: number, ladder: HumanLadd
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+  const args = parseBatchArgs(process.argv.slice(2));
+  const argVal = (flag: `--${ValueFlag}`) => args.values[flag.slice(2) as ValueFlag];
   const batch = argVal('--batch');
   if (!batch) throw new Error('--batch <id> is required');
-  const execute = argv.includes('--execute');
+  const execute = args.execute;
   const seasonEndRaw = argVal('--season-end');
   if (execute && !seasonEndRaw) throw new Error('--execute requires an explicit --season-end <ISO>');
   const seasonEnd = new Date(seasonEndRaw ?? new Date().toISOString());
@@ -152,7 +188,7 @@ async function main(): Promise<void> {
   }
   const seed = Number(argVal('--seed') ?? 20261206);
   const marginRp = Number(argVal('--margin-rp') ?? DEFAULT_MARGIN);
-  assertDbTarget(poolDsn(), { allowRemote: argv.includes('--allow-remote') });
+  assertDbTarget(poolDsn(), { allowRemote: args.allowRemote });
 
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const ladderRaw = readFileSync(path.resolve(argVal('--ladder') ?? path.join(dir, 'ladder.json')), 'utf8');
@@ -262,9 +298,11 @@ async function main(): Promise<void> {
   process.stdout.write(`\nEXECUTE complete: ${fixtures.length} fixtures (${written} new, ${alreadyWritten.size} already there).\n`);
 }
 
-main()
-  .catch((err) => {
-    process.stderr.write(`\nbatch burn-in failed: ${err instanceof Error ? err.stack : String(err)}\n`);
-    process.exitCode = 1;
-  })
-  .finally(() => void sql.end());
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  main()
+    .catch((err) => {
+      process.stderr.write(`\nbatch burn-in failed: ${err instanceof Error ? err.stack : String(err)}\n`);
+      process.exitCode = 1;
+    })
+    .finally(() => void sql.end());
+}

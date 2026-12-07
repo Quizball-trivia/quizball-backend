@@ -92,20 +92,18 @@ export interface DeactivateResult {
   keptVisible: number;
 }
 
-/** Long enough for a reservation or mini-game start that read the profile as active just before resting to land. */
-const DEACTIVATE_SETTLE_MS = 5_000;
-
 export async function deactivateBatch(
-  sql: SqlLike, batch: string, opts: { settleMs?: number } = {},
+  sql: SqlLike, batch: string, opts: { afterRest?: () => Promise<void> } = {},
 ): Promise<DeactivateResult> {
-  // Rest first and commit: reservation and mini-game admission read the profile status without a lock, so the busy
-  // check runs only after any admission that saw "active" has had time to write its row.
+  // Rest first and commit. Every way in (a match reservation, a mini-game start, a friend request) checks the bot
+  // under the user row lock taken here, so one that won the lock has written its row by the busy check below, and one
+  // that waited sees the bot rested.
   await sql.begin(async (rawTx) => {
     const tx = rawTx as unknown as Tx;
     const ids = await lockedBurnedInMembers(tx, batch);
     await tx`UPDATE synthetic_player_profiles SET status = 'resting', updated_at = now() WHERE user_id = ANY(${ids}::uuid[])`;
   });
-  await new Promise((resolve) => setTimeout(resolve, opts.settleMs ?? DEACTIVATE_SETTLE_MS));
+  await opts.afterRest?.();
   return (await sql.begin(async (rawTx) => {
     const tx = rawTx as unknown as Tx;
     const ids = await lockedBurnedInMembers(tx, batch);
@@ -153,6 +151,8 @@ export async function rollbackBatch(sql: SqlLike, receipt: LocaleReceipt): Promi
     const ids = receipt.userIds;
     // The batch marker is shared by every member, so only the whole batch may go: a partial receipt would clear it
     // for the bots left behind.
+    // Road to Goal starts lock a commitment, then the user; take the batch's commitments first in that same order.
+    await tx`SELECT 1 FROM road_to_goal_commitments WHERE user_id = ANY(${ids}::uuid[]) ORDER BY round_id FOR UPDATE`;
     // Every profile carrying the label, stamped or not, and the member set the burn-in recorded, if it ran.
     const members = (await tx<{ id: string }[]>`
       SELECT u.id FROM users u JOIN synthetic_player_profiles p ON p.user_id = u.id
@@ -185,6 +185,9 @@ export async function rollbackBatch(sql: SqlLike, receipt: LocaleReceipt): Promi
       await tx`DELETE FROM user_xp_events WHERE source_type = 'match_result' AND source_key = ANY(${matchIds})`;
       await tx`DELETE FROM matches WHERE id = ANY(${matchIds}::uuid[])`;
     }
+    // A Road to Goal start refused after its commitment was prepared leaves that commitment behind (locked above); it
+    // holds no stake and no round, but it would block deleting the user.
+    await tx`DELETE FROM road_to_goal_commitments WHERE user_id = ANY(${ids}::uuid[]) AND status <> 'consumed'`;
     const deleted = await tx`DELETE FROM users WHERE id = ANY(${ids}::uuid[]) RETURNING id`;
     await tx`DELETE FROM bot_model_params WHERE note = ${batchMarkerNote(receipt.batch)}`;
     return { users: deleted.length, matches: matchIds.length };

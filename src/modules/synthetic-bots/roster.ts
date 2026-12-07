@@ -1,4 +1,5 @@
-import { sql } from '../../db/index.js';
+import { ConflictError } from '../../core/errors.js';
+import { sql, type TransactionSql } from '../../db/index.js';
 import { storeRepo } from '../store/store.repo.js';
 import type { MiniGameBotProfile } from './mini-game-bots.js';
 
@@ -36,6 +37,21 @@ export async function isRosterBotStillActive(userId: string): Promise<boolean> {
     SELECT (p.status = 'active' AND NOT p.selection_frozen AND u.ai_kind = 'persistent') AS ok
     FROM synthetic_player_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ${userId}`;
   return row?.ok ?? false;
+}
+
+/**
+ * Inside a mini-game start, after the stake debit has locked the player's users row: a roster bot rested or hidden
+ * since its worker checked may not start. Batch deactivation locks the same rows, so either this round commits first
+ * (and deactivation finds it and reports the bot busy) or this check sees the new state and the start rolls back.
+ * Players and bots without a roster profile pass.
+ */
+export async function assertRosterBotMayStartInTx(tx: TransactionSql, userId: string): Promise<void> {
+  const [row] = await tx.unsafe<{ ok: boolean }[]>(
+    `SELECT (p.status = 'active' AND NOT p.selection_frozen AND u.ai_kind = 'persistent') AS ok
+     FROM users u JOIN synthetic_player_profiles p ON p.user_id = u.id WHERE u.id = $1 AND u.is_ai`,
+    [userId],
+  );
+  if (row && !row.ok) throw new ConflictError('This bot is no longer playing');
 }
 
 async function pickIdle(activeRoundsTable: string, limit: number, gameIndex: number | null): Promise<MiniGameBotProfile[]> {

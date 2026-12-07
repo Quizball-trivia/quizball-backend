@@ -18,11 +18,11 @@ import type { SimulatedFixture } from './simulator.js';
 const TOTAL_QUESTIONS = 12;
 /**
  * Fit on the 1,700-bot roster (20,000 random pairings, live winners), shares of all matches unless noted: shootouts
- * 12.4% (live 13.6%), forfeits 10.9% (10.8%), seats winning to nil 27.8% (26.4%); in matches won on goals the winner
- * answered no more than the loser in about 15% (14.3%), and 1-0 / 2-0 / 2-1 / 3-0 make about 24 / 22 / 17 / 16%
+ * 12.9% (live 13.6%), forfeits 10.3% (10.8%), seats winning to nil 27.4% (26.4%); in matches won on goals the winner
+ * answered no more than the loser in about 11% (14.3%), and 1-0 / 2-0 / 2-1 / 3-0 make about 23 / 23 / 18 / 16%
  * (24.7 / 22.5 / 18.3 / 14.1%); shootout winners end level or behind / 1-2 / 3-4 / 5+ answers ahead in about
- * 22 / 32 / 30 / 15% (27 / 35 / 27 / 11%); a forfeit's winner leads by 2.24 answers (2.38) and 18% of forfeits are
- * level on goals (16%). Perfect matches reach about 5.4% of seats against 9.2% live: the calibrated bots answer a
+ * 24 / 34 / 30 / 12% (27 / 35 / 27 / 11%); a forfeit's winner leads by 2.08 answers (2.38) and 17% of forfeits are
+ * level on goals (16%). Perfect matches reach about 5.5% of seats against 9.2% live: the calibrated bots answer a
  * little worse per question than the players they were fitted on, and that calibration also drives their live play,
  * so it is left alone here.
  */
@@ -55,11 +55,54 @@ const goalCap = (correct: number) => GOAL_CAP[Math.min(correct, TOTAL_QUESTIONS)
 const ANSWER_POINTS = [53, 123, 105, 417, 297, 1061, 964, 2349, 2646, 4802] as const;
 /** Shootout kicks each, before a still-level shootout is a draw (POSSESSION_MAX_SUDDEN_DEATH_ROUNDS = 0). */
 const REGULATION_KICKS = 5;
+const QUESTIONS_PER_HALF = TOTAL_QUESTIONS / 2;
 /**
- * When shooter and keeper both answer correctly the faster one wins the duel, and equal (10-point stepped) points are
- * a save; with no per-answer times here, a both-correct kick is a goal this often.
+ * Question types of a half (possession-payload-mappers NORMAL_HALF_SEQUENCE, the default mixed format): four speed-scored
+ * multiple choice, then put-in-order, correct only when fully in order and then worth 100, then a clue chain, worth
+ * 100 down to 20 by the clue it was solved on.
  */
-const BOTH_CORRECT_GOAL = 0.4;
+const PUT_IN_ORDER_SLOT = 4;
+const CLUE_CHAIN_SLOT = 5;
+const CLUE_POINTS = [100, 80, 60, 40, 20] as const;
+/** Correct clue-chain solves by the clue they came on (persistent-bot-gameplay PROD_CLUE_INDEX_PRIOR, prod). */
+const CLUE_SOLVED_ON = [11710, 8424, 4677, 2183, 1136] as const;
+/** Round orders tried per scorecard before its answers are redrawn. */
+const ROUND_ORDER_TRIES = 48;
+
+/** Possession going into a regular round, with the 2x speed streak (sides 0 and 1). */
+export type Possession = { diff: number; holder: 0 | 1 | null; candidate: 0 | 1 | null; count: number };
+export const kickOff = (): Possession => ({ diff: 0, holder: null, candidate: null, count: 0 });
+
+/**
+ * One regular round, as possession-resolution.ts resolves it (applyDeltaAndGoalCheck, then resolveSpeedStreak):
+ * the streak holder's points count double, a swing to ±100 is a goal and resets possession and the streak, and a side
+ * that out-scores the other two rounds running takes the streak. Returns the side that scored, or null.
+ */
+export function resolveRound(s: Possession, base: readonly [number, number]): 0 | 1 | null {
+  const next = s.diff + base[0] * (s.holder === 0 ? 2 : 1) - base[1] * (s.holder === 1 ? 2 : 1);
+  const goal = next >= 100 ? 0 : next <= -100 ? 1 : null;
+  s.diff = goal === null ? Math.max(-99, Math.min(99, next)) : 0;
+  const q = goal !== null ? null : base[0] > base[1] && base[0] > 0 ? 0 : base[1] > base[0] && base[1] > 0 ? 1 : null;
+  if (q === null) {
+    Object.assign(s, { holder: null, candidate: null, count: 0 });
+    return goal;
+  }
+  const count = q === s.candidate ? Math.min(2, s.count + 1) : 1;
+  Object.assign(s, { holder: s.holder === q || count >= 2 ? q : null, candidate: q, count });
+  return goal;
+}
+
+/** Which of `n` rounds a side answered correctly: `k` of them, at random. */
+function spread(rng: Rng, n: number, k: number): boolean[] {
+  const order = Array.from({ length: n }, (_, i) => i);
+  for (let i = 0; i < k; i++) {
+    const j = i + Math.floor(rng.next() * (n - i));
+    [order[i], order[j]] = [order[j]!, order[i]!];
+  }
+  const hit = new Array<boolean>(n).fill(false);
+  for (let i = 0; i < k; i++) hit[order[i]!] = true;
+  return hit;
+}
 
 type Bucket = 0 | 1 | 2 | 3;
 /** Winner's correct answers minus the loser's: ≤0, 1–2, 3–4, 5+. */
@@ -120,23 +163,39 @@ function accuracy(theta: number, form: number, params: BotModelParams): number {
   return Math.min(sigmoid(theta + form - params.difficultyLink.intercept), params.clamps.finalProbCap);
 }
 
-type Shootout = { penW: number; penL: number; correctW: number; correctL: number; kicks: number; wWins: boolean };
+/** Points for one correct speed-scored answer, at live answer speeds. */
+const answerPoints = (rng: Rng) => 10 * (1 + weighted(rng, ANSWER_POINTS));
+/** Points for a correct answer to the regular question in this slot of its half. */
+function slotPoints(rng: Rng, slot: number): number {
+  if (slot === PUT_IN_ORDER_SLOT) return 100;
+  if (slot === CLUE_CHAIN_SLOT) return CLUE_POINTS[weighted(rng, CLUE_SOLVED_ON)]!;
+  return answerPoints(rng);
+}
+
+type Shootout = {
+  penW: number; penL: number; correctW: number; correctL: number; pointsW: number; pointsL: number; kicks: number;
+  wWins: boolean;
+};
 
 /**
- * Kick by kick, shooters alternating; both players answer every kick's question. Ends when one side can no longer be
- * caught (penaltyWinnerSeat) or after five kicks each. Null when level after five each: a draw.
+ * Kick by kick as applyPenaltyResolution plays it: seat 1 shoots first, then they alternate, and both players answer
+ * every kick's question. A kick scores when the shooter is right and the keeper wrong, or the shooter out-points the
+ * keeper; equal points are a save. Ends when one side can no longer be caught (penaltyWinnerSeat) or after five
+ * kicks each. Null when level after five each: a draw.
  */
-function shootout(rng: Rng, accW: number, accL: number): Shootout | null {
-  const s: Shootout = { penW: 0, penL: 0, correctW: 0, correctL: 0, kicks: 0, wWins: true };
+function shootout(rng: Rng, accW: number, accL: number, wShootsFirst: boolean): Shootout | null {
+  const s: Shootout = { penW: 0, penL: 0, correctW: 0, correctL: 0, pointsW: 0, pointsL: 0, kicks: 0, wWins: true };
   const kicks = { w: 0, l: 0 };
-  let shooterIsW = rng.bernoulli(0.5);
+  let shooterIsW = wShootsFirst;
   for (;;) {
-    const w = rng.bernoulli(accW);
-    const l = rng.bernoulli(accL);
-    s.correctW += w ? 1 : 0;
-    s.correctL += l ? 1 : 0;
+    const w = rng.bernoulli(accW) ? answerPoints(rng) : 0;
+    const l = rng.bernoulli(accL) ? answerPoints(rng) : 0;
+    s.correctW += w > 0 ? 1 : 0;
+    s.correctL += l > 0 ? 1 : 0;
+    s.pointsW += w;
+    s.pointsL += l;
     const [shot, keeper] = shooterIsW ? [w, l] : [l, w];
-    const goal = shot && (!keeper || rng.bernoulli(BOTH_CORRECT_GOAL));
+    const goal = (shot > 0 && keeper === 0) || shot > keeper;
     if (shooterIsW) { kicks.w += 1; s.penW += goal ? 1 : 0; } else { kicks.l += 1; s.penL += goal ? 1 : 0; }
     s.kicks += 1;
     if (s.penW > s.penL + REGULATION_KICKS - kicks.l) return s;
@@ -160,34 +219,48 @@ export function simulateLiveShapedFixture(
   const [thetaW, thetaL] = winnerIsA ? [thetaA, thetaB] : [thetaB, thetaA];
   const forfeit = rng.bernoulli(shape.forfeitShare ?? FORFEIT_SHARE);
   const rounds = forfeit ? MIN_FORFEIT_ROUNDS + weighted(rng, FORFEIT_ROUNDS) : TOTAL_QUESTIONS;
-  const points = (correct: number) => {
-    let total = 0;
-    for (let i = 0; i < correct; i++) total += 10 * (1 + weighted(rng, ANSWER_POINTS));
-    return total;
-  };
   /**
-   * The scorecard, or null when the regular rounds' points could not have scored those goals. Possession moves by the
-   * points difference each round (the 2x speed streak at most doubles a side's points), a goal takes it to 100 and
-   * resets it, so a goal uses up 100 to 299 of it; the rest is lost at half-time and at the end, under 100 each time.
+   * Points of the regular rounds for a round order that ends on exactly these goals, or null when none of the orders
+   * tried does. The correct answers land in random rounds, are scored as their slot's question type scores them, and
+   * are played as the live engine plays them (resolveRound; possession and the streak reset at half-time). A half that
+   * would end in a last attack is not used: live, it adds a question.
    */
+  const regularRounds = (cW: number, cL: number, goalsW: number, goalsL: number): [number, number] | null => {
+    for (let t = 0; t < ROUND_ORDER_TRIES; t++) {
+      const hit = [spread(rng, rounds, cW), spread(rng, rounds, cL)] as const;
+      const s = kickOff();
+      const scored = [0, 0];
+      const total: [number, number] = [0, 0];
+      let ok = true;
+      for (let r = 0; r < rounds && ok; r++) {
+        if (r === QUESTIONS_PER_HALF) Object.assign(s, kickOff());
+        const slot = r % QUESTIONS_PER_HALF;
+        const base = [hit[0][r] ? slotPoints(rng, slot) : 0, hit[1][r] ? slotPoints(rng, slot) : 0] as const;
+        total[0] += base[0];
+        total[1] += base[1];
+        const goal = resolveRound(s, base);
+        if (goal !== null) scored[goal]! += 1;
+        const lastAttack = (r + 1) % QUESTIONS_PER_HALF === 0
+          && ((s.diff >= 50 && hit[0][r] && !hit[1][r]) || (s.diff <= -50 && hit[1][r] && !hit[0][r]));
+        ok = scored[0]! <= goalsW && scored[1]! <= goalsL && !lastAttack;
+      }
+      if (ok && scored[0] === goalsW && scored[1] === goalsL) return total;
+    }
+    return null;
+  };
+  /** The scorecard, or null when no round order tried scores exactly those goals with these answers. */
   const card = (
     decision: SimulatedFixture['decision'], goalsW: number, goalsL: number, cW: number, cL: number,
     questionsPlayed?: number, so?: Shootout,
   ): SimulatedFixture | null => {
-    const [pW, pL] = [points(cW), points(cL)];
-    const halves = rounds > TOTAL_QUESTIONS / 2 ? 2 : 1;
-    const possible = (p: number, q: number, g: number, gOther: number) =>
-      p >= 100 * g
-      && p - 2 * q < 299 * g - 100 * gOther + 100 * halves
-      && 2 * p - q > 100 * g - 299 * gOther - 100 * halves;
-    if (!possible(pW, pL, goalsW, goalsL) || !possible(pL, pW, goalsL, goalsW)) return null;
+    const regular = regularRounds(cW, cL, goalsW, goalsL);
+    if (!regular) return null;
+    const [pW, pL] = regular;
     const w = {
-      goals: goalsW, penaltyGoals: so?.penW ?? 0, totalPoints: pW + points(so?.correctW ?? 0),
-      correctAnswers: cW + (so?.correctW ?? 0),
+      goals: goalsW, penaltyGoals: so?.penW ?? 0, totalPoints: pW + (so?.pointsW ?? 0), correctAnswers: cW + (so?.correctW ?? 0),
     };
     const l = {
-      goals: goalsL, penaltyGoals: so?.penL ?? 0, totalPoints: pL + points(so?.correctL ?? 0),
-      correctAnswers: cL + (so?.correctL ?? 0),
+      goals: goalsL, penaltyGoals: so?.penL ?? 0, totalPoints: pL + (so?.pointsL ?? 0), correctAnswers: cL + (so?.correctL ?? 0),
     };
     return {
       winnerIsA, decision, scoreA: winnerIsA ? w : l, scoreB: winnerIsA ? l : w,
@@ -204,19 +277,20 @@ export function simulateLiveShapedFixture(
     return shootouts / (shootouts + onGoals);
   };
 
-  let cW = 0;
   for (let i = 0; i < MAX_DRAWS; i++) {
     // Both days drawn, then accepted in proportion to how likely they make this side's win, so an upset comes with
     // the underdog's good day rather than an unexplained scoreline. A scoreline the answers could not have produced
     // is redrawn with new answers.
     const accW = accuracy(thetaW, normal(rng) * formSd, params);
     const accL = accuracy(thetaL, normal(rng) * formSd - (forfeit ? quitterDrop : 0), params);
-    cW = binomial(rng, rounds, accW);
+    const cW = binomial(rng, rounds, accW);
     const cL = binomial(rng, rounds, accL);
 
     if (forfeit) {
       if (!rng.bernoulli(sigmoid(forfeitLeadSlope * (cW - cL)))) continue;
       const [goalsW, goalsL] = FORFEIT_SCORES[weighted(rng, FORFEIT_SCORES.map((s) => s[2]))]!;
+      // After the twelfth question an unequal score is full time, not a quit: only a level match is still running.
+      if (rounds === TOTAL_QUESTIONS && goalsW !== goalsL) continue;
       if (!feasible(goalsW, goalsL, cW, cL)) continue;
       const f = card('forfeit', goalsW, goalsL, cW, cL, rounds);
       if (f) return f;
@@ -227,8 +301,8 @@ export function simulateLiveShapedFixture(
     // answers: on goals by its answer lead, in a shootout by the kicks (a drawn shootout is replayed, since the
     // burn-in writes only decided ones).
     const lead = cW - cL;
-    let so = shootout(rng, accW, accL);
-    for (let k = 0; k < MAX_DRAWS && !so; k++) so = shootout(rng, accW, accL);
+    let so = shootout(rng, accW, accL, winnerIsA);
+    for (let k = 0; k < MAX_DRAWS && !so; k++) so = shootout(rng, accW, accL, winnerIsA);
     const weightG = (1 - shootoutShare(lead)) * sigmoid(leadSlope * lead);
     const weightS = so?.wWins ? shootoutShare(lead) : 0;
     if (!rng.bernoulli(weightG + weightS)) continue;
@@ -248,10 +322,11 @@ export function simulateLiveShapedFixture(
     const f = card('goals', goalsL + margin, goalsL, cW, cL);
     if (f) return f;
   }
-  // Practically unreachable (a winner who keeps answering nothing): 1-0 against a loser who answered nothing, the goal
-  // from one 100-point answer and every other answer worth 10, which the possession rules allow at any length.
-  const answered = Math.min(Math.max(cW, 1), rounds);
-  const w = { goals: 1, penaltyGoals: 0, totalPoints: 100 + 10 * (answered - 1), correctAnswers: answered };
+  // Practically unreachable (a winner who keeps answering nothing): a quit at 0-0 with nothing answered, or 1-0 from
+  // one 100-point answer in the first round and nothing else, which the possession rules allow at any length.
+  const w = forfeit
+    ? { goals: 0, penaltyGoals: 0, totalPoints: 0, correctAnswers: 0 }
+    : { goals: 1, penaltyGoals: 0, totalPoints: 100, correctAnswers: 1 };
   const l = { goals: 0, penaltyGoals: 0, totalPoints: 0, correctAnswers: 0 };
   return {
     winnerIsA, decision: forfeit ? 'forfeit' : 'goals', scoreA: winnerIsA ? w : l, scoreB: winnerIsA ? l : w,

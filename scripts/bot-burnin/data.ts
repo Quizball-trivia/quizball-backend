@@ -8,7 +8,10 @@ import { SEASON_INITIAL_RP } from '../../src/modules/ranked/season-rp-formula.js
 import type { BurnInBot, BotSchedule } from './types.js';
 import type { SkillBand } from './s2-distribution.js';
 
-const BURN_IN_MARKER_NOTE = 'persistent-bot-burnin:complete';
+export const BURN_IN_MARKER_NOTE = 'persistent-bot-burnin:complete';
+
+/** A staged batch's burn-in has its own one-time marker; the global one above stays the original roster's. */
+export const batchMarkerNote = (batch: string) => `persistent-bot-burnin:batch:${batch}`;
 
 interface RawScheduleJson {
   activeHours?: unknown;
@@ -195,9 +198,11 @@ export class RunClaimError extends Error {}
  *                                        resume — idempotent skip handles dupes)
  * Returns our runId (passed to every later chunk's re-check).
  */
-export async function claimRunning(tx: TransactionSql, manifestHash: string, seed: number, ceilingRp: number): Promise<string> {
+export async function claimRunning(
+  tx: TransactionSql, manifestHash: string, seed: number, ceilingRp: number, note: string = BURN_IN_MARKER_NOTE,
+): Promise<string> {
   const rows = await tx<{ params: RunMarker }[]>`
-    SELECT params FROM bot_model_params WHERE note = ${BURN_IN_MARKER_NOTE} LIMIT 1
+    SELECT params FROM bot_model_params WHERE note = ${note} LIMIT 1
   `;
   const now = new Date().toISOString();
   if (rows.length === 0) {
@@ -208,7 +213,7 @@ export async function claimRunning(tx: TransactionSql, manifestHash: string, see
     };
     await tx`
       INSERT INTO bot_model_params (params, active, note)
-      VALUES (${sql.json(marker as unknown as Record<string, unknown>)}, false, ${BURN_IN_MARKER_NOTE})
+      VALUES (${sql.json(marker as unknown as Record<string, unknown>)}, false, ${note})
     `;
     return runId;
   }
@@ -228,7 +233,7 @@ export async function claimRunning(tx: TransactionSql, manifestHash: string, see
   await tx`
     UPDATE bot_model_params
     SET params = params || ${sql.json({ runId, heartbeatAt: now, ceilingRp })}
-    WHERE note = ${BURN_IN_MARKER_NOTE}
+    WHERE note = ${note}
   `;
   return runId;
 }
@@ -238,9 +243,11 @@ export async function claimRunning(tx: TransactionSql, manifestHash: string, see
  * marker is gone, no longer 'running', or held by a DIFFERENT runId (a takeover),
  * abort — this chunk's writes must not land. Bumps the heartbeat.
  */
-export async function assertRunClaim(tx: TransactionSql, manifestHash: string, runId: string): Promise<void> {
+export async function assertRunClaim(
+  tx: TransactionSql, manifestHash: string, runId: string, note: string = BURN_IN_MARKER_NOTE,
+): Promise<void> {
   const rows = await tx<{ params: RunMarker }[]>`
-    SELECT params FROM bot_model_params WHERE note = ${BURN_IN_MARKER_NOTE} LIMIT 1
+    SELECT params FROM bot_model_params WHERE note = ${note} LIMIT 1
   `;
   const m = rows[0]?.params;
   if (!m || m.status !== 'running' || m.manifestHash !== manifestHash || m.runId !== runId) {
@@ -248,24 +255,26 @@ export async function assertRunClaim(tx: TransactionSql, manifestHash: string, r
   }
   await tx`
     UPDATE bot_model_params SET params = params || ${sql.json({ heartbeatAt: new Date().toISOString() })}
-    WHERE note = ${BURN_IN_MARKER_NOTE}
+    WHERE note = ${note}
   `;
 }
 
 /** Flip the marker 'running' → 'complete' in the FINAL chunk's tx (verifies our claim). */
-export async function completeRun(tx: TransactionSql, manifestHash: string, runId: string, fixtureCount: number): Promise<void> {
-  await assertRunClaim(tx, manifestHash, runId);
+export async function completeRun(
+  tx: TransactionSql, manifestHash: string, runId: string, fixtureCount: number, note: string = BURN_IN_MARKER_NOTE,
+): Promise<void> {
+  await assertRunClaim(tx, manifestHash, runId, note);
   await tx`
     UPDATE bot_model_params
     SET params = params || ${sql.json({ status: 'complete', fixtureCount, completedAt: new Date().toISOString() })}
-    WHERE note = ${BURN_IN_MARKER_NOTE}
+    WHERE note = ${note}
   `;
 }
 
 /** Read the burn-in marker (rollback recomputes the plan with its stored ceilingRp). */
-export async function readBurnInMarker(): Promise<RunMarker | null> {
+export async function readBurnInMarker(note: string = BURN_IN_MARKER_NOTE): Promise<RunMarker | null> {
   const rows = await sql<{ params: RunMarker }[]>`
-    SELECT params FROM bot_model_params WHERE note = ${BURN_IN_MARKER_NOTE} LIMIT 1
+    SELECT params FROM bot_model_params WHERE note = ${note} LIMIT 1
   `;
   return rows[0]?.params ?? null;
 }
@@ -278,6 +287,18 @@ export interface ResumeFixture {
   botBUserId: string;
   decision: string;
   endedAt: Date;
+  /** Checked when given (the planners always give them); a fixture without a question count was written with 12. */
+  winnerUserId?: string;
+  questionsPlayed?: number;
+  scoreA?: ResumeScore;
+  scoreB?: ResumeScore;
+}
+
+interface ResumeScore {
+  totalPoints: number;
+  correctAnswers: number;
+  goals: number;
+  penaltyGoals: number;
 }
 
 /**
@@ -295,10 +316,10 @@ export async function validatedExistingMatchIds(fixtures: ResumeFixture[]): Prom
   if (matchIds.length === 0) return done;
 
   const rows = await sql<
-    { id: string; status: string; winner_user_id: string | null; ended_at: string | null; decision: string | null; burn_in: boolean | null; fixture_key: string | null }[]
+    { id: string; status: string; winner_user_id: string | null; ended_at: string | null; decision: string | null; burn_in: boolean | null; fixture_key: string | null; current_q_index: number; total_questions: number }[]
   >`
     SELECT
-      m.id, m.status, m.winner_user_id, m.ended_at,
+      m.id, m.status, m.winner_user_id, m.ended_at, m.current_q_index, m.total_questions,
       m.state_payload->>'winnerDecisionMethod' AS decision,
       (m.ranked_context->>'burnIn')::boolean AS burn_in,
       m.ranked_context->>'fixtureKey' AS fixture_key
@@ -306,10 +327,15 @@ export async function validatedExistingMatchIds(fixtures: ResumeFixture[]): Prom
   `;
   const byId = new Map(rows.map((r) => [r.id, r]));
 
-  const players = await sql<{ match_id: string; user_id: string; seat: number }[]>`
-    SELECT match_id, user_id, seat FROM match_players WHERE match_id = ANY(${matchIds}::uuid[])
+  type Seat = {
+    match_id: string; user_id: string; seat: number; total_points: number; correct_answers: number; goals: number;
+    penalty_goals: number;
+  };
+  const players = await sql<Seat[]>`
+    SELECT match_id, user_id, seat, total_points, correct_answers, goals, penalty_goals
+    FROM match_players WHERE match_id = ANY(${matchIds}::uuid[])
   `;
-  const playersByMatch = new Map<string, { user_id: string; seat: number }[]>();
+  const playersByMatch = new Map<string, Seat[]>();
   for (const p of players) {
     const list = playersByMatch.get(p.match_id) ?? [];
     list.push(p);
@@ -331,7 +357,19 @@ export async function validatedExistingMatchIds(fixtures: ResumeFixture[]): Prom
     const pl = (playersByMatch.get(f.matchId) ?? []).sort((a, b) => a.seat - b.seat);
     const seatA = pl.find((p) => p.seat === 1);
     const seatB = pl.find((p) => p.seat === 2);
-    if (seatA?.user_id !== f.botAUserId || seatB?.user_id !== f.botBUserId) fail('participant pair mismatch');
+    if (pl.length !== 2 || seatA?.user_id !== f.botAUserId || seatB?.user_id !== f.botBUserId) fail('participant pair mismatch');
+    if (f.winnerUserId !== undefined && m.winner_user_id !== f.winnerUserId) fail(`winner mismatch (db=${m.winner_user_id})`);
+    if (m.current_q_index !== (f.questionsPlayed ?? 12)) fail(`current_q_index mismatch (db=${m.current_q_index})`);
+    // Both writers store 12; the achievement replay reads a perfect match against it.
+    if (m.total_questions !== 12) fail(`total_questions mismatch (db=${m.total_questions})`);
+    // A changed scoreline would feed the achievement replay (a perfect match, a clean sheet) that was never played.
+    for (const [seat, score] of [[seatA, f.scoreA], [seatB, f.scoreB]] as const) {
+      if (!score) continue;
+      if (seat!.total_points !== score.totalPoints || seat!.correct_answers !== score.correctAnswers
+        || seat!.goals !== score.goals || seat!.penalty_goals !== score.penaltyGoals) {
+        fail(`seat ${seat!.seat} score mismatch`);
+      }
+    }
     done.add(f.matchId);
   }
   return done;

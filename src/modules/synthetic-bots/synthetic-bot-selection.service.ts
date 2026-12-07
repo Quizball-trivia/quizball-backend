@@ -9,6 +9,7 @@ import { syntheticBotsRepo, type EligibleBotCandidate, type EligibleBotRow } fro
 import { reservationService } from './reservation.service.js';
 import { isWithinScheduleWindow } from './activity-window.js';
 import { loadBotTuning } from '../bots/tuning/tuning-config.service.js';
+import { drawPreference, orderByAffinity } from './country-affinity.js';
 import { MAX_DAILY_CAP } from '../bots/tuning/tuning.schemas.js';
 
 /**
@@ -158,20 +159,6 @@ export async function recordRecentlyFaced(humanUserId: string, botUserId: string
   }
 }
 
-/** Roster day (Tbilisi, 07:00 boundary) matching the repo's SQL bump semantics. */
-function currentRosterDay(now = new Date()): string {
-  // Shift back 7h so 06:59 Tbilisi still belongs to the previous roster day,
-  // then take the Tbilisi calendar date. Computed via the en-CA locale which
-  // yields YYYY-MM-DD.
-  const shifted = new Date(now.getTime() - 7 * 60 * 60 * 1000);
-  return shifted.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });
-}
-
-/** A bot's matches-today, correcting a stale matches_day to a fresh 0. */
-function effectiveMatchesToday(bot: EligibleBotCandidate, rosterDay: string): number {
-  return bot.matches_day === rosterDay ? bot.matches_today : 0;
-}
-
 // A bot "prefers" to be playing right now: it is within its active schedule
 // window AND either continuing a live session (last_session_at within the
 // session-gap window) or has no recent session (fresh start in-window). This is
@@ -236,12 +223,12 @@ function passesLevel(
   level: EligibilityLevel,
   ctx: {
     recentlyFaced: Set<string>;
-    rosterDay: string;
     now: Date;
     tuning: { activityScale: number; maxDailyCap: number };
   },
 ): boolean {
-  const matchesToday = effectiveMatchesToday(bot, ctx.rosterDay);
+  // listEligibleBots already reads a counter from an earlier roster day as 0.
+  const matchesToday = bot.matches_today;
 
   // HARD, never relaxed: the OPERATOR activity cap, but ONLY where the operator
   // has actually throttled the roster (activityScale < 1 or a tightened
@@ -392,15 +379,20 @@ export const syntheticBotSelectionService = {
     }
 
     const now = new Date();
-    const rosterDay = currentRosterDay(now);
     const targetRp = params.targetRp ?? selectionTargetRpForHuman(params.humanProfile);
     const unavailableOutcome = rankedPersistentOnly ? 'unavailable' : 'ephemeral_fallback';
 
-    const [eligible, recentState, tuning] = await Promise.all([
+    const [eligible, recentState, tuning, humanCountry] = await Promise.all([
       syntheticBotsRepo.listEligibleBots(),
       getRecentlyFaced(params.humanUserId, rankedPersistentOnly),
       loadBotTuning(),
+      // A failed lookup only costs the home-opponent preference, never the match.
+      Promise.resolve().then(() => syntheticBotsRepo.getUserCountry(params.humanUserId)).catch((err: unknown) => {
+        logger.warn({ err, humanUserId: params.humanUserId }, 'persistent-bot selection: country lookup failed');
+        return null;
+      }),
     ]);
+    const preference = drawPreference(Math.random(), tuning);
     const { recentlyFacedList, weeklyCappedIds, recentOrder } = recentState;
 
     if (eligible.length === 0) {
@@ -524,6 +516,9 @@ export const syntheticBotSelectionService = {
           lobbyId: params.lobbyId,
           targetRp,
           botRp: bot.rp,
+          humanCountry,
+          botCountry: bot.country,
+          preference,
           rpScope,
           relaxation: level.relaxationLabel,
           recentlyFacedCount: recentlyFaced.size,
@@ -554,8 +549,10 @@ export const syntheticBotSelectionService = {
     // Preserve the existing realism policy inside the normal RP bands: prefer
     // schedule/session/cap eligibility, then relax those soft constraints.
     for (const level of ELIGIBILITY_LADDER) {
-      const candidates = inBand.filter(
-        (bot) => !attempted.has(bot.user_id) && passesLevel(bot, level, { recentlyFaced, rosterDay, now, tuning }),
+      const candidates = orderByAffinity(
+        inBand.filter((bot) => !attempted.has(bot.user_id) && passesLevel(bot, level, { recentlyFaced, now, tuning })),
+        humanCountry,
+        preference,
       );
       for (const bot of candidates) {
         if (acquireCapReached()) return null;
@@ -571,7 +568,7 @@ export const syntheticBotSelectionService = {
     // Operator throttles remain hard and can skip a bot entirely.
     for (const bot of outOfBand) {
       const level = ELIGIBILITY_LADDER.find((candidateLevel) =>
-        passesLevel(bot, candidateLevel, { recentlyFaced, rosterDay, now, tuning }),
+        passesLevel(bot, candidateLevel, { recentlyFaced, now, tuning }),
       );
       if (!level) continue;
       if (acquireCapReached()) return null;
@@ -590,7 +587,7 @@ export const syntheticBotSelectionService = {
       for (const bot of candidates) {
         const level = ELIGIBILITY_LADDER.find((candidateLevel) =>
           !candidateLevel.respectRecentlyFaced
-          && passesLevel(bot, candidateLevel, { recentlyFaced, rosterDay, now, tuning }),
+          && passesLevel(bot, candidateLevel, { recentlyFaced, now, tuning }),
         );
         if (!level) continue;
         if (acquireCapReached()) return null;

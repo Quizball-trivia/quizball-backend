@@ -12,9 +12,6 @@
  *
  *   npm run bot:burnin:rollback -- --params <p> --season-start <ISO> --season-end <ISO> [--seed N] [--recent-matches N] [--margin-rp N]
  */
-import { config as loadEnv } from 'dotenv';
-loadEnv({ path: '.env.local' });
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sql } from '../../src/db/index.js';
@@ -23,7 +20,7 @@ import { loadRoster, loadActiveCategoryIds, readBurnInMarker } from './data.js';
 import { buildManifest, manifestHash as computeManifestHash } from './manifest.js';
 import { buildSchedule } from './scheduler.js';
 import { rollbackBurnIn, RollbackRefusedError } from './rollback-core.js';
-import { assertDbTarget } from './target-guard.js';
+import { assertDbTarget, poolDsn } from './target-guard.js';
 
 const DEFAULT_SEASON_START = new Date('2026-07-21T00:00:00Z');
 const DEFAULT_SEED = 20260721;
@@ -49,7 +46,7 @@ function date(v: string | undefined): Date | undefined {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  assertDbTarget(process.env.DATABASE_URL ?? '', { allowRemote: argv.includes('--allow-remote') });
+  assertDbTarget(poolDsn(), { allowRemote: argv.includes('--allow-remote') });
 
   const paramsPath = get(argv, '--params');
   if (!paramsPath) throw new Error('--params <file> is required (to recompute the plan).');

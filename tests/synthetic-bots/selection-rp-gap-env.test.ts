@@ -15,6 +15,7 @@ process.env.BOT_PAIRING_MAX_RP_GAP = '600';
 
 const repo = {
   listEligibleBots: vi.fn(),
+  getUserCountry: vi.fn(async () => null),
   // Selection loads the full row of the candidate it tries; serve it from the
   // roster fixture the test handed to listEligibleBots.
   getEligibleBot: vi.fn(async (botUserId: string) => {

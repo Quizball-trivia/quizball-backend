@@ -154,7 +154,7 @@ export const triviaMinesRepo = {
     return sql<Array<{ nickname: string; payout_coins: number; stake_coins: number; settled_at: string }>>`
       SELECT u.nickname, r.payout_coins, r.stake_coins, r.settled_at
       FROM trivia_mines_rounds r JOIN users u ON u.id = r.user_id
-      WHERE r.status = 'cashed' AND r.payout_coins > r.stake_coins
+      WHERE r.status = 'cashed' AND u.ai_kind IS DISTINCT FROM 'staged' AND r.payout_coins > r.stake_coins
       ORDER BY r.settled_at DESC LIMIT ${limit}
     `;
   },
@@ -164,7 +164,7 @@ export const triviaMinesRepo = {
     return sql<Array<{ nickname: string; run_mult: number }>>`
       SELECT u.nickname, MAX(r.payout_coins::float / r.stake_coins)::float AS run_mult
       FROM trivia_mines_rounds r JOIN users u ON u.id = r.user_id
-      WHERE r.status = 'cashed' AND r.payout_coins > r.stake_coins AND r.settled_at > now() - interval '24 hours'
+      WHERE r.status = 'cashed' AND u.ai_kind IS DISTINCT FROM 'staged' AND r.payout_coins > r.stake_coins AND r.settled_at > now() - interval '24 hours'
       GROUP BY u.id, u.nickname
       ORDER BY run_mult DESC LIMIT ${limit}
     `;

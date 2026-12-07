@@ -22,7 +22,7 @@
  *   await preGenerateAiAvatars(96, false); // just cache URLs
  */
 
-import { normalizeCountryCode } from '../core/country.js';
+import { isSupportedIsoCountryCode, normalizeCountryCode } from '../core/country.js';
 import { getRandom } from '../core/rng.js';
 
 export const RANKED_AI_CORRECTNESS = 0.45;
@@ -263,10 +263,26 @@ export function generateRankedAiGeo(playerCountryCode?: string | null): { city: 
  * Persistent bots carry a stable city/country/coords in
  * synthetic_player_profiles (unlike ephemeral bots, which sample AI_GEO_POOL per
  * match). We surface those real values; the flag + full country name come from
- * AI_GEO_POOL when the countryCode matches (its flags are curated), otherwise we
- * fall back to the raw country string and an empty flag. Any missing coord falls
- * back to a pool entry for the country so the map pin still renders.
+ * AI_GEO_POOL when the countryCode matches (its flags are curated), otherwise from
+ * the ISO code itself. Any missing coord falls back to a pool entry for the
+ * country so the map pin still renders.
  */
+const REGION_NAMES = new Intl.DisplayNames(['en'], { type: 'region' });
+
+/** English name and emoji flag of an ISO 3166 alpha-2 code; null for anything that is not one. */
+export function isoCountryDisplay(code: string): { country: string; flag: string } | null {
+  if (!isSupportedIsoCountryCode(code)) return null;
+  let country: string | undefined;
+  try {
+    country = REGION_NAMES.of(code);
+  } catch {
+    return null;
+  }
+  if (!country || country === code) return null;
+  const flag = String.fromCodePoint(...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+  return { country, flag };
+}
+
 export function buildPersistentBotGeo(profile: {
   country: string | null;
   home_city: string | null;
@@ -277,11 +293,12 @@ export function buildPersistentBotGeo(profile: {
   const poolMatch = countryCode
     ? AI_GEO_POOL.find((g) => g.countryCode === countryCode)
     : undefined;
+  const iso = poolMatch ? null : isoCountryDisplay(countryCode);
   return {
     city: profile.home_city ?? poolMatch?.city ?? '',
-    country: poolMatch?.country ?? profile.country ?? countryCode,
+    country: poolMatch?.country ?? iso?.country ?? profile.country ?? countryCode,
     countryCode,
-    flag: poolMatch?.flag ?? '',
+    flag: poolMatch?.flag ?? iso?.flag ?? '',
     lat: profile.home_lat ?? poolMatch?.lat ?? 0,
     lon: profile.home_lng ?? poolMatch?.lon ?? 0,
   };

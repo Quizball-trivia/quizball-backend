@@ -51,6 +51,7 @@ vi.mock('../../src/modules/road-to-goal/road-to-goal.repo.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/synthetic-bots/roster.js', () => ({ assertRosterBotMayStartInTx: vi.fn(async () => undefined) }));
 vi.mock('../../src/modules/store/store.repo.js', () => ({
   storeRepo: {
     adjustWalletMinorInTx: vi.fn(),

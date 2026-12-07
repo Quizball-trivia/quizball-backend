@@ -46,6 +46,7 @@ import {
 import { buildRoadToGoalQuestionSet } from './road-to-goal.questions.js';
 import { roadToGoalRepo } from './road-to-goal.repo.js';
 import { createLiveStats, type LiveStats } from '../synthetic-bots/live-stats.js';
+import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import {
   trackRoadToGoalQuestionResolved,
   trackRoadToGoalRunSettled,
@@ -1076,6 +1077,7 @@ export const roadToGoalService = {
           0
         );
         if (!wallet) throw new BadRequestError('Not enough coins');
+        await assertRosterBotMayStartInTx(tx, userId);
 
         await storeRepo.insertTransactionLogInTx(tx, {
           eventType: ROAD_TO_GOAL_STAKE_EVENT,

@@ -16,6 +16,7 @@ const repo = {
   releaseAuctionReservations: vi.fn(),
   bumpMatchesTodayForAuction: vi.fn(),
   listEligibleBots: vi.fn(),
+  getUserCountry: vi.fn(async () => null),
   // Selection loads the full row of the candidate it tries; serve it from the
   // roster fixture the test handed to listEligibleBots.
   getEligibleBot: vi.fn(async (botUserId: string) => {

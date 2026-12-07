@@ -77,6 +77,18 @@ describe('friendsService', () => {
     expect(notifyMock).not.toHaveBeenCalled();
   });
 
+  it('reports a bot that was hidden before the request landed as not found, without notifying', async () => {
+    getByIdMock.mockResolvedValue({ id: 'bot-target-id', is_ai: true, ai_kind: 'persistent' });
+    friendshipExistsMock.mockResolvedValue(false);
+    getPendingRequestBetweenMock.mockResolvedValue(null);
+    createFriendRequestMock.mockResolvedValue(null);
+
+    const { friendsService } = await import('../../src/modules/friends/friends.service.js');
+
+    await expect(friendsService.createRequest('sender-id', 'bot-target-id')).rejects.toThrow('Target user not found');
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
+
   it('rejects self-requests', async () => {
     const { friendsService } = await import('../../src/modules/friends/friends.service.js');
 

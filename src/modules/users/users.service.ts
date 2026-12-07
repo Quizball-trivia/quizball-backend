@@ -1,6 +1,6 @@
 import type { User } from '../../db/types.js';
 import { sql, type TransactionSql } from '../../db/index.js';
-import { isPartnerOrStaff } from './account-kind.js';
+import { isPartnerOrStaff, isUnreleasedBot } from './account-kind.js';
 import {
   isUserAccountInactive,
   isUserBanned,
@@ -868,7 +868,7 @@ export const usersService = {
 
   async assertPublicUserVisible(id: string): Promise<void> {
     const user = await usersRepo.getById(id);
-    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user)) {
+    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user) || isUnreleasedBot(user)) {
       throw new NotFoundError('User not found');
     }
   },
@@ -1040,7 +1040,7 @@ export const usersService = {
   async getPublicProfile(targetUserId: string, viewerUserId: string): Promise<PublicProfileData> {
     const user = await usersRepo.getById(targetUserId);
     // Guests, partner players and partner staff have no public projection (no profile, rank, history or achievements).
-    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user)) {
+    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user) || isUnreleasedBot(user)) {
       throw new NotFoundError('User not found');
     }
 

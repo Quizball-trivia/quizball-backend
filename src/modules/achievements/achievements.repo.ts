@@ -71,10 +71,25 @@ export const achievementsRepo = {
       )
       ON CONFLICT (user_id, achievement_id)
       DO UPDATE SET
-        progress = EXCLUDED.progress,
+        -- An unlocked achievement keeps its progress against a stale concurrent evaluation (service rule:
+        -- achievements.service evaluateForMatch); Winning Streak alone tracks the current streak.
+        progress = CASE
+          WHEN user_achievements.unlocked_at IS NOT NULL AND user_achievements.achievement_id <> 'winning_streak'
+            THEN GREATEST(user_achievements.progress, EXCLUDED.progress)
+          ELSE EXCLUDED.progress
+        END,
         unlocked_at = COALESCE(user_achievements.unlocked_at, EXCLUDED.unlocked_at),
         source_match_id = COALESCE(user_achievements.source_match_id, EXCLUDED.source_match_id),
-        updated_at = COALESCE(${params.occurredAt ?? null}::timestamptz, NOW())
+        -- Like the service, which writes only on a change: a stale write that changes nothing keeps the timestamp.
+        updated_at = CASE
+          WHEN (CASE WHEN user_achievements.unlocked_at IS NOT NULL AND user_achievements.achievement_id <> 'winning_streak'
+                     THEN GREATEST(user_achievements.progress, EXCLUDED.progress) ELSE EXCLUDED.progress END)
+               IS DISTINCT FROM user_achievements.progress
+            OR (user_achievements.unlocked_at IS NULL AND EXCLUDED.unlocked_at IS NOT NULL)
+            OR (user_achievements.source_match_id IS NULL AND EXCLUDED.source_match_id IS NOT NULL)
+            THEN COALESCE(${params.occurredAt ?? null}::timestamptz, NOW())
+          ELSE user_achievements.updated_at
+        END
       RETURNING *
     `;
 

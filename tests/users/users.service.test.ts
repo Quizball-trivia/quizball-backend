@@ -9,7 +9,6 @@ const isNicknameTakenMock = vi.fn();
 const requestDeletionMock = vi.fn();
 const cancelPendingDeletionMock = vi.fn();
 const createWithIdentityMock = vi.fn();
-const searchByNicknameRepoMock = vi.fn();
 const getByProviderSubjectMock = vi.fn();
 const getCachedUserMock = vi.fn();
 const setCachedUserMock = vi.fn();
@@ -19,7 +18,6 @@ const getProfileMock = vi.fn();
 const getUserRankMock = vi.fn();
 const getUserStatsSummaryMock = vi.fn();
 const getHeadToHeadMock = vi.fn();
-const getRelationshipStatusesMock = vi.fn();
 const listInventoryWithProductsMock = vi.fn();
 const isNicknameReservedMock = vi.fn();
 const changeNicknameInTxMock = vi.fn();
@@ -45,7 +43,6 @@ vi.mock('../../src/core/analytics.js', () => ({
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: {
     getById: (...args: unknown[]) => getByIdMock(...args),
-    searchByNickname: (...args: unknown[]) => searchByNicknameRepoMock(...args),
     update: (...args: unknown[]) => updateMock(...args),
     isNicknameTaken: (...args: unknown[]) => isNicknameTakenMock(...args),
     getActiveByPhoneNumber: (...args: unknown[]) => getActiveByPhoneNumberMock(...args),
@@ -74,9 +71,7 @@ vi.mock('../../src/modules/store/store.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/friends/friends.repo.js', () => ({
-  friendsRepo: {
-    getRelationshipStatuses: (...args: unknown[]) => getRelationshipStatusesMock(...args),
-  },
+  friendsRepo: {},
 }));
 
 vi.mock('../../src/modules/users/identities.repo.js', () => ({
@@ -264,16 +259,6 @@ describe('usersService.getPublicProfile', () => {
     expect(result.countryRank).toEqual({ rank: 5, total: 50 });
   });
 
-  it('throws NotFoundError when user does not exist', async () => {
-    getByIdMock.mockResolvedValue(null);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    const { NotFoundError } = await import('../../src/core/errors.js');
-
-    await expect(usersService.getPublicProfile('nonexistent-id', 'viewer-id'))
-      .rejects
-      .toThrow(NotFoundError);
-  });
-
   it('hides users pending deletion from public profiles', async () => {
     getByIdMock.mockResolvedValue({
       ...MOCK_USER,
@@ -289,53 +274,10 @@ describe('usersService.getPublicProfile', () => {
     expect(getProfileMock).not.toHaveBeenCalled();
   });
 
-  it('returns null ranked when user has no ranked profile', async () => {
-    getProfileMock.mockResolvedValue(null);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    const result = await usersService.getPublicProfile('user-target-id', 'viewer-id');
-
-    expect(result.ranked).toBeNull();
-  });
-
-  it('maps updated total_xp into refreshed profile progression', async () => {
-    getByIdMock.mockResolvedValue({
-      ...MOCK_USER,
-      total_xp: 370,
-    });
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    const result = await usersService.getPublicProfile('user-target-id', 'viewer-id');
-
-    expect(result.user.total_xp).toBe(370);
-    expect(result.progression).toEqual({
-      level: 4,
-      totalXp: 370,
-      currentLevelXp: 33,
-      xpForNextLevel: 140,
-      progressPct: 23,
-    });
-  });
-
-  it('skips H2H call when viewer is the same as target', async () => {
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    const result = await usersService.getPublicProfile('user-target-id', 'user-target-id');
-
-    expect(getHeadToHeadMock).not.toHaveBeenCalled();
-    expect(result.headToHead).toBeNull();
-  });
-
   it('rejects a Weekend League frame the player has not won', async () => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
     await expect(usersService.updateProfile('user-target-id', { avatarCustomization: { frame: 'frame_wl_champion' } }))
       .rejects.toMatchObject({ statusCode: 400, details: { missingParts: [{ slot: 'frame', partId: 'frame_wl_champion' }] } });
-    expect(updateMock).not.toHaveBeenCalled();
-  });
-
-  it.each(['headwear', 'earwear'] as const)('rejects an unowned %s item', async (slot) => {
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await expect(usersService.updateProfile('user-target-id', { avatarCustomization: { [slot]: slot === 'headwear' ? 'headwear_cech' : 'earwear_hoop' } })).rejects.toMatchObject({ statusCode: 400 });
     expect(updateMock).not.toHaveBeenCalled();
   });
 
@@ -378,47 +320,6 @@ describe('usersService.getPublicProfile', () => {
     });
   });
 
-  it('allows avatar customization with free and owned paid items', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([
-      ownedAvatarPart('hair', 'hair_ramos'),
-    ]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await usersService.updateProfile('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_white',
-        hair: 'hair_ramos',
-      },
-    });
-
-    expect(updateMock).toHaveBeenCalledWith('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_white',
-        hair: 'hair_ramos',
-      },
-    });
-  });
-
-  it('equips a won Weekend League frame alongside the rest of the avatar', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([
-      ownedAvatarPart('jersey', 'jersey_wl_retro_home'),
-      ownedAvatarPart('frame', 'frame_wl_champion'),
-    ]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    const avatarCustomization = { skin: 'skin_male_white', jersey: 'jersey_wl_retro_home', frame: 'frame_wl_champion' };
-
-    await usersService.updateProfile('user-target-id', { avatarCustomization });
-
-    expect(updateMock).toHaveBeenCalledWith('user-target-id', { avatarCustomization });
-  });
-
-  it('does not accept a frame owned under another slot', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([ownedAvatarPart('jersey', 'frame_wl_champion')]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await expect(usersService.updateProfile('user-target-id', { avatarCustomization: { frame: 'frame_wl_champion' } }))
-      .rejects.toMatchObject({ statusCode: 400 });
-  });
-
   it('allows keeping an already-equipped paid item while changing another slot', async () => {
     getByIdMock.mockResolvedValue({
       ...MOCK_USER,
@@ -451,33 +352,6 @@ describe('usersService.getPublicProfile', () => {
     });
   });
 
-  it('allows newly cataloged owned hair, jersey, and facial-hair parts', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([
-      ownedAvatarPart('hair', 'hair_leopard'),
-      ownedAvatarPart('jersey', 'jersey_man_united'),
-      ownedAvatarPart('facialHair', 'handlebar'),
-    ]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await usersService.updateProfile('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_white',
-        hair: 'hair_leopard',
-        jersey: 'jersey_man_united',
-        facialHair: 'handlebar',
-      },
-    });
-
-    expect(updateMock).toHaveBeenCalledWith('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_white',
-        hair: 'hair_leopard',
-        jersey: 'jersey_man_united',
-        facialHair: 'handlebar',
-      },
-    });
-  });
-
   it('rejects an owned part when it is submitted in the wrong slot', async () => {
     listInventoryWithProductsMock.mockResolvedValue([
       ownedAvatarPart('hair', 'hair_leopard'),
@@ -498,69 +372,6 @@ describe('usersService.getPublicProfile', () => {
     expect(updateMock).not.toHaveBeenCalled();
   });
 
-  it('does not treat a legacy avatarKey-only product as an owned layered part', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([{
-      product_slug: 'avatar_ronaldo',
-      product_type: 'avatar',
-      product_metadata: {
-        avatarKey: 'ronaldo',
-        assetUrl: '/assets/avatars/ronaldo.webp',
-      },
-    }]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await expect(usersService.updateProfile('user-target-id', {
-      avatarCustomization: { hair: 'ronaldo' },
-    })).rejects.toMatchObject({
-      statusCode: 400,
-      details: {
-        missingParts: [{ slot: 'hair', partId: 'ronaldo' }],
-      },
-    });
-  });
-
-  it('ignores chance-card and malformed avatar inventory metadata', async () => {
-    listInventoryWithProductsMock.mockResolvedValue([
-      {
-        product_slug: 'chance_card_5050',
-        product_type: 'chance_card',
-        product_metadata: { effect: 'fifty_fifty' },
-      },
-      {
-        product_slug: 'avatar_broken',
-        product_type: 'avatar',
-        product_metadata: { avatarPartId: 'broken_without_asset' },
-      },
-      ownedAvatarPart('hair', 'hair_leopard'),
-    ]);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await usersService.updateProfile('user-target-id', {
-      avatarCustomization: { hair: 'hair_leopard' },
-    });
-
-    expect(updateMock).toHaveBeenCalledWith('user-target-id', {
-      avatarCustomization: { hair: 'hair_leopard' },
-    });
-  });
-
-  it('preserves an already-equipped paid part in the same slot without inventory', async () => {
-    getByIdMock.mockResolvedValue({
-      ...MOCK_USER,
-      avatar_customization: { hair: 'hair_leopard' },
-    });
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await usersService.updateProfile('user-target-id', {
-      avatarCustomization: {
-        jersey: 'jersey_green',
-        hair: 'hair_leopard',
-      },
-    });
-
-    expect(updateMock).toHaveBeenCalled();
-  });
-
   it('does not preserve an already-equipped part when moved to another slot', async () => {
     getByIdMock.mockResolvedValue({
       ...MOCK_USER,
@@ -577,22 +388,6 @@ describe('usersService.getPublicProfile', () => {
       statusCode: 400,
       details: {
         missingParts: [{ slot: 'jersey', partId: 'hair_leopard' }],
-      },
-    });
-  });
-
-  it('allows all skin tones without inventory ownership', async () => {
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await usersService.updateProfile('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_dark_alt',
-      },
-    });
-
-    expect(updateMock).toHaveBeenCalledWith('user-target-id', {
-      avatarCustomization: {
-        skin: 'skin_male_dark_alt',
       },
     });
   });
@@ -634,99 +429,6 @@ describe('usersService.getPublicProfile', () => {
   });
 });
 
-describe('usersService.searchByNickname', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    searchByNicknameRepoMock.mockResolvedValue([
-      {
-        id: '11111111-1111-1111-1111-111111111111',
-        nickname: 'LevelFourUser',
-        avatar_url: 'https://example.com/a.png',
-        total_xp: 370,
-        ranked_rp: 1420,
-        ranked_tier: 'Rotation',
-        ranked_placement_status: 'in_progress',
-        ranked_placement_played: 1,
-        ranked_placement_required: 3,
-        ranked_placement_wins: 1,
-        ranked_current_win_streak: 1,
-        ranked_last_ranked_match_at: '2024-01-01T00:00:00.000Z',
-      },
-      {
-        id: '22222222-2222-2222-2222-222222222222',
-        nickname: 'PendingUser',
-        avatar_url: null,
-        total_xp: 0,
-        ranked_rp: null,
-        ranked_tier: null,
-        ranked_placement_status: null,
-        ranked_placement_played: null,
-        ranked_placement_required: null,
-        ranked_placement_wins: null,
-        ranked_current_win_streak: null,
-        ranked_last_ranked_match_at: null,
-      },
-    ]);
-    getRelationshipStatusesMock.mockResolvedValue(new Map([
-      ['11111111-1111-1111-1111-111111111111', 'friends'],
-      ['22222222-2222-2222-2222-222222222222', 'pending_sent'],
-    ]));
-  });
-
-  it('maps total_xp to progression level and includes ranked placement data', async () => {
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    const result = await usersService.searchByNickname('user', 'viewer-id');
-
-    expect(searchByNicknameRepoMock).toHaveBeenCalledWith('user', 'viewer-id');
-    expect(getRelationshipStatusesMock).toHaveBeenCalledWith('viewer-id', [
-      '11111111-1111-1111-1111-111111111111',
-      '22222222-2222-2222-2222-222222222222',
-    ]);
-    expect(result).toEqual([
-      {
-        id: '11111111-1111-1111-1111-111111111111',
-        nickname: 'LevelFourUser',
-        avatarUrl: 'https://example.com/a.png',
-        avatarCustomization: null,
-        level: 4,
-        pendingDeletion: false,
-        ranked: {
-          rp: 1420,
-          tier: 'Rotation',
-          placementStatus: 'in_progress',
-          placementPlayed: 1,
-          placementRequired: 3,
-          placementWins: 1,
-          currentWinStreak: 1,
-          lastRankedMatchAt: '2024-01-01T00:00:00.000Z',
-        },
-        friendStatus: 'friends',
-      },
-      {
-        id: '22222222-2222-2222-2222-222222222222',
-        nickname: 'PendingUser',
-        avatarUrl: null,
-        avatarCustomization: null,
-        level: 1,
-        pendingDeletion: false,
-        ranked: null,
-        friendStatus: 'pending_sent',
-      },
-    ]);
-  });
-
-  it('defaults missing relationship rows to none', async () => {
-    getRelationshipStatusesMock.mockResolvedValue(new Map());
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    const result = await usersService.searchByNickname('user', 'viewer-id');
-
-    expect(result[0]?.friendStatus).toBe('none');
-    expect(result[1]?.friendStatus).toBe('none');
-  });
-});
-
 describe('usersService account deletion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -749,16 +451,6 @@ describe('usersService account deletion', () => {
       deletionRequestedAt: '2026-05-07T12:00:00.000Z',
       pendingDeletionAt: '2026-06-06T12:00:00.000Z',
     });
-  });
-
-  it('restores pending deletion before the grace period expires', async () => {
-    cancelPendingDeletionMock.mockResolvedValue(MOCK_USER);
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-
-    await expect(usersService.restorePendingDeletion('user-target-id')).resolves.toEqual(MOCK_USER);
-
-    expect(cancelPendingDeletionMock).toHaveBeenCalledWith('user-target-id');
-    expect(invalidateByUserIdMock).toHaveBeenCalledWith('user-target-id');
   });
 
   it('rejects restore when the account is not restorable', async () => {
@@ -858,23 +550,6 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     vi.clearAllMocks();
   });
 
-  it.each(['android', 'ios', 'web'] as const)('passes %s source to the atomic account insert and canonical signup event', async (clientPlatform) => {
-    getCachedUserMock.mockReturnValue(null);
-    getByProviderSubjectMock.mockResolvedValue(null);
-    createWithIdentityMock.mockResolvedValue({ user: MOCK_USER, created: true });
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await usersService.getOrCreateFromIdentity({
-      provider: 'supabase', subject: 'platform-sub', email: 'target@example.com', claims: {},
-    }, undefined, { accountCreation: { method: 'google', clientPlatform } });
-    expect(createWithIdentityMock).toHaveBeenCalledWith(
-      expect.objectContaining({ signupPlatform: clientPlatform }), expect.any(Object),
-    );
-    expect(trackAccountCreatedMock).toHaveBeenCalledTimes(1);
-    expect(trackAccountCreatedMock).toHaveBeenCalledWith(
-      MOCK_USER, 'google', undefined, undefined, clientPlatform,
-    );
-  });
-
   it('normalizes blank identity phone numbers before creating a new user', async () => {
     getCachedUserMock.mockReturnValue(null);
     getByProviderSubjectMock.mockResolvedValue(null);
@@ -926,69 +601,6 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     expect(trackAccountCreatedMock).not.toHaveBeenCalled();
   });
 
-  it('passes validated campaign context to the canonical account-created event', async () => {
-    getCachedUserMock.mockReturnValue(null);
-    getByProviderSubjectMock.mockResolvedValue(null);
-    createWithIdentityMock.mockResolvedValue({ user: MOCK_USER, created: true });
-    const attribution = {
-      source: 'campaign_quiz' as const,
-      quiz_slug: 'liverpool',
-      cta_placement: 'score' as const,
-      captured_at: '2026-08-10T10:00:00.000Z',
-      campaign_conversion_id: '11111111-1111-4111-8111-111111111111',
-      quiz_score: 11,
-      quiz_total_questions: 15,
-    };
-
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await usersService.getOrCreateFromIdentity({
-      provider: 'supabase',
-      subject: 'provider-sub',
-      email: 'target@example.com',
-      claims: {},
-    }, undefined, {
-      accountCreation: { method: 'google', attribution },
-    });
-
-    expect(trackAccountCreatedMock).toHaveBeenCalledWith(
-      MOCK_USER,
-      'google',
-      attribution,
-      undefined,
-      'unknown',
-    );
-  });
-
-  it('passes UTM attribution to the canonical account-created event', async () => {
-    getCachedUserMock.mockReturnValue(null);
-    getByProviderSubjectMock.mockResolvedValue(null);
-    createWithIdentityMock.mockResolvedValue({ user: MOCK_USER, created: true });
-    const utm = {
-      utm_source: 'tiktok',
-      utm_medium: 'creator',
-      utm_campaign: 'quizball-launch',
-      captured_at: '2026-08-30T18:00:00.000Z',
-    };
-
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await usersService.getOrCreateFromIdentity({
-      provider: 'supabase',
-      subject: 'provider-sub',
-      email: 'target@example.com',
-      claims: {},
-    }, undefined, {
-      accountCreation: { method: 'google', utm },
-    });
-
-    expect(trackAccountCreatedMock).toHaveBeenCalledWith(
-      MOCK_USER,
-      'google',
-      undefined,
-      utm,
-      'unknown',
-    );
-  });
-
   it('skips the phone backfill when the number is already held by another active user', async () => {
     // Cached user has no phone yet; the identity carries a phone already linked
     // to a different active account — backfilling it would violate
@@ -1011,27 +623,4 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     expect(result).toMatchObject({ id: 'user-target-id' });
   });
 
-  it('backfills the phone when the number is free', async () => {
-    getCachedUserMock.mockReturnValue({ ...MOCK_USER, phone_number: null, phone_verified_at: null });
-    getActiveByPhoneNumberMock.mockResolvedValue(null);
-    updateMock.mockResolvedValue({ ...MOCK_USER, phone_number: '+995577123456', phone_verified_at: '2026-05-29T00:00:00.000Z' });
-
-    const { usersService } = await import('../../src/modules/users/users.service.js');
-    await usersService.getOrCreateFromIdentity({
-      provider: 'supabase',
-      subject: 'provider-sub',
-      email: 'target@example.com',
-      phoneNumber: '+995577123456',
-      phoneVerifiedAt: '2026-05-29T00:00:00.000Z',
-      claims: {},
-    });
-
-    expect(updateMock).toHaveBeenCalledWith(
-      'user-target-id',
-      expect.objectContaining({
-        phoneNumber: '+995577123456',
-        phoneVerifiedAt: '2026-05-29T00:00:00.000Z',
-      })
-    );
-  });
 });

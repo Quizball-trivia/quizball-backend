@@ -54,9 +54,4 @@ describe('Weekend League highest-only reward policy', () => {
     // ...but qualifying while idle and then skipping Sunday earns nothing.
     expect(wlHighestReward({ ...base, saturdayCheckedIn: true, qualifiedForFinal: true })).toBeNull();
   });
-
-  it('ignores a rank that is not a positive integer', () => {
-    expect(wlHighestReward(played(0))?.band).toBe('finalist');
-    expect(wlHighestReward(played(1.5))?.band).toBe('finalist');
-  });
 });

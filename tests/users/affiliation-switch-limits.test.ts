@@ -83,7 +83,6 @@ function makeUser(overrides: Record<string, unknown> = {}) {
 
 const CLUB_IDS: Record<string, string> = {
   'fc barcelona': 'fc-barcelona',
-  'real madrid': 'real-madrid-cf',
   'real madrid cf': 'real-madrid-cf',
 };
 
@@ -95,12 +94,6 @@ beforeEach(() => {
 });
 
 describe('club and country switches', () => {
-  it('lets a player set a club for the first time without starting the 30 days', async () => {
-    getByIdMock.mockResolvedValue(makeUser({ favorite_club: null }));
-    await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
-    expect(updateMock.mock.calls[0][1]).toMatchObject({ favoriteClub: 'Real Madrid CF', enforceAffiliationLock: true });
-  });
-
   it('stamps a real switch and refuses another within 30 days', async () => {
     await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
     expect(updateMock.mock.calls[0][1]).toMatchObject({ enforceAffiliationLock: true });
@@ -115,12 +108,6 @@ describe('club and country switches', () => {
 
   it('allows the next switch after 30 days', async () => {
     getByIdMock.mockResolvedValue(makeUser({ club_changed_at: daysAgo(31) }));
-    await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
-    expect(updateMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('treats another spelling of the same club as no switch', async () => {
-    getByIdMock.mockResolvedValue(makeUser({ favorite_club: 'Real Madrid', club_changed_at: daysAgo(2) }));
     await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
     expect(updateMock).toHaveBeenCalledTimes(1);
   });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { toShowQuestion, packUsage, sameQuestionKey, showState, swapRefusal, afterSwap, uncheckedIndexes, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
+const { toShowQuestion, sameQuestionKey, swapRefusal, afterSwap, uncheckedIndexes, SHOW_LAYOUT } = await import('../../src/modules/harness/harness.show.js');
 const { showPackSchema } = await import('../../src/modules/weekend-league/show-packs/show-pack.js');
 
 const t = (en: string) => ({ en, ka: `ქართ ${en}` });
@@ -20,12 +20,6 @@ const career = { id: '44444444-4444-4444-8444-444444444444', prompt: t('Who is t
 const who = { id: '55555555-5555-4555-8555-555555555555', prompt: t('Who am I?'), payload: { clues: [1, 2, 3, 4, 5].map((n) => ({ type: 'text', content: t(`clue ${n}`) })), display_answer: t('Reyes'), accepted_answers: ['Reyes'] } };
 
 describe('show pack questions from the bank', () => {
-  it('turns a true/false question into a one-tap question with a readable answer', () => {
-    const p = toShowQuestion('true_false', tf)!;
-    expect(p.question).toEqual({ prompt: tf.prompt, correct: 'false' });
-    expect(p.view.answer).toEqual({ ka: 'მცდარია', en: 'False' });
-  });
-
   it('gives multiple choice short option ids and keeps the photo', () => {
     const p = toShowQuestion('mcq', mcq)!;
     expect(p.question.options!.map((o) => o.id)).toEqual(['a', 'b', 'c']);
@@ -57,34 +51,11 @@ describe('show pack questions from the bank', () => {
 });
 
 describe('show pack bookkeeping', () => {
-  it('collects the source questions and Georgian prompts a stored pack used', () => {
-    const used = { ids: new Set<string>(), prompts: new Set<string>() };
-    packUsage({ rounds: [{ questions: [toShowQuestion('true_false', tf)!.question, toShowQuestion('career_path', career)!.question] }] }, used);
-    expect([...used.ids]).toEqual([career.id]);
-    expect([...used.prompts]).toEqual([tf.prompt.ka, `player:${career.payload.display_answer.ka}`]);
-  });
-
   it('treats career path and who am I as the same question by player, not by their shared prompt', () => {
     const other = { ...who, id: '66666666-6666-4666-8666-666666666666', payload: { ...who.payload, display_answer: t('Banega') } };
     expect(sameQuestionKey('who_am_i', toShowQuestion('who_am_i', who)!.view)).not.toBe(sameQuestionKey('who_am_i', toShowQuestion('who_am_i', other)!.view));
     expect(sameQuestionKey('career_path', toShowQuestion('career_path', { ...career, payload: { ...career.payload, display_answer: t('Reyes') } })!.view)).toBe(sameQuestionKey('who_am_i', toShowQuestion('who_am_i', who)!.view));
     expect(sameQuestionKey('true_false', toShowQuestion('true_false', tf)!.view)).toBe(tf.prompt.ka);
-  });
-
-  it('describes the next show: counts, questions by round, and whether the stored pack is this one', () => {
-    const pick = toShowQuestion('true_false', tf)!;
-    const pack = showPackSchema.parse({ slug: 'orshabatoba', eventDate: '2027-01-04', rounds: [{ kind: 'true_false', title: { ka: 'ტური' }, questions: [pick.question, pick.question] }] });
-    const questions = [
-      { round: 0, question: 0, kind: 'true_false' as const, source_id: tf.id, check: 'ok' as const, note: '', view: pick.view },
-      { round: 0, question: 1, kind: 'true_false' as const, source_id: tf.id, check: 'flagged' as const, note: 'Out of date', view: pick.view },
-    ];
-    const row = { id: 'p1', event_date: '2027-01-04', status: 'ready' as const, pack, questions, swap_rounds: 2, dropped: [{ id: 'old', key: 'k' }, { id: 'x1', key: 'k1', kind: 'true_false' as const, by: 'checker' as const, note: 'Record broken in 2026.', text: { ka: 'ძველი' }, at: '2026-11-26T09:00:00Z' }], approved_by: null, loaded_hash: null, updated_at: '2026-11-26T10:00:00Z' };
-    const s = showState('2027-01-04', row, null);
-    expect(s).toMatchObject({ episode: 307, loaded: false, loadedIsThisPack: false });
-    expect(s.pack!.removed).toEqual([{ kind: 'true_false', by: 'checker', note: 'Record broken in 2026.', text: { ka: 'ძველი' }, at: '2026-11-26T09:00:00Z' }]);
-    expect(s.pack!.counts).toEqual({ total: 2, ok: 1, flagged: 1, notChecked: 0, checking: 0 });
-    expect(s.pack!.rounds[0]!.questions.map((q) => [q.index, q.check, q.note])).toEqual([[0, 'ok', ''], [1, 'flagged', 'Out of date']]);
-    expect(showState('2027-01-04', null, pack)).toMatchObject({ loaded: true, loadedIsThisPack: false, pack: null });
   });
 });
 

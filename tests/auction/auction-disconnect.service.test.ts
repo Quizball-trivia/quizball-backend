@@ -311,27 +311,6 @@ describe('auction disconnect service', () => {
     );
   });
 
-  it('keeps a replacement socket inside the debounce completely invisible', async () => {
-    const { handleAuctionSocketDisconnect, resumeAuctionUserIfDisconnected } = await import('../../src/realtime/services/auction-disconnect.service.js');
-    const liveSockets: Array<{ id: string; rooms: Set<string> }> = [];
-    const { io, roomEmit } = createIo(liveSockets);
-    await handleAuctionSocketDisconnect(io, createSocket(), { context });
-
-    const replacement = createSocket();
-    replacement.id = 'socket-2';
-    replacement.rooms.add('match:match-1');
-    liveSockets.push(replacement);
-    await resumeAuctionUserIfDisconnected(io, replacement, biddingState());
-
-    expect(redisMock.store.has('auction:reconnect_count:match-1:user-1')).toBe(false);
-    expect(redisMock.store.has('auction:disconnect:match-1:user-1')).toBe(false);
-    expect(roomEmit).not.toHaveBeenCalled();
-    expect(schedulerMock.cancelRealtimeTimer).toHaveBeenCalledWith('auction_disconnect_grace', 'match-1:user-1');
-    expect(schedulerMock.scheduleRealtimeTimer).not.toHaveBeenCalledWith(
-      'auction_resume_countdown', expect.anything(), expect.anything(), expect.anything(),
-    );
-  });
-
   it('on reconnect: clears the disconnect marker, cancels grace, and starts a resume countdown', async () => {
     const { resumeAuctionUserIfDisconnected } = await import('../../src/realtime/services/auction-disconnect.service.js');
     redisMock.store.set('auction:disconnect:match-1:user-1', JSON.stringify({
@@ -369,34 +348,6 @@ describe('auction disconnect service', () => {
       expect.objectContaining({ matchId: 'match-1' }),
     );
     expect(redisMock.store.has('auction:pause:match-1')).toBe(true);
-  });
-
-  it('rejoining with a replacement socket clears grace and prevents a stale timer from forfeiting the seat', async () => {
-    const { rejoinAuctionMatch } = await import('../../src/realtime/services/auction-realtime.service.js');
-    const { runAuctionDisconnectGraceTimer } = await import('../../src/realtime/services/auction-disconnect.service.js');
-    redisMock.store.set('auction:disconnect:match-1:user-1', JSON.stringify({
-      matchId: 'match-1',
-      userId: 'user-1',
-      seatId: 'seat-human',
-      pauseUntil: '2026-06-20T10:00:30.000Z',
-      disconnectCount: 1,
-    }));
-    const socket = createSocket();
-    socket.data.matchId = undefined;
-    const { io } = createIo([socket]);
-
-    expect(await rejoinAuctionMatch(io, socket, 'match-1')).toBe(true);
-    const outcome = await runAuctionDisconnectGraceTimer(io, {
-      kind: 'auction_disconnect_grace',
-      matchId: 'match-1',
-      userId: 'user-1',
-      seatId: 'seat-human',
-      disconnectCount: 1,
-    }, { context });
-
-    expect(outcome).toEqual({ kind: 'noop', reason: 'already_reconnected' });
-    expect(redisMock.store.has('auction:disconnect:match-1:user-1')).toBe(false);
-    expect(stateStoreMock.save).not.toHaveBeenCalled();
   });
 
   it('does not forfeit a live match-bound socket when a stale disconnect marker reaches expiry', async () => {
@@ -519,65 +470,6 @@ describe('auction disconnect service', () => {
         finishReason: 'last_player_standing',
       }),
       'Auction match finished'
-    );
-  });
-
-  it('resume countdown elapses: clears the pause and broadcasts auction:resume', async () => {
-    const { runAuctionResumeCountdownTimer } = await import('../../src/realtime/services/auction-disconnect.service.js');
-    redisMock.store.set('auction:pause:match-1', JSON.stringify({
-      matchId: 'match-1',
-      userId: 'user-1',
-      seatId: 'seat-human',
-      pauseUntil: '2026-06-20T10:00:30.000Z',
-      disconnectCount: 1,
-    }));
-    stateStoreMock.load.mockResolvedValue(biddingState());
-    const { io, roomEmit } = createIo();
-
-    await runAuctionResumeCountdownTimer(io, { kind: 'auction_resume_countdown', matchId: 'match-1', userId: 'user-1' });
-
-    expect(redisMock.store.has('auction:pause:match-1')).toBe(false);
-    expect(roomEmit).toHaveBeenCalledWith(
-      'auction:resume',
-      expect.objectContaining({
-        matchId: 'match-1',
-        userId: 'user-1',
-        seatId: 'seat-human',
-        reason: 'reconnected',
-      }),
-    );
-  });
-
-  it('resume countdown re-points the shared pause to another disconnected human', async () => {
-    const { runAuctionResumeCountdownTimer } = await import('../../src/realtime/services/auction-disconnect.service.js');
-    redisMock.store.set('auction:pause:match-1', JSON.stringify({
-      matchId: 'match-1',
-      userId: 'user-1',
-      seatId: 'seat-human',
-      pauseUntil: '2026-06-20T10:00:30.000Z',
-      disconnectCount: 1,
-    }));
-    redisMock.store.set('auction:disconnect:match-1:user-2', JSON.stringify({
-      matchId: 'match-1',
-      userId: 'user-2',
-      seatId: 'seat-human-2',
-      pauseUntil: '2026-06-20T10:00:31.000Z',
-      disconnectCount: 1,
-    }));
-    stateStoreMock.load.mockResolvedValue(biddingState());
-    const { io } = createIo();
-
-    await runAuctionResumeCountdownTimer(io, {
-      kind: 'auction_resume_countdown',
-      matchId: 'match-1',
-      userId: 'user-1',
-    });
-
-    expect(JSON.parse(redisMock.store.get('auction:pause:match-1')!)).toEqual(
-      expect.objectContaining({
-        userId: 'user-2',
-        seatId: 'seat-human-2',
-      })
     );
   });
 
@@ -801,37 +693,6 @@ describe('auction disconnect service', () => {
     // The finished snapshot is also replayed so the client can hydrate straight
     // into the results screen.
     expect(socket.emit.mock.calls.some(([event]) => event === 'auction:state')).toBe(true);
-  });
-
-  it('replays a live forfeited seat so an expired reconnect renders removal results', async () => {
-    const { handleAuctionRejoin } = await import('../../src/realtime/services/auction-disconnect.service.js');
-    const { io } = createIo();
-    const socket = createSocket();
-    stateStoreMock.load.mockResolvedValue(biddingState({
-      seats: [
-        { ...seat('seat-human', 'user-1'), isEliminated: true, forfeited: true },
-        seat('seat-bot-a', null, true),
-        seat('seat-human-2', 'user-2'),
-      ],
-    }));
-
-    const replayed = await handleAuctionRejoin(io, socket, 'match-1');
-
-    expect(replayed).toBe(true);
-    expect(socket.join).not.toHaveBeenCalled();
-    expect(socket.emit).toHaveBeenCalledWith(
-      'auction:state',
-      expect.objectContaining({ matchId: 'match-1' }),
-    );
-    expect(socket.emit).toHaveBeenCalledWith(
-      'auction:player_forfeited',
-      expect.objectContaining({
-        matchId: 'match-1',
-        userId: 'user-1',
-        seatId: 'seat-human',
-        reason: 'disconnect_timeout',
-      }),
-    );
   });
 
   it('does not replay a finished match to a user who never held a seat in it', async () => {

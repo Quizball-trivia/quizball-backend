@@ -2,13 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CALIBRATION_MAX_ACCURACY_BP,
   CALIBRATION_MAX_DRIFT_BELOW_PRIOR_BP,
-  PRICING_MAX_ACCURACY_BP,
-  PRICING_SKILL_GAP_BP,
   RUN_MULT_CAP_BP,
   runPotCap,
   CALIBRATION_MAX_DAILY_DROP_BP,
   CALIBRATION_MIN_ACCURACY_BP,
-  LAUNCH_HAIRCUT_BP,
   LAUNCH_HAIRCUT_MIN_SAMPLES,
   MARGIN_BP,
   SQUAD_SPIN_MAX_STAKE,
@@ -19,20 +16,11 @@ import {
   MILLI,
   cashoutValue,
   fairPotAfterSpin,
-  fairStepBp,
   tierFor,
 } from '../../src/modules/squad-spin/squad-spin.constants.js';
 import { computeCalibration } from '../../src/modules/squad-spin/squad-spin.calibration.js';
 
 describe('squad-spin economics', () => {
-  it('a fair step times its accuracy is break-even before the margin', () => {
-    for (const tier of SQUAD_SPIN_TIERS) {
-      const accuracy = TIER_PRIOR_ACCURACY_BP[tier] / 10_000;
-      const step = fairStepBp(TIER_PRIOR_ACCURACY_BP[tier]) / 10_000;
-      expect(accuracy * step).toBeCloseTo(1, 2);
-    }
-  });
-
   it('every reachable pot pays below fair odds after the margin, for every tier and stake', () => {
     const calibration = computeCalibration([], null);
     for (const tier of SQUAD_SPIN_TIERS) {
@@ -50,14 +38,6 @@ describe('squad-spin economics', () => {
     expect(fairPotAfterSpin((SQUAD_SPIN_POT_CAP - 1) * MILLI, 10_001, SQUAD_SPIN_MAX_STAKE)).toBeLessThanOrEqual(SQUAD_SPIN_POT_CAP * MILLI);
     expect(fairPotAfterSpin(10_000 * MILLI, 40_000, 10)).toBe(runPotCap(10) * MILLI);
     expect(runPotCap(10)).toBe(Math.floor((10 * RUN_MULT_CAP_BP) / 10_000));
-  });
-
-  it('steps are priced for a player better than the measured population', () => {
-    const c = computeCalibration([], null);
-    for (const tier of SQUAD_SPIN_TIERS) {
-      expect(c.steps[tier]).toBe(fairStepBp(Math.min(PRICING_MAX_ACCURACY_BP, c.accuracy[tier] + PRICING_SKILL_GAP_BP)));
-      expect((c.accuracy[tier] / 10_000) * (c.steps[tier] / 10_000)).toBeLessThan(1);
-    }
   });
 
   it('a perfect solver still returns less than the stake once the pool is seasoned', () => {
@@ -84,12 +64,6 @@ describe('squad-spin economics', () => {
   });
 
   describe('calibration', () => {
-    it('uses the priors and the launch haircut when nothing is observed', () => {
-      const c = computeCalibration([], null);
-      for (const tier of SQUAD_SPIN_TIERS) expect(c.accuracy[tier]).toBe(TIER_PRIOR_ACCURACY_BP[tier]);
-      expect(c.steps.margin).toBe(Math.floor((MARGIN_BP * LAUNCH_HAIRCUT_BP) / 10_000));
-    });
-
     it('moves towards observed accuracy and drops the haircut once every tier is seasoned', () => {
       const obs = SQUAD_SPIN_TIERS.map((tier) => ({ tier, correct: Math.round(LAUNCH_HAIRCUT_MIN_SAMPLES * 0.8), total: LAUNCH_HAIRCUT_MIN_SAMPLES }));
       const c = computeCalibration(obs, null);

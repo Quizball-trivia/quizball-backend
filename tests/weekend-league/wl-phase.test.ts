@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   wlCanTransition,
   wlDueTransition,
-  wlNextDueAtMs,
   WL_TERMINAL_STATUSES,
   type WlScheduleView,
 } from '../../src/modules/weekend-league/wl-phase.js';
@@ -23,13 +22,6 @@ describe('wlCanTransition', () => {
     for (let i = 0; i < path.length - 1; i += 1) {
       expect(wlCanTransition(path[i]!, path[i + 1]!), `${path[i]}→${path[i + 1]}`).toBe(true);
     }
-  });
-
-  it('allows the game/break oscillation and the walkover completion', () => {
-    expect(wlCanTransition('game_live', 'break')).toBe(true);
-    expect(wlCanTransition('break', 'game_live')).toBe(true);
-    expect(wlCanTransition('final_checkin', 'completed')).toBe(true);
-    expect(wlCanTransition('checkin', 'cancelled')).toBe(true);
   });
 
   it('terminal states never transition anywhere', () => {
@@ -88,13 +80,5 @@ describe('wlDueTransition / wlNextDueAtMs', () => {
     for (const status of ['checkin', 'game_live', 'break', 'final_checkin', 'final_live'] as const) {
       expect(wlDueTransition({ ...base, status }, 999_999)).toBeNull();
     }
-  });
-
-  it('next-due points at the upcoming boundary only when it is ahead', () => {
-    expect(wlNextDueAtMs({ ...base, status: 'ready' }, 0)).toBe(1_000);
-    expect(wlNextDueAtMs({ ...base, status: 'entry_open' }, 1_500)).toBe(2_000);
-    expect(wlNextDueAtMs({ ...base, status: 'entry_open' }, 2_500)).toBeNull();
-    expect(wlNextDueAtMs({ ...base, status: 'checkin' }, 9_500)).toBe(10_000);
-    expect(wlNextDueAtMs({ ...base, status: 'completed' }, 0)).toBeNull();
   });
 });

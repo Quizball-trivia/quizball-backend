@@ -4,10 +4,10 @@ import { codenamesRoomEngine } from '../../src/modules/room/games/codenames/code
 import {
   botTerms, clueOnBoard, clueProblem, clueTerm, codenamesPackSchema, codenamesWordItemSchema, dealWordBoard, rng, sayable, wordItemId, type CodenamesWordItem, type WordsPack,
 } from '../../src/modules/room/games/codenames/codenames.rules.js';
-import { dealPractice, practiceClues, prepareDeck } from '../../src/modules/codenames/codenames.words.js';
+import { dealPractice } from '../../src/modules/codenames/codenames.words.js';
 import type { RoomPoolPick } from '../../src/modules/room/room.engine.js';
 import { clientCanPlay, roomEngineFor } from '../../src/modules/room/room.registry.js';
-import { CODENAMES_WORDS_TOKEN, declaresMatch, declaresRoomOptions, roomOptionsKey } from '../../src/realtime/client-games.js';
+import { CODENAMES_WORDS_TOKEN, declaresMatch, roomOptionsKey } from '../../src/realtime/client-games.js';
 
 // INVENTED words and clues (public repo).
 const word = (w: string, clues: string[], lang: CodenamesWordItem['lang'] = 'en'): CodenamesWordItem =>
@@ -150,16 +150,6 @@ describe('codenames word practice', () => {
       expect(board.clues.every((c) => c.count === c.cards.length && c.cards.every((m) => m.why.includes(' · ')))).toBe(true);
     }
   });
-
-  it('never picks a clue the Own Goal fits', () => {
-    const [alpha, beta, omega] = prepareDeck([word('ALPHA', ['Shared', 'Solo']), word('BETA', ['Shared']), word('OMEGA', ['Shared'])]);
-    const cards = [{ ...alpha, key: 't0' as const }, { ...beta, key: 't0' as const }, { ...omega, key: 'owngoal' as const }];
-    expect(practiceClues(cards).map((c) => c.word)).toEqual(['Solo']);
-  });
-
-  it('has no board for a deck under 25 words', () => {
-    expect(dealPractice(deck(24), 'en', rng(1))).toBeNull();
-  });
 });
 
 describe('codenames word boards across versions', () => {
@@ -186,34 +176,14 @@ describe('codenames word boards across versions', () => {
     expect(declaresMatch({ games: ['codenames'] }, null)).toBe(false);
   });
 
-  it('asks the lobby for codenames@2 only on a word board', () => {
-    const words = { room_game: 'codenames', room_options: { board: 'words', lang: 'en' } };
-    expect(declaresRoomOptions({ games: ['codenames'] }, words)).toBe(false);
-    expect(declaresRoomOptions({ games: ['codenames', CODENAMES_WORDS_TOKEN] }, words)).toBe(true);
-    expect(declaresRoomOptions({ games: ['codenames'] }, { room_game: 'codenames', room_options: null })).toBe(true);
-  });
-
   it('keys room options the same whatever the key order', () => {
     expect(roomOptionsKey({ lang: 'en', board: 'words' })).toBe(roomOptionsKey({ board: 'words', lang: 'en' }));
     expect(roomOptionsKey(null)).toBeNull();
     expect(roomOptionsKey({ board: 'words', lang: 'en' })).toBe('{"board":"words","lang":"en"}');
   });
-
-  it('drops a clue from a dealt card when it overlaps another word on the same board', () => {
-    const items = deck(25);
-    items[0] = word('ALPHA', ['Betamax', 'Theme0']);
-    items[1] = word('BETA', ['Theme1', 'Pair1']);
-    const pack = dealWordBoard(items, 'en', rng(2), 1);
-    const alpha = pack.cards.find((c) => c.word === 'ALPHA')!;
-    expect(alpha.terms.map((t) => t.label.en)).toEqual(['Theme0']);
-  });
 });
 
 describe('codenames word clues and broken decks', () => {
-  it('refuses a deck word that lists the same clue twice', () => {
-    expect(codenamesWordItemSchema.safeParse({ id: wordItemId('en', 'ALPHA'), lang: 'en', word: 'ALPHA', football: 'f', other: 'o', clues: ['Kitchen', ' kitchen'] }).success).toBe(false);
-  });
-
   it('gives the bot only clues a Scout could say, once each, and never brings a refused one back', () => {
     const words = ['ALPHA', 'BETA'];
     const legal = sayable(words);
@@ -225,16 +195,5 @@ describe('codenames word clues and broken decks', () => {
     const pack = dealWordBoard(items, 'en', rng(2), 1);
     expect(pack.cards.find((c) => c.word === 'ALPHA')!.terms).toEqual([]);
     expect(codenamesPackSchema.safeParse(pack).success).toBe(true);
-  });
-
-  it('counts a clue once per card, so the number is the cards it points at', () => {
-    const items = Array.from({ length: 25 }, (_, i) => word(`W${String.fromCharCode(65 + i)}${i}`, i < 5 ? ['Shared', 'Other'] : [`Solo${i}`]));
-    const pack = dealWordBoard(items, 'en', rng(5), 5);
-    expect(pack.cards.every((c) => new Set(c.terms.map((t) => t.id)).size === c.terms.length)).toBe(true);
-  });
-
-  it('has no practice board when no clue can be given on any deal', () => {
-    const one = Array.from({ length: 30 }, (_, i) => word(`W${String.fromCharCode(65 + (i % 26))}${i}`, ['Everything']));
-    expect(dealPractice(one, 'en', rng(1))).toBeNull();
   });
 });

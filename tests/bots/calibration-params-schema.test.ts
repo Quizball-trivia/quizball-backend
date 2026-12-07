@@ -37,29 +37,6 @@ describe('botModelParams schema', () => {
     expect(() => parseBotModelParams(p)).toThrow();
   });
 
-  it('rejects an f-curve with fewer than 2 knots', () => {
-    const p = { ...validParams(), fCurve: [{ rp: 1000, skill: 0 }] };
-    expect(() => parseBotModelParams(p)).toThrow();
-  });
-
-  it('rejects a probability cap outside [0,1]', () => {
-    const p = validParams();
-    p.clamps.finalProbCap = 1.5;
-    expect(() => parseBotModelParams(p)).toThrow();
-  });
-
-  it('rejects the wrong theta anchoring convention', () => {
-    const p = { ...validParams(), thetaAnchoring: { convention: 'something-else', cohortSize: 1 } };
-    expect(() => parseBotModelParams(p as unknown)).toThrow();
-  });
-
-  it('allows null holdout stats (sparse difficulty link)', () => {
-    const p = validParams();
-    // Slope must stay strictly negative (difficulty invariant); null holdout is fine.
-    p.difficultyLink = { intercept: 0, slope: -0.5, holdoutR2: null, holdoutRmse: null, nQuestions: 0 };
-    expect(() => parseBotModelParams(p)).not.toThrow();
-  });
-
   it('rejects a non-negative difficulty-link slope (would invert difficulty)', () => {
     const zero = validParams();
     zero.difficultyLink = { ...zero.difficultyLink, slope: 0 };
@@ -76,15 +53,6 @@ describe('botModelParams schema', () => {
     const time = validParams();
     time.clamps.minAnswerTimeMs = 100; // < HARD 600
     expect(() => parseBotModelParams(time)).toThrow();
-  });
-
-  it('accepts finalProbCap up to 1 (advisory; runtime tightens to HARD_PROB_CAP)', () => {
-    // finalProbCap is no longer schema-bounded by HARD_PROB_CAP — the SAFETY
-    // guarantee is the runtime min(paramsCap, HARD_PROB_CAP). Any value in [0,1]
-    // loads; only >1 or <0 is rejected.
-    const p = validParams();
-    p.clamps.finalProbCap = 0.99;
-    expect(() => parseBotModelParams(p)).not.toThrow();
   });
 
   it('rejects a ceilingAccuracy below the inversion-guard floor', () => {

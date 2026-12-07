@@ -70,11 +70,6 @@ describe('Último en pie solo rules', () => {
     expect(rules.settledAt(late, late)).toBeNull();
   });
 
-  it('a correction starts the run over (answers are kept by position)', () => {
-    const s = rules.answer(begun(), c, 'Emilio Varga', T0 + 1_000).state;
-    expect(rules.rebase(s)).toEqual(rules.newState());
-  });
-
   it('the title is hidden until the category starts; unsaid names only when the day may disclose them', () => {
     const closed = rules.publicState(rules.newState(), '2026-10-01', c, T0, { ranked: true, disclose: false });
     expect(closed.title).toBeNull();

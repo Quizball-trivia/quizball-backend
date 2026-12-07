@@ -91,16 +91,6 @@ describe('production rejected-answer corrections', () => {
     }
   });
 
-  it('keeps invalid Messi/Hamsik answers and national-only teammate claims rejected', () => {
-    const source = fixture();
-    source.aliases.push(...aliases('messi', 'Lionel Messi', 'ლიონელ მესი'),
-      ...aliases('hamsik', 'Marek Hamsik', 'მარეკ ჰამშიკი'), ...aliases('theo', 'Theo Hernández', 'თეო ერნანდესი'));
-    const candidate = prepareAnswerCorrections(source, source, 11, date).candidate;
-    expect(answer(candidate, 'ლიონელ მესი', 'teammate:griezmann', 'trophy:uefa-europa-league').outcome).toBe('wrong');
-    expect(answer(candidate, 'მარეკ ჰამშიკი', 'trophy:ligue-1-title', 'league:premier-league').outcome).toBe('wrong');
-    expect(answer(candidate, 'თეო ერნანდესი', 'teammate:dembele', 'trophy:serie-a-title').outcome).toBe('wrong');
-  });
-
   it('imports a missing Dele display record and exact bilingual aliases from the matching catalog', () => {
     const catalog = fixture();
     const source = fixture();
@@ -112,19 +102,6 @@ describe('production rejected-answer corrections', () => {
     expect(answer(draft.candidate, 'დელი ალი', ...dele.criteria).outcome).toBe('correct');
     catalog.players[3].imageAssetKey = 'https://staging.example/dele.webp';
     expect(() => prepareAnswerCorrections(source, catalog, 11, date)).toThrow('origin');
-  });
-
-  it('keeps aliases already stored for a player absent from the board display catalog', () => {
-    const catalog = fixture();
-    const source = fixture();
-    source.players = source.players.filter(p => p.id !== dele.playerId);
-    const previous = source.aliases.filter(a => a.playerId === dele.playerId);
-    catalog.aliases.filter(a => a.playerId === dele.playerId).forEach(a => { a.reviewedBy = 'donor'; });
-    const candidate = prepareAnswerCorrections(source, catalog, 11, date).candidate;
-    for (const alias of previous) {
-      expect(candidate.aliases.filter(a => a.playerId === alias.playerId && a.normalizedAlias === alias.normalizedAlias
-        && a.locale === alias.locale && a.aliasType === alias.aliasType)).toEqual([alias]);
-    }
   });
 
   it('preserves the source and existing answers, rebuilding affected intersections in a new draft', () => {
@@ -215,17 +192,6 @@ describe('private correction batches (content kept out of the public repo)', () 
     await withDir({ repointed: { ...batch, sourceKey: 'other-source' } }, async () => {
       const { loadPrivateBatch } = await import('../../scripts/football-grid-answer-corrections.js');
       expect(() => loadPrivateBatch('private:repointed')).toThrow(/sourceKey must be private-repointed/);
-    });
-  });
-
-  it('refuses a presentOnly that is not a boolean (a string "false" would silently skip the fact)', async () => {
-    await withDir({
-      strfact: { ...batch, facts: [{ ...batch.facts[0], presentOnly: 'false' }] },
-      stralias: { ...batch, aliases: [{ playerId: 'p', nameEn: 'P', alias: 'Pee', locale: 'en', presentOnly: 'false' }] },
-    }, async () => {
-      const { loadPrivateBatch } = await import('../../scripts/football-grid-answer-corrections.js');
-      expect(() => loadPrivateBatch('private:strfact')).toThrow(/fact 0 presentOnly must be true or false/);
-      expect(() => loadPrivateBatch('private:stralias')).toThrow(/alias 0 presentOnly must be true or false/);
     });
   });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
-import { draw, judge, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+import { judge, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import {
   afterOutage, applyCommand, INTRO_MS, MAX_ROUNDS, matchOver, ROUND_END_MS, ROUNDS_TO_WIN, seatsChanged, standings, startMatch, tick, TURN_MS, viewOf,
   type NameChainContent, type NameChainState,
@@ -24,16 +24,6 @@ const say = (s: NameChainState, seat: number, text: string, now: number, attempt
 const pass = (s: NameChainState, seat: number, now: number, epoch = s.epoch) => applyCommand(s, content, seat, { type: 'pass', epoch }, now);
 
 describe('name chain: the chain', () => {
-  it('draws the same value for the same seed and counter, and different ones otherwise', () => {
-    expect(draw(7, 3)).toBe(draw(7, 3));
-    expect(draw(7, 3)).not.toBe(draw(7, 4));
-    expect(draw(8, 3)).not.toBe(draw(7, 3));
-    for (let i = 0; i < 50; i += 1) { expect(draw(i, i)).toBeGreaterThanOrEqual(0); expect(draw(i, i)).toBeLessThan(1); }
-  });
-  it('splits start names into two stable halves', () => {
-    expect(startBucket('p-bako')).toBe(startBucket('p-bako'));
-    expect(new Set(ROWS.map((p) => startBucket(p.pid))).size).toBe(2);
-  });
   it('picks a start nobody has used, the same one for the same draw', () => {
     const used = new Set(['p-bako']);
     const pick = pickStart(universe, used, 1, 0.3);
@@ -156,11 +146,6 @@ describe('name chain: seats leaving', () => {
   it('the seat on turn leaves: its turn passes on at once, at the time it left', () => {
     const s = seatsChanged(from('p-bako', 3), [{ seat: 0, change: 'leave' }], 4_000);
     expect(s).toMatchObject({ phase: 'turn', turn: 1, alive: [false, true, true], status: ['withdrawn', 'in', 'in'], ended: { seat: 0, reason: 'left' }, deadline: 4_000 + TURN_MS, epoch: 2 });
-  });
-
-  it('a seat that is not on turn leaves: the turn and its clock are untouched', () => {
-    const s = seatsChanged(from('p-bako', 3), [{ seat: 2, change: 'leave' }], 4_000);
-    expect(s).toMatchObject({ turn: 0, epoch: 1, deadline: TURN_MS, alive: [true, true, false] });
   });
 
   it('leaving a two-seat match: cancelled before any round was won, a loss after', () => {

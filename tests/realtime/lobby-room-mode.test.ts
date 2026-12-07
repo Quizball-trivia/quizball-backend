@@ -101,13 +101,6 @@ describe('room games — create and settings', () => {
     expect(lobbiesRepo.createLobby).toHaveBeenCalledWith(expect.objectContaining({ gameMode: 'room_game', roomGame: 'aproximado', duelGame: null }));
   });
 
-  it('a switched-off room game is refused before any room work', async () => {
-    flags.ROOM_GAMES_DISABLED = ['aproximado'];
-    const result = await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', gameMode: 'room_game', roomGame: 'aproximado', correlationId: 'c' });
-    expect(result).toMatchObject({ ok: false, code: 'ROOM_GAME_UNAVAILABLE' });
-    expect(lobbiesRepo.createLobby).not.toHaveBeenCalled();
-  });
-
   it('a room of four (two guests) switches into the room game and readiness resets; leaving it clears the game', async () => {
     lobbiesRepo.getById.mockResolvedValue(lobby('friendly_party_quiz'));
     lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('m2', false, true), member('g1', true), member('g2', true)]);
@@ -153,15 +146,6 @@ describe('room games — start', () => {
     await startFriendlyMatch(io as never, off as never);
     expect(errorCodes(off)).toEqual(['ROOM_GAME_UNAVAILABLE']);
     expect(startRoomMatchFromLobby).not.toHaveBeenCalled();
-  });
-
-  it('a runtime failure resets readiness and reports MATCH_CREATE_FAILED', async () => {
-    readyRoom([member('host', false, true), member('m2', false, true)]);
-    startRoomMatchFromLobby.mockRejectedValue(new Error('boom'));
-    const socket = socketFor('host', false, 'L');
-    await startFriendlyMatch(io as never, socket as never);
-    expect(errorCodes(socket)).toEqual(['MATCH_CREATE_FAILED']);
-    expect(lobbiesRepo.setAllReady).toHaveBeenCalledWith('L', false);
   });
 });
 

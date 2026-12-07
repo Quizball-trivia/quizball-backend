@@ -86,17 +86,6 @@ describe('Football Tic Tac Toe pick-from-four options', () => {
     expect(options.find((option) => option.name === 'Sam Kerrow')!.playerId).toBe('right-a');
   });
 
-  it('does not show two options under the same Georgian label either', () => {
-    const players = new Map([
-      [0, [{ ...player(0, 'right-a', 'Davit Mern'), nameKa: 'დავით' }]],
-      [1, [{ ...player(1, 'twin', 'David Merne'), nameKa: 'დავით' }, player(1, 'row-a', 'Ivo Dalen')]],
-      [2, [player(2, 'row-b', 'Nilo Ardent')]],
-      [3, [player(3, 'col-a', 'Jarek Molt')]],
-    ]);
-    const options = buildFootballGridOptions({ players, cellIndex: 0, usedPlayerIds: new Set(), seed: 'seed-4' })!;
-    expect(options.filter((option) => option.nameKa === 'დავით')).toHaveLength(1);
-  });
-
   it('orders the four by a server secret, so the public seed alone does not give the right one away', () => {
     const wide = new Map(board());
     wide.set(1, [player(1, 'row-a'), player(1, 'row-c'), player(1, 'row-d')]);

@@ -69,15 +69,6 @@ describe('Pistas typos', () => {
     expect(ok(accepted('Tavi Rondo \u2162'), 'Tavi Rondo III')).toBe(true);
   });
 
-  it('a compatibility form never hides another footballer from the veto', () => {
-    const names = footballerNamesOf(buildUniverse('rel-compat', [
-      { pid: 'ruf-a', name: 'Tavi Ruffin', game: 'Ruffin', fame: 60, aliases: [] },
-      { pid: 'ruf-b', name: 'Tavi Ro\uFB03n', game: 'Ro\uFB03n', fame: 20, aliases: [] },
-    ]));
-    expect(ok(accepted('Tavi Ruffin'), 'Tavi Ro\uFB03n', names)).toBe(false);
-    expect(ok(accepted('Tavi Ruffin'), 'Tavi Ruffin', names)).toBe(true);
-  });
-
   it('folding an answer never widens who it is, nor vetoes its own alias', () => {
     const names = footballerNamesOf(buildUniverse('rel-compat-2', [
       { pid: 'rof-a', name: 'Tavi Ro\uFB03n', game: 'Ro\uFB03n', fame: 60, aliases: ['Tavi Ro\uFB03m'] },

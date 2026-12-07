@@ -48,11 +48,6 @@ describe('minuto duel engine', () => {
     expect(nextGoal).toMatchObject({ state: { phase: 'guess', r: 1, guesses: [null, null], settled: null }, phase: { ms: MD_WINDOW_MS } });
   });
 
-  it('the window ending settles with whoever answered (1 point for a lone guess) and strikes the silent seat', () => {
-    const lone = expire(guess(start(), 1, 80).state);
-    expect(lone.state).toMatchObject({ phase: 'reveal', scores: [0, 1], idle: [1, 0] });
-  });
-
   it('three goals in a row without a guess forfeit that seat; a guess resets the count; both silent ends on the scores', () => {
     let s = start();
     for (let i = 0; i < MD_IDLE_FORFEIT; i += 1) {

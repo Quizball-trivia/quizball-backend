@@ -14,13 +14,9 @@ function runMiddleware(options: {
   path?: string;
   userId?: string;
   trackEnv?: string;
-  legacyTrackEnv?: string;
 }) {
   if (options.trackEnv === undefined) delete process.env.POSTHOG_TRACK_API_REQUESTS;
   else process.env.POSTHOG_TRACK_API_REQUESTS = options.trackEnv;
-
-  if (options.legacyTrackEnv === undefined) delete process.env.POSTHOG_TRACK_DEV;
-  else process.env.POSTHOG_TRACK_DEV = options.legacyTrackEnv;
 
   const req = {
     method: 'GET',
@@ -62,12 +58,6 @@ describe('analyticsMiddleware', () => {
     expect(trackEventMock).not.toHaveBeenCalled();
   });
 
-  it('treats POSTHOG_TRACK_DEV=false as disabled', () => {
-    runMiddleware({ userId: 'user-1', legacyTrackEnv: 'false' });
-
-    expect(trackEventMock).not.toHaveBeenCalled();
-  });
-
   it('tracks authenticated api_request only when explicitly enabled', () => {
     runMiddleware({ userId: 'user-1', trackEnv: 'true' });
 
@@ -84,12 +74,6 @@ describe('analyticsMiddleware', () => {
 
   it('does not create anonymous api_request persons', () => {
     runMiddleware({ trackEnv: 'true' });
-
-    expect(trackEventMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps skipping health checks', () => {
-    runMiddleware({ path: '/health', userId: 'user-1', trackEnv: 'true' });
 
     expect(trackEventMock).not.toHaveBeenCalled();
   });

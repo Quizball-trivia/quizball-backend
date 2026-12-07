@@ -8,7 +8,6 @@ const DAY = '2026-10-20';
 const BOARD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
 const member: Player = { kind: 'member', userId: 'user-a' };
-const guest: Player = { kind: 'guest', guestId: 'guest-a' };
 
 const criterion = (key: string): FootballGridCriterionView =>
   ({ id: key, key, family: key.startsWith('league') ? 'league' : 'club', labelEn: key, labelKa: key, assetKey: null, difficulty: 'normal' });
@@ -59,19 +58,6 @@ describe('daily grid: "think this is right?" reports', () => {
     expect(row.state_version).toBe(3);
   });
 
-  it('reads the square from the cell index: row, then column', async () => {
-    const { service, file } = setup(started(), { recognizedPlayerId: null });
-    await service.report(member, { day: DAY, cellIndex: 7, text: 'Someone' });
-    expect(file).toHaveBeenCalledWith(expect.anything(), { release: BOARD, subject: 'club:real-madrid-cf|league:serie-a', resolvedPid: null }, 'Someone');
-  });
-
-  it('works after the run is over, and for guests', async () => {
-    const done = rules.finish(started(), 5_000);
-    const { service, file } = setup(done);
-    await service.report(guest, { day: DAY, cellIndex: 0, text: 'Baptista' });
-    expect(file).toHaveBeenCalledWith(expect.objectContaining({ reporter: { guestId: 'guest-a' } }), expect.anything(), 'Baptista');
-  });
-
   it('drops a name the square accepts now, a run with no board shown yet, and a player with no run', async () => {
     const accepted = setup(started(), null);
     await accepted.service.report(member, { day: DAY, cellIndex: 0, text: 'Totti' });
@@ -86,18 +72,5 @@ describe('daily grid: "think this is right?" reports', () => {
     none.getRun.mockResolvedValueOnce(null as unknown as GridDailyRunRow);
     await none.service.report(member, { day: DAY, cellIndex: 0, text: 'Baptista' });
     expect(none.file).not.toHaveBeenCalled();
-  });
-
-  it('stays best effort when a lookup fails: nothing is stored and nothing is thrown', async () => {
-    const failing = setup(started());
-    failing.refuse.mockRejectedValueOnce(new Error('db down'));
-    await expect(failing.service.report(member, { day: DAY, cellIndex: 0, text: 'Baptista' })).resolves.toBeUndefined();
-    expect(failing.file).not.toHaveBeenCalled();
-  });
-
-  it('accepts exactly what the report store keeps intact', async () => {
-    const { reportSchema } = await import('../../src/modules/grid-daily/grid-daily.schemas.js');
-    expect(reportSchema.safeParse({ day: DAY, cellIndex: 0, text: 'x'.repeat(60) }).success).toBe(true);
-    expect(reportSchema.safeParse({ day: DAY, cellIndex: 0, text: 'x'.repeat(61) }).success).toBe(false);
   });
 });

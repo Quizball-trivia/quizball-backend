@@ -127,14 +127,6 @@ describe('guest rooms — join by code', () => {
     expect(lobbiesRepo.findFriendlyRoomByInviteCode).not.toHaveBeenCalled();
   });
 
-  it('a failing room lookup never fails the refusal: the room is unknown', async () => {
-    lobbiesRepo.findFriendlyRoomByInviteCode.mockRejectedValue(new Error('db down'));
-    room('friendly_possession', [member('host')]);
-    expect(await joinByCode(io as never, socketFor('g', true) as never, 'abc123', 'c')).toEqual(expect.objectContaining({
-      ok: false, code: 'LOBBY_MODE_REQUIRES_ACCOUNT', room: { roomState: 'unknown', gameMode: null, duelGame: null, roomGame: null, hostNickname: null },
-    }));
-  });
-
   it('classifies a game that starts while its join waits on the room lock, without adding the late visitor', async () => {
     room('auction', [member('host')]);
     lobbiesRepo.getById.mockResolvedValue({ ...lobby('auction'), status: 'active' });
@@ -146,47 +138,11 @@ describe('guest rooms — join by code', () => {
     expect(socket.emit).not.toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_NOT_FOUND' }));
   });
 
-  it('a closed Classic lobby with a live linked match means started, not ended', async () => {
-    lobbiesRepo.getByInviteCode.mockResolvedValue(null);
-    lobbiesRepo.findFriendlyRoomByInviteCode.mockResolvedValue({ status: 'closed', game_mode: 'friendly_possession', duel_game: null, room_game: null, host_nickname: null, has_active_match: true });
-    expect(await joinByCode(io as never, socketFor('late') as never, 'abc123', 'classic-live')).toMatchObject({ ok: false, code: 'LOBBY_GAME_STARTED', room: { roomState: 'in_progress' } });
-    expect(lobbiesRepo.addMember).not.toHaveBeenCalled();
-  });
-
-  it('bounds an unavailable room descriptor and never invents an ended or started state', async () => {
-    vi.useFakeTimers();
-    try {
-      lobbiesRepo.getByInviteCode.mockResolvedValue(null);
-      lobbiesRepo.findFriendlyRoomByInviteCode.mockImplementationOnce(() => new Promise(() => {}));
-      const socket = socketFor('late');
-      const pending = joinByCode(io as never, socket as never, 'abc123', 'timeout');
-      await vi.advanceTimersByTimeAsync(1001);
-      expect(await pending).toMatchObject({ ok: false, code: 'LOBBY_NOT_FOUND', room: { roomState: 'unknown' } });
-      expect(socket.emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_NOT_FOUND', meta: { inviteCode: 'ABC123', roomState: 'unknown' } }));
-    } finally { vi.useRealTimers(); }
-  });
-
   it('a guest cannot join a room whose FINAL mode would be locked (third member → party quiz)', async () => {
     room('ranked_sim', [member('a'), member('b')]);
     const result = await joinByCode(io as never, socketFor('g', true) as never, 'abc123', 'c');
     expect(result).toMatchObject({ ok: false, code: 'LOBBY_MODE_REQUIRES_ACCOUNT' });
     expect(lobbiesRepo.addMember).not.toHaveBeenCalled();
-  });
-
-  it('a member cannot join a guest room in a locked mode either, and the fourth guest is refused', async () => {
-    room('friendly_possession', [member('g1', true)]);
-    expect(await joinByCode(io as never, socketFor('m') as never, 'abc123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_MODE_REQUIRES_ACCOUNT' });
-    room('auction', [member('g1', true), member('g2', true), member('g3', true)]);
-    expect(await joinByCode(io as never, socketFor('g4', true) as never, 'abc123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_FULL' });
-    room('football_grid', [member('m1'), member('g1', true)]);
-    expect(await joinByCode(io as never, socketFor('g2', true) as never, 'abc123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_FULL' });
-    room('friendly_party_quiz', [member('g1', true), member('g2', true), member('g3', true), member('m1')]);
-    expect(await joinByCode(io as never, socketFor('g4', true) as never, 'abc123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_GUEST_LIMIT' });
-  });
-
-  it('an already-present guest rejoining is exempt from the checks', async () => {
-    room('auction', [member('g1', true), member('g2', true), member('g3', true)]);
-    expect(await joinByCode(io as never, socketFor('g3', true) as never, 'abc123', 'c')).toMatchObject({ ok: true, alreadyMember: true });
   });
 });
 

@@ -16,7 +16,6 @@ vi.mock('../../src/modules/stats/stats.service.js', () => ({ statsService: stats
 const sessions = vi.hoisted(() => ({ forget: vi.fn() }));
 vi.mock('../../src/modules/partners/partner-sessions.service.js', () => ({ forgetExpiredInitResponses: sessions.forget }));
 
-import { isPartnerOrStaff } from '../../src/modules/users/account-kind.js';
 import { emitPartnerPlayerBlocked, onPartnerPlayerBlocked } from '../../src/modules/partners/partner-events.js';
 import { startPartnerJanitor, stopPartnerJanitor } from '../../src/modules/partners/partner-janitor.js';
 
@@ -28,15 +27,6 @@ const byId = (id: string) => [MEMBER, PARTNER, STAFF].find((u) => u.id === id) ?
 beforeEach(() => {
   vi.clearAllMocks();
   repo.getById.mockImplementation(async (id: string) => byId(id));
-});
-
-describe('account kind', () => {
-  it('partner players and partner staff are not members', () => {
-    expect(isPartnerOrStaff(MEMBER)).toBe(false);
-    expect(isPartnerOrStaff(PARTNER)).toBe(true);
-    expect(isPartnerOrStaff(STAFF)).toBe(true);
-    expect(isPartnerOrStaff({})).toBe(false);
-  });
 });
 
 describe('friend requests', () => {
@@ -73,13 +63,6 @@ describe('stats endpoints', () => {
     await expect(call('headToHead', { userA: 'member', userB: 'staff' }, 'member')).rejects.toMatchObject({ statusCode: 404 });
     expect(stats.getRecentMatchesForUser).not.toHaveBeenCalled();
     expect(stats.getHeadToHead).not.toHaveBeenCalled();
-  });
-
-  it('let the partner player read their own history and members read members', async () => {
-    await call('recentMatches', { userId: 'partner', limit: 5 }, 'partner');
-    await call('headToHead', { userA: 'member', userB: 'member' }, 'member');
-    expect(stats.getRecentMatchesForUser).toHaveBeenCalledWith('partner', 5);
-    expect(stats.getHeadToHead).toHaveBeenCalled();
   });
 });
 

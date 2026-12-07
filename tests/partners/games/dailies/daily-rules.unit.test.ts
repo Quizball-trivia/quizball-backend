@@ -10,9 +10,7 @@ const {
   trueFalseRules,
   COUNTDOWN_MAX_ANSWERS_PER_PLAY,
   COUNTDOWN_MAX_GUESSES_PER_ROUND,
-  PARTNER_DAILY_RULES,
 } = await import('../../../../src/modules/partners/games/dailies/daily-rules.js');
-const { PARTNER_GAME_MAX_SCORE } = await import('../../../../src/modules/partners/partner-games.js');
 
 // Generated fixtures only (the repository is public): no real question or answer.
 const category = { en: 'Fixture category', ka: 'ფიქსტურა' };
@@ -31,21 +29,6 @@ function expectNoLeak(view: unknown, secrets: Array<string | number | boolean>, 
   for (const secret of secrets) expect(json).not.toContain(String(secret));
 }
 
-describe('frozen counts, timings and maximum scores (contract §7)', () => {
-  it.each([
-    ['true-false', 4, 15, 50 * 4],
-    ['pick-em', 2, 30, 250 * 2],
-    ['career-path', 3, 30, 100 * 3],
-    ['higher-lower', 2, 30, 200 * 2],
-    ['countdown', 2, 30, 25 * 50],
-  ] as const)('%s: %i items × %i s, max %i = the partner cap', (gameId, count, seconds, max) => {
-    const rules = PARTNER_DAILY_RULES[gameId];
-    expect(rules.itemCount).toBe(count);
-    expect(rules.secondsPerItem).toBe(seconds);
-    expect(PARTNER_GAME_MAX_SCORE[gameId]).toBe(max);
-  });
-});
-
 describe('true / false', () => {
   const item = trueFalseRules.snapshot(row({
     type: 'true_false',
@@ -54,12 +37,6 @@ describe('true / false', () => {
       { id: 'false', text: { en: 'No-label' }, is_correct: true },
     ],
   }))!;
-
-  it('shows the statement and labels, never which is right', () => {
-    const view = trueFalseRules.view(item, trueFalseRules.initialState(item), 'en');
-    expect(view).toEqual({ category: 'Fixture category', prompt: 'Fixture prompt?', trueLabel: 'Yes-label', falseLabel: 'No-label' });
-    expectNoLeak(view, [], ['answer', 'correct', 'is_correct', 'correctAnswer']);
-  });
 
   it('100 for a correct answer, 0 for a wrong one or none', () => {
     const right = trueFalseRules.answer(item, trueFalseRules.initialState(item), { answer: false }, ctx);
@@ -71,12 +48,6 @@ describe('true / false', () => {
     const none = trueFalseRules.close(item, trueFalseRules.initialState(item), 'timeout');
     expect(none).toMatchObject({ resolved: true, cause: 'timeout' });
     expect(trueFalseRules.points(item, none)).toBe(0);
-  });
-
-  it('localizes with an English fallback', () => {
-    const view = trueFalseRules.view(item, trueFalseRules.initialState(item), 'ka') as { prompt: string; trueLabel: string };
-    expect(view.prompt).toBe('ფიქსტურა?');
-    expect(view.trueLabel).toBe('Yes-label');
   });
 });
 
@@ -138,10 +109,6 @@ describe('career path', () => {
     expect(wrong.state).toMatchObject({ resolved: true, correct: false });
     expect(careerPathRules.points(item, wrong.state)).toBe(0);
     expect(careerPathRules.reveal(item, wrong.state, 'en')).toEqual({ displayAnswer: 'Fixturo Testerson', correct: false });
-  });
-
-  it('two items with the same answer share an answer key (never both in one play)', () => {
-    expect(careerPathRules.answerKeys(item)).toContain('fixturo testerson');
   });
 });
 

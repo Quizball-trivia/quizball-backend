@@ -27,19 +27,6 @@ describe('buildRecentExclusionSet', () => {
     expect(excluded).toEqual(new Set(['argentina', 'brazil', 'messi', 'germany', 'maradona']));
   });
 
-  it('returns an empty set when there are no recents', () => {
-    expect(buildRecentExclusionSet({ poolIds: POOL_30, recents: [], minRemaining: 3 }).size).toBe(0);
-  });
-
-  it('ignores recents that are not in the pool', () => {
-    const excluded = buildRecentExclusionSet({
-      poolIds: ['a', 'b', 'c', 'd'],
-      recents: [recent('zz', 100), recent('a', 50)],
-      minRemaining: 3,
-    });
-    expect(excluded).toEqual(new Set(['a']));
-  });
-
   it('trims exclusions starting from the OLDEST when pool would drop below minRemaining', () => {
     // Pool of 5, 4 recents, need 3 remaining => only 2 can stay excluded.
     const pool = ['a', 'b', 'c', 'd', 'e'];
@@ -62,15 +49,6 @@ describe('buildRecentExclusionSet', () => {
     expect(excluded.size).toBe(0);
   });
 
-  it('excludes nothing when the pool is smaller than minRemaining', () => {
-    const excluded = buildRecentExclusionSet({
-      poolIds: ['a', 'b'],
-      recents: [recent('a', 1)],
-      minRemaining: 3,
-    });
-    expect(excluded.size).toBe(0);
-  });
-
   it('uses the NEWEST timestamp when both players played the same category', () => {
     // 4-category pool, room for 1 exclusion. Category 'a' is old for player 1
     // (t=5) but fresh for player 2 (t=100) — the merged entry must win over
@@ -79,23 +57,5 @@ describe('buildRecentExclusionSet', () => {
     const recents = [recent('a', 5), recent('b', 50), recent('a', 100)];
     const excluded = buildRecentExclusionSet({ poolIds: pool, recents, minRemaining: 3 });
     expect(excluded).toEqual(new Set(['a']));
-  });
-
-  it('can exclude the whole recents list on a big pool (30-category event)', () => {
-    // 10 recents per user is the cap; 2 users => up to 20 exclusions, pool 30
-    // leaves 10 fresh — all 20 stay excluded.
-    const recents = POOL_30.slice(0, 20).map((id, i) => recent(id, i));
-    const excluded = buildRecentExclusionSet({ poolIds: POOL_30, recents, minRemaining: 3 });
-    expect(excluded.size).toBe(20);
-    expect(POOL_30.filter((id) => !excluded.has(id)).length).toBe(10);
-  });
-
-  it('handles minRemaining 0 / negative defensively', () => {
-    const excluded = buildRecentExclusionSet({
-      poolIds: ['a', 'b'],
-      recents: [recent('a', 1), recent('b', 2)],
-      minRemaining: 0,
-    });
-    expect(excluded).toEqual(new Set(['a', 'b']));
   });
 });

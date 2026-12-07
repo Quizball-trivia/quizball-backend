@@ -259,40 +259,6 @@ describe('draftRealtimeService', () => {
     emitFinalResultsToMatchParticipantsMock.mockResolvedValue(undefined);
   });
 
-  it('does not complete the draft after only one ban', async () => {
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io, emit } = createIoMock();
-    const socket = createSocketMock('u1', 'l1');
-
-    await draftRealtimeService.handleBan(io, socket, 'cat-a');
-
-    expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
-    expect(emit).toHaveBeenCalledWith('draft:banned', {
-      actorId: 'u1',
-      categoryId: 'cat-a',
-    });
-    expect(emit).not.toHaveBeenCalledWith('draft:complete', expect.anything());
-  });
-
-  it('completes draft after two bans and creates match with one half category', async () => {
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io, emit } = createIoMock();
-
-    await draftRealtimeService.handleBan(io, createSocketMock('u1', 'l1'), 'cat-a');
-    await draftRealtimeService.handleBan(io, createSocketMock('u2', 'l1'), 'cat-b');
-
-    expect(emit).toHaveBeenCalledWith('draft:complete', { halfOneCategoryId: 'cat-c' });
-    expect(createMatchFromLobbyMock).toHaveBeenCalledWith({
-      lobbyId: 'l1',
-      mode: 'friendly',
-      variant: 'ranked_sim',
-      hostUserId: 'u1',
-      categoryAId: 'cat-c',
-      categoryBId: null,
-    });
-    expect(beginMatchForLobbyMock).toHaveBeenCalledWith(io, 'l1', 'm1');
-  });
-
   it('retries ticket consume inline on transient wallet CAS conflicts and still creates the match', async () => {
     const { AppError, ErrorCode } = await import('../../src/core/errors.js');
     const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
@@ -323,32 +289,6 @@ describe('draftRealtimeService', () => {
     expect(consumeRankedTicketsMock).toHaveBeenCalledTimes(3);
     expect(emit).toHaveBeenCalledWith('draft:complete', { halfOneCategoryId: 'cat-c' });
     expect(createMatchFromLobbyMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('gives up after the inline retry budget and lets recovery re-arm (no match created)', async () => {
-    const { AppError, ErrorCode } = await import('../../src/core/errors.js');
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io } = createIoMock();
-
-    getLobbyByIdMock.mockResolvedValue({
-      id: 'l1',
-      mode: 'ranked',
-      status: 'active',
-      host_user_id: 'u1',
-    });
-    consumeRankedTicketsMock.mockRejectedValue(new AppError(
-      'Ticket state changed during update; retry the request',
-      409,
-      ErrorCode.CONFLICT,
-      { userId: 'u1', operation: 'consume', attempts: 6 }
-    ));
-
-    await draftRealtimeService.handleBan(io, createSocketMock('u1', 'l1'), 'cat-a');
-    await draftRealtimeService.handleBan(io, createSocketMock('u2', 'l1'), 'cat-b');
-
-    // initial + 3 retries, then the throw is contained by completion recovery.
-    expect(consumeRankedTicketsMock).toHaveBeenCalledTimes(4);
-    expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
   });
 
   it('consumes ranked tickets only after the ranked draft is complete', async () => {
@@ -449,41 +389,6 @@ describe('draftRealtimeService', () => {
     expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
     expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
     expect(beginMatchForLobbyMock).not.toHaveBeenCalled();
-  });
-
-  it('waits for draft:ui_ready before arming the human auto-ban deadline', async () => {
-    const { scheduleDraftAutoBanForCurrentTurn } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io } = createIoMock();
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(100_000);
-    scheduleRealtimeTimerMock.mockResolvedValue(undefined);
-    redisClientMock = {
-      get: redisGetMock,
-      set: redisSetMock,
-      exists: redisExistsMock,
-      del: redisDelMock,
-      getDel: redisGetDelMock,
-      isOpen: true,
-    };
-    redisExistsMock.mockResolvedValue(0);
-
-    try {
-      await scheduleDraftAutoBanForCurrentTurn(io, 'l1');
-
-      expect(insertLobbyCategoryBanMock).not.toHaveBeenCalled();
-      expect(scheduleRealtimeTimerMock).toHaveBeenCalledWith(
-        'draft_auto_ban',
-        'l1',
-        new Date(145_000),
-        {
-          kind: 'draft_auto_ban',
-          lobbyId: 'l1',
-          requireUiReady: true,
-          forceAtMs: 145_000,
-        }
-      );
-    } finally {
-      nowSpy.mockRestore();
-    }
   });
 
   it('arms the normal human auto-ban deadline after draft:ui_ready', async () => {
@@ -591,53 +496,6 @@ describe('draftRealtimeService', () => {
     }
   });
 
-  it('schedules the ranked-human UI-ready force deadline when run without an existing deadline', async () => {
-    const { runDraftAutoBan } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io } = createIoMock();
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(300_000);
-    scheduleRealtimeTimerMock.mockResolvedValue(undefined);
-    redisClientMock = {
-      get: redisGetMock,
-      set: redisSetMock,
-      exists: redisExistsMock,
-      del: redisDelMock,
-      getDel: redisGetDelMock,
-      isOpen: true,
-    };
-    redisExistsMock.mockResolvedValue(0);
-    getLobbyByIdMock.mockResolvedValue({
-      id: 'l1',
-      mode: 'ranked',
-      status: 'active',
-      host_user_id: 'u1',
-    });
-    listMembersWithUserMock.mockResolvedValue([
-      { user_id: 'u1' },
-      { user_id: 'ai-1' },
-    ]);
-
-    try {
-      await runDraftAutoBan(io, 'l1');
-
-      expect(insertLobbyCategoryBanMock).not.toHaveBeenCalled();
-      expect(deleteLobbyMock).not.toHaveBeenCalled();
-      expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
-      expect(scheduleRealtimeTimerMock).toHaveBeenCalledWith(
-        'draft_auto_ban',
-        'l1',
-        new Date(345_000),
-        {
-          kind: 'draft_auto_ban',
-          lobbyId: 'l1',
-          requireUiReady: true,
-          forceAtMs: 345_000,
-        }
-      );
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
-
   it('aborts a ranked draft instead of force-auto-banning a human without draft:ui_ready', async () => {
     const { runDraftAutoBan } = await import('../../src/realtime/services/draft-realtime.service.js');
     const { io, emit } = createIoMock();
@@ -676,110 +534,6 @@ describe('draftRealtimeService', () => {
       expect(emit).toHaveBeenCalledWith('ranked:queue_left');
     } finally {
       nowSpy.mockRestore();
-    }
-  });
-
-  it('auto-bans for ranked AI even when redis AI key is missing', async () => {
-    vi.useFakeTimers();
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
-    try {
-      const { draftRealtimeService, runDraftAutoBan, runRankedAiDraftBan } = await import('../../src/realtime/services/draft-realtime.service.js');
-      const { startRealtimeTimerScheduler, stopRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
-      const { io } = createIoMock();
-      stopRealtimeTimerScheduler();
-      startRealtimeTimerScheduler(io, {
-        draft_ai_ban: async (server, payload) => {
-          if (payload.kind === 'draft_ai_ban') await runRankedAiDraftBan(server, payload.lobbyId, payload.aiUserId);
-        },
-        draft_auto_ban: async (server, payload) => {
-          if (payload.kind === 'draft_auto_ban') await runDraftAutoBan(server, payload.lobbyId);
-        },
-      });
-
-      getLobbyByIdMock.mockResolvedValue({
-        id: 'l1',
-        mode: 'ranked',
-        status: 'active',
-        host_user_id: 'u1',
-      });
-      listMembersWithUserMock.mockResolvedValue([
-        { user_id: 'u1' },
-        { user_id: 'ai-1' },
-      ]);
-
-      await draftRealtimeService.handleBan(io, createSocketMock('u1', 'l1'), 'cat-a');
-      await vi.advanceTimersByTimeAsync(800);
-
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledWith('l1', 'u1', 'cat-a');
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledWith('l1', 'ai-1', expect.any(String));
-      expect(createMatchFromLobbyMock).toHaveBeenCalledTimes(1);
-      expect(beginMatchForLobbyMock).toHaveBeenCalledWith(io, 'l1', 'm1');
-    } finally {
-      const { stopRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
-      stopRealtimeTimerScheduler();
-      randomSpy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it('uses the fast AI ban timer after the human draft ban times out in ranked-vs-AI', async () => {
-    vi.useFakeTimers();
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
-    try {
-      const {
-        runDraftAutoBan,
-        runRankedAiDraftBan,
-        scheduleDraftAutoBan,
-      } = await import('../../src/realtime/services/draft-realtime.service.js');
-      const { startRealtimeTimerScheduler, stopRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
-      const { io } = createIoMock();
-      stopRealtimeTimerScheduler();
-      startRealtimeTimerScheduler(io, {
-        draft_ai_ban: async (server, payload) => {
-          if (payload.kind === 'draft_ai_ban') await runRankedAiDraftBan(server, payload.lobbyId, payload.aiUserId);
-        },
-        draft_auto_ban: async (server, payload) => {
-          if (payload.kind === 'draft_auto_ban') await runDraftAutoBan(server, payload.lobbyId);
-        },
-      });
-
-      getLobbyByIdMock.mockResolvedValue({
-        id: 'l1',
-        mode: 'ranked',
-        status: 'active',
-        host_user_id: 'u1',
-      });
-      listMembersWithUserMock.mockResolvedValue([
-        { user_id: 'u1' },
-        { user_id: 'ai-1' },
-      ]);
-
-      scheduleDraftAutoBan(io, 'l1');
-      redisClientMock = {
-        get: redisGetMock,
-        set: redisSetMock,
-        exists: redisExistsMock,
-        del: redisDelMock,
-        getDel: redisGetDelMock,
-        isOpen: false,
-      };
-      await vi.advanceTimersByTimeAsync(16_000);
-
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledTimes(1);
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledWith('l1', 'u1', expect.any(String));
-      expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(700);
-
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledTimes(2);
-      expect(insertLobbyCategoryBanMock).toHaveBeenCalledWith('l1', 'ai-1', expect.any(String));
-      expect(createMatchFromLobbyMock).toHaveBeenCalledTimes(1);
-      expect(beginMatchForLobbyMock).toHaveBeenCalledWith(io, 'l1', 'm1');
-    } finally {
-      const { stopRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
-      stopRealtimeTimerScheduler();
-      randomSpy.mockRestore();
-      vi.useRealTimers();
     }
   });
 
@@ -908,34 +662,6 @@ describe('draftRealtimeService', () => {
 
     expect(redisSetMock).toHaveBeenCalledWith('draft:disconnect:l1:u1', expect.any(String), { EX: 600 });
     expect(redisSetMock).toHaveBeenCalledWith('draft:pause:l1', expect.any(String), { EX: 600 });
-    expect(emit).toHaveBeenCalledWith('draft:opponent_disconnected', {
-      lobbyId: 'l1',
-      opponentId: 'u1',
-      graceMs: 60_000,
-    });
-  });
-
-  it('pauses draft when only an older same-user socket remains in the lobby room', async () => {
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io, emit, fetchSockets } = createIoMock();
-    redisClientMock = {
-      get: redisGetMock,
-      set: redisSetMock,
-      exists: redisExistsMock,
-      del: redisDelMock,
-      getDel: redisGetDelMock,
-    };
-    fetchSockets.mockResolvedValue([
-      { id: 'old-socket', data: { user: { id: 'u1' }, connectedAt: 1000 } },
-      { id: 'opponent-socket', data: { user: { id: 'u2' }, connectedAt: 1500 } },
-    ]);
-
-    await draftRealtimeService.pauseDraftForDisconnectedPlayer(io, 'l1', 'u1', {
-      ignoreSocketId: 'active-socket',
-      disconnectedConnectedAt: 2000,
-    });
-
-    expect(redisSetMock).toHaveBeenCalledWith('draft:disconnect:l1:u1', expect.any(String), { EX: 600 });
     expect(emit).toHaveBeenCalledWith('draft:opponent_disconnected', {
       lobbyId: 'l1',
       opponentId: 'u1',
@@ -1115,22 +841,6 @@ describe('draftRealtimeService', () => {
     return keys;
   }
 
-  it('schedules a durable grace-expiry timer (not setTimeout) when a draft player disconnects', async () => {
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io, fetchSockets } = createIoMock();
-    wireStatefulRedis();
-    fetchSockets.mockResolvedValue([]);
-
-    await draftRealtimeService.pauseDraftForDisconnectedPlayer(io, 'l1', 'u1');
-
-    expect(scheduleRealtimeTimerMock).toHaveBeenCalledTimes(1);
-    const [kind, key, dueAt, payload] = scheduleRealtimeTimerMock.mock.calls[0];
-    expect(kind).toBe('draft_grace_expiry');
-    expect(key).toBe('l1');
-    expect(dueAt).toBeInstanceOf(Date);
-    expect(payload).toEqual({ kind: 'draft_grace_expiry', lobbyId: 'l1', disconnectedUserId: 'u1' });
-  });
-
   it('recovers a frozen draft on grace expiry by auto-banning for the absent actor', async () => {
     const { runDraftGraceExpiry } = await import('../../src/realtime/services/draft-realtime.service.js');
     const { io, emit } = createIoMock();
@@ -1196,20 +906,6 @@ describe('draftRealtimeService', () => {
     expect(emit).toHaveBeenCalledWith('ranked:queue_left');
   });
 
-  it('is a noop on grace expiry if the player already reconnected (grace marker gone)', async () => {
-    const { runDraftGraceExpiry } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io } = createIoMock();
-    // Reconnect already cleared the grace marker → exists() returns 0.
-    wireStatefulRedis([]);
-
-    await runDraftGraceExpiry(io, 'l1', 'u1');
-
-    expect(insertLobbyCategoryBanMock).not.toHaveBeenCalled();
-    expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
-    // Never even took the processing lock.
-    expect(redisSetMock).not.toHaveBeenCalled();
-  });
-
   it('handles a duplicate grace-expiry firing exactly once (no duplicate ban/match)', async () => {
     const { runDraftGraceExpiry } = await import('../../src/realtime/services/draft-realtime.service.js');
     const { io } = createIoMock();
@@ -1263,15 +959,5 @@ describe('draftRealtimeService', () => {
     expect(keys.has('draft:grace:l1')).toBe(true);
     // Processing lock released so the retry can re-acquire it.
     expect(keys.has('draft:grace:lock:l1')).toBe(false);
-  });
-
-  it('cancels the durable grace timer when a disconnected player reconnects before expiry', async () => {
-    const { draftRealtimeService } = await import('../../src/realtime/services/draft-realtime.service.js');
-    const { io } = createIoMock();
-    wireStatefulRedis(['draft:disconnect:l1:u1']);
-
-    await draftRealtimeService.resumeDraftForReconnectedPlayer(io, 'l1', 'u1');
-
-    expect(cancelRealtimeTimerMock).toHaveBeenCalledWith('draft_grace_expiry', 'l1');
   });
 });

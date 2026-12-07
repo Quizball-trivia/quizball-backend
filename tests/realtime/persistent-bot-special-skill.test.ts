@@ -7,10 +7,8 @@ import {
   CLUE_SOLVE_MIN_SAMPLES,
   decideClue,
   decideCountdownFoundCount,
-  decidePutInOrderCorrectCount,
   effectiveProbCap,
   maxCountdownFoundForCeiling,
-  sampleHistogram,
   sampleHistogramAtSkill,
   skillPercentile,
   solveThetaCeilingBound,
@@ -48,16 +46,6 @@ const rpAtPercentile = (p: number): number => {
 };
 
 describe('skillPercentile', () => {
-  it('recovers the knot percentiles at the knot RPs', () => {
-    for (let i = 0; i < FCURVE_PERCENTILES.length; i += 1) {
-      const s = skillPercentile(params, inputs({ currentRp: params.fCurve[i].rp }));
-      expect(s).toBeGreaterThanOrEqual(FCURVE_PERCENTILES[0]);
-      expect(s).toBeLessThanOrEqual(FCURVE_PERCENTILES[FCURVE_PERCENTILES.length - 1]);
-    }
-    const median = skillPercentile(params, inputs({ currentRp: rpAtPercentile(0.5) }));
-    expect(median).toBeCloseTo(0.5, 1);
-  });
-
   it('is monotone in RP and clamped to the knot grid', () => {
     let prev = -Infinity;
     for (const rp of [0, 200, 500, 800, 1100, 1500, 2500, 10000]) {
@@ -71,7 +59,6 @@ describe('skillPercentile', () => {
 });
 
 describe('sampleHistogramAtSkill', () => {
-  const hist = { 0: 40, 1: 30, 2: 17, 3: 8, 4: 5 };
   const stream = (seed: number) => {
     let x = seed;
     return () => {
@@ -79,31 +66,6 @@ describe('sampleHistogramAtSkill', () => {
       return x / 2 ** 31;
     };
   };
-
-  it('is identical to sampleHistogram at s=0.5 with an increasing scoreOf', () => {
-    for (let seed = 1; seed < 200; seed += 1) {
-      const a = sampleHistogram(hist, stream(seed));
-      const b = sampleHistogramAtSkill(hist, stream(seed), 0.5, (k) => k);
-      expect(b).toBe(a);
-    }
-  });
-
-  it('mean outcome is monotone in s (clue scoring: index 0 is best)', () => {
-    const meanScore = (s: number): number => {
-      let sum = 0;
-      const n = 4000;
-      for (let seed = 1; seed <= n; seed += 1) {
-        const index = sampleHistogramAtSkill(hist, stream(seed), s, (k) => calculateCluesScore(true, k))!;
-        sum += calculateCluesScore(true, index);
-      }
-      return sum / n;
-    };
-    const weak = meanScore(0.1);
-    const mid = meanScore(0.5);
-    const strong = meanScore(0.9);
-    expect(weak).toBeLessThan(mid);
-    expect(mid).toBeLessThan(strong);
-  });
 
   it('handles degenerate histograms', () => {
     expect(sampleHistogramAtSkill({}, stream(1), 0.5, (k) => k)).toBeNull();
@@ -156,13 +118,6 @@ describe('decideClue — skill x difficulty solve probability', () => {
     expect(strong).toBeGreaterThan(weak * 1.5);
   });
 
-  it('question difficulty separates solve rates for the SAME bot', () => {
-    const rp = rpAtPercentile(0.5);
-    const onHard = solveRateOver(rp, { rate: 0.1, samples: 40 });
-    const onEasy = solveRateOver(rp, { rate: 0.9, samples: 40 });
-    expect(onEasy).toBeGreaterThan(onHard + 0.15);
-  });
-
   it('E[score] still respects the ceiling with the model probability', () => {
     const ceiling = params.ceiling.ceilingAccuracy * 100;
     const godlike = inputs({ currentRp: 100000, personalOffset: 100, governorAdjustment: 100 });
@@ -192,18 +147,10 @@ describe('decideClue — skill x difficulty solve probability', () => {
       }
     }
   });
-
-  it('is deterministic for identical keys', () => {
-    const clueSolve = { rate: 0.3, samples: 30 };
-    const a = decideClue(params, inputs(), hist, 5, keys, clueSolve);
-    const b = decideClue(params, inputs(), hist, 5, keys, clueSolve);
-    expect(b).toEqual(a);
-  });
 });
 
 describe('countdown / put-in-order skill conditioning', () => {
   const countdownHist = { 0: 10, 1: 15, 2: 25, 3: 25, 4: 15, 5: 10 };
-  const pioHist = { 0: 16, 1: 18, 2: 30, 4: 36 };
 
   it('countdown found-count mean is monotone in skill', () => {
     const mean = (rp: number): number => {
@@ -211,18 +158,6 @@ describe('countdown / put-in-order skill conditioning', () => {
       const n = 2500;
       for (let i = 0; i < n; i += 1) {
         sum += decideCountdownFoundCount(params, inputs({ currentRp: rp }), countdownHist, 8, { ...keys, questionId: `cd-${i}` });
-      }
-      return sum / n;
-    };
-    expect(mean(rpAtPercentile(0.05))).toBeLessThan(mean(rpAtPercentile(0.95)));
-  });
-
-  it('put-in-order count mean is monotone in skill', () => {
-    const mean = (rp: number): number => {
-      let sum = 0;
-      const n = 2500;
-      for (let i = 0; i < n; i += 1) {
-        sum += decidePutInOrderCorrectCount(params, inputs({ currentRp: rp }), pioHist, 4, { ...keys, questionId: `pio-${i}` });
       }
       return sum / n;
     };

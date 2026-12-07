@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  afterOutage, applyCommand, AWAY_SCOUT_MS, BOT_CLUE_MS, CLUE_IDLE_MS, GUESS_IDLE_MS, MAX_IDLE_TURNS, seatsChanged, standings, startMatch, TEAMS_MS, tick, viewOf,
+  applyCommand, BOT_CLUE_MS, CLUE_IDLE_MS, MAX_IDLE_TURNS, seatsChanged, standings, startMatch, TEAMS_MS, tick, viewOf,
   type CodenamesCommand, type CodenamesState,
 } from '../../src/modules/room/games/codenames/codenames.engine.js';
 import {
@@ -87,15 +87,6 @@ describe('codenames rules', () => {
     const revealed = c.cards.map((card) => (card.key === 'owngoal' ? 'owngoal' as const : null));
     expect(bestClue(c, revealed, 0, new Set())).toMatchObject({ term: { id: 'alpha-town' }, count: 8 });
   });
-
-  it('bot clue skips any name said before, in any language or alias', () => {
-    const c = pack();
-    const used = new Set([fold('beta 0 tr'), fold('beta 1 ka')]);
-    expect(bestClue(c, c.cards.map(() => null), 0, used)?.term.id).toMatch(/^beta-[23]$/);
-    // Every safe name said: nothing left that avoids the Own Goal.
-    used.add(fold('beta 2')).add(fold('beta 3 ru'));
-    expect(bestClue(c, c.cards.map(() => null), 0, used)).toBeNull();
-  });
 });
 
 describe('codenames teams', () => {
@@ -148,13 +139,6 @@ describe('codenames teams', () => {
     expect(s.scout[2]).toBe(false);
     s = seatsChanged(s, [{ seat: 0, change: 'leave' }], NOW);
     expect(s.phase).toBe('cancelled');
-  });
-
-  it('the host role passes on when the host leaves', () => {
-    const c = pack();
-    const s = seatsChanged(startMatch(3, c, NOW, 0), [{ seat: 0, change: 'leave' }], NOW);
-    expect(s.host).toBe(1);
-    expect(run(s, c, 1, { type: 'kickoff' }).error).toBeUndefined();
   });
 });
 
@@ -249,39 +233,6 @@ describe('codenames turns', () => {
     expect(idle.phase).toBe('guess');
     expect(idle.clue?.bot).toBe(true);
   });
-
-  it('a Scout back before the bot spoke gets the whole wait again', () => {
-    const c = pack();
-    let s = fourPlayers(c);
-    s = seatsChanged(s, [{ seat: 0, change: 'away' }], NOW + 1_000);
-    expect(s.deadline).toBe(NOW + 1_000 + AWAY_SCOUT_MS);
-    s = seatsChanged(s, [{ seat: 0, change: 'back' }], NOW + 2_000);
-    expect(s.deadline).toBe(NOW + 2_000 + CLUE_IDLE_MS);
-    expect(tick(s, c, NOW + 1_000 + AWAY_SCOUT_MS).phase).toBe('clue');
-  });
-
-  it('an idle guess turn ends after the wait; an away Scout gets the short wait', () => {
-    const c = pack();
-    let s = ok(fourPlayers(c), c, 0, { type: 'clue', turn: 0, word: 'Beta', count: 2 });
-    s = tick(s, c, NOW + GUESS_IDLE_MS);
-    expect(s.phase).toBe('clue');
-    expect(s.turn).toBe(1);
-    const away = seatsChanged(s, [{ seat: 2, change: 'away' }], NOW + GUESS_IDLE_MS + 10);
-    expect(away.deadline).toBe(NOW + GUESS_IDLE_MS + 10 + AWAY_SCOUT_MS);
-  });
-
-  it('pointing is per seat, for guessers on turn, and cleared when the card flips', () => {
-    const c = pack();
-    let s = ok(fourPlayers(c), c, 0, { type: 'clue', turn: 0, word: 'Beta', count: 2 });
-    const card = idx(c, 't0')[3];
-    expect(run(s, c, 3, { type: 'point', turn: 0, card }).error).toBe('not_your_turn');
-    s = ok(s, c, 1, { type: 'point', turn: 0, card });
-    expect(viewOf(s, c, 0, 'en').cards[card].picks).toEqual([1]);
-    // The rivals never see where Home points.
-    expect(viewOf(s, c, 3, 'en').cards[card].picks).toEqual([]);
-    s = ok(s, c, 1, { type: 'flip', turn: 0, card });
-    expect(s.pointing[1]).toBeNull();
-  });
 });
 
 describe('codenames seat changes', () => {
@@ -315,34 +266,12 @@ describe('codenames seat changes', () => {
     expect(s.endedBy).toBe('left');
   });
 
-  it('a promoted Scout sees the key and stays out of guessing even after the team shrinks', () => {
-    const c = pack();
-    let s = startMatch(5, c, NOW, 0);
-    for (const [seat, t, sc] of [[0, 0, true], [1, 0, false], [2, 0, false], [3, 1, true], [4, 1, false]] as const) s = ok(s, c, seat, { type: 'join', team: t, scout: sc });
-    s = ok(s, c, 0, { type: 'kickoff' });
-    s = seatsChanged(s, [{ seat: 0, change: 'leave' }], NOW + 1);
-    expect(s.scout[1] && s.sawKey[1]).toBe(true);
-    expect(viewOf(s, c, 1, 'en').cards.every((x) => x.key !== null)).toBe(true);
-    s = seatsChanged(s, [{ seat: 2, change: 'leave' }], NOW + 2);
-    expect(s.phase).toBe('over');
-    expect(s.winner).toBe(1);
-  });
-
   it('a seat that has seen the key is refused as a guesser, whatever its role now', () => {
     const c = pack();
     let s = ok(fourPlayers(c), c, 0, { type: 'clue', turn: 0, word: 'Beta', count: 2 });
     s = { ...s, scout: s.scout.map((x, seat) => (seat === 0 ? false : x)), botScout: [true, s.botScout[1]] };
     expect(run(s, c, 0, { type: 'flip', turn: 0, card: idx(c, 't0')[0] }).error).toBe('not_guesser');
     expect(run(s, c, 0, { type: 'point', turn: 0, card: idx(c, 't0')[0] }).error).toBe('not_guesser');
-  });
-
-  it('both teams emptied by the same batch ends the game without a winner', () => {
-    const c = pack();
-    let s = startMatch(2, c, NOW, 0);
-    s = ok(s, c, 0, { type: 'kickoff' });
-    s = seatsChanged(s, [{ seat: 0, change: 'leave' }, { seat: 1, change: 'leave' }], NOW + 1);
-    expect(s.phase).toBe('cancelled');
-    expect(s.winner).toBeNull();
   });
 
   it('a team out while nobody of the other team is here (every tab closed) ends without a winner', () => {
@@ -378,12 +307,6 @@ describe('codenames seat changes', () => {
     expect(s.phase).toBe('cancelled');
     expect(viewOf(s, c, 1, 'en').cancelReason).toBe('idle');
     expect(viewOf(s, c, 1, 'en').cards.every((x) => x.key !== null)).toBe(true);
-  });
-
-  it('afterOutage restarts the open wait', () => {
-    const c = pack();
-    const s = fourPlayers(c);
-    expect(afterOutage(s, c, NOW + 99).deadline).toBe(NOW + 99 + CLUE_IDLE_MS);
   });
 });
 

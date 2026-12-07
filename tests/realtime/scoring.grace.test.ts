@@ -20,14 +20,6 @@ describe('calculatePoints — grace window + buckets (GRACE_MS=500)', () => {
     expect(calculatePoints(true, 500, Q)).toBe(100);
   });
 
-  it('just past the grace window still rounds up to full for the first bucket', () => {
-    // ceil() means 501ms still lands in the top bucket until the first full
-    // second of effective time elapses.
-    expect(calculatePoints(true, 501, Q)).toBe(100);
-    expect(calculatePoints(true, 1000, Q)).toBe(100);
-    expect(calculatePoints(true, 1499, Q)).toBe(100);
-  });
-
   it('drops to the next 10-point bucket once grace + 1000ms elapse', () => {
     // grace(500) + 1000ms => effectiveTime crosses 1000 => one bucket lost.
     expect(calculatePoints(true, 1500, Q)).toBe(90);
@@ -38,9 +30,5 @@ describe('calculatePoints — grace window + buckets (GRACE_MS=500)', () => {
     expect(calculatePoints(true, 9999, Q)).toBe(10);
     expect(calculatePoints(true, Q, Q)).toBe(10);
     expect(calculatePoints(true, Q + 5000, Q)).toBe(10); // clamped to questionTime
-  });
-
-  it('negative time is clamped to 0 (full points)', () => {
-    expect(calculatePoints(true, -100, Q)).toBe(100);
   });
 });

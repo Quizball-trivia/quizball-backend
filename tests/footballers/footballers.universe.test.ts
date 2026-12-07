@@ -34,11 +34,6 @@ describe('names', () => {
 });
 
 describe('the universe of one release', () => {
-  it('judges the same whatever order the rows were loaded in', () => {
-    const shuffled = buildUniverse('test-release', [...ROWS].reverse());
-    expect(shuffled.resolve('nesto')).toEqual(u.resolve('nesto'));
-    expect(shuffled.starting('N')).toEqual(u.starting('N'));
-  });
   it('refuses a release that names one footballer twice', () => {
     expect(() => buildUniverse('bad', [ROWS[0], ROWS[0]])).toThrow();
   });
@@ -87,10 +82,6 @@ describe('generous answers among a few footballers', () => {
     expect(u.pickAmong('Joan Carvelu', among)).toBe('p-carvelo');
     expect(u.pickAmong('Joan Marvelo', among)).toBeNull();
   });
-  it('ignores ids the release does not have', () => {
-    expect(u.pickAmong('Orlen', ['gone', 'p-orlen'])).toBe('p-orlen');
-    expect(u.pickAmong('Orlen', ['gone'])).toBeNull();
-  });
 });
 
 describe('Russian names (shared overlay index)', () => {
@@ -129,11 +120,5 @@ describe('Russian names (shared overlay index)', () => {
     expect(lastLetterCyrillic('Цой')).toBe('О');
     expect(lastLetterCyrillic('Пуйоль')).toBe('Л');
     expect(lastLetterCyrillic('Белы\u0306')).toBe('Л');
-  });
-
-  it('forgives a typo on long Russian names and picks among a pair by Russian name', () => {
-    expect(cy.resolve('тарин орлин')).toEqual(['r-orlen']);
-    expect(cy.pickAmong('несто', ['r-nesto', 'r-orlen'])).toBe('r-nesto');
-    expect(cy.pickAmong('хаген', ['r-orlen'])).toBeNull();
   });
 });

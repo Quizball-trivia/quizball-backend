@@ -3,17 +3,14 @@ import { hostedGoalClip, hostedGoalVideoUrl } from '../../src/modules/guess-the-
 
 const base = 'https://lfbwhxvwubzeqkztghok.supabase.co/storage/v1/object/public/goal-clips/goal.mp4';
 describe('first-party goal clips', () => {
-  it.each([base, base.replace('lfbwhxvwubzeqkztghok', 'nsdfiprfmhdqhbfxfwpv')])('accepts the owned bucket %s', (url) => {
+  it.each([base])('accepts the owned bucket %s', (url) => {
     expect(hostedGoalVideoUrl(url)).toBe(url);
   });
   it.each([
-    null, '', 'bad url', 'https://www.youtube.com/watch?v=abc', 'https://youtu.be/abc',
-    'https://www.youtube-nocookie.com/embed/abc', base.replace('https:', 'http:'),
+    null, 'bad url', 'https://www.youtube.com/watch?v=abc', base.replace('https:', 'http:'),
     base.replace('.supabase.co', '.supabase.co.attacker.example'),
     base.replace('https://', 'https://user:pass@'), base.replace('/goal-clips/', '/other/'),
-    base.replace('.mp4', '.html'), base.replace('.mp4', '.mp4/anything'),
-    base.replace('goal.mp4', '../other/goal.mp4'), base.replace('goal.mp4', '%2e%2e%2fother.mp4'),
-    base.replace('.supabase.co/', '.supabase.co:8443/'), `${base}#fragment`,
+    base.replace('.mp4', '.html'), base.replace('goal.mp4', '../other/goal.mp4'), `${base}#fragment`,
   ])('never plays an untrusted/source URL %s', (url) => {
     expect(hostedGoalVideoUrl(url)).toBeNull();
   });

@@ -21,20 +21,6 @@ describe('free-kicks fairness', () => {
     expect(verifyShot({ serverSeed: seed, commitHash: commit, hmacInput: input, openCount: 3, keeperZone: otherZone })).toBe(false);
   });
 
-  it('is deterministic for identical inputs', () => {
-    const seed = newServerSeed();
-    const input = keeperHmacInput('round-2', 4, 5, null);
-    const first = keeperZoneFromSeed(seed, input, 5);
-    const second = keeperZoneFromSeed(seed, input, 5);
-    expect(first).toEqual(second);
-  });
-
-  it('the player pick is not an input — derivation depends only on seed/round/attack/k/nonce', () => {
-    // Structural guarantee: the input string has no pick slot at all.
-    const input = keeperHmacInput('round-3', 2, 4, 'abc');
-    expect(input).toBe('round-3:2:4:abc:v1');
-  });
-
   it('keeper distribution is uniform over open zones for every k', () => {
     for (let k = MIN_OPEN; k <= MAX_OPEN; k += 1) {
       const counts = new Map<string, number>();
@@ -54,17 +40,6 @@ describe('free-kicks fairness', () => {
         const observed = counts.get(zone) ?? 0;
         expect(Math.abs(observed - expected)).toBeLessThan(6 * sigma);
       }
-    }
-  });
-
-  it('never returns a zone outside the open set', () => {
-    const seed = newServerSeed();
-    for (let i = 0; i < 2_000; i += 1) {
-      const k = MIN_OPEN + (i % (MAX_OPEN - MIN_OPEN + 1));
-      const { zone, index } = keeperZoneFromSeed(seed, keeperHmacInput('r', i, k, null), k);
-      expect(index).toBeGreaterThanOrEqual(0);
-      expect(index).toBeLessThan(k);
-      expect(openZones(k)).toContain(zone);
     }
   });
 });

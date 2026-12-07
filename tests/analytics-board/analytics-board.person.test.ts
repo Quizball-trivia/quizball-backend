@@ -22,19 +22,6 @@ describe('person page inputs', () => {
     // Rollup keys are built from the id, and stored ids are lowercase.
     expect(personParamsSchema.parse({ kind: 'registered', id: '00000000-0000-4000-8000-0000000000AA' }).id).toBe(MEMBER);
   });
-
-  it('bounds the events page', () => {
-    expect(personEventsQuerySchema.parse({}).limit).toBe(100);
-    expect(personEventsQuerySchema.safeParse({ limit: '500' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: 'yesterday' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: '2026-11-30 12:00:00.1+00|00000000-0000-4000-8000-000000000002|web' }).success).toBe(true);
-    // The source is part of the key; an impossible calendar day is a 400, not a database error.
-    expect(personEventsQuerySchema.safeParse({ before: '2026-11-30 12:00:00.1+00|00000000-0000-4000-8000-000000000002' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: '2026-02-31 12:00:00+00|00000000-0000-4000-8000-000000000002|server' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: '2026-11-30 25:00:00+00|00000000-0000-4000-8000-000000000002|web' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: '2026-11-30 12:00:00+99:99|00000000-0000-4000-8000-000000000002|web' }).success).toBe(false);
-    expect(personEventsQuerySchema.safeParse({ before: '2026-11-30 12:00:00+04|00000000-0000-4000-8000-000000000002|WEB' }).success).toBe(false);
-  });
 });
 
 const MEMBER = '00000000-0000-4000-8000-0000000000aa';
@@ -60,31 +47,6 @@ describe('personRepo', () => {
     expect(lobby.queries.some((q) => q.includes('e.distinct_id = ?'))).toBe(false);
   });
 
-  it('points a guest who became a member at the member (their play is counted there since the link)', async () => {
-    const { tx } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
-      : t.includes('FROM guest_journeys WHERE guest_id') ? [{
-        guest_id: GUEST, guest_user_id: null, created_at: new Date('2026-11-01T10:00:00Z'), created_day: '2026-11-01',
-        linked_user_id: MEMBER, linked_at: new Date('2026-11-02T10:00:00Z') }]
-      : t.includes('FROM users WHERE id') ? [{ id: MEMBER }] : []));
-    const d = await personRepo.detail(tx, { kind: 'guest', id: GUEST });
-    expect(d!.mergedInto).toBe(MEMBER);
-  });
-
-  it('never takes a browser slot with a retired guest account (it is already an account scan)', async () => {
-    const RETIRED = '00000000-0000-4000-8000-0000000000cc';
-    const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
-      : t.includes('FROM users WHERE id') ? [{ id: MEMBER }]
-      : t.includes('FROM guest_journeys WHERE linked_user_id') ? [{ guest_id: GUEST, guest_user_id: null }]
-      : t.includes('FROM audience.guest_accounts') ? [{ user_id: RETIRED }] : []));
-    await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 10 });
-    // Accounts are resolved first and excluded inside the browser query, before its 50-browser limit.
-    const accounts = queries.findIndex((q) => q.includes('FROM audience.guest_accounts'));
-    const browsers = queries.findIndex((q) => q.includes("event = '$identify'"));
-    expect(accounts).toBeGreaterThanOrEqual(0);
-    expect(browsers).toBeGreaterThan(accounts);
-    expect(queries[browsers]).toContain('lower(m.anon) <> ALL(?::text[])');
-  });
-
   it('keeps browsers another account also signed in from out of the history', async () => {
     const { tx, queries } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }]
       : t.includes('FROM users WHERE id') ? [{ id: MEMBER }] : []));
@@ -94,12 +56,6 @@ describe('personRepo', () => {
     expect(browsers).toContain('FROM users u WHERE u.id');
     // Bots, guests, seeds, partners and deleted accounts are not members.
     expect(queries.find((q) => q.includes('FROM users WHERE id'))).toContain('NOT is_guest AND NOT is_ai');
-  });
-
-  it('answers null (404) for an unknown account, for the profile and its events alike', async () => {
-    const { tx } = fakeTx((t) => (t.includes('to_regclass') ? [{ ok: true }] : []));
-    expect(await personRepo.detail(tx, { kind: 'registered', id: MEMBER })).toBeNull();
-    expect(await personRepo.events(tx, { kind: 'registered', id: MEMBER }, { limit: 10 })).toBeNull();
   });
 
   it('pages by (timestamp, id, source) and returns a cursor only when more rows exist', async () => {

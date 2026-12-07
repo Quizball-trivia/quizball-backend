@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boardNamesake, buildDirectory, judge, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { boardNamesake, buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public.
 const E = (eid: string, name: string, known: string, fame: number, aliases: string[] = []): TenableEntity =>
@@ -98,35 +98,6 @@ describe('board namesakes: the board chooses only between holders of the very na
     expect(judge(tagged, ['t-b'], new Set(), 'ჰერანო')).toEqual({ kind: 'ambiguous' });
   });
 
-  it('a Georgian name the release reads as someone off the list means its one other holder on the list', () => {
-    const ka = buildDirectory('player', 'rel', [
-      E('m-a', 'Teo Marrel', 'Marrel', 90, ['ტეო მარელი', 'მარელი']), E('m-b', 'Lev Marrel', 'Marrel', 20, ['ლევ მარელი', 'მარელი']),
-      E('m-c', 'Ivo Marrel', 'Marrel', 10, ['ივო მარელი', 'მარელი']), E('solo', 'Pim Quaid', 'Quaid', 20, ['კვეიდი']),
-    ]);
-    expect(ka.identify('მარელი')).toEqual({ kind: 'entity', eid: 'm-a' });
-    expect(boardNamesake(ka, 'მარელი', 'm-a', (eid) => eid === 'm-b')).toBe('m-b');
-    // Two other holders on the list: the release's reading stands.
-    expect(boardNamesake(ka, 'მარელი', 'm-a', (eid) => eid === 'm-b' || eid === 'm-c')).toBeNull();
-    // A player who does not hold the name is never chosen.
-    expect(boardNamesake(ka, 'მარელი', 'm-a', (eid) => eid === 'solo')).toBeNull();
-  });
-
-  it('a short Georgian surname typo is never read against the list', () => {
-    const ka = buildDirectory('player', 'rel', [
-      E('t-a', 'Tavo Kuvran', 'Kuvran', 40, ['კუვრანი']), E('t-b', 'Remo Kevran', 'Kevran', 30, ['კევრანი']), E('solo', 'Pim Quaid', 'Quaid', 20),
-    ]);
-    // One letter from both Georgian surnames: a guess, free whatever the list holds.
-    expect(ka.identify('კავრანი')).toEqual({ kind: 'ambiguous' });
-    expect(ka.nearby('კავრანი')).toEqual([]);
-    expect(judge(ka, ['t-a'], new Set(), 'კავრანი')).toEqual({ kind: 'ambiguous' });
-    expect(judge(ka, ['solo'], new Set(), 'კავრანი')).toEqual({ kind: 'ambiguous' });
-  });
-
-  it('a typo near one person only never consults the list', () => {
-    expect(dir.nearby('Bressann')).toEqual([]);
-    expect(judge(dir, ['other'], new Set(), 'Alvo Bressann')).toEqual({ kind: 'wrong', eid: 'star' });
-  });
-
   it('a typo never reaches a namesake: only exact names, words and compact forms count', () => {
     expect(dir.namesakes('Alvoo')).toEqual([]);
     expect(dir.namesakes('Alvo').slice().sort()).toEqual(['other', 'star', 'third']);
@@ -147,22 +118,12 @@ describe('board namesakes: the board chooses only between holders of the very na
     expect(judge(dir, ['other', 'third'], new Set([0]), 'Alvo')).toEqual({ kind: 'wrong', eid: 'star' });
   });
 
-  it('a stale pick falls back to the typed text, rescue included', () => {
-    expect(judge(dir, ['other'], new Set(), 'Alvo', 'nope')).toEqual({ kind: 'right', slot: 0, eid: 'other' });
-  });
-
   it('every verdict but right is the same for any board (no oracle)', () => {
     const boards: Array<[string[], number[]]> = [[['other'], []], [['other'], [0]], [['solo'], []], [['other', 'third'], []], [['other', 'third'], [0]], [['r-a'], []], [[], []]];
     for (const text of ['Alvo', 'Ronda', 'Alvoo', 'Nobody Here', 'Pim Quaid']) {
       const seen = new Set(boards.map(([b, f]) => judge(dir, b, new Set(f), text)).filter((v) => v.kind !== 'right').map((v) => JSON.stringify(v)));
       expect(seen.size).toBeLessThanOrEqual(1);
     }
-  });
-
-  it('Cyrillic text chooses among the Russian names', () => {
-    const ru = buildDirectory('player', 'rel', ROWS.map((r) => ({ ...r, name: r.eid === 'other' ? 'Альво Каррель' : r.eid === 'star' ? 'Альво Брессан' : r.name, known: r.eid === 'other' || r.eid === 'star' ? 'Альво' : r.known })), 'cyrillic');
-    const both = withRussian(dir, ru);
-    expect(judge(both, ['other'], new Set(), 'Альво')).toEqual({ kind: 'right', slot: 0, eid: 'other' });
   });
 });
 

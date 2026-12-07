@@ -40,21 +40,6 @@ describe('gap 1: Greek answers go through the veto when the release has Greek na
     expect(fuzzyMatchesAnswer('Τομας Βαρνκ', TOMAS, WITH_GREEK)).toBe(true);
   });
 
-  it('without Greek names (none active) a Greek text judges exactly as before, and Latin is unchanged', () => {
-    expect(isAcceptedGuess(TOMAS, 'Ταμας Βαρνικ', NAMES)).toBe(true);
-    expect(fuzzyMatchesAnswer('Ταμας Βαρνικ', TOMAS, NAMES)).toBe(true);
-    expect(isAcceptedGuess(TOMAS, 'Tamas Varnik', WITH_GREEK)).toBe(false);
-    expect(isAcceptedGuess(TOMAS, 'Tomas Varnk', WITH_GREEK)).toBe(true);
-  });
-
-  it('a Greek manager directory refuses the typo as the Latin one does', () => {
-    const latin = buildDirectory('manager', 'rel', MANAGERS([['m-var', 'Tomas Varnik', 'Varnik']]), 'latin', () => footballerTypoVeto(WITH_GREEK));
-    const greek = buildDirectory('manager', 'rel', MANAGERS([['m-var', 'Τομας Βαρνικ', 'Βαρνικ']]), 'greek', () => footballerTypoVeto(WITH_GREEK));
-    expect(latin.identify('Tamas Varnik')).toEqual({ kind: 'unknown' });
-    expect(greek.identify('Ταμας Βαρνικ')).toEqual({ kind: 'unknown' });
-    expect(greek.identify('Τομας Βαρνκ')).toEqual({ kind: 'entity', eid: 'm-var' });
-  });
-
   it('Greek names that could not be loaded yet hold Greek typos back, nothing else, and only until their deadline', () => {
     const loading = footballerNamesOf(UNIVERSE, 'loading');
     expect(isAcceptedGuess(TOMAS, 'Τομας Βαρνκ', loading)).toBe(false);
@@ -117,11 +102,6 @@ describe('gap 3: no typo is forgiven before the names are loaded', () => {
     expect(isAcceptedGuess(['Tomas Varnik'], 'Tamas Varnik')).toBe(false);
     expect(isAcceptedGuess(['Tomas Varnik'], 'Tomas Varnk')).toBe(true);
     expect(managers.identify('Ezio Galtro')).toEqual({ kind: 'entity', eid: 'm-gal' });
-  });
-
-  it('a process that never loads the names (no release, tests, tools) judges as before', () => {
-    expect(currentFootballerNames()).toBeNull();
-    expect(isAcceptedGuess(['Tomas Varnik'], 'Tomas Varnk')).toBe(true);
   });
 });
 

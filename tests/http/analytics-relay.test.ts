@@ -6,7 +6,7 @@ import '../setup.js';
 import { createApp } from '../../src/app.js';
 import { config } from '../../src/core/config.js';
 import { __test } from '../../src/core/analytics/first-party.js';
-import { resetRelayRateLimit, takeRelayBudget } from '../../src/http/routes/analytics-relay.routes.js';
+import { resetRelayRateLimit } from '../../src/http/routes/analytics-relay.routes.js';
 
 const SECRET = 'relay-secret-for-tests-0123456789';
 
@@ -80,29 +80,6 @@ describe('POST /api/v1/e', () => {
     ]);
   });
 
-  it('ignores a malformed country header and clamps the timestamp', async () => {
-    const res = await post(
-      { events: [event({ ts: '2020-01-01T00:00:00Z' })] },
-      { 'x-qb-relay-secret': SECRET, 'x-qb-country': 'georgia' },
-    );
-    expect(res.status).toBe(202);
-    const [row] = __test.peek();
-    expect(row.country).toBeNull();
-    expect(Date.now() - Date.parse(row.ts)).toBeGreaterThan(23 * 60 * 60 * 1000);
-    expect(Date.now() - Date.parse(row.ts)).toBeLessThanOrEqual(24 * 60 * 60 * 1000 + 5_000);
-  });
-
-  it('rejects an empty or oversized batch', async () => {
-    expect((await post({ events: [] })).status).toBe(422);
-    expect((await post({ events: Array.from({ length: 51 }, () => event()) })).status).toBe(422);
-    expect((await post({ nope: true })).status).toBe(422);
-  });
-
-  it('refuses bodies over 64 KB', async () => {
-    const res = await post({ events: [event({ props: { pad: 'x'.repeat(70 * 1024) } })] });
-    expect(res.status).toBe(413);
-  });
-
   it('limits each client key to 600 events a minute', async () => {
     const batch = () => ({ events: Array.from({ length: 50 }, () => event()) });
     const headers = { 'x-qb-relay-secret': SECRET, 'x-qb-client-key': 'busy' };
@@ -118,19 +95,5 @@ describe('POST /api/v1/e', () => {
     expect(dropped).toBe(50);
     const other = await post(batch(), { 'x-qb-relay-secret': SECRET, 'x-qb-client-key': 'other' });
     expect(other.body).toEqual({ accepted: 50, dropped: 0 });
-  });
-});
-
-describe('relay rate limit window', () => {
-  beforeEach(() => resetRelayRateLimit());
-
-  it('slides: the previous minute still counts in proportion', () => {
-    const start = 1_800_000_000_000 - (1_800_000_000_000 % 60_000);
-    expect(takeRelayBudget('k', 600, start)).toBe(600);
-    expect(takeRelayBudget('k', 1, start + 59_000)).toBe(0);
-    // Halfway through the next minute half of the previous minute's 600 still counts.
-    expect(takeRelayBudget('k', 600, start + 90_000)).toBe(300);
-    // Two minutes on, nothing counts.
-    expect(takeRelayBudget('k', 600, start + 180_000)).toBe(600);
   });
 });

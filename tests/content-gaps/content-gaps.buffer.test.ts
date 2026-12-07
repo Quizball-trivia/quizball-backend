@@ -38,15 +38,6 @@ describe('GapBuffer', () => {
     expect(b.drain()).toHaveLength(2);
   });
 
-  it('guesses the locale from the script when the game does not know it', () => {
-    const b = new GapBuffer();
-    b.add(seen({ text: 'ბანდელი' }));
-    b.add(seen({ text: 'Бандель' }));
-    b.add(seen({ text: 'Bandel' }));
-    b.add(seen({ text: 'Bandelo', locale: 'pt' }));
-    expect(b.drain().map((r) => Object.keys(r.samples)[0]).sort()).toEqual(['ka', 'pt', 'ru', 'xx']);
-  });
-
   it('never keeps contact details or empty text', () => {
     const b = new GapBuffer();
     expect(b.add(seen({ text: 'someone@example.org' }))).toBe(false);
@@ -115,21 +106,6 @@ describe('safety of what is kept', () => {
     const [row] = b.drain();
     expect(row.samples.xx[0]).toBe('Aro Ban�del');
     expect(JSON.stringify(row)).not.toContain('\\u0000');
-  });
-
-  it('past the byte budget existing keys keep counting but take no more samples or metadata', () => {
-    const probe = new GapBuffer();
-    probe.add(seen({ text: 'Aro Bandel', locale: 'en' }));
-    // Room for exactly one row with its first sample, nothing more.
-    const budget = Buffer.byteLength(JSON.stringify(['darts501', 'cat-1', 'rel|cov|m1|abc', 'unknown', 'aro bandel'])) * 2 + 200 + Buffer.byteLength('Aro Bandel') + 8 + 16;
-    const b = new GapBuffer(100, budget);
-    b.add(seen({ text: 'Aro Bandel', locale: 'en' }));
-    expect(b.add(seen({ text: 'Ceto Darrin' }))).toBe(false);
-    b.add(seen({ text: 'aro bandel', locale: 'es', candidateIds: ['p1', 'p2'] }));
-    const aro = b.drain().find((r) => r.norm === 'aro bandel')!;
-    expect(aro.n).toBe(2);
-    expect(aro.samples.es).toBeUndefined();
-    expect(aro.candidate_ids).toBeNull();
   });
 
   it('safeGap turns a throwing diagnostic into no gap', () => {

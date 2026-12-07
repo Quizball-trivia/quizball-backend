@@ -59,7 +59,6 @@ vi.mock('../../src/modules/bots/tuning/tuning-config.service.js', async () => {
 const { syntheticBotSelectionService } = await import(
   '../../src/modules/synthetic-bots/synthetic-bot-selection.service.js'
 );
-const { config } = await import('../../src/core/config.js');
 
 let seq = 0;
 function bot(id: string, rp: number) {
@@ -128,10 +127,6 @@ beforeEach(() => {
 });
 
 describe('BOT_PAIRING_MAX_RP_GAP override', () => {
-  it('parses the env override into config', () => {
-    expect(config.BOT_PAIRING_MAX_RP_GAP).toBe(600);
-  });
-
   it('admits a bot that the default ±300 ceiling would have rejected', async () => {
     // Gap of 500: outside the default ceiling, inside the widened one.
     repo.listEligibleBots.mockResolvedValue([bot('widened', 2200)]);

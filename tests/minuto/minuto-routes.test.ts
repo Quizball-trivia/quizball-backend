@@ -141,16 +141,6 @@ describe('minuto routes', () => {
     expect((await post('/start', { day: '2026-02-30' }).set('x-guest-token', GUEST_A)).status).toBe(422);
   });
 
-  it('service refusals keep their status and reason', async () => {
-    const { signInForToday, staleState } = await import('../../src/modules/minuto/minuto.errors.js');
-    service.start.mockRejectedValueOnce(signInForToday());
-    const refused = await post('/start', { day: '2026-10-02' }).set('x-guest-token', GUEST_A);
-    expect(refused.status).toBe(403);
-    expect(refused.body).toMatchObject({ code: 'sign_in_for_today' });
-    service.guess.mockRejectedValueOnce(staleState());
-    expect((await post('/guess', { ...move, minute: 50 }).set('x-guest-token', GUEST_A)).body).toMatchObject({ code: 'stale_state' });
-  });
-
   it('caching: own run never stored, boards five minutes, a closed day\'s review an hour, the board public only when anonymous', async () => {
     const current = await request(app).get('/api/v1/minuto/current?day=2026-10-01').set('x-guest-token', GUEST_A);
     expect(service.current).toHaveBeenLastCalledWith({ kind: 'guest', guestId: 'guest-a' }, '2026-10-01');

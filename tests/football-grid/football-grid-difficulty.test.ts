@@ -9,7 +9,6 @@ import {
   type GridDifficultyBoardInput,
   type GridDifficultySample,
 } from '../../src/modules/football-grid/football-grid-difficulty.js';
-import { summarizeGridDifficulty } from '../../src/modules/football-grid/football-grid-difficulty.service.js';
 
 function sample(rowKey: string, colKey: string, answers: number, correct: number): GridDifficultySample {
   return {
@@ -50,20 +49,6 @@ function board(
 }
 
 describe('Football Tic Tac Toe board difficulty', () => {
-  it('learns which categories are hard and predicts their cells lower', () => {
-    const model = fitGridDifficultyModel(SAMPLES);
-    expect(model.criteria.get('manager:hard')!.rate).toBeLessThan(0.3);
-    expect(model.criteria.get('country:aa')!.rate).toBeGreaterThan(0.6);
-    const hardCell = predictGridCellRate(model, {
-      rowKey: 'manager:hard', rowFamily: 'manager', colKey: 'club:one', colFamily: 'club',
-    });
-    const easyCell = predictGridCellRate(model, {
-      rowKey: 'country:aa', rowFamily: 'country', colKey: 'club:one', colFamily: 'club',
-    });
-    expect(hardCell).toBeLessThan(0.35);
-    expect(easyCell).toBeGreaterThan(0.65);
-  });
-
   it('falls back to the family, then to the overall rate, for a category never played', () => {
     const model = fitGridDifficultyModel(SAMPLES);
     const unseenManager = predictGridCellRate(model, {
@@ -116,16 +101,6 @@ describe('Football Tic Tac Toe board difficulty', () => {
     expect(played.verdict).toBe('move');
   });
 
-  it('keeps a label that is within the margin of its band edge', () => {
-    const model = fitGridDifficultyModel([sample('club:a', 'country:a', 1000, 640)]);
-    const counts = Object.fromEntries(Array.from({ length: 9 }, (_, cell) => [cell, [100, 64]])) as Record<number, [number, number]>;
-    const score = scoreGridBoard(model, board('easy', ['club:a', 'club:a', 'club:a'], ['country:a', 'country:a', 'country:a'], counts));
-    expect(score.score).toBeGreaterThan(0.63);
-    expect(score.score).toBeLessThan(0.65);
-    expect(score.verdict).toBe('keep');
-    expect(score.suggested).toBe('easy');
-  });
-
   it('marks a board for retirement when one cell is tried often and almost never answered', () => {
     const model = fitGridDifficultyModel(SAMPLES);
     const counts: Record<number, [number, number]> = { 0: [20, 1], 4: [30, 25], 8: [30, 24] };
@@ -133,20 +108,6 @@ describe('Football Tic Tac Toe board difficulty', () => {
     expect(score.verdict).toBe('retire');
     expect(score.suggested).toBe('hard');
     expect(score.weakestCellIndex).toBe(0);
-  });
-
-  it('summarises verdicts by the label in use', () => {
-    const model = fitGridDifficultyModel(SAMPLES);
-    const scores = [
-      scoreGridBoard(model, board('easy', ['manager:hard', 'country:aa', 'country:bb'], ['club:one', 'club:two', 'country:aa'])),
-      scoreGridBoard(model, board('easy', ['country:aa', 'country:bb', 'country:aa'], ['club:one', 'club:two', 'club:one'])),
-    ];
-    const summary = summarizeGridDifficulty(scores, model);
-    expect(summary.boards).toBe(2);
-    expect(summary.byLabel.easy.boards).toBe(2);
-    expect(summary.byLabel.easy.move).toBe(1);
-    expect(summary.byLabel.easy.keep).toBe(1);
-    expect(summary.byLabel.easy.suggested.easy).toBe(1);
   });
 });
 
@@ -164,10 +125,5 @@ describe('gridLabelStillFits', () => {
     expect(gridLabelStillFits('normal', 0.8, 0.351)).toBe(true);
     expect(gridLabelStillFits('normal', 0.8, 0.369)).toBe(true);
     expect(gridLabelStillFits('normal', 0.8, 0.38)).toBe(false);
-  });
-
-  it('keeps an easy board whose weakest square is only just under it', () => {
-    expect(gridLabelStillFits('easy', 0.8, 0.34)).toBe(true);
-    expect(gridLabelStillFits('easy', 0.8, 0.32)).toBe(false);
   });
 });

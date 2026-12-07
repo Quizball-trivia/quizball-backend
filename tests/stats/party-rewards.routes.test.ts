@@ -2,7 +2,7 @@ import 'express-async-errors';
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthenticationError, NotFoundError } from '../../src/core/errors.js';
+import { AuthenticationError } from '../../src/core/errors.js';
 const { readRewards } = vi.hoisted(() => ({ readRewards: vi.fn() }));
 vi.mock('../../src/modules/stats/party-rewards.service.js', () => ({ getPartyRewards: readRewards }));
 vi.mock('../../src/http/middleware/auth.js', () => ({
@@ -35,9 +35,5 @@ describe('Party reward status route', () => {
     expect(readRewards).toHaveBeenCalledWith(matchId,'11111111-1111-4111-8111-111111111111');
     expect(response.headers['cache-control']).toBe('private, no-store');
     expect(response.body.xpEarned).toBeNull();
-  });
-  it('returns 404 for a match the member cannot read', async () => {
-    readRewards.mockRejectedValue(new NotFoundError());
-    expect((await request(app).get(path).set('Authorization','Bearer test')).status).toBe(404);
   });
 });

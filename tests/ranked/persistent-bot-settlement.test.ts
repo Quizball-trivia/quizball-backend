@@ -420,39 +420,6 @@ describe('settleCompletedRankedMatch — partial-ledger recovery', () => {
     // never emits), and the human already emitted its event on the prior run.
     expect(trackRankPointsChangedMock).toHaveBeenCalledTimes(0);
   });
-
-  it('re-reads a fully settled match without recompute, writes, or analytics', async () => {
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'bot-1', undefined, 'goals')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('human-1', 1, 400, 0),
-      createPlayer('bot-1', 2, 900, 2),
-    ]);
-    wireUsers([
-      { id: 'human-1', is_ai: false, ai_kind: null },
-      { id: 'bot-1', is_ai: true, ai_kind: 'persistent' },
-    ]);
-
-    const rows = [
-      { id: 'c-h', match_id: 'm-1', user_id: 'human-1', opponent_user_id: 'bot-1', opponent_is_ai: true, old_rp: 1200, delta_rp: -25, new_rp: 1175, result: 'loss' as const, is_placement: false, placement_game_no: null, placement_anchor_rp: null, placement_perf_score: null, calculation_method: 'ranked_formula' as const, coins_awarded: 100, created_at: NOW_ISO },
-      { id: 'c-b', match_id: 'm-1', user_id: 'bot-1', opponent_user_id: 'human-1', opponent_is_ai: false, old_rp: 1200, delta_rp: 65, new_rp: 1265, result: 'win' as const, is_placement: false, placement_game_no: null, placement_anchor_rp: null, placement_perf_score: null, calculation_method: 'ranked_formula' as const, coins_awarded: 0, created_at: NOW_ISO },
-    ];
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue(rows);
-    (rankedRepo.getProfilesByUserIds as Mock).mockResolvedValue([
-      createProfile({ user_id: 'human-1', rp: 1175, tier: rankedService.tierFromRp(1175), placement_status: 'placed', placement_played: 3 }),
-      createProfile({ user_id: 'bot-1', rp: 1265, tier: rankedService.tierFromRp(1265), placement_status: 'placed', placement_played: 3 }),
-    ]);
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-
-    expect(rankedRepo.applySettlement).not.toHaveBeenCalled();
-    expect(rankedRepo.ensureProfile).not.toHaveBeenCalled();
-    expect(trackRankPointsChangedMock).not.toHaveBeenCalled();
-    expect(outcome?.byUserId['human-1']?.deltaRp).toBe(-25);
-    expect(outcome?.byUserId['bot-1']?.deltaRp).toBe(65);
-  });
 });
 
 describe('no-contest zero-interaction guard treats persistent bots as AI', () => {

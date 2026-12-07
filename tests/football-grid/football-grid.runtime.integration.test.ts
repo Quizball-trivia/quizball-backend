@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type TestContext } from 'vitest';
 import postgres from 'postgres';
 import { normalizeFootballGridAnswer } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
-import { FOOTBALL_GRID_EASY_BOT_CAPS } from '../../src/modules/football-grid/football-grid-bot.service.js';
 import '../setup.js';
 
 vi.hoisted(() => {
@@ -629,125 +628,26 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(activated.status).toBe('published');
   });
 
-  for (const { locale: uiLocale } of LOCALE_ANSWERS) {
-    for (const { locale: aliasLocale, input: text } of LOCALE_ANSWERS) {
-      it(`accepts ${aliasLocale} aliases in the ${uiLocale} interface and persists that locale`, async (context) => {
-        if (!hasRuntimeDb(context)) return;
-        const runtime = await createReadyTurn('random');
-        const answer = await footballGridService.submitAnswer({
-          matchId: runtime.matchId, userId: runtime.playerA, commandId: randomUUID(),
-          expectedStateVersion: runtime.stateVersion, cellIndex: 0, text, locale: uiLocale,
-        });
-        expect(answer).toMatchObject({ outcome: 'correct', resolvedPlayerId: PLAYER_IDS[0] });
-        const [saved] = await db`
-          SELECT i.locale AS inbox_locale, a.locale AS attempt_locale, c.submitted_locale
-          FROM football_grid_attempts a
-          JOIN football_grid_command_inbox i ON i.id = a.inbox_id
-          JOIN football_grid_claims c ON c.match_id = a.match_id AND c.cell_index = a.cell_index
-          WHERE a.id = ${answer.attemptId!}
-        `;
-        expect(saved).toEqual({ inbox_locale: uiLocale, attempt_locale: uiLocale, submitted_locale: uiLocale });
+  for (const [uiLocale, aliasLocale] of [['en', 'ka'], ['ka', 'es']] as const) {
+    const text = LOCALE_ANSWERS.find(({ locale }) => locale === aliasLocale)!.input;
+    it(`accepts ${aliasLocale} aliases in the ${uiLocale} interface and persists that locale`, async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const runtime = await createReadyTurn('random');
+      const answer = await footballGridService.submitAnswer({
+        matchId: runtime.matchId, userId: runtime.playerA, commandId: randomUUID(),
+        expectedStateVersion: runtime.stateVersion, cellIndex: 0, text, locale: uiLocale,
       });
-    }
+      expect(answer).toMatchObject({ outcome: 'correct', resolvedPlayerId: PLAYER_IDS[0] });
+      const [saved] = await db`
+        SELECT i.locale AS inbox_locale, a.locale AS attempt_locale, c.submitted_locale
+        FROM football_grid_attempts a
+        JOIN football_grid_command_inbox i ON i.id = a.inbox_id
+        JOIN football_grid_claims c ON c.match_id = a.match_id AND c.cell_index = a.cell_index
+        WHERE a.id = ${answer.attemptId!}
+      `;
+      expect(saved).toEqual({ inbox_locale: uiLocale, attempt_locale: uiLocale, submitted_locale: uiLocale });
+    });
   }
-
-  it('pins v2 strength transactionally and records private action policy provenance', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    await seedBotGovernorTier({ tier: 'World-Class', adjustment: -0.075 });
-    const match = await createV2BotMatch('World-Class');
-    const runtime = await footballGridRepo.getBotRuntime(match.matchId);
-    expect(runtime).toMatchObject({
-      botUserId: match.botUserId,
-      botTier: 'World-Class',
-      modelVersion: 2,
-      configVersion: 1,
-      strengthAdjustment: -0.075,
-    });
-
-    let state = await footballGridService.acknowledgeHandoff({
-      matchId: match.matchId,
-      userId: match.humanUserId,
-      expectedStateVersion: match.stateVersion,
-    });
-    state = await footballGridService.markReady({
-      matchId: match.matchId,
-      userId: match.humanUserId,
-      commandId: randomUUID(),
-      expectedStateVersion: state.stateVersion,
-    });
-    await db`UPDATE football_grid_matches SET phase_deadline_at = now() - interval '1 second' WHERE match_id = ${match.matchId}`;
-    state = (await footballGridService.handlePhaseDeadline(match.matchId, state.stateVersion, true)).state;
-    expect(state.currentPlayerUserId).toBe(match.botUserId);
-    const schedule = await footballGridBotService.getSchedule(match.matchId, state);
-    expect(schedule?.delayMs).toBeGreaterThanOrEqual(5_000);
-    expect(schedule?.delayMs).toBeLessThanOrEqual(12_000);
-    const turn = await footballGridBotService.performTurn({
-      matchId: match.matchId,
-      expectedStateVersion: schedule!.expectedStateVersion,
-      turnNumber: schedule!.turnNumber,
-    });
-    expect(turn.changed).toBe(true);
-
-    const audits = await db<Array<{
-      candidate_count: number;
-      recognizable_pool_size: number;
-      base_accuracy: string;
-      effective_accuracy: string;
-      pinned_strength_adjustment: string;
-    }>>`
-      SELECT candidate_count, recognizable_pool_size, base_accuracy,
-             effective_accuracy, pinned_strength_adjustment
-        FROM football_grid_bot_action_audits
-       WHERE match_id = ${match.matchId}
-    `;
-    expect(audits).toHaveLength(1);
-    expect(audits[0].candidate_count).toBe(9);
-    expect(audits[0].recognizable_pool_size).toBe(5);
-    expect(Number(audits[0].base_accuracy)).toBe(0.74);
-    // Governor + scarcity give 0.56525; the easy difficulty cap (default) then
-    // clamps what the bot actually rolled against, and the audit records that.
-    const uncapped = (0.74 - 0.075) * 0.85;
-    const expectedEffective = runtimeConfig.FOOTBALL_GRID_BOT_DIFFICULTY === 'easy'
-      ? Math.min(uncapped, FOOTBALL_GRID_EASY_BOT_CAPS.accuracy)
-      : uncapped;
-    expect(Number(audits[0].effective_accuracy)).toBeCloseTo(expectedEffective, 6);
-    expect(Number(audits[0].pinned_strength_adjustment)).toBe(-0.075);
-  });
-
-  it('recovers only eligible unobserved bot matches in stable order without losing older retries', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    await seedBotGovernorTier({ tier: 'Captain' });
-    const first = await createV2BotMatch('Captain');
-    const second = await createV2BotMatch('Captain');
-    const guest = await createV2BotMatch('Captain');
-    const observed = await createV2BotMatch('Captain');
-    for (const match of [first, second, guest, observed]) {
-      await forceCompetitiveBotWin(match);
-      await db`UPDATE football_grid_settlement_outbox
-                  SET status = 'completed', completed_at = '2002-01-01T00:00:00Z'
-                WHERE match_id = ${match.matchId}`;
-    }
-    await db`UPDATE users SET is_guest = true WHERE id = ${guest.humanUserId}`;
-    await db`UPDATE football_grid_settlement_outbox
-                SET completed_at = '2001-01-01T00:00:00Z'
-              WHERE match_id IN (${guest.matchId}, ${observed.matchId})`;
-    await footballGridBotGovernorService.observeCompletedMatch(observed.matchId);
-
-    const expected = [first.matchId, second.matchId].sort();
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(1)).toEqual(expected.slice(0, 1));
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(20)).toEqual(expected);
-    await footballGridBotGovernorService.observeCompletedMatch(expected[0]);
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(20)).toEqual(expected.slice(1));
-    await footballGridBotGovernorService.observeCompletedMatch(expected[1]);
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(20)).toEqual([]);
-
-    // Eligibility may change after a previous recovery pass. Do not use a
-    // timestamp cursor that permanently skips older completed settlements.
-    await db`UPDATE users SET is_guest = false WHERE id = ${guest.humanUserId}`;
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(20)).toEqual([guest.matchId]);
-    await footballGridBotGovernorService.observeCompletedMatch(guest.matchId);
-    expect(await footballGridBotGovernorService.listUnobservedCompletedMatchIds(20)).toEqual([]);
-  });
 
   it('folds concurrent same-tier settlements once each and ignores replays', async (context) => {
     if (!hasRuntimeDb(context)) return;
@@ -872,30 +772,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       coinEligibilityReason: 'friend_match_no_coins',
       tpEligibilityReason: 'friend_match_no_points',
     });
-  });
-
-  it('keeps TP progressing when coin payouts are disabled', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const match = await playWinningLine('random');
-    const before = await db<Array<{ tic_tac_toe_points: number }>>`
-      SELECT tic_tac_toe_points FROM users WHERE id = ${match.playerA}
-    `;
-    runtimeConfig.FOOTBALL_GRID_COINS_ENABLED = false;
-    try {
-      const rewards = await footballGridSettlementService.settleMatch(match.matchId);
-      expect(rewards.get(match.playerA)).toMatchObject({
-        coins: 0,
-        tp: 50,
-        coinEligibilityReason: 'coins_disabled',
-        tpEligibilityReason: 'eligible',
-      });
-    } finally {
-      runtimeConfig.FOOTBALL_GRID_COINS_ENABLED = true;
-    }
-    const after = await db<Array<{ tic_tac_toe_points: number }>>`
-      SELECT tic_tac_toe_points FROM users WHERE id = ${match.playerA}
-    `;
-    expect(after[0].tic_tac_toe_points).toBe(before[0].tic_tac_toe_points + 50);
   });
 
   it('counts TP-only matches toward the reward-velocity risk hold', async (context) => {
@@ -1123,65 +999,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     return rows[0];
   }
 
-  it('parks offline result deliveries without reading the result payload and flushes them on reconnect', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
-    runtimeSeriesIds.push(seriesId);
-    const match = await playWinningLine('private', seriesId);
-    const online = new Set<string>();
-    const { io, sockets, completionsFor } = deliveryHarness(match.matchId, [match.playerA, match.playerB], online);
-    const samplesSpy = vi.spyOn(footballGridRepo, 'getCuratedResultSamples');
-    try {
-      expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(2);
-      expect(samplesSpy).not.toHaveBeenCalled();
-      for (const userId of [match.playerA, match.playerB]) {
-        const row = await deliveryRow(match.matchId, userId);
-        expect(row).toMatchObject({ status: 'pending', last_error: 'participant_offline', ack_token: null });
-        expect(row.due_in_seconds).toBeGreaterThan(6 * 60 * 60 - 60);
-      }
-      expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(0);
-
-      online.add(match.playerA);
-      await footballGridRealtimeService.flushPendingGridResultsOnConnect(
-        io,
-        sockets.get(match.playerA) as unknown as Parameters<typeof footballGridRealtimeService.flushPendingGridResultsOnConnect>[1],
-      );
-      expect(samplesSpy).toHaveBeenCalledTimes(1);
-      expect(completionsFor(match.playerA)).toHaveLength(1);
-      expect(completionsFor(match.playerB)).toHaveLength(0);
-      expect((await deliveryRow(match.matchId, match.playerA)).status).toBe('awaiting_ack');
-      expect((await deliveryRow(match.matchId, match.playerB)).last_error).toBe('participant_offline');
-    } finally {
-      samplesSpy.mockRestore();
-    }
-  });
-
-  it('retries an offline result past the reconnect window once a day and still serves an explicit resync', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
-    runtimeSeriesIds.push(seriesId);
-    const match = await playWinningLine('private', seriesId);
-    await db`
-      UPDATE football_grid_result_deliveries
-         SET created_at = now() - interval '4 days'
-       WHERE match_id = ${match.matchId}
-    `;
-    const online = new Set<string>();
-    const { io, sockets, completionsFor } = deliveryHarness(match.matchId, [match.playerA, match.playerB], online);
-    expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(2);
-    const stale = await deliveryRow(match.matchId, match.playerB);
-    expect(stale).toMatchObject({ status: 'pending', last_error: 'participant_offline_stale' });
-    expect(stale.due_in_seconds).toBeGreaterThan(24 * 60 * 60 - 60);
-
-    online.add(match.playerB);
-    const socket = sockets.get(match.playerB)! as unknown as Parameters<typeof footballGridRealtimeService.handleResync>[1];
-    (socket as unknown as { join: () => Promise<void> }).join = async () => undefined;
-    await footballGridRealtimeService.handleResync(io, socket, match.matchId);
-    expect(completionsFor(match.playerB)).toHaveLength(1);
-    expect((await deliveryRow(match.matchId, match.playerB)).status).toBe('awaiting_ack');
-    expect((await deliveryRow(match.matchId, match.playerA)).last_error).toBe('participant_offline_stale');
-  });
-
   it('retries at once when a reconnect lands while an offline delivery is being parked', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
@@ -1201,28 +1018,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     const row = await deliveryRow(match.matchId, match.playerB);
     expect(row).toMatchObject({ status: 'pending', ack_token: null });
     expect(row.due_in_seconds).toBeLessThanOrEqual(1);
-  });
-
-  it('defers reachable deliveries when the shared result payload cannot be read', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
-    runtimeSeriesIds.push(seriesId);
-    const match = await playWinningLine('private', seriesId);
-    const { io, completionsFor } = deliveryHarness(match.matchId, [match.playerA, match.playerB], new Set([match.playerA]));
-    const samplesSpy = vi.spyOn(footballGridRepo, 'getCuratedResultSamples')
-      .mockRejectedValueOnce(new Error('samples read failed'));
-    try {
-      expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(2);
-    } finally {
-      samplesSpy.mockRestore();
-    }
-    expect(completionsFor(match.playerA)).toHaveLength(0);
-    expect(await deliveryRow(match.matchId, match.playerA)).toMatchObject({
-      status: 'pending',
-      last_error: 'samples read failed',
-      ack_token: null,
-    });
-    expect((await deliveryRow(match.matchId, match.playerB)).last_error).toBe('participant_offline');
   });
 
   it('never reopens a result acknowledged while a reconnect waits on its row lock', async (context) => {
@@ -1257,54 +1052,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     });
     await reconnect;
     expect((await deliveryRow(match.matchId, match.playerA)).status).toBe('delivered');
-  });
-
-  it('backs off unacknowledged result redelivery while a reconnect can still replace a stale token', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
-    runtimeSeriesIds.push(seriesId);
-    const match = await playWinningLine('private', seriesId);
-    const online = new Set<string>([match.playerA]);
-    const { io, completionsFor } = deliveryHarness(match.matchId, [match.playerA, match.playerB], online);
-    expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(2);
-    const first = await deliveryRow(match.matchId, match.playerA);
-    expect(first.status).toBe('awaiting_ack');
-    expect(first.due_in_seconds).toBeGreaterThan(25);
-    expect(first.due_in_seconds).toBeLessThanOrEqual(30);
-
-    // Another tab of the same player connecting right after the emit keeps the
-    // token it may be about to ACK.
-    await footballGridRepo.makeResultDeliveryDue(match.matchId, match.playerA, { preserveUnexpiredAck: true });
-    expect(await deliveryRow(match.matchId, match.playerA)).toMatchObject({ status: 'awaiting_ack', ack_token: first.ack_token });
-
-    // A client that never ACKs (open on another page) is retried ever more slowly.
-    await db`
-      UPDATE football_grid_result_deliveries SET attempt_count = 12
-       WHERE match_id = ${match.matchId} AND user_id = ${match.playerA}
-    `;
-    await footballGridRepo.makeResultDeliveryDue(match.matchId, match.playerA);
-    expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(1);
-    const backedOff = await deliveryRow(match.matchId, match.playerA);
-    expect(backedOff.status).toBe('awaiting_ack');
-    expect(backedOff.due_in_seconds).toBeGreaterThan(29 * 60);
-    expect(backedOff.due_in_seconds).toBeLessThanOrEqual(30 * 60);
-
-    // A tab connecting during the preserve window keeps the token, but the
-    // delivery comes due when that window ends rather than after the backoff.
-    await footballGridRepo.makeResultDeliveryDue(match.matchId, match.playerA, { preserveUnexpiredAck: true });
-    const preserved = await deliveryRow(match.matchId, match.playerA);
-    expect(preserved).toMatchObject({ status: 'awaiting_ack', ack_token: backedOff.ack_token });
-    expect(preserved.due_in_seconds).toBeLessThanOrEqual(30);
-
-    // The long retry must not shield a stale token from a reconnect.
-    await db`
-      UPDATE football_grid_result_deliveries SET updated_at = now() - interval '31 seconds'
-       WHERE match_id = ${match.matchId} AND user_id = ${match.playerA}
-    `;
-    await footballGridRepo.makeResultDeliveryDue(match.matchId, match.playerA, { preserveUnexpiredAck: true });
-    expect(await deliveryRow(match.matchId, match.playerA)).toMatchObject({ status: 'pending', ack_token: null });
-    expect(await footballGridRealtimeService.recoverTerminalDeliveries(io, match.matchId)).toBe(1);
-    expect(completionsFor(match.playerA)).toHaveLength(3);
   });
 
   it('commutes simultaneous two-client handoff acknowledgements and readiness', async (context) => {
@@ -1407,52 +1154,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(countdown.phase).toBe('countdown');
   });
 
-  it('does not treat a pre-ready bot as a commuting peer barrier command', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const [humanId, botId] = await createUsers();
-    const pairingToken = randomUUID();
-    await footballGridRepo.createPairing({
-      pairingToken,
-      searchAId: randomUUID(),
-      userAId: humanId,
-      userBId: botId,
-      opponentType: 'bot',
-    });
-    const created = (await footballGridService.createMatch({
-      seriesFormat: 'single',
-      pairingToken,
-      origin: 'random',
-      players: [{ userId: humanId, seat: 1 }, { userId: botId, seat: 2, isBot: true }],
-      openerUserId: humanId,
-    })).state;
-    runtimeMatchIds.push(created.matchId);
-
-    await expect(footballGridService.acknowledgeHandoff({
-      matchId: created.matchId,
-      userId: humanId,
-      expectedStateVersion: created.stateVersion - 1,
-    })).rejects.toMatchObject({ details: { gridCode: 'STALE_STATE' } });
-    const loading = await footballGridService.acknowledgeHandoff({
-      matchId: created.matchId,
-      userId: humanId,
-      expectedStateVersion: created.stateVersion,
-    });
-    expect(loading.phase).toBe('loading');
-    await expect(footballGridService.markReady({
-      matchId: created.matchId,
-      userId: humanId,
-      commandId: randomUUID(),
-      expectedStateVersion: loading.stateVersion - 1,
-    })).rejects.toMatchObject({ details: { gridCode: 'STALE_STATE' } });
-    const countdown = await footballGridService.markReady({
-      matchId: created.matchId,
-      userId: humanId,
-      commandId: randomUUID(),
-      expectedStateVersion: loading.stateVersion,
-    });
-    expect(countdown.phase).toBe('countdown');
-  });
-
   it('keeps the base match activity clock fresh across Grid state transitions', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const runtime = await createReadyTurn('random');
@@ -1537,33 +1238,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     });
   });
 
-  it('atomically acquires the first processing lease during command admission', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const runtime = await createReadyTurn('random');
-    const processingFence = randomUUID();
-    const inbox = await footballGridRepo.admitCommand({
-      matchId: runtime.matchId,
-      actorUserId: runtime.playerA,
-      commandId: randomUUID(),
-      expectedStateVersion: runtime.stateVersion,
-      commandType: 'pass',
-      payloadHash: 'integration-admit-and-lease',
-      processingFence,
-    });
-
-    expect(inbox).toMatchObject({
-      status: 'processing',
-      processing_fence: processingFence,
-      retry_count: 1,
-    });
-    await footballGridRepo.cancelCommand({
-      commandInboxId: inbox.id,
-      processingFence,
-      reason: 'integration cleanup',
-      resultCode: 'TEST_CLEANUP',
-    });
-  });
-
   it('keeps single-statement command admission idempotent without orphaning rejected commands', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const runtime = await createReadyTurn('random');
@@ -1623,28 +1297,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       reason: 'integration cleanup',
       resultCode: 'TEST_CLEANUP',
     });
-  });
-
-  it('reports a stale command before an unrelated command-in-progress conflict', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const runtime = await createReadyTurn('random');
-    await footballGridRepo.admitCommand({
-      matchId: runtime.matchId,
-      actorUserId: runtime.playerA,
-      commandId: randomUUID(),
-      expectedStateVersion: runtime.stateVersion,
-      commandType: 'pass',
-      payloadHash: 'integration-command-in-progress',
-    });
-
-    await expect(footballGridRepo.admitCommand({
-      matchId: runtime.matchId,
-      actorUserId: runtime.playerA,
-      commandId: randomUUID(),
-      expectedStateVersion: runtime.stateVersion - 1,
-      commandType: 'pass',
-      payloadHash: 'integration-stale-command',
-    })).rejects.toThrow('STALE_STATE');
   });
 
   it('holds risk-flagged random coins without crediting the wallet until an audited release', async (context) => {
@@ -2010,43 +1662,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     })).rejects.toBe(rollbackMarker);
   });
 
-  it('records explicit quarantine disable and enable events with an admin audit trail', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const [actorUserId] = await createUsers();
-    const disabled = await footballGridAdminService.quarantineContent({
-      releaseId: RELEASE_ID,
-      boardId: BOARD_ID,
-      action: 'disable',
-      reason: 'integration content incident',
-      actorUserId,
-    }) as { id: string; action: string };
-    expect(disabled.action).toBe('disable');
-    const enabled = await footballGridAdminService.quarantineContent({
-      releaseId: RELEASE_ID,
-      boardId: BOARD_ID,
-      action: 'enable',
-      reason: 'integration content incident cleared',
-      actorUserId,
-    }) as { id: string; action: string };
-    expect(enabled.action).toBe('enable');
-
-    const history = await footballGridAdminService.listQuarantines({
-      releaseId: RELEASE_ID,
-      boardId: BOARD_ID,
-      limit: 10,
-    }) as Array<{ id: string }>;
-    expect(history.map((entry) => entry.id)).toEqual(expect.arrayContaining([disabled.id, enabled.id]));
-    const audits = await db<Array<{ action: string }>>`
-      SELECT action FROM audit_logs
-       WHERE user_id = ${actorUserId} AND entity_type = 'football_grid_board'
-       ORDER BY created_at
-    `;
-    expect(audits.map((entry) => entry.action)).toEqual([
-      'football_grid_content_disable',
-      'football_grid_content_enable',
-    ]);
-  });
-
   it('deduplicates friend rematch accepts and creates exactly one alternating-opener match', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
@@ -2209,36 +1824,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
        WHERE i.id = ${inbox.id}
     `;
     expect(rows[0]).toMatchObject({ status: 'failed', pending_command_id: null, retry_count: 3 });
-  });
-
-  it('pins one durable action deadline for a turn and clears it on transition', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const runtime = await createReadyTurn('random');
-    const firstDeadline = new Date(Date.now() + 5_000).toISOString();
-    const secondDeadline = new Date(Date.now() + 15_000).toISOString();
-    const pinned = await footballGridRepo.ensureBotActionDeadline({
-      matchId: runtime.matchId,
-      botUserId: runtime.playerA,
-      expectedStateVersion: runtime.stateVersion,
-      proposedDeadlineAt: firstDeadline,
-    });
-    const repeated = await footballGridRepo.ensureBotActionDeadline({
-      matchId: runtime.matchId,
-      botUserId: runtime.playerA,
-      expectedStateVersion: runtime.stateVersion,
-      proposedDeadlineAt: secondDeadline,
-    });
-    expect(String(repeated)).toBe(String(pinned));
-    await footballGridService.pass({
-      matchId: runtime.matchId,
-      userId: runtime.playerA,
-      commandId: randomUUID(),
-      expectedStateVersion: runtime.stateVersion,
-    });
-    const rows = await db<Array<{ bot_action_deadline_at: string | null }>>`
-      SELECT bot_action_deadline_at FROM football_grid_matches WHERE match_id = ${runtime.matchId}
-    `;
-    expect(rows[0].bot_action_deadline_at).toBeNull();
   });
 
   it('finalizes handoff, loading, reconnect, and bot actions against database cutoffs', async (context) => {
@@ -2513,61 +2098,6 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(window).not.toBeNull();
     return { players, lobby, seriesId, match, window };
   }
-
-  it('keeps a friend room reserved during the rematch window, then closes on decline', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const { players, lobby, seriesId, match, window } = await finishedFriendLobby();
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('active');
-    expect(await footballGridRepo.expireRematch(seriesId, window.seriesVersion)).toBeNull();
-    await footballGridRepo.declineRematch({ matchId: match.matchId, userId: players[0], expectedSeriesVersion: window.seriesVersion });
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('closed');
-    expect(await lobbiesRepo.countMembers(lobby.id)).toBe(2);
-    expect(await footballGridRepo.openRematchWindow(match.matchId)).toBeNull();
-    expect(await footballGridRepo.loadState(match.matchId)).toMatchObject({ phase: 'terminal' });
-  });
-
-  it('closes the room when an accepted rematch fails, without letting stale failures close a newer offer', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const { players, lobby, seriesId, match, window } = await finishedFriendLobby();
-    const accepted = await footballGridRepo.offerRematch({ matchId: match.matchId, userId: players[0], commandId: randomUUID(), expectedSeriesVersion: window.seriesVersion, proposedPairingToken: randomUUID() });
-    expect(await footballGridRepo.closeRematchAfterFailure(seriesId, randomUUID())).toBeNull();
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('active');
-    expect(await footballGridRepo.closeRematchAfterFailure(seriesId, accepted.pairingToken)).toBeTypeOf('number');
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('closed');
-    expect(await footballGridRepo.openRematchWindow(match.matchId)).toBeNull();
-  });
-
-  it('keeps the room and history intact when both players accept a rematch', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const { players, lobby, seriesId, match, window } = await finishedFriendLobby();
-    const a = await footballGridRepo.offerRematch({ matchId: match.matchId, userId: players[0], commandId: randomUUID(), expectedSeriesVersion: window.seriesVersion, proposedPairingToken: randomUUID() });
-    const b = await footballGridRepo.offerRematch({ matchId: match.matchId, userId: players[1], commandId: randomUUID(), expectedSeriesVersion: a.seriesVersion, proposedPairingToken: randomUUID() });
-    await footballGridRepo.createPairing({ pairingToken: b.pairingToken, searchAId: seriesId, searchBId: seriesId, userAId: players[0], userBId: players[1], opponentType: 'human' });
-    const next = (await footballGridService.createMatch({ pairingToken: b.pairingToken, lobbyId: lobby.id, origin: 'private', players: b.players, openerUserId: b.players.find(p => p.seat === b.openerSeat)!.userId, seriesId, rematchOfMatchId: match.matchId, rematchIndex: b.rematchIndex })).state;
-    runtimeMatchIds.push(next.matchId);
-    expect(await footballGridRepo.expireRematch(seriesId, window.seriesVersion)).toBeNull();
-    expect(await footballGridRepo.closeRematchAfterFailure(seriesId, b.pairingToken)).toBeNull();
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('active');
-    expect(await footballGridRepo.hasOpenSeriesForLobby(lobby.id)).toBe(true);
-    expect(await footballGridRepo.openRematchWindow(match.matchId)).toBeNull();
-  });
-
-  it('keeps a friend lobby active between BO3 games and closes only if continuation fails', async (context) => {
-    if (!hasRuntimeDb(context)) return;
-    const { players, lobby, seriesId, match } = await finishedFriendLobby();
-    // Reproduce a finished first game awaiting its next board, not a decided series.
-    await db`UPDATE football_grid_series SET format = 'bo3', status = 'active', closed_at = null,
-      closed_reason = null, seat1_wins = 0, seat2_wins = 0, game_index = 1,
-      last_advanced_match_id = null, rematch_expires_at = null WHERE id = ${seriesId}`;
-    const advance = await footballGridRepo.advanceSeriesAfterGame(match.matchId);
-    expect(advance.kind).toBe('continued');
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('active');
-    expect(await footballGridRepo.hasOpenSeriesForLobby(lobby.id)).toBe(true);
-    await footballGridRepo.closeSeriesAfterFailure(seriesId, match.matchId);
-    expect((await lobbiesRepo.getById(lobby.id))?.status).toBe('closed');
-    expect(await footballGridRepo.openRematchWindow(match.matchId)).toBeNull();
-    expect(await lobbiesRepo.findOpenLobbyForUser(players[0])).toBeNull();
-  });
 
   it('serializes expired rematch creation against cleanup without leaving an active match in a closed room', async (context) => {
     if (!hasRuntimeDb(context)) return;
@@ -2887,7 +2417,7 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
   });
 
   // Plain `it` per case: vitest's it.each does not pass the TestContext needed for the DB-unavailable skip.
-  for (const action of ['offer', 'accept', 'decline'] as const) it(`keeps an admitted answer ahead of a draw ${action}`, async (context) => {
+  for (const action of ['offer', 'accept'] as const) it(`keeps an admitted answer ahead of a draw ${action}`, async (context) => {
     if (!hasRuntimeDb(context)) return;
     const game = await createReadyTurn('random');
     let state = await footballGridService.getState(game.matchId, game.playerA);

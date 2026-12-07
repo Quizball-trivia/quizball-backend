@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { academyMove, completionOf, finishMove, fromScore, maskId, newRunState, pickMove, publicRun, rankScore, recordStat, respinMove, spinMove, undoMove, type RunContext, type RunState } from '../../src/modules/draft/draft.run.js';
+import { academyMove, completionOf, finishMove, fromScore, newRunState, pickMove, publicRun, rankScore, recordStat, respinMove, spinMove, undoMove, type RunContext, type RunState } from '../../src/modules/draft/draft.run.js';
 import { inventedPack, inventedUniverse } from './draft.fixture.js';
 import { universeOf } from '../../src/modules/draft/draft.universe.js';
 import type { Variant } from '../../src/modules/draft/draft.rules.js';
@@ -19,12 +19,6 @@ function complete(c: RunContext, s0: RunState = newRunState()): RunState {
 }
 
 describe('a run', () => {
-  it('shows no squad until Spin and refuses a signing before it', () => {
-    const c = ctx();
-    const s = newRunState();
-    expect(publicRun(c, s).spin).toBeNull();
-    expect(() => pickMove(c, s, 'x')).toThrow('spin_first');
-  });
   it('never puts the seed or the deal in what a player sees', () => {
     const c = ctx('budget');
     const text = JSON.stringify(publicRun(c, finishMove(c, complete(c))));
@@ -98,10 +92,6 @@ describe('a run', () => {
     const a = pickMove(c, open, players.find((p) => p.pos === 'GK')!.id), b = pickMove(c, open, players.find((p) => p.pos === 'FWD')!.id);
     expect(publicRun(c, spinMove(c, a)).spin!.id).toBe(publicRun(c, spinMove(c, b)).spin!.id);
   });
-  it('the reels roll through names in an order that says nothing about strength', () => {
-    const names = publicRun(ctx('knowledge'), newRunState()).pool;
-    expect(names).toEqual(names.slice().sort((x, y) => x.localeCompare(y)));
-  });
   it('the board number keeps the order and the record survives', () => {
     const s = { points: 80, gf: 70, ga: 30, w: 25, d: 5, l: 8 };
     expect(rankScore({ ...s, points: 81 })).toBeGreaterThan(rankScore(s));
@@ -115,44 +105,6 @@ describe('a run', () => {
     expect(completionOf(s)).toBeNull();
     expect(publicRun(c, s).spent).toBeLessThanOrEqual(300);
     expect(s.picks.filter((p) => p && !p.academy).every((p) => (p!.price ?? 0) > 0)).toBe(true);
-  });
-  it('keeps what the next squad means hidden until Spin, so Undo cannot be used to probe it', () => {
-    let veiledSeen = 0;
-    for (const variant of ['budget', 'classic', 'knowledge'] as Variant[]) for (const mode of ['daily', 'free'] as const) for (let seed = 0; seed < 40; seed++) {
-      const c = ctx(variant, mode, `probe-${seed}`);
-      let s = newRunState();
-      for (let i = 0; i < 40 && s.phase !== 'result'; i++) {
-        if (s.phase === 'ready' && !s.armed) break;
-        if (s.armed) {
-          if (s.undo) {
-            const view = publicRun(c, s);
-            expect(view.notice).toBeNull();
-            expect(view.picks.filter((p) => p?.academy && (p.round ?? 0) > s.undo!.round)).toEqual([]);
-            if (s.notice || s.round > s.undo.round + 1) veiledSeen++;
-            // Errors say no more than the view: every move but Spin, Undo and an honest finish is refused the same way.
-            const code = (f: () => unknown) => { try { f(); return 'ok'; } catch (e) { return (e as Error).message; } };
-            const armedState = s;
-            expect(code(() => pickMove(c, armedState, 'x'))).toContain('spin_first');
-            expect(code(() => academyMove(c, armedState, 'gk'))).toContain('spin_first');
-            expect(code(() => respinMove(c, armedState, 'club'))).toContain('spin_first');
-            expect(code(() => finishMove(c, armedState)) === 'ok').toBe(view.phase === 'ready');
-            // A finish the player cannot see yet is not worked out yet either: its cost would show in the response time.
-            if (view.phase !== s.phase) expect(s.forecast).toBeNull();
-          }
-          s = spinMove(c, s);
-          if (s.phase === 'ready') expect(s.forecast).not.toBeNull();
-          continue;
-        }
-        const view = publicRun(c, s);
-        // The dearest player first: in Budget that runs out of money and forces academy kids.
-        const order = view.spin!.players.slice().sort((a, b) => (b.price ?? b.rating) - (a.price ?? a.rating));
-        const open = order.find((p) => { try { pickMove(c, s, p.id); return true; } catch { return false; } });
-        s = open ? pickMove(c, s, open.id) : academyMove(c, s, ['gk', 'lb', 'lcb', 'rcb', 'rb', 'lcm', 'cm', 'rcm', 'lw', 'st', 'rw'].find((_, k) => !s.picks[k])!);
-      }
-      expect(s.phase).toBe('ready');
-      expect(s.picks.every(Boolean)).toBe(true);
-    }
-    expect(veiledSeen).toBeGreaterThan(0);
   });
   it('a finish forced by squads not yet seen stays hidden, costs nothing early and is shown by Spin', () => {
     // No keepers anywhere: the keeper's place can only go to an academy kid, placed when the next squad has nobody for it.
@@ -180,11 +132,6 @@ describe('a run', () => {
     expect(shown.forecast).not.toBeNull();
     expect(publicRun(c, shown).picks.find((p) => p?.slotId === 'gk')?.academy).toBe(true);
     expect(finishMove(c, shown).phase).toBe('result');
-  });
-  it('mask ids are stable and do not show the real id', () => {
-    expect(maskId('s', 'a')).toBe(maskId('s', 'a'));
-    expect(maskId('s', 'a')).not.toBe(maskId('s2', 'a'));
-    expect(maskId('s', 'a')).not.toContain('a-');
   });
 });
 

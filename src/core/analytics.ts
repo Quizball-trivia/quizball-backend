@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PostHog } from 'posthog-node';
 import { logger } from './logger.js';
 import { sql } from '../db/index.js';
+import { DbOverloadedError } from '../db/admission.js';
 import { DISABLED_ANALYTICS_EVENTS } from './analytics/disabled-events.js';
 import {
   analyticsEventsEnabled,
@@ -32,8 +33,10 @@ let posthogClient: PostHog | null = null;
 //
 // The guard resolves `is_ai` directly from the database (cached in-process with
 // a short TTL), so it works regardless of process restarts/redeploys and does
-// NOT depend on AI ids being registered at creation time. A failed lookup fails
-// OPEN (treat as non-AI) so a flaky DB never silently drops real users' events.
+// NOT depend on AI ids being registered at creation time. An account id that
+// cannot be resolved fails CLOSED (event dropped): a bot must never reach
+// analytics. Rows the caller already loaded (signup, login, /me) warm the cache,
+// so a DB blip does not drop those people's events.
 const AI_LOOKUP_TTL_MS = 5 * 60 * 1000; // 5 min — well within a match lifetime
 // Partner players are Quizball users too: their events are kept, tagged access_type 'partner' with their
 // partner_slug, so dashboards can count them overall and break them out. They never become PostHog persons.
@@ -62,7 +65,46 @@ function pruneAiCache(): void {
   }
 }
 
-/** Resolve whether a distinctId belongs to an AI user. Cached; fails open. */
+const AI_LOOKUP_RETRY_MS = 250;
+const DROP_WARN_INTERVAL_MS = 60_000;
+
+type UserLookupRow = {
+  is_ai: boolean; is_seed?: boolean; is_guest: boolean; partner_slug?: string | null; role?: string | null;
+};
+
+function cacheUserRow(userId: string, row: UserLookupRow): void {
+  if (aiCache.size > 5000) pruneAiCache();
+  const accessType: AccessType = row.partner_slug ? 'partner'
+    : row.role === 'partner_staff' ? 'staff'
+    : row.is_guest === true ? 'guest'
+    : row.is_guest === false ? 'member'
+    : 'unknown';
+  // Seed fillers are synthetic accounts too: never a person.
+  aiCache.set(userId, { isAi: row.is_ai === true || row.is_seed === true, accessType, partnerSlug: row.partner_slug ?? null, expiresAt: Date.now() + AI_LOOKUP_TTL_MS });
+}
+
+function registeredAi(userId: string): boolean {
+  const registered = aiCache.get(userId);
+  return registered?.isAi === true && registered.expiresAt > Date.now();
+}
+
+// A DB outage would otherwise log one line per dropped event.
+let failedSinceWarn = 0;
+let lastDropWarnAt = 0;
+function warnDropped(userId: string, error: Error | undefined): void {
+  failedSinceWarn += 1;
+  const now = Date.now();
+  if (now - lastDropWarnAt < DROP_WARN_INTERVAL_MS) return;
+  logger.warn({ error, userId, failedLookups: failedSinceWarn }, 'AI-user lookup unresolved; events dropped');
+  failedSinceWarn = 0;
+  lastDropWarnAt = now;
+}
+
+/**
+ * Resolve whether a distinctId belongs to an AI user. Cached. An account id that cannot be resolved (the lookup
+ * fails, or no users row, e.g. an insert not committed yet) is retried once, then treated as AI: its event is dropped
+ * rather than risk a bot reaching analytics. Unresolved results are not cached, so the next event looks again.
+ */
 async function isAiUser(userId: string): Promise<boolean> {
   // distinctIds that aren't user UUIDs (e.g. anonymous web-SDK ids) are never AI.
   if (!userId || !isUuid(userId)) return false;
@@ -74,24 +116,32 @@ async function isAiUser(userId: string): Promise<boolean> {
   if (existing) return existing;
 
   const lookup = (async () => {
+    const select = async (): Promise<UserLookupRow | null | Error> => {
+      try {
+        const rows = await sql<UserLookupRow[]>`SELECT is_ai, is_seed, is_guest, partner_slug, role FROM users WHERE id = ${userId}`;
+        return rows[0] ?? null;
+      } catch (error) {
+        return error instanceof Error ? error : new Error(String(error));
+      }
+    };
     try {
-      const rows = await sql<{ is_ai: boolean; is_guest: boolean; partner_slug?: string | null; role?: string }[]>`
-        SELECT is_ai, is_guest, partner_slug, role FROM users WHERE id = ${userId}`;
-      const row = rows[0];
-      const isAi = row?.is_ai === true;
-      if (aiCache.size > 5000) pruneAiCache();
-      const accessType: AccessType = !row ? 'unknown'
-        : row.partner_slug ? 'partner'
-        : row.role === 'partner_staff' ? 'staff'
-        : row.is_guest === true ? 'guest'
-        : row.is_guest === false ? 'member'
-        : 'unknown';
-      aiCache.set(userId, { isAi, accessType, partnerSlug: row?.partner_slug ?? null, expiresAt: Date.now() + AI_LOOKUP_TTL_MS });
-      return isAi;
-    } catch (error) {
-      // Fail open: never drop a real user's event because the DB hiccuped.
-      logger.warn({ error, userId }, 'AI-user lookup failed; treating as non-AI');
-      return false;
+      let row = await select();
+      // An overloaded pool is not helped by a second query.
+      if (row === null || (row instanceof Error && !(row instanceof DbOverloadedError))) {
+        await new Promise((resolve) => setTimeout(resolve, AI_LOOKUP_RETRY_MS));
+        row = await select();
+      }
+      // A row remembered while this lookup ran (a bot registered, a person signing in) wins.
+      const meanwhile = aiCache.get(userId);
+      if (meanwhile && meanwhile.expiresAt > Date.now() && (meanwhile.isAi || row === null || row instanceof Error)) {
+        return meanwhile.isAi;
+      }
+      if (row === null || row instanceof Error) {
+        warnDropped(userId, row ?? undefined);
+        return true;
+      }
+      cacheUserRow(userId, row);
+      return aiCache.get(userId)!.isAi;
     } finally {
       aiLookupInFlight.delete(userId);
     }
@@ -297,9 +347,25 @@ export type AnalyticsUserProfile = {
   country?: string | null;
   favorite_club?: string | null;
   preferred_language?: string | null;
+  is_ai?: boolean;
+  is_seed?: boolean;
+  is_guest?: boolean;
+  partner_slug?: string | null;
+  role?: string | null;
 };
 
+/** A users row the caller already holds answers the AI check without a DB round trip. */
+function rememberUserRow(user: AnalyticsUserProfile): void {
+  if (!isUuid(user.id) || typeof user.is_ai !== 'boolean' || typeof user.is_seed !== 'boolean'
+    || typeof user.is_guest !== 'boolean') return;
+  if (registeredAi(user.id)) return;
+  cacheUserRow(user.id, {
+    is_ai: user.is_ai, is_seed: user.is_seed, is_guest: user.is_guest, partner_slug: user.partner_slug, role: user.role,
+  });
+}
+
 export function identifyUserProfile(user: AnalyticsUserProfile): void {
+  rememberUserRow(user);
   const displayName = user.nickname ?? user.email ?? user.id;
 
   identifyUser(user.id, {
@@ -361,6 +427,8 @@ function identifyDedupKey(userId: string, utcDate: string): string {
 }
 
 export async function maybeIdentifyUserProfile(user: AnalyticsUserProfile): Promise<void> {
+  // Warm even when today's identify is already done: /me is the steadiest proof this account is a person.
+  rememberUserRow(user);
   if (!getPostHogClient()) return;
   const today = new Date().toISOString().slice(0, 10);
 

@@ -18,6 +18,9 @@ vi.mock('posthog-node', () => ({
 // array, rest are interpolated values. We resolve based on the queried user id
 // and count calls so tests can assert when a lookup did/didn't happen.
 const sqlResultByUserId = new Map<string, { is_ai: boolean; is_guest?: boolean }[]>();
+let sqlShouldThrow = false;
+let sqlThrowsLeft = 0;
+let sqlOverloaded = false;
 const sqlCallSpy = vi.fn();
 // When set, the is_ai lookup does NOT resolve until the test calls the captured
 // release fn — lets us hold a capture in-flight while shutdown is requested.
@@ -25,6 +28,13 @@ let sqlGate: { release: () => void } | null = null;
 vi.mock('../../src/db/index.js', () => ({
   sql: (_strings: TemplateStringsArray, ...values: unknown[]) => {
     sqlCallSpy(String(values[0]));
+    if (sqlOverloaded) {
+      return import('../../src/db/admission.js').then((m) => Promise.reject(new m.DbOverloadedError('queue_full')));
+    }
+    if (sqlShouldThrow || sqlThrowsLeft > 0) {
+      sqlThrowsLeft = Math.max(0, sqlThrowsLeft - 1);
+      return Promise.reject(new Error('db down'));
+    }
     const userId = String(values[0]);
     const rows = sqlResultByUserId.get(userId) ?? [];
     if (sqlGate) {
@@ -46,6 +56,9 @@ const AI_USER = '22222222-2222-4222-8222-222222222222';
 let trackEvent: typeof import('../../src/core/analytics.js').trackEvent;
 let identifyUser: typeof import('../../src/core/analytics.js').identifyUser;
 let registerAiUserId: typeof import('../../src/core/analytics.js').registerAiUserId;
+let identifyUserProfile: typeof import('../../src/core/analytics.js').identifyUserProfile;
+let trackAccountCreated: typeof import('../../src/core/analytics.js').trackAccountCreated;
+let maybeIdentifyUserProfile: typeof import('../../src/core/analytics.js').maybeIdentifyUserProfile;
 let shutdownPostHog: typeof import('../../src/core/analytics.js').shutdownPostHog;
 
 beforeEach(async () => {
@@ -56,6 +69,9 @@ beforeEach(async () => {
   shutdownMock.mockClear();
   sqlResultByUserId.clear();
   sqlCallSpy.mockClear();
+  sqlShouldThrow = false;
+  sqlThrowsLeft = 0;
+  sqlOverloaded = false;
   sqlGate = null;
   sqlResultByUserId.set(REAL_USER, [{ is_ai: false, is_guest: false }]);
   sqlResultByUserId.set(AI_USER, [{ is_ai: true }]);
@@ -64,6 +80,9 @@ beforeEach(async () => {
   trackEvent = mod.trackEvent;
   identifyUser = mod.identifyUser;
   registerAiUserId = mod.registerAiUserId;
+  identifyUserProfile = mod.identifyUserProfile;
+  trackAccountCreated = mod.trackAccountCreated;
+  maybeIdentifyUserProfile = mod.maybeIdentifyUserProfile;
   shutdownPostHog = mod.shutdownPostHog;
 });
 
@@ -73,6 +92,8 @@ afterEach(() => {
 
 // trackEvent/identifyUser are fire-and-forget; let the internal async guard settle.
 const flush = () => new Promise((r) => setTimeout(r, 0));
+// Long enough for the one retry after a failed AI lookup.
+const flushRetry = () => new Promise((r) => setTimeout(r, 300));
 
 describe('analytics AI-user suppression', () => {
   it('classifies human guest and member events using the existing cached lookup', async () => {
@@ -91,6 +112,81 @@ describe('analytics AI-user suppression', () => {
     expect(sqlCallSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('drops the event when the AI lookup fails twice, and does not remember the failure', async () => {
+    sqlShouldThrow = true;
+    trackEvent('match_started', REAL_USER);
+    await flushRetry();
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(sqlCallSpy).toHaveBeenCalledTimes(2);
+    sqlShouldThrow = false;
+    trackEvent('match_started', REAL_USER);
+    await flush();
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(captureMock.mock.calls[0][0].properties.access_type).toBe('member');
+  });
+
+  it('captures the event when the retried AI lookup succeeds', async () => {
+    sqlThrowsLeft = 1;
+    trackEvent('match_started', REAL_USER);
+    await flushRetry();
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(captureMock.mock.calls[0][0].properties.access_type).toBe('member');
+  });
+
+  it('an account id with no users row yet is retried once, then dropped (never counted as a person)', async () => {
+    const lateBot = '44444444-4444-4444-8444-444444444444';
+    trackEvent('match_started', lateBot);
+    await flushRetry();
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(sqlCallSpy).toHaveBeenCalledTimes(2);
+    // Its row commits as a bot: still never captured.
+    sqlResultByUserId.set(lateBot, [{ is_ai: true }]);
+    trackEvent('match_started', lateBot);
+    await flush();
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
+  it('a person whose row commits during the retry wait is captured', async () => {
+    const lateUser = '55555555-5555-4555-8555-555555555555';
+    trackEvent('account_created', lateUser);
+    await flush();
+    sqlResultByUserId.set(lateUser, [{ is_ai: false, is_guest: false }]);
+    await flushRetry();
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(captureMock.mock.calls[0][0].properties.access_type).toBe('member');
+  });
+
+  it('a bot registered while its lookup is in flight stays suppressed', async () => {
+    const racingBot = '66666666-6666-4666-8666-666666666666';
+    sqlResultByUserId.set(racingBot, [{ is_ai: false, is_guest: false }]);
+    sqlGate = { release: () => {} };
+    trackEvent('match_started', racingBot);
+    await flush();
+    registerAiUserId(racingBot);
+    sqlGate.release();
+    await flush();
+    expect(captureMock).not.toHaveBeenCalled();
+    trackEvent('match_started', racingBot);
+    await flush();
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
+  it('never reuses an expired member label: a failing refresh drops the event', async () => {
+    trackEvent('match_started', REAL_USER);
+    await flush();
+    expect(captureMock.mock.calls[0][0].properties.access_type).toBe('member');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60 * 1000);
+    try {
+      sqlShouldThrow = true;
+      trackEvent('match_started', REAL_USER);
+      await flushRetry();
+      expect(captureMock).toHaveBeenCalledTimes(1);
+      expect(sqlCallSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('suppresses events for AI (is_ai=true) users', async () => {
     trackEvent('match_started', AI_USER, { mode: 'possession' });
     await flush();
@@ -103,6 +199,94 @@ describe('analytics AI-user suppression', () => {
     await flush();
     expect(identifyMock).toHaveBeenCalledTimes(1);
     expect(identifyMock.mock.calls[0][0].distinctId).toBe(REAL_USER);
+  });
+
+  it('fails CLOSED: a bot event never reaches PostHog when the lookup keeps failing', async () => {
+    sqlShouldThrow = true;
+    trackEvent('match_started', AI_USER);
+    await flushRetry();
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
+  it('account_created survives a DB outage: the freshly inserted row answers the check', async () => {
+    sqlShouldThrow = true;
+    trackAccountCreated({ id: REAL_USER, email: 'real@example.com', is_ai: false, is_seed: false, is_guest: false, partner_slug: null, role: 'user' }, 'google');
+    await flush();
+    expect(sqlCallSpy).not.toHaveBeenCalled();
+    expect(captureMock).toHaveBeenCalledWith(expect.objectContaining({
+      distinctId: REAL_USER,
+      event: 'account_created',
+      properties: expect.objectContaining({ access_type: 'member' }),
+    }));
+  });
+
+  it('a bot row handed to identify stays suppressed, with no DB lookup', async () => {
+    const freshAi = '44444444-4444-4444-8444-444444444444';
+    identifyUserProfile({ id: freshAi, nickname: 'bot', is_ai: true, is_seed: false, is_guest: false });
+    trackEvent('match_started', freshAi);
+    await flush();
+    expect(identifyMock).not.toHaveBeenCalled();
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(sqlCallSpy).not.toHaveBeenCalled();
+  });
+
+  it('seed filler accounts are suppressed like bots', async () => {
+    const seed = '66666666-6666-4666-8666-666666666666';
+    sqlResultByUserId.set(seed, [{ is_ai: false, is_seed: true, is_guest: false } as never]);
+    trackEvent('match_started', seed);
+    identifyUser(seed, { name: 'seed' });
+    await flush();
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(identifyMock).not.toHaveBeenCalled();
+  });
+
+  it('a person who signs in while their failing lookup waits to retry keeps the event', async () => {
+    sqlShouldThrow = true;
+    trackEvent('match_started', REAL_USER);
+    await flush();
+    identifyUserProfile({ id: REAL_USER, nickname: 'real', is_ai: false, is_seed: false, is_guest: false });
+    await flushRetry();
+    const events = captureMock.mock.calls.map((c) => c[0].event);
+    expect(events).toContain('match_started');
+  });
+
+  it('a daily-deduped /me still re-warms the cache, so a later DB outage keeps the person', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-06T12:00:00.000Z'), toFake: ['Date'] });
+    try {
+      const row = { id: REAL_USER, nickname: 'real', is_ai: false, is_seed: false, is_guest: false };
+      await maybeIdentifyUserProfile(row);
+      vi.setSystemTime(Date.now() + 6 * 60 * 1000);
+      await maybeIdentifyUserProfile(row);
+      expect(identifyMock).toHaveBeenCalledTimes(1);
+      sqlShouldThrow = true;
+      captureMock.mockClear();
+      trackEvent('match_started', REAL_USER);
+      await flush();
+      expect(captureMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an overloaded DB is not queried a second time; the event is dropped', async () => {
+    sqlOverloaded = true;
+    trackEvent('match_started', REAL_USER);
+    await flushRetry();
+    expect(sqlCallSpy).toHaveBeenCalledTimes(1);
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
+  it('an outage logs one summary line, not one per dropped event', async () => {
+    const { logger } = await import('../../src/core/logger.js');
+    vi.mocked(logger.warn).mockClear();
+    sqlShouldThrow = true;
+    trackEvent('match_started', REAL_USER);
+    trackEvent('match_started', '55555555-5555-4555-8555-555555555555');
+    await flushRetry();
+    trackEvent('match_started', REAL_USER);
+    await flushRetry();
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledTimes(1);
   });
 
   it('registerAiUserId warms the cache so a later event is suppressed with no DB row', async () => {

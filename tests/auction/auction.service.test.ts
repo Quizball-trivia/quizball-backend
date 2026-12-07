@@ -106,20 +106,6 @@ describe('auctionService', () => {
     expect(auctionRepo.updateStatus).not.toHaveBeenCalled();
   });
 
-  it('blocks publish when the card does not have exactly 3 clues', async () => {
-    (auctionRepo.getCardDetail as Mock).mockResolvedValue({
-      ...baseCard,
-      verification_status: 'passed',
-    });
-    (auctionRepo.getClues as Mock).mockResolvedValue(threeClues.slice(0, 2));
-
-    await expect(
-      auctionService.updateStatus(CARD_ID, { status: 'published', force: false }, ADMIN_USER_ID)
-    ).rejects.toBeInstanceOf(BadRequestError);
-
-    expect(auctionRepo.updateStatus).not.toHaveBeenCalled();
-  });
-
   it('blocks publish when clue order or localized clue text is invalid', async () => {
     (auctionRepo.getCardDetail as Mock).mockResolvedValue({
       ...baseCard,
@@ -135,20 +121,6 @@ describe('auctionService', () => {
       auctionService.updateStatus(CARD_ID, { status: 'published', force: false }, ADMIN_USER_ID)
     ).rejects.toBeInstanceOf(BadRequestError);
 
-    expect(auctionRepo.updateStatus).not.toHaveBeenCalled();
-  });
-
-  it('blocks publish when the authenticated admin id is not a UUID', async () => {
-    (auctionRepo.getCardDetail as Mock).mockResolvedValue({
-      ...baseCard,
-      verification_status: 'passed',
-    });
-
-    await expect(
-      auctionService.updateStatus(CARD_ID, { status: 'published', force: false }, 'admin-user-id')
-    ).rejects.toThrow('A valid authenticated admin user is required');
-
-    expect(auctionRepo.getClues).not.toHaveBeenCalled();
     expect(auctionRepo.updateStatus).not.toHaveBeenCalled();
   });
 

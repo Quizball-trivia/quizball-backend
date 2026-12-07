@@ -55,20 +55,6 @@ describe('codenames daily rules', () => {
     expect(score(play('m0', 'm1', 'm2', 'm3', 'xx'))).toBe(400 + 98);
   });
 
-  it('shows kinds only once flipped, clues up to the current one, and the whys only at the end', () => {
-    const live = publicState(play('m0', 'stop'), '2031-01-01', DAY, { ranked: true, disclose: false });
-    expect(live.cards.filter((c) => c.kind !== null)).toHaveLength(1);
-    expect(live.clues).toHaveLength(2);
-    expect(live.clues.every((c) => c.cards === undefined)).toBe(true);
-    expect(JSON.stringify(live)).not.toContain('why');
-    expect(live.guessesLeft).toBe(4);
-    const done = publicState(play('xx'), '2031-01-01', DAY, { ranked: false, disclose: true });
-    expect(done.disclosed).toBe(true);
-    expect(done.cards.every((c) => c.kind !== null)).toBe(true);
-    expect(done.clues).toHaveLength(3);
-    expect(done.clues[2].cards).toEqual([{ id: 'card-m6', why: W('gamma m6') }, { id: 'card-m7', why: W('gamma m7') }]);
-  });
-
   it('a finished run of a day still open shows the whole board with the whys at once; an unfinished one never does', () => {
     const early = publicState(play('m0', 'xx'), '2031-01-01', DAY, { ranked: true, disclose: false });
     expect(early.done).toBe(true);

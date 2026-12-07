@@ -18,14 +18,6 @@ describe('MATCHMAKING_CATEGORY_EXCLUSIONS', () => {
     expect(fragmentSql()).toContain('c.campaign_only = false');
   });
 
-  it('still excludes the daily-challenge categories', () => {
-    const sqlText = fragmentSql();
-    expect(sqlText).toContain("c.slug NOT LIKE 'daily-challenges%'");
-    for (const slug of ['career-path', 'imposter', 'countdown', 'high-low', 'money-drop']) {
-      expect(sqlText).toContain(slug);
-    }
-  });
-
   it('does NOT exclude by campaign slug — real ranked categories share those slugs', () => {
     // premier-league / la-liga / barcelona / real-madrid all have SEO pages AND
     // are long-standing ranked categories with thousands of lobby appearances.

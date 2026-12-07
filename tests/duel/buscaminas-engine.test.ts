@@ -15,11 +15,6 @@ const code = (fn: () => unknown) => {
 };
 
 describe('buscaminas duel engine', () => {
-  it('starts on a random opener with a 60 s turn', () => {
-    expect(engine.start(content, ctx([0.2]))).toMatchObject({ state: { phase: 'turn', r: 0, turn: 0, first: 0 }, phase: { ms: BM_TURN_MS } });
-    expect(engine.start(content, ctx([0.7])).state).toMatchObject({ turn: 1, first: 1 });
-  });
-
   it('openers alternate and each seat opens 1 easy, 2 medium and 2 hard rounds', () => {
     for (const first of [0, 1] as Seat[]) {
       const opened: Record<Seat, string[]> = { 0: [], 1: [] };

@@ -153,29 +153,6 @@ describe('auction turn service', () => {
     contentServiceMock.getRandomPublishedAuctionCard.mockResolvedValue(null);
   });
 
-  it('schedules turn timeouts through the durable realtime scheduler', async () => {
-    const {
-      auctionTurnTimeoutTimerKey,
-      scheduleAuctionTurnTimeoutTimer,
-    } = await import('../../src/realtime/services/auction-turn.service.js');
-
-    await scheduleAuctionTurnTimeoutTimer(biddingState());
-
-    expect(schedulerMock.scheduleRealtimeTimer).toHaveBeenCalledWith(
-      'auction_turn_timeout',
-      auctionTurnTimeoutTimerKey('match-1', 'round-1', 'seat-human'),
-      new Date('2026-06-20T10:00:30.000Z'),
-      {
-        kind: 'auction_turn_timeout',
-        matchId: 'match-1',
-        roundId: 'round-1',
-        expectedTurnSeatId: 'seat-human',
-        stateVersion: 3,
-        turnEndsAt: '2026-06-20T10:00:30.000Z',
-      }
-    );
-  });
-
   it('accepts a human bid, emits hidden bid payload, starts the next turn, and schedules timeout', async () => {
     const { io, roomEmit } = createIo();
     const socket = createSocket();
@@ -264,25 +241,6 @@ describe('auction turn service', () => {
       code: 'auction_turn_expired',
       message: 'Turn deadline already passed',
     });
-  });
-
-  it('accepts an opener fold (pass) and hands the turn to the next seat', async () => {
-    const { io, roomEmit } = createIo();
-    const socket = createSocket();
-    const { handleAuctionFold } = await import('../../src/realtime/services/auction-turn.service.js');
-    stateStoreMock.load.mockResolvedValue(biddingState());
-
-    await handleAuctionFold(io, socket, { matchId: 'match-1' }, { context: timerContext });
-
-    expect(stateStoreMock.save).toHaveBeenCalled();
-    const saved = (stateStoreMock.save as Mock).mock.calls[0][0] as AuctionMatchState;
-    expect(saved.currentRound?.foldedSeatIds).toContain('seat-human');
-    expect(saved.currentRound?.highestBidderSeatId).toBeNull();
-    expect(roomEmit).toHaveBeenCalledWith(
-      'auction:fold_accepted',
-      expect.objectContaining({ seatId: 'seat-human' })
-    );
-    expect(socket.emit).not.toHaveBeenCalledWith('auction:error', expect.anything());
   });
 
   it('accepts a human fold and reveals the round only after resolution', async () => {

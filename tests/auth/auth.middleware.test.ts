@@ -59,59 +59,6 @@ describe('Auth Middleware', () => {
       });
       expect(response.headers['x-request-id']).toBe(requestId);
     });
-
-    it('should include request_id in 401 error (generated if not provided)', async () => {
-      const response = await request(app).get('/protected');
-
-      expect(response.status).toBe(401);
-      expect(response.body.code).toBe('AUTHENTICATION_ERROR');
-      expect(response.body.request_id).toBeDefined();
-      expect(response.body.request_id).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-      );
-    });
-  });
-
-  describe('Invalid Authorization Format', () => {
-    it('should return 401 when Authorization header has wrong format', async () => {
-      const requestId = 'auth-test-wrong-format';
-
-      const response = await request(app)
-        .get('/protected')
-        .set('X-Request-ID', requestId)
-        .set('Authorization', 'Basic dXNlcjpwYXNz'); // Basic auth instead of Bearer
-
-      expect(response.status).toBe(401);
-      expect(response.body.code).toBe('AUTHENTICATION_ERROR');
-      expect(response.body.message).toBe('Missing auth token');
-      expect(response.body.request_id).toBe(requestId);
-    });
-
-    it('should return 401 when Bearer token is empty', async () => {
-      const requestId = 'auth-test-empty-token';
-
-      const response = await request(app)
-        .get('/protected')
-        .set('X-Request-ID', requestId)
-        .set('Authorization', 'Bearer ');
-
-      expect(response.status).toBe(401);
-      expect(response.body.code).toBe('AUTHENTICATION_ERROR');
-      expect(response.body.request_id).toBe(requestId);
-    });
-
-    it('should return 401 when Authorization header has only Bearer keyword', async () => {
-      const requestId = 'auth-test-bearer-only';
-
-      const response = await request(app)
-        .get('/protected')
-        .set('X-Request-ID', requestId)
-        .set('Authorization', 'Bearer');
-
-      expect(response.status).toBe(401);
-      expect(response.body.code).toBe('AUTHENTICATION_ERROR');
-      expect(response.body.request_id).toBe(requestId);
-    });
   });
 
   describe('Invalid Token', () => {

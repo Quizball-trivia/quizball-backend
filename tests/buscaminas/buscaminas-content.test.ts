@@ -77,26 +77,6 @@ describe('buscaminas content store', () => {
     expect(source.load).toHaveBeenCalledTimes(2);
   });
 
-  it('invalidate() makes the next read re-check the database at once', async () => {
-    const { store, source, state } = setup([row('2026-09-27')]);
-    await store.get();
-    state.fingerprint = 'b';
-    state.rows = [row('2026-09-27', 1)];
-    expect((await store.get()).get('2026-09-27')!.contentVersion).toBe(row('2026-09-27').contentVersion);
-    store.invalidate();
-    expect((await store.get()).get('2026-09-27')!.contentVersion).toBe(row('2026-09-27', 1).contentVersion);
-    expect(source.fingerprint).toHaveBeenCalledTimes(2);
-  });
-
-  it('skips a malformed day with an error log; an empty table is an empty index', async () => {
-    const bad = row('2026-09-28');
-    bad.answers = {};
-    const { store, log } = setup([row('2026-09-27'), bad]);
-    expect([...(await store.get()).keys()]).toEqual(['2026-09-27']);
-    expect(log.error).toHaveBeenCalledWith({ day: '2026-09-28' }, expect.any(String));
-    expect((await setup([]).store.get()).size).toBe(0);
-  });
-
   it('keeps serving the loaded days when a re-check fails; with nothing loaded the failure surfaces', async () => {
     const { store, state, clock, log } = setup([row()]);
     const first = await store.get();

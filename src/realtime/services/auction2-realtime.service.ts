@@ -279,8 +279,8 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
       if (current.phase !== 'bidding' || !lot || lot.lotId !== payload.lotId || lot.clockEndsAt !== payload.clockEndsAt) {
         return skipAuction2(null);
       }
-      // The scheduler can pair an old firing with a newer payload: the lot closes on its deadline, never before.
-      if (lot.clockEndsAt && context.now().getTime() < Date.parse(lot.clockEndsAt)) return skipAuction2(null);
+      // The scheduler can pair an old firing with a newer payload: the lot closes once bids are no longer taken, never before.
+      if (lot.clockEndsAt && context.now().getTime() < Date.parse(lot.clockEndsAt) + BID_GRACE_MS) return skipAuction2(null);
       return saveAuction2(applyClockExpiry(current, context), (saved) => ({ before: current, saved }));
     },
     { now: context.now, onMissingState: () => null }

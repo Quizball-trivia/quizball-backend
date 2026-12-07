@@ -65,13 +65,18 @@ export async function activateBatch(sql: SqlLike, batch: string): Promise<number
     if (n > 0) throw new Error(`${n} bot(s) of ${batch} are neither staged nor persistent; refusing.`);
     // The unique index compares lower(nickname) only: a player who later took a staged name spelled with a decomposed
     // accent would go live next to a visually identical bot.
+    // The LIMIT stays outside the join: inside it, the planner expected an early hit and chose a nested loop that
+    // normalized every user once per bot (60 s for 1,700 bots against staging's 20k users; a clean batch has no hit).
     const clashes = await tx<{ bot: string; other: string }[]>`
-      SELECT b.nickname AS bot, o.nickname AS other FROM users b
-      JOIN users o ON o.id <> b.id AND o.id <> ALL(${ids}::uuid[])
-        AND lower(normalize(o.nickname, NFC)) = lower(normalize(b.nickname, NFC))
-        AND (o.is_ai = false OR o.ai_kind IN ('persistent', 'staged'))
-        AND o.is_deleted = false AND o.deleted_at IS NULL AND o.pending_deletion_at IS NULL
-      WHERE b.id = ANY(${ids}::uuid[]) LIMIT 20`;
+      WITH bot AS MATERIALIZED (
+        SELECT id, nickname, lower(normalize(nickname, NFC)) AS k FROM users WHERE id = ANY(${ids}::uuid[])),
+      clash AS MATERIALIZED (
+        SELECT b.nickname AS bot, o.nickname AS other FROM bot b
+        JOIN users o ON lower(normalize(o.nickname, NFC)) = b.k
+        WHERE (o.is_ai = false OR o.ai_kind IN ('persistent', 'staged'))
+          AND o.is_deleted = false AND o.deleted_at IS NULL AND o.pending_deletion_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM bot x WHERE x.id = o.id))
+      SELECT bot, other FROM clash LIMIT 20`;
     if (clashes.length > 0) {
       throw new Error(`Nickname(s) of ${batch} now look identical to other accounts: ${clashes.map((c) => `${c.bot} ~ ${c.other}`).join(', ')}; rename the bot(s) first.`);
     }
@@ -149,6 +154,8 @@ export async function rollbackBatch(sql: SqlLike, receipt: LocaleReceipt): Promi
   return (await sql.begin(async (rawTx) => {
     const tx = rawTx as unknown as Tx;
     const ids = receipt.userIds;
+    // Waiting on a row someone else holds means the batch is in use: fail fast rather than hold the locks taken so far.
+    await tx.unsafe(`SET LOCAL lock_timeout = '10s'`);
     // The batch marker is shared by every member, so only the whole batch may go: a partial receipt would clear it
     // for the bots left behind.
     // Road to Goal starts lock a commitment, then the user; take the batch's commitments first in that same order.
@@ -181,6 +188,9 @@ export async function rollbackBatch(sql: SqlLike, receipt: LocaleReceipt): Promi
     }
     const matchIds = (await tx<{ id: string }[]>`
       SELECT DISTINCT match_id AS id FROM match_players WHERE user_id = ANY(${ids}::uuid[])`).map((r) => r.id);
+    // The pooler drops the connection's startup timeout, so the role's default applies, and deleting a burned-in batch
+    // runs past it: each deleted user is checked against every table referencing users, several of them unindexed.
+    await tx.unsafe(`SET LOCAL statement_timeout = '30min'`);
     if (matchIds.length > 0) {
       await tx`DELETE FROM user_xp_events WHERE source_type = 'match_result' AND source_key = ANY(${matchIds})`;
       await tx`DELETE FROM matches WHERE id = ANY(${matchIds}::uuid[])`;

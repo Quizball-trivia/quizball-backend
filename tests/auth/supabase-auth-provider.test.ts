@@ -91,7 +91,7 @@ describe('SupabaseAuthProvider introspection cache', () => {
     expect(second.subject).toBe('user-after-failure');
   });
 
-  it.each([408, 429, 500])('does not turn an upstream %s into a lost login or cache it', async status => {
+  it.each([408, 429, 500, 502, 503])('does not turn an upstream %s into a lost login or cache it', async status => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValueOnce(new Response('{}', { status })).mockResolvedValueOnce(userResponse('recovered'));
     const provider = await createProvider();

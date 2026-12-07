@@ -135,6 +135,9 @@ export const swapShowQuestionBodySchema = z.object({ index: z.number().int().min
 export type SwapShowQuestionBody = z.infer<typeof swapShowQuestionBodySchema>;
 
 export const approveShowPackBodySchema = z.object({ seen: z.string().datetime() });
+/** The Monday the page showed (YYYY-MM-DD): a stale page can't send another week's reminder. */
+export const sendShowEmailBodySchema = z.object({ eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+export type SendShowEmailBody = z.infer<typeof sendShowEmailBodySchema>;
 export type ApproveShowPackBody = z.infer<typeof approveShowPackBodySchema>;
 
 /** Trimmed text between `min` and `max` characters, counted as the database counts them (an emoji is one, not two). */

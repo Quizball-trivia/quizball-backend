@@ -13,6 +13,7 @@ import type {
   ComedianReactionBody,
   ReplanGameChangeBody,
   ApproveShowPackBody,
+  SendShowEmailBody,
   BriefParam,
   CreateAskBody,
   CreateEventBody,
@@ -176,6 +177,15 @@ export const harnessController = {
   },
   async newShowPack(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.newShowPack((req.validated.params as IdParam).id, userId(req)));
+  },
+  async showEmailState(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.showEmailState(userId(req)));
+  },
+  async testShowEmail(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.testShowEmail(userId(req)));
+  },
+  async sendShowEmail(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.sendShowEmail((req.validated.body as SendShowEmailBody).eventDate, userId(req)));
   },
   async approveShowPack(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.approveShowPack((req.validated.params as IdParam).id, (req.validated.body as ApproveShowPackBody).seen, userId(req)));

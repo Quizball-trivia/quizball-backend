@@ -110,6 +110,14 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  // Auction 2.0 cutover switch. Off: the auction queue starts the legacy
+  // 3-seat match. On: it seats four and starts the open-clock auction with the
+  // simulated league. Read at match start only, so matches already running
+  // finish in the mode they started in.
+  AUCTION_V2_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   // Maximum durable realtime timers handled concurrently by each replica.
   // Keep the default conservative for small/local pools; large synchronized
   // gameplay starts can raise this explicitly after sizing the DB bulkhead.

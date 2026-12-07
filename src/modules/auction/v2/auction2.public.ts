@@ -1,0 +1,266 @@
+import { POSITION_GROUPS } from '../auction.constants.js';
+import { getEmptySlots } from '../auction-rules.js';
+import type { AuctionFootballer, AuctionPlayer, AuctionTactic, FormationName, PositionGroup } from '../auction.types.js';
+import {
+  AUCTION2_BID_CLOCK_MS,
+  AUCTION2_BID_STEP,
+  AUCTION2_MIN_PLAYER_COST,
+  AUCTION2_FORMATION,
+  AUCTION2_TOURNAMENT_TIMELINE,
+} from './auction2.constants.js';
+import { maxBidFor, minBidFor } from './auction2.rules.js';
+import type {
+  Auction2LotResolution,
+  Auction2LotState,
+  Auction2MatchCategory,
+  Auction2MatchState,
+  Auction2Penalty,
+  Auction2Phase,
+  Auction2Tournament,
+} from './auction2.types.js';
+
+/**
+ * What a client may see. Two rules decide everything here:
+ *
+ *  1. A footballer's rating is hidden until he is SOLD. During bidding, and
+ *     for a lot that went unsold (the card comes back later), the client gets
+ *     the name and face only.
+ *  2. A client must never be able to tell a bot seat from a human one:
+ *     `isBot` and `botProfile` never leave the server.
+ */
+
+export interface PublicAuction2Footballer {
+  id: string;
+  name: string;
+  positionGroup: PositionGroup;
+  imageUrl: string | null;
+  currentClub: string | null;
+  nationality: string | null;
+  league: string | null;
+  /** Which version of the player the card is: at his peak, or as he is today. Null for legacy categories. */
+  version: 'prime' | 'today' | null;
+  /** Present only once the player is sold. */
+  rating?: number;
+  /** Squad slot filled for free because the category ran out of players. */
+  academy?: boolean;
+}
+
+export interface PublicAuction2Seat {
+  seatId: string;
+  userId: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  avatarCustomization: unknown | null;
+  tier: string | null;
+  rp: number | null;
+  budget: number;
+  /** The most this seat can bid on one player right now (budget minus the reserve for its other empty slots). */
+  maxBid: number;
+  emptySlots: number;
+  forfeited: boolean;
+  /** The shape this manager is buying for, and how many of each position it needs. */
+  formation: FormationName;
+  required: Record<PositionGroup, number>;
+  /** Hidden until the league starts, so nobody can pick against a rival's choice. */
+  tactic: AuctionTactic | null;
+  tacticReady: boolean;
+  squad: Record<PositionGroup, PublicAuction2Footballer[]>;
+  /** What the seat paid per footballer id. */
+  paid: Record<string, number>;
+}
+
+export interface PublicAuction2Lot {
+  lotId: string;
+  lotIndex: number;
+  positionGroup: PositionGroup;
+  footballer: PublicAuction2Footballer;
+  eligibleSeatIds: string[];
+  outSeatIds: string[];
+  bids: { seatId: string; amount: number }[];
+  highestBidderSeatId: string | null;
+  highestBid: number;
+  /** The lowest bid the lot accepts right now. */
+  minBid: number;
+  clockEndsAt: string | null;
+  resolution: Auction2LotResolution | null;
+  winnerSeatId: string | null;
+  winningBid: number;
+  penalties: Auction2Penalty[];
+}
+
+export interface PublicAuction2Ranking {
+  seatId: string;
+  userId: string | null;
+  displayName: string;
+  rank: number;
+  leaguePosition: number;
+  points: number;
+  teamOverall: number;
+  budgetRemaining: number;
+  forfeited: boolean;
+}
+
+export interface PublicAuction2MatchState {
+  matchId: string;
+  version: number;
+  phase: Auction2Phase;
+  formation: FormationName;
+  required: Record<PositionGroup, number>;
+  category: Auction2MatchCategory | null;
+  rules: {
+    minBid: number;
+    bidStep: number;
+    bidClockMs: number;
+  };
+  seats: PublicAuction2Seat[];
+  currentLot: PublicAuction2Lot | null;
+  lotsPlayed: number;
+  /** Players still to be signed across the table. */
+  lotsRemaining: number;
+  /** While `phase` is 'created': when the first lot opens. */
+  firstLotAt: string | null;
+  /** While `phase` is 'tactics': when the league starts regardless. */
+  tacticsEndsAt: string | null;
+  tournament: Auction2Tournament | null;
+  tournamentStartedAt: string | null;
+  tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE;
+  rankings: PublicAuction2Ranking[] | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function isAcademy(footballer: AuctionFootballer): boolean {
+  return footballer.id.startsWith('academy-');
+}
+
+export function toPublicAuction2Footballer(
+  footballer: AuctionFootballer,
+  options: { revealRating: boolean }
+): PublicAuction2Footballer {
+  return {
+    id: footballer.id,
+    name: footballer.name,
+    positionGroup: footballer.positionGroup,
+    imageUrl: footballer.imageUrl ?? null,
+    currentClub: footballer.currentClub ?? null,
+    nationality: footballer.nationality ?? null,
+    league: footballer.league ?? null,
+    version: footballer.version ?? null,
+    ...(options.revealRating && footballer.rating !== undefined ? { rating: footballer.rating } : {}),
+    ...(isAcademy(footballer) ? { academy: true } : {}),
+  };
+}
+
+function paidBySeat(state: Auction2MatchState): Map<string, Record<string, number>> {
+  const paid = new Map<string, Record<string, number>>();
+  const lots = state.currentLot ? [...state.completedLots, state.currentLot] : state.completedLots;
+  for (const lot of lots) {
+    if (!lot.winnerSeatId || lot.resolution === 'unsold' || lot.resolution === null) continue;
+    const entry = paid.get(lot.winnerSeatId) ?? {};
+    entry[lot.footballer.id] = lot.winningBid;
+    paid.set(lot.winnerSeatId, entry);
+  }
+  return paid;
+}
+
+function toPublicSeat(
+  seat: AuctionPlayer,
+  paid: Record<string, number>,
+  hideBotIds: boolean,
+  showTactic: boolean,
+  showFormation: boolean
+): PublicAuction2Seat {
+  // Before the first lot every seat reads as the default shape: a bot has chosen from the start, and that must not show.
+  const formation = showFormation ? seat.team.formation : AUCTION2_FORMATION;
+  return {
+    seatId: seat.seatId,
+    userId: hideBotIds && seat.isBot ? null : seat.userId ?? null,
+    displayName: seat.displayName,
+    avatarUrl: seat.avatarUrl ?? null,
+    avatarCustomization: seat.avatarCustomization ?? null,
+    tier: seat.tier ?? null,
+    rp: seat.rp ?? null,
+    budget: seat.budget,
+    maxBid: maxBidFor(seat),
+    emptySlots: getEmptySlots(seat.team),
+    forfeited: Boolean(seat.forfeited),
+    formation: formation.name,
+    required: { ...formation.required },
+    tactic: showTactic ? seat.tactic ?? 'balanced' : null,
+    // A bot is 'ready' from the start; showing that would mark it out, so readiness is only told once it no longer matters.
+    tacticReady: showTactic,
+    squad: {
+      GK: seat.team.slots.GK.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
+      DEF: seat.team.slots.DEF.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
+      MID: seat.team.slots.MID.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
+      FWD: seat.team.slots.FWD.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
+    },
+    paid,
+  };
+}
+
+function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
+  const sold = lot.resolution === 'sold' || lot.resolution === 'assigned';
+  return {
+    lotId: lot.lotId,
+    lotIndex: lot.lotIndex,
+    positionGroup: lot.positionGroup,
+    footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold }),
+    eligibleSeatIds: [...lot.eligibleSeatIds],
+    outSeatIds: [...lot.outSeatIds],
+    bids: lot.bids.map((bid) => ({ seatId: bid.seatId, amount: bid.amount })),
+    highestBidderSeatId: lot.highestBidderSeatId,
+    highestBid: lot.highestBid,
+    minBid: minBidFor(lot),
+    clockEndsAt: lot.clockEndsAt,
+    resolution: lot.resolution,
+    winnerSeatId: lot.winnerSeatId,
+    winningBid: lot.winningBid,
+    penalties: lot.penalties.map((penalty) => ({ ...penalty })),
+  };
+}
+
+export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuction2MatchState {
+  // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
+  const hideBotIds = state.origin === 'practice';
+  const paid = paidBySeat(state);
+  const required = state.seats[0]?.team.formation.required ?? { GK: 0, DEF: 0, MID: 0, FWD: 0 };
+  return {
+    matchId: state.matchId,
+    version: state.version,
+    phase: state.phase,
+    formation: state.formation,
+    required: { ...required },
+    category: state.category ?? null,
+    rules: {
+      minBid: AUCTION2_MIN_PLAYER_COST,
+      bidStep: AUCTION2_BID_STEP,
+      bidClockMs: AUCTION2_BID_CLOCK_MS,
+    },
+    seats: state.seats.map((seat) => toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created')),
+    currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
+    lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
+    lotsRemaining: state.seats
+      .filter((seat) => !seat.forfeited)
+      .reduce((sum, seat) => sum + POSITION_GROUPS.reduce((empty, position) => (
+        empty + Math.max(0, seat.team.formation.required[position] - seat.team.slots[position].length)
+      ), 0), 0),
+    firstLotAt: state.firstLotAt ?? null,
+    tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,
+    tournament: state.tournament,
+    tournamentStartedAt: state.tournamentStartedAt ?? null,
+    tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,
+    rankings: state.rankings
+      ? state.rankings.map(({ isBot, userId, ...rest }) => ({
+          ...rest,
+          userId: hideBotIds && isBot ? null : userId ?? null,
+        }))
+      : null,
+    createdAt: state.createdAt,
+    updatedAt: state.updatedAt,
+  };
+}
+
+export function findAuction2SeatByUserId(state: Auction2MatchState, userId: string): AuctionPlayer | null {
+  return state.seats.find((seat) => !seat.isBot && seat.userId === userId) ?? null;
+}

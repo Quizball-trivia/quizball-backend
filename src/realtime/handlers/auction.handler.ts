@@ -10,7 +10,22 @@ import {
   auctionStartAiMatchSchema,
   auctionPracticeBotStartSchema,
   auctionUiReadySchema,
+  auction2BidSchema,
+  auction2FormationSchema,
+  auction2TacticSchema,
+  auction2LotActionSchema,
+  auction2MatchRefSchema,
+  auction2SyncSchema,
 } from '../schemas/auction.schemas.js';
+import {
+  handleAuction2Bid,
+  handleAuction2Forfeit,
+  handleAuction2Out,
+  handleAuction2Sync,
+  syncAuction2Socket,
+  handleAuction2Formation,
+  handleAuction2Tactic,
+} from '../services/auction2-realtime.service.js';
 import { handleAuctionForfeit, handleAuctionRejoin } from '../services/auction-disconnect.service.js';
 import { auctionMatchmakingService } from '../services/auction-matchmaking.service.js';
 import { auctionRealtimeService } from '../services/auction-realtime.service.js';
@@ -32,6 +47,45 @@ function emitCapabilityError(socket: QuizballSocket, error: unknown): boolean {
 }
 
 export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSocket): void {
+  // ── Auction 2.0 ────────────────────────────────────────────────────────────
+  // Not gated on the cutover flag: a match that started before the flag was
+  // turned off must still be playable to its end. The services reject anyone
+  // who is not seated in the match they name.
+  const invalid = (event: string, error: { flatten: () => unknown }) => {
+    logger.warn({ errors: error.flatten(), userId: socket.data.user?.id }, `Invalid ${event} payload`);
+    socket.emit('auction2:error', { code: 'VALIDATION_ERROR', message: 'Invalid auction payload' });
+  };
+  socket.on('auction2:bid', async (payload) => {
+    const parsed = auction2BidSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:bid', parsed.error);
+    await handleAuction2Bid(io, socket, parsed.data);
+  });
+  socket.on('auction2:out', async (payload) => {
+    const parsed = auction2LotActionSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:out', parsed.error);
+    await handleAuction2Out(io, socket, parsed.data);
+  });
+  socket.on('auction2:formation', async (payload) => {
+    const parsed = auction2FormationSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:formation', parsed.error);
+    await handleAuction2Formation(io, socket, parsed.data);
+  });
+  socket.on('auction2:tactic', async (payload) => {
+    const parsed = auction2TacticSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:tactic', parsed.error);
+    await handleAuction2Tactic(io, socket, parsed.data);
+  });
+  socket.on('auction2:sync', async (payload) => {
+    const parsed = auction2SyncSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:sync', parsed.error);
+    await handleAuction2Sync(io, socket, parsed.data.matchId);
+  });
+  socket.on('auction2:forfeit', async (payload) => {
+    const parsed = auction2MatchRefSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:forfeit', parsed.error);
+    await handleAuction2Forfeit(io, socket, parsed.data.matchId);
+  });
+
   socket.on('auction:start_ai_match', async (payload) => {
     if (!config.AUCTION_ENABLED) {
       socket.emit('auction:error', { code: 'AUCTION_DISABLED', message: 'Auction is temporarily unavailable' });
@@ -241,6 +295,9 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     }
 
     try {
+      // The "still in an auction" banner does not know which mode the match is: an Auction 2.0
+      // table answers on its own events.
+      if (await syncAuction2Socket(io, socket, parsed.data.matchId).catch(() => false)) return;
       const rejoined = await handleAuctionRejoin(io, socket, parsed.data.matchId);
       if (!rejoined) {
         // Match gone / finished / seat already forfeited (grace expired before

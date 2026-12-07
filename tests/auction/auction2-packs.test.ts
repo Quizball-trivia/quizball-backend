@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
+import {
+  AUCTION2_PACK_MINIMUM, buildPackPool, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
+  type Auction2PackCardRow,
+} from '../../src/modules/auction/v2/auction2.packs.js';
+
+function row(id: string, position: PositionGroup | null, prime: number | null, today: number | null = null): Auction2PackCardRow {
+  return {
+    footballPlayerId: id, name: `Player ${id}`, imageUrl: `https://img/${id}.jpg`, nationality: 'Georgia',
+    currentClub: 'Dinamo', positionGroup: position, primeRating: prime, todayRating: today, todayCard: true,
+  };
+}
+
+function fullPack(): Auction2PackCardRow[] {
+  const rows: Auction2PackCardRow[] = [];
+  for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+    for (let i = 0; i < AUCTION2_PACK_MINIMUM[position]; i++) rows.push(row(`${position}-${i}`, position, 97 - i, 80 - i));
+  }
+  return rows;
+}
+
+describe('auction 2.0 packs', () => {
+  it('plays a card at the rating the pack asks for', () => {
+    const legend = row('legend', 'MID', 97, null);
+    const veteran = row('veteran', 'MID', 93, 83);
+    expect(packRatingOf(legend, 'prime')).toBe(97);
+    expect(packRatingOf(legend, 'today')).toBeNull();
+    expect(packRatingOf(veteran, 'prime')).toBe(93);
+    expect(packRatingOf(veteran, 'today')).toBe(83);
+  });
+
+  it('builds a prime pool with everyone at his peak and no current club', () => {
+    const pool = buildPackPool([row('legend', 'MID', 97), row('veteran', 'MID', 93, 83)], 'prime');
+    expect(pool.MID!.map((card) => [card.id, card.rating, card.version, card.currentClub])).toEqual([
+      ['legend', 97, 'prime', null],
+      ['veteran', 93, 'prime', null],
+    ]);
+  });
+
+  it('leaves retired players out of a today pack and shows the club of those who play', () => {
+    const pool = buildPackPool([row('legend', 'MID', 97), row('veteran', 'MID', 93, 83)], 'today');
+    expect(pool.MID).toHaveLength(1);
+    expect(pool.MID![0]).toMatchObject({ id: 'veteran', rating: 83, version: 'today', currentClub: 'Dinamo' });
+  });
+
+  it('plays a mixed pack with retired players at their prime and gives a fading active player two cards', () => {
+    const rows = [row('legend', 'MID', 97), row('veteran', 'MID', 93, 83), row('rising', 'MID', 86, 88)];
+    const versions = (pool: ReturnType<typeof buildPackPool>) => pool.MID!.map((card) => [card.id, card.rating, card.version]);
+    expect(versions(buildPackPool(rows, 'mixed'))).toEqual([['legend', 97, 'prime'], ['veteran', 83, 'today'], ['rising', 88, 'today']]);
+    // A match that drew his prime card sees that one; a player with one card is the same in every match.
+    expect(versions(buildPackPool(rows, 'mixed', () => true))).toEqual([['legend', 97, 'prime'], ['veteran', 93, 'prime'], ['rising', 88, 'today']]);
+    // He no longer plays in this competition: only his prime belongs in the pack.
+    expect(versions(buildPackPool([{ ...row('veteran', 'MID', 93, 83), todayCard: false }], 'mixed'))).toEqual([['veteran', 93, 'prime']]);
+    const pick = primeCardPicker('match-1');
+    expect(pick('veteran')).toBe(primeCardPicker('match-1')('veteran'));
+    const share = Array.from({ length: 400 }, (_, index) => primeCardPicker(`match-${index}`)('veteran')).filter(Boolean).length / 400;
+    expect(share).toBeGreaterThan(0.4);
+    expect(share).toBeLessThan(0.6);
+    // Within one match too: players whose ids are nearly the same do not all land on the same card.
+    const within = Array.from({ length: 200 }, (_, index) => pick(`player-${index}`)).filter(Boolean).length / 200;
+    expect(within).toBeGreaterThan(0.35);
+    expect(within).toBeLessThan(0.65);
+  });
+
+  it('skips a footballer with no position or no rating, and never lists one twice', () => {
+    const pool = buildPackPool([row('a', null, 90), row('b', 'DEF', null), row('c', 'DEF', 88), row('c', 'DEF', 88)], 'prime');
+    expect(pool.DEF!.map((card) => card.id)).toEqual(['c']);
+    expect(pool.GK).toEqual([]);
+  });
+
+  it('knows when a pack is too thin to play', () => {
+    const rows = fullPack();
+    expect(isPackPlayable(buildPackPool(rows, 'prime'))).toBe(true);
+    const thin = buildPackPool(rows.filter((entry) => entry.footballPlayerId !== 'GK-0'), 'prime');
+    expect(isPackPlayable(thin)).toBe(false);
+    expect(packShortfall(thin)).toEqual({ GK: 1 });
+  });
+
+  it('ranks tiers inside the pack, per position, so the weakest famous names are its fillers', () => {
+    const pool = buildPackPool(fullPack(), 'prime');
+    const tiers = packTiers(pool);
+    expect(tiers.size).toBe(Object.values(AUCTION2_PACK_MINIMUM).reduce((sum, n) => sum + n, 0));
+    expect(tiers.get('DEF-0')).toBe('elite');
+    expect(tiers.get(`DEF-${AUCTION2_PACK_MINIMUM.DEF - 1}`)).toBe('weak');
+    const defenders = [...tiers].filter(([id]) => id.startsWith('DEF-')).map(([, tier]) => tier);
+    const count = (tier: string) => defenders.filter((entry) => entry === tier).length;
+    // 28 defenders at 13 / 27 / 37 / 23 %.
+    expect([count('elite'), count('good'), count('normal'), count('weak')]).toEqual([4, 7, 11, 6]);
+  });
+});

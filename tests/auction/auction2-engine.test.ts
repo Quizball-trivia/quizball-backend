@@ -213,7 +213,7 @@ describe('auction 2.0 engine', () => {
     expect(state.consecutiveUnsold).toBe(0);
   });
 
-  it('hands the player to the only manager who still needs the position, at list price', () => {
+  it('hands the player to the only manager who still needs the position, for the minimum price', () => {
     const ctx = context(3);
     const cards = pool(40);
     let state = newMatch(ctx);
@@ -227,7 +227,7 @@ describe('auction 2.0 engine', () => {
         expect(state.currentLot).toMatchObject({
           resolution: 'assigned',
           winnerSeatId: state.currentLot!.eligibleSeatIds[0],
-          winningBid: listPriceFor(state.currentLot!.footballer.rating!),
+          winningBid: AUCTION2_MIN_PLAYER_COST,
         });
         return;
       }
@@ -248,7 +248,7 @@ describe('auction 2.0 engine', () => {
     expect(assignedPriceFor(broke, { rating: 84 })).toBe(AUCTION2_MIN_PLAYER_COST);
   });
 
-  it('never lets a silent manager collect an average squad on the cheap', () => {
+  it('charges a manager the minimum for every player only he still needs', () => {
     // Seat 0 never bids; the other three always open at the minimum, so they sign cheaply too
     // and seat 0 ends up the lone buyer for everything it needs.
     const ctx = context(11);
@@ -266,14 +266,9 @@ describe('auction 2.0 engine', () => {
     const seat = state.seats.find((entry) => entry.seatId === silent)!;
     expect(isTeamComplete(seat.team)).toBe(true);
     const lots = state.completedLots.filter((lot) => lot.winnerSeatId === silent);
-    // Every one of its players was paid for at list price, or was the weakest left once the money ran out.
-    for (const lot of lots.filter((entry) => entry.resolution === 'assigned')) {
-      const list = listPriceFor(lot.footballer.rating!);
-      expect(lot.winningBid).toBeLessThanOrEqual(list);
-      if (lot.winningBid < list) expect(lot.footballer.rating!).toBeLessThanOrEqual(70);
-    }
-    expect(seat.budget).toBeGreaterThanOrEqual(0);
-    expect(seat.budget).toBeLessThan(60 * M);
+    const alone = lots.filter((entry) => entry.resolution === 'assigned' && entry.eligibleSeatIds.length === 1);
+    expect(alone.length).toBeGreaterThan(0);
+    for (const lot of alone) expect(lot.winningBid).toBe(AUCTION2_MIN_PLAYER_COST);
   });
 
   it('voids a quitter\'s leading bid and lets the lot carry on from the next best one', () => {

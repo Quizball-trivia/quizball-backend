@@ -16,11 +16,10 @@ export const AUCTION2_STARTING_BUDGET = 300_000_000;
  */
 export const AUCTION2_MIN_PLAYER_COST = 3_000_000;
 /**
- * What a signing costs when nobody bid against the buyer (he was the only one
- * left needing the position, or the table went silent): a price list that
- * doubles every `doublingPoints` of rating. Set above what the same player
- * usually fetches under the hammer, so sitting out and collecting leftovers
- * is the expensive way to build a squad, never the clever one.
+ * What a signing costs when the table went silent on lot after lot and one is
+ * finally assigned: a price list that doubles every `doublingPoints` of rating,
+ * set above what the same player usually fetches under the hammer. (A manager
+ * who is the only one left needing a position pays the minimum instead.)
  *   rating 60 → €4M · 72 → €16M · 78 → €32M · 84 → €64M · 90 → €128M
  */
 export const AUCTION2_LIST_PRICE = { baseRating: 60, basePrice: 4_000_000, doublingPoints: 6 } as const;

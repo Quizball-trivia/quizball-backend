@@ -66,7 +66,11 @@ const BEFORE_SIGN_IN: Case[] = [
   { method: 'post', path: '/api/v1/store/crates/kickoff/intent', body: { version: 1 }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/store/crates/kickoff/open', body: { requestId: randomUUID(), version: 1 }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/rewards/streak/freeze', body: { requestId: randomUUID() }, status: 404, json: { enabled: false } },
-  { method: 'post', path: '/api/v1/rewards/streak/repair', body: { requestId: randomUUID(), lostDay: '2026-12-01' }, status: 404, json: { enabled: false } },
+  { method: 'post', path: '/api/v1/rewards/streak/repair', body: { requestId: randomUUID(), lostDay: '2026-12-01' }, status: 404, json: { enabled: false } },  { method: 'get', path: '/api/v1/stickers/me', status: 404, code: 'feature_disabled' },
+  { method: 'get', path: '/api/v1/stickers/me/new', status: 404, code: 'feature_disabled' },
+  { method: 'post', path: '/api/v1/stickers/buy', body: { offer: 'one', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
+  { method: 'post', path: `/api/v1/stickers/packs/${randomUUID()}/open`, status: 404, code: 'feature_disabled' },
+  { method: 'post', path: '/api/v1/stickers/swap', body: { stickerId: 'geo-01', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
 ];
 
 /** Switched off after sign-in (signed out stays 401): a disabled answer, with no database query. */
@@ -152,6 +156,7 @@ describe('every Season 3 flag at its default', () => {
       SEASON3_STREAK_RULE: 'win',
       SEASON3_PROFILE_ENABLED: false,
       SEASON3_BADGES_ENABLED: 'off',
+      SEASON3_STICKERS_ENABLED: false,
       SEASON3_LEGACY_SNAPSHOT_UNTIL: '',
       SEASON3_VERIFIED_DAILIES_ENABLED: true,
     });

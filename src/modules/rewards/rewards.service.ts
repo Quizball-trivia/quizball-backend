@@ -334,6 +334,9 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   await finishRow(outcome, reason, label.day);
   await recordSeasonXpInTx(tx, input, { localDay: label.day });
   await afterRewardFinishInTx(tx, input.userId, `${input.source}:${input.ref}`, { newMatchday: Boolean(matchday?.isNew) || Boolean(streak?.extended), ranked: input.kind === 'ranked', game: input.game, localDay: label.day });
+  // Loaded here, not at the top: the stickers module reads rewards and the store, so a static import would be a cycle.
+  const { stickersAfterFinishInTx } = await import('../stickers/stickers.service.js');
+  await stickersAfterFinishInTx(tx, input.userId, { source: input.source, ref: input.ref, good: input.good, localDay: label.day });
   return { source: input.source, ref: input.ref, game: input.game, outcome, reason, coins, matchday, streak, receipts: issued.map(toView) };
 }
 

@@ -43,6 +43,7 @@ scripts/*
 !scripts/import-turkish-content.ts
 !scripts/bench/
 !scripts/grant-dev-unlimited.ts
+!scripts/seed-stickers.ts
 !scripts/wl-weekly-announcement-blast.ts
 !scripts/auction-beta-announcement-blast.ts
 # Migration runner — must ship in the deploy image (Railway preDeployCommand).

@@ -194,11 +194,11 @@ export const auction2ContentRepo = {
     return ifPacksExist(async () => {
       const rows = await sql<{
         football_player_id: string; name: string; image_url: string | null; nationality: string | null;
-        current_club: string | null; position_group: string | null; prime: number | null; today: number | null;
+        current_club: string | null; position_group: string | null; prime: number | null; today: number | null; today_card: boolean;
       }[]>`
         SELECT fp.id AS football_player_id, fp.name, fp.image_url, fp.nationality, fp.current_club,
                COALESCE(c.position_group, fp.position_group) AS position_group,
-               fp.auction_prime_rating AS prime, fp.auction_rating AS today
+               fp.auction_prime_rating AS prime, fp.auction_rating AS today, c.today_card
         FROM auction_pack_cards c
         JOIN football_players fp ON fp.id = c.football_player_id
         WHERE c.pack_id = ${packId} AND fp.image_url IS NOT NULL
@@ -212,6 +212,7 @@ export const auction2ContentRepo = {
         positionGroup: row.position_group as PositionGroup | null,
         primeRating: row.prime,
         todayRating: row.today,
+        todayCard: row.today_card,
       }));
     }, []);
   },

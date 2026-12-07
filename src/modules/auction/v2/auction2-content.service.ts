@@ -8,7 +8,7 @@ import {
   type Auction2Category,
   type Auction2PoolCounts,
 } from './auction2.categories.js';
-import { buildPackPool, isPackPlayable, type Auction2Pack } from './auction2.packs.js';
+import { buildPackPool, isPackPlayable, primeCardPicker, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
 import type { Auction2CardPool } from './auction2.types.js';
 
 /**
@@ -41,14 +41,21 @@ async function loadPool(category: Auction2Category, now: Date): Promise<Auction2
   return { category, pool, counts: poolCounts(pool) };
 }
 
-const packCache = new Map<string, { at: number; value: Promise<Auction2ResolvedPool> }>();
+interface PackContent extends Auction2ResolvedPool { pack: Auction2Pack; rows: Auction2PackCardRow[] }
+const packCache = new Map<string, { at: number; value: Promise<PackContent> }>();
 
-async function loadPackPool(pack: Auction2Pack): Promise<Auction2ResolvedPool> {
-  const pool = buildPackPool(await auction2ContentRepo.listPackCards(pack.id), pack.ratingBasis);
-  return { category: { id: pack.id, slug: pack.slug, title: pack.title }, pool, counts: poolCounts(pool) };
+async function loadPackPool(pack: Auction2Pack): Promise<PackContent> {
+  const rows = await auction2ContentRepo.listPackCards(pack.id);
+  const pool = buildPackPool(rows, pack.ratingBasis);
+  return { category: { id: pack.id, slug: pack.slug, title: pack.title }, pool, counts: poolCounts(pool), pack, rows };
 }
 
-function getPackPool(pack: Auction2Pack, now: Date): Promise<Auction2ResolvedPool> {
+/** The pack as one match plays it: a player with two cards shows the one this match drew. */
+function poolForMatch(content: PackContent, matchId: string | null | undefined) {
+  return matchId ? buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)) : content.pool;
+}
+
+function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {
   const hit = packCache.get(pack.id);
   if (hit && now.getTime() - hit.at < POOL_TTL_MS) return hit.value;
   const value = loadPackPool(pack);
@@ -97,12 +104,12 @@ export const auction2ContentService = {
    * still playing it. A category that no longer exists gives an empty pool
    * (the engine then fills squads with academy players).
    */
-  async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date()): Promise<Auction2CardPool> {
+  async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
     if (!categoryId) return {};
     const packHit = packCache.get(categoryId);
-    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return (await packHit.value).pool;
+    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId);
     const pack = await auction2ContentRepo.getPack(categoryId);
-    if (pack) return (await getPackPool(pack, now)).pool;
+    if (pack) return poolForMatch(await getPackPool(pack, now), matchId);
     const hit = cache.get(categoryId);
     if (hit && now.getTime() - hit.at < POOL_TTL_MS) return (await hit.value).pool;
     const category = await auction2ContentRepo.getCategory(categoryId);

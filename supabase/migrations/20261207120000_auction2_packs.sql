@@ -11,7 +11,8 @@
 --
 --   rating_basis 'prime'   all-time packs (Champions League, World Cup, Mixed)
 --   rating_basis 'today'   packs about the current game (Today's stars)
---   rating_basis 'mixed'   a player still playing as he is today, a retired one at his prime
+--   rating_basis 'mixed'   a retired player at his prime; a player still playing as he is today, plus a
+--                          second card at his prime when he is clearly past it (one of the two per match)
 --
 -- Additive only. Supersedes auction_categories (kept until the cutover).
 
@@ -52,6 +53,8 @@ CREATE TABLE IF NOT EXISTS public.auction_pack_cards (
   -- Where he plays in this pack when it differs from football_players.position_group
   -- (a legend with no position on file, a winger filed as a midfielder).
   position_group text CHECK (position_group IS NULL OR position_group IN ('GK', 'DEF', 'MID', 'FWD')),
+  -- False when his card as he is today does not belong in this pack (he no longer plays in that competition).
+  today_card boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (pack_id, football_player_id)
 );

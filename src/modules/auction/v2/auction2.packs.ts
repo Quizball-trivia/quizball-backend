@@ -10,12 +10,16 @@ import type { Auction2CardPool } from './auction2.types.js';
  */
 
 /**
- * 'prime' = everyone at his best sustained level; 'today' = everyone as he is now;
- * 'mixed' = a player still playing as he is now, a retired one at his prime.
+ * 'prime' = everyone at his best sustained level; 'today' = everyone as he is now.
+ * 'mixed' = a retired player at his prime; a player still playing as he is now, and
+ * when he is clearly past his best he has a second card, at his prime. One match
+ * sees one of the two.
  */
 export type Auction2RatingBasis = 'prime' | 'today' | 'mixed';
 /** Which of a footballer's two ratings one card shows. On every lot and squad card. */
 export type Auction2CardVersion = 'prime' | 'today';
+/** How far below his prime a player still playing must be to get a prime card of his own. */
+export const AUCTION2_PRIME_CARD_GAP = 3;
 export type Auction2PackStatus = 'draft' | 'active' | 'archived';
 
 export interface Auction2Pack {
@@ -39,26 +43,55 @@ export interface Auction2PackCardRow {
   positionGroup: PositionGroup | null;
   primeRating: number | null;
   todayRating: number | null;
+  /** False when his card as he is today does not belong in this pack. */
+  todayCard: boolean;
 }
 
-/** The rating a pack plays a footballer at, or null when he has none on that basis (and so cannot be drawn). */
-export function packRatingOf(row: Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'>, basis: Auction2RatingBasis): number | null {
-  return packCardOf(row, basis)?.rating ?? null;
+type RatedRow = Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'> & Partial<Pick<Auction2PackCardRow, 'todayCard'>>;
+
+/** The cards a footballer has in a pack, current form first. Only a player still playing has a rating for today. */
+export function packCardsOf(row: RatedRow, basis: Auction2RatingBasis): { version: Auction2CardVersion; rating: number }[] {
+  const prime = row.primeRating === null ? null : { version: 'prime' as const, rating: row.primeRating };
+  const today = row.todayRating === null ? null : { version: 'today' as const, rating: row.todayRating };
+  if (basis === 'prime') return prime ? [prime] : [];
+  if (basis === 'today') return today ? [today] : [];
+  // His card as he is today belongs only where he plays today (not in a Champions League pack from another continent).
+  const current = today && row.todayCard !== false ? today : null;
+  if (!current) return prime ? [prime] : [];
+  if (prime && prime.rating - current.rating >= AUCTION2_PRIME_CARD_GAP) return [current, prime];
+  return [current];
 }
 
-/** The version of a footballer a pack plays, with its rating. Only a player still playing has a rating for today. */
-export function packCardOf(row: Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'>, basis: Auction2RatingBasis): { version: Auction2CardVersion; rating: number } | null {
-  if (basis !== 'prime' && row.todayRating !== null) return { version: 'today', rating: row.todayRating };
-  if (basis !== 'today' && row.primeRating !== null) return { version: 'prime', rating: row.primeRating };
-  return null;
+/** The rating a pack plays a footballer at when nothing chooses between his cards, or null when he has none (and so cannot be drawn). */
+export function packRatingOf(row: RatedRow, basis: Auction2RatingBasis): number | null {
+  return packCardsOf(row, basis)[0]?.rating ?? null;
 }
 
-export function buildPackPool(rows: readonly Auction2PackCardRow[], basis: Auction2RatingBasis): Auction2CardPool {
+/**
+ * Chooses between a player's two cards for one match: the same answer every time
+ * the match asks, so the pool can be rebuilt between lots.
+ */
+export function primeCardPicker(matchId: string): (footballPlayerId: string) => boolean {
+  return (footballPlayerId) => {
+    let hash = 2166136261;
+    for (const char of `${matchId}|${footballPlayerId}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+    // A middle bit: the lowest one is only the parity of the characters.
+    return ((hash >>> 16) & 1) === 1;
+  };
+}
+
+export function buildPackPool(
+  rows: readonly Auction2PackCardRow[],
+  basis: Auction2RatingBasis,
+  /** For a player with two cards: true plays his prime one. Without it, his current one. */
+  prefersPrime: (footballPlayerId: string) => boolean = () => false
+): Auction2CardPool {
   const pool: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   const seen = new Set<string>();
   for (const row of rows) {
-    const card = packCardOf(row, basis);
-    if (card === null || row.positionGroup === null || !POSITION_GROUPS.includes(row.positionGroup)) continue;
+    const cards = packCardsOf(row, basis);
+    const card = cards.length > 1 && prefersPrime(row.footballPlayerId) ? cards[1] : cards[0];
+    if (!card || row.positionGroup === null || !POSITION_GROUPS.includes(row.positionGroup)) continue;
     if (seen.has(row.footballPlayerId)) continue;
     seen.add(row.footballPlayerId);
     pool[row.positionGroup].push({

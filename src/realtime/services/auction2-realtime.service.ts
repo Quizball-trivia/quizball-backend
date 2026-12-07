@@ -291,7 +291,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
-  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now());
+  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId);
 
   const result = await auction2StateStore.mutate<
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null

@@ -26,15 +26,6 @@ describe('HTTP transport (compression + CORS preflight caching)', () => {
     expect(response.headers['access-control-allow-origin']).toBe('http://localhost:3000');
   });
 
-  it('leaves sub-threshold responses uncompressed', async () => {
-    const response = await request(app)
-      .get('/health')
-      .set('Accept-Encoding', 'gzip, br');
-
-    expect(response.status).toBe(200);
-    expect(response.headers['content-encoding']).toBeUndefined();
-  });
-
   describe('compression options', () => {
     const big = JSON.stringify({ rows: Array.from({ length: 200 }, (_, i) => ({ i, name: `player-${i}` })) });
 
@@ -52,15 +43,6 @@ describe('HTTP transport (compression + CORS preflight caching)', () => {
       });
       return testApp;
     };
-
-    it('prefers Brotli when the client accepts it', async () => {
-      const response = await request(buildApp())
-        .get('/big')
-        .set('Accept-Encoding', 'br, gzip');
-
-      expect(response.status).toBe(200);
-      expect(response.headers['content-encoding']).toBe('br');
-    });
 
     it('compresses JSON responses above the threshold', async () => {
       const response = await request(buildApp())

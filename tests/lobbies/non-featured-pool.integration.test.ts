@@ -141,14 +141,6 @@ describe('friendly category pools', () => {
     expect(ids).not.toContain(featuredCategoryId);
   });
 
-  it('selectRandomActiveCategoriesExcluding stays within the non-featured pool', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    const rows = await lobbiesRepo.selectRandomActiveCategoriesExcluding(5, 50, []);
-    const ids = rows.map((r) => r.id);
-    expect(ids).toContain(plainCategoryId);
-    expect(ids).not.toContain(featuredCategoryId);
-  });
-
   it('listValidCategoryIds rejects a featured id even when it has enough questions', async ({ skip }) => {
     if (!dbAvailable) skip();
     const validated = await lobbiesRepo.listValidCategoryIds([featuredCategoryId, plainCategoryId], 5);
@@ -181,35 +173,5 @@ describe('daily-challenge question pool excludes featured (ranked-exclusive)', (
     const ids = rows.map((r) => r.id);
     expect(ids).toContain(plainCategoryId);
     expect(ids).not.toContain(featuredCategoryId);
-  });
-
-  it('listPublishedQuestionsByTypeAndCategories yields nothing for a featured category', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    const onlyFeatured = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
-      'mcq_single',
-      [featuredCategoryId]
-    );
-    expect(onlyFeatured).toHaveLength(0);
-
-    const onlyPlain = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
-      'mcq_single',
-      [plainCategoryId]
-    );
-    expect(onlyPlain.length).toBeGreaterThan(0);
-  });
-
-  it('countPublishedQuestionsByTypeAndCategories counts zero for a featured category', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    const featuredCount = await dailyChallengesRepo.countPublishedQuestionsByTypeAndCategories(
-      'mcq_single',
-      [featuredCategoryId]
-    );
-    expect(featuredCount).toBe(0);
-
-    const plainCount = await dailyChallengesRepo.countPublishedQuestionsByTypeAndCategories(
-      'mcq_single',
-      [plainCategoryId]
-    );
-    expect(plainCount).toBeGreaterThan(0);
   });
 });

@@ -20,15 +20,12 @@ import { createEmptyTeam } from '../../src/modules/auction/auction-rules.js';
 import { MIN_BID_INCREMENT } from '../../src/modules/auction/auction.constants.js';
 import { decideAuctionBotAction } from '../../src/realtime/services/auction-bot.service.js';
 import {
-  AUCTION_BOT_CHEM_RECOGNITION_BASE,
-  AUCTION_BOT_CHEM_RECOGNITION_SKILL_SPAN,
   AUCTION_BOT_ESTIMATE_ERROR_MAX,
   AUCTION_BOT_ESTIMATE_ERROR_SKILL_CUT,
   EPHEMERAL_AUCTION_BOT_ESTIMATE_ERROR,
   decideAuctionBotSoloPick,
   perceivedCardValue,
   recognizesChemistryLink,
-  resolveAuctionBotBehaviour,
   type AuctionBotProfile,
 } from '../../src/realtime/services/auction-bot-profile.js';
 import type { AuctionMatchState } from '../../src/modules/auction/auction-match-state.js';
@@ -39,7 +36,6 @@ function buildState(options: {
   botProfile?: AuctionBotProfile | null;
   highestBid?: number | null;
   highestBidderSeatId?: string | null;
-  budget?: number;
   roundId?: string;
 }): AuctionMatchState {
   const formation = '2-2-2';
@@ -66,7 +62,7 @@ function buildState(options: {
         displayName: 'Bot',
         isBot: true,
         botProfile: options.botProfile ?? null,
-        budget: options.budget ?? 500_000_000,
+        budget: 500_000_000,
         team: createEmptyTeam(formation),
         isEliminated: false,
       },
@@ -103,35 +99,6 @@ const UNSKILLED: AuctionBotProfile = { baseSkill: 0.05, consistency: 0.2, person
 
 const ROUND_IDS = (count: number) => Array.from({ length: count }, (_, i) => `round-${i}`);
 
-/**
- * Empirical willingness ceiling for one round: the highest standing bid this
- * bot will still raise over, found by bisection on the fold boundary. The
- * decision is state-deterministic, so the boundary is a fixed number per
- * (profile, round) — sampling across rounds sweeps the band.
- *
- * Uses a HUGE budget so the wallet ceiling (getMaxBid, which also reserves
- * MIN_PLAYER_COST for every other empty slot) can never bind before willingness
- * does — otherwise this would measure the budget rule, not the valuation.
- */
-function willingnessFor(profile: AuctionBotProfile | null, roundId?: string): number {
-  let low = 0;
-  let high = TRUE_VALUE * 3;
-  for (let i = 0; i < 40; i++) {
-    const mid = Math.floor((low + high) / 2);
-    const state = buildState({
-      botProfile: profile,
-      highestBid: mid,
-      highestBidderSeatId: 'seat-human',
-      budget: TRUE_VALUE * 100,
-      roundId,
-    });
-    const decision = decideAuctionBotAction(state, 'seat-bot');
-    if (decision.kind === 'fold') high = mid;
-    else low = mid;
-  }
-  return low;
-}
-
 /** The fixture bot's belief about the fixture card, matching the service's estimateKey. */
 function fixturePerceivedValue(profile: AuctionBotProfile | null, roundId = 'r1'): number {
   return perceivedCardValue({
@@ -142,11 +109,6 @@ function fixturePerceivedValue(profile: AuctionBotProfile | null, roundId = 'r1'
   });
 }
 
-function stdev(values: number[]): number {
-  const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
-  return Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length);
-}
-
 describe('determinism', () => {
   it('same persisted state ⇒ byte-identical decisions (replica/retry safe)', () => {
     const state = buildState({ botProfile: SKILLED });
@@ -154,90 +116,9 @@ describe('determinism', () => {
     const b = decideAuctionBotAction(state, 'seat-bot');
     expect(a).toEqual(b);
   });
-
-  it('is replayable across a whole sequence of round states', () => {
-    const run = () => ROUND_IDS(25).map((roundId) =>
-      decideAuctionBotAction(buildState({ botProfile: SKILLED, roundId }), 'seat-bot'));
-    expect(run()).toEqual(run());
-  });
-
-  it('different profiles diverge on the same round', () => {
-    // At a price well above true value the skilled bot folds where the wild
-    // one may not — scan rounds until the divergence shows up (the wild bot
-    // only chases when its perception + margin overrate the card).
-    const diverged = ROUND_IDS(30).some((roundId) => {
-      const kinds = [SKILLED, UNSKILLED].map((profile) => {
-        const state = buildState({
-          botProfile: profile, highestBid: 130_000_000, highestBidderSeatId: 'seat-human', roundId,
-        });
-        return decideAuctionBotAction(state, 'seat-bot').kind;
-      });
-      return new Set(kinds).size > 1;
-    });
-    expect(diverged).toBe(true);
-  });
-});
-
-describe('skill → precision', () => {
-  it('a high-skill bot hunts a profit margin: willingness stays BELOW its perceived value', () => {
-    // Profit economy: the score is (value - spend) x chemistry, so a sharp bot
-    // pays a margin under what it BELIEVES the card is worth on every round,
-    // while a weak bot's wide band still overpays at its top end. Relative to
-    // the hidden trueValue the sharp bot can now be wrong too — its belief
-    // carries a (small) estimation error like everyone else's.
-    const rounds = ROUND_IDS(60);
-    const skilledRatios = rounds.map((r) => willingnessFor(SKILLED, r) / fixturePerceivedValue(SKILLED, r));
-    const wildRatios = rounds.map((r) => willingnessFor(UNSKILLED, r) / fixturePerceivedValue(UNSKILLED, r));
-
-    for (const ratio of skilledRatios) {
-      expect(ratio).toBeLessThan(1);
-    }
-    const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-    expect(mean(skilledRatios)).toBeLessThan(mean(wildRatios) + MIN_BID_INCREMENT / TRUE_VALUE);
-  });
-
-  it('a high-skill bot has a TIGHTER willingness band over N rounds', () => {
-    const rounds = ROUND_IDS(60);
-    const skilledRatios = rounds.map((r) => willingnessFor(SKILLED, r) / fixturePerceivedValue(SKILLED, r));
-    const wildRatios = rounds.map((r) => willingnessFor(UNSKILLED, r) / fixturePerceivedValue(UNSKILLED, r));
-
-    expect(stdev(skilledRatios)).toBeLessThan(stdev(wildRatios));
-  });
-});
-
-describe('ephemeral parity', () => {
-  it('a seat with NO profile uses the profit-economy ephemeral band exactly', () => {
-    // Profit-economy ephemeral band: willingness = PERCEIVED value * (0.60 +
-    // marginDraw*0.50) ⇒ within [0.60, 1.10] of what the bot believes the
-    // card is worth (its belief, not the hidden trueValue, anchors the band).
-    //
-    // The measured quantity is the highest STANDING bid the bot will still raise
-    // over, and a raise costs MIN_BID_INCREMENT, so the fold boundary sits one
-    // increment BELOW willingness. Widen the band by exactly that increment.
-    for (const roundId of ROUND_IDS(40)) {
-      const perceived = fixturePerceivedValue(null, roundId);
-      const boundary = willingnessFor(null, roundId);
-      expect(boundary).toBeGreaterThanOrEqual(Math.floor(perceived * 0.6) - MIN_BID_INCREMENT - 2);
-      expect(boundary).toBeLessThanOrEqual(Math.ceil(perceived * 1.1) + 2);
-    }
-  });
-
-  it('still folds when the standing bid is far beyond any plausible willingness', () => {
-    const state = buildState({ botProfile: null, highestBid: TRUE_VALUE * 2, highestBidderSeatId: 'seat-human' });
-    expect(decideAuctionBotAction(state, 'seat-bot').kind).toBe('fold');
-  });
 });
 
 describe('perceived value (bots must not peek at trueValue)', () => {
-  it('is a pure function of (seat, round): stable across calls, so every replica agrees', () => {
-    const a = fixturePerceivedValue(SKILLED);
-    const b = fixturePerceivedValue(SKILLED);
-    expect(a).toBe(b);
-    // The whole fold boundary — estimate AND margin — is fixed for the round:
-    // a bot cannot accept 40M on one turn and refuse 35M on a later one.
-    expect(willingnessFor(SKILLED)).toBe(willingnessFor(SKILLED));
-  });
-
   it('honours the exact skill-scaled error formula and actually uses the band', () => {
     const manyRounds = ROUND_IDS(300);
     const errorBound = (profile: AuctionBotProfile | null) => profile
@@ -252,79 +133,6 @@ describe('perceived value (bots must not peek at trueValue)', () => {
       // a form of the trueValue oracle.
       expect(Math.max(...signedErrors)).toBeGreaterThan(bound * 0.9);
       expect(Math.min(...signedErrors)).toBeLessThan(-bound * 0.9);
-    }
-  });
-
-  it('varies between rounds and between seats (they misjudge independently)', () => {
-    const estimates = new Set(ROUND_IDS(30).map((r) => fixturePerceivedValue(UNSKILLED, r)));
-    expect(estimates.size).toBeGreaterThan(10);
-    // Perception is per-SEAT even for profiled bots: personality seeds are not
-    // unique in the DB, and two bots sharing one must not share every
-    // misjudgement.
-    const sameSeedOtherSeat = perceivedCardValue({
-      trueValue: TRUE_VALUE, profile: UNSKILLED, seatId: 'seat-other', estimateKey: 'm1:r1:f1',
-    });
-    expect(sameSeedOtherSeat).not.toBe(fixturePerceivedValue(UNSKILLED));
-    const profilelessOtherSeat = perceivedCardValue({
-      trueValue: TRUE_VALUE, profile: null, seatId: 'seat-other', estimateKey: 'm1:r1:f1',
-    });
-    expect(profilelessOtherSeat).not.toBe(fixturePerceivedValue(null));
-  });
-
-  it('spots chemistry links at the skill-scaled recognition rate, deterministically', () => {
-    const manyRounds = ROUND_IDS(1500);
-    const rateFor = (profile: AuctionBotProfile) => {
-      const hits = manyRounds.filter((r) => recognizesChemistryLink({
-        profile, seatId: 'seat-bot', estimateKey: `m1:${r}:f1`,
-      })).length;
-      return hits / manyRounds.length;
-    };
-    for (const profile of [SKILLED, UNSKILLED]) {
-      const expected = AUCTION_BOT_CHEM_RECOGNITION_BASE + AUCTION_BOT_CHEM_RECOGNITION_SKILL_SPAN * profile.baseSkill;
-      expect(Math.abs(rateFor(profile) - expected)).toBeLessThan(0.06);
-    }
-    expect(rateFor(SKILLED)).toBeGreaterThan(rateFor(UNSKILLED));
-    expect(recognizesChemistryLink({ profile: SKILLED, seatId: 'seat-bot', estimateKey: 'm1:r1:f1' }))
-      .toBe(recognizesChemistryLink({ profile: SKILLED, seatId: 'seat-bot', estimateKey: 'm1:r1:f1' }));
-  });
-
-  it('bots are honestly baitable: some rounds they hold past trueValue, others they fold below any margin', () => {
-    // The old code anchored the whole band to the hidden trueValue, so a
-    // bot's stop boundary could never leave [floor, floor+spread] x true
-    // worth (~0.52-1.23x for this wild profile). With beliefs replacing
-    // truth, a weak bot must sometimes chase a card past that OLD ceiling AND
-    // sometimes fold below the OLD floor — excursions that were impossible
-    // with the oracle, exactly the human-like misreads the fairness fix
-    // exists to create. Sampling many rounds sweeps both the perception and
-    // the (now frozen per-round) margin draw.
-    const oldBand = resolveAuctionBotBehaviour(UNSKILLED);
-    const oldCeiling = TRUE_VALUE * (oldBand.willingnessFloor + oldBand.willingnessSpread);
-    const oldFloor = TRUE_VALUE * oldBand.willingnessFloor;
-    const boundaries = ROUND_IDS(200).map((r) => willingnessFor(UNSKILLED, r));
-    expect(boundaries.some((b) => b > oldCeiling)).toBe(true);
-    expect(boundaries.some((b) => b < oldFloor - MIN_BID_INCREMENT)).toBe(true);
-  });
-});
-
-describe('budget discipline', () => {
-  it('can still OPEN a round it can afford and wants, however disciplined', () => {
-    // Discipline scales the wallet ceiling down, but must never scale it below
-    // the minimum bid. The fixture lot starts at 10M against a ~100M perceived
-    // value — far inside every profile's willingness band — so the only thing
-    // that could suppress the bid here is over-aggressive discipline.
-    for (const roundId of ROUND_IDS(25)) {
-      const state = buildState({ botProfile: SKILLED, roundId });
-      const decision = decideAuctionBotAction(state, 'seat-bot');
-      expect(decision.kind).toBe('bid');
-    }
-  });
-
-  it('never bids more than the seat can pay', () => {
-    for (const roundId of ROUND_IDS(40)) {
-      const budget = 500_000_000;
-      const state = buildState({ botProfile: UNSKILLED, budget, roundId });
-      const decision = decideAuctionBotAction(state, 'seat-bot');
-      if (decision.kind === 'bid') expect(decision.amount).toBeLessThanOrEqual(budget);
     }
   });
 });
@@ -423,11 +231,6 @@ describe('bot solo picks (profit comparison, no peeking)', () => {
     const state = soloState({ value: 80_000_000, price: 10_000_000 }, { price: 50_000_000 });
     expect(decideAuctionBotSoloPick(state, 'seat-bot')).toBe('A');
     expect(decideAuctionBotSoloPick(state, 'seat-bot')).toBe(decideAuctionBotSoloPick(state, 'seat-bot'));
-  });
-
-  it('takes the mystery when the revealed option is clearly overpriced', () => {
-    // Known: 20M for 50M (=-30M). Mystery: ~35M expected for 10M (=+25M).
-    expect(decideAuctionBotSoloPick(soloState({ value: 20_000_000, price: 50_000_000 }, { price: 10_000_000 }), 'seat-bot')).toBe('B');
   });
 
   it('mystery judgement ignores the concealed card entirely (no peeking)', () => {

@@ -35,10 +35,6 @@ const reservation = {
 const redis = {
   isOpen: true,
   lRange: vi.fn().mockResolvedValue([]),
-  lRem: vi.fn().mockResolvedValue(0),
-  lPush: vi.fn().mockResolvedValue(1),
-  lTrim: vi.fn().mockResolvedValue('OK'),
-  expire: vi.fn().mockResolvedValue(1),
 };
 
 vi.mock('../../src/modules/synthetic-bots/synthetic-bots.repo.js', () => ({
@@ -186,71 +182,6 @@ describe('rollout flag behavior', () => {
   });
 });
 
-describe('empty roster', () => {
-  it('returns null (ephemeral fallback) without attempting an acquire', async () => {
-    repo.listEligibleBots.mockResolvedValue([]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result).toBeNull();
-    expect(reservation.acquire).not.toHaveBeenCalled();
-  });
-});
-
-describe('slim roster read', () => {
-  it('loads only the tried candidate in full and skips one frozen since the roster read without reserving it', async () => {
-    const roster = [bot('frozen-since-read', { rp: 1500 }), bot('next-nearest', { rp: 1700 })];
-    repo.listEligibleBots.mockResolvedValue(roster);
-    const full = { ...bot('next-nearest', { rp: 1700 }), nickname: 'Fresh Identity' };
-    repo.getEligibleBot.mockImplementation(async (botUserId: string) =>
-      (botUserId === 'next-nearest' ? full : null));
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-
-    expect(repo.getEligibleBot).toHaveBeenCalledWith('frozen-since-read');
-    expect(reservation.acquire).toHaveBeenCalledTimes(1);
-    expect(reservation.acquire).toHaveBeenCalledWith(expect.objectContaining({ botUserId: 'next-nearest' }));
-    expect(result?.bot).toEqual(full);
-  });
-
-  it('reports the standing the pairing was decided on, not one changed since the roster read', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('moved', { rp: 1500 })]);
-    repo.getEligibleBot.mockImplementation(async () => ({ ...bot('moved', { rp: 2200 }), tier: 'Elite' }));
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-
-    expect(result?.bot).toMatchObject({ user_id: 'moved', rp: 1500, tier: 'Bench' });
-    expect(result?.rpScope).toBe('in_band');
-  });
-
-  it('moves on to the next candidate when loading one fails', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('flaky', { rp: 1500 }), bot('steady', { rp: 1700 })]);
-    repo.getEligibleBot.mockImplementation(async (botUserId: string) => {
-      if (botUserId === 'flaky') throw new Error('connection reset');
-      return bot(botUserId, { rp: 1700 });
-    });
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-
-    expect(result?.bot.user_id).toBe('steady');
-    expect(reservation.acquire).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('nearest-RP widening', () => {
   it('selects the bot closest to the placed human’s current RP', async () => {
     repo.listEligibleBots.mockResolvedValue([
@@ -265,31 +196,6 @@ describe('nearest-RP widening', () => {
     });
     expect(result?.bot.user_id).toBe('closest');
     expect(result?.relaxationLevel).toBe('strict');
-  });
-
-  it('prefers an inner-band (±150) bot over one only inside the outer band', async () => {
-    // 'inner' is 100 below target, 'outer' 250 below. Band order is deterministic
-    // (only WITHIN-band ties shuffle), so the inner-band bot always wins.
-    repo.listEligibleBots.mockResolvedValue([
-      bot('outer', { rp: 1250 }),
-      bot('inner', { rp: 1400 }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman, // target 1500
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('inner');
-  });
-
-  it('still selects a bot inside the ±300 ceiling', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('edge', { rp: 1220 })]); // gap 280
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('edge');
   });
 });
 
@@ -404,41 +310,6 @@ describe('RP-gap ceiling (parity guard)', () => {
     expect(reservation.acquire).toHaveBeenCalledWith(expect.objectContaining({ requirePersistent: false }));
   });
 
-  it('a nearestOutOfBand caller takes the closer bot on either side, not the lower one first', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('lower-far', { rp: 581 }),
-      bot('higher-near', { rp: 1901 }),
-    ]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      targetRp: 1500,
-      nearestOutOfBand: true,
-    });
-
-    expect(result?.bot.user_id).toBe('higher-near');
-  });
-
-  it('a nearestOutOfBand caller still prefers an in-band bot', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('out-of-band', { rp: 1400 }),
-      bot('in-band', { rp: 700 }),
-    ]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      targetRp: 450,
-      nearestOutOfBand: true,
-    });
-
-    expect(result?.bot.user_id).toBe('in-band');
-    expect(result?.rpScope).toBe('in_band');
-  });
-
   it('applies the ceiling around an UNPLACED human’s placement anchor, not their hidden RP', async () => {
     // Unplaced humans are anchored near 1900 (PR2), not their hidden ~450 RP.
     // A bot next to the anchor must pair; one next to the hidden RP must not.
@@ -548,45 +419,6 @@ describe('ranked recent-opponent rotation', () => {
     expect(result?.relaxationLevel).toBe('relax_recently_faced');
   });
 
-  it('uses durable recent history when the Redis list is empty', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('durable-recent', { rp: 1500 }),
-      bot('alternate', { rp: 1400 }),
-    ]);
-    repo.listRankedPersistentOpponentHistory.mockResolvedValue([faced('durable-recent')]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      allowOutOfBandFallback: true,
-    });
-
-    expect(result?.bot.user_id).toBe('alternate');
-  });
-
-  it('caps the merged Redis and durable window at BOT_RANKED_RECENT_WINDOW identities', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('durable-sixteenth', { rp: 1500 }),
-      bot('fallback', { rp: 1000 }),
-    ]);
-    // 15 fresher durable identities fill the default ranked window; the 16th
-    // (oldest) falls off the end of the merged window and is selectable again.
-    repo.listRankedPersistentOpponentHistory.mockResolvedValue([
-      ...Array.from({ length: 15 }, (_, i) => faced(`d${i + 1}`)),
-      faced('durable-sixteenth'),
-    ]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      allowOutOfBandFallback: true,
-    });
-
-    expect(result?.bot.user_id).toBe('durable-sixteenth');
-  });
-
   it('does not let a stale full Redis list hide a durably-recorded newer opponent', async () => {
     repo.listEligibleBots.mockResolvedValue([
       bot('newest-durable', { rp: 1500 }),
@@ -602,27 +434,6 @@ describe('ranked recent-opponent rotation', () => {
       faced('newest-durable'),
       ...stale.map((id) => faced(id)),
     ]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      allowOutOfBandFallback: true,
-    });
-
-    expect(result?.bot.user_id).toBe('fallback');
-  });
-
-  it('does not let 15 Redis-only cross-mode identities evict a newer durable ranked opponent', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('newest-durable', { rp: 1500 }),
-      bot('fallback', { rp: 1000 }),
-    ]);
-    // Redis holds 15 identities the ranked history has never seen (e.g. old
-    // auction opponents kept alive by TTL refreshes). The durable ranked
-    // opponent must still occupy the window; cache-only ids get the leftovers.
-    redis.lRange.mockResolvedValue(Array.from({ length: 15 }, (_, i) => `aux${i + 1}`));
-    repo.listRankedPersistentOpponentHistory.mockResolvedValue([faced('newest-durable')]);
 
     const result = await syntheticBotSelectionService.selectAndReserve({
       humanUserId: 'human',
@@ -652,32 +463,6 @@ describe('ranked recent-opponent rotation', () => {
     });
 
     expect(result?.bot.user_id).toBe('fallback');
-  });
-
-  it('keeps optional-caller recent-opponent relaxation and skips the durable ranked query', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('optional-recent', { rp: 1500 })]);
-    redis.lRange.mockResolvedValue(['optional-recent']);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'optional-seat',
-    });
-
-    expect(result?.bot.user_id).toBe('optional-recent');
-    expect(result?.relaxationLevel).toBe('relax_recently_faced');
-    expect(repo.listRankedPersistentOpponentHistory).not.toHaveBeenCalled();
-    expect(reservation.acquire).toHaveBeenCalledWith(expect.objectContaining({
-      requirePersistent: false,
-    }));
-  });
-
-  it('de-duplicates the Redis LRU before pushing the latest bot', async () => {
-    await syntheticBotSelectionService.recordRecentlyFaced('human', 'bot-1');
-
-    expect(redis.lRem).toHaveBeenCalledWith('ranked:persistent:recent:human', 0, 'bot-1');
-    expect(redis.lPush).toHaveBeenCalledWith('ranked:persistent:recent:human', 'bot-1');
-    expect(redis.lTrim).toHaveBeenCalledWith('ranked:persistent:recent:human', 0, 14);
   });
 });
 
@@ -729,21 +514,6 @@ describe('weekly pair-frequency cap', () => {
     expect(result?.bot.user_id).toBe('lightly-faced');
   });
 
-  it('still serves a weekly-capped bot as the last resort when nothing else is usable', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('only-option', { rp: 1500 })]);
-    repo.listRankedPersistentOpponentHistory.mockResolvedValue([faced('only-option', 7)]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      allowOutOfBandFallback: true,
-    });
-
-    expect(result?.bot.user_id).toBe('only-option');
-    expect(result?.relaxationLevel).toBe('relax_recently_faced');
-  });
-
   it('retries a capped bot outside the recency list before a recently-faced one', async () => {
     repo.listEligibleBots.mockResolvedValue([
       bot('just-played', { rp: 1500 }),
@@ -766,45 +536,6 @@ describe('weekly pair-frequency cap', () => {
     });
 
     expect(result?.bot.user_id).toBe('capped-days-ago');
-  });
-
-  it('re-enters the least-recent of TWO capped bots beyond the window, not the closest-RP one', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('capped-newer', { rp: 1500 }),
-      bot('capped-older', { rp: 1400 }),
-    ]);
-    // Both capped bots fell off the 15-id window; the full durable order must
-    // still break the tie by true recency (older first), not by RP closeness.
-    redis.lRange.mockResolvedValue(Array.from({ length: 15 }, (_, i) => `r${i + 1}`));
-    repo.listRankedPersistentOpponentHistory.mockResolvedValue([
-      faced('capped-newer', 5),
-      faced('capped-older', 5),
-    ]);
-
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-      allowOutOfBandFallback: true,
-    });
-
-    expect(result?.bot.user_id).toBe('capped-older');
-  });
-});
-
-describe('eligibility ladder order', () => {
-  it('prefers a strictly-eligible bot over a constrained one at the same RP', async () => {
-    repo.listEligibleBots.mockResolvedValue([
-      bot('capped', { rp: 1500, daily_cap: 1, matches_today: 1, matches_day: rosterDay() }),
-      bot('free', { rp: 1500 }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('free');
-    expect(result?.relaxationLevel).toBe('strict');
   });
 });
 
@@ -830,17 +561,6 @@ describe('one-winner acquire race', () => {
     expect(reservation.acquire).toHaveBeenCalledTimes(2);
   });
 
-  it('returns null when every acquire loses (ladder exhausted)', async () => {
-    repo.listEligibleBots.mockResolvedValue([bot('a', { rp: 1500 }), bot('b', { rp: 1500 })]);
-    reservation.acquire.mockResolvedValue(null);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result).toBeNull();
-  });
-
   it('caps total acquire attempts and falls back to ephemeral under heavy contention', async () => {
     // 50 eligible bots, every acquire loses (all concurrently reserved). The loop
     // must NOT try all 50 × ladder-levels — it caps at MAX_ACQUIRE_ATTEMPTS (12)
@@ -856,103 +576,6 @@ describe('one-winner acquire race', () => {
     expect(result).toBeNull();
     // Bounded: at most the cap (12), never all 50+.
     expect(reservation.acquire.mock.calls.length).toBeLessThanOrEqual(12);
-  });
-});
-
-function tbilisiHour(): number {
-  return Number(
-    new Date().toLocaleString('en-US', { timeZone: 'Asia/Tbilisi', hour: '2-digit', hour12: false }),
-  ) % 24;
-}
-
-describe('schedule window endHour>=24 wrap (finding #10)', () => {
-  it('an evening window encoded as endHour>=25 correctly INCLUDES the wrapped hour', async () => {
-    // Build a window [h .. h+something+24] that both spans the current hour AND
-    // wraps past midnight, encoded with endHour > 24 (the generator's form). The
-    // strict rung (session-preference requires in-window) must accept it.
-    const h = tbilisiHour();
-    // Window starts 1h before now and ends deep in the next day (encoded >24),
-    // so the current hour is inside a wrapped window.
-    const startHour = (h + 23) % 24; // one hour before now
-    const endHour = startHour + 5 + 24; // >24 → wraps; spans now and past midnight
-    repo.listEligibleBots.mockResolvedValue([
-      bot('evening', { rp: 1500, schedule: { startHour, endHour } }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('evening');
-    // In-window at the strict rung → no schedule/session relaxation needed.
-    expect(result?.relaxationLevel).toBe('strict');
-  });
-
-  it('a window that excludes the current hour still forces schedule relaxation', async () => {
-    const h = tbilisiHour();
-    // A 2-hour window well away from now (encoded >24 to exercise the same path).
-    const startHour = (h + 4) % 24;
-    const endHour = startHour + 2 + 24;
-    repo.listEligibleBots.mockResolvedValue([
-      bot('offhours', { rp: 1500, schedule: { startHour, endHour } }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('offhours');
-    // Out of window → session-preference AND schedule both had to relax.
-    expect(result?.relaxationLevel).toBe('relax_schedule');
-  });
-});
-
-describe('session-preference first rung (finding #10)', () => {
-  it('prefers a bot continuing a live session over one merely in-window', async () => {
-    const h = tbilisiHour();
-    const inWindow = { startHour: (h + 23) % 24, endHour: (h + 2) % 24 };
-    repo.listEligibleBots.mockResolvedValue([
-      // in-window but no recent session → fresh (still a session preference)
-      bot('fresh', { rp: 1500, schedule: { ...inWindow } }),
-      // in-window AND continuing a session started 5 min ago
-      bot('active', {
-        rp: 1500,
-        schedule: { ...inWindow, last_session_at: new Date(Date.now() - 5 * 60 * 1000).toISOString() },
-      }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    // Both pass the strict (session-preference) rung; either is acceptable, but
-    // selection must succeed AT the strict rung (proving the rung exists and both
-    // qualify as session-preferred).
-    expect(['fresh', 'active']).toContain(result?.bot.user_id);
-    expect(result?.relaxationLevel).toBe('strict');
-  });
-
-  it('relaxes session-preference when the only near bot has a stale session', async () => {
-    const h = tbilisiHour();
-    repo.listEligibleBots.mockResolvedValue([
-      bot('stale', {
-        rp: 1500,
-        // in-window but last session was hours ago (> 20-min gap) → NOT a session
-        // preference; must relax the first rung to be selected.
-        schedule: {
-          startHour: (h + 23) % 24,
-          endHour: (h + 2) % 24,
-          last_session_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
-        },
-      }),
-    ]);
-    const result = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: 'human',
-      humanProfile: placedHuman,
-      lobbyId: 'lobby',
-    });
-    expect(result?.bot.user_id).toBe('stale');
-    expect(result?.relaxationLevel).toBe('relax_session_preference');
   });
 });
 

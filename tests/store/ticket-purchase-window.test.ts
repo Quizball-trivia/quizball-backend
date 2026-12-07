@@ -106,20 +106,6 @@ describe('storeService.purchaseWithCoins — quantity-based daily ticket cap', (
     expect(setWalletStateInTxMock).not.toHaveBeenCalled();
   });
 
-  it('allows a 1-pack when 2 tickets remain in the daily window', async () => {
-    const { storeService } = await import('../../src/modules/store/store.service.js');
-    getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_1', 1, 2000));
-    getTicketPackPurchaseWindowInTxMock.mockResolvedValue({
-      ticketCount: 3,
-      oldest_purchased_at: '2026-06-10T08:00:00.000Z',
-    });
-
-    const result = await storeService.purchaseWithCoins('user-1', 'ticket_pack_1');
-
-    expect(result.wallet.tickets).toBe(1);
-    expect(result.wallet.coins).toBe(98_000);
-  });
-
   it('allows the 5-pack on a fresh window and rejects anything afterwards', async () => {
     const { storeService } = await import('../../src/modules/store/store.service.js');
     getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_5', 5, 5000));

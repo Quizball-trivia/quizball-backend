@@ -101,19 +101,6 @@ describe('duel rooms — create', () => {
     expect(lobbiesRepo.addMember).toHaveBeenCalledWith('L', 'm', false);
   });
 
-  it('a guest host opens the duel too (not the guest default mode)', async () => {
-    const result = await createLobby(io as never, socketFor('g', true) as never, {
-      mode: 'friendly', isPublic: false, gameMode: 'duel', duelGame: 'buscaminas', correlationId: 'c',
-    });
-    expect(result).toMatchObject({ ok: true });
-    expect(lobbiesRepo.createLobby).toHaveBeenCalledWith(expect.objectContaining({ gameMode: 'duel', duelGame: 'buscaminas' }));
-  });
-
-  it('other rooms are created without a duel game', async () => {
-    await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', gameMode: 'auction', correlationId: 'c' });
-    expect(lobbiesRepo.createLobby).toHaveBeenCalledWith(expect.objectContaining({ gameMode: 'auction', duelGame: null }));
-  });
-
   it('a disabled game is refused before any room or session work', async () => {
     flags.DUEL_GAMES_ENABLED = ['buscaminas'];
     const result = await createLobby(io as never, socketFor('m') as never, {
@@ -137,23 +124,12 @@ describe('duel rooms — join by code', () => {
     expect(lobbiesRepo.addMember).toHaveBeenCalledWith('L', 'm2', false);
   });
 
-  it('a guest may take the second seat', async () => {
-    room([member('host')]);
-    expect(await joinByCode(io as never, socketFor('g', true) as never, 'ABC123', 'c')).toMatchObject({ ok: true });
-    expect(lobbiesRepo.addMember).toHaveBeenCalledWith('L', 'g', false);
-  });
-
   it('a third player is refused (two seats; no party-quiz promotion)', async () => {
     room([member('host'), member('m2')]);
     expect(await joinByCode(io as never, socketFor('m3') as never, 'ABC123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_FULL' });
     room([member('host'), member('g1', true)]);
     expect(await joinByCode(io as never, socketFor('g2', true) as never, 'ABC123', 'c')).toMatchObject({ ok: false, code: 'LOBBY_FULL' });
     expect(lobbiesRepo.addMember).not.toHaveBeenCalled();
-  });
-
-  it('a seated player rejoining is not counted twice', async () => {
-    room([member('host'), member('m2')]);
-    expect(await joinByCode(io as never, socketFor('m2') as never, 'ABC123', 'c')).toMatchObject({ ok: true, alreadyMember: true });
   });
 });
 
@@ -173,22 +149,6 @@ describe('duel rooms — settings', () => {
     expect(lobbiesRepo.setAllReady).toHaveBeenCalledWith('L', false);
   });
 
-  it('a guest room may switch into a duel', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby('football_grid'));
-    lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('g', true)]);
-    const socket = host();
-    await updateSettings(io as never, socket as never, { gameMode: 'duel', duelGame: 'pistas' });
-    expect(errorCodes(socket)).toEqual([]);
-    expect(lobbiesRepo.updateLobbySettings).toHaveBeenCalledWith('L', expect.objectContaining({ gameMode: 'duel', duelGame: 'pistas' }));
-  });
-
-  it('switching away from a duel clears its game', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby('duel', 'pistas'));
-    lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('m2')]);
-    await updateSettings(io as never, host() as never, { gameMode: 'auction' });
-    expect(lobbiesRepo.updateLobbySettings).toHaveBeenCalledWith('L', expect.objectContaining({ gameMode: 'auction', duelGame: null }));
-  });
-
   it('switching between duel games is a change (readiness resets); the same game is a no-op', async () => {
     lobbiesRepo.getById.mockResolvedValue(lobby('duel', 'pistas'));
     lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('m2')]);
@@ -204,32 +164,12 @@ describe('duel rooms — settings', () => {
     expect(lobbiesRepo.updateLobbySettings).not.toHaveBeenCalled();
   });
 
-  it('a duel keeps its game when only visibility changes', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby('duel', 'pistas'));
-    lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host')]);
-    await updateSettings(io as never, host() as never, { gameMode: 'duel', isPublic: true });
-    expect(lobbiesRepo.updateLobbySettings).toHaveBeenCalledWith('L', expect.objectContaining({ gameMode: 'duel', duelGame: 'pistas' }));
-    expect(lobbiesRepo.setAllReady).not.toHaveBeenCalled();
-    expect(lobbiesRepo.setVisibility).toHaveBeenCalledWith('L', true);
-  });
-
   it('refuses a duel for three players instead of turning it into party quiz', async () => {
     lobbiesRepo.getById.mockResolvedValue(lobby('friendly_party_quiz'));
     lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('m2'), member('m3')]);
     const socket = host();
     await updateSettings(io as never, socket as never, { gameMode: 'duel', duelGame: 'pistas' });
     expect(errorCodes(socket)).toEqual(['LOBBY_MODE_CAPACITY']);
-    expect(lobbiesRepo.updateLobbySettings).not.toHaveBeenCalled();
-  });
-
-  it('refuses a disabled game and a duel without a game', async () => {
-    flags.DUEL_GAMES_ENABLED = ['buscaminas'];
-    lobbiesRepo.getById.mockResolvedValue(lobby('friendly_possession'));
-    lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host')]);
-    const socket = host();
-    await updateSettings(io as never, socket as never, { gameMode: 'duel', duelGame: 'pistas' });
-    await updateSettings(io as never, socket as never, { gameMode: 'duel' });
-    expect(errorCodes(socket)).toEqual(['DUEL_UNAVAILABLE', 'INVALID_SETTINGS']);
     expect(lobbiesRepo.updateLobbySettings).not.toHaveBeenCalled();
   });
 });

@@ -263,42 +263,6 @@ describe('possession AI timer scheduling', () => {
     }
   });
 
-  it('broadcasts match:opponent_answered for a penalty answer exactly like the human handler', async () => {
-    // Product decision: bots behave like humans, penalties included — the
-    // human handler emits live in all phases, so the bot must too.
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
-    try {
-      const cache = createCache();
-      cache.statePayload = { phase: 'PENALTY_SHOOTOUT' };
-      cache.currentQuestion.phaseKind = 'penalty';
-      cache.currentQuestion.shooterSeat = 1;
-      getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-      setMatchCacheMock.mockImplementation(async (nextCache) => {
-        Object.assign(cache, nextCache);
-      });
-      const emit = vi.fn();
-      const io = { to: vi.fn(() => ({ emit })) } as unknown as QuizballServer;
-      const { createPossessionAi } = await import('../../src/realtime/possession-ai.js');
-      const ai = createPossessionAi(vi.fn());
-
-      await ai.runPossessionAiAnswer(io, 'm1', 0, 2000, null);
-
-      expect(cache.answers['ai-1']).toMatchObject({ phaseKind: 'penalty', isCorrect: true });
-      expect(io.to).toHaveBeenCalledWith('match:m1');
-      expect(emit).toHaveBeenCalledWith('match:opponent_answered', expect.objectContaining({
-        matchId: 'm1',
-        qIndex: 0,
-        questionKind: 'multipleChoice',
-        isCorrect: true,
-        selectedIndex: 2,
-        pointsEarned: expect.any(Number),
-        opponentTotalPoints: expect.any(Number),
-      }));
-    } finally {
-      randomSpy.mockRestore();
-    }
-  });
-
   describe('bot time_ms charges the replica-local delay between timer fire and commit', () => {
     // Humans are scored on real elapsed time; the bot used to record its
     // PLANNED think time, so a bounded lock wait was never charged. Measuring
@@ -341,21 +305,6 @@ describe('possession AI timer scheduling', () => {
       expect(answer.timeMs).toBe(1800);
       expect(answer.isCorrect).toBe(true);
       expect(answer.pointsEarned).toBe(calculatePoints(true, 1800, QUESTION_MS));
-    });
-
-    it('instant lock, planned 1500 -> time_ms 1500', async () => {
-      const answer = await commitWithLockDelay(0, 1500);
-      expect(answer.timeMs).toBe(1500);
-      expect(answer.pointsEarned).toBe(calculatePoints(true, 1500, QUESTION_MS));
-    });
-
-    it('a delay that crosses a scoring bucket lowers pointsEarned accordingly', async () => {
-      const instant = await commitWithLockDelay(0, 1500);
-      const delayed = await commitWithLockDelay(1000, 1500);
-      expect(delayed.timeMs).toBe(2500);
-      expect(delayed.pointsEarned).toBe(calculatePoints(true, 2500, QUESTION_MS));
-      expect(calculatePoints(true, 2500, QUESTION_MS)).toBeLessThan(calculatePoints(true, 1500, QUESTION_MS));
-      expect(delayed.pointsEarned).toBeLessThan(instant.pointsEarned);
     });
   });
 

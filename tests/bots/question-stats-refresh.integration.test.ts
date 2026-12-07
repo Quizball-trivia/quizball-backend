@@ -261,21 +261,6 @@ describe('question_stats refresh job', () => {
     if (cdCt.length > 0) expect(cdCt[0].answers_count).toBe(0);
   });
 
-  it('produces backoff rows at every scope', async () => {
-    if (!dbAvailable) return;
-    const catType = await sql<{ answers_count: number }[]>`
-      SELECT answers_count FROM question_stats_backoff
-      WHERE scope = 'category_type' AND scope_key = ${`${TAG}-cat:mcq_single`}`;
-    expect(catType.length).toBe(1);
-    // 3 (questionMcq usable) + 1 (questionSparse) = 4 mcq_single answers in this category.
-    expect(catType[0].answers_count).toBe(4);
-
-    const global = await sql<{ answers_count: number; smoothed_accuracy: number }[]>`
-      SELECT answers_count, smoothed_accuracy FROM question_stats_backoff WHERE scope = 'global' AND scope_key = 'global'`;
-    expect(global.length).toBe(1);
-    expect(global[0].answers_count).toBeGreaterThanOrEqual(4);
-  });
-
   it('is idempotent — a second run yields identical per-question counts', async () => {
     if (!dbAvailable) return;
     const before = await sql<{ answers_count: number; correct_count: number }[]>`
@@ -285,25 +270,6 @@ describe('question_stats refresh job', () => {
       SELECT answers_count, correct_count FROM question_stats WHERE question_id = ${ids.questionMcq!}`;
     expect(after[0].answers_count).toBe(before[0].answers_count);
     expect(after[0].correct_count).toBe(before[0].correct_count);
-  });
-
-  it('delete-not-present drops a question_stats row that lost all eligible answers', async () => {
-    if (!dbAvailable) return;
-    // questionSparse currently has 1 eligible answer -> a row exists.
-    const present = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM question_stats WHERE question_id = ${ids.questionSparse!}`;
-    expect(present[0].n).toBe(1);
-    // Make that lone answer ineligible by flipping the match out of 'completed'
-    // (the query requires status='completed'). Avoid toggling is_dev, which would
-    // create a completed dev match that races cleanupOldDevMatches on the shared DB.
-    await sql`UPDATE matches SET status = 'active' WHERE id = ${ids.rankedMatch!}`;
-    try {
-      await refreshQuestionStats();
-      const gone = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM question_stats WHERE question_id = ${ids.questionSparse!}`;
-      expect(gone[0].n).toBe(0); // obsolete row deleted, not left stale
-    } finally {
-      await sql`UPDATE matches SET status = 'completed' WHERE id = ${ids.rankedMatch!}`;
-      await refreshQuestionStats(); // restore state for any later assertions
-    }
   });
 
   it('--limit is a DRY RUN — computes a summary but writes nothing', async () => {

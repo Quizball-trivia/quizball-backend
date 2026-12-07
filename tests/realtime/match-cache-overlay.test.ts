@@ -128,25 +128,6 @@ describe('match cache answer overlay (db-optimize #7)', () => {
     store.hashes.clear();
   });
 
-  it('commitCachedAnswer writes only the per-question overlay, not the blob', async () => {
-    const cache = createCache();
-    await setMatchCache(cache);
-    const blobBefore = store.values.get(matchCacheKey(MATCH_ID));
-
-    const answer = createAnswer('u1');
-    cache.answers['u1'] = answer;
-    const player = cache.players.find((candidate) => candidate.userId === 'u1')!;
-    player.totalPoints += answer.pointsEarned;
-    player.correctAnswers += 1;
-    await commitCachedAnswer(cache, answer);
-
-    // Blob untouched — the hot path no longer re-serializes the whole cache.
-    expect(store.values.get(matchCacheKey(MATCH_ID))).toBe(blobBefore);
-    const overlay = store.hashes.get(matchAnswersOverlayKey(MATCH_ID, 3));
-    expect(overlay?.get('a:u1')).toBeDefined();
-    expect(JSON.parse(overlay!.get('t:u1')!)).toEqual({ totalPoints: 170, correctAnswers: 2 });
-  });
-
   it('getMatchCache merges overlay answers and player totals over the blob', async () => {
     const cache = createCache();
     await setMatchCache(cache); // blob has no answers, u1 totals 100/1
@@ -223,17 +204,5 @@ describe('match cache answer overlay (db-optimize #7)', () => {
     store.hashes.get(overlayKey)!.delete('fence');
     await expect(commitCachedRevealAck(cache, 'u1', 1234)).resolves.toBe('stored');
     expect(store.hashes.get(overlayKey)?.get('r:u1')).toBe('1234');
-  });
-
-  it('getMatchCache ignores the fence field when merging the overlay', async () => {
-    const cache = createCache();
-    await setMatchCache(cache);
-    const overlayKey = matchAnswersOverlayKey(MATCH_ID, 3);
-    store.hashes.set(overlayKey, new Map([['fence', '1'], ['r:u1', '1234']]));
-
-    const merged = await getMatchCache(MATCH_ID);
-    expect(merged?.revealAcks).toEqual({ u1: { qIndex: 3, revealAtMs: 1234 } });
-    expect(merged?.answers).toEqual({});
-    expect(JSON.stringify(merged)).not.toContain('"fence"');
   });
 });

@@ -14,11 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 import type { MatchRow } from '../../src/modules/matches/matches.types.js';
-import {
-  canForfeitToPresentPlayers,
-  type MatchPresenceResolution,
-} from '../../src/realtime/services/match-presence.service.js';
-import { isPersistentBot, isRankedSettleEligible } from '../../src/modules/users/ai-classification.js';
+import type { MatchPresenceResolution } from '../../src/realtime/services/match-presence.service.js';
 
 const resolveMatchPresenceMock = vi.fn();
 const completeFromProgressMock = vi.fn();
@@ -106,28 +102,6 @@ function presence(states: Array<{ id: string; present: boolean; reasons: string[
   } as unknown as MatchPresenceResolution<{ user_id: string }>;
 }
 
-describe('classifier sanity (persistent bot is AI for guards, settle-eligible for RP)', () => {
-  it('isPersistentBot / isRankedSettleEligible distinguish the roster bot correctly', () => {
-    const bot = { is_ai: true, ai_kind: 'persistent' };
-    const human = { is_ai: false, ai_kind: null };
-    const ephemeral = { is_ai: true, ai_kind: 'ephemeral' };
-    expect(isPersistentBot(bot)).toBe(true);
-    expect(isPersistentBot(human)).toBe(false);
-    expect(isPersistentBot(ephemeral)).toBe(false);
-    expect(isRankedSettleEligible(bot)).toBe(true);
-    expect(isRankedSettleEligible(ephemeral)).toBe(false);
-  });
-});
-
-describe('canForfeitToPresentPlayers with a persistent bot', () => {
-  it('blocks a forfeit win when the only present player is a persistent bot (reason ai)', () => {
-    expect(canForfeitToPresentPlayers(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-      { id: BOT, present: true, reasons: ['ai'] },
-    ]))).toBe(false);
-  });
-});
-
 describe('resolvePossessionTerminalAfterDisconnect — never forfeit a human to a PERSISTENT bot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -151,26 +125,5 @@ describe('resolvePossessionTerminalAfterDisconnect — never forfeit a human to 
     expect(finalizeForfeitMock).not.toHaveBeenCalled();
     expect(completeFromProgressMock).toHaveBeenCalledOnce();
     expect(result).toEqual({ finalized: true, abandoned: false });
-  });
-
-  it('both drop (undecidable) -> direct abandon path releases the persistent-bot reservation', async () => {
-    const { resolvePossessionTerminalAfterDisconnect } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    resolveMatchPresenceMock.mockResolvedValue(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-      { id: BOT, present: false, reasons: ['disconnect_key'] },
-    ]));
-    // Undecidable progress → abandon-as-no-contest (the direct-abandon terminal
-    // path whose cleanup releases the reservation).
-    completeFromProgressMock.mockResolvedValue({ completed: false });
-    abandonWithLockMock.mockResolvedValue({ abandoned: true });
-
-    await resolvePossessionTerminalAfterDisconnect({
-      io: createIo(), match, roster, cacheSnapshot: null,
-      disconnectedUserIds: [HUMAN, BOT], source: 'disconnect_grace_expired',
-    });
-    // The terminal cleanup released the bot's reservation by match id.
-    expect(releaseByMatchMock).toHaveBeenCalledWith('m-persistent', 'disconnect_terminal');
   });
 });

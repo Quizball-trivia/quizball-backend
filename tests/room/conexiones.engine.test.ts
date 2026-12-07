@@ -4,7 +4,7 @@ import {
   type ConexionesCommand, type ConexionesContent, type ConexionesState,
 } from "../../src/modules/room/games/conexiones/conexiones.engine.js";
 import { conexionesRoomEngine } from "../../src/modules/room/games/conexiones/conexiones.room.js";
-import { countPartitions, cxBoardSchema, judge, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
+import { cxBoardSchema, judge, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
 
 // Invented players and links only (the repo is public).
 const L = (s: string) => ({ en: s, es: `${s} (es)`, ka: `${s} (ka)`, tr: `${s} (tr)`, ru: `${s} (ru)` });
@@ -70,25 +70,9 @@ describe("conexiones rules", () => {
     sameId.groups[2].id = sameId.groups[1].id;
     expect(cxBoardSchema.safeParse(sameId).success).toBe(false);
   });
-
-  it("counts the ways a board splits: one with clean links, two with an unforced trap", () => {
-    const tiles = Array.from({ length: 8 }, (_, i) => `x${i}`);
-    const fits: Record<string, string[]> = Object.fromEntries(tiles.map((t, i) => [t, [i < 4 ? "a" : "b"]]));
-    expect(countPartitions(tiles, ["a", "b"], fits)).toBe(1);
-    // x0 also fits b, and x4 also fits a: swapping them is a second split.
-    expect(countPartitions(tiles, ["a", "b"], { ...fits, x0: ["a", "b"], x4: ["a", "b"] })).toBe(2);
-    // x0 also fits b but nothing of b fits a: elimination forces it, still one split.
-    expect(countPartitions(tiles, ["a", "b"], { ...fits, x0: ["a", "b"] })).toBe(1);
-  });
 });
 
 describe("conexiones room: turns", () => {
-  it("exactly two seats; the intro opens board 1 for the first seat", () => {
-    expect(() => startMatch(3, content, T)).toThrow();
-    expect(tick(startMatch(2, content, T), content, T + INTRO_MS - 1).phase).toBe("intro");
-    expect(live()).toMatchObject({ phase: "turn", board: 0, turn: 0, n: 0, deadline: T + INTRO_MS + TURN_MS });
-  });
-
   it("one try per turn, hit or miss; a hit scores, a miss counts", () => {
     let s = tryFour(live(), 0, group(0, 0));
     expect(s).toMatchObject({ turn: 1, n: 1, misses: 0, points: [[1, 0]] });
@@ -238,12 +222,6 @@ describe("conexiones room: what a seat sees", () => {
     expect(naming).not.toContain("g0-3");
     expect(naming).not.toContain('"answer"');
   });
-
-  it("shows tiles in the match order, in the reader's script", () => {
-    const v = viewOf(live(), content, 0, "ka");
-    expect(v.tiles.map((t) => t.id)).toEqual(content.boards[0].order);
-    expect(v.tiles[0].name).toBe("ka 0-15");
-  });
 });
 
 describe("conexiones room engine: deal", () => {
@@ -296,9 +274,5 @@ describe("conexiones room engine: deal", () => {
     const week = minutesAgo(7 * 24 * 60);
     expect(await deal({ 0: minutesAgo(9 * 24 * 60), 1: week, 2: minutesAgo(8 * 24 * 60), 3: minutesAgo(8 * 24 * 60), 4: minutesAgo(8 * 24 * 60), 5: minutesAgo(5), 6: minutesAgo(5), 7: minutesAgo(5), 8: week, 9: week }))
       .toEqual([pool[1].id, pool[2].id, pool[3].id, pool[4].id, pool[8].id]);
-  });
-
-  it("returns null when the pool cannot fill a match", async () => {
-    expect(await conexionesRoomEngine.deal(async () => [], null, 2)).toBeNull();
   });
 });

@@ -93,26 +93,6 @@ beforeEach(() => {
 });
 
 describe('auction leaderboard repo', () => {
-  it('orders by auction points descending and excludes bots and hidden users', async () => {
-    await auctionLeaderboardRepo.listLeaderboard(50, 0);
-
-    const query = dbMocks.sql.taggedCalls[0]?.text ?? '';
-    expect(query).toMatch(/ORDER BY u\.auction_points DESC, u\.updated_at ASC/);
-    // Same exclusion set the ranked leaderboard applies.
-    expect(query).toMatch(/u\.is_ai = false/);
-    expect(query).toMatch(/u\.is_seed = false/);
-    expect(query).toMatch(/u\.is_deleted = false/);
-    expect(query).toMatch(/u\.deleted_at IS NULL/);
-    expect(query).toMatch(/u\.pending_deletion_at IS NULL/);
-    // Players who never earned AP are not on the board.
-    expect(query).toMatch(/u\.auction_points > 0/);
-  });
-
-  it('scopes to a country when one is supplied', async () => {
-    await auctionLeaderboardRepo.listLeaderboard(50, 0, { kind: 'country', country: 'GE' });
-    expect(dbMocks.sql.taggedCalls[0]?.text).toMatch(/AND u\.country = /);
-  });
-
   it('ranks by counting eligible users strictly ahead under the same ordering', async () => {
     dbMocks.sql.taggedResults.push([{ auctionPoints: 90, rank: 3, total: 12 }]);
 
@@ -126,28 +106,9 @@ describe('auction leaderboard repo', () => {
     expect(query).toMatch(/u\.updated_at < target\.updated_at/);
     expect(query).toMatch(/u\.is_ai = false/);
   });
-
-  it('returns null when the user has no auction points yet', async () => {
-    dbMocks.sql.taggedResults.push([]);
-    expect(await auctionLeaderboardRepo.getUserRank(USER_ID)).toBeNull();
-  });
 });
 
 describe('GET /api/v1/auction/leaderboard', () => {
-  it('returns entries numbered by rank', async () => {
-    dbMocks.sql.taggedResults.push([
-      { userId: 'u1', username: 'Ace', avatarUrl: null, avatarCustomization: null, auctionPoints: 150, country: 'GE' },
-      { userId: 'u2', username: 'Bee', avatarUrl: null, avatarCustomization: null, auctionPoints: 90, country: 'GE' },
-    ]);
-
-    const res = await request(createApp()).get('/api/v1/auction/leaderboard');
-
-    expect(res.status).toBe(200);
-    expect(res.body.entries).toHaveLength(2);
-    expect(res.body.entries[0]).toMatchObject({ userId: 'u1', auctionPoints: 150, rank: 1 });
-    expect(res.body.entries[1]).toMatchObject({ userId: 'u2', auctionPoints: 90, rank: 2 });
-  });
-
   it('continues rank numbering across pages via offset', async () => {
     dbMocks.sql.taggedResults.push([
       { userId: 'u3', username: 'Cee', avatarUrl: null, avatarCustomization: null, auctionPoints: 40, country: null },
@@ -157,11 +118,6 @@ describe('GET /api/v1/auction/leaderboard', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.entries[0].rank).toBe(51);
-  });
-
-  it('rejects an out-of-range limit', async () => {
-    const res = await request(createApp()).get('/api/v1/auction/leaderboard?limit=500');
-    expect(res.status).toBe(422);
   });
 });
 

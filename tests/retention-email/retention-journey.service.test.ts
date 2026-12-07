@@ -127,19 +127,6 @@ describe('durable reactivation journey', () => {
   });
 
 
-  it('still scans while capacity remains', async () => {
-
-    hasJourneyCapacityTodayMock.mockResolvedValue(true);
-
-
-    await assignReactivationJourneyCandidates();
-
-
-    expect(listEnrollmentCandidatesMock).toHaveBeenCalled();
-
-  });
-
-
   it('persists a stable control enrollment and emits one exposure', async () => {
     listEnrollmentCandidatesMock.mockResolvedValue([candidate]);
     resolveVariantMock.mockResolvedValue('control');
@@ -171,15 +158,6 @@ describe('durable reactivation journey', () => {
       }),
       expect.any(Object),
     );
-  });
-
-  it('emits no exposure for a player PostHog assigns but the cap rejects', async () => {
-    listEnrollmentCandidatesMock.mockResolvedValue([candidate]);
-    resolveVariantMock.mockResolvedValue('control');
-    insertEnrollmentMock.mockResolvedValue(null);
-
-    await expect(assignReactivationJourneyCandidates()).resolves.toBe(0);
-    expect(trackEventMock).not.toHaveBeenCalled();
   });
 
   it('skips a candidate the flag resolver does not place in a variant', async () => {

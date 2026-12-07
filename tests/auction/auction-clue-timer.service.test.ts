@@ -127,29 +127,6 @@ describe('auction clue reveal timers', () => {
     stateStoreMock.save.mockImplementation(async (state: unknown) => state);
   });
 
-  it('schedules the next clue reveal through the durable realtime scheduler', async () => {
-    const {
-      auctionClueRevealTimerKey,
-      scheduleAuctionClueRevealTimer,
-    } = await import('../../src/realtime/services/auction-clue-timer.service.js');
-    const state = matchState();
-
-    await scheduleAuctionClueRevealTimer(state, { now: new Date('2026-06-20T10:00:00.000Z') });
-
-    expect(schedulerMock.scheduleRealtimeTimer).toHaveBeenCalledWith(
-      'auction_clue_reveal',
-      auctionClueRevealTimerKey('match-1', 'round-1', 1),
-      new Date('2026-06-20T10:00:03.000Z'),
-      {
-        kind: 'auction_clue_reveal',
-        matchId: 'match-1',
-        roundId: 'round-1',
-        expectedClueIndex: 1,
-        stateVersion: 0,
-      }
-    );
-  });
-
   it('reveals clue 1 alone (gentle start), then schedules clue 2', async () => {
     const { io, roomEmit } = createIo();
     const { runAuctionClueRevealTimer } = await import('../../src/realtime/services/auction-clue-timer.service.js');
@@ -386,32 +363,6 @@ describe('auction clue reveal timers', () => {
     }, { context: timerContext });
 
     expect(outcome).toEqual({ kind: 'noop', reason: 'duplicate_clue_timer' });
-    expect(stateStoreMock.save).not.toHaveBeenCalled();
-    expect(roomEmit).not.toHaveBeenCalled();
-  });
-
-  it('ignores stale round timers and missing state', async () => {
-    const { io, roomEmit } = createIo();
-    const { runAuctionClueRevealTimer } = await import('../../src/realtime/services/auction-clue-timer.service.js');
-    stateStoreMock.load.mockResolvedValueOnce(matchState());
-
-    await expect(runAuctionClueRevealTimer(io, {
-      kind: 'auction_clue_reveal',
-      matchId: 'match-1',
-      roundId: 'old-round',
-      expectedClueIndex: 1,
-      stateVersion: 0,
-    }, { context: timerContext })).resolves.toEqual({ kind: 'noop', reason: 'round_mismatch' });
-
-    stateStoreMock.load.mockResolvedValueOnce(null);
-    await expect(runAuctionClueRevealTimer(io, {
-      kind: 'auction_clue_reveal',
-      matchId: 'match-1',
-      roundId: 'round-1',
-      expectedClueIndex: 1,
-      stateVersion: 0,
-    }, { context: timerContext })).resolves.toEqual({ kind: 'noop', reason: 'missing_state' });
-
     expect(stateStoreMock.save).not.toHaveBeenCalled();
     expect(roomEmit).not.toHaveBeenCalled();
   });

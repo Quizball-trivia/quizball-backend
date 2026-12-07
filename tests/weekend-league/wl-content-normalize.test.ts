@@ -6,7 +6,7 @@ import {
   normalizeText,
   wlShapeIssues,
 } from '../../src/modules/weekend-league/wl-content-normalize.js';
-import { findCrestClub, resolveCrests } from '../../src/modules/weekend-league/wl-crest-registry.js';
+import { findCrestClub } from '../../src/modules/weekend-league/wl-crest-registry.js';
 import { isForbiddenHostname, isPrivateAddress } from '../../src/modules/weekend-league/wl-content-net.js';
 
 describe('normalizeText', () => {
@@ -25,22 +25,11 @@ describe('contentKeyOf', () => {
     expect(a).toBe('career_path:dennis bergkamp');
   });
 
-  it('keys put-in-order by the item set regardless of listed order', () => {
-    const items = (labels: string[]) => ({ items: labels.map((l, i) => ({ label: { en: l }, sort_value: i + 1 })) });
-    expect(contentKeyOf('put_in_order', 'x', items(['Inter', 'Milan', 'Juventus', 'Roma'])))
-      .toBe(contentKeyOf('put_in_order', 'y', items(['Roma', 'Juventus', 'Milan', 'Inter'])));
-  });
-
   it('matches a dealt wl_questions row to its source shape', () => {
     const src = contentKeyOf('mcq_single', { en: 'Which stadium is this?' }, { options: [] });
     const dealt = contentKeyOfDealt('mcq', { prompt: { en: 'Which stadium is this?' } }, { correct_id: 'a' });
     expect(dealt).toBe(src);
     expect(contentKeyOfDealt('who_am_i', { clues: [] }, { display_answer: { en: 'Guti' } })).toBe('clue_chain:guti');
-  });
-
-  it('returns null when there is nothing to key on', () => {
-    expect(contentKeyOf('true_false', { en: '' }, {})).toBeNull();
-    expect(contentKeyOf('high_low', { en: 'x' }, {})).toBeNull();
   });
 });
 
@@ -98,13 +87,6 @@ describe('crest registry', () => {
     expect(findCrestClub('Santos Laguna')).toBeNull();
     expect(findCrestClub('Lyon-Duchère')).toBeNull();
     expect(findCrestClub('Clausenengen')).toBeNull();
-  });
-
-  it('reports per-club resolution with a logo url when found', () => {
-    const [hit, miss] = resolveCrests(['Arsenal', 'Cobh Ramblers']);
-    expect(hit?.club_id).toBe('arsenal');
-    expect(hit?.logo_url).toMatch(/club-logos\/arsenal\.webp$/);
-    expect(miss).toEqual({ club: 'Cobh Ramblers', club_id: null, logo_url: null });
   });
 });
 

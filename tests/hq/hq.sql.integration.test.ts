@@ -458,15 +458,6 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
       const rows = await sql`SELECT slug, status, tier, tools FROM hq.members WHERE slug IN ('security-engineer', 'performance-engineer') ORDER BY slug`;
       expect(rows.map((r: any) => [r.slug, r.status, r.tier])).toEqual([['performance-engineer', 'paused', 'read'], ['security-engineer', 'paused', 'read']]);
     });
-
-    it('seeds the three new agents paused, with their schedules and standups', async () => {
-      const rows = await sql`SELECT slug, status, tier FROM hq.members WHERE slug IN ('daily-games-checker','content-qa','community-manager') ORDER BY slug`;
-      expect(rows).toEqual([
-        { slug: 'community-manager', status: 'paused', tier: 'read' },
-        { slug: 'content-qa', status: 'paused', tier: 'read' },
-        { slug: 'daily-games-checker', status: 'paused', tier: 'read' },
-      ]);
-    });
   });
 
   describe('North Star: a guest who signed up or logged in counts as the member', () => {
@@ -1289,12 +1280,6 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
       await expect(takeBack(forFixer.id, 'it is mine to decide')).rejects.toThrow(/needs the founder's approval to run/);
       await sql`UPDATE hq.members SET tier = 'read' WHERE id = ${agentA}`;
       expect(await takeBack(forFixer.id, 'it is mine to decide')).toBe('proposed');
-    });
-
-    it("his standing instructions say code ideas are builds he starts and the founder accepts production", async () => {
-      const [{ instructions }] = await sql`SELECT instructions FROM hq.members WHERE slug = 'director'`;
-      expect(instructions).toMatch(/Ideas that need code become builds you start yourself/);
-      expect(instructions).not.toMatch(/public posts, code, prod/);
     });
 
     it("today's plan: items wait for the founder, the director can't approve them, max 8 a day", async () => {

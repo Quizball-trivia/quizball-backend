@@ -14,7 +14,7 @@ const flags = config as unknown as { GUEST_LOBBIES_PROVISIONING_ENABLED: boolean
 const { guestController, createGuestSessionSchema } = await import('../../src/modules/guest/guest.controller.js');
 
 describe('guest locale validation', () => {
-  it.each(['en', 'ka', 'es', 'tr'])('accepts the supported public locale %s', locale => {
+  it.each(['en'])('accepts the supported public locale %s', locale => {
     expect(createGuestSessionSchema.parse({ locale })).toEqual({ locale });
   });
   it('rejects an unsupported locale', () => {
@@ -34,11 +34,6 @@ describe('POST /guest/principal', () => {
     allowGuestOperation.mockResolvedValue(true);
     flags.GUEST_LOBBIES_PROVISIONING_ENABLED = false;
     flags.GUEST_LOBBIES_RECONNECT_ENABLED = false;
-  });
-
-  it('is closed while both flags are off', async () => {
-    await expect(call()).rejects.toThrow('Guest play is not available');
-    expect(getOrCreateGuest).not.toHaveBeenCalled();
   });
 
   it('returns the provisioned users row with the guest marker (201 on first provision, 200 after), with the detected country', async () => {

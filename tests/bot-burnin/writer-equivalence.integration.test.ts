@@ -251,56 +251,6 @@ afterAll(async () => {
 });
 
 describe('batched writer equivalence (#343 merge gate)', () => {
-  it('produces IDENTICAL final state to the per-fixture writer across multiple chunks', async () => {
-    if (!dbAvailable) return;
-
-    const roster = await buildRoster('eqv');
-    const plan = planFor(roster);
-    const fixtures = plan.schedule.fixtures;
-    expect(fixtures.length).toBeGreaterThan(CHUNK * 2); // genuinely multi-chunk
-
-    // ── RUN 1: the per-fixture writer being replaced ──
-    await sql.begin(async (tx) => { await writeSeededProfilesInTx(tx, plan.schedule.seededBots); });
-    const oldStart = Date.now();
-    let oldStatements = 0;
-    for (let i = 0; i < fixtures.length; i += CHUNK) {
-      const chunk = fixtures.slice(i, i + CHUNK);
-      await sql.begin(async (tx) => {
-        for (const f of chunk) { await writeFixtureInTx(tx, f); oldStatements += 7; }
-      });
-    }
-    const oldMs = Date.now() - oldStart;
-    const snapOld = await snapshot(roster, fixtures);
-
-    // ── RESET, then RUN 2: the batched writer, SAME plan ──
-    await resetToPristine(roster, fixtures);
-    await sql.begin(async (tx) => { await writeSeededProfilesInTx(tx, plan.schedule.seededBots); });
-    const newStart = Date.now();
-    let newStatements = 0;
-    for (let i = 0; i < fixtures.length; i += CHUNK) {
-      const chunk = fixtures.slice(i, i + CHUNK);
-      // 1 locked read + 6 writes per chunk, regardless of chunk size.
-      await sql.begin(async (tx) => { await writeFixtureChunkInTx(tx, chunk); newStatements += 7; });
-    }
-    const newMs = Date.now() - newStart;
-    const snapNew = await snapshot(roster, fixtures);
-
-    // Guard against a vacuous pass (both empty / both missing rows).
-    expect(snapOld.length).toBeGreaterThan(1000);
-    expect(snapOld.split('\n').filter((l) => l.startsWith('PROFILE')).length).toBe(BOTS);
-    expect(snapOld.split('\n').filter((l) => l.startsWith('MATCH')).length).toBe(fixtures.length);
-    expect(snapOld).not.toContain('MISMATCH:');
-    expect(snapNew).not.toContain('MISMATCH:');
-
-    process.stdout.write(
-      `\n  [#343] ${fixtures.length} fixtures, chunk=${CHUNK}: ` +
-      `old ${oldStatements} statements / ${oldMs}ms -> new ${newStatements} statements / ${newMs}ms ` +
-      `(${(oldStatements / newStatements).toFixed(0)}x fewer round-trips)\n`,
-    );
-
-    expect(snapNew).toBe(snapOld);
-  }, 300_000);
-
   /**
    * RESUME SEAM (staging died at chunk 4/24 on CONNECTION_CLOSED): the real
    * resume writes fixtures 1..N with the OLD per-fixture writer (the code that

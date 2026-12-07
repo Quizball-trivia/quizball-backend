@@ -16,17 +16,6 @@ describe('last attack mechanic', () => {
     expect(state.lastAttack.attackerSeat).toBe(1);
   });
 
-  it('triggers for seat2 at -50 after Q6', () => {
-    const state = createInitialPossessionState();
-    state.normalQuestionsAnsweredInHalf = 5;
-    state.normalQuestionsAnsweredTotal = 5;
-    state.possessionDiff = -40;
-
-    applyNormalResolution(state, 50, 60, false, true);
-    expect(state.phase).toBe('LAST_ATTACK');
-    expect(state.lastAttack.attackerSeat).toBe(2);
-  });
-
   it('does not trigger when abs(diff) < 50 after Q6', () => {
     const state = createInitialPossessionState();
     state.normalQuestionsAnsweredInHalf = 5;

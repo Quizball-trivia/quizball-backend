@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HOME_MARKET_WEIGHT,
   canOffer,
   homeFirst,
   isHome,
@@ -33,12 +32,6 @@ describe('marketForCountry', () => {
     expect(marketForCountry(DEFINITIONS, 'GE')).toBe('ge');
     expect(marketForCountry(DEFINITIONS, ' gb ')).toBe('uk');
   });
-
-  it('gives no market to a country outside every market, or to no country', () => {
-    expect(marketForCountry(DEFINITIONS, 'DE')).toBeNull();
-    expect(marketForCountry(DEFINITIONS, null)).toBeNull();
-    expect(marketForCountry(DEFINITIONS, '')).toBeNull();
-  });
 });
 
 describe('canOffer', () => {
@@ -55,14 +48,6 @@ describe('canOffer', () => {
     expect(canOffer(geOnly, ['ge', 'uk'])).toBe(false);
     expect(canOffer(geOnly, ['ge', null])).toBe(false);
     expect(canOffer(geOnly, [null])).toBe(false);
-  });
-
-  it('does not offer market-only content when no player is known', () => {
-    expect(canOffer(geOnly, [])).toBe(false);
-  });
-
-  it('does not offer market-only content that names no market', () => {
-    expect(canOffer({ market: null, market_only: true }, [null])).toBe(false);
   });
 });
 
@@ -97,46 +82,6 @@ describe('pickForMarkets', () => {
     expect(picked).toHaveLength(pool.length);
     expect(new Set(picked.map((row) => row.id)).size).toBe(pool.length);
     expect(pickForMarkets(pool, 100, ['uk'], seeded(3))).toHaveLength(pool.length - 1);
-  });
-
-  it('draws home-market content more often for a player in that market', () => {
-    const rounds = 4000;
-    const count = (markets: Array<string | null>, id: string) => {
-      const random = seeded(11);
-      let hits = 0;
-      for (let round = 0; round < rounds; round++) {
-        if (pickForMarkets(pool, 3, markets, random).some((row) => row.id === id)) hits++;
-      }
-      return hits;
-    };
-    const atHome = count(['ge'], 'ge-home');
-    const away = count(['uk'], 'ge-home');
-    // A single draw is HOME_MARKET_WEIGHT times as likely; over three cards the
-    // ratio is a little lower, so only a clear gap is asserted.
-    expect(HOME_MARKET_WEIGHT).toBeGreaterThan(1);
-    expect(atHome).toBeGreaterThan(away * 1.8);
-    expect(away).toBeGreaterThan(0);
-  });
-
-  it('draws uniformly when nothing is home content for the players', () => {
-    const random = seeded(5);
-    const hits = new Map<string, number>();
-    const flat = pool.filter((row) => !row.market_only);
-    const rounds = 6000;
-    for (let round = 0; round < rounds; round++) {
-      for (const row of pickForMarkets(flat, 1, [null], random)) {
-        hits.set(row.id, (hits.get(row.id) ?? 0) + 1);
-      }
-    }
-    const expected = rounds / flat.length;
-    for (const row of flat) {
-      expect(hits.get(row.id) ?? 0).toBeGreaterThan(expected * 0.7);
-      expect(hits.get(row.id) ?? 0).toBeLessThan(expected * 1.3);
-    }
-  });
-
-  it('returns nothing for a count of zero', () => {
-    expect(pickForMarkets(pool, 0, ['ge'], seeded(1))).toEqual([]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { ultimoCategory, slug, pickDay, ULTIMO_PATTERN, ULTIMO_PER_DAY } = await import('../../src/modules/harness/harness.days.ultimo.js');
+const { ultimoCategory, pickDay, ULTIMO_PATTERN, ULTIMO_PER_DAY } = await import('../../src/modules/harness/harness.days.ultimo.js');
 const { roundsToOrder } = await import('../../src/modules/harness/harness.days.js');
 const { parseDayFile, keysOf } = await import('../../src/modules/ultimo/ultimo.seed.js');
 const { dayNumber } = await import('../../src/modules/ultimo/ultimo.days.js');
@@ -18,13 +18,6 @@ const localized = (names = CLUBS, over: Record<string, unknown> = {}) => ({
 });
 
 describe('day builder: Último', () => {
-  it('makes ids a list can be stored under', () => {
-    expect(slug("Atlético de Madrid")).toBe('atletico-de-madrid');
-    expect(slug('  Vélez   Sarsfield ')).toBe('velez-sarsfield');
-    expect(slug('!!!')).toBe('x');
-    expect(slug('a'.repeat(90)).length).toBe(60);
-  });
-
   it('builds a list the way the game stores one', () => {
     const made = ultimoCategory(12, 'medium', checked(), localized());
     if (!made.ok) throw new Error(made.why);

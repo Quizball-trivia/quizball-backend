@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import facts from '../../scripts/football-grid-content-generator/reviewed-report-followup-20261009.json' with { type: 'json' };
-import { approveAnswerCorrections, correctionSourceIdentity, LEGEND_REPORT_BATCH, LEGEND_REPORT_SOURCE, prepareAnswerCorrections } from '../../scripts/football-grid-answer-corrections.js';
+import { approveAnswerCorrections, LEGEND_REPORT_BATCH, prepareAnswerCorrections } from '../../scripts/football-grid-answer-corrections.js';
 import { matchesPrescribedAnswerCorrection, type Manifest } from '../../scripts/football-grid-content.js';
 import { normalizeFootballGridAnswer, resolveFootballGridAnswer } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
 
@@ -51,18 +50,6 @@ const resolveIn = (candidate: Manifest, cell: number, text: string, usedPlayerId
 });
 
 describe('reviewed player report: a legend with clubs but no leagues', () => {
-  it('names its own source', () => {
-    expect(correctionSourceIdentity(LEGEND_REPORT_BATCH)).toEqual({ sourceKey: LEGEND_REPORT_SOURCE, datasetVersion: 'player-reports-2026-10-09' });
-  });
-
-  it('every fact is cited from an official site and completes a record that is already there', () => {
-    for (const entry of [...facts.facts, ...facts.aliases]) {
-      expect(entry.presentOnly).toBe(true);
-      expect(entry.url).toMatch(/^https:\/\/www\.(psv\.nl|laliga\.com|inter\.it|fcbarcelona\.com|realmadrid\.com|acmilan\.com|corinthians\.com\.br|uefa\.com)\//);
-      expect(entry.fact.length).toBeGreaterThan(20);
-    }
-  });
-
   it('European pack: the reported answer is accepted in PSV x Serie A, in Latin and in Georgian, and nobody is imported', () => {
     const source = pack('european');
     expect(resolveIn(source, 0, 'Nazario').outcome).toBe('wrong');

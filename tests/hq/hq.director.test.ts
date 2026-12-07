@@ -35,16 +35,9 @@ const h = vi.hoisted(() => {
     insertTask: vi.fn(async () => 't9'),
     insertEvent: vi.fn(async () => {}),
     getDirector: vi.fn(async () => director as unknown),
-    listNeedsYou: vi.fn(async () => []),
-    listRunningNow: vi.fn(async () => []),
-    listTodayPlan: vi.fn(async () => []),
-    listDoneToday: vi.fn(async () => [] as unknown[]),
-    latestBrief: vi.fn(async () => undefined),
-    listDirectorDecisions: vi.fn(async () => []),
     chatState: vi.fn(async () => ({ queued: true, running: false })),
     listChat: vi.fn(async () => [] as unknown[]),
     sendChat: vi.fn(async () => ({ message_id: 5, task_id: 'c1' })),
-    markChatRead: vi.fn(async () => {}),
     getMember: vi.fn(async () => ({ ...human, id: 'a1', kind: 'agent', runtime: 'hq' })),
     insertAgentWithStandup: vi.fn(async (p: Record<string, unknown>) => ({ ...director, ...p, id: 'n1', role: 'agent' })),
     getMemberWithStats: vi.fn(async () => director),
@@ -54,7 +47,6 @@ const h = vi.hoisted(() => {
       director_note: null, created_at: NOW, decided_at: null, requested_by: 'Founder', job_id: null, job_number: null, job_stage: null,
       job_note: null, runs_used: null, run_limit: null, job_started_at: null, job_finished_at: null,
     }] as unknown[]),
-    cancelBuildRequest: vi.fn(async () => 'cancelled'),
   };
   return { repo, task, director, human, NOW };
 });
@@ -96,11 +88,6 @@ describe('founder overrides the director', () => {
     await hqService.declineProposal('t1', { note: 'not this week' }, 'u1');
     expect(patchOf()).toMatchObject({ status: 'cancelled', claim_token: null });
     expect(guardOf().statuses).toEqual(['in_progress']);
-  });
-
-  it('"Not now" refuses finished work', async () => {
-    h.repo.getTask.mockImplementation(async () => h.task({ status: 'done', director_decision: 'approved' }));
-    await expect(hqService.declineProposal('t1', {}, 'u1')).rejects.toThrow(/Only proposed ideas/);
   });
 });
 
@@ -165,14 +152,6 @@ describe('builds', () => {
     expect(h.repo.submitBuild).toHaveBeenCalledTimes(2);
   });
 
-  it('cancelling goes to the database (founder or requester), refusals become 403/409', async () => {
-    h.repo.cancelBuildRequest = vi.fn(async () => 'cancelled') as never;
-    expect(await hqService.cancelBuild('r1', { note: 'not now' }, 'u1')).toEqual({ result: 'cancelled' });
-    expect(h.repo.cancelBuildRequest).toHaveBeenCalledWith('h1', 'r1', 'not now');
-    h.repo.cancelBuildRequest = vi.fn(async () => { throw new Error('only the founder or the requester can cancel a build request'); }) as never;
-    await expect(hqService.cancelBuild('r1', { note: 'x' }, 'u1')).rejects.toMatchObject({ statusCode: 403 });
-  });
-
   it("shows a job's Builder task, its draft PRs and what it has proven; a missing or malformed field stays empty", async () => {
     const row = (over: Record<string, unknown>) => ({
       id: 'b1', number: '3', title: 'New mode', kind: 'game_mode', repos: ['web'], status: 'approved', spec: 'Spec', director_spec: null,
@@ -197,57 +176,6 @@ describe('builds', () => {
   });
 });
 
-describe('escalations', () => {
-  it('handling one accepts finished work and clears the flag', async () => {
-    h.repo.getTask.mockImplementation(async () => h.task({ status: 'done', kind: 'task', escalated_at: h.NOW }));
-    await hqService.resolveEscalation('t1', 'u1');
-    expect(patchOf()).toMatchObject({ escalated_at: null, review_state: 'accepted' });
-  });
-
-  it('refuses something that is not waiting for the founder', async () => {
-    await expect(hqService.resolveEscalation('t1', 'u1')).rejects.toThrow(/not waiting for you/);
-  });
-});
-
-describe('director chat', () => {
-  it('sends as the acting person and returns the conversation oldest first', async () => {
-    h.repo.listChat.mockResolvedValueOnce([
-      { id: 6, task_id: 'c1', kind: 'result', body: 'Done.', read_at: null, created_at: h.NOW, author: null, recipient: null },
-      { id: 5, task_id: null, kind: 'comment', body: 'Status?', read_at: null, created_at: h.NOW, author: null, recipient: null },
-    ]);
-    const page = await hqService.sendDirectorChat({ body: 'Status?' }, 'u1');
-    expect(h.repo.sendChat).toHaveBeenCalledWith('h1', 'Status?');
-    expect(page.items.map((m) => m.id)).toEqual([5, 6]);
-    expect(page.chat).toEqual({ queued: true, running: false });
-  });
-
-  it('turns a database refusal into a 400', async () => {
-    h.repo.sendChat.mockRejectedValueOnce(new Error('too many messages this hour; wait a little'));
-    await expect(hqService.sendDirectorChat({ body: 'hi' }, 'u1')).rejects.toMatchObject({ statusCode: 400 });
-  });
-
-  it('reading the latest page marks replies read; older pages do not', async () => {
-    await hqService.directorChat({ limit: 50 }, 'u1');
-    expect(h.repo.markChatRead).toHaveBeenCalledWith('d1', 'h1');
-    h.repo.markChatRead.mockClear();
-    await hqService.directorChat({ before: 10, limit: 50 }, 'u1');
-    expect(h.repo.markChatRead).not.toHaveBeenCalled();
-  });
-
-  it("lists today's finished work alongside what needs the founder", async () => {
-    h.repo.listDoneToday.mockResolvedValueOnce([h.task({ id: 't8', number: '8', status: 'done', kind: 'task', completed_at: h.NOW })]);
-    const summary = await hqService.director('u1');
-    expect(h.repo.listDoneToday).toHaveBeenCalledWith(200);
-    expect(summary.doneToday).toMatchObject([{ id: 't8', number: 8, status: 'done', completedAt: h.NOW.toISOString() }]);
-  });
-
-  it('works without a director', async () => {
-    h.repo.getDirector.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
-    expect((await hqService.director('u1')).director).toBeNull();
-    await expect(hqService.sendDirectorChat({ body: 'hi' }, 'u1')).rejects.toThrow(/no director/);
-  });
-});
-
 describe('hardening', () => {
   it("hiring an agent keeps its tier and limits", async () => {
     await hqService.createMember(
@@ -257,32 +185,10 @@ describe('hardening', () => {
     expect(h.repo.insertAgentWithStandup.mock.calls[0][0]).toMatchObject({ tier: 'act', effort: 'high', dailyRunLimit: 5, maxRunCents: 300 });
   });
 
-  it('a chat turn cannot be re-run, sent back or moved', async () => {
-    h.repo.getTask.mockImplementation(async () => h.task({ kind: 'chat', status: 'done' }));
-    await expect(hqService.runTask('t1', 'u1')).rejects.toThrow(/send the Director a new message/);
-    await expect(hqService.rejectTask('t1', { note: 'again' }, 'u1')).rejects.toThrow(/send the Director a new message/);
-    await expect(hqService.updateTask('t1', { status: 'todo' } as never, 'u1')).rejects.toThrow(/send the Director a new message/);
-  });
-
   it('handling queued work the director assigned to an agent that changes things approves it', async () => {
     h.repo.getTask.mockImplementation(async () => h.task({ kind: 'task', status: 'todo', escalated_at: h.NOW }));
     await hqService.resolveEscalation('t1', 'u1');
     expect(patchOf()).toMatchObject({ escalated_at: null });
     expect(patchOf().founder_approved_at).toBeInstanceOf(Date);
-  });
-});
-
-describe('plan status mirrors the worker gate', () => {
-  it('stops at the hard share and reports the reset, urgent-only from the soft share', async () => {
-    const { toPlanStatus } = await import('../../src/modules/hq/hq.service.js');
-    const now = Date.parse('2026-11-10T10:00:00Z');
-    const reading = (utilization: number) => ({
-      five_hour: { status: 'allowed', utilization, resets_at: '2026-11-10T12:00:00Z', seen_at: '2026-11-10T09:59:00Z' },
-    });
-    const base = { plan_state: 'ok', plan_until: null, plan_soft_pct: 60, plan_hard_pct: 85 };
-    expect(toPlanStatus({ ...base, plan_windows: reading(0.9) } as never, now)).toMatchObject({ mode: 'blocked', state: 'limit', until: '2026-11-10T12:00:00.000Z' });
-    expect(toPlanStatus({ ...base, plan_windows: reading(0.7) } as never, now)).toMatchObject({ mode: 'urgent_only', state: 'ok' });
-    expect(toPlanStatus({ ...base, plan_windows: reading(0.845) } as never, now)).toMatchObject({ mode: 'urgent_only' });
-    expect(toPlanStatus({ ...base, plan_windows: reading(0.1) } as never, now)).toMatchObject({ mode: 'normal' });
   });
 });

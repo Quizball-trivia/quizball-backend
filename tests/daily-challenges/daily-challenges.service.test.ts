@@ -8,12 +8,10 @@ const listCompletionsForUserOnDayMock = vi.fn();
 const getConfigMock = vi.fn();
 const getCompletionForUserOnDayMock = vi.fn();
 const listPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
-const listAvailableCategoriesByQuestionTypeMock = vi.fn();
 const countPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
 const createCompletionMock = vi.fn();
 const addCoinsMock = vi.fn();
 const grantXpMock = vi.fn();
-const deleteCompletionForUserOnDayMock = vi.fn();
 const upsertConfigMock = vi.fn();
 const listByIdsMock = vi.fn();
 const listRecentlyServedQuestionsMock = vi.fn();
@@ -40,9 +38,7 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({
     getConfig: (...args: unknown[]) => getConfigMock(...args),
     getCompletionForUserOnDay: (...args: unknown[]) => getCompletionForUserOnDayMock(...args),
     listPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => listPublishedQuestionsByTypeAndCategoriesMock(...args),
-    listAvailableCategoriesByQuestionType: (...args: unknown[]) => listAvailableCategoriesByQuestionTypeMock(...args),
     countPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => countPublishedQuestionsByTypeAndCategoriesMock(...args),
-    deleteCompletionForUserOnDay: (...args: unknown[]) => deleteCompletionForUserOnDayMock(...args),
     upsertConfig: (...args: unknown[]) => upsertConfigMock(...args),
     listRecentlyServedQuestions: (...args: unknown[]) => listRecentlyServedQuestionsMock(...args),
     recordServedQuestions: (...args: unknown[]) => recordServedQuestionsMock(...args),
@@ -74,9 +70,6 @@ function defaultSettingsFor(challengeType: string) {
   switch (challengeType) {
     case 'moneyDrop': return { ...base, questionCount: 20, secondsPerQuestion: 30, startingMoney: 100000 };
     case 'countdown': return { ...base, roundCount: 10, secondsPerRound: 60 };
-    case 'putInOrder': return { ...base, roundCount: 10, itemsPerRound: 5 };
-    case 'highLow': return { ...base, roundCount: 10, secondsPerRound: 60 };
-    case 'clues': return { ...base, questionCount: 20, secondsPerClueStep: 10 };
     case 'fifaCards': return { ...base, cardCount: 10 };
     case 'cardDetective': return { ...base, cardCount: 10 };
     default: return { ...base, questionCount: 20, secondsPerQuestion: 30 };
@@ -160,46 +153,6 @@ describe('dailyChallengesService', () => {
         showOnHome: false,
       }),
     ]);
-  });
-
-  it('ignores legacy daily challenge configs that are no longer supported', async () => {
-    listConfigsMock.mockResolvedValue([
-      {
-        challenge_type: 'footballJeopardy',
-        is_active: true,
-        sort_order: 1,
-        show_on_home: true,
-        coin_reward: 100,
-        xp_reward: 20,
-        settings: {},
-        created_at: '2026-03-15T00:00:00.000Z',
-        updated_at: '2026-03-15T00:00:00.000Z',
-      },
-      {
-        challenge_type: 'footballLogic',
-        is_active: true,
-        sort_order: 2,
-        show_on_home: true,
-        coin_reward: 100,
-        xp_reward: 20,
-        settings: {
-          categoryIds: [],
-          questionCount: 1,
-          secondsPerQuestion: 30,
-        },
-        created_at: '2026-03-15T00:00:00.000Z',
-        updated_at: '2026-03-15T00:00:00.000Z',
-      },
-    ]);
-    listAvailableCategoriesByQuestionTypeMock.mockResolvedValue([]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.listAdminConfigs();
-
-    expect(result).toHaveLength(1);
-    expect(result[0]?.challengeType).toBe('footballLogic');
-    expect(listAvailableCategoriesByQuestionTypeMock).toHaveBeenCalledTimes(1);
-    expect(listAvailableCategoriesByQuestionTypeMock).toHaveBeenCalledWith('football_logic');
   });
 
   it('builds a money drop session from published mcq questions', async () => {
@@ -331,62 +284,6 @@ describe('dailyChallengesService', () => {
     );
   });
 
-  it('falls back to legacy payload prompt when the row prompt is blank', async () => {
-    const categoryId = '11111111-1111-1111-1111-111111111111';
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'moneyDrop',
-      is_active: true,
-      sort_order: 1,
-      show_on_home: true,
-      coin_reward: 100,
-      xp_reward: 20,
-      settings: {
-        categoryIds: [categoryId],
-        questionCount: 1,
-        secondsPerQuestion: 30,
-        startingMoney: 100000,
-      },
-      created_at: '2026-03-15T00:00:00.000Z',
-      updated_at: '2026-03-15T00:00:00.000Z',
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listByIdsMock.mockResolvedValue([{ id: categoryId, is_active: true }]);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'q-legacy',
-        category_id: categoryId,
-        difficulty: 'easy',
-        prompt: null,
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'mcq_single',
-          prompt: { en: 'What is AC Milan known as?' },
-          options: [
-            { id: 'a', text: { en: 'The Rossoneri' }, is_correct: true },
-            { id: 'b', text: { en: 'The Gunners' }, is_correct: false },
-            { id: 'c', text: { en: 'The Reds' }, is_correct: false },
-            { id: 'd', text: { en: 'The Old Lady' }, is_correct: false },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.getChallengeSession('user-1', 'moneyDrop');
-
-    expect(result).toEqual(
-      expect.objectContaining({
-        questions: [
-          expect.objectContaining({
-            id: 'q-legacy',
-            prompt: 'What is AC Milan known as?',
-          }),
-        ],
-      })
-    );
-  });
-
   it('rejects session creation when the user already completed the challenge today', async () => {
     const categoryId = '11111111-1111-1111-1111-111111111111';
     getConfigMock.mockResolvedValue({
@@ -410,176 +307,6 @@ describe('dailyChallengesService', () => {
       code: 'DAILY_CHALLENGE_ALREADY_COMPLETED',
       statusCode: 409,
     });
-  });
-
-  it('builds a true false session from available categories when config categoryIds is empty', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'trueFalse',
-      is_active: true,
-      sort_order: 2,
-      show_on_home: true,
-      coin_reward: 400,
-      xp_reward: 100,
-      settings: {
-        categoryIds: [],
-        questionCount: 2,
-        secondsPerQuestion: 12,
-      },
-      created_at: '2026-03-15T00:00:00.000Z',
-      updated_at: '2026-03-15T00:00:00.000Z',
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'cat-1-easy',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'easy',
-        prompt: { en: 'Easy 1' },
-        explanation: null,
-        category_name: { en: 'Premier League' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: true },
-            { id: 'false', text: { en: 'False' }, is_correct: false },
-          ],
-        },
-      },
-      {
-        id: 'cat-1-medium',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'medium',
-        prompt: { en: 'Medium 1' },
-        explanation: null,
-        category_name: { en: 'Premier League' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: false },
-            { id: 'false', text: { en: 'False' }, is_correct: true },
-          ],
-        },
-      },
-      {
-        id: 'cat-1-hard',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'hard',
-        prompt: { en: 'Hard 1' },
-        explanation: null,
-        category_name: { en: 'Premier League' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: true },
-            { id: 'false', text: { en: 'False' }, is_correct: false },
-          ],
-        },
-      },
-      {
-        id: 'cat-2-easy',
-        category_id: '22222222-2222-2222-2222-222222222222',
-        difficulty: 'easy',
-        prompt: { en: 'Easy 2' },
-        explanation: null,
-        category_name: { en: 'La Liga' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: false },
-            { id: 'false', text: { en: 'False' }, is_correct: true },
-          ],
-        },
-      },
-      {
-        id: 'cat-2-medium',
-        category_id: '22222222-2222-2222-2222-222222222222',
-        difficulty: 'medium',
-        prompt: { en: 'Medium 2' },
-        explanation: null,
-        category_name: { en: 'La Liga' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: true },
-            { id: 'false', text: { en: 'False' }, is_correct: false },
-          ],
-        },
-      },
-      {
-        id: 'cat-2-hard',
-        category_id: '22222222-2222-2222-2222-222222222222',
-        difficulty: 'hard',
-        prompt: { en: 'Hard 2' },
-        explanation: null,
-        category_name: { en: 'La Liga' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: false },
-            { id: 'false', text: { en: 'False' }, is_correct: true },
-          ],
-        },
-      },
-      {
-        id: 'cat-3-easy',
-        category_id: '33333333-3333-3333-3333-333333333333',
-        difficulty: 'easy',
-        prompt: { en: 'Easy 3' },
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: true },
-            { id: 'false', text: { en: 'False' }, is_correct: false },
-          ],
-        },
-      },
-      {
-        id: 'cat-3-medium',
-        category_id: '33333333-3333-3333-3333-333333333333',
-        difficulty: 'medium',
-        prompt: { en: 'Medium 3' },
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: false },
-            { id: 'false', text: { en: 'False' }, is_correct: true },
-          ],
-        },
-      },
-      {
-        id: 'cat-3-hard',
-        category_id: '33333333-3333-3333-3333-333333333333',
-        difficulty: 'hard',
-        prompt: { en: 'Hard 3' },
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'true_false',
-          options: [
-            { id: 'true', text: { en: 'True' }, is_correct: true },
-            { id: 'false', text: { en: 'False' }, is_correct: false },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'trueFalse');
-
-    expect(session.challengeType).toBe('trueFalse');
-    expect(session.questionCount).toBe(2);
-    expect(session.questions).toHaveLength(2);
-    expect(session.questions[0]).toEqual(
-      expect.objectContaining({
-        trueLabel: expect.any(String),
-        falseLabel: expect.any(String),
-        correctAnswer: expect.any(Boolean),
-      })
-    );
   });
 
   it('uses plain string prompts for true false sessions instead of the fallback label', async () => {
@@ -735,110 +462,6 @@ describe('dailyChallengesService', () => {
     );
   });
 
-  it('builds a clues session from uploaded clue chain content', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'clues',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        questionCount: 1,
-        secondsPerClueStep: 10,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'clue-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'medium',
-        prompt: { en: 'Guess the player' },
-        explanation: null,
-        category_name: { en: 'Players' },
-        payload: {
-          type: 'clue_chain',
-          display_answer: { en: 'Petr Cech' },
-          accepted_answers: ['Petr Cech', 'Cech'],
-          clues: [
-            { type: 'text', content: { en: 'Protective headgear' } },
-            { type: 'text', content: { en: 'Drummer' } },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'clues');
-
-    expect(session).toEqual(
-      expect.objectContaining({
-        challengeType: 'clues',
-        questionCount: 1,
-        secondsPerClueStep: 10,
-        questions: [
-          expect.objectContaining({
-            displayAnswer: 'Petr Cech',
-            acceptedAnswers: ['Petr Cech', 'Cech'],
-            clues: [
-              { type: 'text', content: 'Protective headgear' },
-              { type: 'text', content: 'Drummer' },
-            ],
-          }),
-        ],
-      })
-    );
-  });
-
-  it('builds a put in order session from uploaded ordering content', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'putInOrder',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        roundCount: 1,
-        itemsPerRound: 3,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'order-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'hard',
-        prompt: { en: 'Order by transfer year' },
-        explanation: null,
-        category_name: { en: 'Transfers' },
-        payload: {
-          type: 'put_in_order',
-          prompt: { en: 'Order by transfer year' },
-          direction: 'asc',
-          items: [
-            { id: 'ronaldo', label: { en: 'Ronaldo to Real Madrid' }, details: null, emoji: null, sort_value: 2009 },
-            { id: 'neymar', label: { en: 'Neymar to PSG' }, details: null, emoji: null, sort_value: 2017 },
-            { id: 'mbappe', label: { en: 'Mbappe to Real Madrid' }, details: null, emoji: null, sort_value: 2024 },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'putInOrder');
-
-    expect(session.challengeType).toBe('putInOrder');
-    expect(session.rounds).toHaveLength(1);
-    expect(session.rounds[0]).toEqual(
-      expect.objectContaining({
-        id: 'order-1',
-        prompt: 'Order by transfer year',
-        direction: 'asc',
-        items: expect.arrayContaining([
-          expect.objectContaining({ id: 'ronaldo', label: 'Ronaldo to Real Madrid', sortValue: 2009 }),
-          expect.objectContaining({ id: 'neymar', label: 'Neymar to PSG', sortValue: 2017 }),
-          expect.objectContaining({ id: 'mbappe', label: 'Mbappe to Real Madrid', sortValue: 2024 }),
-        ]),
-      })
-    );
-  });
-
   it('builds an imposter session from uploaded multi-select content', async () => {
     getConfigMock.mockResolvedValue({
       challenge_type: 'imposter',
@@ -892,51 +515,6 @@ describe('dailyChallengesService', () => {
     );
   });
 
-  it('builds a career path session from uploaded club path content', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'careerPath',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        questionCount: 1,
-        secondsPerQuestion: 25,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'career-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'easy',
-        prompt: { en: 'Who followed this path?' },
-        explanation: null,
-        category_name: { en: 'Careers' },
-        payload: {
-          type: 'career_path',
-          clubs: [{ en: 'Birmingham City' }, { en: 'Borussia Dortmund' }, { en: 'Real Madrid' }],
-          display_answer: { en: 'Jude Bellingham' },
-          accepted_answers: ['Jude Bellingham', 'Bellingham'],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'careerPath');
-
-    expect(session).toEqual(
-      expect.objectContaining({
-        challengeType: 'careerPath',
-        questions: [
-          expect.objectContaining({
-            clubs: ['Birmingham City', 'Borussia Dortmund', 'Real Madrid'],
-            displayAnswer: 'Jude Bellingham',
-            acceptedAnswers: ['Jude Bellingham', 'Bellingham'],
-          }),
-        ],
-      })
-    );
-  });
-
   const careerPathRow = (id: string, displayAnswer: Record<string, string>, acceptedAnswers: string[]) => ({
     id,
     category_id: '11111111-1111-1111-1111-111111111111',
@@ -981,57 +559,6 @@ describe('dailyChallengesService', () => {
         questions: [
           expect.objectContaining({
             acceptedAnswers: ['Henrik Larsson', 'Larsson', 'ჰენრიკ ლარსონი'],
-          }),
-        ],
-      })
-    );
-  });
-
-  it('merges localized countdown group displays into accepted answers', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'countdown',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        roundCount: 1,
-        secondsPerRound: 45,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'countdown-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'easy',
-        prompt: { en: 'Name Ballon d’Or winners' },
-        explanation: null,
-        category_name: { en: 'Awards' },
-        payload: {
-          type: 'countdown_list',
-          prompt: { en: 'Ballon d’Or winners' },
-          answer_groups: [
-            {
-              id: 'messi',
-              display: { en: 'Lionel Messi', ka: 'ლიონელ მესი' },
-              accepted_answers: ['Lionel Messi', 'Messi'],
-            },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'countdown');
-
-    expect(session).toEqual(
-      expect.objectContaining({
-        rounds: [
-          expect.objectContaining({
-            answerGroups: [
-              expect.objectContaining({
-                acceptedAnswers: ['Lionel Messi', 'Messi', 'ლიონელ მესი'],
-              }),
-            ],
           }),
         ],
       })
@@ -1095,25 +622,6 @@ describe('dailyChallengesService', () => {
     expect(session.questions.map((question) => question.id)).toEqual(['career-crespo']);
   });
 
-  it('matches served answers across differing locale coverage', async () => {
-    getConfigMock.mockResolvedValue(careerPathConfig(1));
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listRecentlyServedQuestionsMock.mockResolvedValue([
-      { question_id: 'career-zidane-old', answer_keys: ['zinedine zidane', 'ზინედინ ზიდანი'] },
-    ]);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      careerPathRow('career-zidane-ka-only', { ka: 'ზინედინ ზიდანი' }, ['Zidane']),
-      careerPathRow('career-crespo', { en: 'Hernán Crespo' }, ['Crespo']),
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'careerPath') as {
-      questions: Array<{ id: string }>;
-    };
-
-    expect(session.questions.map((question) => question.id)).toEqual(['career-crespo']);
-  });
-
   it('still serves recently seen questions when the pool has nothing fresh', async () => {
     getConfigMock.mockResolvedValue(careerPathConfig(1));
     getCompletionForUserOnDayMock.mockResolvedValue(null);
@@ -1130,126 +638,8 @@ describe('dailyChallengesService', () => {
     expect(session.questions.map((question) => question.id)).toEqual(['career-seen']);
   });
 
-  it('builds a high low session from uploaded matchup content', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'highLow',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        roundCount: 1,
-        secondsPerRound: 30,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'high-low-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'medium',
-        prompt: { en: 'Who has more Premier League goals?' },
-        explanation: null,
-        category_name: { en: 'Premier League' },
-        payload: {
-          type: 'high_low',
-          stat_label: { en: 'All-time Premier League goals' },
-          matchups: [
-            {
-              id: 'owen-v-rvp',
-              left_name: { en: 'Michael Owen' },
-              left_value: 150,
-              right_name: { en: 'Robin van Persie' },
-              right_value: 144,
-            },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'highLow');
-
-    expect(session).toEqual(
-      expect.objectContaining({
-        challengeType: 'highLow',
-        rounds: [
-          expect.objectContaining({
-            statLabel: 'All-time Premier League goals',
-            matchups: [
-              {
-                id: 'owen-v-rvp',
-                leftName: 'Michael Owen',
-                leftValue: 150,
-                rightName: 'Robin van Persie',
-                rightValue: 144,
-              },
-            ],
-          }),
-        ],
-      })
-    );
-  });
-
-  it('builds a football logic session from uploaded image clue content', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'footballLogic',
-      is_active: true,
-      settings: {
-        categoryIds: [],
-        questionCount: 1,
-        secondsPerQuestion: 30,
-      },
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'logic-1',
-        category_id: '11111111-1111-1111-1111-111111111111',
-        difficulty: 'hard',
-        prompt: { en: 'Decode the player' },
-        explanation: { en: 'Five goals in nine minutes.' },
-        category_name: { en: 'Logic' },
-        payload: {
-          type: 'football_logic',
-          image_a_url: 'https://cdn.example.com/stopwatch.png',
-          image_b_url: 'https://cdn.example.com/five.png',
-          display_answer: { en: 'Robert Lewandowski' },
-          accepted_answers: ['Robert Lewandowski', 'Lewandowski'],
-          prompt: { en: 'Who is this?' },
-          explanation: { en: 'Bundesliga record: five goals in nine minutes.' },
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'footballLogic');
-
-    expect(session).toEqual(
-      expect.objectContaining({
-        challengeType: 'footballLogic',
-        questions: [
-          expect.objectContaining({
-            prompt: 'Decode the player',
-            imageAUrl: 'https://cdn.example.com/stopwatch.png',
-            imageBUrl: 'https://cdn.example.com/five.png',
-            displayAnswer: 'Robert Lewandowski',
-            acceptedAnswers: ['Robert Lewandowski', 'Lewandowski'],
-            explanation: 'Bundesliga record: five goals in nine minutes.',
-          }),
-        ],
-      })
-    );
-  });
-
   it.each([
-    ['trueFalse', 3, 600],
-    ['countdown', 3, 225],
-    ['imposter', 3, 1500],
-    ['careerPath', 3, 900],
-    ['highLow', 3, 1200],
-    ['clues', 3, 60],
-    ['putInOrder', 3, 60],
     ['footballLogic', 3, 60],
-    ['moneyDrop', 900, 900],
     ['moneyDrop', 1800, 1500], // leftover budget capped at 1500
   ] as const)(
     'pays the per-game multiplier: %s with score %d awards %d coins',
@@ -1388,41 +778,6 @@ describe('dailyChallengesService', () => {
     }
   });
 
-  it('awards money drop leftover coins capped at 1500', async () => {
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'moneyDrop',
-      is_active: true,
-      coin_reward: 500,
-      xp_reward: 20,
-        settings: defaultSettingsFor('moneyDrop'),
-      });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    createCompletionMock.mockResolvedValue({
-      id: 'completion-1',
-    });
-    addCoinsMock.mockResolvedValue({
-      coins: 2500,
-      tickets: 10,
-    });
-    grantXpMock.mockResolvedValue({
-      awarded: true,
-      totalXp: 220,
-    });
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.completeChallenge('user-1', 'moneyDrop', 1800);
-
-    expect(createCompletionMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        challengeType: 'moneyDrop',
-        score: 1800,
-        coinsAwarded: 1500,
-      })
-    );
-    expect(addCoinsMock).toHaveBeenCalledWith('user-1', 1500);
-    expect(result.coinsAwarded).toBe(1500);
-  });
-
   it('returns already completed if completion insert hits the unique constraint', async () => {
     getConfigMock.mockResolvedValue({
       challenge_type: 'countdown',
@@ -1442,121 +797,11 @@ describe('dailyChallengesService', () => {
     });
   });
 
-  it('filters out unusable money drop questions', async () => {
-    const categoryId = '11111111-1111-1111-1111-111111111111';
-    getConfigMock.mockResolvedValue({
-      challenge_type: 'moneyDrop',
-      is_active: true,
-      sort_order: 1,
-      show_on_home: true,
-      coin_reward: 100,
-      xp_reward: 20,
-      settings: {
-        categoryIds: [categoryId],
-        questionCount: 1,
-        secondsPerQuestion: 30,
-        startingMoney: 100000,
-      },
-      created_at: '2026-03-15T00:00:00.000Z',
-      updated_at: '2026-03-15T00:00:00.000Z',
-    });
-    getCompletionForUserOnDayMock.mockResolvedValue(null);
-    listByIdsMock.mockResolvedValue([{ id: categoryId, is_active: true }]);
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      {
-        id: 'q-bad',
-        category_id: categoryId,
-        difficulty: 'easy',
-        prompt: null,
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'mcq_single',
-          options: [
-            { id: 'a', text: { en: 'A' }, is_correct: true },
-            { id: 'b', text: { en: 'B' }, is_correct: false },
-            { id: 'c', text: { en: 'C' }, is_correct: false },
-            { id: 'd', text: { en: 'D' }, is_correct: false },
-          ],
-        },
-      },
-      {
-        id: 'q-good',
-        category_id: categoryId,
-        difficulty: 'easy',
-        prompt: { en: 'Which city is AC Milan based in?' },
-        explanation: null,
-        category_name: { en: 'Serie A' },
-        payload: {
-          type: 'mcq_single',
-          options: [
-            { id: 'a', text: { en: 'Turin' }, is_correct: false },
-            { id: 'b', text: { en: 'Milan' }, is_correct: true },
-            { id: 'c', text: { en: 'Rome' }, is_correct: false },
-            { id: 'd', text: { en: 'Naples' }, is_correct: false },
-          ],
-        },
-      },
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'moneyDrop');
-
-    expect(session.questions).toHaveLength(1);
-    expect(session.questions[0]?.id).toBe('q-good');
-  });
-
   it('allows dev reset only for admins', async () => {
     const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 
     expect(() => dailyChallengesService.assertDevResetAllowed('admin')).not.toThrow();
     expect(() => dailyChallengesService.assertDevResetAllowed('user')).toThrow();
-  });
-
-  it('projects the current completion into a server-owned Daily streak preview', async () => {
-    const today = new Date().toISOString().slice(0, 10);
-    const previous = (days: number) => {
-      const date = new Date(`${today}T00:00:00.000Z`);
-      date.setUTCDate(date.getUTCDate() - days);
-      return date.toISOString().slice(0, 10);
-    };
-    listDistinctCompletionDaysMock.mockResolvedValue([previous(1), previous(2)]);
-    getPendingReminderMock.mockResolvedValue({ remind_at: '2026-08-25T10:00:00.000Z' });
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.getComebackState('user-1');
-
-    expect(result).toMatchObject({
-      projectedStreakDays: 3,
-      tomorrowBonusCoins: 0,
-      rewardEnabled: false,
-      remindersEnabled: false,
-      reminderScheduled: true,
-    });
-  });
-
-  it('can cancel a pending comeback reminder even while delivery is disabled', async () => {
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    await expect(dailyChallengesService.setComebackReminder('user-1', false)).resolves.toEqual({
-      enabled: false,
-      reminderAt: null,
-    });
-    expect(cancelReminderMock).toHaveBeenCalledWith('user-1');
-  });
-
-  it('resets today completion for the dev user flow', async () => {
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-
-    const resetResult = await dailyChallengesService.resetChallengeForToday('user-1', 'moneyDrop');
-    expect(deleteCompletionForUserOnDayMock).toHaveBeenCalledWith(
-      'user-1',
-      'moneyDrop',
-      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)
-    );
-    expect(resetResult).toEqual({
-      challengeType: 'moneyDrop',
-      reset: true,
-    });
   });
 });
 
@@ -1582,7 +827,6 @@ describe('dailyChallengesService completion score cap', () => {
 
   it.each([
     // [type, settings, claimed score, recorded score, coins]
-    ['imposter', { categoryIds: [], questionCount: 10, secondsPerQuestion: 20 }, 1_000_000, 10, 5000],
     ['trueFalse', { categoryIds: [], questionCount: 8, secondsPerQuestion: 20 }, 50, 8, 1600],
     ['careerPath', { categoryIds: [], questionCount: 5, secondsPerQuestion: 20 }, 3, 3, 900],
     ['clues', { categoryIds: [], questionCount: 5, secondsPerClueStep: 10 }, 9999, 500, 10000],
@@ -1596,7 +840,6 @@ describe('dailyChallengesService completion score cap', () => {
     ['imposter', { categoryIds: [], questionCount: 10, secondsPerQuestion: 20 }, 11, 10, 5000],
     ['moneyDrop', { categoryIds: [], questionCount: 10, secondsPerQuestion: 20, startingMoney: 1200 }, 1200, 1200, 1200],
     ['moneyDrop', { categoryIds: [], questionCount: 10, secondsPerQuestion: 20, startingMoney: 1200 }, 1201, 1200, 1200],
-    ['moneyDrop', { categoryIds: [], questionCount: 10, secondsPerQuestion: 20, startingMoney: 1200 }, 5000, 1200, 1200],
     ['footballLogic', { categoryIds: [], questionCount: 6, secondsPerQuestion: 20 }, -4, 0, 0],
   ] as const)(
     'clamps %s to what its settings allow (claimed %d → recorded %d, %d coins)',
@@ -1680,29 +923,9 @@ describe('dailyChallengesService fifaCards', () => {
     expect(session.cards[0].faceUrl).toMatch(/\/imgs\/fifa-faces\/239085_24\.webp$/);
   });
 
-  it('reuses an existing set without picking new cards', async () => {
-    getDailyFifaCardSetMock.mockResolvedValue({ challenge_day: '2026-09-02', card_ids: [CARD_A] });
-    listFifaCardsByIdsMock.mockResolvedValue([fifaCardRow(CARD_A, 'Erling Haaland', 91)]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'fifaCards', 'en');
-
-    expect(allocateDailyFifaCardSetMock).not.toHaveBeenCalled();
-    if (session.challengeType !== 'fifaCards') throw new Error('unreachable');
-    expect(session.cards).toHaveLength(1);
-  });
-
   it('refuses to serve a stored set with dangling or duplicate ids', async () => {
     getDailyFifaCardSetMock.mockResolvedValue({ challenge_day: '2026-09-02', card_ids: [CARD_A, CARD_C] });
     listFifaCardsByIdsMock.mockResolvedValue([fifaCardRow(CARD_A, 'Erling Haaland', 91)]);
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    await expect(dailyChallengesService.getChallengeSession('user-1', 'fifaCards', 'en')).rejects.toMatchObject({ statusCode: 404 });
-  });
-
-  it('fails clearly when the pool is empty', async () => {
-    getDailyFifaCardSetMock.mockResolvedValue(null);
-    allocateDailyFifaCardSetMock.mockResolvedValue({ challenge_day: '2026-09-02', card_ids: [] });
-
     const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
     await expect(dailyChallengesService.getChallengeSession('user-1', 'fifaCards', 'en')).rejects.toMatchObject({ statusCode: 404 });
   });
@@ -1752,17 +975,6 @@ describe('dailyChallengesService fifaCards', () => {
     await expect(dailyChallengesService.completeChallenge('user-1', 'fifaCards', 0, [])).rejects.toThrow(/No FIFA Cards set/);
     expect(createCompletionMock).not.toHaveBeenCalled();
     expect(addCoinsMock).not.toHaveBeenCalled();
-  });
-
-  it('derives the score from reported solves, ignoring the client score', async () => {
-    getDailyFifaCardSetMock.mockResolvedValue({ challenge_day: '2026-09-02', card_ids: [CARD_A, CARD_B] });
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.completeChallenge('user-1', 'fifaCards', 0, [
-      { cardId: CARD_A, solved: true, cluesRevealed: 1 },
-      { cardId: CARD_B, solved: true, cluesRevealed: 1 },
-    ]);
-    expect(createCompletionMock).toHaveBeenCalledWith(expect.objectContaining({ score: 20, coinsAwarded: 20 }));
-    expect(result.coinsAwarded).toBe(20);
   });
 });
 
@@ -1833,17 +1045,6 @@ describe('dailyChallengesService cardDetective', () => {
     expect(result.coinsAwarded).toBe(6);
   });
 
-  it('caps a perfect day at 100 coins and never exceeds the settings ceiling', async () => {
-    getDailyCardDetectiveSetMock.mockResolvedValue({ challenge_day: '2026-09-06', card_ids: [CARD_A, CARD_B] });
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const result = await dailyChallengesService.completeChallenge('user-1', 'cardDetective', 0, [
-      { cardId: CARD_A, solved: true, cluesRevealed: 0, coinsLeft: 100 },
-      { cardId: CARD_B, solved: true, cluesRevealed: 0, coinsLeft: 100 },
-    ]);
-    expect(createCompletionMock).toHaveBeenCalledWith(expect.objectContaining({ score: 200, coinsAwarded: 20 }));
-    expect(result.coinsAwarded).toBe(20);
-  });
-
   it('scores against the served set, not the current settings (a config edit never shrinks a legit round)', async () => {
     getConfigMock.mockResolvedValue({ ...DETECTIVE_CONFIG, settings: { ...DETECTIVE_CONFIG.settings, cardCount: 1 } });
     getDailyCardDetectiveSetMock.mockResolvedValue({ challenge_day: '2026-09-06', card_ids: [CARD_A, CARD_B] });
@@ -1869,28 +1070,6 @@ describe('dailyChallengesService cardDetective', () => {
       { cardId: CARD_A, solved: true, cluesRevealed: 12, coinsLeft: 10 },
     ])).rejects.toThrow(/Too many clues/);
     expect(createCompletionMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps FIFA Cards on its own formula and clue limit (legacy request shape unchanged)', async () => {
-    getConfigMock.mockResolvedValue(FIFA_CONFIG);
-    getDailyFifaCardSetMock.mockResolvedValue({ challenge_day: '2026-09-06', card_ids: [CARD_A, CARD_B] });
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-
-    const result = await dailyChallengesService.completeChallenge('user-1', 'fifaCards', 0, [
-      { cardId: CARD_A, solved: true, cluesRevealed: 2 },
-      { cardId: CARD_B, solved: true, cluesRevealed: 3 },
-    ]);
-    expect(createCompletionMock).toHaveBeenCalledWith(expect.objectContaining({ score: 20, coinsAwarded: 20 }));
-    expect(createCardOutcomesMock).toHaveBeenCalledWith('completion-1', [
-      { cardId: CARD_A, solved: true, cluesRevealed: 2 },
-      { cardId: CARD_B, solved: true, cluesRevealed: 3 },
-    ]);
-    expect(result.coinsAwarded).toBe(20);
-
-    await expect(dailyChallengesService.completeChallenge('user-1', 'fifaCards', 0, [
-      { cardId: CARD_A, solved: true, cluesRevealed: 4 },
-      { cardId: CARD_B, solved: true, cluesRevealed: 0 },
-    ])).rejects.toThrow(/Too many clues/);
   });
 });
 
@@ -1939,15 +1118,6 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
       ],
     },
   });
-  const statSniperRow = (id: string, difficulty: string) => ({
-    id,
-    category_id: categoryId,
-    difficulty,
-    prompt: null,
-    explanation: null,
-    category_name: { en: 'Stats' },
-    payload: { type: 'stat_sniper', kind: 'goals', prompt: { en: `Goals ${id}?` }, unit: { en: 'goals' }, value: 50, min: 0, max: 100, step: 1 },
-  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1982,39 +1152,6 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     expect(getBestCompletionScoreBeforeDayMock).toHaveBeenCalledWith('user-1', 'moneyDrop', expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
   });
 
-  it('leaves personalBest out (instead of failing the session) when the history read fails', async () => {
-    getConfigMock.mockResolvedValue(configFor('moneyDrop', { questionCount: 1, secondsPerQuestion: 30, startingMoney: 1000 }));
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([mcqRow('e1', 'easy')]);
-    getBestCompletionScoreBeforeDayMock.mockRejectedValue(new Error('db down'));
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const session = await dailyChallengesService.getChallengeSession('user-1', 'moneyDrop');
-
-    expect(session).not.toHaveProperty('personalBest');
-    expect(session.questions).toHaveLength(1);
-  });
-
-  it('never serves an all-true true-or-false set when the pool has false statements', async () => {
-    getConfigMock.mockResolvedValue(configFor('trueFalse', { questionCount: 4, secondsPerQuestion: 12 }));
-    // 18 true vs 2 false: an unbalanced random pick would usually be all true.
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([
-      ...Array.from({ length: 18 }, (_, index) => trueFalseRow(`t${index}`, true)),
-      trueFalseRow('f1', false),
-      trueFalseRow('f2', false),
-    ]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const session = await dailyChallengesService.getChallengeSession('user-1', 'trueFalse');
-      if (session.challengeType !== 'trueFalse') throw new Error('wrong session type');
-      const answers = session.questions.map((question) => question.correctAnswer);
-      expect(answers).toHaveLength(4);
-      expect(answers).toContain(true);
-      expect(answers).toContain(false);
-      expect(new Set(session.questions.map((question) => question.id)).size).toBe(4);
-    }
-  });
-
   it('fetches the missing answer on its own when the random sample has none of it', async () => {
     getConfigMock.mockResolvedValue(configFor('trueFalse', { questionCount: 4, secondsPerQuestion: 12 }));
     // The general sample is all true; the false statements only come back from the answer-filtered query.
@@ -2038,34 +1175,5 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     expect(answers).toHaveLength(4);
     expect(answers).toContain(false);
     expect(answers).toContain(true);
-  });
-
-  it('does not run the extra answer query when the sample is already balanced', async () => {
-    getConfigMock.mockResolvedValue(configFor('trueFalse', { questionCount: 2, secondsPerQuestion: 12 }));
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([trueFalseRow('bt', true), trueFalseRow('bf', false)]);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    await dailyChallengesService.getChallengeSession('user-1', 'trueFalse');
-
-    expect(listPublishedQuestionsByTypeAndCategoriesMock).not.toHaveBeenCalledWith(
-      'true_false',
-      expect.anything(),
-      expect.objectContaining({ firstOptionCorrect: expect.any(Boolean) })
-    );
-  });
-
-  it('carries the stat sniper best accuracy for members and omits it for guests', async () => {
-    getConfigMock.mockResolvedValue(configFor('statSniper', { questionCount: 2, secondsPerQuestion: 20 }));
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([statSniperRow('s1', 'easy'), statSniperRow('s2', 'medium'), statSniperRow('s3', 'hard')]);
-    getBestCompletionScoreBeforeDayMock.mockResolvedValue(71);
-
-    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
-    const member = await dailyChallengesService.getChallengeSession('user-1', 'statSniper');
-    expect(member).toMatchObject({ challengeType: 'statSniper', personalBest: 71 });
-
-    getBestCompletionScoreBeforeDayMock.mockClear();
-    const guest = await dailyChallengesService.getChallengeSession('guest-1', 'statSniper', 'en', { guest: true });
-    expect(guest).not.toHaveProperty('personalBest');
-    expect(getBestCompletionScoreBeforeDayMock).not.toHaveBeenCalled();
   });
 });

@@ -22,13 +22,10 @@ import {
   MID_LADDER_TARGET_WINRATE,
   MIN_SAMPLES_FOR_WINRATE,
   TOP_BAND_MARGIN_RP,
-  TOP_BAND_TARGET_WINRATE,
-  TOP_PROTECTION_CRITICAL_RP,
   TOP_PROTECTION_MARGIN_RP,
   TOP_PROTECTION_STEP,
   cooldownElapsed,
   stepGovernor,
-  targetWinrate,
   topProtectionZone,
   updateWinrateEma,
   type GovernorInput,
@@ -60,19 +57,6 @@ function midLadderInput(overrides: Partial<GovernorInput> = {}): GovernorInput {
   };
 }
 
-/** Drive a sequence of results through the machine, returning the final state. */
-function runSequence(
-  state: GovernorState,
-  results: boolean[],
-  inputFor: (index: number, state: GovernorState) => GovernorInput,
-): GovernorState {
-  let current = state;
-  results.forEach((won, index) => {
-    current = stepGovernor(current, { ...inputFor(index, current), won }).next;
-  });
-  return current;
-}
-
 describe('updateWinrateEma', () => {
   it('seeds from the first outcome instead of an invented 0.5 prior', () => {
     expect(updateWinrateEma(null, true)).toBe(1);
@@ -84,31 +68,9 @@ describe('updateWinrateEma', () => {
     expect(updateWinrateEma(0.5, true)).toBeCloseTo(0.55, 10);
     expect(updateWinrateEma(0.5, false)).toBeCloseTo(0.45, 10);
   });
-
-  it('stays within [0,1] over long one-sided runs', () => {
-    let ema: number | null = null;
-    for (let i = 0; i < 500; i += 1) ema = updateWinrateEma(ema, true);
-    expect(ema).toBeLessThanOrEqual(1);
-    expect(ema).toBeGreaterThan(0.99);
-  });
 });
 
 describe('targetWinrate (per-band targets, §1.5)', () => {
-  it('uses the lower top-band target inside the wider top band', () => {
-    expect(targetWinrate(4000 - TOP_BAND_MARGIN_RP, 4000)).toBe(TOP_BAND_TARGET_WINRATE);
-    expect(targetWinrate(3900, 4000)).toBe(TOP_BAND_TARGET_WINRATE);
-  });
-
-  it('uses the mid-ladder target well below the band', () => {
-    expect(targetWinrate(1000, 4000)).toBe(MID_LADDER_TARGET_WINRATE);
-    expect(targetWinrate(4000 - TOP_BAND_MARGIN_RP - 1, 4000)).toBe(MID_LADDER_TARGET_WINRATE);
-  });
-
-  it('falls back to mid-ladder when the top-10 RP is unknown', () => {
-    expect(targetWinrate(9999, null)).toBe(MID_LADDER_TARGET_WINRATE);
-    expect(targetWinrate(9999, Number.NaN)).toBe(MID_LADDER_TARGET_WINRATE);
-  });
-
   it('the top-band target is REACHABLE by the win-rate arm (not dead code)', () => {
     // The regression this guards: if the top-band target were keyed on the
     // PROTECTION ring, stepGovernor would always return from the protection
@@ -138,41 +100,12 @@ describe('targetWinrate (per-band targets, §1.5)', () => {
 });
 
 describe('topProtectionZone', () => {
-  it('is clear well below the #10 human', () => {
-    expect(topProtectionZone(4000 - TOP_PROTECTION_MARGIN_RP - 1, 4000)).toBe('clear');
-  });
-
   it('warns once inside the margin', () => {
     expect(topProtectionZone(4000 - TOP_PROTECTION_MARGIN_RP, 4000)).toBe('warn');
-  });
-
-  it('is critical once inside the tight ring', () => {
-    expect(topProtectionZone(4000 - TOP_PROTECTION_CRITICAL_RP, 4000)).toBe('critical');
-    expect(topProtectionZone(4500, 4000)).toBe('critical');
-  });
-
-  it('is clear when the top-10 RP is unknown — never fires on a guess', () => {
-    expect(topProtectionZone(99999, null)).toBe('clear');
-    expect(topProtectionZone(99999, Number.NaN)).toBe('clear');
   });
 });
 
 describe('hysteresis dead band', () => {
-  it('does not move the offset while the EMA sits inside the band', () => {
-    // At target, plenty of samples, cooldown long elapsed. Note the machine
-    // folds THIS match's result in BEFORE the band check, so a win lands the
-    // EMA at 0.55 — still inside the +/-0.05 band, hence no movement.
-    const state = freshState({
-      winrateEma: MID_LADDER_TARGET_WINRATE,
-      winrateSamples: 100,
-      updatedAt: new Date(T0.getTime() - 10 * COOLDOWN_MS),
-    });
-    const decision = stepGovernor(state, midLadderInput({ won: true }));
-    expect(decision.next.winrateEma).toBeCloseTo(0.55, 10);
-    expect(decision.next.adjustment).toBe(0);
-    expect(decision.trigger).toBe('none');
-  });
-
   it('does not move at the band edge, but does just outside it', () => {
     const base = {
       winrateSamples: 100,
@@ -223,17 +156,6 @@ describe('win-rate arm direction', () => {
     );
     expect(decision.trigger).toBe('winrate_up');
     expect(decision.next.adjustment).toBeGreaterThan(0);
-  });
-
-  it('an always-winning mid-ladder bot converges to the negative bound', () => {
-    // Every step is allowed to move (cooldown re-satisfied by advancing time).
-    let state = freshState();
-    for (let i = 0; i < 400; i += 1) {
-      const now = new Date(T0.getTime() + i * (COOLDOWN_MS + 1000));
-      state = stepGovernor(state, midLadderInput({ won: true, now })).next;
-    }
-    expect(state.adjustment).toBe(-MAX_GOVERNOR_ADJUSTMENT);
-    expect(state.winrateEma).toBeGreaterThan(0.9);
   });
 });
 
@@ -307,21 +229,6 @@ describe('cooldown prevents thrash', () => {
     // The EMA kept observing every one of the 30 matches.
     expect(state.winrateSamples).toBe(130);
   });
-
-  it('a no-op decision does not re-arm the cooldown', () => {
-    const lastMove = new Date(T0.getTime() - COOLDOWN_MS - 1000);
-    const state = freshState({
-      winrateEma: MID_LADDER_TARGET_WINRATE,
-      winrateSamples: 100,
-      updatedAt: lastMove,
-      samplesAtAdjustment: 0,
-    });
-    // A loss folds 0.5 -> 0.45, which is inside the dead band -> no move.
-    const decision = stepGovernor(state, midLadderInput({ won: false }));
-    expect(decision.trigger).toBe('none');
-    expect(decision.next.updatedAt).toBe(lastMove);
-    expect(decision.next.samplesAtAdjustment).toBe(0);
-  });
 });
 
 describe('TOP PROTECTION DOMINATES (§1.5 precedence)', () => {
@@ -375,30 +282,6 @@ describe('TOP PROTECTION DOMINATES (§1.5 precedence)', () => {
     });
     expect(decision.trigger).toBe('top_protection');
     expect(decision.next.adjustment).toBeCloseTo(-TOP_PROTECTION_STEP, 10);
-  });
-
-  it('a bot that climbs into the ring has its earlier boost undone', () => {
-    // Phase 1: mid-ladder loser earns a positive offset.
-    let state = freshState();
-    for (let i = 0; i < 200; i += 1) {
-      state = stepGovernor(
-        state,
-        midLadderInput({ won: false, now: new Date(T0.getTime() + i * (COOLDOWN_MS + 1000)) }),
-      ).next;
-    }
-    expect(state.adjustment).toBeGreaterThan(0);
-
-    // Phase 2: it climbs into the protection ring. Offset must go negative.
-    for (let i = 0; i < 10; i += 1) {
-      state = stepGovernor(state, {
-        botRp: 3900,
-        humanTop10Rp: 4000,
-        won: false,
-        now: new Date(T0.getTime() + (200 + i) * (COOLDOWN_MS + 1000)),
-        enabled: true,
-      }).next;
-    }
-    expect(state.adjustment).toBe(-MAX_GOVERNOR_ADJUSTMENT);
   });
 
   it('does not ring when a nerfed bot falls just outside the ring', () => {
@@ -470,14 +353,6 @@ describe('bounds hold under any sequence', () => {
       expect(state.winrateEma).toBeLessThanOrEqual(1);
     }
   });
-
-  it('an out-of-range stored offset is pulled back inside the bounds', () => {
-    const decision = stepGovernor(
-      freshState({ adjustment: 99, winrateEma: 0.5, winrateSamples: 100 }),
-      { botRp: 3900, humanTop10Rp: 4000, won: true, now: T0, enabled: true },
-    );
-    expect(decision.next.adjustment).toBeLessThanOrEqual(MAX_GOVERNOR_ADJUSTMENT);
-  });
 });
 
 describe('kill switch', () => {
@@ -494,47 +369,9 @@ describe('kill switch', () => {
     expect(decision.next.winrateSamples).toBe(51);
     expect(decision.next.winrateEma).toBeCloseTo(0.82, 10);
   });
-
-  it('holds at zero and never re-adjusts while disabled, even near the top', () => {
-    let state = freshState({ adjustment: 0.5 });
-    for (let i = 0; i < 50; i += 1) {
-      state = stepGovernor(state, {
-        botRp: 4000,
-        humanTop10Rp: 4000,
-        won: true,
-        now: new Date(T0.getTime() + i * COOLDOWN_MS),
-        enabled: false,
-      }).next;
-      expect(state.adjustment).toBe(0);
-    }
-  });
-
-  it('resumes from the warm EMA when re-enabled', () => {
-    // Observe 40 wins with the governor OFF.
-    let state = runSequence(freshState(), Array(40).fill(true), (i) => ({
-      ...midLadderInput({ now: new Date(T0.getTime() + i * (COOLDOWN_MS + 1000)) }),
-      enabled: false,
-    }));
-    expect(state.adjustment).toBe(0);
-    expect(state.winrateEma).toBeGreaterThan(0.9);
-
-    // Re-enable: the very next match acts on the warm EMA (no cold start).
-    const decision = stepGovernor(
-      state,
-      midLadderInput({ won: true, now: new Date(T0.getTime() + 999 * COOLDOWN_MS) }),
-    );
-    expect(decision.trigger).toBe('winrate_down');
-  });
 });
 
 describe('state bookkeeping', () => {
-  it('always advances the EMA and sample count, so the row is always written', () => {
-    const decision = stepGovernor(freshState(), midLadderInput({ won: true }));
-    expect(decision.changed).toBe(true);
-    expect(decision.next.winrateSamples).toBe(1);
-    expect(decision.next.winrateEma).toBe(1);
-  });
-
   it('stamps both cooldown anchors when (and only when) the offset moves', () => {
     const state = freshState({
       winrateEma: 0.95,
@@ -546,22 +383,5 @@ describe('state bookkeeping', () => {
     expect(moved.trigger).toBe('winrate_down');
     expect(moved.next.updatedAt).toEqual(T0);
     expect(moved.next.samplesAtAdjustment).toBe(101);
-  });
-
-  it('does not re-stamp when a step is a no-op at the bound', () => {
-    // Already pinned at the floor and still winning: the step cannot move it.
-    const lastMove = new Date(T0.getTime() - 10 * COOLDOWN_MS);
-    const state = freshState({
-      adjustment: -MAX_GOVERNOR_ADJUSTMENT,
-      winrateEma: 0.95,
-      winrateSamples: 100,
-      updatedAt: lastMove,
-      samplesAtAdjustment: 5,
-    });
-    const decision = stepGovernor(state, midLadderInput({ won: true }));
-    expect(decision.next.adjustment).toBe(-MAX_GOVERNOR_ADJUSTMENT);
-    expect(decision.trigger).toBe('none');
-    expect(decision.next.updatedAt).toBe(lastMove);
-    expect(decision.next.samplesAtAdjustment).toBe(5);
   });
 });

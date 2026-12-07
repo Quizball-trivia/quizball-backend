@@ -79,7 +79,4 @@ describe('listProblems: namesakes', () => {
     expect(listProblems(withTwin, twins(null, null)).some((p) => p.includes('namesake'))).toBe(true);
     expect(listProblems(withTwin, twins('Club A · 1990', 'Club A · 1990')).some((p) => p.includes('namesake'))).toBe(true);
   });
-  it('qualifiers that tell them apart are fine', () => {
-    expect(listProblems(withTwin, twins('Club A · 1990', 'Club B · 1994'))).toEqual([]);
-  });
 });

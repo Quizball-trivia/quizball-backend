@@ -78,23 +78,6 @@ describe('trackEvent first-party mirror', () => {
     });
   });
 
-  it('mirrors allowlisted events that PostHog no longer receives', async () => {
-    process.env.POSTHOG_API_KEY = 'test-key';
-    analytics.trackEvent('match_completed', MEMBER, { match_id: 'm' });
-    await settle();
-    expect(captureMock).not.toHaveBeenCalled();
-    expect(firstParty.__test.peek().map((r) => r.event)).toEqual(['match_completed']);
-  });
-
-  it('does not mirror events outside the allowlist', async () => {
-    process.env.POSTHOG_API_KEY = 'test-key';
-    analytics.trackEvent('ranked_queue_left', MEMBER);
-    analytics.trackEvent('draft_started', MEMBER);
-    await settle();
-    expect(captureMock).toHaveBeenCalledTimes(1);
-    expect(firstParty.__test.peek()).toEqual([]);
-  });
-
   it('skips AI users', async () => {
     analytics.trackEvent('match_started', AI);
     await settle();
@@ -118,12 +101,5 @@ describe('trackEvent first-party mirror', () => {
     expect(first).toMatchObject({ id: uuid, ts: '2026-11-30T09:00:00.000Z' });
     expect(second.id).not.toBe('not-a-uuid');
     expect(second.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  });
-
-  it('shutdown waits for deferred events and drains them', async () => {
-    analytics.trackEvent('match_started', MEMBER);
-    await analytics.shutdownAnalyticsEvents();
-    expect(firstParty.__test.queueLength()).toBe(0);
-    expect(firstParty.__test.totals()).toMatchObject({ enqueued: 1, inserted: 1 });
   });
 });

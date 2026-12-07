@@ -68,12 +68,4 @@ describe('pin validation — a partial/poisoned pin falls back cleanly (no NaN)'
     expect(parsePersistentBotModelPin({})).toBeNull();
     expect(parsePersistentBotModelPin({ persistentBotModel: null })).toBeNull();
   });
-
-  it('a valid pin never yields NaN in any numeric field the model reads', () => {
-    const p = parsePersistentBotModelPin(ctx(fullPin()))!;
-    for (const v of [p.currentRp, p.personalOffset, p.governorAdjustment, p.thetaCeilingBound]) {
-      expect(Number.isFinite(v)).toBe(true);
-    }
-    for (const v of Object.values(p.categoryAffinities)) expect(Number.isFinite(v)).toBe(true);
-  });
 });

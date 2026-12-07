@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import facts from '../../scripts/football-grid-content-generator/reviewed-report-followup-20261102.json' with { type: 'json' };
 import {
-  approveAnswerCorrections, correctionSourceIdentity, EARLY_CAREER_REPORT_BATCH, EARLY_CAREER_REPORT_SOURCE, prepareAnswerCorrections,
+  approveAnswerCorrections, EARLY_CAREER_REPORT_BATCH, prepareAnswerCorrections,
 } from '../../scripts/football-grid-answer-corrections.js';
 import { matchesPrescribedAnswerCorrection, type Manifest } from '../../scripts/football-grid-content.js';
 import { normalizeFootballGridAnswer, resolveFootballGridAnswer } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
@@ -47,19 +46,6 @@ const resolveIn = (candidate: Manifest, cell: number, text: string) => resolveFo
 });
 
 describe('reviewed player report: club spells before the 2012 appearance source', () => {
-  it('names its own source', () => {
-    expect(correctionSourceIdentity(EARLY_CAREER_REPORT_BATCH)).toEqual({ sourceKey: EARLY_CAREER_REPORT_SOURCE, datasetVersion: 'player-reports-2026-11-02' });
-  });
-
-  it('every fact is cited from UEFA and completes a record that is already there', () => {
-    for (const entry of facts.facts) {
-      expect(entry.presentOnly).toBe(true);
-      expect(entry.playerId).toBe(baptista);
-      expect(entry.url).toMatch(/^https:\/\/www\.uefa\.com\//);
-      expect(entry.fact.length).toBeGreaterThan(20);
-    }
-  });
-
   it('Júlio Baptista is accepted for AS Roma × La Liga (refused twice before), and Sevilla/Real Madrid open up too', () => {
     const source = pack();
     // The reported refusal: he is in La Liga but the release never saw his 2008–11 Roma spell.

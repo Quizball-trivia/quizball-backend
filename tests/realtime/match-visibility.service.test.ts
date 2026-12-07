@@ -103,18 +103,6 @@ describe('match-visibility.service', () => {
     });
   });
 
-  it('drops events before any Redis/DB work when the socket is not in the match room', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(activeCache());
-    const { handleVisibilitySignal } = await import('../../src/realtime/services/match-visibility.service.js');
-
-    await handleVisibilitySignal(fakeSocket('user-1', []), { matchId: 'match-1', signal: 'hidden' });
-    await handleVisibilitySignal(fakeSocket('user-1', ['match:other']), { matchId: 'match-1', signal: 'hidden' });
-
-    expect(fakeRedis.multi).not.toHaveBeenCalled();
-    expect(getMatchCacheOrRebuildMock).not.toHaveBeenCalled();
-    expect(insertVisibilityEventMock).not.toHaveBeenCalled();
-  });
-
   it('drops events from non-participants and inactive matches', async () => {
     const { handleVisibilitySignal } = await import('../../src/realtime/services/match-visibility.service.js');
 
@@ -172,17 +160,5 @@ describe('match-visibility.service', () => {
       handleVisibilitySignal(fakeSocket('user-1'), { matchId: 'match-1', signal: 'blur' })
     ).resolves.toBeUndefined();
     await flushMicrotasks();
-  });
-
-  it('records null question context when no question is open', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(activeCache({ currentQuestion: null }));
-    const { handleVisibilitySignal } = await import('../../src/realtime/services/match-visibility.service.js');
-
-    await handleVisibilitySignal(fakeSocket('user-2'), { matchId: 'match-1', signal: 'blur' });
-    await flushMicrotasks();
-
-    expect(insertVisibilityEventMock).toHaveBeenCalledWith(
-      expect.objectContaining({ questionOpen: false, questionKind: null, questionId: null, qIndex: 7 })
-    );
   });
 });

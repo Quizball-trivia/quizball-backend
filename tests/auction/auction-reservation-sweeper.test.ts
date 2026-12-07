@@ -30,7 +30,7 @@ vi.mock('../../src/modules/auction/auction-state.store.js', async (importOrigina
   return { ...actual, auctionStateStore };
 });
 
-const auction2StateStore = { listActiveMatchIds: vi.fn().mockResolvedValue([]) };
+const auction2StateStore = { listActiveMatchIds: vi.fn().mockResolvedValue([]), load: vi.fn().mockResolvedValue(null) };
 vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore }));
 
 const { AUCTION_HOLDER_PREFIX } = await import('../../src/modules/synthetic-bots/reservation.service.js');
@@ -77,11 +77,23 @@ describe('auction reservations in the TTL sweeper', () => {
   it('keeps a reservation whose Auction 2.0 match is still being played', async () => {
     auctionStateStore.listActiveMatchIds.mockResolvedValue([]);
     auction2StateStore.listActiveMatchIds.mockResolvedValueOnce([LIVE_MATCH]);
+    auction2StateStore.load.mockResolvedValueOnce({ phase: 'bidding' });
     repo.listExpiredReservations.mockResolvedValue([auctionReservation(LIVE_MATCH)]);
 
     await runReservationSweep();
 
     expect(repo.releaseAuctionReservations).not.toHaveBeenCalled();
+  });
+
+  it('reaps a reservation whose Auction 2.0 match is still indexed but has no state left', async () => {
+    auctionStateStore.listActiveMatchIds.mockResolvedValue([]);
+    auction2StateStore.listActiveMatchIds.mockResolvedValueOnce([DEAD_MATCH]);
+    auction2StateStore.load.mockResolvedValueOnce(null);
+    repo.listExpiredReservations.mockResolvedValue([auctionReservation(DEAD_MATCH)]);
+
+    await runReservationSweep();
+
+    expect(repo.releaseAuctionReservations).toHaveBeenCalled();
   });
 
   it('reaps a reservation whose auction match state is gone', async () => {

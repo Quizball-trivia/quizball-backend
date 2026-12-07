@@ -63,9 +63,16 @@ const MAX_LOBBY_KEYED_AGE_MS = 15 * 60 * 1000;
  */
 async function isAuctionReservationLive(lobbyId: string): Promise<boolean> {
   try {
-    // Both auction modes hold bots under the same keys.
-    const activeMatchIds = (await Promise.all([auctionStateStore.listActiveMatchIds(), auction2StateStore.listActiveMatchIds()])).flat();
-    return activeMatchIds.some((matchId) => allAuctionReservationKeys(matchId).includes(lobbyId));
+    const activeMatchIds = await auctionStateStore.listActiveMatchIds();
+    if (activeMatchIds.some((matchId) => allAuctionReservationKeys(matchId).includes(lobbyId))) return true;
+    // Auction 2.0 holds bots under the same keys. Its active set can outlive a match whose state expired,
+    // so the state itself is the proof: a missing or finished match holds nothing.
+    for (const matchId of await auction2StateStore.listActiveMatchIds()) {
+      if (!allAuctionReservationKeys(matchId).includes(lobbyId)) continue;
+      const state = await auction2StateStore.load(matchId);
+      if (state && state.phase !== 'finished') return true;
+    }
+    return false;
   } catch (err) {
     logger.warn({ err, lobbyId }, 'auction reservation liveness check failed; treating as live');
     return true;

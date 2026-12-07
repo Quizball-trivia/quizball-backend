@@ -1,0 +1,131 @@
+import { trackAuctionMatchCompleted } from '../../core/analytics/game-events.js';
+import { logger } from '../../core/logger.js';
+import { isTeamComplete } from '../../modules/auction/auction-rules.js';
+import { toPublicAuction2MatchState } from '../../modules/auction/v2/auction2.public.js';
+import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
+import { matchesRepo } from '../../modules/matches/matches.repo.js';
+import { matchesService } from '../../modules/matches/matches.service.js';
+import { usersRepo } from '../../modules/users/users.repo.js';
+import { auctionCoinsForPlacement } from './auction-persistence.service.js';
+
+/**
+ * Auction Points by final rank: champion, beaten finalist, third, fourth.
+ * Never negative — a bad auction costs nothing.
+ */
+export const AUCTION2_POINTS_BY_RANK: Readonly<Record<number, number>> = { 1: 50, 2: 30, 3: 15, 4: 5 };
+
+export interface Auction2MatchRewards {
+  persisted: boolean;
+  coinsByUserId: Record<string, number>;
+  /** Undefined when the match awards no Auction Points at all (friendly table). */
+  apByUserId?: Record<string, number>;
+}
+
+const NOTHING: Auction2MatchRewards = Object.freeze({ persisted: false, coinsByUserId: {} });
+
+/**
+ * Writes a finished Auction 2.0 match to `matches` / `match_players` (so it
+ * shows in Recent Matches and stats like every other mode) and pays the humans
+ * who stayed to the end. Same once-only guard as the legacy mode: everything
+ * hangs off "the match row was newly created".
+ */
+export async function persistFinishedAuction2Match(state: Auction2MatchState): Promise<Auction2MatchRewards> {
+  if (state.phase !== 'finished' || !state.rankings || !state.tournament) return NOTHING;
+  const origin = state.origin ?? 'queue';
+  try {
+    const summary = toPublicAuction2MatchState(state);
+    const created = await matchesRepo.createAuctionMatch({
+      id: state.matchId,
+      statePayload: {
+        auctionVersion: 2,
+        category: summary.category,
+        seats: summary.seats,
+        tournament: summary.tournament,
+        rankings: summary.rankings,
+      },
+    });
+    if (!created) return NOTHING;
+
+    const seatById = new Map(state.seats.map((seat) => [seat.seatId, seat]));
+    const rows = await Promise.all(state.rankings.map(async (ranking, index) => {
+      const seat = seatById.get(ranking.seatId);
+      let userId = ranking.userId ?? null;
+      // An ephemeral bot has no account: mint the throwaway AI user the other modes use.
+      if (!userId) {
+        const aiUser = await usersRepo.create({
+          nickname: ranking.displayName || `AI ${index + 1}`,
+          avatarUrl: seat?.avatarUrl ?? null,
+          isAi: true,
+          aiKind: 'auction',
+        });
+        userId = aiUser.id;
+      }
+      return { userId, seatNumber: index + 1, ranking, seat };
+    }));
+
+    await matchesRepo.insertAuctionMatchPlayers(state.matchId, rows.map((row) => ({
+      userId: row.userId,
+      seat: row.seatNumber,
+      // The mode's score is the league: points, with the squad's overall as a readable decimal-free tiebreak.
+      totalPoints: row.ranking.points,
+      placement: row.ranking.rank,
+    })));
+    await matchesService.completeMatch(state.matchId, rows.find((row) => row.ranking.rank === 1)?.userId ?? null);
+
+    const coinsByUserId: Record<string, number> = {};
+    const apByUserId: Record<string, number> | undefined = origin === 'queue' ? {} : undefined;
+    for (const row of rows) {
+      // Bots never earn coins or points and never appear in either map.
+      if (row.ranking.isBot) continue;
+      if (row.seat?.isGuest || row.ranking.forfeited) {
+        coinsByUserId[row.userId] = 0;
+        if (apByUserId) apByUserId[row.userId] = 0;
+        continue;
+      }
+      const coins = auctionCoinsForPlacement(row.ranking.rank);
+      await matchesRepo.addCoins(row.userId, coins);
+      coinsByUserId[row.userId] = coins;
+      if (!apByUserId) continue;
+      const points = AUCTION2_POINTS_BY_RANK[row.ranking.rank] ?? 0;
+      apByUserId[row.userId] = points;
+      if (points > 0) await matchesRepo.addAuctionPoints(row.userId, points);
+    }
+
+    try {
+      const humans = rows.filter((row) => !row.ranking.isBot);
+      for (const row of humans) {
+        trackAuctionMatchCompleted({
+          userId: row.userId,
+          matchId: state.matchId,
+          origin,
+          placement: row.ranking.rank,
+          seatCount: rows.length,
+          humanCount: humans.length,
+          botCount: rows.length - humans.length,
+          // Legacy scoring fields have no meaning here: the league decides the rank.
+          profit: Number.NaN,
+          adjustedProfit: Number.NaN,
+          chemistry: Number.NaN,
+          totalTrueValue: Number.NaN,
+          budgetRemaining: row.ranking.budgetRemaining,
+          squadComplete: row.seat ? isTeamComplete(row.seat.team) : false,
+          forfeited: row.ranking.forfeited,
+          roundsPlayed: state.completedLots.length,
+          coinsEarned: coinsByUserId[row.userId] ?? 0,
+          auctionPointsEarned: apByUserId ? (apByUserId[row.userId] ?? 0) : null,
+          startedAt: state.createdAt,
+          endedAt: state.updatedAt,
+        });
+      }
+    } catch (error) {
+      logger.warn({ error, matchId: state.matchId }, 'Failed to emit auction 2.0 match analytics');
+    }
+
+    logger.info({ matchId: state.matchId, origin, coinsByUserId, apByUserId }, 'Persisted finished auction 2.0 match');
+    return { persisted: true, coinsByUserId, apByUserId };
+  } catch (error) {
+    // The match is over for the players either way; never let a write failure break the finish.
+    logger.error({ error, matchId: state.matchId }, 'Failed to persist auction 2.0 match');
+    return NOTHING;
+  }
+}

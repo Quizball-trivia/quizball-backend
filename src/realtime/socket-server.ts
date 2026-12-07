@@ -54,6 +54,13 @@ import {
 } from './services/auction-lifecycle.service.js';
 import { auctionMatchmakingService } from './services/auction-matchmaking.service.js';
 import { runAuctionTurnTimeoutTimer } from './services/auction-turn.service.js';
+import {
+  auction2LifecycleService,
+  runAuction2AdvanceTimer,
+  runAuction2BotTimer,
+  runAuction2ClockTimer,
+  runAuction2DisconnectTimer,
+} from './services/auction2-realtime.service.js';
 import type {
   ClientToServerEvents,
   InterServerEvents,
@@ -406,6 +413,14 @@ async function runPostConnectHydration(
     }
   }
 
+  if (!socket.data.matchId && !socket.data.lobbyId) {
+    try {
+      await auction2LifecycleService.rejoinOnConnect(io, socket);
+    } catch (error) {
+      logger.warn({ error, userId }, 'Failed to rejoin active auction 2.0 match on connect');
+    }
+  }
+
   // Results only — live-match rejoin already happened above via
   // rejoinActiveMatchOnConnect. This no-ops unless the user has a terminalized
   // grid match whose result never reached them.
@@ -549,6 +564,22 @@ export function buildRealtimeTimerHandlers(): RealtimeTimerHandlers {
     auction_turn_timeout: async (server, payload: RealtimeTimerPayload) => {
       if (payload.kind !== 'auction_turn_timeout') return;
       await runAuctionTurnTimeoutTimer(server, payload);
+    },
+    auction2_advance: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'auction2_advance') return;
+      await runAuction2AdvanceTimer(server, payload);
+    },
+    auction2_bot: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'auction2_bot') return;
+      await runAuction2BotTimer(server, payload);
+    },
+    auction2_clock: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'auction2_clock') return;
+      await runAuction2ClockTimer(server, payload);
+    },
+    auction2_disconnect: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'auction2_disconnect') return;
+      await runAuction2DisconnectTimer(server, payload);
     },
     draft_ai_ban: async (server, payload: RealtimeTimerPayload) => {
       if (payload.kind !== 'draft_ai_ban') return;
@@ -754,6 +785,9 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlOrchestrator(io);
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
+  void auction2LifecycleService.rearmOnBoot().catch((error) => {
+    logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
+  });
   void footballGridRealtimeService.rearmActiveMatches().catch((error) => {
     logger.warn({ error }, 'Football Grid boot timer re-arm failed');
   });
@@ -889,6 +923,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
+      runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
       runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id));
       scheduleOnlineCountBroadcast(io);
     });

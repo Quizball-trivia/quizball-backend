@@ -1122,6 +1122,63 @@ export interface AuctionSoloPickSelectedPayload {
   stateVersion: number;
 }
 
+/** Auction 2.0 (open-clock auction, simulated league). Every server event carries the full public state. */
+export type Auction2StateEvent =
+  | { type: 'match_started' }
+  | { type: 'sync' }
+  | { type: 'lot_opened' }
+  | { type: 'bid'; seatId: string; amount: number }
+  | { type: 'out'; seatId: string }
+  | { type: 'lot_settled'; resolution: 'sold' | 'assigned' | 'unsold' }
+  | { type: 'forfeit'; seatId: string }
+  | { type: 'tournament_started' }
+  | { type: 'finished' };
+
+export interface Auction2StatePayload {
+  matchId: string;
+  state: import('../modules/auction/v2/auction2.public.js').PublicAuction2MatchState;
+  stateVersion: number;
+  serverNow: string;
+  event: Auction2StateEvent;
+  /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean };
+}
+
+export interface Auction2FinishedPayload {
+  matchId: string;
+  /** This player's final rank (1 = champion). */
+  rank: number;
+  coins: number;
+  /** Auction Points earned; null when the match awards none (friendly table). */
+  auctionPoints: number | null;
+}
+
+export interface Auction2BidPayload {
+  matchId: string;
+  lotId: string;
+  amount: number;
+}
+
+export interface Auction2LotActionPayload {
+  matchId: string;
+  lotId: string;
+}
+
+export interface Auction2MatchRefPayload {
+  matchId: string;
+}
+
+export interface Auction2FormationPayload {
+  matchId: string;
+  formation: '4-3-3' | '4-4-2' | '3-5-2';
+}
+
+export interface Auction2TacticPayload {
+  matchId: string;
+  tactic: 'balanced' | 'counter' | 'aggressive';
+  ready: boolean;
+}
+
 export interface AuctionErrorPayload {
   code: string;
   message: string;
@@ -1443,6 +1500,12 @@ export interface ClientToServerEvents {
   'auction:search_start': (data?: AuctionSearchStartPayload) => void;
   'auction:search_cancel': () => void;
   'auction:bid': (data: AuctionBidPayload) => void;
+  'auction2:bid': (data: Auction2BidPayload) => void;
+  'auction2:out': (data: Auction2LotActionPayload) => void;
+  'auction2:formation': (data: Auction2FormationPayload) => void;
+  'auction2:tactic': (data: Auction2TacticPayload) => void;
+  'auction2:sync': (data?: { matchId?: string }) => void;
+  'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;
   'auction:solo_pick_select': (data: AuctionSoloPickSelectPayload) => void;
   'auction:ui_ready': (data: AuctionUiReadyPayload) => void;
@@ -1671,6 +1734,9 @@ export interface ServerToClientEvents {
   'ranked:match_found': (data: RankedMatchFoundPayload) => void;
   'ranked:queue_left': () => void;
   'auction:error': (data: AuctionErrorPayload) => void;
+  'auction2:state': (data: Auction2StatePayload) => void;
+  'auction2:finished': (data: Auction2FinishedPayload) => void;
+  'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;
   'auction:search_cancelled': (data: AuctionSearchCancelledPayload) => void;

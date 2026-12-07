@@ -5,6 +5,7 @@ import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.repo.js';
 import { isAuctionReservationHolder } from '../../modules/synthetic-bots/reservation.service.js';
 import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { allAuctionReservationKeys } from './auction-bot-reservation.service.js';
 
 /**
@@ -63,7 +64,15 @@ const MAX_LOBBY_KEYED_AGE_MS = 15 * 60 * 1000;
 async function isAuctionReservationLive(lobbyId: string): Promise<boolean> {
   try {
     const activeMatchIds = await auctionStateStore.listActiveMatchIds();
-    return activeMatchIds.some((matchId) => allAuctionReservationKeys(matchId).includes(lobbyId));
+    if (activeMatchIds.some((matchId) => allAuctionReservationKeys(matchId).includes(lobbyId))) return true;
+    // Auction 2.0 holds bots under the same keys. Its active set can outlive a match whose state expired,
+    // so the state itself is the proof: a missing or finished match holds nothing.
+    for (const matchId of await auction2StateStore.listActiveMatchIds()) {
+      if (!allAuctionReservationKeys(matchId).includes(lobbyId)) continue;
+      const state = await auction2StateStore.load(matchId);
+      if (state && state.phase !== 'finished') return true;
+    }
+    return false;
   } catch (err) {
     logger.warn({ err, lobbyId }, 'auction reservation liveness check failed; treating as live');
     return true;

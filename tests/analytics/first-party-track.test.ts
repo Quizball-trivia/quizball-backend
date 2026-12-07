@@ -22,6 +22,7 @@ vi.mock('../../src/core/logger.js', () => ({
 
 const MEMBER = '11111111-1111-4111-8111-111111111111';
 const AI = '22222222-2222-4222-8222-222222222222';
+const NO_ROW = '33333333-3333-4333-8333-333333333333';
 const PARTNER = '44444444-4444-4444-8444-444444444444';
 
 type Mod = typeof import('../../src/core/analytics.js');
@@ -81,6 +82,14 @@ describe('trackEvent first-party mirror', () => {
     analytics.trackEvent('match_started', AI);
     await settle();
     expect(firstParty.__test.peek()).toEqual([]);
+  });
+
+  it('drops an account id with no users row (it may be a bot not committed yet); keeps anonymous ids', async () => {
+    analytics.trackEvent('api_error', NO_ROW, { status: 500 });
+    analytics.trackEvent('api_error', 'anon-web-id', { status: 500 });
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(firstParty.__test.peek().map((r) => [r.distinct_id, r.user_id])).toEqual([['anon-web-id', null]]);
   });
 
   it('uses the delivery uuid and occurrence time, falling back to a random id', async () => {

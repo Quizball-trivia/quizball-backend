@@ -19,6 +19,14 @@ export function eligible(tx: Tx, a: string, ctx: Ctx) {
   return tx`${realIdentity(tx, a, ctx)} AND ${tx.unsafe(`NOT ${a}.is_deleted AND ${a}.deleted_at IS NULL`)}`;
 }
 
+/**
+ * The account behind an analytics row: the browser's signed-in account, else the row's user_id, else a UUID-shaped
+ * distinct_id (server events stored before user_id was filled carry the account only there).
+ */
+export function eventAccount(tx: Tx, link: string, e: string) {
+  return tx`coalesce(${tx.unsafe(`${link}.user_id, ${e}.user_id, CASE WHEN ${e}.distinct_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${e}.distinct_id::uuid END`)})`;
+}
+
 /** Start of a Georgia day as timestamptz. */
 export function dayStart(tx: Tx, day: string) {
   return tx`((${day}::date)::timestamp AT TIME ZONE 'Asia/Tbilisi')`;

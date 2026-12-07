@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
-import { dayStart, realIdentity, type Ctx } from '../analytics-board.sql.js';
+import { dayStart, eventAccount, realIdentity, type Ctx } from '../analytics-board.sql.js';
 
 /**
  * PostHog tiles that read client/server events, ported onto our own analytics.events (first event 2026-11-30):
@@ -34,8 +34,8 @@ function identifyLinks(tx: Tx, from: string, to: string) {
 }
 
 /**
- * CTE pe (after idl): events of the given names on Georgia days [from, to] with their person; real=true drops
- * bots, staff, partner and team accounts (PostHog "filter out test accounts").
+ * CTE pe (after idl): events of the given names on Georgia days [from, to] with their person. Bots and seed fillers are
+ * always dropped; real=true also drops staff, partner and team accounts (PostHog "filter out test accounts").
  */
 function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: string, real: boolean) {
   return tx`
@@ -44,10 +44,10 @@ function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: stri
              coalesce(l.user_id, e.user_id) AS uid, coalesce(l.user_id::text, e.distinct_id) AS person
         FROM analytics.events e
         LEFT JOIN idl l ON l.anon = e.distinct_id
-        ${real ? tx`LEFT JOIN users u ON u.id = coalesce(l.user_id, e.user_id)` : tx``}
+        LEFT JOIN users u ON u.id = ${eventAccount(tx, 'l', 'e')}
        WHERE e.event IN ${tx(events)}
          AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'
-         ${real ? tx`AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))` : tx``})`;
+         AND (u.id IS NULL OR ${real ? tx`(${realIdentity(tx, 'u', ctx)})` : tx`NOT u.is_ai AND NOT u.is_seed`}))`;
 }
 
 /** Per Georgia day on [from, today]: count of `measure` over pe rows matching `where`. */
@@ -66,7 +66,7 @@ function perDay(tx: Tx, ctx: Ctx, event: string, column: string, measure: 'event
      ORDER BY g`;
 }
 
-/** Per Georgia hour over the last 7 days up to the current hour; test accounts kept, like the PostHog alerts. */
+/** Per Georgia hour over the last 7 days up to the current hour; test accounts kept, like the PostHog alerts (bots never). */
 function perHour(tx: Tx, ctx: Ctx, event: string, measure: 'events' | 'persons', where = tx``) {
   const t = georgiaToday();
   const f = last7();

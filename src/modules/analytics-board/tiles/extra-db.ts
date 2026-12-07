@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
-import { type Ctx, dayStart, eligible, realIdentity, signups } from '../analytics-board.sql.js';
+import { type Ctx, dayStart, eligible, eventAccount, realIdentity, signups } from '../analytics-board.sql.js';
 import { orshabatobaEpisode } from '../../weekend-league/orshabatoba-history.js';
 import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
 
@@ -72,8 +72,8 @@ function identifyLinks(tx: Tx, from: string, to: string) {
 
 /**
  * Tracked events of the given names on Georgia days [from, to] with their person: the account an anonymous browser
- * signed in as, else its own id. uid is that account id when known. real drops bots, staff, partner and team
- * accounts (PostHog "filter out test accounts"); anonymous visitors stay.
+ * signed in as, else its own id. uid is that account id when known. Bots and seed fillers are always dropped; real
+ * also drops staff, partner and team accounts (PostHog "filter out test accounts"); anonymous visitors stay.
  */
 function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: string, real: boolean) {
   return tx`
@@ -82,9 +82,9 @@ function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: stri
            coalesce(l.user_id::text, e.distinct_id) AS person
       FROM analytics.events e
       LEFT JOIN idl l ON l.anon = e.distinct_id
-      ${real ? tx`LEFT JOIN users u ON u.id = coalesce(l.user_id, e.user_id)` : tx``}
+      LEFT JOIN users u ON u.id = ${eventAccount(tx, 'l', 'e')}
      WHERE e.event IN ${tx(events)} AND ${range(tx, 'e.ts', from, to)}
-       ${real ? tx`AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))` : tx``}`;
+       AND (u.id IS NULL OR ${real ? tx`(${realIdentity(tx, 'u', ctx)})` : tx`NOT u.is_ai AND NOT u.is_seed`})`;
 }
 
 /** Tracked events of one name per Georgia day in [from, to]: (day, n); no rows when events are not collected here. */

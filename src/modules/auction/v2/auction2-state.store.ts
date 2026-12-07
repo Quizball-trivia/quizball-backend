@@ -72,6 +72,8 @@ async function index(state: Auction2MatchState): Promise<void> {
   )));
 }
 
+const DELETE_IF_EQUALS_SCRIPT = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0";
+
 async function clearIndexes(stateOrMatchId: Auction2MatchState | string): Promise<void> {
   const redis = requireRedis();
   const matchId = typeof stateOrMatchId === 'string' ? stateOrMatchId : stateOrMatchId.matchId;
@@ -85,8 +87,12 @@ async function clearIndexes(stateOrMatchId: Auction2MatchState | string): Promis
 async function clearUserMatchIndex(userId: string, expectedMatchId?: string): Promise<void> {
   const redis = requireRedis();
   const key = auction2UserMatchKey(userId);
-  if (expectedMatchId && (await redis.get(key)) !== expectedMatchId) return;
-  await redis.del(key);
+  if (!expectedMatchId) {
+    await redis.del(key);
+    return;
+  }
+  // Compare and delete in one step: between a read and a delete he could be seated in his next match.
+  await redis.eval(DELETE_IF_EQUALS_SCRIPT, { keys: [key], arguments: [expectedMatchId] });
 }
 
 async function save(

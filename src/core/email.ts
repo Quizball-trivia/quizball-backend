@@ -147,6 +147,35 @@ export async function sendEmailDetailed(input: {
 
 
 
+/**
+ * Up to 100 marketing emails in one Resend request, accepted or rejected together. 'refused': clearly not sent
+ * (a 4xx other than an idempotency conflict), safe to retry; 'unclear': a timeout, 5xx or conflict, where some may
+ * have gone out, so a caller that must never double-send treats them as sent. Resend only; anything but prod refuses.
+ */
+export async function sendEmailBatch(
+  items: ReadonlyArray<{ to: string; subject: string; html: string; headers?: Record<string, string> }>,
+  idempotencyKey: string
+): Promise<'sent' | 'refused' | 'unclear'> {
+  if (items.length === 0) return 'sent';
+  const apiKey = config.EMAIL_PROVIDER === 'resend' ? activeResendApiKey() : null;
+  if (!apiKey) return 'refused';
+  const from = process.env.EMAIL_FROM ?? 'Quizball <league@quizball.io>';
+  try {
+    const res = await fetch('https://api.resend.com/emails/batch', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+      body: JSON.stringify(items.map((i) => ({ from, to: [i.to], subject: i.subject, html: i.html, ...(i.headers ? { headers: i.headers } : {}) }))),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.ok) return 'sent';
+    logger.warn({ status: res.status, body: (await res.text().catch(() => '')).slice(0, 300) }, 'Email batch send failed');
+    return res.status >= 400 && res.status < 500 && res.status !== 409 ? 'refused' : 'unclear';
+  } catch (error) {
+    logger.warn({ err: error }, 'Email batch transport error');
+    return 'unclear';
+  }
+}
+
 // --- Amazon SES path (EMAIL_PROVIDER=ses) -----------------------------------
 // Lazy client: the SDK reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from the
 // environment. Kept out of module scope so Resend-only deployments never touch

@@ -16,6 +16,7 @@ import {
   mergeGameChangeBodySchema,
   replanGameChangeBodySchema,
   approveShowPackBodySchema,
+  sendShowEmailBodySchema,
   briefParamSchema,
   createAskBodySchema,
   createEventBodySchema,
@@ -84,6 +85,9 @@ router.post('/engineering/:id/status', validate({ params: idParamSchema, body: s
 router.post('/asks', validate({ body: createAskBodySchema }), harnessController.createAsk);
 router.post('/asks/:id/apply', validate({ params: idParamSchema, body: applyAskBodySchema }), harnessController.applyAsk);
 router.post('/asks/:id/dismiss', validate({ params: idParamSchema }), harnessController.dismissAsk);
+router.get('/show/email', harnessController.showEmailState);
+router.post('/show/email/test', harnessController.testShowEmail);
+router.post('/show/email/send', validate({ body: sendShowEmailBodySchema }), harnessController.sendShowEmail);
 router.post('/show/:id/swap', validate({ params: idParamSchema, body: swapShowQuestionBodySchema }), harnessController.swapShowQuestion);
 router.post('/show/:id/new', validate({ params: idParamSchema }), harnessController.newShowPack);
 router.post('/show/:id/check', validate({ params: idParamSchema }), harnessController.checkShowPack);

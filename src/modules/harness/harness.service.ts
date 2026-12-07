@@ -14,6 +14,7 @@ import { buildingConnected, gameBuilds } from './harness.game-builds.js';
 import { feedbackInbox } from './harness.feedback.js';
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
+import { showEmail } from './harness.show-email.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
@@ -553,6 +554,21 @@ export const harnessService = {
     const me = await steeringMember(userId, 'change the show pack');
     await showPacks.rebuild(id, who(me));
     return { id, status: 'checking' };
+  },
+
+  async showEmailState(userId: string | null | undefined) {
+    await hqService.actingMember(userId);
+    return showEmail.state();
+  },
+
+  async testShowEmail(userId: string | null | undefined) {
+    await steeringMember(userId, 'send the show reminder');
+    return showEmail.test(userId!);
+  },
+
+  async sendShowEmail(eventDate: string, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'send the show reminder');
+    return showEmail.send(eventDate, who(me));
   },
 
   async approveShowPack(id: string, seen: string, userId: string | null | undefined) {

@@ -245,7 +245,7 @@ describe.skipIf(!isolated && !adminTarget)('partner quiz-board on real Postgres'
     const control = traced.queries.filter((q) => /^(begin|commit|rollback)\b/i.test(q));
     // Not the start's own work: trackEvent's background user lookup (cached per user), and the type lookup postgres.js
     // runs when the pool opens a connection mid-start (CI load does that, a quiet local run does not).
-    const background = /^(SELECT is_ai, is_seed, is_guest, partner_slug, role FROM users\b|select b\.oid, b\.typarray from pg_catalog\.pg_type\b)/;
+    const background = /^(SELECT is_ai, is_seed, is_guest, partner_slug, role FROM users\b|select\s+b\.oid,\s*b\.typarray\s+from\s+pg_catalog\.pg_type\b)/i;
     const statements = traced.queries.filter((q) => !control.includes(q) && !background.test(q));
     expect(control.filter((q) => /^begin/i.test(q))).toHaveLength(1);
     expect(statements.filter((q) => /INSERT INTO partner_quiz_board_tiles/.test(q))).toHaveLength(1);

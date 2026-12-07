@@ -57,6 +57,10 @@ describe('auction 2.0 packs', () => {
     const share = Array.from({ length: 400 }, (_, index) => primeCardPicker(`match-${index}`)('veteran')).filter(Boolean).length / 400;
     expect(share).toBeGreaterThan(0.4);
     expect(share).toBeLessThan(0.6);
+    // Within one match too: players whose ids are nearly the same do not all land on the same card.
+    const within = Array.from({ length: 200 }, (_, index) => pick(`player-${index}`)).filter(Boolean).length / 200;
+    expect(within).toBeGreaterThan(0.35);
+    expect(within).toBeLessThan(0.65);
   });
 
   it('skips a footballer with no position or no rating, and never lists one twice', () => {

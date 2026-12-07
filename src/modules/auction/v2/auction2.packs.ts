@@ -75,8 +75,13 @@ export function primeCardPicker(matchId: string): (footballPlayerId: string) => 
   return (footballPlayerId) => {
     let hash = 2166136261;
     for (const char of `${matchId}|${footballPlayerId}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    // A middle bit: the lowest one is only the parity of the characters.
-    return ((hash >>> 16) & 1) === 1;
+    // Mix the bits: ids that differ only in their last characters must not all get the same answer.
+    hash ^= hash >>> 16;
+    hash = Math.imul(hash, 0x85ebca6b);
+    hash ^= hash >>> 13;
+    hash = Math.imul(hash, 0xc2b2ae35);
+    hash ^= hash >>> 16;
+    return (hash & 1) === 1;
   };
 }
 

@@ -149,6 +149,9 @@ export async function rollbackBatch(sql: SqlLike, receipt: LocaleReceipt): Promi
   return (await sql.begin(async (rawTx) => {
     const tx = rawTx as unknown as Tx;
     const ids = receipt.userIds;
+    // The pooler drops the connection's startup timeout, so the role's default applies, and deleting a burned-in batch
+    // runs past it: each deleted user is checked against every table referencing users, several of them unindexed.
+    await tx.unsafe(`SET LOCAL statement_timeout = '30min'`);
     // The batch marker is shared by every member, so only the whole batch may go: a partial receipt would clear it
     // for the bots left behind.
     // Road to Goal starts lock a commitment, then the user; take the batch's commitments first in that same order.

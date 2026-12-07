@@ -149,7 +149,7 @@ export async function sendEmailDetailed(input: {
 
 /**
  * Up to 100 marketing emails in one Resend request, accepted or rejected together. 'refused': clearly not sent
- * (a 4xx other than an idempotency conflict), safe to retry; 'unclear': a timeout, 5xx or conflict, where some may
+ * (a 4xx other than a timeout or an idempotency conflict), safe to retry; 'unclear': a timeout, 5xx or conflict, where some may
  * have gone out, so a caller that must never double-send treats them as sent. Resend only; anything but prod refuses.
  */
 export async function sendEmailBatch(
@@ -169,7 +169,7 @@ export async function sendEmailBatch(
     });
     if (res.ok) return 'sent';
     logger.warn({ status: res.status, body: (await res.text().catch(() => '')).slice(0, 300) }, 'Email batch send failed');
-    return res.status >= 400 && res.status < 500 && res.status !== 409 ? 'refused' : 'unclear';
+    return res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 409 ? 'refused' : 'unclear';
   } catch (error) {
     logger.warn({ err: error }, 'Email batch transport error');
     return 'unclear';

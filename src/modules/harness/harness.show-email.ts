@@ -79,6 +79,8 @@ export function isShowDay(now: number = Date.now()): boolean {
 const blastKey = (eventDate: string) => `blast:orshabatoba-reminder-${eventDate}`;
 const leaseKey = (eventDate: string) => `hq:show-email:lease:${eventDate}`;
 const progressKey = (eventDate: string) => `hq:show-email:progress:${eventDate}`;
+/** Every inbox this send claimed, as it was at claim time: a later address change can't reopen it for another account. */
+const addressesKey = (eventDate: string) => `hq:show-email:addresses:${eventDate}`;
 
 type Recipient = { user_id: string; email: string };
 export type ShowEmailProgress = {
@@ -88,18 +90,26 @@ export type ShowEmailProgress = {
 
 let audienceCache: { at: number; rows: Recipient[] } | null = null;
 
+const ELIGIBLE = sql`
+  u.is_ai = false AND u.is_seed = false AND u.is_deleted = false AND u.deleted_at IS NULL
+  AND u.pending_deletion_at IS NULL AND u.is_banned = false AND u.email IS NOT NULL
+  AND u.partner_slug IS NULL AND COALESCE(u.role, '') <> 'partner_staff'
+  AND (u.country = 'GE' OR u.preferred_language = 'ka')
+  AND NOT EXISTS (SELECT 1 FROM email_unsubscribes x WHERE x.user_id = u.id)`;
+
+/** The preview's count only; a send re-reads every batch's players fresh (see run). */
 async function eligible(now: number): Promise<Recipient[]> {
   if (audienceCache && now - audienceCache.at < 10 * 60_000) return audienceCache.rows;
-  const rows = await sql<Recipient[]>`
-    SELECT u.id AS user_id, u.email FROM users u
-    WHERE u.is_ai = false AND u.is_seed = false AND u.is_deleted = false AND u.deleted_at IS NULL
-      AND u.pending_deletion_at IS NULL AND u.is_banned = false AND u.email IS NOT NULL
-      AND u.partner_slug IS NULL AND COALESCE(u.role, '') <> 'partner_staff'
-      AND (u.country = 'GE' OR u.preferred_language = 'ka')
-      AND NOT EXISTS (SELECT 1 FROM email_unsubscribes x WHERE x.user_id = u.id)
-    ORDER BY u.created_at`;
+  const rows = await sql<Recipient[]>`SELECT u.id AS user_id, u.email FROM users u WHERE ${ELIGIBLE} ORDER BY u.created_at`;
   audienceCache = { at: now, rows };
   return rows;
+}
+
+/** Inboxes an opted-out account uses: another account on the same inbox must not get it either (a small table). */
+async function optedOutAddresses(): Promise<Set<string>> {
+  const rows = await sql<Array<{ email: string }>>`
+    SELECT u.email FROM email_unsubscribes x JOIN users u ON u.id = x.user_id WHERE u.email IS NOT NULL`;
+  return new Set(rows.map((r) => norm(r.email)));
 }
 
 /** Accounts and inboxes this send already claimed or reached. */
@@ -108,9 +118,10 @@ async function taken(eventDate: string): Promise<{ ids: Set<string>; addresses: 
     SELECT l.user_id, u.email, l.sent_at IS NOT NULL AS sent
     FROM wl_email_log l LEFT JOIN users u ON u.id = l.user_id
     WHERE l.source_event_key = ${blastKey(eventDate)}`;
+  const claimedAddresses = await getRedisClient()?.sMembers(addressesKey(eventDate)).catch(() => [] as string[]) ?? [];
   return {
     ids: new Set(rows.map((r) => r.user_id)),
-    addresses: new Set(rows.filter((r) => r.email).map((r) => norm(r.email!))),
+    addresses: new Set([...rows.filter((r) => r.email).map((r) => norm(r.email!)), ...claimedAddresses]),
     sent: rows.filter((r) => r.sent).length,
   };
 }
@@ -136,7 +147,11 @@ async function run(eventDate: string, by: string, token: string): Promise<void> 
   const redis = getRedisClient()!;
   const p: ShowEmailProgress = { by, startedAt: new Date().toISOString(), finishedAt: null, total: 0, sent: 0, failed: 0, unclear: 0, error: null };
   try {
-    const todo = pickRecipients(await eligible(Date.now()), await taken(eventDate));
+    const already = await taken(eventDate);
+    audienceCache = null; // a send starts from a fresh read, never the preview's cached list
+    const optedOutAtStart = await optedOutAddresses();
+    const todo = pickRecipients(await eligible(Date.now()), { ids: already.ids, addresses: new Set([...already.addresses, ...optedOutAtStart]) });
+    const claimedAddresses = new Set(already.addresses);
     p.total = todo.length;
     await saveProgress(eventDate, p);
     for (let i = 0; i < todo.length; i += BATCH) {
@@ -144,10 +159,21 @@ async function run(eventDate: string, by: string, token: string): Promise<void> 
       if (Number(renewed) !== 1) { p.error = 'Another sender took over; this one stopped.'; break; }
       if (!isShowDay() || !(await showOpen(eventDate))) { p.error = 'Stopped: the show has started, was cancelled, or Monday is over.'; break; }
 
-      let batch = todo.slice(i, i + BATCH);
-      const optedOut = new Set((await sql<Array<{ user_id: string }>>`
-        SELECT user_id FROM email_unsubscribes WHERE user_id = ANY(${batch.map((b) => b.user_id)}::uuid[])`).map((r) => r.user_id));
-      batch = batch.filter((b) => !optedOut.has(b.user_id));
+      // Fresh per batch: each player's current address and eligibility, and every opted-out inbox.
+      const fresh = await sql<Recipient[]>`
+        SELECT u.id AS user_id, u.email FROM users u WHERE u.id = ANY(${todo.slice(i, i + BATCH).map((b) => b.user_id)}::uuid[]) AND ${ELIGIBLE}`;
+      const optedOut = await optedOutAddresses();
+      let batch: Recipient[] = [];
+      for (const r of fresh) {
+        const address = norm(r.email);
+        if (!sendableEmail(r.email) || optedOut.has(address) || claimedAddresses.has(address)) continue;
+        claimedAddresses.add(address);
+        batch.push(r);
+      }
+      if (batch.length === 0) continue;
+      // The inboxes are claimed before the accounts and before sending: from here on nobody else can get them.
+      await redis.sAdd(addressesKey(eventDate), batch.map((b) => norm(b.email)));
+      await redis.expire(addressesKey(eventDate), 14 * 86_400);
       // Claim before sending: whoever is claimed here is never picked again by another attempt.
       const claimed = new Set((await sql<Array<{ user_id: string }>>`
         INSERT INTO wl_email_log (user_id, source_event_key, sent_at, attempts)
@@ -168,6 +194,8 @@ async function run(eventDate: string, by: string, token: string): Promise<void> 
       } else if (result === 'refused') {
         // Clearly not delivered: release the claims so a later send can reach them.
         await sql`DELETE FROM wl_email_log WHERE source_event_key = ${blastKey(eventDate)} AND sent_at IS NULL AND user_id = ANY(${ids}::uuid[])`;
+        await redis.sRem(addressesKey(eventDate), batch.map((b) => norm(b.email))).catch(() => {});
+        for (const b of batch) claimedAddresses.delete(norm(b.email));
         p.failed += batch.length;
       } else {
         p.unclear += batch.length; // kept claimed: maybe delivered, so never sent again
@@ -213,7 +241,7 @@ export const showEmail = {
     if (!running) {
       const t = await taken(eventDate);
       sent = t.sent;
-      remaining = pickRecipients(await eligible(now), t).length;
+      remaining = pickRecipients(await eligible(now), { ids: t.ids, addresses: new Set([...t.addresses, ...(await optedOutAddresses())]) }).length;
     }
     return {
       eventDate,

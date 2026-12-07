@@ -12,10 +12,8 @@ import { cancelRealtimeTimer, scheduleRealtimeTimer } from '../realtime-timer-sc
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import {
   auctionContentService,
-  auctionStateStore,
   type AuctionContentLocale,
 } from '../../modules/auction/index.js';
-import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
 import { AuctionContentUnavailableError, AuctionStartingPriceUnavailableError } from '../../modules/auction/auction.errors.js';
 import type { AuctionPlayer, FormationName } from '../../modules/auction/auction.types.js';
 import { FORMATION_BY_NAME } from '../../modules/auction/auction.constants.js';
@@ -24,10 +22,18 @@ import {
   type AvatarCustomization,
 } from '../../modules/users/avatar-customization.js';
 import {
-  startAuctionMatchForHumans,
-  rejoinAuctionMatch,
   type AuctionMatchHumanPlayer,
 } from './auction-realtime.service.js';
+import {
+  AUCTION_QUEUE_MAX_SEATS,
+  activeAuctionMatchIdForUser,
+  auctionMatchExists,
+  auctionQueueSeatCount,
+  clearAuctionUserMatchIndexAnyMode,
+  isUserInLiveAuctionMatchAnyMode,
+  rejoinAuctionMatchAnyMode,
+  startAuctionMatchInCurrentMode,
+} from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import type {
   AuctionMatchFoundPayload,
@@ -218,7 +224,7 @@ export const auctionMatchmakingService = {
       }
       // Stale flag — clear it (and the user→match index) and let the search run.
       socket.data.matchId = undefined;
-      await auctionStateStore.clearUserMatchIndex(user.id, staleMatchId).catch(() => {});
+      await clearAuctionUserMatchIndexAnyMode(user.id, staleMatchId).catch(() => {});
     }
 
     // Reload guard (keyed by USER, not the socket): a fresh socket after a page
@@ -226,14 +232,12 @@ export const auctionMatchmakingService = {
     // match. Look it up by userId and, if the user is still seated in a live
     // match, RE-JOIN them to it instead of starting a second match (which would
     // leave two matches both gating on this one client → the user can't bid).
-    const activeMatchId = await auctionStateStore
-      .getActiveMatchIdForUser(user.id)
-      .catch(() => null);
+    const activeMatchId = await activeAuctionMatchIdForUser(user.id);
     if (activeMatchId && (await isUserInLiveAuctionMatch(activeMatchId, user.id))) {
-      const rejoined = await rejoinAuctionMatch(io, socket, activeMatchId);
+      const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeMatchId);
       if (rejoined) return;
       // Match vanished between the two reads — fall through to a fresh search.
-      await auctionStateStore.clearUserMatchIndex(user.id, activeMatchId).catch(() => {});
+      await clearAuctionUserMatchIndexAnyMode(user.id, activeMatchId).catch(() => {});
     }
 
     try {
@@ -265,14 +269,14 @@ export const auctionMatchmakingService = {
           userId: user.id,
           displayName: user.nickname ?? 'Player',
         }];
-        await startAuctionMatchForHumans(io, {
+        await startAuctionMatchInCurrentMode(io, {
           humanPlayers: [{ userId: user.id, displayName: user.nickname ?? 'Player' }],
           formation: input.formation,
           locale: input.locale,
           sourceSocket: socket,
         }, {
           beforeStartEvents: (prepared) => {
-            emitMatchFound(
+            return emitMatchFound(
               io,
               prepared.matchId,
               humans,
@@ -320,18 +324,16 @@ export const auctionMatchmakingService = {
               queueDepth: 0, pairingBlocked: true,
             };
           }
-          const activeNow = await auctionStateStore
-            .getActiveMatchIdForUser(user.id)
-            .catch(() => null);
+          const activeNow = await activeAuctionMatchIdForUser(user.id);
           if (activeNow && (await isUserInLiveAuctionMatch(activeNow, user.id))) {
-            const rejoined = await rejoinAuctionMatch(io, socket, activeNow).catch(() => false);
+            const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeNow).catch(() => false);
             if (rejoined) {
               return {
                 claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false,
                 queueDepth: 0, pairingBlocked: false,
               };
             }
-            await auctionStateStore.clearUserMatchIndex(user.id, activeNow).catch(() => {});
+            await clearAuctionUserMatchIndexAnyMode(user.id, activeNow).catch(() => {});
           }
           const existingSearchId = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
           if (existingSearchId) {
@@ -463,9 +465,7 @@ export const auctionMatchmakingService = {
             });
             return;
           }
-          const activeMatchId = await auctionStateStore
-            .getActiveMatchIdForUser(user.id)
-            .catch(() => null);
+          const activeMatchId = await activeAuctionMatchIdForUser(user.id);
           if (activeMatchId && await isUserInLiveAuctionMatch(activeMatchId, user.id)) {
             emitAuctionError(socket, {
               code: 'auction_search_cancel_rejected',
@@ -566,13 +566,13 @@ export const auctionMatchmakingService = {
       if (anchor.fallbackAt > Date.now() + 500) return { kind: 'none' };
 
       const queued = await listQueuedSearches(redis);
-      const fillGroup = queued.slice(0, 3);
+      const fillGroup = queued.slice(0, auctionQueueSeatCount());
       if (!fillGroup.some((entry) => entry.searchId === anchor.searchId)) return { kind: 'none' };
       if (fillGroup.length === 0) return { kind: 'none' };
 
       // Enough real humans to run a pure-human match — start it now.
-      if (fillGroup.length >= 3) {
-        const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, 3));
+      if (fillGroup.length >= auctionQueueSeatCount()) {
+        const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, auctionQueueSeatCount()));
         return claim ? { kind: 'claimed', claim } : { kind: 'none' };
       }
 
@@ -641,8 +641,8 @@ async function claimFullHumanMatchesLocked(
   const claims: ClaimedAuctionGroup[] = [];
   while (claims.length < maxGroups) {
     const queued = await listQueuedSearches(redis);
-    if (queued.length < 3) break;
-    const claim = await claimSearchGroupLocked(redis, queued.slice(0, 3));
+    if (queued.length < auctionQueueSeatCount()) break;
+    const claim = await claimSearchGroupLocked(redis, queued.slice(0, auctionQueueSeatCount()));
     if (!claim) break;
     claims.push(claim);
   }
@@ -732,7 +732,7 @@ async function startClaimedGroup(
     // just like ranked matchmaking. Auction state currently has one shared
     // content locale, so the oldest search deterministically chooses the card
     // language while each client keeps its own locale for interface copy.
-    const match = await startAuctionMatchForHumans(io, {
+    const match = await startAuctionMatchInCurrentMode(io, {
       humanPlayers: humans,
       formation: oldest.formation,
       locale,
@@ -741,7 +741,7 @@ async function startClaimedGroup(
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
       beforeStartEvents: (prepared) => {
-        emitMatchFound(
+        return emitMatchFound(
           io,
           prepared.matchId,
           humans,
@@ -777,7 +777,7 @@ async function startClaimedGroup(
     // The state save is the commit point. A later socket/timer failure must not
     // requeue these users into a second match; reconnect and boot recovery can
     // redeliver the already-indexed match.
-    const committed = await auctionStateStore.load(claim.matchId).catch(() => null);
+    const committed = await auctionMatchExists(claim.matchId);
     if (committed) {
       await completeClaim(claim, 'completed');
       logger.warn(
@@ -874,7 +874,7 @@ async function runPeriodicDrain(): Promise<void> {
     // claim lock when there are not enough humans to form a match.
     const depth = await redis.zCard(AUCTION_MM_QUEUE_KEY).catch(() => 0);
     setAuctionMatchmakingQueueDepth(depth);
-    if (depth < 3) return;
+    if (depth < auctionQueueSeatCount()) return;
     const claims = await withAuctionMatchmakingLock(() => (
       claimFullHumanMatchesLocked(redis, available)
     ));
@@ -902,7 +902,7 @@ async function recoverAbandonedClaims(): Promise<void> {
         continue;
       }
       if (claim.leaseUntil > Date.now()) continue;
-      const committed = await auctionStateStore.load(claim.matchId).catch(() => null);
+      const committed = await auctionMatchExists(claim.matchId);
       if (committed) {
         await completeClaim(claim, 'recovered_committed');
         continue;
@@ -931,7 +931,7 @@ async function claimSearchGroupLocked(
   searches: readonly QueuedAuctionSearch[],
 ): Promise<ClaimedAuctionGroup | null> {
   if (!config.AUCTION_ENABLED) return null;
-  if (searches.length < 1 || searches.length > 3) return null;
+  if (searches.length < 1 || searches.length > AUCTION_QUEUE_MAX_SEATS) return null;
   const current = await Promise.all(searches.map((search) => readSearch(redis, search.searchId)));
   if (current.some((search, index) => (
     !search || search.userId !== searches[index].userId
@@ -1254,7 +1254,7 @@ async function readClaim(
     const searches = JSON.parse(row.snapshot) as QueuedAuctionSearch[];
     const claimedAt = Number(row.claimedAt);
     const leaseUntil = Number(row.leaseUntil);
-    if (!Array.isArray(searches) || searches.length < 1 || searches.length > 3) return null;
+    if (!Array.isArray(searches) || searches.length < 1 || searches.length > AUCTION_QUEUE_MAX_SEATS) return null;
     if (!Number.isFinite(claimedAt) || !Number.isFinite(leaseUntil)) return null;
     return {
       claimToken,
@@ -1297,7 +1297,7 @@ function emitMatchFound(
   botPlayers: AuctionMatchFoundPayload['botPlayers'],
   locale: AuctionContentLocale,
   formation: FormationName
-): void {
+): { countdownEndsAtMs: number } {
   const serverNowMs = Date.now();
   // Bots pop into the lineup at staggered, randomized moments — sometimes
   // together, usually seconds apart — instead of materializing as a block.
@@ -1343,6 +1343,7 @@ function emitMatchFound(
       occurredAt: foundAt,
     });
   }
+  return { countdownEndsAtMs: showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS };
 }
 
 function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundPayload['botPlayers'] {
@@ -1360,14 +1361,7 @@ function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundP
  * left/forfeited/finished isn't wrongly blocked from searching again.
  */
 async function isUserInLiveAuctionMatch(matchId: string, userId: string): Promise<boolean> {
-  const state = await auctionStateStore.load(matchId).catch(() => null);
-  if (!state) return false;
-  if (state.phase === 'finished') return false;
-  const seat = findAuctionSeatByUserId(state, userId);
-  // A forfeited seat is not a live participation — the player quit; they must
-  // be free to start a new search, not be steered back into the old match.
-  // (Honest budget-elimination still counts as live: they spectate to the end.)
-  return Boolean(seat) && !seat?.isBot && !seat?.forfeited;
+  return isUserInLiveAuctionMatchAnyMode(matchId, userId);
 }
 
 function emitSearchStarted(
@@ -1376,13 +1370,13 @@ function emitSearchStarted(
   group: readonly QueuedAuctionSearch[]
 ): void {
   const botCount = 0;
-  const queuedUserCount = Math.min(3, group.length);
+  const queuedUserCount = Math.min(auctionQueueSeatCount(), group.length);
   const queuedPlayers = queuePlayerSummaries(group);
   io.to(`user:${search.userId}`).emit('auction:search_start', {
     searchId: search.searchId,
     locale: search.locale,
     queuedUserCount,
-    seatsNeeded: Math.max(0, 3 - queuedUserCount),
+    seatsNeeded: Math.max(0, auctionQueueSeatCount() - queuedUserCount),
     fallbackAt: new Date(search.fallbackAt).toISOString(),
     queuedPlayers,
     botCount,
@@ -1397,13 +1391,13 @@ function emitSearchStatuses(
   if (group.length === 0) return;
   const queuedPlayers = queuePlayerSummaries(group);
   const botCount = 0;
-  const queuedUserCount = Math.min(3, group.length);
+  const queuedUserCount = Math.min(auctionQueueSeatCount(), group.length);
   for (const search of group) {
     io.to(`user:${search.userId}`).emit('auction:search_status', {
       searchId: search.searchId,
       locale: search.locale,
       queuedUserCount,
-      seatsNeeded: Math.max(0, 3 - queuedUserCount),
+      seatsNeeded: Math.max(0, auctionQueueSeatCount() - queuedUserCount),
       fallbackAt: new Date(search.fallbackAt).toISOString(),
       queuedPlayers,
       botCount,
@@ -1415,8 +1409,9 @@ function emitAllQueueStatuses(
   io: QuizballServer,
   searches: readonly QueuedAuctionSearch[]
 ): void {
-  for (let index = 0; index < searches.length; index += 3) {
-    emitSearchStatuses(io, searches.slice(index, index + 3));
+  const size = auctionQueueSeatCount();
+  for (let index = 0; index < searches.length; index += size) {
+    emitSearchStatuses(io, searches.slice(index, index + size));
   }
 }
 
@@ -1426,8 +1421,9 @@ function queueGroupForSearch(
 ): QueuedAuctionSearch[] {
   const index = searches.findIndex((search) => search.searchId === searchId);
   if (index < 0) return [];
-  const start = Math.floor(index / 3) * 3;
-  return searches.slice(start, start + 3);
+  const size = auctionQueueSeatCount();
+  const start = Math.floor(index / size) * size;
+  return searches.slice(start, start + size);
 }
 
 function queuePlayerSummaries(group: readonly QueuedAuctionSearch[]) {

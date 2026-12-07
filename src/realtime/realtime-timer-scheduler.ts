@@ -28,6 +28,10 @@ export type RealtimeTimerKind =
   | 'auction_resume_countdown'
   | 'auction_solo_pick_timeout'
   | 'auction_turn_timeout'
+  | 'auction2_advance'
+  | 'auction2_bot'
+  | 'auction2_clock'
+  | 'auction2_disconnect'
   | 'lobby_waiting_disconnect'
   | 'draft_ai_ban'
   | 'draft_auto_ban'
@@ -63,6 +67,10 @@ export type RealtimeTimerPayload =
   | { kind: 'auction_disconnect_debounce'; matchId: string; userId: string; seatId: string; disconnectedAt: string }
   | { kind: 'auction_solo_pick_timeout'; matchId: string; seatId: string; startedAt: string; nonce?: number }
   | { kind: 'auction_turn_timeout'; matchId: string; roundId: string; expectedTurnSeatId: string; stateVersion: number; turnEndsAt: string | null }
+  | { kind: 'auction2_advance'; matchId: string }
+  | { kind: 'auction2_bot'; matchId: string; lotId: string; seatId: string; stateVersion: number }
+  | { kind: 'auction2_clock'; matchId: string; lotId: string; clockEndsAt: string }
+  | { kind: 'auction2_disconnect'; matchId: string; userId: string }
   | { kind: 'draft_ai_ban'; lobbyId: string; aiUserId: string }
   | { kind: 'draft_auto_ban'; lobbyId: string; requireUiReady?: boolean; forceAtMs?: number | null }
   | { kind: 'draft_grace_expiry'; lobbyId: string; disconnectedUserId: string }
@@ -141,6 +149,10 @@ function parseTimerMember(member: string): { kind: RealtimeTimerKind; key: strin
     && kind !== 'auction_resume_countdown'
     && kind !== 'auction_solo_pick_timeout'
     && kind !== 'auction_turn_timeout'
+    && kind !== 'auction2_advance'
+    && kind !== 'auction2_bot'
+    && kind !== 'auction2_clock'
+    && kind !== 'auction2_disconnect'
     && kind !== 'draft_ai_ban'
     && kind !== 'draft_auto_ban'
     && kind !== 'draft_grace_expiry'

@@ -1,0 +1,302 @@
+import type {
+  AuctionFootballer,
+  AuctionPlayer,
+  FormationName,
+  PositionGroup,
+} from '../auction.types.js';
+import type { AuctionBidState, AuctionMatchOrigin } from '../auction-match-state.js';
+
+export type Auction2Phase =
+  | 'created'
+  /** A lot is open and the clock is running. */
+  | 'bidding'
+  /** The lot is settled (sold, assigned or unsold) and on screen before the next one. */
+  | 'lot_result'
+  /** Every squad is complete; managers choose a tactic before the league is played. */
+  | 'tactics'
+  /** Every squad is complete; the league and final are computed and being shown. */
+  | 'tournament'
+  | 'finished';
+
+/** How a lot ended. */
+export type Auction2LotResolution =
+  /** Won on the clock by the highest bidder. */
+  | 'sold'
+  /** Given at the minimum price: only one manager needed the position, or the table kept passing. */
+  | 'assigned'
+  /** Nobody bid: the managers who needed the position paid the penalty and the card goes back. */
+  | 'unsold';
+
+export interface Auction2Penalty {
+  seatId: string;
+  amount: number;
+}
+
+export interface Auction2LotState {
+  lotId: string;
+  lotIndex: number;
+  positionGroup: PositionGroup;
+  footballer: AuctionFootballer;
+  /** Seats that still needed this position when the lot opened. */
+  eligibleSeatIds: string[];
+  /** Eligible seats that dropped out, by choice or because they could no longer afford a raise. */
+  outSeatIds: string[];
+  bids: AuctionBidState[];
+  highestBidderSeatId: string | null;
+  highestBid: number;
+  /** Deadline of the open clock; null once the lot is settled. */
+  clockEndsAt: string | null;
+  resolution: Auction2LotResolution | null;
+  winnerSeatId: string | null;
+  winningBid: number;
+  /** What each manager paid when the lot went unsold (seats at their reserve pay nothing). */
+  penalties: Auction2Penalty[];
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface Auction2Goal {
+  minute: number;
+  seatId: string;
+  /** The scorer's footballer id; null when the squad slot was an academy filler. */
+  footballerId: string | null;
+  scorerName: string;
+  how?: 'open_play' | 'penalty' | 'free_kick' | 'corner' | 'long_shot';
+  assistId?: string | null;
+  assistName?: string | null;
+  /** The goal went to a video review and stood. */
+  var?: boolean;
+  /** A goalkeeper who came up for a last-minute corner and scored. */
+  keeperUp?: boolean;
+  /** Minutes into added time, when `minute` is 45 or 90. */
+  extra?: number;
+  /** Put in by a player of the conceding side: `footballerId` is his, `seatId` still the side that gets the goal. */
+  ownGoal?: boolean;
+  deflected?: boolean;
+  style?: Auction2GoalStyle;
+}
+
+/** What made a goal special, or scrappy. Spectacular ones need a good player. */
+export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'header' | 'keeper_error' | 'scramble';
+
+/** A sending-off: decided before the score, which it weakens. */
+export interface Auction2RedCard {
+  seatId: string;
+  footballerId: string;
+  name: string;
+  minute: number;
+  /** A second yellow rather than a straight red. */
+  second: boolean;
+}
+
+/** One moment of a match, for the pitch animation and the commentary line. `seatId` is the side it belongs to. */
+export interface Auction2MatchEvent {
+  minute: number;
+  seatId: string;
+  /** 'disallowed': the ball went in, the video review ruled it out. It never counts on the scoreboard. */
+  type: 'goal' | 'save' | 'miss' | 'block' | 'woodwork' | 'corner' | 'offside' | 'yellow' | 'disallowed' | 'red';
+  /** A red card that was a second yellow. */
+  second?: boolean;
+  /** Minutes into added time, when `minute` is 45 or 90. */
+  extra?: number;
+  ownGoal?: boolean;
+  deflected?: boolean;
+  style?: Auction2GoalStyle;
+  /** Why a disallowed goal was ruled out. */
+  reason?: 'offside' | 'handball' | 'foul';
+  /** A goal that went to a video review and stood. */
+  var?: boolean;
+  /** A goalkeeper who came up for a last-minute corner and scored. */
+  keeperUp?: boolean;
+  /** Where a goal or a chance came from. */
+  how?: 'open_play' | 'penalty' | 'free_kick' | 'corner' | 'long_shot';
+  playerId: string | null;
+  playerName: string;
+  /** The assist for a goal; the goalkeeper for a save. */
+  otherId?: string | null;
+  otherName?: string;
+}
+
+export interface Auction2MatchStats {
+  possession: number;
+  shots: number;
+  shotsOnTarget: number;
+  corners: number;
+  fouls: number;
+  yellowCards: number;
+  offsides: number;
+  saves: number;
+  /** Expected goals from the chances created, to one decimal. */
+  expectedGoals: number;
+  bigChances: number;
+  passes: number;
+  /** Per cent of passes completed. */
+  passAccuracy: number;
+  tackles: number;
+  redCards: number;
+}
+
+/** Bookmaker-style decimal prices for a fixture, worked out before it is played: for show only, nothing is staked. */
+export interface Auction2Odds {
+  home: number;
+  draw: number;
+  away: number;
+  bothScore: number;
+  bothScoreNo: number;
+}
+
+/** One player's match: his mark out of ten and what he did. */
+export interface Auction2PlayerMatch {
+  seatId: string;
+  footballerId: string;
+  name: string;
+  positionGroup: PositionGroup;
+  rating: number;
+  goals: number;
+  assists: number;
+  saves: number;
+  cleanSheet: boolean;
+}
+
+export interface Auction2ShootoutKick {
+  round: number;
+  seatId: string;
+  playerId: string | null;
+  playerName: string;
+  scored: boolean;
+}
+
+export interface Auction2AwardRow {
+  seatId: string;
+  footballerId: string;
+  name: string;
+  positionGroup: PositionGroup;
+  games: number;
+  goals: number;
+  assists: number;
+  saves: number;
+  cleanSheets: number;
+  averageRating: number;
+}
+
+export interface Auction2Awards {
+  mvp: Auction2AwardRow | null;
+  topScorer: Auction2AwardRow | null;
+  topAssister: Auction2AwardRow | null;
+  goldenGlove: Auction2AwardRow | null;
+  /** Everyone who played, best average first. */
+  players: Auction2AwardRow[];
+}
+
+export interface Auction2Fixture {
+  fixtureId: string;
+  stage: 'league' | 'final';
+  /** 1-based league matchday; 0 for the final. */
+  matchday: number;
+  homeSeatId: string;
+  awaySeatId: string;
+  homeGoals: number;
+  awayGoals: number;
+  goals: Auction2Goal[];
+  /** Shootout score, final only, when the 90 minutes ended level. */
+  penalties: { home: number; away: number } | null;
+  winnerSeatId: string | null;
+  /** The match as it unfolded: chances, corners, cards and the goals, in order. */
+  events?: Auction2MatchEvent[];
+  stats?: { home: Auction2MatchStats; away: Auction2MatchStats };
+  odds?: Auction2Odds;
+  /** Added time shown at the end of each half. */
+  addedTime?: [number, number];
+  /** Footballers who scored in their side's previous match: likelier to score again. */
+  inForm?: string[];
+  players?: Auction2PlayerMatch[];
+  manOfTheMatchId?: string | null;
+  /** Final only, when it went to penalties: every kick in order. */
+  shootout?: Auction2ShootoutKick[];
+}
+
+export interface Auction2TableRow {
+  seatId: string;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  points: number;
+  position: number;
+}
+
+export interface Auction2TeamStrength {
+  seatId: string;
+  gk: number;
+  def: number;
+  mid: number;
+  att: number;
+  overall: number;
+}
+
+export interface Auction2Tournament {
+  seed: string;
+  teams: Auction2TeamStrength[];
+  /** League fixtures in playing order (matchday 1, 2, 3). */
+  league: Auction2Fixture[];
+  table: Auction2TableRow[];
+  final: Auction2Fixture;
+  championSeatId: string;
+  awards?: Auction2Awards;
+}
+
+export interface Auction2Ranking {
+  seatId: string;
+  userId?: string | null;
+  isBot: boolean;
+  displayName: string;
+  /** 1 champion, 2 beaten finalist, 3–4 by league position. */
+  rank: number;
+  leaguePosition: number;
+  points: number;
+  teamOverall: number;
+  budgetRemaining: number;
+  forfeited: boolean;
+}
+
+export interface Auction2MatchCategory {
+  id: string;
+  slug: string;
+  /** Display name per locale; "en" is the fallback. */
+  title: Record<string, string>;
+}
+
+export interface Auction2MatchState {
+  matchId: string;
+  version: number;
+  locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el';
+  origin?: AuctionMatchOrigin;
+  sourceLobbyId?: string;
+  /** The category every lot of this match is drawn from. */
+  category?: Auction2MatchCategory | null;
+  phase: Auction2Phase;
+  formation: FormationName;
+  seats: AuctionPlayer[];
+  currentLot: Auction2LotState | null;
+  completedLots: Auction2LotState[];
+  /** Every card that has been put up, sold or not. */
+  usedCardIds: string[];
+  /** Cards that went unsold and can be offered again once the unseen ones run out. */
+  unsoldCardIds: string[];
+  /** No-bid lots in a row; reset by any sale. */
+  consecutiveUnsold: number;
+  tournament: Auction2Tournament | null;
+  /** When the first lot opens: the end of the pre-match showdown and countdown. */
+  firstLotAt?: string | null;
+  /** While `phase` is 'tactics': when the league starts whether or not everyone is ready. */
+  tacticsEndsAt?: string | null;
+  /** When the league started playing on every screen; the replay is timed from here. */
+  tournamentStartedAt?: string | null;
+  rankings: Auction2Ranking[] | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>>;

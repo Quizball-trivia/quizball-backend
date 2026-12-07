@@ -3,7 +3,10 @@ import type { AuctionBotProfile } from '../../realtime/services/auction-bot-prof
 export type { AuctionBotProfile };
 
 export type PositionGroup = 'GK' | 'DEF' | 'MID' | 'FWD';
-export type FormationName = '2-2-2';
+// '4-3-3' is the Auction 2.0 shape (11-a-side); '2-2-2' is the legacy 7-a-side one.
+export type FormationName = '2-2-2' | '4-3-3' | '4-4-2' | '3-5-2';
+/** Auction 2.0: how a manager sets his side up for the league. */
+export type AuctionTactic = 'balanced' | 'counter' | 'aggressive';
 
 export type PositionNeeds = Record<PositionGroup, number>;
 
@@ -60,6 +63,11 @@ export interface AuctionFootballer {
   name: string;
   positionGroup: PositionGroup;
   trueValue: number;
+  /**
+   * Auction 2.0 match rating (50–99). Hidden from clients until the lot is
+   * sold; it is what the simulated league is played on.
+   */
+  rating?: number;
   startingPrice: number;
   startingPriceOrigin?: AuctionStartingPriceOrigin;
   clues?: readonly string[];
@@ -70,6 +78,8 @@ export interface AuctionFootballer {
   nationality?: string | null;
   /** Competition the player's club plays in — a chemistry dimension. */
   league?: string | null;
+  /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
+  version?: 'prime' | 'today' | null;
   /**
    * Career seasons, chronological. First entry = the anonymised clue season;
    * last entry = the scoring season, whose valueEur is forced equal to
@@ -103,6 +113,10 @@ export interface AuctionPlayer {
   tier?: string | null;
   rp?: number | null;
   isBot: boolean;
+  /** Auction 2.0: chosen before the league; absent means balanced. */
+  tactic?: AuctionTactic;
+  /** Auction 2.0: the manager has confirmed his tactic. */
+  tacticReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */
   isGuest?: boolean;
   /**

@@ -1,0 +1,104 @@
+import { config } from '../../core/config.js';
+import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
+import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
+import { AUCTION2_SEAT_COUNT } from '../../modules/auction/v2/auction2.constants.js';
+import { findAuction2SeatByUserId } from '../../modules/auction/v2/auction2.public.js';
+import { AUCTION_SEAT_COUNT } from '../../modules/auction/auction.constants.js';
+import type { AuctionPlayer, FormationName } from '../../modules/auction/auction.types.js';
+import type { QuizballServer, QuizballSocket } from '../socket-server.js';
+import {
+  rejoinAuctionMatch,
+  startAuctionMatchForHumans,
+  type AuctionStartAiMatchOptions,
+  type StartAuctionMatchForHumansInput,
+} from './auction-realtime.service.js';
+import { startAuction2MatchForHumans, syncAuction2Socket } from './auction2-realtime.service.js';
+
+/**
+ * The cutover seam between the legacy auction and Auction 2.0.
+ *
+ * Which mode a NEW match starts in is one flag (AUCTION_V2_ENABLED). A match
+ * already running is found in whichever store holds it, so flipping the flag
+ * never strands anyone: legacy matches finish as legacy, 2.0 matches as 2.0.
+ */
+
+export const AUCTION_QUEUE_MAX_SEATS = Math.max(AUCTION_SEAT_COUNT, AUCTION2_SEAT_COUNT);
+
+export function isAuction2Enabled(): boolean {
+  return config.AUCTION_V2_ENABLED;
+}
+
+/** Humans the queue gathers before it starts a match without bots. */
+export function auctionQueueSeatCount(): number {
+  return isAuction2Enabled() ? AUCTION2_SEAT_COUNT : AUCTION_SEAT_COUNT;
+}
+
+export interface StartedAuctionMatch {
+  matchId: string;
+  formation: FormationName;
+  seats: readonly AuctionPlayer[];
+  mode: 'legacy' | 'v2';
+}
+
+export async function startAuctionMatchInCurrentMode(
+  io: QuizballServer,
+  input: StartAuctionMatchForHumansInput,
+  options: AuctionStartAiMatchOptions = {}
+): Promise<StartedAuctionMatch> {
+  if (isAuction2Enabled()) {
+    const saved = await startAuction2MatchForHumans(io, input, options);
+    return { matchId: saved.matchId, formation: saved.formation, seats: saved.seats, mode: 'v2' };
+  }
+  const saved = await startAuctionMatchForHumans(io, input, options);
+  return { matchId: saved.matchId, formation: saved.formation, seats: saved.seats, mode: 'legacy' };
+}
+
+/** True once a match with this id has been saved, in either mode (the queue's "did the start commit?" check). */
+export async function auctionMatchExists(matchId: string): Promise<boolean> {
+  const [legacy, v2] = await Promise.all([
+    auctionStateStore.load(matchId).catch(() => null),
+    auction2StateStore.load(matchId).catch(() => null),
+  ]);
+  return Boolean(legacy || v2);
+}
+
+export async function activeAuctionMatchIdForUser(userId: string): Promise<string | null> {
+  const [legacy, v2] = await Promise.all([
+    auctionStateStore.getActiveMatchIdForUser(userId).catch(() => null),
+    auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null),
+  ]);
+  return v2 ?? legacy;
+}
+
+/** Still genuinely seated in a live match (not finished, not quit), in either mode. */
+export async function isUserInLiveAuctionMatchAnyMode(matchId: string, userId: string): Promise<boolean> {
+  const legacy = await auctionStateStore.load(matchId).catch(() => null);
+  if (legacy) {
+    if (legacy.phase === 'finished') return false;
+    const seat = findAuctionSeatByUserId(legacy, userId);
+    return Boolean(seat && !seat.isBot && !seat.forfeited);
+  }
+  const v2 = await auction2StateStore.load(matchId).catch(() => null);
+  if (!v2 || v2.phase === 'finished') return false;
+  const seat = findAuction2SeatByUserId(v2, userId);
+  return Boolean(seat && !seat.forfeited);
+}
+
+export async function rejoinAuctionMatchAnyMode(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  matchId: string
+): Promise<boolean> {
+  if (await auction2StateStore.load(matchId).catch(() => null)) {
+    return syncAuction2Socket(io, socket, matchId);
+  }
+  return rejoinAuctionMatch(io, socket, matchId);
+}
+
+export async function clearAuctionUserMatchIndexAnyMode(userId: string, expectedMatchId?: string): Promise<void> {
+  await Promise.all([
+    auctionStateStore.clearUserMatchIndex(userId, expectedMatchId),
+    auction2StateStore.clearUserMatchIndex(userId, expectedMatchId),
+  ]);
+}

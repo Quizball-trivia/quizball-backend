@@ -59,3 +59,37 @@ export type AuctionBidInput = z.infer<typeof auctionBidSchema>;
 export type AuctionFoldInput = z.infer<typeof auctionFoldSchema>;
 export type AuctionSoloPickSelectInput = z.infer<typeof auctionSoloPickSelectSchema>;
 export type AuctionUiReadyInput = z.infer<typeof auctionUiReadySchema>;
+
+// ── Auction 2.0 ──────────────────────────────────────────────────────────────
+
+export const auction2BidSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  lotId: z.string().min(1).max(64),
+  amount: z.number().int().positive().max(1_000_000_000),
+});
+
+export const auction2LotActionSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  lotId: z.string().min(1).max(64),
+});
+
+export const auction2MatchRefSchema = z.object({
+  matchId: z.string().min(1).max(64),
+});
+
+export const auction2FormationSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  formation: z.enum(['4-3-3', '4-4-2', '3-5-2']),
+});
+
+export const auction2TacticSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  tactic: z.enum(['balanced', 'counter', 'aggressive']),
+  /** True locks the choice in; the league starts once every manager has. */
+  ready: z.boolean().default(false),
+});
+
+/** "Am I in a match?": with no id the server answers for the caller's own live match, or stays silent. */
+export const auction2SyncSchema = z.object({
+  matchId: z.string().min(1).max(64).optional(),
+}).optional().transform((payload) => ({ matchId: payload?.matchId }));

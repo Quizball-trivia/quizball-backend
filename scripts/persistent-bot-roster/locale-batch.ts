@@ -65,13 +65,16 @@ export async function activateBatch(sql: SqlLike, batch: string): Promise<number
     if (n > 0) throw new Error(`${n} bot(s) of ${batch} are neither staged nor persistent; refusing.`);
     // The unique index compares lower(nickname) only: a player who later took a staged name spelled with a decomposed
     // accent would go live next to a visually identical bot.
-    const clashes = await tx<{ bot: string; other: string }[]>`
-      SELECT b.nickname AS bot, o.nickname AS other FROM users b
-      JOIN users o ON o.id <> b.id AND o.id <> ALL(${ids}::uuid[])
-        AND lower(normalize(o.nickname, NFC)) = lower(normalize(b.nickname, NFC))
-        AND (o.is_ai = false OR o.ai_kind IN ('persistent', 'staged'))
+    // Each side's key is computed once and joined on: with a LIMIT the planner chose a nested loop that normalized every
+    // user once per bot (60 s for 1,700 bots against staging's 20k users).
+    const clashes = (await tx<{ bot: string; other: string }[]>`
+      WITH bot AS MATERIALIZED (
+        SELECT id, nickname, lower(normalize(nickname, NFC)) AS k FROM users WHERE id = ANY(${ids}::uuid[]))
+      SELECT b.nickname AS bot, o.nickname AS other FROM bot b
+      JOIN users o ON lower(normalize(o.nickname, NFC)) = b.k
+      WHERE (o.is_ai = false OR o.ai_kind IN ('persistent', 'staged'))
         AND o.is_deleted = false AND o.deleted_at IS NULL AND o.pending_deletion_at IS NULL
-      WHERE b.id = ANY(${ids}::uuid[]) LIMIT 20`;
+        AND NOT EXISTS (SELECT 1 FROM bot x WHERE x.id = o.id)`).slice(0, 20);
     if (clashes.length > 0) {
       throw new Error(`Nickname(s) of ${batch} now look identical to other accounts: ${clashes.map((c) => `${c.bot} ~ ${c.other}`).join(', ')}; rename the bot(s) first.`);
     }

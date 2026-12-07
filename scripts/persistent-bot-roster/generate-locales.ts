@@ -142,7 +142,7 @@ function report(bots: LocaleBot[], locale: LocalePatterns, seed: number, digest:
     lines.push(`Time zones: ${top(list, (b) => b.tz, 4)}`, '');
     // Players play in their own evening: the measured profile is applied on each bot's city clock, so the two rows
     // agree on local hours; they differ by up to the country's zone spread in absolute time.
-    lines.push(`Local hours 0→23, real players (${MAIN_TZ[c]}) \`${bar(m.localHourShare)}\` · bots online (own city) \`${bar(hourCoverage(list))}\``, '');
+    lines.push(`Local hours 0→23, real players' match starts (${MAIN_TZ[c]}) \`${bar(m.localHourShare)}\` · bots' play windows (own city) \`${bar(hourCoverage(list))}\``, '');
   }
   return `${lines.join('\n')}\n`;
 }

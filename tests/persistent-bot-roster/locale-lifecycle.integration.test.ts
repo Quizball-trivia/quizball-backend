@@ -181,6 +181,30 @@ describe('localized batch lifecycle', { timeout: 30_000 }, () => {
     const reservation = await reserve(ids[1]!);
     expect(reservation?.bot_user_id).toBe(ids[1]);
     await sql`DELETE FROM synthetic_bot_reservations WHERE bot_user_id = ${ids[1]!}`;
+    // A reservation that started before the bot was rested, and waited on deactivation's user lock, must see it rested.
+    let waiting: Promise<unknown> = Promise.resolve(null);
+    try {
+      await sql.begin(async (tx) => {
+        await tx`SELECT 1 FROM users WHERE id = ${ids[1]!} FOR UPDATE`;
+        await tx`UPDATE synthetic_player_profiles SET status = 'resting' WHERE user_id = ${ids[1]!}`;
+        const [{ pid }] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        waiting = reserve(ids[1]!);
+        waiting.catch(() => {});
+        let blocked = 0;
+        for (let i = 0; i < 250 && blocked === 0; i++) {
+          await new Promise((r) => setTimeout(r, 20));
+          [{ n: blocked }] = await tx<{ n: number }[]>`
+            SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE ${pid}::int = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR SHARE%'`;
+        }
+        expect(blocked).toBe(1);
+      });
+      expect(await waiting).toBeNull();
+    } finally {
+      await waiting.catch(() => {});
+      await sql`DELETE FROM synthetic_bot_reservations WHERE bot_user_id = ${ids[1]!}`;
+      await sql`UPDATE synthetic_player_profiles SET status = 'active' WHERE user_id = ${ids[1]!}`;
+    }
     // Activating again is harmless: the same members, all persistent, and today's used quota is kept.
     await sql`
       UPDATE synthetic_player_profiles SET matches_today = 3,

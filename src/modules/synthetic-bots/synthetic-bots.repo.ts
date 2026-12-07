@@ -105,23 +105,25 @@ export const syntheticBotsRepo = {
     holder: string;
     expiresAt: Date;
   }): Promise<SyntheticBotReservationRow | null> {
-    const [row] = await sql<SyntheticBotReservationRow[]>`
-      INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, holder, expires_at)
-      SELECT ${params.botUserId}, ${params.lobbyId}, ${params.holder}, ${params.expiresAt}
-      FROM synthetic_player_profiles p
-      JOIN users u ON u.id = p.user_id
-      WHERE p.user_id = ${params.botUserId}
-        AND p.status = 'active'
-        AND NOT p.selection_frozen
-        AND u.ai_kind = 'persistent'
-      -- Batch deactivation locks the user row in both of its steps: a reservation holding it lands before the busy
-      -- check, one that waited re-reads a hidden bot. Not the profile: match creation updates the reservation, then
-      -- the profile, so holding the profile here while the insert waits on that reservation would invert the order.
-      FOR SHARE OF u
-      ON CONFLICT (bot_user_id) DO NOTHING
-      RETURNING *
-    `;
-    return row ?? null;
+    // Batch deactivation locks the user row in both of its steps: a reservation holding it lands before the busy check,
+    // one that waited re-reads the profile in the next statement. A lock in the same statement would keep the profile
+    // as it was before the wait. Not the profile itself: match creation updates the reservation, then the profile.
+    return sql.begin(async (tx) => {
+      const locked = await tx.unsafe(
+        `SELECT 1 FROM users WHERE id = $1 AND is_ai AND ai_kind = 'persistent' FOR SHARE`,
+        [params.botUserId],
+      );
+      if (locked.length === 0) return null;
+      const [row] = await tx.unsafe<SyntheticBotReservationRow[]>(
+        `INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, holder, expires_at)
+         SELECT p.user_id, $2, $3, $4 FROM synthetic_player_profiles p
+         WHERE p.user_id = $1 AND p.status = 'active' AND NOT p.selection_frozen
+         ON CONFLICT (bot_user_id) DO NOTHING
+         RETURNING *`,
+        [params.botUserId, params.lobbyId, params.holder, params.expiresAt],
+      );
+      return row ?? null;
+    });
   },
 
   /**

@@ -247,7 +247,7 @@ describe.skipIf(!isolated && !adminTarget)('partner quiz-board on real Postgres'
     const statements = traced.queries.filter((q) => !control.includes(q) && !/^SELECT is_ai, is_seed, is_guest, partner_slug, role FROM users\b/.test(q));
     expect(control.filter((q) => /^begin/i.test(q))).toHaveLength(1);
     expect(statements.filter((q) => /INSERT INTO partner_quiz_board_tiles/.test(q))).toHaveLength(1);
-    expect(statements.length).toBeLessThanOrEqual(18);
+    expect(statements.length, statements.map((q) => q.replace(/\s+/g, ' ').slice(0, 90)).join('\n')).toBeLessThanOrEqual(18);
     const reloaded = await call(token, `current?playId=${start.body.board.playId}`);
     expect({ ...start.body.board, serverNow: null }).toEqual({ ...reloaded.body.board, serverNow: null });
     const [tiles] = await db.sql<{ n: number }[]>`

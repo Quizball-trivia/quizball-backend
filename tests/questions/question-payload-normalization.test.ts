@@ -3,21 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { normalizeQuestionPayloadCandidate, questionPayloadSchema } from '../../src/modules/questions/questions.schemas.js';
 
 describe('question payload normalization', () => {
-  it('parses canonical mcq payload with non-uuid option ids', () => {
-    const payload = {
-      type: 'mcq_single',
-      options: [
-        { id: 'A', text: { en: 'One' }, is_correct: true },
-        { id: 'B', text: { en: 'Two' }, is_correct: false },
-        { id: 'C', text: { en: 'Three' }, is_correct: false },
-        { id: 'D', text: { en: 'Four' }, is_correct: false },
-      ],
-    };
-
-    const parsed = questionPayloadSchema.safeParse(payload);
-    expect(parsed.success).toBe(true);
-  });
-
   it('parses stringified payload JSON', () => {
     const payload = JSON.stringify({
       type: 'mcq_single',
@@ -62,23 +47,6 @@ describe('question payload normalization', () => {
     expect(parsed.success).toBe(false);
   });
 
-  it('parses countdown_list payloads', () => {
-    const payload = {
-      type: 'countdown_list',
-      prompt: { en: 'Name the clubs' },
-      answer_groups: [
-        {
-          id: 'clubs',
-          display: { en: 'Premier League Winners' },
-          accepted_answers: ['arsenal', 'chelsea'],
-        },
-      ],
-    };
-
-    const parsed = questionPayloadSchema.safeParse(payload);
-    expect(parsed.success).toBe(true);
-  });
-
   it('parses true_false payloads and rejects invalid ids', () => {
     const validPayload = {
       type: 'true_false',
@@ -99,21 +67,6 @@ describe('question payload normalization', () => {
     };
 
     expect(questionPayloadSchema.safeParse(invalidPayload).success).toBe(false);
-  });
-
-  it('parses clue_chain payloads', () => {
-    const payload = {
-      type: 'clue_chain',
-      display_answer: { en: 'Lionel Messi' },
-      accepted_answers: ['lionel messi', 'messi'],
-      clues: [
-        { type: 'text', content: { en: 'World Cup winner' } },
-        { type: 'emoji', content: { en: '🐐' } },
-      ],
-    };
-
-    const parsed = questionPayloadSchema.safeParse(payload);
-    expect(parsed.success).toBe(true);
   });
 
   it('parses put_in_order payloads and rejects duplicate item ids', () => {

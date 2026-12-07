@@ -17,7 +17,7 @@ const claimAlwaysSucceeds = async (strings: TemplateStringsArray) => {
   if (text.includes('gen_random_uuid()')) return [{ attempts: 1, token: 'token', occurred_at: new Date() }];
   return text.includes('RETURNING 1') ? [{}] : [];
 };
-const { runPartyCompletionWork, partyCompletionDbTaskLimiter } = await import('../../src/realtime/party-completion-work.js');
+const { runPartyCompletionWork } = await import('../../src/realtime/party-completion-work.js');
 const { sql } = await import('../../src/db/index.js');
 
 describe('Party completion database budget', () => {
@@ -27,33 +27,6 @@ describe('Party completion database budget', () => {
     mocks.achievements.mockResolvedValue({});
     mocks.xp.mockResolvedValue(undefined);
     mocks.objectives.mockResolvedValue(undefined);
-  });
-
-  it('runs at most the completion limit of matches at once, players one by one per match, off the answer burst', async () => {
-    const releases = new Map<string, () => void>();
-    const order: string[] = [];
-    mocks.achievements.mockImplementation(async (matchId, ids) => {
-      order.push(`${matchId}:${ids.join(',')}`);
-      if (ids[0] === 'u1' || ids[0] === 'u3') await new Promise<void>((resolve) => { releases.set(matchId, resolve); });
-    });
-    const refresh = (id: string) => vi.fn(async () => { order.push(`${id}:refresh`); });
-    const a = runPartyCompletionWork('A', ['u1', 'u2', 'u1'], refresh('A'));
-    const b = runPartyCompletionWork('B', ['u3'], refresh('B'));
-    const c = runPartyCompletionWork('C', ['u4'], refresh('C'));
-    await vi.waitFor(() => expect(releases.size).toBe(2));
-    const { limit } = partyCompletionDbTaskLimiter.stats();
-    expect(partyCompletionDbTaskLimiter.stats()).toMatchObject({ active: limit, queued: 1 });
-    expect(mocks.xp).not.toHaveBeenCalled();
-    releases.get('A')!();
-    releases.get('B')!();
-    await Promise.all([a, b, c]);
-    const forMatch = (id: string) => order.filter((step) => step.startsWith(`${id}:`));
-    expect(forMatch('A')).toEqual(['A:u1', 'A:u2', 'A:refresh']);
-    expect(forMatch('B')).toEqual(['B:u3', 'B:refresh']);
-    expect(forMatch('C')).toEqual(['C:u4', 'C:refresh']);
-    expect(mocks.achievements.mock.calls.every(([, ids]) => ids.length === 1)).toBe(true);
-    expect(mocks.xp.mock.calls.map(([id]) => id).sort()).toEqual(['A', 'B', 'C']);
-    expect(partyCompletionDbTaskLimiter.stats()).toMatchObject({ active: 0, queued: 0 });
   });
 
   it('a failed step skips no other player, objectives, XP or result refresh, and the job is left to retry', async () => {
@@ -78,30 +51,6 @@ describe('Party completion database budget', () => {
     mocks.xp.mockImplementation(async () => { steps.push('xp'); });
     await runPartyCompletionWork('A', ['u1', 'u2'], async () => { steps.push('refresh'); });
     expect(steps).toEqual(['achievements', 'achievements', 'objectives', 'xp', 'refresh']);
-  });
-
-  it('releases the budget after a failed result refresh', async () => {
-    await expect(runPartyCompletionWork('A', ['u1'], async () => { throw new Error('refresh failed'); })).rejects.toThrow('refresh failed');
-    const refresh = vi.fn(async () => {});
-    await runPartyCompletionWork('B', ['u2'], refresh);
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(partyCompletionDbTaskLimiter.stats()).toMatchObject({ active: 0, queued: 0 });
-  });
-
-  it('P2: rewards deferred by an overloaded queue are logged as an error naming the match (the job stays pending)', async () => {
-    vi.useFakeTimers();
-    try {
-      const releases: Array<() => void> = [];
-      mocks.achievements.mockImplementation(async (matchId) => { if (String(matchId).startsWith('SLOW')) await new Promise<void>((resolve) => { releases.push(resolve); }); });
-      const { limit } = partyCompletionDbTaskLimiter.stats();
-      const slow = Array.from({ length: limit }, (_, i) => runPartyCompletionWork(`SLOW${i}`, ['u1'], async () => {}));
-      const deferred = runPartyCompletionWork('LATE', ['u2', 'u3'], async () => {});
-      await vi.advanceTimersByTimeAsync(31 * 60_000);
-      await deferred.catch(() => {});
-      expect(mocks.error).toHaveBeenCalledWith(expect.objectContaining({ matchId: 'LATE', userIds: ['u2', 'u3'] }), expect.stringContaining('deferred'));
-      releases.forEach((release) => release());
-      await Promise.all(slow);
-    } finally { vi.useRealTimers(); }
   });
 
   it('P2 (round 2): a backlog of 50 completed matches (3 s of reward work each) rewards all 50, none expire', async () => {

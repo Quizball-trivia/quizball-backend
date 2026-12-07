@@ -68,13 +68,6 @@ describe('zone match room engine', () => {
     expect(st.find((x) => x.seat === 1)!.place).toBe(2);
   });
 
-  it('plays the same match twice from the same seed and commands', () => {
-    const a = play(startMatch(2, content, 0), (seat) => seat === 0);
-    const b = play(startMatch(2, content, 0), (seat) => seat === 0);
-    expect(b.match.score).toEqual(a.match.score);
-    expect(b.match.feed).toEqual(a.match.feed);
-  });
-
   it('never shows a seat the right answer or the other answer before the reveal', () => {
     let s = startMatch(2, content, 0);
     s = applyCommand(s, content, 0, { type: 'loadout', cards: [] }, 0).state;

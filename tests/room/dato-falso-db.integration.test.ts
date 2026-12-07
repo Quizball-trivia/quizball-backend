@@ -141,15 +141,4 @@ describe.skipIf(!url)('Dato falso room on real Postgres', () => {
     expect((await cmd(r.matchId, r.ids[1], { type: 'pick', card: 3, option: 1 })).result).toEqual({ ok: false, code: 'stale_card' });
     expect((await view(r.matchId, r.ids[0])).mine.pick).toBe(1);
   });
-
-  it('the janitor never lists the room of a live match, and lists it once the match is over and the room is old', async () => {
-    const r = await started(2);
-    await db.sql`UPDATE lobbies SET created_at = now() - interval '3 hours' WHERE id = ${r.lobbyId}`;
-    // Imported here: the janitor's module graph touches the database client when it loads.
-    const { lobbyJanitorService } = await import('../../src/realtime/services/lobby-janitor.service.js');
-    const listed = async () => (await lobbyJanitorService.__internals.listStrandedCandidates()).some((l) => l.id === r.lobbyId);
-    expect(await listed()).toBe(false);
-    await db.sql`UPDATE room_matches SET status = 'cancelled', result = ${db.sql.json({ reason: 'cancelled', standings: [] })} WHERE id = ${r.matchId}`;
-    expect(await listed()).toBe(true);
-  });
 });

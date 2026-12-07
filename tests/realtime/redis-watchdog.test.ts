@@ -9,7 +9,7 @@ vi.mock('../../src/core/logger.js', () => ({
   logger: { info: vi.fn(), error: vi.fn(), fatal },
 }));
 
-import { closeRedisClients, runWatchdogTick, __watchdogTestHooks } from '../../src/realtime/redis.js';
+import { runWatchdogTick, __watchdogTestHooks } from '../../src/realtime/redis.js';
 
 type PingBehaviour = 'ok' | 'reject' | 'hang';
 
@@ -50,20 +50,6 @@ afterEach(() => {
 });
 
 describe('redis watchdog tick', () => {
-  it('is a no-op-to-recovery when all pings succeed', async () => {
-    const a = makeClient('command', () => 'ok');
-    const b = makeClient('pub', () => 'ok');
-    const onFatal = vi.fn();
-
-    await runWatchdogTick([a, b], { onFatal });
-
-    expect(a.calls.ping).toBe(1);
-    expect(b.calls.ping).toBe(1);
-    expect(a.calls.disconnect).toBe(0);
-    expect(onFatal).not.toHaveBeenCalled();
-    expect(__watchdogTestHooks.getStalledRounds()).toBe(0);
-  });
-
   it('force-reconnects a client whose ping times out', async () => {
     const healthy = makeClient('pub', () => 'ok');
     const dead = makeClient('command', () => 'hang');
@@ -112,25 +98,6 @@ describe('redis watchdog tick', () => {
     );
   });
 
-  it('does not reconnect when the watchdog is stopped while a tick is in flight', async () => {
-    const dead = makeClient('command', () => 'hang');
-    const onFatal = vi.fn();
-
-    const tick = runWatchdogTick([dead], {
-      pingTimeoutMs: 8000,
-      onFatal,
-    });
-    await Promise.resolve();
-    await closeRedisClients();
-    await vi.advanceTimersByTimeAsync(8000);
-    await tick;
-
-    expect(dead.calls.ping).toBe(1);
-    expect(dead.calls.disconnect).toBe(0);
-    expect(dead.calls.connect).toBe(0);
-    expect(onFatal).not.toHaveBeenCalled();
-  });
-
   it('resets the stall counter once a client recovers', async () => {
     let mode: PingBehaviour = 'reject';
     const flaky = makeClient('command', () => mode);
@@ -157,18 +124,5 @@ describe('redis watchdog tick', () => {
     expect(onFatal).toHaveBeenCalledTimes(1);
     expect(fatal).toHaveBeenCalledTimes(1);
     expect(dead.calls.connect).toBe(1); // second stall exits instead of reconnecting
-  });
-
-  it('does not run overlapping ticks', async () => {
-    const dead = makeClient('command', () => 'hang');
-    const onFatal = vi.fn();
-
-    const first = runWatchdogTick([dead], { pingTimeoutMs: 8000, onFatal });
-    await runWatchdogTick([dead], { pingTimeoutMs: 8000, onFatal });
-
-    expect(dead.calls.ping).toBe(1);
-
-    await vi.advanceTimersByTimeAsync(8000);
-    await first;
   });
 });

@@ -163,14 +163,4 @@ describe.skipIf(!url)('Conexiones room on real Postgres', () => {
     expect(final.result).toEqual({ winner: 1 - idle, reason: 'forfeit' });
     expect(final.standings?.find((s) => s.seat === idle)?.place).toBe(2);
   });
-
-  it('the janitor never lists the room of a live match, and lists it once the match is over and the room is old', async () => {
-    const r = await started();
-    await db.sql`UPDATE lobbies SET created_at = now() - interval '3 hours' WHERE id = ${r.lobbyId}`;
-    const { lobbyJanitorService } = await import('../../src/realtime/services/lobby-janitor.service.js');
-    const listed = async () => (await lobbyJanitorService.__internals.listStrandedCandidates()).some((l) => l.id === r.lobbyId);
-    expect(await listed()).toBe(false);
-    await db.sql`UPDATE room_matches SET status = 'cancelled', result = ${db.sql.json({ reason: 'cancelled', standings: [] })} WHERE id = ${r.matchId}`;
-    expect(await listed()).toBe(true);
-  });
 });

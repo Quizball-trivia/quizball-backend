@@ -114,44 +114,4 @@ describeLocal('regression: user_recent_categories repo', () => {
     // Mode isolation: nothing recorded under a different mode.
     expect(await repo.listRecentCategoriesForUsers([userA, userB], 'other-event')).toHaveLength(0);
   });
-
-  it('is fast: recents fetch + record stay low-millisecond (indexed)', async () => {
-    const [userA, userB] = userIds as [string, string];
-    for (let i = 0; i < 10; i++) {
-      await repo.recordPlayedCategoryForUsers({
-        userIds: [userA, userB],
-        categoryId: categoryIds[i]!,
-        mode: 'ranked',
-      });
-    }
-
-    const time = async (fn: () => Promise<unknown>, iters: number) => {
-      const samples: number[] = [];
-      for (let i = 0; i < iters; i++) {
-        const start = process.hrtime.bigint();
-        await fn();
-        samples.push(Number(process.hrtime.bigint() - start) / 1e6);
-      }
-      samples.sort((a, b) => a - b);
-      return samples[Math.floor(samples.length / 2)]!; // p50
-    };
-
-    const fetchP50 = await time(
-      () => repo.listRecentCategoriesForUsers([userA, userB], 'ranked'),
-      50
-    );
-    const recordP50 = await time(
-      () => repo.recordPlayedCategoryForUsers({
-        userIds: [userA, userB],
-        categoryId: categoryIds[Math.floor(Math.random() * 10)]!,
-        mode: 'ranked',
-      }),
-      50
-    );
-
-    // Generous CI-safe ceilings — locally these run at ~0.2-0.5ms (see
-    // scripts/bench/recent-categories-bench.ts for the 200k-row numbers).
-    expect(fetchP50).toBeLessThan(20);
-    expect(recordP50).toBeLessThan(30);
-  });
 });

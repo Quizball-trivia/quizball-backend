@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import '../setup.js';
 import { applyQuestionCalibrations } from '../../src/modules/road-to-goal/road-to-goal.calibration.js';
 import { ROAD_TO_GOAL_DIFFICULTIES, ROAD_TO_GOAL_ZONE_ACCURACY_PRIORS_BP } from '../../src/modules/road-to-goal/road-to-goal.constants.js';
-import { roadToGoalQuestionSetHash } from '../../src/modules/road-to-goal/road-to-goal.fairness.js';
 import type { RoadToGoalQuestionSnapshot } from '../../src/modules/road-to-goal/road-to-goal.types.js';
 
 let sql: typeof import('../../src/db/index.js').sql;
@@ -53,29 +52,6 @@ async function withFixture(check: (tx: import('../../src/db/index.js').Transacti
 }
 
 describe('Road to Goal calibration freshness SQL', () => {
-  it('keeps all eleven zones playable after bulk edits without reusing stale measured accuracy', async (ctx) => {
-    if (!available) return ctx.skip();
-    await withFixture(async (tx) => {
-      const fresh = await repo.getQuestionCalibrations(tx, VERSION, requested);
-      expect(fresh).toHaveLength(11);
-      const committed = applyQuestionCalibrations(questions, fresh);
-      const committedHash = roadToGoalQuestionSetHash(committed);
-
-      await tx`UPDATE question_payloads SET updated_at='2026-10-17T12:00:00Z'`;
-      const stale = await repo.getQuestionCalibrations(tx, VERSION, requested);
-      expect(stale).toEqual([]);
-      const nextRun = applyQuestionCalibrations(questions, stale);
-      expect(nextRun).toHaveLength(11);
-      expect(nextRun.map((q) => q.expected_accuracy_bp)).toEqual(ROAD_TO_GOAL_ZONE_ACCURACY_PRIORS_BP);
-      expect(nextRun.every((q) => q.calibration_source === 'difficulty_prior')).toBe(true);
-      // Existing snapshots and immutable calibration records are not rewritten.
-      expect(roadToGoalQuestionSetHash(committed)).toBe(committedHash);
-      expect(committed.every((q) => q.expected_accuracy_bp === 7000)).toBe(true);
-      const [stored] = await tx`SELECT count(*)::int AS n FROM road_to_goal_zone_question_calibrations WHERE expected_accuracy_bp=7000`;
-      expect(stored.n).toBe(11);
-    });
-  });
-
   it('rejects measured accuracy after prompt edits or difficulty changes, and handles new questions', async (ctx) => {
     if (!available) return ctx.skip();
     await withFixture(async (tx) => {

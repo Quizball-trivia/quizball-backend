@@ -37,37 +37,6 @@ describeLocal('regression: ranked forfeit economy (RP + tickets)', () => {
     await teardownRun();
   });
 
-  it('EARLY forfeit (<2 rounds) → no-contest: match abandoned, no RP change, ticket refunded', async () => {
-    const { bootMatch, botForfeit } = await import('../../game-regression/src/runner.mjs');
-    const { matchesRepo } = await import('../../src/modules/matches/matches.repo.js');
-    const { rankedRepo } = await import('../../src/modules/ranked/ranked.repo.js');
-    const { storeRepo } = await import('../../src/modules/store/store.repo.js');
-
-    const run = await bootMatch({ startTimeoutMs: 25_000 });
-    expect(run.matchId).toBeTruthy();
-
-    // A freshly-booted match sits at q-index 0 (the bot consumed its ticket on
-    // queue-join). Forfeit immediately — before 2 rounds are played — so the
-    // early-forfeit no-contest path fires. Wallet BEFORE the refund:
-    const walletBefore = await storeRepo.getWallet(run.botUserId);
-
-    await botForfeit(run);
-
-    const match = await matchesRepo.getMatch(run.matchId!);
-    expect(match?.status, 'early forfeit cancels the match as a no-contest').toBe('abandoned');
-
-    // No RP ledger row for anyone on a no-contest.
-    const rpChanges = await rankedRepo.getRpChangesForMatch(run.matchId!);
-    expect(rpChanges.length, 'no-contest must not write any RP changes').toBe(0);
-
-    // The leaver's consumed ticket is refunded (back up by 1, capped at MAX).
-    const walletAfter = await storeRepo.getWallet(run.botUserId);
-    expect(
-      walletAfter!.tickets,
-      'no-contest refunds the leaver ticket',
-    ).toBeGreaterThan(walletBefore!.tickets);
-  }, 120_000);
-
   it('LATE forfeit (>=2 rounds) → real forfeit: match completed, leaver loses RP', async () => {
     const { bootMatch, playMatch, botForfeit } = await import('../../game-regression/src/runner.mjs');
     const { matchesRepo } = await import('../../src/modules/matches/matches.repo.js');

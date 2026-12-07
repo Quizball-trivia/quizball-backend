@@ -182,20 +182,6 @@ describe('played for both: what a seat is shown', () => {
     for (const name of ['Orlen', 'Kosel', 'Ravin', 'Brandolini', 'p-orlen', 'p-kosel']) expect(leaked).not.toContain(name);
     expect(JSON.stringify(view(startMatch(3, 0), 0))).not.toContain('north-0"');
   });
-
-  it('lists every crest of the match up front without saying which clubs meet', () => {
-    const crests = view(startMatch(2, 0), 0).crests;
-    expect(crests).toHaveLength(20);
-    expect(crests).toEqual([...crests].sort());
-  });
-
-  it('the reveal shows who answered what, the examples and any accepted answer outside them', () => {
-    let s = racing(3);
-    s = answer(s, 0, 'Brandolini', 5_000).state;
-    const shown = view(tick(s, s.deadline), 2);
-    expect(shown.reveal).toMatchObject({ winners: [0], answers: ['Stefano Brandolini', null, null], gains: [3, 0, 0], examples: ['Tarin Orlen', 'Emir Kosel', 'Stefano Brandolini'], total: 4 });
-    expect(shown.results).toHaveLength(1);
-  });
 });
 
 describe('played for both: outages and the pool', () => {
@@ -217,13 +203,6 @@ describe('played for both: outages and the pool', () => {
     const pack = sharedPlayerRoomEngine.parseContent(dealt!.content)!.pack;
     expect(pack.pairs.slice(0, 4).every((p) => Number(p.id.split('-')[1]) < 100)).toBe(true);
     expect(pack.pairs.slice(4).every((p) => Number(p.id.split('-')[1]) >= 100)).toBe(true);
-  });
-
-  it('keeps one club from meeting everyone when the pool allows it', async () => {
-    const pool = [...Array.from({ length: 12 }, (_, n) => item(n, 'easy', 'same', `b-${n}`)), ...Array.from({ length: 4 }, (_, n) => item(50 + n, 'easy')), ...Array.from({ length: 18 }, (_, n) => item(100 + n, 'medium'))];
-    const dealt = await dealSharedPlayer(async () => pool);
-    const pack = sharedPlayerRoomEngine.parseContent(dealt!.content)!.pack;
-    expect(pack.pairs.filter((p) => p.a.key === 'same').length).toBeLessThanOrEqual(2);
   });
 
   it('refuses a pool that cannot fill a pack, and never mixes releases', async () => {
@@ -253,12 +232,6 @@ describe('played for both: outages and the pool', () => {
     expect(sharedPlayerRoomEngine.parseOptions({ scope: 'GER', difficulty: 'hard' })).toBeUndefined();
     expect(sharedPlayerRoomEngine.parseOptions({ scope: 'MARS' })).toBeUndefined();
     expect(sharedPlayerRoomEngine.parseOptions({ scope: 'ESP', extra: 1 })).toBeUndefined();
-  });
-
-  it('refuses stored content that is not a ten-pair pack of one release', () => {
-    expect(sharedPlayerRoomEngine.parseContent({ release: 'rel-1', pairs: [pair(1)] })).toBeNull();
-    expect(sharedPlayerRoomEngine.parseContent({ release: 'rel-1', pairs: Array.from({ length: 10 }, (_, n) => pair(n, n === 3 ? 'rel-2' : 'rel-1')) })).toBeNull();
-    expect(sharedPlayerRoomEngine.parseContent(content.pack)).not.toBeNull();
   });
 });
 

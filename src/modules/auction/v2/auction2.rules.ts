@@ -6,7 +6,18 @@ import {
   AUCTION2_LIST_PRICE,
   AUCTION2_MIN_PLAYER_COST,
 } from './auction2.constants.js';
-import type { Auction2LotState } from './auction2.types.js';
+import type { Auction2LotPosition, Auction2LotState } from './auction2.types.js';
+
+/** The match auctions managers and this seat has not got one yet. */
+export const needsManager = (seat: AuctionPlayer): boolean => Boolean(seat.needsManager) && !seat.manager;
+
+/** Everything the seat still has to buy: empty squad slots, and the manager. */
+export const emptySlotsOf = (seat: AuctionPlayer): number => getEmptySlots(seat.team) + (needsManager(seat) ? 1 : 0);
+
+/** Does the seat still need what this kind of lot offers? */
+export const seatNeeds = (seat: AuctionPlayer, position: Auction2LotPosition): boolean => (
+  position === 'MGR' ? needsManager(seat) : needsPosition(seat, position)
+);
 
 /** What a seat must keep back so every slot still empty can be filled at the minimum price. */
 export function reserveFor(emptySlots: number): number {
@@ -19,7 +30,7 @@ export function reserveFor(emptySlots: number): number {
  * incomplete squad impossible.
  */
 export function maxBidFor(seat: AuctionPlayer): number {
-  const emptyAfterWin = Math.max(0, getEmptySlots(seat.team) - 1);
+  const emptyAfterWin = Math.max(0, emptySlotsOf(seat) - 1);
   return Math.max(0, seat.budget - reserveFor(emptyAfterWin));
 }
 
@@ -41,7 +52,7 @@ export function isLiveBidder(seat: AuctionPlayer, lot: Auction2LotState): boolea
   return lot.eligibleSeatIds.includes(seat.seatId)
     && !lot.outSeatIds.includes(seat.seatId)
     && !seat.forfeited
-    && needsPosition(seat, lot.positionGroup);
+    && seatNeeds(seat, lot.positionGroup);
 }
 
 /** Can this seat place a bid that beats the standing one? */
@@ -71,7 +82,7 @@ export function assignedPriceFor(seat: AuctionPlayer, footballer: Pick<AuctionFo
  * can shrink to zero but can never cost a seat a squad place.
  */
 export function noBidPenaltyFor(seat: AuctionPlayer): number {
-  const spare = seat.budget - reserveFor(getEmptySlots(seat.team));
+  const spare = seat.budget - reserveFor(emptySlotsOf(seat));
   return Math.max(0, Math.min(AUCTION2_MIN_PLAYER_COST, spare));
 }
 

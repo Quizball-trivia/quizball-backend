@@ -66,6 +66,9 @@ export interface PublicAuction2Seat {
   maxBid: number;
   emptySlots: number;
   forfeited: boolean;
+  /** The manager this seat bought, and whether this match auctions managers at all. */
+  manager: AuctionPlayer['manager'];
+  managerNeeded: boolean;
   /** The shape this manager is buying for, and how many of each position it needs. */
   formation: FormationName;
   required: Record<PositionGroup, number>;
@@ -80,7 +83,9 @@ export interface PublicAuction2Seat {
 export interface PublicAuction2Lot {
   lotId: string;
   lotIndex: number;
-  positionGroup: PositionGroup;
+  positionGroup: PositionGroup | 'MGR';
+  /** Set on a manager lot: who he is and the style he brings. */
+  manager: AuctionPlayer['manager'];
   footballer: PublicAuction2Footballer;
   eligibleSeatIds: string[];
   outSeatIds: string[];
@@ -206,6 +211,8 @@ function toPublicSeat(
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),
     forfeited: Boolean(seat.forfeited),
+    manager: seat.manager ?? null,
+    managerNeeded: Boolean(seat.needsManager),
     formation: formation.name,
     required: { ...formation.required },
     tactic: showTactic ? seat.tactic ?? 'balanced' : null,
@@ -227,6 +234,7 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     lotId: lot.lotId,
     lotIndex: lot.lotIndex,
     positionGroup: lot.positionGroup,
+    manager: lot.manager ?? null,
     footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold }),
     eligibleSeatIds: [...lot.eligibleSeatIds],
     outSeatIds: [...lot.outSeatIds],

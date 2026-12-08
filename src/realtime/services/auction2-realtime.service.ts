@@ -440,6 +440,8 @@ export async function startAuction2MatchForHumans(
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
       category: { id: category.id, slug: category.slug, title: category.title },
+      // Managers are auctioned only when there is one for every seat.
+      managers: (await auction2ContentService.listManagers(context.now())).length >= AUCTION2_SEAT_COUNT,
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();

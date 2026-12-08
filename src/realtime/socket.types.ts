@@ -1176,7 +1176,7 @@ export interface Auction2FormationPayload {
 
 export interface Auction2TacticPayload {
   matchId: string;
-  tactic: 'balanced' | 'counter' | 'aggressive';
+  tactic: 'balanced' | 'counter' | 'aggressive' | 'manager';
   ready: boolean;
 }
 

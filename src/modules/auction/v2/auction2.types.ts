@@ -1,3 +1,4 @@
+import type { Auction2ManagerCard } from './auction2.managers.js';
 import type {
   AuctionFootballer,
   AuctionPlayer,
@@ -32,10 +33,15 @@ export interface Auction2Penalty {
   amount: number;
 }
 
+/** What a lot is for: a line of the squad, or the manager. */
+export type Auction2LotPosition = PositionGroup | 'MGR';
+
 export interface Auction2LotState {
   lotId: string;
   lotIndex: number;
-  positionGroup: PositionGroup;
+  positionGroup: Auction2LotPosition;
+  /** Set on a manager lot. `footballer` then only carries his name and picture. */
+  manager?: Auction2ManagerCard;
   footballer: AuctionFootballer;
   /** Seats that still needed this position when the lot opened. */
   eligibleSeatIds: string[];
@@ -303,4 +309,7 @@ export interface Auction2MatchState {
   updatedAt: string;
 }
 
-export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>>;
+export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {
+  /** Managers for the last lots; a match auctions them only when there is one for every seat. */
+  managers?: readonly Auction2ManagerCard[];
+};

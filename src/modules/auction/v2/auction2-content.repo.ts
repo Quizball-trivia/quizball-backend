@@ -1,3 +1,4 @@
+import { isAuction2ManagerStyle, type Auction2ManagerCard } from './auction2.managers.js';
 import { sql } from '../../../db/index.js';
 import type { PositionGroup } from '../auction.types.js';
 import {
@@ -188,6 +189,21 @@ async function listPackPositions(packId: string): Promise<Map<string, { position
 }
 
 export const auction2ContentRepo = {
+  /** The managers on offer. An environment without the table simply has none, and matches run without that stage. */
+  async listManagers(): Promise<Auction2ManagerCard[]> {
+    try {
+      const rows = await sql<{ id: string; name: string; image_url: string | null; style: string }[]>`
+        SELECT id, name, image_url, style FROM auction2_managers WHERE active ORDER BY name
+      `;
+      return rows.flatMap((row) => (isAuction2ManagerStyle(row.style)
+        ? [{ id: row.id, name: row.name, imageUrl: row.image_url, style: row.style }]
+        : []));
+    } catch (error) {
+      if ((error as { code?: string }).code === '42P01') return [];
+      throw error;
+    }
+  },
+
   async listRankedPacks(): Promise<Auction2Pack[]> {
     return ifPacksExist(async () => {
       const rows = await sql<PackDbRow[]>`

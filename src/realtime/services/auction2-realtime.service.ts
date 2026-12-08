@@ -213,13 +213,15 @@ export async function scheduleAuction2Timers(
    */
   options: { backup?: boolean } = {}
 ): Promise<void> {
-  const advanceAt = (at: number, onlyIfAbsent = false) => scheduleRealtimeTimer(
+  const advanceAt = (at: number, mode?: 'absent' | 'earlier') => scheduleRealtimeTimer(
     'auction2_advance', state.matchId, new Date(Math.max(at, now.getTime())), { kind: 'auction2_advance', matchId: state.matchId },
-    onlyIfAbsent ? { onlyIfAbsent: true } : undefined
+    mode === 'absent' ? { onlyIfAbsent: true } : mode === 'earlier' ? { onlyIfEarlier: true } : undefined
   );
   switch (state.phase) {
     case 'created':
-      await advanceAt(firstLotAtMs(state), options.backup === true);
+      // The first lot is only ever brought forward (a ready table). Two formation saves can reach this
+      // point out of order, so neither may push the timer back to the longer wait.
+      await advanceAt(firstLotAtMs(state), options.backup === true ? 'absent' : 'earlier');
       return;
     case 'bidding': {
       const lot = state.currentLot;

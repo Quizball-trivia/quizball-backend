@@ -118,6 +118,8 @@ let activeHandlers: RealtimeTimerHandlers = {};
 let pollTimer: NodeJS.Timeout | null = null;
 let pollInFlight = false;
 const localFallbackTimers = new Map<string, NodeJS.Timeout>();
+/** When each local fallback timer is due, for writers that may only bring a deadline forward. */
+const localFallbackDueAt = new Map<string, number>();
 
 function timerMember(kind: RealtimeTimerKind, key: string): string {
   return `${kind}:${key}`;
@@ -185,6 +187,7 @@ function clearLocalFallbackTimer(member: string): void {
   if (!timer) return;
   clearTimeout(timer);
   localFallbackTimers.delete(member);
+  localFallbackDueAt.delete(member);
 }
 
 function scheduleLocalFallback(member: string, dueAtMs: number, payload: RealtimeTimerPayload): void {
@@ -193,12 +196,14 @@ function scheduleLocalFallback(member: string, dueAtMs: number, payload: Realtim
   const delayMs = Math.max(0, dueAtMs - Date.now());
   const timer = setTimeout(() => {
     localFallbackTimers.delete(member);
+    localFallbackDueAt.delete(member);
     void handleTimerPayload(member, payload).catch((err) => {
       logger.error({ err, member }, 'Realtime fallback timer handler failed');
     });
   }, delayMs);
   timer.unref?.();
   localFallbackTimers.set(member, timer);
+  localFallbackDueAt.set(member, dueAtMs);
 }
 
 async function handleTimerPayload(member: string, payload: RealtimeTimerPayload): Promise<void> {
@@ -407,6 +412,7 @@ export function stopRealtimeTimerScheduler(): void {
     clearTimeout(timer);
   }
   localFallbackTimers.clear();
+  localFallbackDueAt.clear();
   activeIo = null;
   activeHandlers = {};
 }
@@ -419,11 +425,15 @@ export async function scheduleRealtimeTimer(
   /**
    * `onlyIfAbsent`: add the timer but never move an existing one with the same kind+key (a backup must not
    * overwrite a real deadline). Its payload is still written, so use it only where both payloads are identical.
+   * `onlyIfEarlier`: add the timer, or bring an existing one forward, but never push it back: for a deadline
+   * that only ever shortens, so that writers arriving out of order cannot restore the longer wait. Same
+   * condition on the payload.
    */
-  options?: { requireDurable?: boolean; onlyIfAbsent?: boolean }
+  options?: { requireDurable?: boolean; onlyIfAbsent?: boolean; onlyIfEarlier?: boolean }
 ): Promise<void> {
   const member = timerMember(kind, key);
   if (options?.onlyIfAbsent && localFallbackTimers.has(member)) return;
+  if (options?.onlyIfEarlier && (localFallbackDueAt.get(member) ?? Infinity) <= dueAt.getTime()) return;
   clearLocalFallbackTimer(member);
 
   const redis = getRedisClient();
@@ -442,7 +452,7 @@ export async function scheduleRealtimeTimer(
   await redis
     .multi()
     .set(timerPayloadKey(member), JSON.stringify(payload), { EX: TIMER_PAYLOAD_TTL_SEC })
-    .zAdd(TIMER_ZSET_KEY, [{ score: dueAt.getTime(), value: member }], options?.onlyIfAbsent ? { NX: true } : undefined)
+    .zAdd(TIMER_ZSET_KEY, [{ score: dueAt.getTime(), value: member }], options?.onlyIfAbsent ? { NX: true } : options?.onlyIfEarlier ? { LT: true } : undefined)
     .exec();
 }
 

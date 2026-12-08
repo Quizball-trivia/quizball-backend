@@ -203,13 +203,23 @@ async function armBidClock(matchId: string, lotId: string, clockEndsAt: string):
 }
 
 /** Arms whatever the current phase is waiting for. Safe to call again for the same state (boot, reconnect). */
-export async function scheduleAuction2Timers(state: Auction2MatchState, now: Date = new Date()): Promise<void> {
-  const advanceAt = (at: number) => scheduleRealtimeTimer(
-    'auction2_advance', state.matchId, new Date(Math.max(at, now.getTime())), { kind: 'auction2_advance', matchId: state.matchId }
+export async function scheduleAuction2Timers(
+  state: Auction2MatchState,
+  now: Date = new Date(),
+  /**
+   * `backup`: the caller read the state outside the match lock (a reconnect), so it may be a moment old.
+   * The first lot can be brought forward while everyone waits; such a caller only fills in a missing
+   * timer and never moves the one a ready table has already shortened.
+   */
+  options: { backup?: boolean } = {}
+): Promise<void> {
+  const advanceAt = (at: number, onlyIfAbsent = false) => scheduleRealtimeTimer(
+    'auction2_advance', state.matchId, new Date(Math.max(at, now.getTime())), { kind: 'auction2_advance', matchId: state.matchId },
+    onlyIfAbsent ? { onlyIfAbsent: true } : undefined
   );
   switch (state.phase) {
     case 'created':
-      await advanceAt(firstLotAtMs(state));
+      await advanceAt(firstLotAtMs(state), options.backup === true);
       return;
     case 'bidding': {
       const lot = state.currentLot;
@@ -616,7 +626,7 @@ export async function syncAuction2Socket(
     own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
-  await scheduleAuction2Timers(state).catch((error) => {
+  await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {
     logger.warn({ error, matchId }, 'Auction 2.0: failed to re-arm timers on sync');
   });
   void io;
@@ -687,7 +697,8 @@ export async function forfeitAuction2Seat(
       // The squad is built and the league is only being shown: walking away
       // from the replay is not quitting the match, and costs nothing.
       if (current.phase === 'tournament') return skipAuction2('watching_only' as const);
-      return saveAuction2(applyForfeit(current, seat.seatId, context), (saved) => ({
+      // A manager who leaves while the others are ready is no longer anyone to wait for.
+      return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context), context.now().getTime()), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     },

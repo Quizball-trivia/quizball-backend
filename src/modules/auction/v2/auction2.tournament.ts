@@ -19,6 +19,7 @@ import {
   AUCTION2_TACTIC_EFFECT,
 } from './auction2.constants.js';
 import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
+import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle } from './auction2.managers.js';
 import { lineRatings } from './auction2.positions.js';
 import type {
   Auction2Fixture,
@@ -71,10 +72,22 @@ export function teamStrengthOf(seat: AuctionPlayer): Auction2TeamStrength {
   };
 }
 
-const BEATS: Record<AuctionTactic, AuctionTactic> = { aggressive: 'balanced', balanced: 'counter', counter: 'aggressive' };
+const BEATS: Partial<Record<AuctionTactic, AuctionTactic>> = { aggressive: 'balanced', balanced: 'counter', counter: 'aggressive' };
 
 /** A side's lines for one fixture: its own tactic, and whether that tactic has the better of the opponent's. */
-export function withTactic<T extends { att: number; def: number }>(lines: T, own: AuctionTactic = 'balanced', opponent: AuctionTactic = 'balanced'): T {
+export function withTactic<T extends { att: number; def: number; mid?: number; gk?: number }>(lines: T, own: AuctionTactic = 'balanced', opponent: AuctionTactic = 'balanced', style?: string | null): T {
+  // The manager's own style: it moves the lines and stands outside the three-way match-up.
+  if (own === 'manager') {
+    if (!isAuction2ManagerStyle(style)) return lines;
+    const move = AUCTION2_MANAGER_STYLES[style];
+    return {
+      ...lines,
+      att: lines.att + move.att,
+      def: lines.def + move.def,
+      ...(lines.mid === undefined ? {} : { mid: lines.mid + move.mid }),
+      ...(lines.gk === undefined ? {} : { gk: lines.gk + move.gk }),
+    };
+  }
   const { shift, matchupAttack, matchupDefence } = AUCTION2_TACTIC_EFFECT;
   const lean = own === 'aggressive' ? shift : own === 'counter' ? -shift : 0;
   const edge = BEATS[own] === opponent;
@@ -224,8 +237,8 @@ function playFixture(input: {
   grudge?: boolean;
 }): Auction2Fixture {
   const { seed, fixtureId, stage, matchday, home, away } = input;
-  const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic);
-  const fullAway = withTactic(input.strengths.get(away.seatId)!, away.tactic, home.tactic);
+  const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
+  const fullAway = withTactic(input.strengths.get(away.seatId)!, away.tactic, home.tactic, away.manager?.style);
   // The prices are set before kick-off: the bookmaker does not know who will be sent off.
   const odds = oddsFor(fullHome, fullAway, `${seed}|${fixtureId}`);
   const reds = redCardsFor([home, away], `${seed}|${fixtureId}`);
@@ -365,7 +378,17 @@ function buildTable(
   return sorted.map((row, index) => ({ ...row, position: index + 1 }));
 }
 
-export function playTournament(seats: readonly AuctionPlayer[], seed: string): Auction2Tournament {
+/**
+ * `kept`: league fixtures already shown on screen (the matchdays before the change window). They stand as they
+ * were played; only the matchdays after them, and the final, are played with the squads as they are now.
+ */
+export function playTournament(
+  seats: readonly AuctionPlayer[],
+  seed: string,
+  kept: readonly Auction2Fixture[] = [],
+  /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
+  calendarSeed: string = seed
+): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const teams = seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
@@ -373,7 +396,7 @@ export function playTournament(seats: readonly AuctionPlayer[], seed: string): A
 
   // The fixture order is drawn from the seed, so seat 1 does not always open against seat 2.
   const order = seats.map((seat) => seat.seatId);
-  const shuffle = rng(`${seed}|calendar`);
+  const shuffle = rng(`${calendarSeed}|calendar`);
   for (let index = order.length - 1; index > 0; index--) {
     const swap = Math.floor(shuffle() * (index + 1));
     [order[index], order[swap]] = [order[swap], order[index]];
@@ -386,7 +409,8 @@ export function playTournament(seats: readonly AuctionPlayer[], seed: string): A
   const hot = new Set<string>();
   const league: Auction2Fixture[] = [];
   calendar.forEach((games, round) => {
-    const played = games.map(([homeId, awayId], index) => {
+    const stood = kept.filter((fixture) => fixture.stage === 'league' && fixture.matchday === round + 1);
+    const played = stood.length === games.length ? stood : games.map(([homeId, awayId], index) => {
       const first = league.find((fixture) => fixture.homeSeatId === awayId && fixture.awaySeatId === homeId);
       return playFixture({
         seed,

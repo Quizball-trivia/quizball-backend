@@ -1,3 +1,4 @@
+import { isAuction2ManagerStyle, type Auction2ManagerCard } from './auction2.managers.js';
 import { sql } from '../../../db/index.js';
 import type { PositionGroup } from '../auction.types.js';
 import {
@@ -187,7 +188,65 @@ async function listPackPositions(packId: string): Promise<Map<string, { position
   }
 }
 
+export interface Auction2PhotoCredit {
+  name: string;
+  sourceUrl: string;
+  author: string | null;
+  licence: string;
+  licenceUrl: string | null;
+}
+
+/**
+ * The freely licensed picture of each of a pack's footballers. Null when the
+ * database has no such table yet: the caller then keeps the pictures it had.
+ */
+async function listPackPhotos(packId: string): Promise<Map<string, string> | null> {
+  try {
+    const rows = await sql<{ football_player_id: string; image_url: string }[]>`
+      SELECT ph.football_player_id, ph.image_url
+      FROM auction_pack_cards c
+      JOIN auction2_player_photos ph ON ph.football_player_id = c.football_player_id
+      WHERE c.pack_id = ${packId}
+    `;
+    return new Map(rows.map((row) => [row.football_player_id, row.image_url]));
+  } catch (error) {
+    if ((error as { code?: string }).code === '42P01') return null;
+    throw error;
+  }
+}
+
 export const auction2ContentRepo = {
+  /** Who took each picture the auction shows, and under which licence: the credits page. */
+  async listPhotoCredits(): Promise<Auction2PhotoCredit[]> {
+    try {
+      const rows = await sql<{ name: string; source_url: string; author: string | null; licence: string; licence_url: string | null }[]>`
+        SELECT fp.name, ph.source_url, ph.author, ph.licence, ph.licence_url
+        FROM auction2_player_photos ph
+        JOIN football_players fp ON fp.id = ph.football_player_id
+        ORDER BY fp.name
+      `;
+      return rows.map((row) => ({ name: row.name, sourceUrl: row.source_url, author: row.author, licence: row.licence, licenceUrl: row.licence_url }));
+    } catch (error) {
+      if ((error as { code?: string }).code === '42P01') return [];
+      throw error;
+    }
+  },
+
+  /** The managers on offer. An environment without the table simply has none, and matches run without that stage. */
+  async listManagers(): Promise<Auction2ManagerCard[]> {
+    try {
+      const rows = await sql<{ id: string; name: string; image_url: string | null; style: string }[]>`
+        SELECT id, name, image_url, style FROM auction2_managers WHERE active ORDER BY name
+      `;
+      return rows.flatMap((row) => (isAuction2ManagerStyle(row.style)
+        ? [{ id: row.id, name: row.name, imageUrl: row.image_url, style: row.style }]
+        : []));
+    } catch (error) {
+      if ((error as { code?: string }).code === '42P01') return [];
+      throw error;
+    }
+  },
+
   async listRankedPacks(): Promise<Auction2Pack[]> {
     return ifPacksExist(async () => {
       const rows = await sql<PackDbRow[]>`
@@ -213,7 +272,7 @@ export const auction2ContentRepo = {
     }, null);
   },
 
-  /** Every footballer of a pack who can be shown (has a photo), with both of his ratings. */
+  /** Every footballer of a pack, with both of his ratings and the picture we are free to show. */
   async listPackCards(packId: string): Promise<Auction2PackCardRow[]> {
     return ifPacksExist(async () => {
       const rows = await sql<{
@@ -225,13 +284,15 @@ export const auction2ContentRepo = {
                fp.auction_prime_rating AS prime, fp.auction_rating AS today, c.today_card
         FROM auction_pack_cards c
         JOIN football_players fp ON fp.id = c.football_player_id
-        WHERE c.pack_id = ${packId} AND fp.image_url IS NOT NULL
+        WHERE c.pack_id = ${packId}
       `;
       const positions = await listPackPositions(packId);
+      const photos = await listPackPhotos(packId);
       return rows.map((row) => ({
         footballPlayerId: row.football_player_id,
         name: row.name,
-        imageUrl: row.image_url,
+        // Only a picture we are free to use; without one he is shown by his initials.
+        imageUrl: photos ? photos.get(row.football_player_id) ?? null : row.image_url,
         nationality: row.nationality,
         currentClub: row.current_club,
         positionGroup: row.position_group as PositionGroup | null,

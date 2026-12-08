@@ -1141,7 +1141,7 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean };
 }
 
 export interface Auction2FinishedPayload {
@@ -1171,6 +1171,7 @@ export interface Auction2MatchRefPayload {
 export interface Auction2FormationPayload {
   matchId: string;
   formation: '4-3-3' | '4-4-2' | '3-5-2';
+  ready?: boolean;
 }
 
 export interface Auction2TacticPayload {

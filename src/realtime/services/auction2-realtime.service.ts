@@ -18,6 +18,7 @@ import {
   AUCTION2_BID_CLOCK_MS,
   AUCTION2_FIRST_LOT_DELAY_MS,
   AUCTION2_FORMATION_PICK_MS,
+  AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
   auction2TournamentDurationMs,
@@ -25,6 +26,7 @@ import {
 import {
   applyBid,
   applyFormation,
+  everyoneFormationReady,
   applyTactic,
   beginTournament,
   applyClockExpiry,
@@ -97,6 +99,7 @@ const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
+const FORMATION_READY_LEAD_MS = FAST ? 0 : AUCTION2_FORMATION_READY_LEAD_MS;
 const BOT_TIMING = FAST ? { minDelayMs: 40, maxDelayMs: 160 } : AUCTION2_BOT_TIMING;
 /** A bot never plans a bid inside the last moments of the clock: it must land before the deadline. */
 const BOT_CLOCK_MARGIN_MS = FAST ? 120 : 900;
@@ -200,13 +203,25 @@ async function armBidClock(matchId: string, lotId: string, clockEndsAt: string):
 }
 
 /** Arms whatever the current phase is waiting for. Safe to call again for the same state (boot, reconnect). */
-export async function scheduleAuction2Timers(state: Auction2MatchState, now: Date = new Date()): Promise<void> {
-  const advanceAt = (at: number) => scheduleRealtimeTimer(
-    'auction2_advance', state.matchId, new Date(Math.max(at, now.getTime())), { kind: 'auction2_advance', matchId: state.matchId }
+export async function scheduleAuction2Timers(
+  state: Auction2MatchState,
+  now: Date = new Date(),
+  /**
+   * `backup`: the caller read the state outside the match lock (a reconnect), so it may be a moment old.
+   * The first lot can be brought forward while everyone waits; such a caller only fills in a missing
+   * timer and never moves the one a ready table has already shortened.
+   */
+  options: { backup?: boolean } = {}
+): Promise<void> {
+  const advanceAt = (at: number, mode?: 'absent' | 'earlier') => scheduleRealtimeTimer(
+    'auction2_advance', state.matchId, new Date(Math.max(at, now.getTime())), { kind: 'auction2_advance', matchId: state.matchId },
+    mode === 'absent' ? { onlyIfAbsent: true } : mode === 'earlier' ? { onlyIfEarlier: true } : undefined
   );
   switch (state.phase) {
     case 'created':
-      await advanceAt(firstLotAtMs(state));
+      // The first lot is only ever brought forward (a ready table). Two formation saves can reach this
+      // point out of order, so neither may push the timer back to the longer wait.
+      await advanceAt(firstLotAtMs(state), options.backup === true ? 'absent' : 'earlier');
       return;
     case 'bidding': {
       const lot = state.currentLot;
@@ -508,6 +523,18 @@ function requireSeat(state: Auction2MatchState, userId: string) {
   return seat;
 }
 
+/**
+ * Everyone has locked a formation in: the first lot comes forward. Never to
+ * before the formation screen itself has opened, so the pre-match sequence
+ * still plays in full, and only on the "ready" that completes the table.
+ */
+function openFirstLotEarly(before: Auction2MatchState, picked: Auction2MatchState, nowMs: number): Auction2MatchState {
+  if (everyoneFormationReady(before) || !everyoneFormationReady(picked)) return picked;
+  const dueAt = firstLotAtMs(picked);
+  const earlyAt = Math.max(nowMs, dueAt - FORMATION_PICK_MS) + FORMATION_READY_LEAD_MS;
+  return earlyAt < dueAt ? { ...picked, firstLotAt: new Date(earlyAt).toISOString() } : picked;
+}
+
 export async function handleAuction2Formation(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -518,7 +545,8 @@ export async function handleAuction2Formation(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyFormation(current, seat.seatId, input.formation, context), (saved) => ({ before: current, saved }));
+      const picked = applyFormation(current, seat.seatId, input.formation, input.ready ?? false, context);
+      return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
@@ -597,10 +625,10 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady) },
+    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
-  await scheduleAuction2Timers(state).catch((error) => {
+  await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {
     logger.warn({ error, matchId }, 'Auction 2.0: failed to re-arm timers on sync');
   });
   void io;
@@ -671,7 +699,8 @@ export async function forfeitAuction2Seat(
       // The squad is built and the league is only being shown: walking away
       // from the replay is not quitting the match, and costs nothing.
       if (current.phase === 'tournament') return skipAuction2('watching_only' as const);
-      return saveAuction2(applyForfeit(current, seat.seatId, context), (saved) => ({
+      // A manager who leaves while the others are ready is no longer anyone to wait for.
+      return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context), context.now().getTime()), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     },

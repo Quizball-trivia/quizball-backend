@@ -6,7 +6,8 @@ export type PositionGroup = 'GK' | 'DEF' | 'MID' | 'FWD';
 // '4-3-3' is the Auction 2.0 shape (11-a-side); '2-2-2' is the legacy 7-a-side one.
 export type FormationName = '2-2-2' | '4-3-3' | '4-4-2' | '3-5-2';
 /** Auction 2.0: how a manager sets his side up for the league. */
-export type AuctionTactic = 'balanced' | 'counter' | 'aggressive';
+/** 'manager': Auction 2.0 only, the style of the manager the seat bought. */
+export type AuctionTactic = 'balanced' | 'counter' | 'aggressive' | 'manager';
 
 export type PositionNeeds = Record<PositionGroup, number>;
 
@@ -120,6 +121,14 @@ export interface AuctionPlayer {
   tactic?: AuctionTactic;
   /** Auction 2.0: the manager has confirmed his tactic. */
   tacticReady?: boolean;
+  /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
+  leftReplay?: boolean;
+  /** Auction 2.0: this match auctions managers and the seat has yet to get one unless `manager` is set. */
+  needsManager?: boolean;
+  /** Auction 2.0: the manager the seat bought. `style` is a key of AUCTION2_MANAGER_STYLES. */
+  manager?: { id: string; name: string; imageUrl?: string | null; style: string } | null;
+  /** Auction 2.0: the tactic picked in the mid-league change window; it takes effect when the window closes. */
+  nextTactic?: AuctionTactic;
   /** Auction 2.0: the formation is locked in; the first lot opens early once every manager's is. */
   formationReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */

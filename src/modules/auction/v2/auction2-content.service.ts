@@ -1,3 +1,4 @@
+import type { Auction2ManagerCard } from './auction2.managers.js';
 import { displayLeagueName } from '../auction-content.service.js';
 import { auction2ContentRepo } from './auction2-content.repo.js';
 import {
@@ -71,6 +72,8 @@ export class Auction2NoPlayableCategoryError extends Error {
   }
 }
 
+let managerCache: { at: number; value: Promise<readonly Auction2ManagerCard[]> } | null = null;
+
 export const auction2ContentService = {
   async getPool(category: Auction2Category, now: Date = new Date()): Promise<Auction2ResolvedPool> {
     const hit = cache.get(category.id);
@@ -105,6 +108,27 @@ export const auction2ContentService = {
    * (the engine then fills squads with academy players).
    */
   async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
+    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(now)]);
+    return { ...players, managers };
+  },
+
+  /** The managers on offer, cached like the pools. A failed read never fails a match: it serves the last good list (and retries next time), or none if there never was one. */
+  async listManagers(now: Date = new Date()): Promise<readonly Auction2ManagerCard[]> {
+    if (managerCache && now.getTime() - managerCache.at < POOL_TTL_MS) return managerCache.value;
+    // A refresh that fails keeps the list it had: a match in the middle of its manager lots must not find the pool empty.
+    const previous = managerCache?.value;
+    const value = auction2ContentRepo.listManagers().then(
+      (rows) => rows,
+      async () => {
+        if (managerCache?.value === value) managerCache = previous ? { at: 0, value: previous } : null;
+        return previous ? await previous : [];
+      }
+    );
+    managerCache = { at: now.getTime(), value };
+    return value;
+  },
+
+  async getPlayerPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
     if (!categoryId) return {};
     const packHit = packCache.get(categoryId);
     if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId);
@@ -129,5 +153,6 @@ export const auction2ContentService = {
   clearCache(): void {
     cache.clear();
     packCache.clear();
+    managerCache = null;
   },
 };

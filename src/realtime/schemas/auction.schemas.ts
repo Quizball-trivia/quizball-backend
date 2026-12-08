@@ -86,7 +86,7 @@ export const auction2FormationSchema = z.object({
 
 export const auction2TacticSchema = z.object({
   matchId: z.string().min(1).max(64),
-  tactic: z.enum(['balanced', 'counter', 'aggressive']),
+  tactic: z.enum(['balanced', 'counter', 'aggressive', 'manager']),
   /** True locks the choice in; the league starts once every manager has. */
   ready: z.boolean().default(false),
 });

@@ -141,9 +141,7 @@ export function tellMatch(input: {
         how = 'corner';
         goal = { ...scored, footballerId: ownKeeper.footballer.id, scorerName: ownKeeper.footballer.name };
       }
-      // At most one review a side: a match is not a string of stoppages.
-      const reviewed = drama() < AUCTION2_DRAMA.goalReviewed && !reviewedOnce;
-      if (reviewed) reviewedOnce = true;
+      const reviewRoll = drama();
 
       // An own goal: the side still gets the goal, a player of the other side gets the blame. Weaker players err more.
       const open = !keeperUp && how !== 'penalty' && how !== 'free_kick';
@@ -178,13 +176,22 @@ export function tellMatch(input: {
         else if (how !== 'long_shot' && headed < (how === 'corner' ? header.corner : by.position === 'DEF' ? header.defender : header.other)) style = 'header';
       }
       const deflected = Boolean(by) && open && !style && drama() < AUCTION2_DRAMA.deflected;
+      // A review only where there is something to look at: a goal from open play. Never after a penalty, a free kick or a
+      // corner, and at most one a side: a match is not a string of stoppages.
+      const reviewed = !keeperUp && (how === 'open_play' || how === 'long_shot') && reviewRoll < AUCTION2_DRAMA.goalReviewed && !reviewedOnce;
+      if (reviewed) reviewedOnce = true;
+      // What the referee went to look at. A shot from distance or a solo run is not checked for offside.
+      const checked = drama();
+      const reviewReason: NonNullable<Auction2MatchEvent['reason']> = how === 'long_shot' || style === 'solo'
+        ? (checked < 0.5 ? 'handball' : 'foul')
+        : (checked < 0.6 ? 'offside' : checked < 0.8 ? 'handball' : 'foul');
       const spectacular = style === 'bicycle' || style === 'solo' || style === 'chip' || style === 'screamer';
 
       const alone = culprit || style === 'solo' || style === 'keeper_error' || how === 'penalty' || how === 'free_kick';
       const assist = alone || (!keeperUp && draw() < 0.18) ? null : creator(goal.footballerId, scored.minute);
       goals.push({
         ...goal, how, assistId: assist?.footballer.id ?? null, assistName: assist?.footballer.name ?? null,
-        ...(reviewed ? { var: true } : {}), ...(keeperUp ? { keeperUp: true } : {}),
+        ...(reviewed ? { var: true, reason: reviewReason } : {}), ...(keeperUp ? { keeperUp: true } : {}),
         ...(culprit ? { ownGoal: true } : {}), ...(deflected ? { deflected: true } : {}), ...(style ? { style } : {}),
       });
       if (culprit) {
@@ -230,11 +237,13 @@ export function tellMatch(input: {
       const squad = side.squad.filter(onPitch(minute));
       const by = pick(squad, squad.map((player) => SHOOTER[player.position] * quality(player)), drama);
       const why = drama();
+      const fromCorner = drama() < 0.25;
       ruledOut++;
       events.push({
         minute, seatId: side.seat.seatId, type: 'disallowed', ...named(by),
-        how: drama() < 0.25 ? 'corner' : 'open_play',
-        reason: why < 0.6 ? 'offside' : why < 0.8 ? 'handball' : 'foul',
+        how: fromCorner ? 'corner' : 'open_play',
+        // Nobody is offside from a corner: there it is a push or a hand.
+        reason: fromCorner ? (why < 0.5 ? 'foul' : 'handball') : why < 0.6 ? 'offside' : why < 0.8 ? 'handball' : 'foul',
       });
     }
 
@@ -308,7 +317,7 @@ export function tellMatch(input: {
       minute: goal.minute, seatId: goal.seatId, type: 'goal', how: goal.how,
       playerId: goal.footballerId, playerName: goal.scorerName,
       otherId: goal.assistId ?? null, otherName: goal.assistName ?? '',
-      ...(goal.var ? { var: true } : {}), ...(goal.keeperUp ? { keeperUp: true } : {}),
+      ...(goal.var ? { var: true, ...(goal.reason ? { reason: goal.reason } : {}) } : {}), ...(goal.keeperUp ? { keeperUp: true } : {}),
       ...(goal.extra ? { extra: goal.extra } : {}), ...(goal.ownGoal ? { ownGoal: true } : {}),
       ...(goal.deflected ? { deflected: true } : {}), ...(goal.style ? { style: goal.style } : {}),
     });

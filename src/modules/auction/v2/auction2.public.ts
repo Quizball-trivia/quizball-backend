@@ -11,6 +11,7 @@ import {
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
 import { maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
+  Auction2Fixture,
   Auction2LotResolution,
   Auction2LotState,
   Auction2MatchCategory,
@@ -66,6 +67,9 @@ export interface PublicAuction2Seat {
   maxBid: number;
   emptySlots: number;
   forfeited: boolean;
+  /** The manager this seat bought, and whether this match auctions managers at all. */
+  manager: AuctionPlayer['manager'];
+  managerNeeded: boolean;
   /** The shape this manager is buying for, and how many of each position it needs. */
   formation: FormationName;
   required: Record<PositionGroup, number>;
@@ -80,7 +84,9 @@ export interface PublicAuction2Seat {
 export interface PublicAuction2Lot {
   lotId: string;
   lotIndex: number;
-  positionGroup: PositionGroup;
+  positionGroup: PositionGroup | 'MGR';
+  /** Set on a manager lot: who he is and the style he brings. */
+  manager: AuctionPlayer['manager'];
   footballer: PublicAuction2Footballer;
   eligibleSeatIds: string[];
   outSeatIds: string[];
@@ -131,6 +137,8 @@ export interface PublicAuction2MatchState {
   tacticsEndsAt: string | null;
   tournament: Auction2Tournament | null;
   tournamentStartedAt: string | null;
+  /** The mid-league change window has closed: what the tournament holds now is final. */
+  tournamentRevised: boolean;
   tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE;
   rankings: PublicAuction2Ranking[] | null;
   createdAt: string;
@@ -204,6 +212,8 @@ function toPublicSeat(
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),
     forfeited: Boolean(seat.forfeited),
+    manager: seat.manager ?? null,
+    managerNeeded: Boolean(seat.needsManager),
     formation: formation.name,
     required: { ...formation.required },
     tactic: showTactic ? seat.tactic ?? 'balanced' : null,
@@ -225,6 +235,7 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     lotId: lot.lotId,
     lotIndex: lot.lotIndex,
     positionGroup: lot.positionGroup,
+    manager: lot.manager ?? null,
     footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold }),
     eligibleSeatIds: [...lot.eligibleSeatIds],
     outSeatIds: [...lot.outSeatIds],
@@ -237,6 +248,39 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     winnerSeatId: lot.winnerSeatId,
     winningBid: lot.winningBid,
     penalties: lot.penalties.map((penalty) => ({ ...penalty })),
+  };
+}
+
+/**
+ * While the team talk is still to come, the rest of the league has only been
+ * played provisionally: it is replayed with the new tactics when the talk
+ * closes. Until then nobody is shown a result past the talk, or a manager could
+ * read his future from the wire before choosing. The fixtures stay in place,
+ * scoreless, so the client's timetable does not move.
+ */
+function publicTournament(state: Auction2MatchState): Auction2Tournament | null {
+  const tournament = state.tournament;
+  if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  const cut = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday;
+  if (!tournament.league.some((fixture) => fixture.matchday > cut)) return tournament;
+  const blank = (fixture: Auction2Fixture): Auction2Fixture => ({
+    fixtureId: fixture.fixtureId, stage: fixture.stage, matchday: fixture.matchday,
+    homeSeatId: fixture.homeSeatId, awaySeatId: fixture.awaySeatId,
+    homeGoals: 0, awayGoals: 0, goals: [], penalties: null, winnerSeatId: null, events: [],
+  });
+  return {
+    // The provisional seed stays here as well. It could not give the future away in any case: the rest of the
+    // league is replayed on a new, private seed when the talk closes.
+    seed: '',
+    teams: tournament.teams,
+    league: tournament.league.map((fixture) => (fixture.matchday > cut ? blank(fixture) : fixture)),
+    // The rows stay (the client builds its table on them), in seat order and empty: the final standings are a result too.
+    table: state.seats.map((seat, index) => ({
+      seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
+    })),
+    // Who reaches the final is a result too.
+    final: { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    championSeatId: '',
   };
 }
 
@@ -267,8 +311,9 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       ), 0), 0),
     firstLotAt: state.firstLotAt ?? null,
     tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,
-    tournament: state.tournament,
+    tournament: publicTournament(state),
     tournamentStartedAt: state.tournamentStartedAt ?? null,
+    tournamentRevised: Boolean(state.tournamentRevised),
     tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({

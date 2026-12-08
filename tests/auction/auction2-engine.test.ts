@@ -10,6 +10,7 @@ import {
   AUCTION2_SEAT_COUNT,
   AUCTION2_SQUAD_SIZE,
   AUCTION2_STARTING_BUDGET,
+  auction2ChangeWindowMs,
 } from '../../src/modules/auction/v2/auction2.constants.js';
 import {
   applyBid,
@@ -22,10 +23,14 @@ import {
   everyoneFormationReady,
   applyTactic,
   beginTournament,
+  changeWindowOpen,
+  markLeftReplay,
+  reviseTournament,
   openNextLotOrFinish as openNextLot,
 } from '../../src/modules/auction/v2/auction2.engine.js';
 import { assignedPriceFor, listPriceFor, maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
+import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 
 const M = 1_000_000;
 
@@ -113,7 +118,7 @@ describe('auction 2.0 engine', () => {
     expect(maxBidFor(state.seats[0])).toBe(AUCTION2_STARTING_BUDGET - 10 * AUCTION2_MIN_PLAYER_COST);
   });
 
-  it('draws positions in a mixed order, not GK→DEF→MID→FWD', () => {
+  it('puts the lots up a line at a time: goalkeepers, then defenders, midfielders, forwards', () => {
     const ctx = context(7);
     const cards = pool(40);
     let state = newMatch(ctx);
@@ -125,7 +130,9 @@ describe('auction 2.0 engine', () => {
       state = applyClockExpiry(state, ctx);
     }
     expect(new Set(order).size).toBeGreaterThan(1);
-    expect(order).not.toEqual([...order].sort((a, b) => POSITION_GROUPS.indexOf(a) - POSITION_GROUPS.indexOf(b)));
+    expect(order).toEqual([...order].sort((a, b) => POSITION_GROUPS.indexOf(a) - POSITION_GROUPS.indexOf(b)));
+    // Nobody is offered a defender while a manager is still without a goalkeeper.
+    expect(order.slice(0, 2)).toEqual(['GK', 'GK']);
   });
 
   it('resets the clock on every bid and sells to the leader when it runs out', () => {
@@ -433,6 +440,112 @@ describe('auction 2.0 engine', () => {
       expect(state.phase).toBe('tournament');
       expect(state.seats[0].tactic).toBe('aggressive');
       expect(state.seats[1].tactic).toBe('balanced');
+    });
+
+    it('lets a manager change his tactic after the first matchday; the matchday already played stands', () => {
+      const ctx = context(17);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      state = beginTournament(state, ctx);
+      const started = Date.parse(state.tournamentStartedAt!);
+      const { opensMs, closesMs } = auction2ChangeWindowMs();
+      const at = (ms: number): AuctionEngineContext => ({ ...ctx, now: () => new Date(started + ms) });
+      const [a] = state.seats.map((seat) => seat.seatId);
+      const before = state.tournament!;
+
+      // Not during the opening matchday.
+      expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs - 1000))).toThrow();
+
+      // In the window the pick is kept aside: nothing the others can see changes yet.
+      state = applyTactic(state, a, 'aggressive', true, at(opensMs + 1000));
+      state = applyTactic(state, a, 'counter', true, at(opensMs + 2000));
+      expect(state.seats[0].tactic).toBe('balanced');
+      expect(state.seats[0].nextTactic).toBe('counter');
+      expect(state.tournament).toEqual(before);
+
+      // Until the talk closes nobody is told a result past it: the later fixtures go out scoreless.
+      const shown = toPublicAuction2MatchState(state).tournament!;
+      expect(shown.league).toHaveLength(before.league.length);
+      expect(shown.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      for (const fixture of [...shown.league.filter((entry) => entry.matchday > 1), shown.final]) {
+        expect(fixture.goals).toEqual([]);
+        expect(fixture.events).toEqual([]);
+        expect(fixture.winnerSeatId).toBeNull();
+        expect(fixture.players).toBeUndefined();
+      }
+      expect(shown.championSeatId).toBe('');
+      expect(shown.awards).toBeUndefined();
+      expect(shown.table.every((row) => row.points === 0)).toBe(true);
+
+      state = reviseTournament(state, at(closesMs));
+      expect(state.tournamentRevised).toBe(true);
+      expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
+      // The replay keeps the calendar: the same fixtures in the same order, every pair home and away once.
+      expect(state.tournament!.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]))
+        .toEqual(before.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]));
+      expect(new Set(state.tournament!.league.map((fixture) => `${fixture.homeSeatId}>${fixture.awaySeatId}`)).size).toBe(12);
+      expect(markLeftReplay(state, a, at(closesMs)).seats[0].leftReplay).toBe(true);
+      expect(state.seats[0].tactic).toBe('counter');
+      expect(state.seats[0].nextTactic).toBeUndefined();
+      expect(state.tournament!.league).toHaveLength(12);
+      expect(state.tournament!.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      expect(state.tournament!.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
+
+      // Once: the window does not reopen and a second revision changes nothing.
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs + 3000))).toThrow();
+      expect(reviseTournament(state, at(closesMs + 10))).toBe(state);
+    });
+
+    it('auctions a manager for every seat after the forwards, and lets his style be played', () => {
+      const ctx = context(19);
+      const managers = ['tiki_taka', 'gegenpress', 'park_the_bus', 'fortress', 'route_one'].map((style, index) => ({ id: `m-${index}`, name: `Manager ${index}`, style: style as 'tiki_taka' }));
+      const withManagers = { ...cards, managers };
+      let state = createAuction2Match({
+        matchId: 'match-managers',
+        humans: Array.from({ length: 4 }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+        managers: true,
+        context: ctx,
+      });
+      // The reserve covers the manager too: twelve things to buy, eleven kept back.
+      expect(maxBidFor(state.seats[0])).toBe(AUCTION2_STARTING_BUDGET - 11 * AUCTION2_MIN_PLAYER_COST);
+
+      const order: string[] = [];
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, withManagers, ctx); if (state.currentLot) order.push(state.currentLot.positionGroup); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      // Managers only once every squad is full.
+      expect(order.indexOf('MGR')).toBe(order.lastIndexOf('FWD') + 1);
+      expect(state.seats.every((seat) => isTeamComplete(seat.team) && seat.manager)).toBe(true);
+      expect(new Set(state.seats.map((seat) => seat.manager!.id)).size).toBe(4);
+      expect(state.seats.every((seat) => seat.budget >= 0)).toBe(true);
+
+      const [a, b, c, d] = state.seats.map((seat) => seat.seatId);
+      state = applyTactic(state, a, 'manager', true, ctx);
+      for (const seatId of [b, c, d]) state = applyTactic(state, seatId, 'balanced', true, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.seats[0].tactic).toBe('manager');
+    });
+
+    it('refuses the manager tactic to a seat without a manager, and runs without the stage when there are none', () => {
+      const ctx = context(23);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        expect(state.currentLot!.positionGroup).not.toBe('MGR');
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      expect(() => applyTactic(state, state.seats[0].seatId, 'manager', true, ctx)).toThrow();
     });
   });
 });

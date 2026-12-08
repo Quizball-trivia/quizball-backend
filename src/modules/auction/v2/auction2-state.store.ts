@@ -48,7 +48,8 @@ function requireRedis() {
 function humanUserIds(state: Auction2MatchState, options: { excludeForfeited?: boolean } = {}): string[] {
   return state.seats
     .filter((seat) => !seat.isBot && seat.userId)
-    .filter((seat) => !options.excludeForfeited || !seat.forfeited)
+    // Someone who left the replay is gone in the same way: a later save must not point him back here.
+    .filter((seat) => !options.excludeForfeited || (!seat.forfeited && !seat.leftReplay))
     .map((seat) => seat.userId as string);
 }
 

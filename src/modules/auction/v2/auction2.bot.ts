@@ -1,11 +1,10 @@
-import { getEmptySlots } from '../auction-rules.js';
 import type { AuctionPlayer } from '../auction.types.js';
 import {
   AUCTION2_BID_STEP,
   AUCTION2_DEFAULT_RATING,
   AUCTION2_MIN_PLAYER_COST,
 } from './auction2.constants.js';
-import { canRaise, isLiveBidder, maxBidFor, minBidFor, reserveFor } from './auction2.rules.js';
+import { canRaise, emptySlotsOf, isLiveBidder, maxBidFor, minBidFor, reserveFor } from './auction2.rules.js';
 import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /**
@@ -59,7 +58,10 @@ function skillOf(seat: AuctionPlayer): number {
 
 /** The rating this bot believes the player has. */
 export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Auction2LotState): number {
-  const rating = lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
+  // A manager has no rating: every bot sees roughly the same appeal in him, somewhere around a good player's.
+  const rating = lot.positionGroup === 'MGR'
+    ? 76 + 8 * botUnit(matchId, lot.footballer.id, 'appeal')
+    : lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
   // ±7 points for the weakest bot, ±3 for the strongest.
   const error = 7 - 4 * skillOf(seat);
   const draw = botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate') * 2 - 1;
@@ -68,7 +70,7 @@ export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Au
 
 /** The most this bot will pay for the lot, in whole bid steps; 0 when it does not want him at any legal price. */
 export function botLimit(state: Auction2MatchState, seat: AuctionPlayer, lot: Auction2LotState): number {
-  const emptySlots = getEmptySlots(seat.team);
+  const emptySlots = emptySlotsOf(seat);
   if (emptySlots <= 0) return 0;
   const spare = Math.max(0, seat.budget - reserveFor(emptySlots));
   const perSlot = spare / emptySlots;

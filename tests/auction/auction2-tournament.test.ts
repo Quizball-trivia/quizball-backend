@@ -144,6 +144,12 @@ describe('auction 2.0 tournament', () => {
     expect(withTactic(lines, 'counter', 'aggressive')).toEqual({ att: 79, def: 84 });
     expect(withTactic(lines, 'balanced', 'counter')).toEqual({ att: 82, def: 81 });
 
+    // A manager's style moves the lines and has no match-up either way.
+    const full = { gk: 80, def: 80, mid: 80, att: 80 };
+    expect(withTactic(full, 'manager', 'balanced', 'park_the_bus')).toEqual({ gk: 81, def: 85, mid: 80, att: 78 });
+    expect(withTactic(full, 'aggressive', 'manager')).toEqual({ gk: 80, def: 77, mid: 80, att: 83 });
+    expect(withTactic(full, 'manager', 'balanced', 'no-such-style')).toEqual(full);
+
     const goalsWith = (tactic: 'aggressive' | 'counter') => {
       let goals = 0;
       for (let index = 0; index < 150; index++) {

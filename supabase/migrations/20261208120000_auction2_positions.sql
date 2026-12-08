@@ -26,4 +26,10 @@ BEGIN
       ADD CONSTRAINT chk_football_players_auction_alt_positions
       CHECK (auction_alt_positions <@ ARRAY['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST']::text[]) NOT VALID;
   END IF;
+  -- Alternates are "also plays": they only mean something next to a main position.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_football_players_auction_alt_needs_position') THEN
+    ALTER TABLE public.football_players
+      ADD CONSTRAINT chk_football_players_auction_alt_needs_position
+      CHECK (auction_position IS NOT NULL OR auction_alt_positions = '{}') NOT VALID;
+  END IF;
 END $$;

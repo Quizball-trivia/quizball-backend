@@ -8,6 +8,7 @@ import {
   type Auction2CategoryStatus,
 } from './auction2.categories.js';
 import type { Auction2Pack, Auction2PackCardRow, Auction2PackStatus, Auction2RatingBasis } from './auction2.packs.js';
+import { isAuction2Position, type Auction2Position } from './auction2.positions.js';
 
 interface CategoryDbRow {
   id: string;
@@ -163,6 +164,29 @@ async function ifPacksExist<T>(query: () => Promise<T>, fallback: T): Promise<T>
   }
 }
 
+/**
+ * Exact positions of a pack's footballers. Read on its own so that a database
+ * the positions migration has not reached yet still serves its packs: the
+ * cards simply come without positions, and nobody is ever out of position.
+ */
+async function listPackPositions(packId: string): Promise<Map<string, { position: Auction2Position | null; altPositions: Auction2Position[] }>> {
+  try {
+    const rows = await sql<{ football_player_id: string; position: string | null; alt_positions: string[] | null }[]>`
+      SELECT fp.id AS football_player_id, fp.auction_position AS position, fp.auction_alt_positions AS alt_positions
+      FROM auction_pack_cards c
+      JOIN football_players fp ON fp.id = c.football_player_id
+      WHERE c.pack_id = ${packId} AND fp.auction_position IS NOT NULL
+    `;
+    return new Map(rows.map((row) => [row.football_player_id, {
+      position: isAuction2Position(row.position) ? row.position : null,
+      altPositions: (row.alt_positions ?? []).filter(isAuction2Position),
+    }]));
+  } catch (error) {
+    if ((error as { code?: string }).code === '42703') return new Map();
+    throw error;
+  }
+}
+
 export const auction2ContentRepo = {
   async listRankedPacks(): Promise<Auction2Pack[]> {
     return ifPacksExist(async () => {
@@ -203,6 +227,7 @@ export const auction2ContentRepo = {
         JOIN football_players fp ON fp.id = c.football_player_id
         WHERE c.pack_id = ${packId} AND fp.image_url IS NOT NULL
       `;
+      const positions = await listPackPositions(packId);
       return rows.map((row) => ({
         footballPlayerId: row.football_player_id,
         name: row.name,
@@ -213,6 +238,8 @@ export const auction2ContentRepo = {
         primeRating: row.prime,
         todayRating: row.today,
         todayCard: row.today_card,
+        position: positions.get(row.football_player_id)?.position ?? null,
+        altPositions: positions.get(row.football_player_id)?.altPositions ?? [],
       }));
     }, []);
   },

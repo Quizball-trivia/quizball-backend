@@ -78,6 +78,9 @@ export interface AuctionFootballer {
   nationality?: string | null;
   /** Competition the player's club plays in — a chemistry dimension. */
   league?: string | null;
+  /** Auction 2.0: the exact position he is known for, and others he also plays. Unset: at home anywhere in his line. */
+  position?: import('./v2/auction2.positions.js').Auction2Position | null;
+  altPositions?: readonly import('./v2/auction2.positions.js').Auction2Position[];
   /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
   version?: 'prime' | 'today' | null;
   /**

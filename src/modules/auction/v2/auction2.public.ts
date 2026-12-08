@@ -8,6 +8,7 @@ import {
   AUCTION2_FORMATION,
   AUCTION2_TOURNAMENT_TIMELINE,
 } from './auction2.constants.js';
+import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
 import { maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2LotResolution,
@@ -43,6 +44,13 @@ export interface PublicAuction2Footballer {
   rating?: number;
   /** Squad slot filled for free because the category ran out of players. */
   academy?: boolean;
+  /** The exact position he is known for, and others he also plays. Null/empty: at home anywhere in his line. */
+  position: Auction2Position | null;
+  altPositions: Auction2Position[];
+  /** For a squad member: the slot of his line he stands in (left to right), and whether he plays there. */
+  slotIndex?: number;
+  slot?: Auction2Position;
+  outOfPosition?: boolean;
 }
 
 export interface PublicAuction2Seat {
@@ -146,6 +154,8 @@ export function toPublicAuction2Footballer(
     nationality: footballer.nationality ?? null,
     league: footballer.league ?? null,
     version: footballer.version ?? null,
+    position: footballer.position ?? null,
+    altPositions: [...(footballer.altPositions ?? [])],
     ...(options.revealRating && footballer.rating !== undefined ? { rating: footballer.rating } : {}),
     ...(isAcademy(footballer) ? { academy: true } : {}),
   };
@@ -161,6 +171,16 @@ function paidBySeat(state: Auction2MatchState): Map<string, Record<string, numbe
     paid.set(lot.winnerSeatId, entry);
   }
   return paid;
+}
+
+/** A line of a squad, each player with the slot he stands in. The slots follow the manager's real formation. */
+function publicLine(seat: AuctionPlayer, line: PositionGroup): PublicAuction2Footballer[] {
+  const footballers = seat.team.slots[line];
+  const placements = arrangeLine(footballers, slotsOf(seat.team.formation.name, line, seat.team.formation.required[line]));
+  return footballers.map((footballer, at) => ({
+    ...toPublicAuction2Footballer(footballer, { revealRating: true }),
+    ...(placements ? placements[at] : {}),
+  }));
 }
 
 function toPublicSeat(
@@ -190,10 +210,10 @@ function toPublicSeat(
     // A bot is 'ready' from the start; showing that would mark it out, so readiness is only told once it no longer matters.
     tacticReady: showTactic,
     squad: {
-      GK: seat.team.slots.GK.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
-      DEF: seat.team.slots.DEF.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
-      MID: seat.team.slots.MID.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
-      FWD: seat.team.slots.FWD.map((footballer) => toPublicAuction2Footballer(footballer, { revealRating: true })),
+      GK: publicLine(seat, 'GK'),
+      DEF: publicLine(seat, 'DEF'),
+      MID: publicLine(seat, 'MID'),
+      FWD: publicLine(seat, 'FWD'),
     },
     paid,
   };

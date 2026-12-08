@@ -1,6 +1,7 @@
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, PositionGroup } from '../auction.types.js';
 import { AUCTION2_MIN_PLAYER_COST } from './auction2.constants.js';
+import type { Auction2Position } from './auction2.positions.js';
 import type { Auction2CardPool } from './auction2.types.js';
 
 /**
@@ -45,6 +46,9 @@ export interface Auction2PackCardRow {
   todayRating: number | null;
   /** False when his card as he is today does not belong in this pack. */
   todayCard: boolean;
+  /** The exact position he is known for and others he also plays, when on file. */
+  position?: Auction2Position | null;
+  altPositions?: readonly Auction2Position[];
 }
 
 type RatedRow = Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'> & Partial<Pick<Auction2PackCardRow, 'todayCard'>>;
@@ -112,6 +116,8 @@ export function buildPackPool(
       nationality: row.nationality,
       league: null,
       version: card.version,
+      position: row.position ?? null,
+      altPositions: row.altPositions ?? [],
     });
   }
   return pool;

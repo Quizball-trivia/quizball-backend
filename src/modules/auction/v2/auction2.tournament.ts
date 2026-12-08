@@ -19,6 +19,7 @@ import {
   AUCTION2_TACTIC_EFFECT,
 } from './auction2.constants.js';
 import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
+import { lineRatings } from './auction2.positions.js';
 import type {
   Auction2Fixture,
   Auction2Goal,
@@ -51,7 +52,8 @@ export function teamStrengthOf(seat: AuctionPlayer): Auction2TeamStrength {
   const line = (position: PositionGroup) => {
     const required = seat.team.formation.required[position];
     if (required <= 0) return AUCTION2_ACADEMY_RATING;
-    const ratings = seat.team.slots[position].slice(0, required).map(ratingOf);
+    // A player standing in a slot he does not play counts a point lower there.
+    const ratings = lineRatings(seat.team.slots[position], seat.team.formation.name, position, required, ratingOf);
     while (ratings.length < required) ratings.push(AUCTION2_ACADEMY_RATING);
     return ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length;
   };

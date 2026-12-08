@@ -382,7 +382,13 @@ function buildTable(
  * `kept`: league fixtures already shown on screen (the matchdays before the change window). They stand as they
  * were played; only the matchdays after them, and the final, are played with the squads as they are now.
  */
-export function playTournament(seats: readonly AuctionPlayer[], seed: string, kept: readonly Auction2Fixture[] = []): Auction2Tournament {
+export function playTournament(
+  seats: readonly AuctionPlayer[],
+  seed: string,
+  kept: readonly Auction2Fixture[] = [],
+  /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
+  calendarSeed: string = seed
+): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const teams = seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
@@ -390,7 +396,7 @@ export function playTournament(seats: readonly AuctionPlayer[], seed: string, ke
 
   // The fixture order is drawn from the seed, so seat 1 does not always open against seat 2.
   const order = seats.map((seat) => seat.seatId);
-  const shuffle = rng(`${seed}|calendar`);
+  const shuffle = rng(`${calendarSeed}|calendar`);
   for (let index = order.length - 1; index > 0; index--) {
     const swap = Math.floor(shuffle() * (index + 1));
     [order[index], order[swap]] = [order[swap], order[index]];

@@ -269,14 +269,17 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     homeGoals: 0, awayGoals: 0, goals: [], penalties: null, winnerSeatId: null, events: [],
   });
   return {
-    seed: tournament.seed,
+    // The provisional seed stays here as well. It could not give the future away in any case: the rest of the
+    // league is replayed on a new, private seed when the talk closes.
+    seed: '',
     teams: tournament.teams,
     league: tournament.league.map((fixture) => (fixture.matchday > cut ? blank(fixture) : fixture)),
     // The rows stay (the client builds its table on them), in seat order and empty: the final standings are a result too.
     table: state.seats.map((seat, index) => ({
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
-    final: blank(tournament.final),
+    // Who reaches the final is a result too.
+    final: { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }

@@ -112,10 +112,18 @@ export const auction2ContentService = {
     return { ...players, managers };
   },
 
-  /** The managers on offer, cached like the pools. A failed read means a match without managers, never a failed match. */
+  /** The managers on offer, cached like the pools. A failed read never fails a match: it serves the last good list (and retries next time), or none if there never was one. */
   async listManagers(now: Date = new Date()): Promise<readonly Auction2ManagerCard[]> {
     if (managerCache && now.getTime() - managerCache.at < POOL_TTL_MS) return managerCache.value;
-    const value = auction2ContentRepo.listManagers().catch(() => []);
+    // A refresh that fails keeps the list it had: a match in the middle of its manager lots must not find the pool empty.
+    const previous = managerCache?.value;
+    const value = auction2ContentRepo.listManagers().then(
+      (rows) => rows,
+      async () => {
+        if (managerCache?.value === value) managerCache = previous ? { at: 0, value: previous } : null;
+        return previous ? await previous : [];
+      }
+    );
     managerCache = { at: now.getTime(), value };
     return value;
   },

@@ -533,19 +533,23 @@ export function reviseTournament(
   const context = resolveAuctionContext(contextInput);
   if (state.phase !== 'tournament' || !state.tournament || state.tournamentRevised) return state;
   const shown = state.tournament.league.filter((fixture) => fixture.matchday <= AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday);
+  // The replay runs on a seed no client has seen: with the public match id alone, a manager could work out
+  // the rest of the league for each tactic before choosing one.
+  const seed = `${state.matchId}|${context.createId('round')}`;
   const lost = new Set(shown.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
   const seats = state.seats.map((seat, index): AuctionPlayer => {
     const { nextTactic, ...rest } = seat;
     if (seat.isBot && lost.has(seat.seatId)) {
       const others = ([...AUCTION2_TACTICS, ...(seat.manager ? ['manager' as const] : [])] as AuctionTactic[]).filter((tactic) => tactic !== (seat.tactic ?? 'balanced'));
-      return { ...rest, tactic: others[Math.floor(seededUnit(`${state.matchId}|retactic|${index}`) * others.length)] };
+      return { ...rest, tactic: others[Math.floor(seededUnit(`${seed}|retactic|${index}`) * others.length)] };
     }
     return nextTactic ? { ...rest, tactic: nextTactic } : rest;
   });
   return touch({
     ...state,
     seats,
-    tournament: playTournament(seats, state.matchId, shown),
+    // Same calendar as before: only the results of what is still to be played are new.
+    tournament: playTournament(seats, seed, shown, state.matchId),
     tournamentRevised: true,
   }, context);
 }

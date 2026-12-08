@@ -486,6 +486,10 @@ describe('auction 2.0 engine', () => {
       state = reviseTournament(state, at(closesMs));
       expect(state.tournamentRevised).toBe(true);
       expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
+      // The replay keeps the calendar: the same fixtures in the same order, every pair home and away once.
+      expect(state.tournament!.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]))
+        .toEqual(before.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]));
+      expect(new Set(state.tournament!.league.map((fixture) => `${fixture.homeSeatId}>${fixture.awaySeatId}`)).size).toBe(12);
       expect(markLeftReplay(state, a, at(closesMs)).seats[0].leftReplay).toBe(true);
       expect(state.seats[0].tactic).toBe('counter');
       expect(state.seats[0].nextTactic).toBeUndefined();

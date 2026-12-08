@@ -30,8 +30,10 @@ router.get(
  */
 router.get('/photo-credits', async (_req, res, next) => {
   try {
+    const credits = await auction2ContentRepo.listPhotoCredits();
+    // Only a good answer may be cached: an error must not be served for an hour.
     res.set('Cache-Control', 'public, max-age=3600');
-    res.json({ credits: await auction2ContentRepo.listPhotoCredits() });
+    res.json({ credits });
   } catch (error) {
     next(error);
   }

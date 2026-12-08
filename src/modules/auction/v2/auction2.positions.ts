@@ -76,8 +76,9 @@ export interface Auction2Placement {
 
 /**
  * Lays a line out: every player in a slot of his own, as many as possible in
- * one they play. Between equally good layouts the earliest signings keep the
- * leftmost slots, so the answer is the same every time it is asked.
+ * one they play. Between equally good layouts the earliest signings are the
+ * ones kept at home, then the leftmost slots are filled first, so the answer
+ * is the same every time it is asked.
  * Returns one placement per player, in the order given; null when the
  * formation has no named slots for the line.
  */
@@ -91,10 +92,21 @@ export function arrangeLine(
   let bestScore = -1;
   const taken = new Array<boolean>(slots.length).fill(false);
   const current: number[] = [];
+  // Between layouts with as many players at home: the one that keeps the earliest signing at home, then the leftmost slots.
+  const beatsBest = () => {
+    for (let at = 0; at < current.length; at++) {
+      const home = fit[at][current[at]];
+      if (home !== fit[at][best[at]]) return home;
+    }
+    return false;
+  };
   const place = (at: number, score: number) => {
-    // Even with every player still to place at home, this branch cannot beat the best.
-    if (score + (footballers.length - at) <= bestScore) return;
-    if (at === footballers.length) { best = [...current]; bestScore = score; return; }
+    // Even with every player still to place at home, this branch cannot match the best.
+    if (score + (footballers.length - at) < bestScore) return;
+    if (at === footballers.length) {
+      if (score > bestScore || beatsBest()) { best = [...current]; bestScore = score; }
+      return;
+    }
     for (let slot = 0; slot < slots.length; slot++) {
       if (taken[slot]) continue;
       taken[slot] = true;

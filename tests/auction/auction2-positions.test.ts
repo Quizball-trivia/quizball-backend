@@ -44,6 +44,14 @@ describe('auction 2.0 exact positions', () => {
     expect(placed[1]).toMatchObject({ slot: 'RW', outOfPosition: true });
   });
 
+  it('keeps the earlier signing at home when only one of two can be', () => {
+    const two = arrangeLine([card('st1', 'FWD', 'ST'), card('st2', 'FWD', 'ST')], slotsOf('4-3-3', 'FWD', 3))!;
+    expect(two[0]).toMatchObject({ slot: 'ST', outOfPosition: false });
+    expect(two[1]).toMatchObject({ slot: 'LW', outOfPosition: true });
+    const three = arrangeLine([card('a', 'FWD', 'ST'), card('b', 'FWD', 'RW'), card('c', 'FWD', 'ST')], slotsOf('4-3-3', 'FWD', 3))!;
+    expect(three.map((entry) => entry.outOfPosition)).toEqual([false, false, true]);
+  });
+
   it('takes a rating point off a player out of position, and nothing else', () => {
     const line = [card('st1', 'FWD', 'ST', [], 90), card('st2', 'FWD', 'ST', [], 88), card('lw', 'FWD', 'LW', [], 86)];
     expect(lineRatings(line, '4-3-3', 'FWD', 3, (footballer) => footballer.rating ?? 0)).toEqual([90, 87, 86]);

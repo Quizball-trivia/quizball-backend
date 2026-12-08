@@ -80,6 +80,8 @@ export const auction2MatchRefSchema = z.object({
 export const auction2FormationSchema = z.object({
   matchId: z.string().min(1).max(64),
   formation: z.enum(['4-3-3', '4-4-2', '3-5-2']),
+  /** True locks the choice in; the first lot opens once every manager has. */
+  ready: z.boolean().default(false),
 });
 
 export const auction2TacticSchema = z.object({

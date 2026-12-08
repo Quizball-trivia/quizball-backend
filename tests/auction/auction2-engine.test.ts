@@ -19,6 +19,7 @@ import {
   createAuction2Match,
   finishAuction2Match,
   applyFormation,
+  everyoneFormationReady,
   applyTactic,
   beginTournament,
   openNextLotOrFinish as openNextLot,
@@ -362,18 +363,35 @@ describe('auction 2.0 engine', () => {
       const ctx = context(11);
       let state = newMatch(ctx);
       const seatId = state.seats[0].seatId;
-      state = applyFormation(state, seatId, '3-5-2', ctx);
+      state = applyFormation(state, seatId, '3-5-2', false, ctx);
       expect(state.seats[0].team.formation.required).toEqual({ GK: 1, DEF: 3, MID: 5, FWD: 2 });
-      expect(() => applyFormation(state, seatId, '2-2-2', ctx)).toThrow();
+      expect(() => applyFormation(state, seatId, '2-2-2', false, ctx)).toThrow();
       state = openNextLot(state, cards, ctx);
-      expect(() => applyFormation(state, seatId, '4-4-2', ctx)).toThrow();
+      expect(() => applyFormation(state, seatId, '4-4-2', false, ctx)).toThrow();
+    });
+
+    it('locks a formation in on ready, and knows when the whole table has', () => {
+      const ctx = context(13);
+      let state = newMatch(ctx, 2);
+      const [first, second] = state.seats.filter((seat) => !seat.isBot).map((seat) => seat.seatId);
+      state = applyFormation(state, first, '4-4-2', true, ctx);
+      expect(everyoneFormationReady(state)).toBe(false);
+      // Locked: the same shape again is a no-op, another shape is refused.
+      expect(applyFormation(state, first, '4-4-2', true, ctx)).toBe(state);
+      expect(() => applyFormation(state, first, '3-5-2', false, ctx)).toThrow();
+      state = applyFormation(state, second, '4-3-3', false, ctx);
+      expect(everyoneFormationReady(state)).toBe(false);
+      state = applyFormation(state, second, '3-5-2', true, ctx);
+      // The bots in the other seats never hold the table up.
+      expect(everyoneFormationReady(state)).toBe(true);
+      expect(everyoneFormationReady(openNextLot(state, cards, ctx))).toBe(false);
     });
 
     it('buys each seat the eleven its own formation needs, then waits for tactics', () => {
       const ctx = context(12);
       let state = newMatch(ctx);
-      state = applyFormation(state, state.seats[0].seatId, '3-5-2', ctx);
-      state = applyFormation(state, state.seats[1].seatId, '4-4-2', ctx);
+      state = applyFormation(state, state.seats[0].seatId, '3-5-2', false, ctx);
+      state = applyFormation(state, state.seats[1].seatId, '4-4-2', false, ctx);
       for (let steps = 0; state.phase !== 'tactics'; steps++) {
         if (steps > 5000) throw new Error('auction did not finish');
         if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }

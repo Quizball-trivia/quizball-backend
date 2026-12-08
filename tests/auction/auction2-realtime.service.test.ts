@@ -57,7 +57,10 @@ vi.mock('../../src/realtime/realtime-timer-scheduler.js', async (importOriginal)
   const actual = await importOriginal<typeof import('../../src/realtime/realtime-timer-scheduler.js')>();
   return {
     ...actual,
-    scheduleRealtimeTimer: vi.fn(async (kind: string, key: string, dueAt: Date, payload: unknown) => {
+    scheduleRealtimeTimer: vi.fn(async (kind: string, key: string, dueAt: Date, payload: unknown, options?: { onlyIfAbsent?: boolean; onlyIfEarlier?: boolean }) => {
+      const existing = timers.pending.get(`${kind}:${key}`);
+      if (existing && options?.onlyIfAbsent) return;
+      if (existing && options?.onlyIfEarlier && existing.dueAt <= dueAt.getTime()) return;
       timers.pending.set(`${kind}:${key}`, { kind, dueAt: dueAt.getTime(), payload });
     }),
     cancelRealtimeTimer: vi.fn(async (kind: string, key: string) => { timers.pending.delete(`${kind}:${key}`); }),
@@ -387,5 +390,25 @@ describe('auction 2.0 realtime', () => {
     expect(final!.seats.find((seat) => seat.userId === 'u1')!.forfeited).toBeFalsy();
     expect(final!.rankings!.find((r) => r.userId === 'u1')!.forfeited).toBe(false);
     expect(emitted.filter((e) => e.event === 'auction2:finished')).toHaveLength(1);
+  });
+
+  it('never lets a late formation save push the first lot back to the longer wait', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    const key = `auction2_advance:${started.matchId}`;
+    const before = await store.load(started.matchId);
+    const original = timers.pending.get(key)!.dueAt;
+
+    await service.handleAuction2Formation(io, a.socket, { matchId: started.matchId, formation: '4-3-3', ready: true });
+    const shortened = timers.pending.get(key)!.dueAt;
+    expect(shortened).toBeLessThan(original);
+
+    // A save that read the match before the table was ready reaches the scheduler last.
+    await service.scheduleAuction2Timers(before as any);
+    expect(timers.pending.get(key)!.dueAt).toBe(shortened);
   });
 });

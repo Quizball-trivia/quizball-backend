@@ -296,6 +296,8 @@ export interface Auction2MatchState {
   tacticsEndsAt?: string | null;
   /** When the league started playing on every screen; the replay is timed from here. */
   tournamentStartedAt?: string | null;
+  /** The change window has closed and the rest of the tournament has been played with the tactics chosen in it. */
+  tournamentRevised?: boolean;
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;

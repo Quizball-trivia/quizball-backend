@@ -142,7 +142,9 @@ describe('auction 2.0 match story', () => {
 
   it('adds the shootout to the timetable only when there is one', () => {
     const t = AUCTION2_TOURNAMENT_TIMELINE;
-    expect(auction2TournamentDurationMs(3)).toBe(t.introMs + 3 * (t.matchdayMs + t.tableMs) + t.finalMs + t.awardsMs);
+    expect(auction2TournamentDurationMs(3)).toBe(t.introMs + 3 * (t.matchdayMs + t.tableMs) + t.changeMs + t.finalMs + t.awardsMs);
+    // A league of one matchday has nothing left to change tactics for.
+    expect(auction2TournamentDurationMs(1)).toBe(t.introMs + t.matchdayMs + t.tableMs + t.finalMs + t.awardsMs);
     expect(auction2TournamentDurationMs(3, true) - auction2TournamentDurationMs(3)).toBe(t.shootoutMs);
   });
 });

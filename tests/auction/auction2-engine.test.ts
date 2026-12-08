@@ -10,6 +10,7 @@ import {
   AUCTION2_SEAT_COUNT,
   AUCTION2_SQUAD_SIZE,
   AUCTION2_STARTING_BUDGET,
+  auction2ChangeWindowMs,
 } from '../../src/modules/auction/v2/auction2.constants.js';
 import {
   applyBid,
@@ -22,6 +23,8 @@ import {
   everyoneFormationReady,
   applyTactic,
   beginTournament,
+  changeWindowOpen,
+  reviseTournament,
   openNextLotOrFinish as openNextLot,
 } from '../../src/modules/auction/v2/auction2.engine.js';
 import { assignedPriceFor, listPriceFor, maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
@@ -435,6 +438,46 @@ describe('auction 2.0 engine', () => {
       expect(state.phase).toBe('tournament');
       expect(state.seats[0].tactic).toBe('aggressive');
       expect(state.seats[1].tactic).toBe('balanced');
+    });
+
+    it('lets a manager change his tactic after the first matchday; the matchday already played stands', () => {
+      const ctx = context(17);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      state = beginTournament(state, ctx);
+      const started = Date.parse(state.tournamentStartedAt!);
+      const { opensMs, closesMs } = auction2ChangeWindowMs();
+      const at = (ms: number): AuctionEngineContext => ({ ...ctx, now: () => new Date(started + ms) });
+      const [a] = state.seats.map((seat) => seat.seatId);
+      const before = state.tournament!;
+
+      // Not during the opening matchday.
+      expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs - 1000))).toThrow();
+
+      // In the window the pick is kept aside: nothing the others can see changes yet.
+      state = applyTactic(state, a, 'aggressive', true, at(opensMs + 1000));
+      state = applyTactic(state, a, 'counter', true, at(opensMs + 2000));
+      expect(state.seats[0].tactic).toBe('balanced');
+      expect(state.seats[0].nextTactic).toBe('counter');
+      expect(state.tournament).toEqual(before);
+
+      state = reviseTournament(state, at(closesMs));
+      expect(state.tournamentRevised).toBe(true);
+      expect(state.seats[0].tactic).toBe('counter');
+      expect(state.seats[0].nextTactic).toBeUndefined();
+      expect(state.tournament!.league).toHaveLength(12);
+      expect(state.tournament!.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      expect(state.tournament!.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
+
+      // Once: the window does not reopen and a second revision changes nothing.
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs + 3000))).toThrow();
+      expect(reviseTournament(state, at(closesMs + 10))).toBe(state);
     });
   });
 });

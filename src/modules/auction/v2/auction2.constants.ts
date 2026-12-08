@@ -64,6 +64,10 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
   matchdayMs: 40_000,
   /** The league table after each matchday. */
   tableMs: 7_000,
+  /** After this matchday's table the managers may change their tactic for the rest of the tournament. */
+  changeAfterMatchday: 1,
+  /** How long that window stays open. */
+  changeMs: 25_000,
   /** The final. */
   finalMs: 60_000,
   /** Added only when the final goes to penalties. */
@@ -75,8 +79,15 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
 /** Start of the replay to the end of the awards. */
 export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false): number {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
-  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + t.finalMs
+  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + (leagueMatchdays > t.changeAfterMatchday ? t.changeMs : 0) + t.finalMs
     + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs;
+}
+
+/** When the change window opens and closes, in milliseconds after the replay started. */
+export function auction2ChangeWindowMs(): { opensMs: number; closesMs: number } {
+  const t = AUCTION2_TOURNAMENT_TIMELINE;
+  const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * t.changeAfterMatchday;
+  return { opensMs, closesMs: opensMs + t.changeMs };
 }
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */

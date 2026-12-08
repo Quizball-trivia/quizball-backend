@@ -120,6 +120,8 @@ export interface AuctionPlayer {
   tactic?: AuctionTactic;
   /** Auction 2.0: the manager has confirmed his tactic. */
   tacticReady?: boolean;
+  /** Auction 2.0: the tactic picked in the mid-league change window; it takes effect when the window closes. */
+  nextTactic?: AuctionTactic;
   /** Auction 2.0: the formation is locked in; the first lot opens early once every manager's is. */
   formationReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */

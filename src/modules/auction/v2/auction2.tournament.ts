@@ -365,7 +365,11 @@ function buildTable(
   return sorted.map((row, index) => ({ ...row, position: index + 1 }));
 }
 
-export function playTournament(seats: readonly AuctionPlayer[], seed: string): Auction2Tournament {
+/**
+ * `kept`: league fixtures already shown on screen (the matchdays before the change window). They stand as they
+ * were played; only the matchdays after them, and the final, are played with the squads as they are now.
+ */
+export function playTournament(seats: readonly AuctionPlayer[], seed: string, kept: readonly Auction2Fixture[] = []): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const teams = seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
@@ -386,7 +390,8 @@ export function playTournament(seats: readonly AuctionPlayer[], seed: string): A
   const hot = new Set<string>();
   const league: Auction2Fixture[] = [];
   calendar.forEach((games, round) => {
-    const played = games.map(([homeId, awayId], index) => {
+    const stood = kept.filter((fixture) => fixture.stage === 'league' && fixture.matchday === round + 1);
+    const played = stood.length === games.length ? stood : games.map(([homeId, awayId], index) => {
       const first = league.find((fixture) => fixture.homeSeatId === awayId && fixture.awaySeatId === homeId);
       return playFixture({
         seed,

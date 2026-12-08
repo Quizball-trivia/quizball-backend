@@ -30,6 +30,8 @@ import {
   AUCTION2_TACTICS_MS,
   AUCTION2_SEAT_COUNT,
   AUCTION2_STARTING_BUDGET,
+  AUCTION2_TOURNAMENT_TIMELINE,
+  auction2ChangeWindowMs,
 } from './auction2.constants.js';
 import {
   assignedPriceFor,
@@ -441,10 +443,14 @@ export function applyTactic(
   contextInput?: AuctionEngineContext
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
-  if (state.phase !== 'tactics') throw new AuctionInvalidActionError('Tactics are closed');
   if (!AUCTION2_TACTICS.includes(tactic)) throw new AuctionInvalidActionError('Unknown tactic');
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
+  // The change window: the pick is kept aside, unseen by the others, and takes effect when the window closes.
+  if (changeWindowOpen(state, context.now().getTime())) {
+    return touch({ ...state, seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, nextTactic: tactic } : entry)) }, context);
+  }
+  if (state.phase !== 'tactics') throw new AuctionInvalidActionError('Tactics are closed');
   if (seat.tacticReady) throw new AuctionInvalidActionError('Your tactic is already locked in');
   const seats = state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, tactic, tacticReady: ready } : entry));
   const next = { ...state, seats };
@@ -458,6 +464,42 @@ export function beginTournament(
 ): Auction2MatchState {
   if (state.phase !== 'tactics') return state;
   return startTournament(state, resolveAuctionContext(contextInput));
+}
+
+/** The mid-league window in which a manager may change his tactic. */
+export function changeWindowOpen(state: Auction2MatchState, nowMs: number): boolean {
+  if (state.phase !== 'tournament' || state.tournamentRevised || !state.tournamentStartedAt) return false;
+  const started = Date.parse(state.tournamentStartedAt);
+  const { opensMs, closesMs } = auction2ChangeWindowMs();
+  return nowMs >= started + opensMs && nowMs < started + closesMs;
+}
+
+/**
+ * The change window has closed: the matchdays already shown stand, the rest of the league and the final are
+ * played again with the tactics the managers chose. A bot that lost its opening match tries something else.
+ */
+export function reviseTournament(
+  state: Auction2MatchState,
+  contextInput?: AuctionEngineContext
+): Auction2MatchState {
+  const context = resolveAuctionContext(contextInput);
+  if (state.phase !== 'tournament' || !state.tournament || state.tournamentRevised) return state;
+  const shown = state.tournament.league.filter((fixture) => fixture.matchday <= AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday);
+  const lost = new Set(shown.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
+  const seats = state.seats.map((seat, index): AuctionPlayer => {
+    const { nextTactic, ...rest } = seat;
+    if (seat.isBot && lost.has(seat.seatId)) {
+      const others = AUCTION2_TACTICS.filter((tactic) => tactic !== (seat.tactic ?? 'balanced'));
+      return { ...rest, tactic: others[Math.floor(seededUnit(`${state.matchId}|retactic|${index}`) * others.length)] };
+    }
+    return nextTactic ? { ...rest, tactic: nextTactic } : rest;
+  });
+  return touch({
+    ...state,
+    seats,
+    tournament: playTournament(seats, state.matchId, shown),
+    tournamentRevised: true,
+  }, context);
 }
 
 /** The tournament has been shown: close the match with the final ranking. */

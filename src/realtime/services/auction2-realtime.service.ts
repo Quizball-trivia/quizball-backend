@@ -22,6 +22,8 @@ import {
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
   auction2TournamentDurationMs,
+  auction2ChangeWindowMs,
+  AUCTION2_TOURNAMENT_TIMELINE,
 } from '../../modules/auction/v2/auction2.constants.js';
 import {
   applyBid,
@@ -29,6 +31,7 @@ import {
   everyoneFormationReady,
   applyTactic,
   beginTournament,
+  reviseTournament,
   applyClockExpiry,
   applyForfeit,
   applyOut,
@@ -158,6 +161,12 @@ function emitError(socket: QuizballSocket, error: unknown): void {
   socket.emit('auction2:error', { code: 'auction2_action_failed', message: 'Auction action failed' });
 }
 
+/** The league has more than the opening matchday and the change window has not been closed yet. */
+const revisionDue = (state: Auction2MatchState): boolean => (
+  !state.tournamentRevised && new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size > AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday
+);
+const changeWindowEndMs = (): number => (FAST ? 60 : auction2ChangeWindowMs().closesMs);
+
 /** What the table should be told after a transition, read off the state it produced. */
 function eventAfter(
   before: Auction2MatchState,
@@ -237,7 +246,8 @@ export async function scheduleAuction2Timers(
       await advanceAt(tacticsEndAtMs(state));
       return;
     case 'tournament':
-      await advanceAt(Date.parse(state.tournamentStartedAt ?? state.updatedAt) + tournamentMs(state));
+      // First to the end of the change window, where the rest of the league is played; then to the end of the replay.
+      await advanceAt(Date.parse(state.tournamentStartedAt ?? state.updatedAt) + (revisionDue(state) ? changeWindowEndMs() : tournamentMs(state)));
       return;
     case 'finished':
       return;
@@ -338,7 +348,12 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
       return saveAuction2(beginTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
     if (current.phase === 'tournament') {
-      const dueAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt) + tournamentMs(current);
+      const startedAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt);
+      if (revisionDue(current)) {
+        if (nowMs + slack < startedAt + changeWindowEndMs()) return skipAuction2({ kind: 'early' as const, state: current });
+        return saveAuction2(reviseTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+      }
+      const dueAt = startedAt + tournamentMs(current);
       if (nowMs + slack < dueAt) return skipAuction2({ kind: 'early' as const, state: current });
       return saveAuction2(finishAuction2Match(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
@@ -625,7 +640,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
+    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {

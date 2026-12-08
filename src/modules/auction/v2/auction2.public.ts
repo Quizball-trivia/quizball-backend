@@ -131,6 +131,8 @@ export interface PublicAuction2MatchState {
   tacticsEndsAt: string | null;
   tournament: Auction2Tournament | null;
   tournamentStartedAt: string | null;
+  /** The mid-league change window has closed: what the tournament holds now is final. */
+  tournamentRevised: boolean;
   tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE;
   rankings: PublicAuction2Ranking[] | null;
   createdAt: string;
@@ -269,6 +271,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,
     tournament: state.tournament,
     tournamentStartedAt: state.tournamentStartedAt ?? null,
+    tournamentRevised: Boolean(state.tournamentRevised),
     tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({

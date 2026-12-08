@@ -187,8 +187,9 @@ function academyFootballer(position: PositionGroup, context: ResolvedAuctionEngi
 
 /**
  * Settle the lot on screen (if any) and open the next one, or start the
- * tournament when every squad is full. The position is drawn at random from
- * the ones somebody still needs — there is no fixed GK→DEF→MID→FWD order.
+ * tournament when every squad is full. The table buys a line at a time:
+ * goalkeepers until every manager has his, then defenders, midfielders and
+ * forwards. Which player of that line comes up is still a draw.
  */
 export function openNextLotOrFinish(
   state: Auction2MatchState,
@@ -217,7 +218,7 @@ export function openNextLotOrFinish(
   if (active.length === 0) return startTactics(next, context);
 
   const positions = POSITION_GROUPS.filter((position) => active.some((seat) => needsPosition(seat, position)));
-  const position = positions[Math.floor(context.random() * positions.length)];
+  const position = positions[0];
   const needers = active.filter((seat) => needsPosition(seat, position));
   const options = availableCards(next, cards, position);
   const now = context.nowIso();

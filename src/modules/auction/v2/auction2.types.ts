@@ -66,6 +66,8 @@ export interface Auction2Goal {
   assistName?: string | null;
   /** The goal went to a video review and stood. */
   var?: boolean;
+  /** What the review looked at before letting it stand. */
+  reason?: 'offside' | 'handball' | 'foul';
   /** A goalkeeper who came up for a last-minute corner and scored. */
   keeperUp?: boolean;
   /** Minutes into added time, when `minute` is 45 or 90. */

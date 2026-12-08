@@ -50,6 +50,25 @@ describe('auction 2.0 match story', () => {
     }
   });
 
+  it('only reviews what a referee would: open-play goals, and never an offside from a corner', () => {
+    let reviewed = 0;
+    for (const seed of SEEDS) {
+      for (const fixture of fixturesOf(seed)) {
+        for (const event of fixture.events!) {
+          if (event.type === 'goal' && event.var) {
+            reviewed++;
+            expect(['open_play', 'long_shot']).toContain(event.how);
+            expect(event.reason).toBeDefined();
+            if (event.how === 'long_shot' || event.style === 'solo') expect(event.reason).not.toBe('offside');
+          }
+          if (event.type === 'disallowed' && event.how === 'corner') expect(event.reason).not.toBe('offside');
+          if (event.type === 'disallowed') expect(['open_play', 'corner']).toContain(event.how);
+        }
+      }
+    }
+    expect(reviewed).toBeGreaterThan(0);
+  });
+
   it('keeps the stats sheet consistent with the match', () => {
     for (const seed of SEEDS) {
       for (const fixture of fixturesOf(seed)) {

@@ -113,7 +113,7 @@ describe('auction 2.0 engine', () => {
     expect(maxBidFor(state.seats[0])).toBe(AUCTION2_STARTING_BUDGET - 10 * AUCTION2_MIN_PLAYER_COST);
   });
 
-  it('draws positions in a mixed order, not GK→DEF→MID→FWD', () => {
+  it('puts the lots up a line at a time: goalkeepers, then defenders, midfielders, forwards', () => {
     const ctx = context(7);
     const cards = pool(40);
     let state = newMatch(ctx);
@@ -125,7 +125,9 @@ describe('auction 2.0 engine', () => {
       state = applyClockExpiry(state, ctx);
     }
     expect(new Set(order).size).toBeGreaterThan(1);
-    expect(order).not.toEqual([...order].sort((a, b) => POSITION_GROUPS.indexOf(a) - POSITION_GROUPS.indexOf(b)));
+    expect(order).toEqual([...order].sort((a, b) => POSITION_GROUPS.indexOf(a) - POSITION_GROUPS.indexOf(b)));
+    // Nobody is offered a defender while a manager is still without a goalkeeper.
+    expect(order.slice(0, 2)).toEqual(['GK', 'GK']);
   });
 
   it('resets the clock on every bid and sells to the leader when it runs out', () => {

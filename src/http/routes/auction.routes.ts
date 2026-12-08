@@ -7,6 +7,8 @@ import {
   auctionUserRankQuerySchema,
 } from '../../modules/auction/auction-leaderboard.schemas.js';
 
+import { auction2ContentRepo } from '../../modules/auction/v2/auction2-content.repo.js';
+
 const router = Router();
 
 /**
@@ -20,6 +22,20 @@ router.get(
   validate({ query: auctionLeaderboardQuerySchema }),
   auctionLeaderboardController.getLeaderboard
 );
+
+/**
+ * GET /api/v1/auction/photo-credits
+ * Who took each footballer's picture and under which licence. Public: the
+ * licences ask for the credit to be shown to anyone who sees the picture.
+ */
+router.get('/photo-credits', async (_req, res, next) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=3600');
+    res.json({ credits: await auction2ContentRepo.listPhotoCredits() });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.use(authMiddleware);
 

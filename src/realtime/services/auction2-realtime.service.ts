@@ -613,7 +613,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady) },
+    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state).catch((error) => {

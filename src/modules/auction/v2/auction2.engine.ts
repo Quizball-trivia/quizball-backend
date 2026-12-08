@@ -745,6 +745,11 @@ function addMs(date: Date, ms: number): string {
   return new Date(date.getTime() + ms).toISOString();
 }
 
+/** A manager walked away from the league replay. Nothing about the match changes; he is just no longer indexed to it. */
+export function markLeftReplay(state: Auction2MatchState, seatId: string, contextInput?: AuctionEngineContext): Auction2MatchState {
+  return touch({ ...state, seats: state.seats.map((seat) => (seat.seatId === seatId ? { ...seat, leftReplay: true } : seat)) }, resolveAuctionContext(contextInput));
+}
+
 function touch(state: Auction2MatchState, context: ResolvedAuctionEngineContext): Auction2MatchState {
   return { ...state, updatedAt: context.nowIso() };
 }

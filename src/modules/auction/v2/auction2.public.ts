@@ -11,6 +11,7 @@ import {
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
 import { maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
+  Auction2Fixture,
   Auction2LotResolution,
   Auction2LotState,
   Auction2MatchCategory,
@@ -250,6 +251,36 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
   };
 }
 
+/**
+ * While the team talk is still to come, the rest of the league has only been
+ * played provisionally: it is replayed with the new tactics when the talk
+ * closes. Until then nobody is shown a result past the talk, or a manager could
+ * read his future from the wire before choosing. The fixtures stay in place,
+ * scoreless, so the client's timetable does not move.
+ */
+function publicTournament(state: Auction2MatchState): Auction2Tournament | null {
+  const tournament = state.tournament;
+  if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  const cut = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday;
+  if (!tournament.league.some((fixture) => fixture.matchday > cut)) return tournament;
+  const blank = (fixture: Auction2Fixture): Auction2Fixture => ({
+    fixtureId: fixture.fixtureId, stage: fixture.stage, matchday: fixture.matchday,
+    homeSeatId: fixture.homeSeatId, awaySeatId: fixture.awaySeatId,
+    homeGoals: 0, awayGoals: 0, goals: [], penalties: null, winnerSeatId: null, events: [],
+  });
+  return {
+    seed: tournament.seed,
+    teams: tournament.teams,
+    league: tournament.league.map((fixture) => (fixture.matchday > cut ? blank(fixture) : fixture)),
+    // The rows stay (the client builds its table on them), in seat order and empty: the final standings are a result too.
+    table: state.seats.map((seat, index) => ({
+      seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
+    })),
+    final: blank(tournament.final),
+    championSeatId: '',
+  };
+}
+
 export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuction2MatchState {
   // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
   const hideBotIds = state.origin === 'practice';
@@ -277,7 +308,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       ), 0), 0),
     firstLotAt: state.firstLotAt ?? null,
     tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,
-    tournament: state.tournament,
+    tournament: publicTournament(state),
     tournamentStartedAt: state.tournamentStartedAt ?? null,
     tournamentRevised: Boolean(state.tournamentRevised),
     tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,

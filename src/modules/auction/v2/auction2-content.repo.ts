@@ -272,7 +272,7 @@ export const auction2ContentRepo = {
     }, null);
   },
 
-  /** Every footballer of a pack who can be shown (has a photo), with both of his ratings. */
+  /** Every footballer of a pack, with both of his ratings and the picture we are free to show. */
   async listPackCards(packId: string): Promise<Auction2PackCardRow[]> {
     return ifPacksExist(async () => {
       const rows = await sql<{
@@ -284,7 +284,7 @@ export const auction2ContentRepo = {
                fp.auction_prime_rating AS prime, fp.auction_rating AS today, c.today_card
         FROM auction_pack_cards c
         JOIN football_players fp ON fp.id = c.football_player_id
-        WHERE c.pack_id = ${packId} AND fp.image_url IS NOT NULL
+        WHERE c.pack_id = ${packId}
       `;
       const positions = await listPackPositions(packId);
       const photos = await listPackPhotos(packId);

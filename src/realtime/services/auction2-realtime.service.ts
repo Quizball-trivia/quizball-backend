@@ -31,6 +31,7 @@ import {
   everyoneFormationReady,
   applyTactic,
   beginTournament,
+  markLeftReplay,
   reviseTournament,
   applyClockExpiry,
   applyForfeit,
@@ -715,7 +716,12 @@ export async function forfeitAuction2Seat(
       if (stillGone && !(await stillGone())) return skipAuction2(null);
       // The squad is built and the league is only being shown: walking away
       // from the replay is not quitting the match, and costs nothing.
-      if (current.phase === 'tournament') return skipAuction2('watching_only' as const);
+      if (current.phase === 'tournament') {
+        // A disconnect changes nothing. Leaving on purpose is recorded, so that the saves still to come
+        // (the team talk, the revised league) do not point him back to a match he has left.
+        if (reason === 'disconnect' || seat.leftReplay) return skipAuction2('watching_only' as const);
+        return saveAuction2(markLeftReplay(current, seat.seatId, context), () => 'watching_only' as const);
+      }
       // A manager who leaves while the others are ready is no longer anyone to wait for.
       return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context), context.now().getTime()), (saved) => ({
         before: current, saved, seatId: seat.seatId,

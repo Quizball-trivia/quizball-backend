@@ -24,11 +24,13 @@ import {
   applyTactic,
   beginTournament,
   changeWindowOpen,
+  markLeftReplay,
   reviseTournament,
   openNextLotOrFinish as openNextLot,
 } from '../../src/modules/auction/v2/auction2.engine.js';
 import { assignedPriceFor, listPriceFor, maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
+import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 
 const M = 1_000_000;
 
@@ -467,8 +469,24 @@ describe('auction 2.0 engine', () => {
       expect(state.seats[0].nextTactic).toBe('counter');
       expect(state.tournament).toEqual(before);
 
+      // Until the talk closes nobody is told a result past it: the later fixtures go out scoreless.
+      const shown = toPublicAuction2MatchState(state).tournament!;
+      expect(shown.league).toHaveLength(before.league.length);
+      expect(shown.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      for (const fixture of [...shown.league.filter((entry) => entry.matchday > 1), shown.final]) {
+        expect(fixture.goals).toEqual([]);
+        expect(fixture.events).toEqual([]);
+        expect(fixture.winnerSeatId).toBeNull();
+        expect(fixture.players).toBeUndefined();
+      }
+      expect(shown.championSeatId).toBe('');
+      expect(shown.awards).toBeUndefined();
+      expect(shown.table.every((row) => row.points === 0)).toBe(true);
+
       state = reviseTournament(state, at(closesMs));
       expect(state.tournamentRevised).toBe(true);
+      expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
+      expect(markLeftReplay(state, a, at(closesMs)).seats[0].leftReplay).toBe(true);
       expect(state.seats[0].tactic).toBe('counter');
       expect(state.seats[0].nextTactic).toBeUndefined();
       expect(state.tournament!.league).toHaveLength(12);

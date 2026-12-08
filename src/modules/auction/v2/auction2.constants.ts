@@ -81,6 +81,8 @@ export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPen
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;
+/** Once every manager has locked a formation in, the first lot opens this soon instead of waiting the clock out. */
+export const AUCTION2_FORMATION_READY_LEAD_MS = 1_500;
 
 /** Between the last lot and the league: the time to choose a tactic. Ends early once every manager is ready. */
 export const AUCTION2_TACTICS_MS = 45_000;

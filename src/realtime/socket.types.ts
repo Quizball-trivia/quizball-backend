@@ -1171,6 +1171,7 @@ export interface Auction2MatchRefPayload {
 export interface Auction2FormationPayload {
   matchId: string;
   formation: '4-3-3' | '4-4-2' | '3-5-2';
+  ready?: boolean;
 }
 
 export interface Auction2TacticPayload {

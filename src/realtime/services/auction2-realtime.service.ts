@@ -18,6 +18,7 @@ import {
   AUCTION2_BID_CLOCK_MS,
   AUCTION2_FIRST_LOT_DELAY_MS,
   AUCTION2_FORMATION_PICK_MS,
+  AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
   auction2TournamentDurationMs,
@@ -25,6 +26,7 @@ import {
 import {
   applyBid,
   applyFormation,
+  everyoneFormationReady,
   applyTactic,
   beginTournament,
   applyClockExpiry,
@@ -97,6 +99,7 @@ const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
+const FORMATION_READY_LEAD_MS = FAST ? 0 : AUCTION2_FORMATION_READY_LEAD_MS;
 const BOT_TIMING = FAST ? { minDelayMs: 40, maxDelayMs: 160 } : AUCTION2_BOT_TIMING;
 /** A bot never plans a bid inside the last moments of the clock: it must land before the deadline. */
 const BOT_CLOCK_MARGIN_MS = FAST ? 120 : 900;
@@ -508,6 +511,18 @@ function requireSeat(state: Auction2MatchState, userId: string) {
   return seat;
 }
 
+/**
+ * Everyone has locked a formation in: the first lot comes forward. Never to
+ * before the formation screen itself has opened, so the pre-match sequence
+ * still plays in full, and only on the "ready" that completes the table.
+ */
+function openFirstLotEarly(before: Auction2MatchState, picked: Auction2MatchState, nowMs: number): Auction2MatchState {
+  if (everyoneFormationReady(before) || !everyoneFormationReady(picked)) return picked;
+  const dueAt = firstLotAtMs(picked);
+  const earlyAt = Math.max(nowMs, dueAt - FORMATION_PICK_MS) + FORMATION_READY_LEAD_MS;
+  return earlyAt < dueAt ? { ...picked, firstLotAt: new Date(earlyAt).toISOString() } : picked;
+}
+
 export async function handleAuction2Formation(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -518,7 +533,8 @@ export async function handleAuction2Formation(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyFormation(current, seat.seatId, input.formation, context), (saved) => ({ before: current, saved }));
+      const picked = applyFormation(current, seat.seatId, input.formation, input.ready ?? false, context);
+      return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },

@@ -117,6 +117,8 @@ export interface AuctionPlayer {
   tactic?: AuctionTactic;
   /** Auction 2.0: the manager has confirmed his tactic. */
   tacticReady?: boolean;
+  /** Auction 2.0: the formation is locked in; the first lot opens early once every manager's is. */
+  formationReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */
   isGuest?: boolean;
   /**

@@ -406,6 +406,7 @@ export function applyFormation(
   state: Auction2MatchState,
   seatId: string,
   formation: FormationName,
+  ready: boolean,
   contextInput?: AuctionEngineContext
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
@@ -414,11 +415,21 @@ export function applyFormation(
   if (!shape) throw new AuctionInvalidActionError('Unknown formation');
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
+  if (seat.formationReady) {
+    // A second "ready" for the same shape (a reconnect, a double tap) changes nothing.
+    if (seat.team.formation.name === formation) return state;
+    throw new AuctionInvalidActionError('Your formation is already locked in');
+  }
   return touch({
     ...state,
-    seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, team: createEmptyTeam(shape) } : entry)),
+    seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, team: createEmptyTeam(shape), formationReady: ready } : entry)),
   }, context);
 }
+
+/** Every manager still at the table has locked his formation in: nothing is left to wait for before the first lot. */
+export const everyoneFormationReady = (state: Auction2MatchState): boolean => (
+  state.phase === 'created' && state.seats.every((seat) => seat.isBot || seat.forfeited || seat.formationReady)
+);
 
 /** Between the auction and the league: a manager sets his tactic. The league starts once every manager is ready. */
 export function applyTactic(

@@ -71,22 +71,24 @@ export function packRatingOf(row: RatedRow, basis: Auction2RatingBasis): number 
   return packCardsOf(row, basis)[0]?.rating ?? null;
 }
 
+/** A stable unsigned 32-bit draw from text: FNV-1a, then mixed so texts that differ only in their last characters do not land together. */
+function seededHash(text: string): number {
+  let hash = 2166136261;
+  for (const char of text) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b);
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35);
+  hash ^= hash >>> 16;
+  return hash >>> 0;
+}
+
 /**
  * Chooses between a player's two cards for one match: the same answer every time
  * the match asks, so the pool can be rebuilt between lots.
  */
 export function primeCardPicker(matchId: string): (footballPlayerId: string) => boolean {
-  return (footballPlayerId) => {
-    let hash = 2166136261;
-    for (const char of `${matchId}|${footballPlayerId}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    // Mix the bits: ids that differ only in their last characters must not all get the same answer.
-    hash ^= hash >>> 16;
-    hash = Math.imul(hash, 0x85ebca6b);
-    hash ^= hash >>> 13;
-    hash = Math.imul(hash, 0xc2b2ae35);
-    hash ^= hash >>> 16;
-    return (hash & 1) === 1;
-  };
+  return (footballPlayerId) => (seededHash(`${matchId}|${footballPlayerId}`) & 1) === 1;
 }
 
 export function buildPackPool(
@@ -174,4 +176,82 @@ export function packTiers(pool: Auction2CardPool): Map<string, Auction2PackTier>
     }
   }
   return tiers;
+}
+
+/**
+ * The match deck: the cards of a pack one match can put up. A pack is a few
+ * hundred names; a match sells 44 of them. Drawn blind from the whole pack, a
+ * match is as rich as the pack happens to be. So a match is dealt a deck of a
+ * fixed shape instead: a few superstars, more stars, and mostly good and squad
+ * players, at every position. What is scarce is then the same in every match
+ * and in every pack, and a pack can grow without watering its stars down.
+ *
+ * The bands are absolute ratings (one scale for every player in every pack);
+ * the shares are what the 44 cards sold should hold: 4 superstars, 8 stars,
+ * 14 good players, 18 squad players.
+ */
+export const AUCTION2_DECK_BANDS = [
+  { band: 'superstar', from: 93, share: 4 / 44 },
+  { band: 'star', from: 89, share: 8 / 44 },
+  { band: 'good', from: 84, share: 14 / 44 },
+  { band: 'squad', from: 0, share: 18 / 44 },
+] as const;
+export type Auction2DeckBand = (typeof AUCTION2_DECK_BANDS)[number]['band'];
+
+/**
+ * Cards dealt per position: the most four squads can need (4 keepers, 16
+ * defenders, 20 midfielders, 12 forwards) and about a quarter more, so the
+ * table can pass on a player and the last buyer still has someone to sign.
+ */
+export const AUCTION2_DECK_SIZE: Record<PositionGroup, number> = { GK: 6, DEF: 20, MID: 24, FWD: 15 };
+
+export function deckBandOf(rating: number | null | undefined): Auction2DeckBand {
+  return AUCTION2_DECK_BANDS.find((entry) => (rating ?? 0) >= entry.from)!.band;
+}
+
+/** How many cards of each band a deck of this size holds: the shares, rounded so they add up (largest remainder first). */
+export function deckQuota(size: number): Record<Auction2DeckBand, number> {
+  const exact = AUCTION2_DECK_BANDS.map((entry) => ({ band: entry.band, want: size * entry.share }));
+  const quota = Object.fromEntries(exact.map((entry) => [entry.band, Math.floor(entry.want)])) as Record<Auction2DeckBand, number>;
+  let left = size - exact.reduce((sum, entry) => sum + Math.floor(entry.want), 0);
+  for (const entry of [...exact].sort((a, b) => (b.want % 1) - (a.want % 1))) {
+    if (left <= 0) break;
+    quota[entry.band]++;
+    left--;
+  }
+  return quota;
+}
+
+/**
+ * Deals one match's deck from its pool. The same match always gets the same
+ * deck, so the pool can be rebuilt between lots. A band the pack is short of
+ * at a position is made up from the band below, and only when there is
+ * nothing below from the cards above.
+ */
+export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction2CardPool {
+  const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  for (const position of POSITION_GROUPS) {
+    // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
+    const cards = [...(pool[position] ?? [])]
+      .map((card) => ({ card, draw: seededHash(`${matchId}|deck|${card.id}`) }))
+      .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
+      .map((entry) => entry.card);
+    const size = Math.min(AUCTION2_DECK_SIZE[position], cards.length);
+    const quota = deckQuota(size);
+    const dealt = new Set<AuctionFootballer>();
+    let owed = 0;
+    for (const { band } of AUCTION2_DECK_BANDS) {
+      const want = quota[band] + owed;
+      const taken = cards.filter((card) => deckBandOf(card.rating) === band).slice(0, want);
+      for (const card of taken) dealt.add(card);
+      owed = want - taken.length;
+    }
+    // Still short: the pack has too few lower cards here. The best of what is left would tilt the match, so it is the draw that decides.
+    for (const card of cards) {
+      if (dealt.size >= size) break;
+      dealt.add(card);
+    }
+    deck[position] = cards.filter((card) => dealt.has(card));
+  }
+  return { ...pool, ...deck };
 }

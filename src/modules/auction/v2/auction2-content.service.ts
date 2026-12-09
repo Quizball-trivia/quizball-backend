@@ -9,7 +9,7 @@ import {
   type Auction2Category,
   type Auction2PoolCounts,
 } from './auction2.categories.js';
-import { buildPackPool, isPackPlayable, primeCardPicker, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
+import { buildMatchDeck, buildPackPool, isPackPlayable, primeCardPicker, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
 import type { Auction2CardPool } from './auction2.types.js';
 
 /**
@@ -51,9 +51,9 @@ async function loadPackPool(pack: Auction2Pack): Promise<PackContent> {
   return { category: { id: pack.id, slug: pack.slug, title: pack.title }, pool, counts: poolCounts(pool), pack, rows };
 }
 
-/** The pack as one match plays it: a player with two cards shows the one this match drew. */
+/** The pack as one match plays it: a player with two cards shows the one this match drew, and the match is dealt its own deck from them. */
 function poolForMatch(content: PackContent, matchId: string | null | undefined) {
-  return matchId ? buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)) : content.pool;
+  return matchId ? buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId) : content.pool;
 }
 
 function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {

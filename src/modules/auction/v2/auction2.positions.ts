@@ -47,6 +47,11 @@ const LINE_POSITIONS: Record<PositionGroup, readonly Auction2Position[]> = {
   FWD: ['ST', 'LW', 'RW', 'LM', 'RM'],
 };
 
+/** Is this a position of the line? A winger belongs to the midfield and to the attack. */
+export function positionInLine(position: Auction2Position, line: PositionGroup): boolean {
+  return LINE_POSITIONS[line].includes(position);
+}
+
 export function isAuction2Position(value: unknown): value is Auction2Position {
   return typeof value === 'string' && (AUCTION2_POSITIONS as readonly string[]).includes(value);
 }

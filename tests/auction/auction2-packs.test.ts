@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  AUCTION2_PACK_MINIMUM, buildPackPool, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
+  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
   type Auction2PackCardRow,
 } from '../../src/modules/auction/v2/auction2.packs.js';
 
@@ -87,5 +87,74 @@ describe('auction 2.0 packs', () => {
     const count = (tier: string) => defenders.filter((entry) => entry === tier).length;
     // 28 defenders at 13 / 27 / 37 / 23 %.
     expect([count('elite'), count('good'), count('normal'), count('weak')]).toEqual([4, 7, 11, 6]);
+  });
+
+  describe('match deck', () => {
+    /** A pack with plenty of every band at every position: ratings 70 to 97, five cards at each. */
+    const deepPool = () => buildPackPool(
+      (['GK', 'DEF', 'MID', 'FWD'] as const).flatMap((position) => (
+        Array.from({ length: 140 }, (_, i) => row(`${position}-${i}`, position, 70 + (i % 28)))
+      )),
+      'prime'
+    );
+    const bands = (cards: readonly { rating?: number | null }[]) => {
+      const count = { superstar: 0, star: 0, good: 0, squad: 0 };
+      for (const card of cards) count[deckBandOf(card.rating)]++;
+      return count;
+    };
+
+    it('splits a deck into bands that add up to its size', () => {
+      expect(deckQuota(6)).toEqual({ superstar: 1, star: 1, good: 2, squad: 2 });
+      expect(deckQuota(20)).toEqual({ superstar: 2, star: 4, good: 6, squad: 8 });
+      expect(deckQuota(24)).toEqual({ superstar: 2, star: 4, good: 8, squad: 10 });
+      expect(deckQuota(15)).toEqual({ superstar: 1, star: 3, good: 5, squad: 6 });
+      for (let size = 0; size <= 40; size++) {
+        expect(Object.values(deckQuota(size)).reduce((sum, n) => sum + n, 0)).toBe(size);
+      }
+    });
+
+    it('deals every match the same shape, whatever the draw', () => {
+      const pool = deepPool();
+      for (const matchId of ['match-a', 'match-b', 'match-c']) {
+        const deck = buildMatchDeck(pool, matchId);
+        for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+          expect(deck[position]).toHaveLength(AUCTION2_DECK_SIZE[position]);
+          expect(bands(deck[position]!)).toEqual(deckQuota(AUCTION2_DECK_SIZE[position]));
+        }
+      }
+    });
+
+    it('deals the same deck every time one match asks, and different players to different matches', () => {
+      const pool = deepPool();
+      const ids = (matchId: string) => buildMatchDeck(pool, matchId).MID!.map((card) => card.id);
+      expect(ids('match-a')).toEqual(ids('match-a'));
+      // Listing the pack in another order changes nothing.
+      const reversed = { ...pool, MID: [...pool.MID!].reverse() };
+      expect([...buildMatchDeck(reversed, 'match-a').MID!.map((card) => card.id)].sort()).toEqual([...ids('match-a')].sort());
+      expect(ids('match-a')).not.toEqual(ids('match-b'));
+      const seen = new Set(Array.from({ length: 40 }, (_, i) => ids(`match-${i}`)).flat());
+      expect(seen.size).toBeGreaterThan(100);
+    });
+
+    it('makes up a band the pack is short of from the band below, never by adding stars', () => {
+      // No superstar and one star among the forwards: the deck plays lower, not higher.
+      const rows = [row('star', 'FWD', 90), ...Array.from({ length: 30 }, (_, i) => row(`good-${i}`, 'FWD', 85)), ...Array.from({ length: 30 }, (_, i) => row(`squad-${i}`, 'FWD', 78))];
+      const deck = buildMatchDeck(buildPackPool(rows, 'prime'), 'match-a');
+      expect(bands(deck.FWD!)).toEqual({ superstar: 0, star: 1, good: 8, squad: 6 });
+    });
+
+    it('fills the deck from above only when nothing lower is left, and deals a thin position whole', () => {
+      const allStars = buildPackPool(Array.from({ length: 30 }, (_, i) => row(`s-${i}`, 'FWD', 95)), 'prime');
+      expect(buildMatchDeck(allStars, 'match-a').FWD).toHaveLength(AUCTION2_DECK_SIZE.FWD);
+      const thin = buildPackPool([row('a', 'GK', 95), row('b', 'GK', 80)], 'prime');
+      const deck = buildMatchDeck(thin, 'match-a');
+      expect(deck.GK!.map((card) => card.id).sort()).toEqual(['a', 'b']);
+      expect(deck.DEF).toEqual([]);
+    });
+
+    it('keeps the managers of the pool', () => {
+      const managers = [{ id: 'm', name: 'Manager', style: 'tiki_taka' as const }];
+      expect(buildMatchDeck({ ...deepPool(), managers }, 'match-a').managers).toBe(managers);
+    });
   });
 });

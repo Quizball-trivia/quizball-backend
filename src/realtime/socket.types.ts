@@ -583,8 +583,7 @@ export interface MatchStatePayload {
   stateVersion?: number;
   /**
    * Raw image URLs the client should preload (optimized client-side) for
-   * upcoming questions in the current half — e.g. the reserved image-MCQ
-   * picture, sent from the half's first question so it's warm by Q4.
+   * upcoming questions. Not sent since the Q4 image slot was retired.
    */
   preloadImageUrls?: string[];
 }

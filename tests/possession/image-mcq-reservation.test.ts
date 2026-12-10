@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createInitialPossessionState } from '../../src/modules/matches/matches.service.js';
 import {
   parsePossessionState,
-  reservedImageMcqForHalf,
+  toMatchStatePayload,
 } from '../../src/realtime/possession-state.js';
 
 const RESERVED_H1 = { questionId: 'q-half1', imageUrl: 'https://cdn.example.com/h1.png' };
@@ -14,14 +14,7 @@ function stateWithReservations() {
   return state;
 }
 
-describe('image MCQ reservation state', () => {
-  it('reservedImageMcqForHalf returns the reservation for the current half', () => {
-    const state = stateWithReservations();
-    expect(reservedImageMcqForHalf(state)).toEqual(RESERVED_H1);
-    state.half = 2;
-    expect(reservedImageMcqForHalf(state)).toEqual(RESERVED_H2);
-  });
-
+describe('legacy image MCQ reservation state', () => {
   describe('parsePossessionState', () => {
     it('round-trips valid reservations through JSON', () => {
       const state = stateWithReservations();
@@ -36,5 +29,10 @@ describe('image MCQ reservation state', () => {
       expect(parsed.imageMcq?.half1).toBeNull();
       expect(parsed.imageMcq?.half2).toBeUndefined();
     });
+  });
+
+  it('a legacy reservation from before the deploy is no longer advertised for preload', () => {
+    const state = stateWithReservations();
+    expect(toMatchStatePayload('m1', state).preloadImageUrls).toBeUndefined();
   });
 });

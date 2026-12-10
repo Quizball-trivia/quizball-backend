@@ -31,6 +31,8 @@ export const EDITABLE_POLICIES = {
   'days.name-chain.store': z.boolean(),
   'days.draft.ahead': z.number().int().min(0).max(90),
   'days.draft.store': z.boolean(),
+  'days.football-race.ahead': z.number().int().min(0).max(90),
+  'days.football-race.store': z.boolean(),
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),

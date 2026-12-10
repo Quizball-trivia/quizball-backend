@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+
+const { cutRace, foursomeKey, raceDay, raceDays, raceVersion } = await import('../../src/modules/harness/harness.days.race.js');
+const { dayRaceSchema } = await import('../../src/modules/football-race/football-race.types.js');
+const { raceTournamentDataSchema } = await import('../../src/modules/room/games/football-race/football-race.rules.js');
+const { DRAWN_GAMES, insertOf, isDrawnGame } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.content-map.js');
+
+// An invented tournament: 14 nations, 24 kinds of number in two eras. Values are arithmetic, not football.
+const L = (en: string) => ({ en, es: en, ka: en, tr: en });
+const nations = Array.from({ length: 14 }, (_, i) => ({ id: `N${i}`, code: `C${i}`, flag: 'xx', name: L(`Nation ${i}`), tier: i }));
+const metrics = Array.from({ length: 24 }, (_, m) => ({ id: `m${m}`, family: `f${m % 5}`, dir: m % 3 === 0 ? 'low' as const : 'high' as const, unwanted: m % 4 === 3, decimals: 0, kind: 'count' as const, label: L(`Kind ${m}`), keywords: '' }));
+const stats = metrics.flatMap((m, mi) => ['all', 'late'].map((scope, si) => ({
+  id: `${scope}.${m.id}`, scope, metric: m.id,
+  values: Object.fromEntries(nations.map((n, ni) => [n.id, (ni * (mi + 3) * 7 + mi * 11 + si * 5 + ni * ni * (mi % 4)) % 97])),
+  ...(mi === 0 ? { details: Object.fromEntries(nations.map((n) => [n.id, { en: `detail ${n.id}`, es: `detalle ${n.id}` }])) } : {}),
+})));
+const tournament = (id: string) => raceTournamentDataSchema.parse({
+  release: '2026-01-01-test', cutoff: '2026-01-01', source: L('Invented'), tournament: { id, label: L(`Cup ${id}`) },
+  nations, scopes: [{ id: 'all', label: L('All') }, { id: 'late', label: L('Late') }, { id: 'unused', label: L('Unused') }],
+  families: Array.from({ length: 6 }, (_, f) => ({ id: `f${f}`, label: L(`Family ${f}`) })), metrics, stats,
+});
+
+describe('Football Race days', () => {
+  const data = tournament('WC');
+
+  it('cuts the tournament to the four racers: their values only, the stats that split them, and what those use', () => {
+    const racers = ['N3', 'N0', 'N7', 'N5'];
+    const race = cutRace(data, racers);
+    expect(dayRaceSchema.safeParse(race).success).toBe(true);
+    expect(race.racers).toEqual(racers);
+    // In seat order, numbered by seat.
+    expect(race.data.nations.map((n) => [n.id, n.tier])).toEqual([['N3', 0], ['N0', 1], ['N7', 2], ['N5', 3]]);
+    for (const s of race.data.stats) {
+      expect(Object.keys(s.values).sort()).toEqual([...racers].sort());
+      if (s.details) expect(Object.keys(s.details).every((k) => racers.includes(k))).toBe(true);
+    }
+    expect(race.data.stats.some((s) => s.details)).toBe(true);
+    // Nothing a day's stats do not use is carried along.
+    expect(race.data.scopes.map((x) => x.id)).not.toContain('unused');
+    expect(race.data.families.map((f) => f.id)).not.toContain('f5');
+    expect(new Set(race.data.metrics.map((m) => m.id))).toEqual(new Set(race.data.stats.map((s) => s.metric)));
+    expect(race.data.stats.length).toBeLessThanOrEqual(data.stats.length);
+  });
+
+  it('deals a playable day, the same one for the same seed', () => {
+    const a = raceDay('2026-12-20', [data], new Set(), 42)!;
+    expect(a).not.toBeNull();
+    expect(dayRaceSchema.safeParse(a.content).success).toBe(true);
+    expect(a.number).toBe(65);
+    expect(a.contentVersion).toBe(raceVersion(a.content));
+    expect(a.contentVersion).toBeGreaterThan(0);
+    expect(raceDay('2026-12-20', [data], new Set(), 42)).toEqual(a);
+  });
+
+  it('never races the same four twice, on stored days or within a round', () => {
+    const first = raceDay('2026-12-20', [data], new Set(), 42)!;
+    const again = raceDay('2026-12-21', [data], new Set([foursomeKey(first.content.racers)]), 42)!;
+    expect(foursomeKey(again.content.racers)).not.toBe(foursomeKey(first.content.racers));
+    const days = Array.from({ length: 8 }, (_, i) => `2026-12-${20 + i}`);
+    const rows = raceDays(days, [data, tournament('EURO')], new Set(), days.map((_, i) => 7 + i));
+    expect(rows.map((r) => r.day)).toEqual(days);
+    expect(new Set(rows.map((r) => foursomeKey(r.content.racers))).size).toBe(8);
+    // The order of the four does not make them another four.
+    expect(foursomeKey(['b', 'a', 'd', 'c'])).toBe(foursomeKey(['a', 'b', 'c', 'd']));
+  });
+
+  it('is a game HQ draws, stored as an object in the race column', () => {
+    expect(isDrawnGame('football-race')).toBe(true);
+    expect(CONTENT_FACTS['football-race']!.madeIn).toBe('hq');
+    const row = raceDay('2026-12-20', [data], new Set(), 1)!;
+    const q = insertOf(DRAWN_GAMES['football-race'].table, 'race', row);
+    expect(q.text).toContain('INSERT INTO public.football_race_days (day, number, content_version, race)');
+    expect(typeof q.params[3]).toBe('object');
+  });
+});

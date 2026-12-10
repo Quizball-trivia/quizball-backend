@@ -48,7 +48,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hand', how: 'Built and fact-checked outside HQ, loaded by a person', shares: ['Connections rooms'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hand', how: 'Built outside HQ, loaded by a person', shares: ['Odd One Out rooms'] },
   codenames: { content: 'A board of cards and its clues', madeIn: 'hand', how: 'Built outside HQ, loaded by a person', shares: ['Codenames rooms'] },
-  'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hand', how: 'Built from a data release, loaded by a person', shares: ['Horserace rooms'] },
+  'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hand', how: 'Built from the footballer data, loaded by a person', shares: ['Name Chain', 'the footballer data'] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },

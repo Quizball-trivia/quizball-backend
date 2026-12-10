@@ -123,7 +123,7 @@ const tbilisiDay = (at: Date = new Date()) => new Intl.DateTimeFormat('en-CA', {
 const num = (v: string | number | null | undefined) => (v === null || v === undefined ? 0 : Number(v));
 
 /** Pure: how many ideas one scouting round may bring. One market: a handful for it. Every market: a couple each. */
-export const scoutLimits = (focus: MarketOrAll) => (focus === 'all' ? { perMarket: 2, forEveryone: 3, total: 12 } : { perMarket: 5, forEveryone: 0, total: 5 });
+export const scoutLimits = (focus: MarketOrAll) => (focus === 'all' ? { perMarket: 2, forEveryone: 3, total: 14 } : { perMarket: 5, forEveryone: 0, total: 5 });
 
 /** What an agent is told about the content before it suggests or plans anything. */
 async function context(withPlayers: boolean) {

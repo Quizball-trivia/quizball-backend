@@ -55,6 +55,7 @@ router.delete('/goals/:id', validate({ params: idParamSchema }), hqController.de
 
 // analytics
 router.get('/analytics', validate({ query: analyticsQuerySchema }), hqController.analytics);
+router.get('/analytics/main', hqController.mainNumbers);
 router.get('/analytics/posthog', validate({ query: analyticsQuerySchema }), hqController.posthog);
 router.get('/pulse', validate({ query: pulseQuerySchema }), hqController.pulse);
 

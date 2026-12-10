@@ -39,6 +39,9 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
 ];
 
+/** SQL for a days table's rows that are not a day yet: a Tic Tac Toe board that is only reserved is not played (the game leaves it out). */
+export const notPlayable = (key: string): string => (key === 'grid-daily' ? ` AND NOT (board ? 'reserved')` : '');
+
 const DAY_MS = 86_400_000;
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 
@@ -66,10 +69,11 @@ export function runwayRow(game: { key: string; label: string; lastAllowed: strin
   return { key: game.key, label: game.label, storedThrough, calendarEnds, endsOn, daysLeft, limitedBy };
 }
 
-export async function dailyRunway(now: Date = new Date()): Promise<RunwayRow[]> {
+/** `db`: a transaction to read in (the Day Builder checks the runway again under its lock). */
+export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql): Promise<RunwayRow[]> {
   const today = releaseDay(now);
   const present = new Set(
-    (await sql<Array<{ table_name: string }>>`
+    (await db<Array<{ table_name: string }>>`
       SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY(${DAILY_GAMES.map((g) => g.table)})`).map((r) => r.table_name),
   );
   const games = DAILY_GAMES.filter((g) => present.has(g.table));
@@ -79,9 +83,9 @@ export async function dailyRunway(now: Date = new Date()): Promise<RunwayRow[]> 
     // the end of the unbroken run of stored days starting today, so a missing day ends the runway there
     // even when later days are stored.
     const parts = games.map(
-      (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date) d WHERE day = $1::date + (rn - 1)::int) AS last`,
+      (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date${notPlayable(g.key)}) d WHERE day = $1::date + (rn - 1)::int) AS last`,
     );
-    for (const r of await sql.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
+    for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }
   return DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today)).sort((a, b) => a.daysLeft - b.daysLeft || a.label.localeCompare(b.label));
 }

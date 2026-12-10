@@ -5,6 +5,7 @@ import express, { type Express } from 'express';
 import { requestIdMiddleware, errorHandler } from '../../src/http/middleware/index.js';
 import '../setup.js';
 
+vi.mock('../../src/modules/hq/hq.main-numbers.js', () => ({ hqMainNumbers: { get: vi.fn() } }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({
   assertValidCron: vi.fn(),
   assertValidTimezone: vi.fn(),
@@ -95,6 +96,14 @@ describe('admin HQ routes', () => {
       expect(res.status).toBe(422);
       expect(svc.updateTask).not.toHaveBeenCalled();
     });
+  });
+
+  it('GET /analytics/main returns the main numbers', async () => {
+    const { hqMainNumbers } = await import('../../src/modules/hq/hq.main-numbers.js');
+    (hqMainNumbers.get as Mock).mockResolvedValue({ registered: 12 });
+    const res = await request(app).get('/api/v1/admin/hq/analytics/main');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ registered: 12 });
   });
 
   it('POST /tasks validates and returns 201', async () => {

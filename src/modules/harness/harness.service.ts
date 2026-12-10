@@ -1,3 +1,5 @@
+import { contentMap } from './harness.content-map.js';
+import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
 import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
@@ -520,7 +522,25 @@ export const harnessService = {
   dayRounds: (game: string) => dayBuilder.rounds(game),
   async buildDays(game: string, userId: string | null | undefined) {
     const me = await steeringMember(userId, 'start the Day Builder');
+    // A game HQ draws by itself (no rounds to write): the missing days are added now.
+    if (isDrawnGame(game)) {
+      const built = await drawnDays.build(game, who(me));
+      contentMap.clearCache();
+      return { built, ordered: 0 };
+    }
     return dayBuilder.build(game, who(me));
+  },
+  /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */
+  async releaseDayRound(game: string, id: string, version: string, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'release a Day Builder goal');
+    return dayBuilder.releaseRound(game, id, version, who(me));
+  },
+  /** Undoes the owner's release of a Minuto goal (the same people may). */
+  async restoreDayRound(game: string, id: string, version: string, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'put back a Day Builder goal');
+    return dayBuilder.restoreRound(game, id, version, who(me));
   },
 
   /** What players wrote to us. Reading is open to every admin; asking for a fresh read or for past emails is for the team. */

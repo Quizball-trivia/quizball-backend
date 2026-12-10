@@ -29,10 +29,18 @@ import {
   auction2PacksAdminController,
   createAuction2PackSchema,
   listAuction2PackPlayersQuerySchema,
+  simulateAuction2PackSchema,
   updateAuction2PackCardSchema,
   updateAuction2PackPlayerSchema,
   updateAuction2PackSchema,
 } from '../../modules/auction/v2/auction2-packs-admin.js';
+
+import {
+  auction2ManagerIdParamSchema,
+  auction2ManagersAdminController,
+  createAuction2ManagerSchema,
+  updateAuction2ManagerSchema,
+} from '../../modules/auction/v2/auction2-managers-admin.js';
 
 const router = Router();
 
@@ -113,11 +121,26 @@ router.delete(
   validate({ params: auction2PackCardParamSchema }),
   auction2PacksAdminController.removeCard
 );
+router.post(
+  '/v2/packs/:id/simulate',
+  validate({ params: auction2PackIdParamSchema, body: simulateAuction2PackSchema }),
+  auction2PacksAdminController.simulatePack
+);
 router.get('/v2/pack-players', validate({ query: listAuction2PackPlayersQuerySchema }), auction2PacksAdminController.listPlayers);
 router.patch(
   '/v2/pack-players/:id',
   validate({ params: auction2PlayerIdParamSchema, body: updateAuction2PackPlayerSchema }),
   auction2PacksAdminController.updatePlayer
+);
+
+// ── Auction 2.0: the managers put up after the players ──
+
+router.get('/v2/managers', auction2ManagersAdminController.list);
+router.post('/v2/managers', validate({ body: createAuction2ManagerSchema }), auction2ManagersAdminController.create);
+router.patch(
+  '/v2/managers/:id',
+  validate({ params: auction2ManagerIdParamSchema, body: updateAuction2ManagerSchema }),
+  auction2ManagersAdminController.update
 );
 
 export const adminAuctionRoutes = router;

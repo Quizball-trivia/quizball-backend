@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
+  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers, simulatePackDeal, dealOrder,
   type Auction2PackCardRow,
 } from '../../src/modules/auction/v2/auction2.packs.js';
 
@@ -176,6 +176,42 @@ describe('auction 2.0 packs', () => {
     it('keeps the managers of the pool', () => {
       const managers = [{ id: 'm', name: 'Manager', style: 'tiki_taka' as const }];
       expect(buildMatchDeck({ ...deepPool(), managers }, 'match-a').managers).toBe(managers);
+    });
+  });
+
+  describe('a simulated deal', () => {
+    const rows = [
+      ...fullPack(),
+      ...Array.from({ length: 40 }, (_, i) => row(`extra-${i}`, 'MID', 80 + (i % 15), 70 + (i % 15))),
+      // Cannot be a card: he must never show up in a deal.
+      { ...row('faceless', 'FWD', 99), imageUrl: null },
+    ];
+
+    it('holds exactly the deck the match with that id is dealt, card for card', () => {
+      for (const basis of ['prime', 'mixed'] as const) {
+        const deal = simulatePackDeal(rows, basis, 'match-7');
+        const deck = buildMatchDeck(buildPackPool(rows, basis, primeCardPicker('match-7')), 'match-7');
+        for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+          const key = (card: { id: string; rating?: number | null; version?: string }) => `${card.id}|${card.rating}|${card.version}`;
+          expect(deal[position].map(key).sort()).toEqual((deck[position] ?? []).map(key).sort());
+          expect(deal[position]).toHaveLength(Math.min(AUCTION2_DECK_SIZE[position], deck[position]!.length));
+        }
+        expect(Object.values(deal).flat().some((card) => card.id === 'faceless')).toBe(false);
+      }
+    });
+
+    it('replays the same deal from the same seed and deals another from a new one', () => {
+      const ids = (seed: string) => Object.values(simulatePackDeal(rows, 'mixed', seed)).flat().map((card) => card.id);
+      expect(ids('seed-a')).toEqual(ids('seed-a'));
+      expect(ids('seed-a')).not.toEqual(ids('seed-b'));
+    });
+
+    it('orders cards by the seed alone, however they were listed', () => {
+      const cards = Array.from({ length: 12 }, (_, i) => ({ id: `card-${i}` }));
+      const order = dealOrder(cards, 'seed').map((card) => card.id);
+      expect(dealOrder([...cards].reverse(), 'seed').map((card) => card.id)).toEqual(order);
+      expect([...order].sort()).toEqual(cards.map((card) => card.id).sort());
+      expect(dealOrder(cards, 'other').map((card) => card.id)).not.toEqual(order);
     });
   });
 });

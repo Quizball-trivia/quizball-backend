@@ -32,6 +32,8 @@ scripts/*
 !scripts/wl-show-pack-from-bank.ts
 # One-off Table Derby counts backfill (counts only, no secrets).
 !scripts/partner-stats-backfill.ts
+# One-off PostHog historical events backfill (no secrets).
+!scripts/posthog-events-backfill.ts
 !scripts/optimize-question-images.ts
 !scripts/fix-storage-cache-control.ts
 # OpenAPI baseline regeneration — referenced by tests/openapi/spec-snapshot.test.ts

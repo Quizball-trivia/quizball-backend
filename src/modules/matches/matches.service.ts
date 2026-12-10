@@ -360,11 +360,7 @@ export type MatchWinnerDecisionMethod =
   | 'forfeit'
   | 'draw';
 
-/**
- * Image MCQ pre-picked for a half's image slot. `imageUrl` is the raw stored
- * URL — the client applies its own optimization transform and preloads it as
- * soon as it appears in match:state, so the picture is warm before the slot.
- */
+/** Legacy reservation of the retired Q4 image slot; kept only for parsing. */
 export interface ReservedImageMcq {
   questionId: string;
   imageUrl: string;
@@ -438,11 +434,8 @@ export interface PossessionStatePayload {
   /** Category chosen in the penalty ban phase; read only during PENALTY_SHOOTOUT. */
   penaltyCategoryId: string | null;
   /**
-   * Image MCQ reserved for each half's image slot (Q4). Reserved up-front at
-   * the half's first normal question so the client can preload the image well
-   * before the slot starts. Per half key: undefined = not attempted yet,
-   * null = attempted but the drafted category has no image MCQ available
-   * (slot falls back to a normal MCQ).
+   * Legacy: the retired Q4 image slot's per-half reservation. No longer
+   * written; still parsed so matches that were live across the deploy load.
    */
   imageMcq?: {
     half1?: ReservedImageMcq | null;

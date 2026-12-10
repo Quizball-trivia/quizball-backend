@@ -27,8 +27,6 @@ vi.mock('../../src/core/tracing.js', () => ({
 vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     getRandomQuestionCandidatesForMatch: vi.fn(async () => []),
-    getRandomImageMcqCandidatesForMatch: vi.fn(async () => []),
-    getImageMcqCandidateForMatchById: vi.fn(async () => []),
     insertMatchQuestionIfMissing: vi.fn(),
     setQuestionTiming: vi.fn(),
   },

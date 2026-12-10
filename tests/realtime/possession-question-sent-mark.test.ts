@@ -34,9 +34,7 @@ vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     getRecentlySeenQuestionIds: (...args: unknown[]) => getRecentlySeenQuestionIdsMock(...args),
     getRandomQuestionCandidatesForMatch: (...args: unknown[]) => getRandomQuestionCandidatesForMatchMock(...args),
-    getRandomImageMcqCandidatesForMatch: vi.fn(async () => []),
     getMatchQuestion: (...args: unknown[]) => getMatchQuestionMock(...args),
-    getImageMcqCandidateForMatchById: vi.fn(async () => []),
     insertMatchQuestionIfMissing: (...args: unknown[]) => insertMatchQuestionIfMissingMock(...args),
     setQuestionTiming: vi.fn(async () => undefined),
   },

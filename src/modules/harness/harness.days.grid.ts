@@ -85,6 +85,12 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
                SELECT 1 FROM grid_daily_days g
                 WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
              )
+             -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
+             AND NOT EXISTS (
+               SELECT 1 FROM grid_daily_days g
+                 JOIN football_grid_boards ob ON ob.id::text = g.board->>'boardId'
+                WHERE NOT (g.board ? 'checksum') AND ob.canonical_checksum = b.canonical_checksum
+             )
              AND NOT EXISTS (
                SELECT 1 FROM football_grid_matches m
                  JOIN football_grid_boards mb ON mb.id = m.board_id

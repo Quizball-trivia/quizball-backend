@@ -148,6 +148,9 @@ async function settle(token: string): Promise<{ published: string[]; dropped: st
   if (!(await earlierTransactionsEnded(clock!.since))) return { published: [], dropped: [], waiting: true };
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
+    // The switch again, under a lock held to the end: turned off during the wait, the picked days stay reserved
+    // (not playable) and nothing is published after an owner read "off".
+    if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { published: [], dropped: [], waiting: false };
     // Only ever a row still reserved under this run's token: a published day is never taken back, and a day
     // another run has taken over is left to it.
     const dropped = await tx<Array<{ day: string }>>`

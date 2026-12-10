@@ -66,7 +66,7 @@ function identifyLinks(tx: Tx, from: string, to: string) {
     SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon, i.user_id
       FROM analytics.events i
      WHERE i.event = '$identify' AND ${range(tx, 'i.ts', from, to)}
-       AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'
+       AND i.user_id IS NOT NULL AND (i.props->>'$anon_distinct_id') IS NOT NULL
      ORDER BY i.props->>'$anon_distinct_id', i.ts`;
 }
 

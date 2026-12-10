@@ -75,6 +75,7 @@ export const GAMES: readonly GameDef[] = [
   daily('codenames', 'Football Codenames', 'Give one-word clues that link several footballers on the board.', '/codenames', { preview: { kind: 'playground', game: 'codenames' }, room: 'codenames' }),
   daily('football-race', 'Football Horserace', 'Pick the clubs or players that will finish ahead in a race of real numbers.', '/horserace', { preview: { kind: 'playground', game: 'carrera' }, room: 'football_race' }),
   daily('shared-player', 'Played for Both', 'Name a footballer who played for both clubs.', '/ortak-futbolcu', { room: 'shared_player' }),
+  daily('sky-shot', 'Sky Shot', 'Five prompts a day: name a footballer who fits, and the rarer the answer the higher the ball flies.', '/sky-shot'),
   daily('name-chain', 'Name Chain', 'Name a footballer whose name starts with the last letter of the one before.', '/son-harfle', { room: 'name_chain' }),
   daily('grid-daily', 'Daily Tic Tac Toe', 'The daily 3×3 grid, played alone against the clock.', '/daily-grid'),
   { ...daily('ultimo', 'Last Answer Standing', 'Keep naming answers that fit a category until you run out.', '/ultimo', { preview: { kind: 'playground', game: 'ultimo' } }), state: () => 'retired' },

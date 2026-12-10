@@ -13,6 +13,8 @@ import {
   createReportBodySchema,
   comedianReactionBodySchema,
   dayGameParamSchema,
+  dayRoundActionBodySchema,
+  dayRoundParamSchema,
   mergeGameChangeBodySchema,
   replanGameChangeBodySchema,
   approveShowPackBodySchema,
@@ -24,6 +26,8 @@ import {
   idParamSchema,
   categoryParamSchema,
   createRequestBodySchema,
+  contentDayParamSchema,
+  contentMapQuerySchema,
   harnessController,
   itemActionBodySchema,
   itemParamSchema,
@@ -48,9 +52,13 @@ router.get('/games/changes', harnessController.gameChanges);
 router.post('/games/changes', validate({ body: createGameChangeBodySchema }), harnessController.createGameChange);
 router.post('/games/changes/:id/replan', validate({ params: idParamSchema, body: replanGameChangeBodySchema }), harnessController.replanGameChange);
 router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelGameChange);
+router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessController.contentMap);
+router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);
+router.post('/days/:game/rounds/:id/release', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.releaseDayRound);
+router.post('/days/:game/rounds/:id/restore', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.restoreDayRound);
 router.get('/feedback', harnessController.feedback);
 router.post('/feedback/read', harnessController.readFeedback);
 router.post('/feedback/past-emails', harnessController.importFeedbackEmails);

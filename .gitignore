@@ -48,6 +48,8 @@ scripts/*
 !scripts/migration-safety.mjs
 # Zone-match engine parity — imported by tests/room/zone-match.parity.test.ts; must ship or the test cannot run.
 !scripts/zone-engine-parity.ts
+# Minuto candidates loader for the HQ Day Builder (npm run minuto:candidates) — code only; the file it loads is private.
+!scripts/minuto-candidates-load.ts
 !scripts/verify-road-to-goal-calibration-staging.mjs
 !scripts/release/
 !scripts/release/**

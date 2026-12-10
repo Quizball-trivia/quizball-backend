@@ -40,12 +40,17 @@ const SLOT_FITS: Record<Auction2Position, readonly Auction2Position[]> = {
 };
 
 /** The positions that mean anything in a line. A card filed in a line none of its positions belong to is not judged there. */
-const LINE_POSITIONS: Record<PositionGroup, readonly Auction2Position[]> = {
+export const AUCTION2_LINE_POSITIONS: Record<PositionGroup, readonly Auction2Position[]> = {
   GK: ['GK'],
   DEF: ['CB', 'LB', 'RB'],
   MID: ['CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW'],
   FWD: ['ST', 'LW', 'RW', 'LM', 'RM'],
 };
+
+/** Is this a position of the line? A winger belongs to the midfield and to the attack. */
+export function positionInLine(position: Auction2Position, line: PositionGroup): boolean {
+  return AUCTION2_LINE_POSITIONS[line].includes(position);
+}
 
 export function isAuction2Position(value: unknown): value is Auction2Position {
   return typeof value === 'string' && (AUCTION2_POSITIONS as readonly string[]).includes(value);
@@ -59,7 +64,7 @@ export function slotsOf(formation: FormationName, line: PositionGroup, count: nu
 /** The positions a card is judged on in its line: none when it has none on file, so it is at home anywhere there. */
 export function positionsOf(footballer: Pick<AuctionFootballer, 'position' | 'altPositions' | 'positionGroup'>): Auction2Position[] {
   const all = [footballer.position, ...(footballer.altPositions ?? [])].filter(isAuction2Position);
-  return [...new Set(all)].filter((position) => LINE_POSITIONS[footballer.positionGroup].includes(position));
+  return [...new Set(all)].filter((position) => AUCTION2_LINE_POSITIONS[footballer.positionGroup].includes(position));
 }
 
 export function playsSlot(footballer: Pick<AuctionFootballer, 'position' | 'altPositions' | 'positionGroup'>, slot: Auction2Position): boolean {

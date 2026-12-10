@@ -1,7 +1,7 @@
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, PositionGroup } from '../auction.types.js';
 import { AUCTION2_MIN_PLAYER_COST } from './auction2.constants.js';
-import type { Auction2Position } from './auction2.positions.js';
+import { positionInLine, type Auction2Position } from './auction2.positions.js';
 import type { Auction2CardPool } from './auction2.types.js';
 
 /**
@@ -91,6 +91,29 @@ export function primeCardPicker(matchId: string): (footballPlayerId: string) => 
   return (footballPlayerId) => (seededHash(`${matchId}|${footballPlayerId}`) & 1) === 1;
 }
 
+/** Why a footballer of a pack cannot be dealt. The pack's editor sees these; the match never sees the card. */
+export const AUCTION2_CARD_PROBLEMS = ['no_rating', 'no_line', 'no_photo', 'no_position', 'position_off_line'] as const;
+export type Auction2CardProblem = (typeof AUCTION2_CARD_PROBLEMS)[number];
+
+/**
+ * What a card still needs before it can be put up. A card is a face and a
+ * place on the pitch: without a picture we are free to show, or without the
+ * exact position he plays (in the line he is filed in), he stays out of every match.
+ */
+export function packCardProblems(
+  row: RatedRow & Pick<Auction2PackCardRow, 'positionGroup' | 'imageUrl' | 'position'>,
+  basis: Auction2RatingBasis
+): Auction2CardProblem[] {
+  const problems: Auction2CardProblem[] = [];
+  if (packCardsOf(row, basis).length === 0) problems.push('no_rating');
+  const line = row.positionGroup !== null && POSITION_GROUPS.includes(row.positionGroup) ? row.positionGroup : null;
+  if (!line) problems.push('no_line');
+  if (!row.imageUrl) problems.push('no_photo');
+  if (!row.position) problems.push('no_position');
+  else if (line && !positionInLine(row.position, line)) problems.push('position_off_line');
+  return problems;
+}
+
 export function buildPackPool(
   rows: readonly Auction2PackCardRow[],
   basis: Auction2RatingBasis,
@@ -100,15 +123,16 @@ export function buildPackPool(
   const pool: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   const seen = new Set<string>();
   for (const row of rows) {
+    if (packCardProblems(row, basis).length > 0) continue;
     const cards = packCardsOf(row, basis);
     const card = cards.length > 1 && prefersPrime(row.footballPlayerId) ? cards[1] : cards[0];
-    if (!card || row.positionGroup === null || !POSITION_GROUPS.includes(row.positionGroup)) continue;
+    const line = row.positionGroup!;
     if (seen.has(row.footballPlayerId)) continue;
     seen.add(row.footballPlayerId);
-    pool[row.positionGroup].push({
+    pool[line].push({
       id: row.footballPlayerId,
       name: row.name,
-      positionGroup: row.positionGroup,
+      positionGroup: line,
       rating: card.rating,
       trueValue: 0,
       startingPrice: AUCTION2_MIN_PLAYER_COST,

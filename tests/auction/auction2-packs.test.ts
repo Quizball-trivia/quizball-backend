@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
+  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers,
   type Auction2PackCardRow,
 } from '../../src/modules/auction/v2/auction2.packs.js';
 
@@ -9,6 +9,7 @@ function row(id: string, position: PositionGroup | null, prime: number | null, t
   return {
     footballPlayerId: id, name: `Player ${id}`, imageUrl: `https://img/${id}.jpg`, nationality: 'Georgia',
     currentClub: 'Dinamo', positionGroup: position, primeRating: prime, todayRating: today, todayCard: true,
+    position: position === null ? null : ({ GK: 'GK', DEF: 'CB', MID: 'CM', FWD: 'ST' } as const)[position],
   };
 }
 
@@ -87,6 +88,26 @@ describe('auction 2.0 packs', () => {
     const count = (tier: string) => defenders.filter((entry) => entry === tier).length;
     // 28 defenders at 13 / 27 / 37 / 23 %.
     expect([count('elite'), count('good'), count('normal'), count('weak')]).toEqual([4, 7, 11, 6]);
+  });
+
+  it('deals only cards with a picture and an exact position in their own line', () => {
+    const ready = row('ready', 'DEF', 90);
+    expect(packCardProblems(ready, 'prime')).toEqual([]);
+    expect(packCardProblems({ ...ready, imageUrl: null }, 'prime')).toEqual(['no_photo']);
+    expect(packCardProblems({ ...ready, position: null }, 'prime')).toEqual(['no_position']);
+    // A striker filed among the defenders is a mistake in the pack, not a defender.
+    expect(packCardProblems({ ...ready, position: 'ST' }, 'prime')).toEqual(['position_off_line']);
+    // A winger is at home in midfield and in attack.
+    expect(packCardProblems({ ...row('winger', 'MID', 88), position: 'RW' }, 'prime')).toEqual([]);
+    expect(packCardProblems({ ...row('winger', 'FWD', 88), position: 'RW' }, 'prime')).toEqual([]);
+    expect(packCardProblems({ ...row('retired', 'MID', 88), imageUrl: null, position: null }, 'today')).toEqual(['no_rating', 'no_photo', 'no_position']);
+    expect(packCardProblems({ ...row('lost', null, 88), position: 'CM' }, 'prime')).toEqual(['no_line']);
+
+    const pool = buildPackPool([
+      ready, { ...row('faceless', 'DEF', 95), imageUrl: null }, { ...row('placeless', 'DEF', 95), position: null }, { ...row('misfiled', 'DEF', 95), position: 'ST' },
+    ], 'prime');
+    expect(pool.DEF!.map((card) => card.id)).toEqual(['ready']);
+    expect(pool.DEF![0]).toMatchObject({ position: 'CB', imageUrl: 'https://img/ready.jpg' });
   });
 
   describe('match deck', () => {

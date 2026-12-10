@@ -2,8 +2,6 @@ import { getEmptySlots, needsPosition } from '../auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer } from '../auction.types.js';
 import {
   AUCTION2_BID_STEP,
-  AUCTION2_DEFAULT_RATING,
-  AUCTION2_LIST_PRICE,
   AUCTION2_MIN_PLAYER_COST,
 } from './auction2.constants.js';
 import type { Auction2LotPosition, Auction2LotState } from './auction2.types.js';
@@ -58,22 +56,6 @@ export function isLiveBidder(seat: AuctionPlayer, lot: Auction2LotState): boolea
 /** Can this seat place a bid that beats the standing one? */
 export function canRaise(seat: AuctionPlayer, lot: Auction2LotState): boolean {
   return maxBidFor(seat) >= minBidFor(lot);
-}
-
-/** The uncontested price of a player of this rating, in whole bid steps, never under the minimum. */
-export function listPriceFor(rating: number): number {
-  const { baseRating, basePrice, doublingPoints } = AUCTION2_LIST_PRICE;
-  const price = basePrice * 2 ** ((rating - baseRating) / doublingPoints);
-  return Math.max(AUCTION2_MIN_PLAYER_COST, Math.round(price / AUCTION2_BID_STEP) * AUCTION2_BID_STEP);
-}
-
-/**
- * Price of a lot assigned after the table kept passing: the player's list price, never more
- * than the seat may spend. A seat that is down to its reserve therefore still
- * signs at the minimum, so a squad can always be completed.
- */
-export function assignedPriceFor(seat: AuctionPlayer, footballer: Pick<AuctionFootballer, 'rating'>): number {
-  return Math.min(listPriceFor(footballer.rating ?? AUCTION2_DEFAULT_RATING), maxBidFor(seat));
 }
 
 /**

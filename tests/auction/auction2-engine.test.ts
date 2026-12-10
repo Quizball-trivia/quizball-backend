@@ -28,7 +28,7 @@ import {
   reviseTournament,
   openNextLotOrFinish as openNextLot,
 } from '../../src/modules/auction/v2/auction2.engine.js';
-import { assignedPriceFor, listPriceFor, maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
+import { maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 
@@ -213,12 +213,58 @@ describe('auction 2.0 engine', () => {
       expect(state.currentLot!.resolution).toBe('unsold');
     }
     state = applyClockExpiry(openContested(state, cards, ctx), ctx);
-    expect(state.currentLot).toMatchObject({
-      resolution: 'assigned',
-      winningBid: listPriceFor(state.currentLot!.footballer.rating!),
-    });
+    // Whoever he is: the minimum price, the money already set aside for that slot.
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST });
     expect(state.currentLot!.winnerSeatId).not.toBeNull();
     expect(state.consecutiveUnsold).toBe(0);
+  });
+
+  it('never charges a manager who did not bid more than the minimum, however good the player', () => {
+    // Reported by players: "I pressed nothing and it went all in for me." A silent table used to be
+    // signed a star at his list price, capped only by everything the manager had.
+    const star = (position: PositionGroup, index: number): AuctionFootballer => ({
+      id: `${position}-${index}`, clueCardId: `card-${position}-${index}`, name: `${position} ${index}`,
+      positionGroup: position, trueValue: 0, rating: 97, startingPrice: 0,
+    });
+    const stars: Auction2CardPool = Object.fromEntries((['GK', 'DEF', 'MID', 'FWD'] as const).map((position) => (
+      [position, Array.from({ length: 40 }, (_, index) => star(position, index))]
+    )));
+    const ctx = context();
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, stars, ctx), ctx);
+    const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
+    state = applyClockExpiry(openContested(state, stars, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('assigned');
+    for (const seat of state.seats) {
+      expect(before.get(seat.seatId)! - seat.budget).toBe(seat.seatId === state.currentLot!.winnerSeatId ? AUCTION2_MIN_PLAYER_COST : 0);
+    }
+  });
+
+  it('does not sign a player to the manager who passed on him while another manager has not', () => {
+    // Reported by players: "I pressed Pass and it bid for me."
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    state = openContested(state, cards, ctx);
+    // Before anyone passes, the lot would go to the first seat (all level: fewest players, most money).
+    const wouldGet = applyClockExpiry(state, ctx).currentLot!.winnerSeatId!;
+    state = applyClockExpiry(applyOut(state, wouldGet, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('assigned');
+    expect(state.currentLot!.winnerSeatId).not.toBe(wouldGet);
+    expect(state.seats.find((seat) => seat.seatId === wouldGet)!.team.slots.GK).toHaveLength(0);
+  });
+
+  it('signs a player nobody wanted to one of them for the minimum once every manager has passed', () => {
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    state = openContested(state, cards, ctx);
+    for (const seatId of state.currentLot!.eligibleSeatIds) {
+      if (state.phase === 'bidding') state = applyOut(state, seatId, ctx);
+    }
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST, bids: [] });
   });
 
   it('hands the player to the only manager who still needs the position, for the minimum price', () => {
@@ -241,19 +287,6 @@ describe('auction 2.0 engine', () => {
       }
     }
     throw new Error('no single-needer lot occurred');
-  });
-
-  it('prices an uncontested signing by rating, capped at what the seat may spend', () => {
-    expect(listPriceFor(60)).toBe(4 * M);
-    expect(listPriceFor(72)).toBe(16 * M);
-    expect(listPriceFor(84)).toBe(64 * M);
-    expect(listPriceFor(90)).toBe(128 * M);
-    expect(listPriceFor(40)).toBe(AUCTION2_MIN_PLAYER_COST);
-    const seat = newMatch(context()).seats[0];
-    expect(assignedPriceFor(seat, { rating: 84 })).toBe(64 * M);
-    // Down to the reserve: €3M per empty slot, so one signing may cost €3M at most.
-    const broke = { ...seat, budget: reserveFor(getEmptySlots(seat.team)) };
-    expect(assignedPriceFor(broke, { rating: 84 })).toBe(AUCTION2_MIN_PLAYER_COST);
   });
 
   it('charges a manager the minimum for every player only he still needs', () => {

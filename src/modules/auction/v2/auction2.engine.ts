@@ -34,7 +34,6 @@ import {
   auction2ChangeWindowMs,
 } from './auction2.constants.js';
 import {
-  assignedPriceFor,
   canRaise,
   cardKeyOf,
   isBidAmountValid,
@@ -604,11 +603,14 @@ function settleWithoutBid(
     lot.eligibleSeatIds.includes(seat.seatId) && !seat.forfeited && seatNeeds(seat, lot.positionGroup)
   ));
   // The table has passed too many lots in a row: this one is assigned so the
-  // auction always reaches the tournament.
+  // auction always reaches the tournament. It costs the minimum price, the
+  // money already set aside for that slot, never a price nobody agreed to. A
+  // manager who said "out" on this very lot gets it only when everyone did.
   if (needers.length > 0 && state.consecutiveUnsold >= AUCTION2_MAX_CONSECUTIVE_UNSOLD) {
-    const seat = neediest(needers);
+    const stillIn = needers.filter((seat) => !lot.outSeatIds.includes(seat.seatId));
+    const seat = neediest(stillIn.length > 0 ? stillIn : needers);
     return settle(state, lot, {
-      resolution: 'assigned', winnerSeatId: seat.seatId, price: assignedPriceFor(seat, lot.footballer),
+      resolution: 'assigned', winnerSeatId: seat.seatId, price: AUCTION2_MIN_PLAYER_COST,
     }, context);
   }
   return settle(state, lot, { resolution: 'unsold', winnerSeatId: null, price: 0 }, context, needers);

@@ -20,36 +20,81 @@ function reader(): postgres.Sql {
 }
 
 // Analytics shares the game's connection pool: at most two dashboard queries run at once per replica, the rest wait
-// here instead of taking admission slots from gameplay.
+// here instead of taking admission slots from gameplay. Background refreshes/warming take at most one slot and yield
+// whenever an interactive request is waiting, so background cache work never slows down live clicks.
+export type ReadPriority = 'interactive' | 'background';
+
 const MAX_CONCURRENT = 2;
-let running = 0;
-const waiting: (() => void)[] = [];
+const MAX_BG_CONCURRENT = 1;
+const MAX_INTERACTIVE_WAITING = 40;
+const MAX_BG_WAITING = 200;
 
-const MAX_WAITING = 40;
+let interactiveRunning = 0;
+let bgRunning = 0;
+const interactiveWaiting: (() => void)[] = [];
+const bgWaiting: (() => void)[] = [];
 
-async function slot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= MAX_CONCURRENT) {
-    if (waiting.length >= MAX_WAITING) throw new AppError('Analytics is busy, try again in a minute', 503, ErrorCode.DB_OVERLOADED);
-    await new Promise<void>((resolve) => waiting.push(resolve));
+function drain(): void {
+  while (interactiveWaiting.length > 0 && interactiveRunning + bgRunning < MAX_CONCURRENT) {
+    const next = interactiveWaiting.shift()!;
+    interactiveRunning += 1;
+    next();
   }
-  else running += 1;
+  while (
+    bgWaiting.length > 0
+    && interactiveWaiting.length === 0
+    && bgRunning < MAX_BG_CONCURRENT
+    && interactiveRunning + bgRunning < MAX_CONCURRENT
+  ) {
+    const next = bgWaiting.shift()!;
+    bgRunning += 1;
+    next();
+  }
+}
+
+async function slot<T>(fn: () => Promise<T>, priority: ReadPriority): Promise<T> {
+  if (priority === 'interactive') {
+    if (interactiveRunning + bgRunning < MAX_CONCURRENT) {
+      interactiveRunning += 1;
+    } else {
+      if (interactiveWaiting.length >= MAX_INTERACTIVE_WAITING) {
+        throw new AppError('Analytics is busy, try again in a minute', 503, ErrorCode.DB_OVERLOADED);
+      }
+      await new Promise<void>((resolve) => interactiveWaiting.push(resolve));
+    }
+  } else {
+    if (
+      interactiveWaiting.length === 0
+      && bgRunning < MAX_BG_CONCURRENT
+      && interactiveRunning + bgRunning < MAX_CONCURRENT
+    ) {
+      bgRunning += 1;
+    } else {
+      if (bgWaiting.length >= MAX_BG_WAITING) {
+        throw new AppError('Analytics background queue is full', 503, ErrorCode.DB_OVERLOADED);
+      }
+      await new Promise<void>((resolve) => bgWaiting.push(resolve));
+    }
+  }
   try {
     return await fn();
   } finally {
-    // Hand the slot straight to the next waiter so a newcomer cannot slip in between.
-    const next = waiting.shift();
-    if (next) next();
-    else running -= 1;
+    if (priority === 'interactive') interactiveRunning -= 1;
+    else bgRunning -= 1;
+    drain();
   }
 }
 
 /** Every Analytics read runs in a READ ONLY transaction with its own statement budget. */
 /** snapshot: one repeatable-read snapshot for every statement (reads that must agree with each other). */
-export async function readOnly<T>(fn: (tx: Tx) => Promise<T>, opts: { snapshot?: boolean } = {}): Promise<T> {
+export async function readOnly<T>(
+  fn: (tx: Tx) => Promise<T>,
+  opts: { snapshot?: boolean; priority?: ReadPriority } = {},
+): Promise<T> {
   return slot(() => reader().begin(opts.snapshot ? 'isolation level repeatable read read only' : 'read only', async (tx) => {
     await tx.unsafe('SET LOCAL statement_timeout = 25000');
     return fn(tx as unknown as Tx);
-  }) as Promise<T>);
+  }) as Promise<T>, opts.priority ?? 'interactive');
 }
 
 export function internalEmails(): string[] {

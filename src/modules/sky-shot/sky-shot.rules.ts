@@ -6,12 +6,12 @@ import type { Universe } from '../footballers/footballers.universe.js';
 import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
 
 /**
- * Sky Shot: five prompts a day ("name a footballer who played for …"), twenty-five seconds each, one answer per
+ * Sky Shot: seven prompts a day ("name a footballer who played for …"), twenty-five seconds each, one answer per
  * prompt. Every accepted footballer of a prompt has a rarity tier, set when the day was built; the rarer the answer,
  * the more points the kick is worth, and the points are how high the ball flies. A wrong answer blocks the input for
  * a moment; a footballer scores once per run. Pure: time comes in as `now` (the database clock).
  */
-export const KICKS_PER_DAY = 5;
+export const KICKS_PER_DAY = 7;
 export const KICK_MS = 25_000;
 export const WRONG_LOCK_MS = 1_000;
 /** Points by tier, most obvious first: the answer everyone gives, up to the one almost nobody does. */

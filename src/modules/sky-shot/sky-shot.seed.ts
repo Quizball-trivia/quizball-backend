@@ -21,8 +21,10 @@ export const MAX_ACCEPTED = 1_000;
 export const DAY_SLOTS: ReadonlyArray<readonly PromptFamily[]> = [
   ['club'],
   ['country'],
+  ['club', 'league'],
   ['manager', 'teammate'],
   ['trophy_award', 'league'],
+  ['teammate', 'manager'],
   ['wildcard', 'club'],
 ];
 
@@ -53,7 +55,7 @@ export interface PoolPrompt { id: string; family: PromptFamily }
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /**
- * The day's five prompts from the pool: per slot, the family's prompt used longest ago (never used first), ties broken
+ * The day's seven prompts from the pool: per slot, the family's prompt used longest ago (never used first), ties broken
  * by a hash of the day, so the same pool and history always give the same day. `lastUsed` is updated with the picks.
  */
 export function pickPrompts(day: string, number: number, pool: readonly PoolPrompt[], lastUsed: Map<string, string>): PoolPrompt[] {

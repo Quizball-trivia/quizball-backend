@@ -1,5 +1,5 @@
--- Sky Shot, a solo daily on the daily-game kit: five "name a footballer who…" prompts a day; the rarer the answer, the
--- higher the ball flies (score = the points of the five kicks). Day content is private and names the footballer
+-- Sky Shot, a solo daily on the daily-game kit: seven "name a footballer who…" prompts a day; the rarer the answer, the
+-- higher the ball flies (score = the points of the seven kicks). Day content is private and names the footballer
 -- release it was built for; every run, a member's or a guest session's, is a row in sky_shot_runs. New, empty tables:
 -- the plain index builds block nothing.
 SET LOCAL lock_timeout = '5s';
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS public.sky_shot_days (
   number integer NOT NULL,
   -- A hash of the stored content (up to 2^32), wider than int4: any content change is a new version.
   content_version bigint NOT NULL,
-  -- Server-only: {release, prompts: [{id, family, label, accepted: [footballer id…], tiers}] x5}.
+  -- Server-only: {release, prompts: [{id, family, label, accepted: [footballer id…], tiers}] x7}.
   prompts jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS public.sky_shot_runs (
   state jsonb NOT NULL,
   state_version integer NOT NULL DEFAULT 0,
   done boolean NOT NULL DEFAULT false,
-  -- The points of the five kicks (at most 100 each).
+  -- The points of the seven kicks (at most 100 each).
   score integer,
   -- Tenths of a second left on the clock over the kicks that scored (the board's tie-break: faster ranks higher).
   speed integer,
@@ -45,8 +45,8 @@ CREATE TABLE IF NOT EXISTS public.sky_shot_runs (
   CONSTRAINT chk_sky_shot_runs_ranked_member CHECK (NOT ranked OR user_id IS NOT NULL),
   CONSTRAINT chk_sky_shot_runs_content_version CHECK (content_version > 0),
   CONSTRAINT chk_sky_shot_runs_state_version CHECK (state_version >= 0),
-  CONSTRAINT chk_sky_shot_runs_score CHECK (score BETWEEN 0 AND 500),
-  CONSTRAINT chk_sky_shot_runs_speed CHECK (speed BETWEEN 0 AND 1250),
+  CONSTRAINT chk_sky_shot_runs_score CHECK (score BETWEEN 0 AND 700),
+  CONSTRAINT chk_sky_shot_runs_speed CHECK (speed BETWEEN 0 AND 1750),
   CONSTRAINT chk_sky_shot_runs_done CHECK (done = (completed_at IS NOT NULL)),
   CONSTRAINT chk_sky_shot_runs_done_result CHECK (NOT done OR (score IS NOT NULL AND speed IS NOT NULL)),
   CONSTRAINT chk_sky_shot_runs_closes_at CHECK (closes_at > day::timestamp AT TIME ZONE 'UTC')

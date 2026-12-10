@@ -4,7 +4,7 @@ import { answerSchema, dayQuerySchema, moveSchema, reviewQuerySchema, startSchem
 import { createDailyGameRouter } from './daily-game.router.js';
 
 /**
- * Sky Shot, the solo daily. A run is five prompts: five `next`, and an answer or a few per prompt (a wrong one blocks
+ * Sky Shot, the solo daily. A run is seven prompts: seven `next`, and an answer or a few per prompt (a wrong one blocks
  * the input for a second); guests play closed days only.
  */
 export const skyShotRoutes = createDailyGameRouter({

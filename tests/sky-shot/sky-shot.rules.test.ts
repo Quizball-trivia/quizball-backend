@@ -62,17 +62,17 @@ describe('sky shot rules', () => {
     expect(rules.settledAt(s, late)).toBe(s.dl! + ANSWER_GRACE_MS);
   });
 
-  it('finishes after five kicks with the sum of their points, at most the maximum', () => {
+  it('finishes after seven kicks with the sum of their points, at most the maximum', () => {
     let s = rules.newState();
-    const answers = ['Nesto', 'Ravin', 'Lumar', 'Kosel', 'Nurak'];
+    const answers = ['Nesto', 'Ravin', 'Lumar', 'Kosel', 'Nurak', 'Orlen', 'Bako'];
     answers.forEach((text, i) => {
       s = rules.next(s, i * 30_000);
       s = rules.answer(s, prompts[i], universe, text, i * 30_000 + 5_000).state;
     });
     expect(s.done).toBe(true);
-    expect(rules.score(s)).toBe(100 + 100 + 85 + 85 + 60);
-    expect(rules.speed(s)).toBe(5 * 200);
-    expect(rules.MAX_SCORE).toBe(500);
+    expect(rules.score(s)).toBe(100 + 100 + 85 + 85 + 60 + 30 + 10);
+    expect(rules.speed(s)).toBe(answers.length * 200);
+    expect(rules.MAX_SCORE).toBe(700);
     expect(() => rules.next(s, 999_999)).toThrow(/run_done/);
   });
 

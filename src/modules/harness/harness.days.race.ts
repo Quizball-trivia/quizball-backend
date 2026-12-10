@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SOLO_TARGET } from '../football-race/football-race.constants.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
 import { compare, dealRace, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
@@ -62,7 +63,7 @@ export interface RaceRow { day: string; number: number; contentVersion: number; 
 /**
  * Pure: a race for one day. Tournaments are tried in the game's own weighted order (the big ones more often);
  * in each, the dealer is asked for a balanced four that has not raced together before. A fair deal is taken at
- * once; when no tournament gives one, the most even deal found is used. Null when nothing playable is left.
+ * once; when no tournament gives one, the most even deal found is used, and only one in which every nation leads enough stats to finish the daily race. Null when nothing playable is left.
  */
 export function raceDay(day: string, tournaments: readonly RaceTournamentData[], used: ReadonlySet<string>, seed: number): RaceRow | null {
   const byId = new Map(tournaments.map((t) => [t.tournament.id, t]));
@@ -73,6 +74,8 @@ export function raceDay(day: string, tournaments: readonly RaceTournamentData[],
       const deal = dealRace(data, SEATS, (seed + turn * 1009 + k * 7919) >>> 0);
       if (!deal || used.has(foursomeKey(deal.racers))) continue;
       if (deal.fair) return rowOf(day, cutRace(data, deal.racers));
+      // A less even four is kept in reserve only if every nation can still reach the daily finish line.
+      if (Math.min(...deal.leads) < SOLO_TARGET) continue;
       const spread = Math.min(...deal.leads) / Math.max(1, ...deal.leads);
       if (!fallback || spread > fallback.spread) fallback = { data, racers: deal.racers, spread };
     }

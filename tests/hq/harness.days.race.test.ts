@@ -66,6 +66,13 @@ describe('Football Race days', () => {
     expect(foursomeKey(['b', 'a', 'd', 'c'])).toBe(foursomeKey(['a', 'b', 'c', 'd']));
   });
 
+  it('builds no day from a tournament in which a nation could not reach the finish line', () => {
+    // Four kinds of number only: no nation can lead five stats, so no four is a daily race.
+    const thin = raceTournamentDataSchema.parse({ ...data, metrics: metrics.slice(0, 4), stats: stats.filter((s) => s.scope === 'all' && ['m0', 'm1', 'm2', 'm3'].includes(s.metric)) });
+    expect(raceDay('2026-12-20', [thin], new Set(), 5)).toBeNull();
+    expect(raceDays(['2026-12-20', '2026-12-21'], [thin], new Set(), [5, 6])).toEqual([]);
+  });
+
   it('is a game HQ draws, stored as an object in the race column', () => {
     expect(isDrawnGame('football-race')).toBe(true);
     expect(CONTENT_FACTS['football-race']!.madeIn).toBe('hq');

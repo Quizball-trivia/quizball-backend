@@ -23,7 +23,7 @@ import {
   type Auction2Pack,
   type Auction2PackCardRow,
 } from './auction2.packs.js';
-import { AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
+import { AUCTION2_LINE_POSITIONS, AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
 import { AUCTION2_RATING_MAX, AUCTION2_RATING_MIN } from './auction2.ratings.js';
 
 /**
@@ -170,8 +170,10 @@ function packJson(pack: Auction2Pack) {
   };
 }
 
-async function loadCards(packId: string): Promise<CardRow[]> {
-  return sql<CardRow[]>`
+type Db = typeof sql;
+
+async function loadCards(packId: string, db: Db = sql): Promise<CardRow[]> {
+  return db<CardRow[]>`
     SELECT ${playerColumns}, c.position_group AS line_override, c.today_card
     FROM auction_pack_cards c
     JOIN football_players fp ON fp.id = c.football_player_id
@@ -180,6 +182,55 @@ async function loadCards(packId: string): Promise<CardRow[]> {
     ORDER BY fp.name, fp.id
   `;
 }
+
+/** The cards of every pack in one query: the list must not cost a query per pack. */
+async function loadAllCards(): Promise<Map<string, CardRow[]>> {
+  const rows = await sql<(CardRow & { pack_id: string })[]>`
+    SELECT c.pack_id, ${playerColumns}, c.position_group AS line_override, c.today_card
+    FROM auction_pack_cards c
+    JOIN football_players fp ON fp.id = c.football_player_id
+    ${playerJoins}
+    ORDER BY fp.name, fp.id
+  `;
+  const byPack = new Map<string, CardRow[]>();
+  for (const row of rows) {
+    const list = byPack.get(row.pack_id);
+    if (list) list.push(row); else byPack.set(row.pack_id, [row]);
+  }
+  return byPack;
+}
+
+/**
+ * One writer per pack at a time. Every write that can change what a pack is
+ * able to deal reads the pack, checks it and writes inside this lock, so two
+ * editors cannot each take "the last spare keeper" out of a ranked pack.
+ */
+async function withPackLock<T>(packId: string, work: (tx: Db, pack: Auction2Pack) => Promise<T>): Promise<T> {
+  const result = await sql.begin(async (handle) => {
+    // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
+    const tx = handle as unknown as Db;
+    const rows = await tx<PackRow[]>`
+      SELECT id, slug, title, rating_basis, status, in_ranked_rotation, sort_order
+      FROM auction_packs WHERE id = ${packId} FOR UPDATE
+    `;
+    if (!rows[0]) throw new NotFoundError('Pack not found');
+    return work(tx, toPack(rows[0]));
+  });
+  return result as T;
+}
+
+interface PackRow {
+  id: string; slug: string; title: unknown; rating_basis: string; status: string; in_ranked_rotation: boolean; sort_order: number;
+}
+const toPack = (row: PackRow): Auction2Pack => ({
+  id: row.id,
+  slug: row.slug,
+  title: (row.title && typeof row.title === 'object' ? row.title : {}) as Record<string, string>,
+  ratingBasis: row.rating_basis as Auction2Pack['ratingBasis'],
+  status: row.status as Auction2Pack['status'],
+  inRankedRotation: row.in_ranked_rotation,
+  sortOrder: row.sort_order,
+});
 
 /** What a pack can put up today, and what a match's deck would find in it. */
 function packStats(pack: Auction2Pack, rows: readonly CardRow[]) {
@@ -233,12 +284,26 @@ async function packResponse(pack: Auction2Pack) {
   return { ...packJson(pack), stats: packStats(pack, rows), cards: rows.map((row) => cardJson(row, pack)) };
 }
 
+/** In SQL, what `packCardProblems` checks on the footballer himself: a picture, and an exact position of his own line. */
+const readyInSql = sql`(
+  ph.image_url IS NOT NULL AND fp.auction_position IS NOT NULL AND fp.auction_position = ANY(
+    CASE fp.position_group
+      WHEN 'GK' THEN ${[...AUCTION2_LINE_POSITIONS.GK]}::text[]
+      WHEN 'DEF' THEN ${[...AUCTION2_LINE_POSITIONS.DEF]}::text[]
+      WHEN 'MID' THEN ${[...AUCTION2_LINE_POSITIONS.MID]}::text[]
+      WHEN 'FWD' THEN ${[...AUCTION2_LINE_POSITIONS.FWD]}::text[]
+      ELSE ARRAY[]::text[]
+    END
+  )
+)`;
+
 export const auction2PacksAdminController = {
   async listPacks(_req: Request, res: Response): Promise<void> {
+    // An environment the pack migrations have not reached has no packs (the repo answers with none) and no table to read cards from.
     const packs = await auction2ContentRepo.listPacks();
-    const cards = await Promise.all(packs.map((pack) => loadCards(pack.id)));
+    const cards = packs.length > 0 ? await loadAllCards() : new Map<string, CardRow[]>();
     res.json({
-      data: packs.map((pack, index) => ({ ...packJson(pack), stats: packStats(pack, cards[index]) })),
+      data: packs.map((pack) => ({ ...packJson(pack), stats: packStats(pack, cards.get(pack.id) ?? []) })),
       bands: AUCTION2_DECK_BANDS.map((entry) => ({ band: entry.band, from: entry.from })),
       positions: AUCTION2_POSITIONS,
       rating: { min: AUCTION2_RATING_MIN, max: AUCTION2_RATING_MAX },
@@ -266,22 +331,23 @@ export const auction2PacksAdminController = {
   async updatePack(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as { id: string };
     const body = req.validated.body as z.infer<typeof updateAuction2PackSchema>;
-    const current = await requirePack(id);
-    const next: Auction2Pack = {
-      ...current,
-      title: body.title ?? current.title,
-      ratingBasis: body.rating_basis ?? current.ratingBasis,
-      status: body.status ?? current.status,
-      inRankedRotation: body.in_ranked_rotation ?? current.inRankedRotation,
-      sortOrder: body.sort_order ?? current.sortOrder,
-    };
-    assertPlayableIfRanked(next, await loadCards(id));
-    await sql`
-      UPDATE auction_packs
-      SET title = ${sql.json(next.title)}, rating_basis = ${next.ratingBasis}, status = ${next.status},
-          in_ranked_rotation = ${next.inRankedRotation}, sort_order = ${next.sortOrder}
-      WHERE id = ${id}
-    `;
+    await withPackLock(id, async (tx, current) => {
+      const next: Auction2Pack = {
+        ...current,
+        title: body.title ?? current.title,
+        ratingBasis: body.rating_basis ?? current.ratingBasis,
+        status: body.status ?? current.status,
+        inRankedRotation: body.in_ranked_rotation ?? current.inRankedRotation,
+        sortOrder: body.sort_order ?? current.sortOrder,
+      };
+      assertPlayableIfRanked(next, await loadCards(id, tx));
+      await tx`
+        UPDATE auction_packs
+        SET title = ${tx.json(next.title)}, rating_basis = ${next.ratingBasis}, status = ${next.status},
+            in_ranked_rotation = ${next.inRankedRotation}, sort_order = ${next.sortOrder}
+        WHERE id = ${id}
+      `;
+    });
     auction2ContentService.clearCache();
     res.json(await packResponse(await requirePack(id)));
   },
@@ -289,54 +355,56 @@ export const auction2PacksAdminController = {
   async addCards(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as { id: string };
     const body = req.validated.body as z.infer<typeof addAuction2PackCardsSchema>;
-    const pack = await requirePack(id);
     const ids = [...new Set(body.player_ids)];
-    const known = await sql<{ id: string }[]>`SELECT id FROM football_players WHERE id = ANY(${ids}::uuid[])`;
-    if (known.length !== ids.length) throw new NotFoundError('Some of these footballers do not exist');
-    await sql`
-      INSERT INTO auction_pack_cards ${sql(ids.map((playerId) => ({ pack_id: id, football_player_id: playerId })))}
-      ON CONFLICT (pack_id, football_player_id) DO NOTHING
-    `;
+    await withPackLock(id, async (tx) => {
+      const known = await tx<{ id: string }[]>`SELECT id FROM football_players WHERE id = ANY(${ids}::uuid[])`;
+      if (known.length !== ids.length) throw new NotFoundError('Some of these footballers do not exist');
+      await tx`
+        INSERT INTO auction_pack_cards ${tx(ids.map((playerId) => ({ pack_id: id, football_player_id: playerId })))}
+        ON CONFLICT (pack_id, football_player_id) DO NOTHING
+      `;
+    });
     auction2ContentService.clearCache();
-    res.json(await packResponse(pack));
+    res.json(await packResponse(await requirePack(id)));
   },
 
   async updateCard(req: Request, res: Response): Promise<void> {
     const { id, playerId } = req.validated.params as { id: string; playerId: string };
     const body = req.validated.body as z.infer<typeof updateAuction2PackCardSchema>;
-    const pack = await requirePack(id);
-    const rows = await loadCards(id);
-    const card = rows.find((row) => row.id === playerId);
-    if (!card) throw new NotFoundError('This footballer is not in the pack');
-    const next: CardRow = {
-      ...card,
-      line_override: body.position_group === undefined ? card.line_override : body.position_group,
-      today_card: body.today_card ?? card.today_card,
-    };
-    assertPlayableIfRanked(pack, rows.map((row) => (row.id === playerId ? next : row)));
-    await sql`
-      UPDATE auction_pack_cards SET position_group = ${next.line_override}, today_card = ${next.today_card}
-      WHERE pack_id = ${id} AND football_player_id = ${playerId}
-    `;
+    await withPackLock(id, async (tx, pack) => {
+      const rows = await loadCards(id, tx);
+      const card = rows.find((row) => row.id === playerId);
+      if (!card) throw new NotFoundError('This footballer is not in the pack');
+      const next: CardRow = {
+        ...card,
+        line_override: body.position_group === undefined ? card.line_override : body.position_group,
+        today_card: body.today_card ?? card.today_card,
+      };
+      assertPlayableIfRanked(pack, rows.map((row) => (row.id === playerId ? next : row)));
+      await tx`
+        UPDATE auction_pack_cards SET position_group = ${next.line_override}, today_card = ${next.today_card}
+        WHERE pack_id = ${id} AND football_player_id = ${playerId}
+      `;
+    });
     auction2ContentService.clearCache();
-    res.json(await packResponse(pack));
+    res.json(await packResponse(await requirePack(id)));
   },
 
   async removeCard(req: Request, res: Response): Promise<void> {
     const { id, playerId } = req.validated.params as { id: string; playerId: string };
-    const pack = await requirePack(id);
-    const rows = await loadCards(id);
-    if (!rows.some((row) => row.id === playerId)) throw new NotFoundError('This footballer is not in the pack');
-    assertPlayableIfRanked(pack, rows.filter((row) => row.id !== playerId));
-    await sql`DELETE FROM auction_pack_cards WHERE pack_id = ${id} AND football_player_id = ${playerId}`;
+    await withPackLock(id, async (tx, pack) => {
+      const rows = await loadCards(id, tx);
+      if (!rows.some((row) => row.id === playerId)) throw new NotFoundError('This footballer is not in the pack');
+      assertPlayableIfRanked(pack, rows.filter((row) => row.id !== playerId));
+      await tx`DELETE FROM auction_pack_cards WHERE pack_id = ${id} AND football_player_id = ${playerId}`;
+    });
     auction2ContentService.clearCache();
-    res.json(await packResponse(pack));
+    res.json(await packResponse(await requirePack(id)));
   },
 
   /** Footballers a pack can be built from: everyone with a rating, and what each still needs to become a card. */
   async listPlayers(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as z.infer<typeof listAuction2PackPlayersQuerySchema>;
-    const ready = sql`(ph.image_url IS NOT NULL AND fp.auction_position IS NOT NULL)`;
     const rows = await sql<PlayerRow[]>`
       SELECT ${playerColumns},
              (SELECT array_agg(p.slug ORDER BY p.slug) FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id
@@ -351,7 +419,7 @@ export const auction2PacksAdminController = {
         ${query.not_in_pack ? sql`AND NOT EXISTS (
           SELECT 1 FROM auction_pack_cards c WHERE c.pack_id = ${query.not_in_pack} AND c.football_player_id = fp.id
         )` : sql``}
-        ${query.ready === undefined ? sql`` : query.ready === 'true' ? sql`AND ${ready}` : sql`AND NOT ${ready}`}
+        ${query.ready === undefined ? sql`` : query.ready === 'true' ? sql`AND ${readyInSql}` : sql`AND NOT ${readyInSql}`}
       ORDER BY GREATEST(COALESCE(fp.auction_prime_rating, 0), COALESCE(fp.auction_rating, 0)) DESC, fp.name, fp.id
       LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}
     `;
@@ -368,42 +436,57 @@ export const auction2PacksAdminController = {
   async updatePlayer(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as { id: string };
     const body = req.validated.body as z.infer<typeof updateAuction2PackPlayerSchema>;
-    const [current] = await sql<PlayerRow[]>`SELECT ${playerColumns} FROM football_players fp ${playerJoins} WHERE fp.id = ${id}`;
-    if (!current) throw new NotFoundError('Footballer not found');
-
-    const position = body.position === undefined ? (isPosition(current.position) ? current.position : null) : body.position;
-    // "Also plays" means something only next to a main position, and never repeats it.
-    const alternates = position === null
-      ? []
-      : [...new Set(body.alt_positions ?? (current.alt_positions ?? []).filter(isPosition))].filter((alt) => alt !== position);
-    const next: PlayerRow = {
-      ...current,
-      position,
-      alt_positions: alternates,
-      prime: body.prime_rating === undefined ? current.prime : body.prime_rating,
-      today: body.today_rating === undefined ? current.today : body.today_rating,
-      photo_url: body.photo === undefined ? current.photo_url : body.photo?.image_url ?? null,
-    };
-    // Taking a picture, a position or a rating away takes his card out of every pack: a ranked pack must survive it.
-    const ranked = await auction2ContentRepo.listRankedPacks();
-    for (const pack of ranked) {
-      const rows = await loadCards(pack.id);
-      if (!rows.some((row) => row.id === id)) continue;
-      assertPlayableIfRanked(pack, rows.map((row) => (row.id === id ? { ...row, ...next } : row)));
-    }
-
     await sql.begin(async (handle) => {
-      // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
-      const tx = handle as unknown as typeof sql;
-      await tx`
-        UPDATE football_players
-        SET auction_position = ${position}, auction_alt_positions = ${alternates},
-            auction_prime_rating = ${next.prime},
-            auction_prime_rating_source = ${body.prime_rating === undefined ? tx`auction_prime_rating_source` : 'manual'},
-            auction_rating = ${next.today},
-            auction_rating_source = ${body.today_rating === undefined ? tx`auction_rating_source` : 'manual'}
-        WHERE id = ${id}
+      const tx = handle as unknown as Db;
+      // The ranked packs that hold him, then the footballer: always in this order, packs by id, so two editors cannot deadlock.
+      const ranked = await tx<PackRow[]>`
+        SELECT p.id, p.slug, p.title, p.rating_basis, p.status, p.in_ranked_rotation, p.sort_order
+        FROM auction_packs p
+        WHERE p.status = 'active' AND p.in_ranked_rotation
+          AND EXISTS (SELECT 1 FROM auction_pack_cards c WHERE c.pack_id = p.id AND c.football_player_id = ${id})
+        ORDER BY p.id
+        FOR UPDATE OF p
       `;
+      const [current] = await tx<PlayerRow[]>`
+        SELECT ${playerColumns} FROM football_players fp ${playerJoins} WHERE fp.id = ${id} FOR UPDATE OF fp
+      `;
+      if (!current) throw new NotFoundError('Footballer not found');
+
+      // Only what the editor sent is written: a photo saved next to someone else's position change must not undo it.
+      const changes: Record<string, unknown> = {};
+      const next: PlayerRow = { ...current };
+      if (body.position !== undefined || body.alt_positions !== undefined) {
+        const position = body.position === undefined ? (isPosition(current.position) ? current.position : null) : body.position;
+        // "Also plays" means something only next to a main position, and never repeats it.
+        const alternates = position === null
+          ? []
+          : [...new Set(body.alt_positions ?? (current.alt_positions ?? []).filter(isPosition))].filter((alt) => alt !== position);
+        changes.auction_position = position;
+        changes.auction_alt_positions = alternates;
+        next.position = position;
+        next.alt_positions = alternates;
+      }
+      if (body.prime_rating !== undefined) {
+        changes.auction_prime_rating = body.prime_rating;
+        changes.auction_prime_rating_source = 'manual';
+        next.prime = body.prime_rating;
+      }
+      if (body.today_rating !== undefined) {
+        changes.auction_rating = body.today_rating;
+        changes.auction_rating_source = 'manual';
+        next.today = body.today_rating;
+      }
+      if (body.photo !== undefined) next.photo_url = body.photo?.image_url ?? null;
+
+      // Taking a picture, a position or a rating away takes his card out of every pack: a ranked pack must survive it.
+      for (const row of ranked) {
+        const rows = await loadCards(row.id, tx);
+        assertPlayableIfRanked(toPack(row), rows.map((card) => (card.id === id ? { ...card, ...next } : card)));
+      }
+
+      if (Object.keys(changes).length > 0) {
+        await tx`UPDATE football_players SET ${tx(changes)} WHERE id = ${id}`;
+      }
       if (body.photo === null) {
         await tx`DELETE FROM auction2_player_photos WHERE football_player_id = ${id}`;
       } else if (body.photo) {

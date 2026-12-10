@@ -279,3 +279,29 @@ export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction
   }
   return { ...pool, ...deck };
 }
+
+/**
+ * One match's deal, for an editor to look at: the deck the match with this id
+ * is dealt (the same functions the match itself uses), each line in an order
+ * its cards could come up in. In a match the order inside a line is a fresh
+ * draw every lot, and how many of a line are put up depends on the bidding;
+ * the deck, and which of a player's two cards is in it, are exactly the match's.
+ */
+export function simulatePackDeal(
+  rows: readonly Auction2PackCardRow[],
+  basis: Auction2RatingBasis,
+  matchId: string
+): Record<PositionGroup, AuctionFootballer[]> {
+  const deck = buildMatchDeck(buildPackPool(rows, basis, primeCardPicker(matchId)), matchId);
+  const lines = { GK: [], DEF: [], MID: [], FWD: [] } as Record<PositionGroup, AuctionFootballer[]>;
+  for (const position of POSITION_GROUPS) lines[position] = dealOrder(deck[position] ?? [], `${matchId}|${position}`);
+  return lines;
+}
+
+/** A shuffle that is the same every time for the same seed. */
+export function dealOrder<T extends { id: string }>(cards: readonly T[], seed: string): T[] {
+  return cards
+    .map((card) => ({ card, draw: seededHash(`${seed}|order|${card.id}`) }))
+    .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
+    .map((entry) => entry.card);
+}

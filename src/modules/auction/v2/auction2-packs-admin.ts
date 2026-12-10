@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ConflictError, NotFoundError } from '../../../core/errors.js';
@@ -19,11 +20,14 @@ import {
   packCardsOf,
   packCounts,
   packShortfall,
+  simulatePackDeal,
+  dealOrder,
   type Auction2DeckBand,
   type Auction2Pack,
   type Auction2PackCardRow,
 } from './auction2.packs.js';
 import { AUCTION2_LINE_POSITIONS, AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
+import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
 import { AUCTION2_RATING_MAX, AUCTION2_RATING_MIN } from './auction2.ratings.js';
 
 /**
@@ -73,6 +77,13 @@ export const listAuction2PackPlayersQuerySchema = paginationQuerySchema.extend({
   not_in_pack: z.string().uuid().optional(),
   /** Only footballers a card could be made of right now. */
   ready: z.enum(['true', 'false']).optional(),
+  /** Also footballers nobody has rated yet: a rating given in HQ makes one a card. Without a search they would bury everyone else. */
+  unrated: z.enum(['true']).optional(),
+});
+
+/** `seed` replays a deal already looked at; without one a new match is dealt. */
+export const simulateAuction2PackSchema = z.object({
+  seed: z.string().trim().min(1).max(80).optional(),
 });
 
 /** Everything a card needs that lives on the footballer, not on a pack. A field left out is not touched. */
@@ -284,8 +295,9 @@ async function packResponse(pack: Auction2Pack) {
   return { ...packJson(pack), stats: packStats(pack, rows), cards: rows.map((row) => cardJson(row, pack)) };
 }
 
-/** In SQL, what `packCardProblems` checks on the footballer himself: a picture, and an exact position of his own line. */
+/** In SQL, what `packCardProblems` checks on the footballer himself: a rating, a picture, and an exact position of his own line. */
 const readyInSql = sql`(
+  (fp.auction_prime_rating IS NOT NULL OR fp.auction_rating IS NOT NULL) AND
   ph.image_url IS NOT NULL AND fp.auction_position IS NOT NULL AND fp.auction_position = ANY(
     CASE fp.position_group
       WHEN 'GK' THEN ${[...AUCTION2_LINE_POSITIONS.GK]}::text[]
@@ -413,7 +425,7 @@ export const auction2PacksAdminController = {
       FROM football_players fp
       ${playerJoins}
       WHERE fp.position_group IN ('GK', 'DEF', 'MID', 'FWD')
-        AND (fp.auction_prime_rating IS NOT NULL OR fp.auction_rating IS NOT NULL)
+        ${query.unrated === 'true' && query.search ? sql`` : sql`AND (fp.auction_prime_rating IS NOT NULL OR fp.auction_rating IS NOT NULL)`}
         ${query.search ? sql`AND fp.name ILIKE ${`%${query.search.replace(/[\\%_]/g, '\\$&')}%`}` : sql``}
         ${query.position_group ? sql`AND fp.position_group = ${query.position_group}` : sql``}
         ${query.not_in_pack ? sql`AND NOT EXISTS (
@@ -430,6 +442,55 @@ export const auction2PacksAdminController = {
       limit: query.limit,
       total,
       total_pages: Math.max(1, Math.ceil(total / query.limit)),
+    });
+  },
+
+  /**
+   * Deals this pack as one match would be dealt it. Works on a draft pack too:
+   * that is how a pack is looked at before it goes into rotation.
+   */
+  async simulatePack(req: Request, res: Response): Promise<void> {
+    const { id } = req.validated.params as { id: string };
+    const body = req.validated.body as z.infer<typeof simulateAuction2PackSchema>;
+    const pack = await requirePack(id);
+    const rows = await loadCards(id);
+    const seed = body.seed ?? randomUUID();
+    const stats = packStats(pack, rows);
+    const lines = simulatePackDeal(
+      rows.map((row) => asPackRow(row, row.line_override ?? row.own_line, row.today_card)),
+      pack.ratingBasis,
+      seed
+    );
+    // The managers come up last, in an order of the match's own; a table with fewer than one a seat plays without them.
+    const managers = await auction2ContentRepo.listManagers();
+    res.json({
+      seed,
+      pack: packJson(pack),
+      playable: stats.playable,
+      shortfall: stats.shortfall,
+      lines: Object.fromEntries(POSITION_GROUPS.map((position) => [position, {
+        ready: stats.counts[position],
+        quota: deckQuota(lines[position].length),
+        cards: lines[position].map((card) => ({
+          id: card.id,
+          name: card.name,
+          image_url: card.imageUrl ?? null,
+          nationality: card.nationality ?? null,
+          current_club: card.currentClub ?? null,
+          position: card.position ?? null,
+          alt_positions: card.altPositions ?? [],
+          rating: card.rating ?? null,
+          version: card.version ?? null,
+          band: deckBandOf(card.rating),
+        })),
+      }])),
+      managers: {
+        needed: AUCTION2_SEAT_COUNT,
+        in_play: managers.length >= AUCTION2_SEAT_COUNT,
+        cards: dealOrder(managers, `${seed}|MGR`).map((manager) => ({
+          id: manager.id, name: manager.name, style: manager.style, image_url: manager.imageUrl ?? null,
+        })),
+      },
     });
   },
 

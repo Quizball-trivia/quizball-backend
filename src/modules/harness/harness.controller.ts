@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
+import { contentMap } from './harness.content-map.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -72,6 +73,15 @@ export const harnessController = {
   async archiveReport(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.archiveReport((req.validated.params as IdParam).id, userId(req)));
   },
+  /** The content map: every game, what it runs on, and its next days. */
+  async contentMap(req: Request, res: Response): Promise<void> {
+    res.json(await contentMap.overview((req.validated.query as { days?: number }).days));
+  },
+  /** What players get from one game on one day. */
+  async contentDay(req: Request, res: Response): Promise<void> {
+    const { game, day } = req.validated.params as { game: string; day: string };
+    res.json(await contentMap.day(game, day));
+  },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {
     res.json(await harnessService.days());
@@ -81,6 +91,14 @@ export const harnessController = {
   },
   async buildDays(req: Request, res: Response): Promise<void> {
     res.status(202).json(await harnessService.buildDays((req.validated.params as { game: string }).game, userId(req)));
+  },
+  async releaseDayRound(req: Request, res: Response): Promise<void> {
+    const { game, id } = req.validated.params as { game: string; id: string };
+    res.json(await harnessService.releaseDayRound(game, id, (req.validated.body as { version: string }).version, userId(req)));
+  },
+  async restoreDayRound(req: Request, res: Response): Promise<void> {
+    const { game, id } = req.validated.params as { game: string; id: string };
+    res.json(await harnessService.restoreDayRound(game, id, (req.validated.body as { version: string }).version, userId(req)));
   },
   /** What players wrote to us, with the Feedback Reader's recap. */
   async feedback(_req: Request, res: Response): Promise<void> {

@@ -26,8 +26,6 @@ vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     getRecentlySeenQuestionIds: (...args: unknown[]) => getRecentlySeenQuestionIdsMock(...args),
     getRandomQuestionCandidatesForMatch: (...args: unknown[]) => getRandomQuestionCandidatesForMatchMock(...args),
-    getRandomImageMcqCandidatesForMatch: vi.fn(async () => []),
-    getImageMcqCandidateForMatchById: vi.fn(async () => []),
     insertMatchQuestionIfMissing: (...args: unknown[]) => insertMatchQuestionIfMissingMock(...args),
     setQuestionTiming: vi.fn(),
   },
@@ -193,7 +191,6 @@ describe('possession special-question exhaustion', () => {
         questionTypes: ['mcq_single'],
         allowImageMcqs: true,
         excludeSeen: { userIds: ['user-1', 'user-2'], withinDays: 14 },
-        excludeQuestionIds: undefined,
         leastRecentForUserIds: undefined,
       })
     );

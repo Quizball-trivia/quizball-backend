@@ -10,19 +10,11 @@ export { AUCTION2_FORMATION, AUCTION2_FORMATIONS };
 
 export const AUCTION2_STARTING_BUDGET = 300_000_000;
 /**
- * 1% of the budget. It is at once the lowest legal bid, the floor of a forced
- * signing's price, the amount reserved for every empty slot, and the no-bid penalty —
+ * 1% of the budget. It is at once the lowest legal bid, the price of a signing
+ * nobody bid for, the amount reserved for every empty slot, and the no-bid penalty —
  * one number, so the reserve always covers exactly what a squad still needs.
  */
 export const AUCTION2_MIN_PLAYER_COST = 3_000_000;
-/**
- * What a signing costs when the table went silent on lot after lot and one is
- * finally assigned: a price list that doubles every `doublingPoints` of rating,
- * set above what the same player usually fetches under the hammer. (A manager
- * who is the only one left needing a position pays the minimum instead.)
- *   rating 60 → €4M · 72 → €16M · 78 → €32M · 84 → €64M · 90 → €128M
- */
-export const AUCTION2_LIST_PRICE = { baseRating: 60, basePrice: 4_000_000, doublingPoints: 6 } as const;
 /** Bids are whole millions; a raise must beat the standing bid by at least this. */
 export const AUCTION2_BID_STEP = 1_000_000;
 /** Open clock: every accepted bid resets it. */
@@ -31,7 +23,8 @@ export const AUCTION2_BID_CLOCK_MS = 10_000;
  * After this many no-bid lots in a row the next uncontested lot is assigned
  * instead of passed, so an idle table cannot stall the auction: penalties stop
  * at the reserve, and without this a silent table would loop until every seat
- * hit it (~90 lots).
+ * hit it (~90 lots). An assigned player costs the minimum price and nothing
+ * more: only a manager's own bid may ever take more than that from him.
  */
 export const AUCTION2_MAX_CONSECUTIVE_UNSOLD = 3;
 

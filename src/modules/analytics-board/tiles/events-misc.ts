@@ -11,8 +11,8 @@ import { dayStart, realIdentity, type Ctx } from '../analytics-board.sql.js';
  * Tiles whose PostHog version filtered test accounts leave out bots, staff, partner and team accounts.
  */
 
-const TRACKING_START = '2026-11-30';
-const OWN = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const OWN = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 
 /** First day of a range, never before our tracking started: earlier days would read as zero, not as unknown. */
 const since = (day: string) => (day < TRACKING_START ? TRACKING_START : day);

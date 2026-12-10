@@ -15,8 +15,8 @@ import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
  * tracked events by a month of database rows.
  */
 
-const TRACKING_START = '2026-11-30';
-const OWN = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const OWN = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 const LAST_31 = 'Last 30 days = today and the 30 Georgia days before it.';
 
 const since = (day: string) => (day < TRACKING_START ? TRACKING_START : day);

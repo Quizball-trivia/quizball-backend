@@ -20,8 +20,8 @@ import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 type Frag = ReturnType<typeof realIdentity>;
 
-const TRACKING_START = '2026-11-30';
-const NOTE = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const NOTE = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 const BOTS_NOTE = `${NOTE} Bots are recognised by user agent only (no IP-range check).`;
 const SERVER_STEPS_NOTE = `${BOTS_NOTE} Onboarding and match start come from the server's record, not the browser's.`;
 

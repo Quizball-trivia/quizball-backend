@@ -51,7 +51,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hand', how: 'Built from a data release, loaded by a person', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hand', how: 'Built from the footballer data, loaded by a person', shares: ['Name Chain', 'the footballer data'] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
-  'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hand', how: 'A script picks a board from the Tic Tac Toe pool', shares: ['Football Tic Tac Toe'] },
+  'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about footballers', madeIn: 'hand', how: 'Not described yet', shares: [], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },

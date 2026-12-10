@@ -3,16 +3,19 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { draftCalendar } from '../draft/draft-daily.days.js';
+import { gridDailyCalendar } from '../grid-daily/grid-daily.days.js';
 import { draftPackSchema } from '../draft/draft.universe.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
+import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
 // HQ keeps their days ahead of today by itself: no file, no person, no agent seat.
 //
 //   name-chain  a day is the footballer release that judges it and a random seed (the game draws the start from it)
 //   draft       a day is the next league in turn, the standard era and formation, and a random seed
+//   grid-daily  a day is one board from the Tic Tac Toe pool, picked and published with care (harness.days.grid.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -21,6 +24,7 @@ type Db = typeof sql;
 export const DRAWN_GAMES = {
   'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
   draft: { label: 'Football Draft', table: 'draft_days', ahead: 60, calendar: draftCalendar },
+  'grid-daily': { label: GRID_DAILY.label, table: GRID_DAILY.table, ahead: GRID_DAILY.ahead, calendar: gridDailyCalendar },
 } as const;
 export type DrawnGame = keyof typeof DRAWN_GAMES;
 export const isDrawnGame = (game: string): game is DrawnGame => Object.hasOwn(DRAWN_GAMES, game);
@@ -80,6 +84,8 @@ async function policy(db: Db, key: string): Promise<unknown> {
 
 /** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
 async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
+  // A board is not stored in one step: it is reserved, checked against live matches and only then published.
+  if (game === 'grid-daily') return buildGridDays(by, now);
   const def = DRAWN_GAMES[game];
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;

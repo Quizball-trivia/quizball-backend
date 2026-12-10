@@ -1,0 +1,211 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { sql } from '../../db/index.js';
+import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
+
+// Daily Tic Tac Toe days, drawn by HQ. A day is one board from the pool the online game already plays.
+//
+// A closed day's answers are public, so a daily board must never be dealt online. Online play already leaves a
+// board alone once a day names it, but a match may have picked that board in the moment before the day was
+// stored. So a day is first written as reserved (`board.reserved`, this run's own token): online play leaves the
+// board alone, the daily game does not serve it yet. HQ then waits for every database transaction that began
+// before that write to end, drops any reserved day whose board a live match is using (it was never shown, so the
+// board goes back to online play) and only then publishes the rest. A run that dies in between leaves reserved
+// days; the next run takes them over and finishes them. Two runs at once cannot publish each other's days: every
+// change names the token the day was checked under. (The same steps as scripts/grid-daily-seed-days.ts.)
+
+type Db = typeof sql;
+
+export const GRID_DAILY = { label: 'Daily Tic Tac Toe', table: 'grid_daily_days', ahead: 30, minScore: 0.55 } as const;
+const LOCK = 'harness.days.drawn.grid-daily';
+/** How long to wait for transactions that began before the reservation; they are match starts, seconds long. */
+const BARRIER_TIMEOUT_MS = 90_000;
+const BARRIER_POLL_MS = 2_000;
+const MAX_PASSES = 3;
+const DAY_MS = 86_400_000;
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+
+/** Pure: the days from today to `ahead` days after it with no row, then any other day asked for that has none. */
+export function gridDaysToFill(today: string, ahead: number, stored: ReadonlySet<string>, also: readonly string[], lastAllowed: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i <= ahead; i++) {
+    const day = addDays(today, i);
+    if (day > lastAllowed) break;
+    if (!stored.has(day)) out.push(day);
+  }
+  for (const day of also) if (day >= today && day <= lastAllowed && !stored.has(day) && !out.includes(day)) out.push(day);
+  return out.sort();
+}
+
+/** Pure: the score a board needs, from the setting; anything that is not a number between 0 and 1 is the default. */
+export function gridMinScore(value: unknown): number {
+  return typeof value === 'number' && value > 0 && value < 1 ? value : GRID_DAILY.minScore;
+}
+
+/** Pure: how many days ahead, from the setting. */
+export function gridAhead(value: unknown): number {
+  const n = Number(value);
+  return typeof value === 'number' && Number.isFinite(n) && n >= 0 ? Math.min(90, Math.trunc(n)) : GRID_DAILY.ahead;
+}
+
+async function policy(db: Db, key: string, lock: boolean): Promise<unknown> {
+  const [row] = lock
+    ? await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`
+    : await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
+  return row?.value;
+}
+
+/** Reserves a board for each missing day under `token`. Returns how many days it could not find a board for. */
+async function reserve(token: string, also: readonly string[], now: Date): Promise<{ reserved: number; short: number }> {
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SET LOCAL lock_timeout = '5s'`;
+    await tx`SET LOCAL statement_timeout = '30s'`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
+    // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is reserved after it.
+    if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { reserved: 0, short: 0 };
+    const ahead = gridAhead(await policy(tx, 'days.grid-daily.ahead', true));
+    const minScore = gridMinScore(await policy(tx, 'days.grid-daily.min-score', true));
+    const today = releaseDay(now);
+    // Every row counts as stored, a reserved one too: it already holds its day.
+    const stored = new Set((await tx<Array<{ day: string }>>`SELECT day::text AS day FROM grid_daily_days WHERE day >= ${today}::date`).map((r) => r.day));
+    const days = gridDaysToFill(today, ahead, stored, also, gridDailyCalendar.LAST_DAY);
+    if (days.length === 0) return { reserved: 0, short: 0 };
+    // Best-known boards first, a measured difficulty before an estimated one. No board is used for two days, whatever
+    // release it is in, and a board someone is playing online right now is not made public under them.
+    const boards = await tx<Array<{ id: string; checksum: string }>>`
+      SELECT pool.id, pool.checksum
+        FROM (
+          SELECT DISTINCT ON (b.canonical_checksum)
+                 b.id, b.canonical_checksum AS checksum, (d.basis = 'measured') AS measured, b.familiarity_score
+            FROM football_grid_boards b
+            JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+            JOIN football_grid_board_difficulty d ON d.board_id = b.id
+           WHERE b.theme = 'european' AND d.verdict <> 'retire' AND d.score >= ${minScore}
+             AND NOT EXISTS (
+               SELECT 1 FROM grid_daily_days g
+                WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM football_grid_matches m
+                 JOIN football_grid_boards mb ON mb.id = m.board_id
+                WHERE mb.canonical_checksum = b.canonical_checksum AND m.phase <> 'terminal'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM football_grid_content_quarantines q
+                WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
+                  AND (q.expires_at IS NULL OR q.expires_at > now())
+                  AND NOT EXISTS (
+                    SELECT 1 FROM football_grid_content_quarantines newer
+                     WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
+                       AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
+                  )
+             )
+           ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
+        ) pool
+       ORDER BY pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
+       LIMIT ${days.length}`;
+    let reserved = 0;
+    // The nearest days first: when the pool runs short, it is the far days that wait.
+    for (const [i, board] of boards.entries()) {
+      const day = days[i]!;
+      const out = await tx`
+        INSERT INTO grid_daily_days (day, number, content_version, board)
+        VALUES (${day}::date, ${gridDailyCalendar.dayNumber(day)}, ${randomInt(1, 2 ** 32)},
+                jsonb_build_object('boardId', ${board.id}::text, 'checksum', ${board.checksum}::text, 'reserved', ${token}::text))
+        ON CONFLICT (day) DO NOTHING RETURNING day`;
+      reserved += out.length;
+    }
+    return { reserved, short: days.length - boards.length };
+  }) as Promise<{ reserved: number; short: number }>;
+}
+
+/** Whether every transaction in this database that began before `since` has ended (match starts among them). */
+async function earlierTransactionsEnded(since: string): Promise<boolean> {
+  const deadline = Date.now() + BARRIER_TIMEOUT_MS;
+  for (;;) {
+    const [row] = await sql<Array<{ open: number }>>`
+      SELECT count(*)::int AS open
+        FROM pg_stat_activity
+       WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+         AND xact_start IS NOT NULL AND xact_start < ${since}::timestamptz`;
+    if ((row?.open ?? 0) === 0) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, BARRIER_POLL_MS));
+  }
+}
+
+/** Publishes the reserved days no live match stands on; drops the others and says which days they were. */
+async function settle(token: string): Promise<{ published: string[]; dropped: string[]; waiting: boolean }> {
+  // Days another run left reserved become this run's: from here only this token can change them, and the wait
+  // below starts after the takeover, so whatever is published was checked under it.
+  const taken = await sql<Array<{ day: string }>>`
+    UPDATE grid_daily_days SET board = jsonb_set(board, '{reserved}', to_jsonb(${token}::text))
+     WHERE jsonb_exists(board, 'reserved')
+    RETURNING day::text AS day`;
+  if (taken.length === 0) return { published: [], dropped: [], waiting: false };
+  const [clock] = await sql<Array<{ since: string }>>`SELECT clock_timestamp()::text AS since`;
+  // Still open after the wait: the days stay reserved (not playable, their boards out of online play) for the next run.
+  if (!(await earlierTransactionsEnded(clock!.since))) return { published: [], dropped: [], waiting: true };
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    // Only ever a row still reserved under this run's token: a published day is never taken back, and a day
+    // another run has taken over is left to it.
+    const dropped = await tx<Array<{ day: string }>>`
+      DELETE FROM grid_daily_days g
+       WHERE g.board->>'reserved' = ${token}
+         AND EXISTS (
+           SELECT 1 FROM football_grid_matches m
+             JOIN football_grid_boards mb ON mb.id = m.board_id
+            WHERE m.phase <> 'terminal' AND mb.canonical_checksum = g.board->>'checksum'
+         )
+      RETURNING g.day::text AS day`;
+    const published = await tx<Array<{ day: string }>>`
+      UPDATE grid_daily_days SET board = board - 'reserved'
+       WHERE board->>'reserved' = ${token}
+      RETURNING day::text AS day`;
+    return { published: published.map((r) => r.day).sort(), dropped: dropped.map((r) => r.day), waiting: false };
+  }) as Promise<{ published: string[]; dropped: string[]; waiting: boolean }>;
+}
+
+/** Pure: the line HQ's log keeps for a round. */
+export function gridRoundMessage(published: readonly string[], short: number, waiting: boolean, by: string): string | null {
+  const parts: string[] = [];
+  if (published.length) {
+    const span = published.length === 1 ? published[0]! : `${published[0]} to ${published[published.length - 1]}`;
+    parts.push(`HQ drew ${published.length} day${published.length === 1 ? '' : 's'} (${span})`);
+  }
+  if (short > 0) parts.push(`${short} day${short === 1 ? ' has' : 's have'} no board: the pool has too few boards that score high enough`);
+  if (waiting) parts.push('picked boards are held back until older database work ends; the next round finishes them');
+  return parts.length ? `${GRID_DAILY.label}: ${parts.join('; ')}, asked by ${by}`.slice(0, 1000) : null;
+}
+
+/** Adds the missing Daily Tic Tac Toe days. Returns the days it published. A stored day is never changed. */
+export async function buildGridDays(by: string, now: Date = new Date()): Promise<string[]> {
+  // Off means off: nothing reserved, and nothing left by an earlier run is published either.
+  if ((await policy(sql, 'days.grid-daily.store', false)) !== true) return [];
+  // The wait needs to see every session of the database. Checked before anything is written.
+  const [sight] = await sql<Array<{ full: boolean }>>`
+    SELECT COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)
+           OR pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS full`;
+  if (!sight?.full) throw new Error('This database role cannot see other sessions, so HQ cannot tell when earlier match starts have ended; no Tic Tac Toe day was added');
+
+  const token = randomUUID();
+  const published: string[] = [];
+  let again: string[] = [];
+  let short = 0;
+  let waiting = false;
+  for (let pass = 1; pass <= MAX_PASSES; pass += 1) {
+    short = (await reserve(token, again, now)).short;
+    const settled = await settle(token);
+    published.push(...settled.published);
+    waiting = settled.waiting;
+    // A dropped day may lie outside the days ahead (taken over from an earlier run): it still gets a board.
+    again = settled.dropped;
+    if (waiting || again.length === 0) break;
+  }
+  published.sort();
+  const message = gridRoundMessage(published, short + again.length, waiting, by);
+  // A shortage alone is not logged every round: the content map already shows the empty days.
+  if (message && (published.length > 0 || waiting)) await sql`INSERT INTO harness.events (type, level, message) VALUES ('day_build', ${short + again.length > 0 || waiting ? 'warn' : 'info'}, ${message})`;
+  return published;
+}

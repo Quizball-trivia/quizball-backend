@@ -31,6 +31,9 @@ export const EDITABLE_POLICIES = {
   'days.name-chain.store': z.boolean(),
   'days.draft.ahead': z.number().int().min(0).max(90),
   'days.draft.store': z.boolean(),
+  'days.grid-daily.ahead': z.number().int().min(0).max(90),
+  'days.grid-daily.store': z.boolean(),
+  'days.grid-daily.min-score': z.number().gt(0).lt(1),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

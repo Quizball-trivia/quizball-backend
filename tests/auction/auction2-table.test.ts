@@ -117,6 +117,15 @@ function playTable(seed: number, temperaments: readonly Temperament[]) {
 }
 
 describe('auction 2.0: whole auctions at a table of random managers', () => {
+  it('replays the same table from the same seed', () => {
+    // A failing table is only worth its seed if the seed gives the same draws again.
+    const first = seeded(42), second = seeded(42), other = seeded(43);
+    const draws = Array.from({ length: 50 }, () => first());
+    expect(Array.from({ length: 50 }, () => second())).toEqual(draws);
+    expect(Array.from({ length: 50 }, () => other())).not.toEqual(draws);
+    expect(draws.every((value) => value >= 0 && value < 1)).toBe(true);
+  });
+
   const tables = Array.from({ length: 300 }, (_, index) => {
     const pick = seeded(index + 1);
     // Every sixth table is all one temperament: four who never touch the screen, four who always pass, and so on.

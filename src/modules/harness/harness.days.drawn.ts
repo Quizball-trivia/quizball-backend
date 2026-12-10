@@ -3,16 +3,23 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { draftCalendar } from '../draft/draft-daily.days.js';
+import { gridDailyCalendar } from '../grid-daily/grid-daily.days.js';
 import { draftPackSchema } from '../draft/draft.universe.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
+import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
+import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
+import { footballRaceCalendar } from '../football-race/football-race.days.js';
+import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
 // HQ keeps their days ahead of today by itself: no file, no person, no agent seat.
 //
 //   name-chain  a day is the footballer release that judges it and a random seed (the game draws the start from it)
 //   draft       a day is the next league in turn, the standard era and formation, and a random seed
+//   football-race  a day is four nations of a stored tournament and the stats that split them (harness.days.race.ts)
+//   grid-daily  a day is one board from the Tic Tac Toe pool, picked and published with care (harness.days.grid.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -21,6 +28,8 @@ type Db = typeof sql;
 export const DRAWN_GAMES = {
   'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
   draft: { label: 'Football Draft', table: 'draft_days', ahead: 60, calendar: draftCalendar },
+  'football-race': { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, ahead: FOOTBALL_RACE.ahead, calendar: footballRaceCalendar },
+  'grid-daily': { label: GRID_DAILY.label, table: GRID_DAILY.table, ahead: GRID_DAILY.ahead, calendar: gridDailyCalendar },
 } as const;
 export type DrawnGame = keyof typeof DRAWN_GAMES;
 export const isDrawnGame = (game: string): game is DrawnGame => Object.hasOwn(DRAWN_GAMES, game);
@@ -66,7 +75,7 @@ export function draftDay(day: string, release: string, leagueIds: readonly strin
  * Pure: the statement that stores one day. The content goes in as the object itself: the driver writes a jsonb
  * parameter as JSON, so a string here would be stored as a JSON string, which the day tables refuse.
  */
-export function insertOf(table: string, payload: 'chain' | 'setup', r: DrawnRow): { text: string; params: unknown[] } {
+export function insertOf(table: string, payload: 'chain' | 'setup' | 'race', r: DrawnRow): { text: string; params: unknown[] } {
   return {
     text: `INSERT INTO public.${table} (day, number, content_version, ${payload}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
     params: [r.day, r.number, r.contentVersion, r.content],
@@ -80,13 +89,15 @@ async function policy(db: Db, key: string): Promise<unknown> {
 
 /** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
 async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
+  // A board is not stored in one step: it is reserved, checked against live matches and only then published.
+  if (game === 'grid-daily') return buildGridDays(by, now);
   const def = DRAWN_GAMES[game];
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '30s'`;
-    // The same lock as the word games' own seeds for Name Chain, so a hand seed and this never interleave.
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : 'harness.days.drawn.draft'}))`;
+    // The same lock as the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave.
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft'}))`;
     // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
     if ((await policy(tx, `days.${game}.store`)) !== true) return [];
     const wanted = Number(await policy(tx, `days.${game}.ahead`));
@@ -97,7 +108,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     if (days.length === 0) return [];
 
     let rows: DrawnRow[];
-    let payload: 'chain' | 'setup';
+    let payload: 'chain' | 'setup' | 'race';
     if (game === 'name-chain') {
       payload = 'chain';
       // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
@@ -111,6 +122,25 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
         return [];
       }
       rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
+    } else if (game === 'football-race') {
+      payload = 'race';
+      // The newest release's tournaments; a four that has raced on any stored day does not race again.
+      const [release] = await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`;
+      if (!release) return [];
+      const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release.release} ORDER BY tournament`;
+      const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
+      if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
+      const raced = await tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(race->'racers')) AS racers FROM football_race_days`;
+      const used = new Set(raced.map((r) => foursomeKey(r.racers)));
+      rows = [];
+      for (const day of days.slice(0, RACE_DAYS_PER_ROUND)) {
+        const row = raceDay(day, tournaments, used, randomInt(0, 0x1_0000_0000));
+        if (!row) break;
+        used.add(foursomeKey(row.content.racers));
+        rows.push(row);
+        // Between days the server answers whoever is waiting.
+        await new Promise((resolve) => setImmediate(resolve));
+      }
     } else {
       payload = 'setup';
       const [pack] = await tx<Array<{ release: string; pack: unknown }>>`SELECT release, pack FROM draft_packs WHERE active ORDER BY release DESC LIMIT 1`;

@@ -4,13 +4,37 @@ import { analyticsBoardService } from './analytics-board.service.js';
 import type { PersonsQuery } from './analytics-board.persons.js';
 import type { PersonEventsQuery, PersonParams } from './analytics-board.person.js';
 
-export const tileParamsSchema = z.object({ id: z.string().regex(/^(?:\d{1,12}|td-[a-z-]{1,40})$/) });
+const TILE_ID_RE = /^(?:\d{1,12}|td-[a-z-]{1,40})$/;
+export const MAX_BATCH_IDS = 50;
+
+export const tileParamsSchema = z.object({ id: z.string().regex(TILE_ID_RE) });
 export const tileQuerySchema = z.object({ fresh: z.enum(['1']).optional() });
+export const tilesBatchQuerySchema = z.object({
+  ids: z
+    .string()
+    .min(1)
+    .refine((raw) => {
+      const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+      return parts.length >= 1 && parts.length <= MAX_BATCH_IDS && parts.every((id) => TILE_ID_RE.test(id));
+    }, { message: `ids must be 1..${MAX_BATCH_IDS} comma-separated tile ids` })
+    .transform((raw) => raw.split(',').map((s) => s.trim()).filter(Boolean)),
+  fresh: z.enum(['1']).optional(),
+  cachedOnly: z.enum(['1']).optional(),
+});
 
 export const analyticsBoardController = {
   /** GET /api/v1/admin/analytics/tiles — ids of the tiles the database can answer today. */
   list(_req: Request, res: Response): void {
     res.json({ ids: analyticsBoardService.tileIds() });
+  },
+
+  /** GET /api/v1/admin/analytics/tiles/batch — many dashboard tiles in one cached round-trip. */
+  async tilesBatch(req: Request, res: Response): Promise<void> {
+    const { ids, fresh, cachedOnly } = req.validated.query as z.infer<typeof tilesBatchQuerySchema>;
+    res.json(await analyticsBoardService.tilesBatch(ids, {
+      fresh: fresh === '1',
+      cachedOnly: cachedOnly === '1',
+    }));
   },
 
   /** GET /api/v1/admin/analytics/tiles/:id — one dashboard tile's rows (id = the PostHog insight it replaces). */

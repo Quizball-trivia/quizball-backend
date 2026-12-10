@@ -295,8 +295,9 @@ async function packResponse(pack: Auction2Pack) {
   return { ...packJson(pack), stats: packStats(pack, rows), cards: rows.map((row) => cardJson(row, pack)) };
 }
 
-/** In SQL, what `packCardProblems` checks on the footballer himself: a picture, and an exact position of his own line. */
+/** In SQL, what `packCardProblems` checks on the footballer himself: a rating, a picture, and an exact position of his own line. */
 const readyInSql = sql`(
+  (fp.auction_prime_rating IS NOT NULL OR fp.auction_rating IS NOT NULL) AND
   ph.image_url IS NOT NULL AND fp.auction_position IS NOT NULL AND fp.auction_position = ANY(
     CASE fp.position_group
       WHEN 'GK' THEN ${[...AUCTION2_LINE_POSITIONS.GK]}::text[]

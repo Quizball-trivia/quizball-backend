@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createInitialPossessionState } from '../../src/modules/matches/matches.service.js';
 import {
   parsePossessionState,
-  reservedImageMcqForHalf,
   toMatchStatePayload,
 } from '../../src/realtime/possession-state.js';
 
@@ -15,20 +14,7 @@ function stateWithReservations() {
   return state;
 }
 
-describe('image MCQ reservation state', () => {
-  it('initial state has an empty reservation map (not attempted)', () => {
-    const state = createInitialPossessionState('ranked_sim');
-    expect(state.imageMcq).toEqual({});
-    expect(reservedImageMcqForHalf(state)).toBeUndefined();
-  });
-
-  it('reservedImageMcqForHalf returns the reservation for the current half', () => {
-    const state = stateWithReservations();
-    expect(reservedImageMcqForHalf(state)).toEqual(RESERVED_H1);
-    state.half = 2;
-    expect(reservedImageMcqForHalf(state)).toEqual(RESERVED_H2);
-  });
-
+describe('legacy image MCQ reservation state', () => {
   describe('parsePossessionState', () => {
     it('round-trips valid reservations through JSON', () => {
       const state = stateWithReservations();
@@ -64,19 +50,8 @@ describe('image MCQ reservation state', () => {
     });
   });
 
-  describe('toMatchStatePayload preloadImageUrls', () => {
-    it('carries the current half reservation image URL', () => {
-      const state = stateWithReservations();
-      expect(toMatchStatePayload('m1', state).preloadImageUrls).toEqual([RESERVED_H1.imageUrl]);
-      state.half = 2;
-      expect(toMatchStatePayload('m1', state).preloadImageUrls).toEqual([RESERVED_H2.imageUrl]);
-    });
-
-    it('is empty when nothing is reserved or reservation came up empty', () => {
-      const state = createInitialPossessionState('ranked_sim');
-      expect(toMatchStatePayload('m1', state).preloadImageUrls).toEqual([]);
-      state.imageMcq = { half1: null };
-      expect(toMatchStatePayload('m1', state).preloadImageUrls).toEqual([]);
-    });
+  it('a legacy reservation from before the deploy is no longer advertised for preload', () => {
+    const state = stateWithReservations();
+    expect(toMatchStatePayload('m1', state).preloadImageUrls).toBeUndefined();
   });
 });

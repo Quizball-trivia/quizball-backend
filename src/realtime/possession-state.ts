@@ -116,13 +116,6 @@ function normalizeImageMcqReservations(value: unknown): NonNullable<PossessionSt
   return normalized;
 }
 
-/** The image-MCQ reservation for the half the state is currently in. */
-export function reservedImageMcqForHalf(
-  state: Pick<PossessionStatePayload, 'half' | 'imageMcq'>
-): ReservedImageMcq | null | undefined {
-  return state.half === 1 ? state.imageMcq?.half1 : state.imageMcq?.half2;
-}
-
 // ── Seat helpers ──
 
 export function asSeat(value: number | null | undefined): Seat | null {
@@ -397,10 +390,6 @@ export function toMatchStatePayload(matchId: string, state: PossessionStatePaylo
   const phaseKind = state.currentQuestion?.phaseKind ?? phaseKindFromState(state);
   const phaseRound = state.currentQuestion?.phaseRound
     ?? (state.phase === 'PENALTY_SHOOTOUT' ? Math.ceil(state.penalty.round / 2) : 0);
-  // Surface the current half's reserved image-MCQ picture so the client can
-  // warm it from the very first match:state of the half — long before the
-  // image slot (Q4) actually dispatches.
-  const reservedImageMcq = reservedImageMcqForHalf(state);
   return {
     matchId,
     phase: state.phase,
@@ -440,7 +429,6 @@ export function toMatchStatePayload(matchId: string, state: PossessionStatePaylo
     },
     penaltySuddenDeath: state.penalty.suddenDeath,
     stateVersion: state.stateVersionCounter,
-    preloadImageUrls: reservedImageMcq?.imageUrl ? [reservedImageMcq.imageUrl] : [],
   };
 }
 

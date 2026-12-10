@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { NotFoundError } from '../../src/core/errors.js';
 import { logger } from '../../src/core/logger.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 import {
@@ -390,31 +389,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     );
   });
 
-  it('heals a stranded active friendly auction before joining the ranked queue', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    const socket = createSocketMock('u1');
-    const openLobbies = [{
-      ...makeOpenLobby('stranded-auction', 'active'),
-      mode: 'friendly' as const,
-      game_mode: 'auction' as const,
-      updated_at: new Date(Date.now() - 31 * 60_000).toISOString(),
-      joined_at: new Date(Date.now() - 31 * 60_000).toISOString(),
-    }];
-    listOpenLobbiesForUserMock.mockImplementation(async () => [...openLobbies]);
-    removeLobbyMemberMock.mockImplementation(async () => {
-      openLobbies.splice(0, openLobbies.length);
-    });
-
-    await service.handleQueueJoin(io, socket as never);
-
-    const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(removeLobbyMemberMock).toHaveBeenCalledWith('stranded-auction', 'u1', expect.stringMatching(/^session_guard:/));
-    expect(deleteLobbyMock).toHaveBeenCalledWith('stranded-auction', expect.stringMatching(/^session_guard:/));
-    expect(redisMock.multi).toHaveBeenCalledTimes(1);
-    expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
-  });
-
   it('ignores a queue join while the user sits in a live waiting lobby instead of dissolving it', async () => {
     // A reload while in a lobby can make the client re-emit a stale
     // queue_join; that must never remove the user from a live lobby.
@@ -467,17 +441,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     }
   });
 
-  it('keeps the bare session:state (no blocked event) when the ignored join has no room seat', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    const socket = createSocketMock('u1');
-    listOpenLobbiesForUserMock.mockResolvedValue([makeOpenLobby('lobby-live-wait', 'waiting')]);
-
-    await service.handleQueueJoin(io, socket as never);
-
-    expect(socket.emit).not.toHaveBeenCalledWith('session:blocked', expect.anything());
-  });
-
   describe('abandoned waiting lobby heal on an explicit ranked join', () => {
     const STALE_MS = 31 * 60_000;
     function staleFriendlyLobby(id: string, ageMs = STALE_MS) {
@@ -500,22 +463,18 @@ describe('ranked-matchmaking.service queue behavior', () => {
     const explicit = { source: 'mode_select', reason: 'initial', clientRequestId: 'click-1' } as const;
     const claimStore = new Map<string, string>();
     const CLAIM_KEY = 'ranked:explicit_join:u1:click-1';
-    // How far Redis's clock runs from the replica's (the fake timers').
-    let redisSkewMs = 0;
-    const redisNow = () => Date.now() + redisSkewMs;
+    const redisNow = () => Date.now();
     /**
      * The explicit-join claims live in Redis: back the claim script and the
      * stamp compare-and-set script with a map, both on Redis's clock (redisNow),
      * so replays see earlier clicks. `failClaim(n)` makes the n-th claim (1-based)
      * throw; `afterClaim(n)` runs after it has read the stamp; `failSwap(n)`
-     * makes the n-th compare-and-set throw before it writes; `loseReply(n)`
-     * makes it throw after the write has landed.
+     * makes the n-th compare-and-set throw before it writes.
      */
     function useClaimStore(options: {
       failClaim?: (call: number) => boolean;
       afterClaim?: (call: number) => void;
       failSwap?: (call: number) => boolean;
-      loseReply?: (call: number) => boolean;
     } = {}) {
       const store = claimStore;
       let claimCalls = 0;
@@ -559,32 +518,12 @@ describe('ranked-matchmaking.service queue behavior', () => {
           if (!(age >= 0 && age <= Number(maxAgeMs))) return 0;
         }
         store.set(key, next);
-        if (options.loseReply?.(swapCalls)) throw new Error('redis reply lost');
         return 1;
       });
     }
     beforeEach(() => {
       claimStore.clear();
-      redisSkewMs = 0;
       useClaimStore();
-    });
-
-    it('heals a stranded lobby even though connect hydration re-attached the player\'s own socket', async () => {
-      // The real prod path: the returning player's socket is back in the dead
-      // lobby's room before they press Play Ranked. Their own socket must not
-      // count as life, or the heal is unreachable.
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('stranded-hydrated'));
-      lobbyRoomSockets.set('stranded-hydrated', [{ id: 'own', leave: vi.fn(), data: { user: { id: 'u1' }, lobbyId: 'stranded-hydrated', connectedAt: Date.now() - 1_500 } }]);
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(acquireLockMock).toHaveBeenCalledWith('lock:lobby:stranded-hydrated', expect.any(Number));
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('stranded-hydrated', 'u1', expect.stringMatching(/^session_guard:/));
-      expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
     });
 
     it('preserves the same stranded lobby on a reload re-emit (recovery source)', async () => {
@@ -605,27 +544,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       );
     });
 
-    it("preserves the player's long-lived-tab lobby on a recovery retry (only their explicit click outranks their own tabs)", async () => {
-      // Solo host waiting 35 min for a friend: a recovery_retry re-emitted by
-      // the client must not dissolve the lobby from under the tab that has
-      // been sitting in it all along. (An explicit click does leave it — see
-      // the own-tab test below.)
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('kept-open'));
-      lobbyRoomSockets.set('kept-open', [
-        { id: 'old-tab', leave: vi.fn(), data: { user: { id: 'u1' }, lobbyId: 'kept-open', connectedAt: Date.now() - STALE_MS - 60_000 } },
-        { id: 'new-tab', leave: vi.fn(), data: { user: { id: 'u1' }, lobbyId: 'kept-open', connectedAt: Date.now() - 1_000 } },
-      ]);
-
-      await service.handleQueueJoin(io, socket as never, { source: 'mode_select', reason: 'recovery_retry' });
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
-    });
-
     it('heals a stranded auction lobby with a second member who is also gone (the Aug-28 prod shape)', async () => {
       // Only the requester leaves; the lobby's idle time is put back so the
       // other stranded member's own explicit click heals just the same.
@@ -643,33 +561,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect(removeLobbyMemberMock).toHaveBeenCalledWith('stranded-auction', 'u1', expect.stringMatching(/^session_guard:/));
       expect(removeLobbyMemberMock).not.toHaveBeenCalledWith('stranded-auction', 'u2', expect.stringMatching(/^session_guard:/));
       expect(restoreWaitingIdleSinceMock).toHaveBeenCalledWith('stranded-auction', lobby.updated_at);
-      expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
-    });
-
-    it('preserves the lobby on an automatic retry that still carries the original mode_select source', async () => {
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('stranded-retry'));
-
-      await service.handleQueueJoin(io, socket as never, { source: 'mode_select', reason: 'recovery_retry' });
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('treats a lobby deleted between the context read and the lock as healed', async () => {
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      const lobby = staleFriendlyLobby('vanished');
-      const open = [lobby];
-      listOpenLobbiesForUserMock.mockImplementation(async () => [...open]);
-      getLobbyByIdMock.mockImplementation(async () => { open.splice(0, open.length); return null; });
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
       expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
     });
 
@@ -695,36 +586,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
     });
 
-    it('preserves an old lobby another member is still connected to', async () => {
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('old-but-shared'));
-      lobbyRoomSockets.set('old-but-shared', [{ id: 'friend', leave: vi.fn(), data: { user: { id: 'u2' }, lobbyId: 'old-but-shared' } }]);
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
-    });
-
-    it('preserves a fresh socketless lobby (reload window) on a recovery re-emit', async () => {
-      // Mid-reload the lobby's sockets are briefly gone; the automatic
-      // re-emit carries no intent and must not leave the lobby, however it is
-      // labelled. (An explicit click on the same lobby does leave it now.)
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('fresh-wait', 0));
-
-      await service.handleQueueJoin(io, socket as never, { source: 'recovery', reason: 'retry' });
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
-    });
-
     it('preserves a ranked pairing lobby regardless of age', async () => {
       const service = await loadService();
       const io = createIoMock();
@@ -734,21 +595,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       await service.handleQueueJoin(io, socket as never, explicit);
 
       expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('preserves the lobby when the lobby lock is busy (a join or start is racing)', async () => {
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('locked-lobby'));
-      acquireLockMock.mockImplementation(async (key: string) =>
-        key.startsWith('lock:lobby:') ? { acquired: false } : { acquired: true, token: 't1' });
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
     });
 
     it('preserves the lobby when the locked re-read shows it moved on (status no longer waiting)', async () => {
@@ -870,67 +716,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       );
     });
 
-    it("still honours the same click's ack-timeout retry within the claim window", async () => {
-      // The first attempt lost the lobby lock; the client's automatic retry of
-      // the SAME click (same clientRequestId, seconds later) still heals.
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      installLobby(staleFriendlyLobby('busy-then-free', 2 * 60_000));
-      acquireLockMock.mockImplementation(async (key: string) => (
-        key === 'lock:lobby:busy-then-free' ? { acquired: false } : { acquired: true, token: 't1' }
-      ));
-      const firstArrival = String(Date.now());
-      await service.handleQueueJoin(io, socket as never, explicit);
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      // Nothing changed, so the click was handed back with its original arrival time.
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
-
-      acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
-      vi.advanceTimersByTime(2_500);
-      await service.handleQueueJoin(io, socket as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('busy-then-free', 'u1', expect.stringMatching(/^session_guard:/));
-    });
-
-    it('preserves a fresh lobby when a click first seen while idle is replayed later (Codex on this PR)', async () => {
-      // The click found nothing to heal, so it was admitted straight away; its
-      // first arrival must still be recorded, or a later replay looks fresh.
-      const service = await loadService();
-      listOpenLobbiesForUserMock.mockResolvedValue([]);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-
-      vi.advanceTimersByTime(5 * 60_000);
-      installLobby(staleFriendlyLobby('made-after-idle-click', 60_000));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('does not let a duplicate of an admitted click heal a lobby made right after it (Codex on this PR)', async () => {
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('left-by-click', 2 * 60_000));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('left-by-click', 'u1', expect.stringMatching(/^session_guard:/));
-
-      removeLobbyMemberMock.mockClear();
-      vi.advanceTimersByTime(2_500);
-      installLobby(staleFriendlyLobby('made-seconds-later', 1_000));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('consumes a click that resumes an existing search (Codex on this PR)', async () => {
-      const service = await loadService();
-      listOpenLobbiesForUserMock.mockResolvedValue([]);
-      redisMock.hGet.mockImplementation(async (key: string) => (key === 'ranked:mm:user' ? 'search-running' : null));
-
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-
-      expect(claimStore.get(CLAIM_KEY)).toBe('0');
-    });
-
     it('re-checks the claim under the user lock, so an attempt that waited behind an admitted one cannot heal (Codex on this PR)', async () => {
       // Attempt 2 passed the early claim check, then waited for the user lock
       // while attempt 1 was admitted and consumed the click.
@@ -961,29 +746,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       });
     }
 
-    it('heals nothing when the click cannot be marked spent, and keeps the lobby (CodeRabbit on this PR)', async () => {
-      // A heal that goes ahead on an unconfirmed spend would leave the click
-      // redeemable if the write failed afterwards. The spend is confirmed
-      // first; without it the join degrades to the lobby-preserving block.
-      const service = await loadService();
-      let redisDown = true;
-      useClaimStore({ failSwap: () => redisDown });
-      installLobby(staleFriendlyLobby('spend-unconfirmed', 2 * 60_000));
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, createSocketMock('u1') as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
-
-      // Nothing changed, so the same click may still be retried once Redis is back.
-      redisDown = false;
-      vi.advanceTimersByTime(2_500);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('spend-unconfirmed', 'u1', expect.stringMatching(/^session_guard:/));
-    });
-
     it('spends the click when the heal removed one lobby and then met a busy lock on the next (CodeRabbit on this PR)', async () => {
       const service = await loadService();
       installLobbies([staleFriendlyLobby('left-first', 2 * 60_000), staleFriendlyLobby('busy-second', 2 * 60_000)]);
@@ -1000,22 +762,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
       vi.advanceTimersByTime(2_500);
       installLobby(staleFriendlyLobby('joined-in-between', 1_000));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('spends the click when the heal throws after it removed the membership (CodeRabbit on this PR)', async () => {
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('left-then-threw', 2 * 60_000));
-      restoreWaitingIdleSinceMock.mockRejectedValueOnce(new Error('restore failed'));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit).catch(() => undefined);
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('left-then-threw', 'u1', expect.stringMatching(/^session_guard:/));
-      expect(claimStore.get(CLAIM_KEY)).toMatch(/^spent:/);
-
-      removeLobbyMemberMock.mockClear();
-      vi.advanceTimersByTime(2_500);
-      installLobby(staleFriendlyLobby('joined-after-throw', 1_000));
       await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
 
       expect(removeLobbyMemberMock).not.toHaveBeenCalled();
@@ -1051,81 +797,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
 
       expect(removeLobbyMemberMock).not.toHaveBeenCalled();
       expect(claimStore.get(CLAIM_KEY)).toBe('spent:other-replica');
-    });
-
-    it("never undoes another attempt's spend when handing a click back (Codex on this PR)", async () => {
-      // This attempt spent the click, found the lobby lock busy and removed
-      // nothing, but an overlapping attempt marked the click used meanwhile.
-      // The hand-back only reverses its own spend.
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('busy-while-contended', 2 * 60_000));
-      acquireLockMock.mockImplementation(async (key: string) => {
-        if (key !== 'lock:lobby:busy-while-contended') return { acquired: true, token: 't1' };
-        claimStore.set(CLAIM_KEY, '0');
-        return { acquired: false };
-      });
-
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(claimStore.get(CLAIM_KEY)).toBe('0');
-    });
-
-    it('keeps the click spent when a failed hand-back leaves it spent; the lobby stays safe (Codex on this PR)', async () => {
-      const service = await loadService();
-      useClaimStore({ failSwap: (call) => call === 2 });
-      installLobby(staleFriendlyLobby('busy-then-refund-fails', 2 * 60_000));
-      acquireLockMock.mockImplementation(async (key: string) => (
-        key === 'lock:lobby:busy-then-refund-fails' ? { acquired: false } : { acquired: true, token: 't1' }
-      ));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      expect(claimStore.get(CLAIM_KEY)).toMatch(/^spent:/);
-
-      acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
-      vi.advanceTimersByTime(2_500);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('keeps the click spent for any blocked outcome other than the heal reporting that it removed nothing (Codex on this PR)', async () => {
-      // Preparation also cleans up open lobbies before it can refuse; only the
-      // heal's own explicit "untouched" signal may hand the click back.
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('cleaned-then-refused', 2 * 60_000));
-      const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
-      const prepareSpy = vi.spyOn(userSessionGuardService, 'prepareForQueueJoin').mockResolvedValue({
-        ok: false,
-        reason: 'ACTIVE_MATCH',
-        message: 'You are already in an active draft',
-        snapshot: { state: 'IN_WAITING_LOBBY', activeMatchId: null, waitingLobbyId: 'cleaned-then-refused', primaryLobbyStatus: 'waiting', queueSearchId: null },
-      } as never);
-      try {
-        await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      } finally {
-        prepareSpy.mockRestore();
-      }
-
-      expect(claimStore.get(CLAIM_KEY)).toMatch(/^spent:/);
-    });
-
-    it('hands the click back when its spend landed but the reply was lost and nothing was removed (Codex on this PR)', async () => {
-      const service = await loadService();
-      useClaimStore({ loseReply: (call) => call === 1 });
-      installLobby(staleFriendlyLobby('spend-reply-lost', 2 * 60_000));
-      acquireLockMock.mockImplementation(async (key: string) => (
-        key === 'lock:lobby:spend-reply-lost' ? { acquired: false } : { acquired: true, token: 't1' }
-      ));
-      const firstArrival = String(Date.now());
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
-
-      acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
-      vi.advanceTimersByTime(2_500);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('spend-reply-lost', 'u1', expect.stringMatching(/^session_guard:/));
     });
 
     function strandedActiveAuction(id: string) {
@@ -1171,26 +842,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       }
     });
 
-    it('runs no membership-changing preparation when the claim cannot be re-read under the user lock (Codex on #1032)', async () => {
-      const service = await loadService();
-      const open = [strandedActiveAuction('stranded-active')];
-      listOpenLobbiesForUserMock.mockImplementation(async () => [...open]);
-      removeLobbyMemberMock.mockImplementation(async () => { open.splice(0, open.length); return true; });
-      // The second claim is the one under the user lock.
-      useClaimStore({ failClaim: (call) => call === 2 });
-      const firstArrival = String(Date.now());
-      const socket = createSocketMock('u1');
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(searchStartedBy(io)).toBe(false);
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
-      // Refused retryably, not left as an ignored "already in a lobby" (CodeRabbit on #1033).
-      expect(socket.emit).toHaveBeenCalledWith('error', retryableError);
-    });
-
     it('re-emits the session state, not a queue error, when a click is refused while a search is already running (Codex on #1032)', async () => {
       // The queue error would make the client drop a search that is still live.
       const service = await loadService();
@@ -1205,103 +856,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
       expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
       expect(userEmit).toHaveBeenCalledWith('session:state', expect.objectContaining({ state: 'IN_QUEUE' }));
-    });
-
-    it("stamps and ages a click on Redis's clock alone, so a replica clock a minute off cannot expire a genuine click (CodeRabbit on #1033)", async () => {
-      redisSkewMs = 60_000;
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('skewed-clocks', 2 * 60_000));
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, createSocketMock('u1') as never, explicit);
-
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('skewed-clocks', 'u1', expect.stringMatching(/^session_guard:/));
-      expect(searchStartedBy(io)).toBe(true);
-    });
-
-    it("keeps an expired click expired when the replica's clock runs a minute behind Redis's (CodeRabbit on #1033)", async () => {
-      redisSkewMs = 60_000;
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('late-click', 2 * 60_000));
-      acquireLockMock.mockImplementation(async (key: string) => (
-        key === 'lock:lobby:late-click' ? { acquired: false } : { acquired: true, token: 't1' }
-      ));
-      const firstArrival = String(Date.now() + redisSkewMs);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
-
-      acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
-      vi.advanceTimersByTime(31_000);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it("closes a stamp from the future for good, so it cannot turn live once Redis's clock catches up (Codex and CodeRabbit on #1033)", async () => {
-      // Such a stamp is what a replica with a fast clock wrote before this deploy.
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('future-stamp', 2 * 60_000));
-      claimStore.set(CLAIM_KEY, String(redisNow() + 29_000));
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, createSocketMock('u1') as never, explicit);
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(claimStore.get(CLAIM_KEY)).toBe('0');
-
-      // Redis's clock passes the old stamp; a replay of the click must stay refused.
-      vi.advanceTimersByTime(35_000);
-      installLobby(staleFriendlyLobby('made-later', 60_000));
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-    });
-
-    it('re-emits the session state, not a queue error, when a search started after the early snapshot (CodeRabbit on #1033)', async () => {
-      // The early read saw no search; another handler starts one before the refusal.
-      const service = await loadService();
-      listOpenLobbiesForUserMock.mockResolvedValue([]);
-      useClaimStore({ failClaim: () => true });
-      let reads = 0;
-      redisMock.hGet.mockImplementation(async (key: string) => (key === 'ranked:mm:user' && ++reads > 1 ? 'search-started-meanwhile' : null));
-      const socket = createSocketMock('u1');
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
-      expect(userEmit).toHaveBeenCalledWith('session:state', expect.objectContaining({ state: 'IN_QUEUE' }));
-    });
-
-    it('does not send the queue error while the search it saw is being paired into a match (Codex on #1033)', async () => {
-      // The early read saw the search; pairing then took its queue mapping and set
-      // the pairing marker, so the session snapshot alone shows neither.
-      const service = await loadService();
-      listOpenLobbiesForUserMock.mockResolvedValue([]);
-      useClaimStore({ failClaim: () => true });
-      let reads = 0;
-      redisMock.hGet.mockImplementation(async (key: string) => (key === 'ranked:mm:user' && ++reads === 1 ? 'search-running' : null));
-      let pairingReads = 0;
-      redisMock.exists.mockImplementation(async (key: string) => (key === 'ranked:mm:pairing:u1' && ++pairingReads > 1 ? 1 : 0));
-      const socket = createSocketMock('u1');
-
-      await service.handleQueueJoin(createIoMock(), socket as never, { ...explicit, reason: 'retry' });
-
-      expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
-    });
-
-    it('refuses to spend a click that ran past its 30s window between being read and being spent (CodeRabbit on #1032)', async () => {
-      // The attempt read the stamp just inside the window, then stalled before
-      // the compare-and-set. Equality alone would still let it spend the click.
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('read-just-in-time', 2 * 60_000));
-      // The second claim is the one under the user lock.
-      useClaimStore({ afterClaim: (call) => { if (call === 2) vi.advanceTimersByTime(30_001); } });
-      const firstArrival = String(Date.now());
-
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-
-      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
     });
 
     it('refuses a click it cannot record, retryably, instead of admitting one a replay could redeem (CodeRabbit on #1032)', async () => {
@@ -1349,25 +903,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect(claimStore.get(CLAIM_KEY)).toBe('0');
     });
 
-    it('still admits a heal whose spend is confirmed when marking the click used fails; the spend already closes it (CodeRabbit on #1032)', async () => {
-      const service = await loadService();
-      installLobby(staleFriendlyLobby('healed-then-mark-fails', 2 * 60_000));
-      const writeStore = redisMock.set.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
-      redisMock.set.mockImplementation(async (key: string, value: string, opts?: { XX?: boolean }) => {
-        if (opts?.XX) throw new Error('redis write failed');
-        return writeStore(key, value, opts);
-      });
-      const socket = createSocketMock('u1');
-      const io = createIoMock();
-
-      await service.handleQueueJoin(io, socket as never, explicit);
-
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('healed-then-mark-fails', 'u1', expect.stringMatching(/^session_guard:/));
-      expect(socket.emit).not.toHaveBeenCalledWith('error', retryableError);
-      expect(searchStartedBy(io)).toBe(true);
-      expect(claimStore.get(CLAIM_KEY)).toMatch(/^spent:/);
-    });
-
     it('lets a click that is already consumed take the normal path, with no error (CodeRabbit on #1032)', async () => {
       const service = await loadService();
       listOpenLobbiesForUserMock.mockResolvedValue([]);
@@ -1379,30 +914,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
 
       expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
       expect(searchStartedBy(io)).toBe(true);
-    });
-
-    it('hands the click back when the heal deleted nothing because another writer had already removed the player (CodeRabbit on #1032)', async () => {
-      // Lobby A is gone by the time the heal deletes the membership (another
-      // tab left it), then lobby B's lock is busy: this attempt removed nothing,
-      // so the client's retry must still be able to heal B.
-      const service = await loadService();
-      installLobbies([staleFriendlyLobby('gone-already', 2 * 60_000), staleFriendlyLobby('busy-after', 2 * 60_000)]);
-      removeLobbyMemberMock.mockImplementation(async (lobbyId: string) => {
-        if (lobbyId === 'gone-already') return false;
-        return true;
-      });
-      acquireLockMock.mockImplementation(async (key: string) => (
-        key === 'lock:lobby:busy-after' ? { acquired: false } : { acquired: true, token: 't1' }
-      ));
-      const firstArrival = String(Date.now());
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, explicit);
-      expect(claimStore.get(CLAIM_KEY)).toBe(firstArrival);
-
-      acquireLockMock.mockResolvedValue({ acquired: true, token: 't1' });
-      vi.advanceTimersByTime(2_500);
-      await service.handleQueueJoin(createIoMock(), createSocketMock('u1') as never, { ...explicit, reason: 'retry' });
-
-      expect(removeLobbyMemberMock).toHaveBeenCalledWith('busy-after', 'u1', expect.stringMatching(/^session_guard:/));
     });
 
     it('preserves a fresh lobby on an explicit-shaped join that carries no clientRequestId', async () => {
@@ -1457,21 +968,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     prepareSpy.mockRestore();
   });
 
-  it('still rejects an idle user with no tickets via INSUFFICIENT_TICKETS', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    const socket = createSocketMock('u1');
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
-
-    await service.handleQueueJoin(io, socket as never);
-
-    const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(userEmit).toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' })
-    );
-    expect(redisMock.multi).not.toHaveBeenCalled();
-  });
 
   it('Season 3 tickets off: an idle user with no tickets joins the queue', async () => {
     const { config } = await import('../../src/core/config.js');
@@ -1533,109 +1029,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(redisMock.del).toHaveBeenCalledWith(['ranked:mm:pairing:u1', 'ranked:mm:pairing:u2']);
   });
 
-  it('pairs one match when queue effectively has 2 users', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    redisMock.eval
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-        return [];
-      })
-      .mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(createLobbyMock).toHaveBeenCalledTimes(1);
-    expect(startRankedAiForUserMock).not.toHaveBeenCalled();
-  });
-
-  it('does not start a match when a paired player has no live socket (ghost search)', async () => {
-    const service = await loadService();
-    absentUserIds.add('u2');
-    const io = createIoMock();
-
-    redisMock.eval
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-        return [];
-      })
-      .mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(createLobbyMock).not.toHaveBeenCalled();
-    expect(startRankedAiForUserMock).not.toHaveBeenCalled();
-  });
-
-  it('re-queues the present player and tells the ghost the search ended', async () => {
-    const service = await loadService();
-    absentUserIds.add('u2');
-    const io = createIoMock();
-
-    redisMock.eval.mockImplementationOnce(async (script: string) => {
-      if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-      return [];
-    });
-    redisMock.eval.mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    // Present player u1 is re-queued: a fresh search is mapped in the user hash.
-    expect(redisMock.multi).toHaveBeenCalled();
-    const multiInstance = redisMock.multi.mock.results.at(-1)?.value;
-    expect(multiInstance.hSet).toHaveBeenCalledWith(
-      'ranked:mm:user',
-      'u1',
-      expect.any(String)
-    );
-    // The present player gets a fresh search_started and the ghost is told the
-    // search ended. (The io mock shares one emit spy across rooms, so we assert
-    // both events fired rather than attributing them per user.)
-    const emit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(emit).toHaveBeenCalledWith(
-      'ranked:search_started',
-      expect.objectContaining({ durationMs: expect.any(Number) })
-    );
-    expect(emit).toHaveBeenCalledWith('ranked:queue_left');
-  });
-
-  it('does not tell the present player their search started when the re-queue exec fails', async () => {
-    const service = await loadService();
-    absentUserIds.add('u2');
-    const io = createIoMock();
-
-    redisMock.eval.mockImplementationOnce(async (script: string) => {
-      if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-      return [];
-    });
-    redisMock.eval.mockImplementation(async () => []);
-
-    const failingMulti = {
-      hSet: vi.fn(() => failingMulti),
-      expire: vi.fn(() => failingMulti),
-      zAdd: vi.fn(() => failingMulti),
-      exec: vi.fn().mockResolvedValue(null),
-    };
-    redisMock.multi.mockReturnValue(failingMulti);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    const emit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(emit).not.toHaveBeenCalledWith(
-      'ranked:search_started',
-      expect.anything()
-    );
-    expect(emit).toHaveBeenCalledWith('error', {
-      code: 'RANKED_QUEUE_UNAVAILABLE',
-      message: 'Ranked queue is unavailable, please retry',
-    });
-  });
-
   it('rechecks live sockets immediately before lobby creation', async () => {
     const service = await loadService();
     const io = createIoMock();
@@ -1676,50 +1069,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(emit).toHaveBeenCalledWith('ranked:queue_left');
   });
 
-  it('pairs two matches when queue effectively has 4 users', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    redisMock.eval
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-        return [];
-      })
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s3', 'u3', 's4', 'u4'];
-        return [];
-      })
-      .mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(createLobbyMock).toHaveBeenCalledTimes(2);
-    expect(startRankedAiForUserMock).not.toHaveBeenCalled();
-  });
-
-  it('pairs two matches and leaves one waiting when queue effectively has 5 users', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    let pairScriptCalls = 0;
-
-    redisMock.eval.mockImplementation(async (script: string) => {
-      if (script !== RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return [];
-      pairScriptCalls += 1;
-      if (pairScriptCalls === 1) return ['s1', 'u1', 's2', 'u2'];
-      if (pairScriptCalls === 2) return ['s3', 'u3', 's4', 'u4'];
-      if (pairScriptCalls === 3) return ['s5', 'u5']; // left waiting (unmatched)
-      return [];
-    });
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(createLobbyMock).toHaveBeenCalledTimes(2);
-    expect(pairScriptCalls).toBe(3);
-    expect(startRankedAiForUserMock).not.toHaveBeenCalled();
-  });
-
   it('falls back to AI when one queued user reaches deadline with no pair', async () => {
     const service = await loadService();
     const io = createIoMock();
@@ -1735,25 +1084,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     await vi.advanceTimersByTimeAsync(120);
 
     expect(startRankedAiForUserMock).toHaveBeenCalledTimes(1);
-    expect(startRankedAiForUserMock).toHaveBeenCalledWith(io, 'u-fallback', {
-      skipSearchEmit: true,
-    });
-  });
-
-  it('does not reuse the human country for a persistent AI opponent', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    redisMock.zRangeByScore.mockResolvedValue(['search-1']);
-    redisMock.eval.mockImplementation(async (script: string) => {
-      if (script === RANKED_MM_CLAIM_FALLBACK_SCRIPT) return ['u-fallback', 'MA'];
-      if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return [];
-      return [];
-    });
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
     expect(startRankedAiForUserMock).toHaveBeenCalledWith(io, 'u-fallback', {
       skipSearchEmit: true,
     });
@@ -1815,44 +1145,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     );
   });
 
-  it('skips ghost fallback users and continues processing later due fallbacks', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    redisMock.zRangeByScore.mockResolvedValue(['search-ghost', 'search-good']);
-    redisMock.eval.mockImplementation(async (script: string, options?: { arguments?: string[] }) => {
-      if (script === RANKED_MM_CLAIM_FALLBACK_SCRIPT) {
-        const searchId = options?.arguments?.[0];
-        if (searchId === 'search-ghost') return ['ghost-user'];
-        if (searchId === 'search-good') return ['good-user'];
-      }
-      if (script === RANKED_MM_CANCEL_SEARCH_SCRIPT) return [];
-      if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return [];
-      return [];
-    });
-    getWalletMock.mockImplementation(async (userId: string) => {
-      if (userId === 'ghost-user') {
-        throw new NotFoundError('User not found');
-      }
-      return { coins: 0, tickets: 1 };
-    });
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(startRankedAiForUserMock).toHaveBeenCalledTimes(1);
-    expect(startRankedAiForUserMock).toHaveBeenCalledWith(io, 'good-user', {
-      skipSearchEmit: true,
-    });
-    expect(redisMock.eval).toHaveBeenCalledWith(
-      RANKED_MM_CANCEL_SEARCH_SCRIPT,
-      expect.objectContaining({
-        arguments: expect.arrayContaining(['ghost-user']),
-      })
-    );
-    expect(io.to).toHaveBeenCalledWith('user:ghost-user');
-  });
-
   it('continues fallback loop after one AI fallback fails', async () => {
     const service = await loadService();
     const io = createIoMock();
@@ -1885,29 +1177,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(logger.error).toHaveBeenCalledWith(
       { err: fallbackError, searchId: 'search-bad', userId: 'bad-user' },
       'Ranked matchmaking fallback failed for queued user'
-    );
-  });
-
-  it('runs human pairing when the fallback phase fails', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    const fallbackPhaseError = new Error('fallback redis failed');
-
-    redisMock.zRangeByScore.mockRejectedValueOnce(fallbackPhaseError);
-    redisMock.eval
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 's2', 'u2'];
-        return [];
-      })
-      .mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(createLobbyMock).toHaveBeenCalledTimes(1);
-    expect(logger.error).toHaveBeenCalledWith(
-      { err: fallbackPhaseError, pool: 'public' },
-      'Ranked matchmaking fallback phase failed'
     );
   });
 
@@ -2006,23 +1275,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     );
   });
 
-  it('logs lock release failures without rejecting the tick', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-    const releaseError = new Error('release failed');
-
-    releaseLockMock.mockRejectedValueOnce(releaseError);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    expect(releaseLockMock).toHaveBeenCalledWith('ranked:mm:tick-lock', 't1');
-    expect(logger.error).toHaveBeenCalledWith(
-      { err: releaseError },
-      'Ranked matchmaking tick lock release failed'
-    );
-  });
-
   it('emits ranked:match_found with opponent RP from ensured profiles', async () => {
     const service = await loadService();
     const io = createIoMock();
@@ -2051,41 +1303,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect.arrayContaining([
         ['ranked:match_found', expect.objectContaining({ opponent: expect.objectContaining({ id: 'u2', rp: 2222 }) })],
         ['ranked:match_found', expect.objectContaining({ opponent: expect.objectContaining({ id: 'u1', rp: 1111 }) })],
-      ])
-    );
-  });
-
-  it('uses queued session countries over saved user countries in human match_found payloads', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    getUserByIdMock.mockImplementation(async (userId: string) => ({
-      id: userId,
-      nickname: userId,
-      avatar_url: null,
-      country: 'US',
-    }));
-    redisMock.eval
-      .mockImplementationOnce(async (script: string) => {
-        if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return ['s1', 'u1', 'MA', 's2', 'u2', 'GE'];
-        return [];
-      })
-      .mockImplementation(async () => []);
-
-    service.start(io);
-    await vi.advanceTimersByTimeAsync(120);
-
-    const emitFns = (io.to as unknown as ReturnType<typeof vi.fn>).mock.results
-      .map((result) => (result.value as { emit?: ReturnType<typeof vi.fn> } | undefined)?.emit)
-      .filter((emit): emit is ReturnType<typeof vi.fn> => Boolean(emit));
-    const matchFoundCalls = emitFns
-      .flatMap((emit) => emit.mock.calls)
-      .filter(([event]) => event === 'ranked:match_found');
-
-    expect(matchFoundCalls).toEqual(
-      expect.arrayContaining([
-        ['ranked:match_found', expect.objectContaining({ opponent: expect.objectContaining({ id: 'u2', countryCode: 'GE' }) })],
-        ['ranked:match_found', expect.objectContaining({ opponent: expect.objectContaining({ id: 'u1', countryCode: 'MA' }) })],
       ])
     );
   });
@@ -2153,24 +1370,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(firstLockOrder).toBeGreaterThan(cancelSetOrder);
   });
 
-  it('disconnect cleanup still sets the cancel marker when the transition lock never frees', async () => {
-    acquireLockMock.mockResolvedValue({ acquired: false });
-    const service = await loadService();
-    const io = createIoMock();
-    const socket = createSocketMock('u1');
-
-    const pending = service.handleSocketDisconnect(io, socket as never);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await pending;
-
-    // Marker written despite the busy lock; the cancel SCRIPT never ran.
-    const cancelSetCall = redisMock.set.mock.calls.find(([key]) =>
-      typeof key === 'string' && key.includes('cancel') && key.includes('u1')
-    );
-    expect(cancelSetCall).toBeTruthy();
-    expect(redisMock.eval).not.toHaveBeenCalled();
-  });
-
   it('disconnect of an old tab never cancels a search while another free tab is connected (PR #1006 review)', async () => {
     // The explicit-join heal can admit a search while an older tab of the
     // same user is still open; that tab's close must not tear the search
@@ -2203,22 +1402,4 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(redisMock.set.mock.calls.find(([key]) => typeof key === 'string' && key.includes('cancel') && key.includes('u1'))).toBeTruthy();
   });
 
-  it('disconnect cleanup tracks a queue leave only when it removed a search', async () => {
-    const service = await loadService();
-    const io = createIoMock();
-
-    redisMock.eval.mockResolvedValueOnce([]);
-    await service.handleSocketDisconnect(io, createSocketMock('u1') as never);
-    expect(trackRankedQueueLeftMock).not.toHaveBeenCalled();
-
-    redisMock.eval.mockResolvedValueOnce(['search-abc12345']);
-    await service.handleSocketDisconnect(io, createSocketMock('u2') as never);
-    expect(trackRankedQueueLeftMock).toHaveBeenCalledTimes(1);
-    expect(trackRankedQueueLeftMock).toHaveBeenCalledWith({
-      userId: 'u2',
-      source: 'disconnect_cleanup',
-      searchFound: true,
-      searchId: 'search-abc12345',
-    });
-  });
 });

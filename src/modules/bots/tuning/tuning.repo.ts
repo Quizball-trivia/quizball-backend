@@ -35,6 +35,8 @@ export interface BotTuningOverridesRow {
   top_protection_critical_rp: number | null;
   activity_scale: number | null;
   max_daily_cap: number | null;
+  same_country_share: number | null;
+  same_language_share: number | null;
   updated_at: string | null;
   updated_by: string | null;
 }
@@ -51,6 +53,8 @@ export interface BotTuningOverrides {
   topProtectionCriticalRp: number | null;
   activityScale: number | null;
   maxDailyCap: number | null;
+  sameCountryShare: number | null;
+  sameLanguageShare: number | null;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -66,6 +70,8 @@ const OVERRIDE_COLUMNS = {
   topProtectionCriticalRp: 'top_protection_critical_rp',
   activityScale: 'activity_scale',
   maxDailyCap: 'max_daily_cap',
+  sameCountryShare: 'same_country_share',
+  sameLanguageShare: 'same_language_share',
 } as const;
 
 export type OverrideField = keyof typeof OVERRIDE_COLUMNS;
@@ -84,6 +90,8 @@ function toOverrides(row: BotTuningOverridesRow): BotTuningOverrides {
     topProtectionCriticalRp: num(row.top_protection_critical_rp),
     activityScale: num(row.activity_scale),
     maxDailyCap: num(row.max_daily_cap),
+    sameCountryShare: num(row.same_country_share),
+    sameLanguageShare: num(row.same_language_share),
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
   };
@@ -161,6 +169,7 @@ export const tuningRepo = {
         version, ceiling_margin, top_band_target_winrate, mid_ladder_target_winrate,
         governor_step, top_protection_step, top_protection_margin_rp,
         top_protection_critical_rp, activity_scale, max_daily_cap,
+        same_country_share, same_language_share,
         updated_at, updated_by
       FROM bot_tuning_overrides WHERE id = true
     `;
@@ -200,6 +209,7 @@ export const tuningRepo = {
         version, ceiling_margin, top_band_target_winrate, mid_ladder_target_winrate,
         governor_step, top_protection_step, top_protection_margin_rp,
         top_protection_critical_rp, activity_scale, max_daily_cap,
+        same_country_share, same_language_share,
         updated_at, updated_by
     `;
     return toOverrides(row);

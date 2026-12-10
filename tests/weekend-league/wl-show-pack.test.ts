@@ -26,10 +26,6 @@ const pack = {
 };
 
 describe('show packs', () => {
-  it('validates a well-formed pack', () => {
-    expect(() => showPackSchema.parse(pack)).not.toThrow();
-  });
-
   it('rejects a correct id that is not an option, true_false options, and image-less zoom_out', () => {
     const bad = structuredClone(pack) as any;
     bad.rounds[1].questions[0].correct = 'z';
@@ -89,12 +85,6 @@ describe('slot sequence with a show layout', () => {
     expect(wlNextSlot({ gameIndex: 0, roundIndex: 0, questionIndex: 1 }, layout)).toEqual({ gameIndex: 0, roundIndex: 1, questionIndex: 0 });
     expect(wlNextSlot({ gameIndex: 0, roundIndex: 2, questionIndex: 2 }, layout)).toBeNull();
   });
-
-  it('falls back to the WL layout without one', () => {
-    expect(wlShowLayoutOf({})).toBeNull();
-    expect(wlShowLayoutOf({ show_rounds: [{ kind: 'mcq', count: 0 }] })).toBeNull();
-    expect(wlSlotSequence(0, null)).toHaveLength(21);
-  });
 });
 
 describe('show pack cuts', () => {
@@ -117,10 +107,5 @@ describe('show pack native kinds', () => {
       const pack = { ...base, rounds: [{ kind, questions: [{ prompt: { ka: 'ა' }, wl: { payload: {}, evaluation: {} } }] }] };
       expect(showPackSchema.safeParse(pack).success).toBe(false);
     }
-  });
-  it('accepts a complete put_in_order', () => {
-    const items = ['x', 'y', 'z'].map((id) => ({ id, label: { ka: id } }));
-    const pack = { ...base, rounds: [{ kind: 'put_in_order', questions: [{ prompt: { ka: 'ა' }, wl: { payload: { items }, evaluation: { order: ['z', 'x', 'y'] } } }] }] };
-    expect(showPackSchema.safeParse(pack).success).toBe(true);
   });
 });

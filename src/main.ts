@@ -6,7 +6,9 @@ import { getScoreDeliveryHealth } from './modules/partners/delivery/deliveries.j
 import { registerScoreDeliveryStatus } from './modules/partners/partner-status.js';
 import { startRegisteredMemberCountWorker, stopRegisteredMemberCountWorker } from './modules/analytics/registered-members.worker.js';
 import { startAudienceWorker, stopAudienceWorker } from './modules/audience/index.js';
+import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
+import { startGameBuildLoop, startReportsLoop, startShowPackLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop } from './modules/harness/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
@@ -61,7 +63,7 @@ import {
 import { DbWatchdog } from './db/watchdog.js';
 import { initSocketServer, stopPartnerRankedRealtime } from './realtime/socket-server.js';
 import { closeRedisClients } from './realtime/redis.js';
-import { shutdownPostHog } from './core/analytics.js';
+import { shutdownAnalyticsEvents, shutdownPostHog } from './core/analytics.js';
 import { startAiFriendResponder, stopAiFriendResponder } from './modules/friends/ai-friend-responder.service.js';
 import {
   startBotChallengeResponder,
@@ -105,7 +107,12 @@ startPartnerDeliveryWorker();
 registerScoreDeliveryStatus(async () => ({ ...(await getScoreDeliveryHealth()), measuredAt: new Date() }));
 startRegisteredMemberCountWorker();
 startAudienceWorker();
+// Idle until TD_STATS_DATABASE_URL is set: Table Derby's player counts into partner_daily_stats.
+startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
+startShowPackLoop();
+startReportsLoop();
+startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
 startQuizBoardSweeper();
@@ -207,6 +214,9 @@ const shutdown = async (signal: string) => {
   // Stop responder ticks immediately (server.close waits for open connections,
   // during which the interval could still fire) and drain the in-flight tick
   // before the DB pool closes so a mid-tick accept never hits a closing pool.
+  stopShowPackLoop();
+  stopReportsLoop();
+  stopGameBuildLoop();
   const responderStopped = Promise.all([
     stopAiFriendResponder(),
     stopGuestSweeper(),
@@ -214,6 +224,7 @@ const shutdown = async (signal: string) => {
     stopPartnerDeliveryWorker(),
     stopRegisteredMemberCountWorker(),
     stopAudienceWorker(),
+    stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),
     stopPartnerJanitor(),
     stopPartnerDailiesSweeper(),
@@ -245,8 +256,8 @@ const shutdown = async (signal: string) => {
   io.close();
   server.close(async () => {
     await responderStopped;
-    // Requests are done: drain the content-gap buffer (bounded) and let a running sweep finish, before the pool closes.
-    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler()]);
+    // Requests are done: drain the content-gap and analytics-event buffers (bounded) and let a running sweep finish, before the pool closes.
+    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents()]);
     const results = await Promise.allSettled([
       closeRedisClients(),
       shutdownPostHog(),

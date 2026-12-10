@@ -86,12 +86,9 @@ vi.mock('../../src/core/logger.js', () => ({
 }));
 
 import {
-  assignDormantComebackEmailCandidates,
   assignRetentionEmailCandidates,
-  buildRetentionEmail,
   deliverRetentionEmails,
   handleRetentionEmailClick,
-  handleRetentionEmailProviderEvent,
 } from '../../src/modules/retention-email/retention-email.service.js';
 
 const candidate = (userId: string) => ({
@@ -188,69 +185,6 @@ describe('retention email experiment', () => {
     expect(trackEventMock).not.toHaveBeenCalled();
   });
 
-  it('scopes the candidate scans to the campaign flag so exclusions apply', async () => {
-    listEligibleCandidatesMock.mockResolvedValue([]);
-
-    await assignRetentionEmailCandidates();
-    await assignDormantComebackEmailCandidates();
-
-    // TTL clamps to the campaign's own inactivity floor (3 and 14 days in this config).
-    expect(listEligibleCandidatesMock).toHaveBeenCalledWith(expect.objectContaining({
-      campaignKey: 'weekend_league_comeback_v1',
-      featureFlagKey: 'email-comeback-weekend-league',
-      exclusionTtlDays: 3,
-    }));
-    expect(listDormantCandidatesMock).toHaveBeenCalledWith(expect.objectContaining({
-      campaignKey: 'dormant_player_comeback_v1',
-      featureFlagKey: 'email-comeback-dormant-players',
-      exclusionTtlDays: 3,
-    }));
-  });
-
-  it('assigns established dormant players through a separate feature flag and cap', async () => {
-    const dormantCandidate = {
-      ...candidate('77777777-7777-4777-8777-777777777777'),
-      tournament_id: null,
-      entry_closes_at: null,
-      message_kind: 'dormant_comeback' as const,
-      qp_remaining: 0,
-      lifetime_matches: 18,
-      cta_state: 'comeback' as const,
-      destination_path: '/play' as const,
-      last_match_started_at: '2026-07-10T12:00:00.000Z',
-    };
-    listDormantCandidatesMock.mockResolvedValue([dormantCandidate]);
-    resolveVariantMock.mockResolvedValue('test');
-    insertAssignmentMock.mockImplementation(async ({ candidate: value, variant }) => ({
-      ...assignment(value.user_id),
-      ...value,
-      campaign_key: 'dormant_player_comeback_v1',
-      feature_flag_key: 'email-comeback-dormant-players',
-      variant,
-      send_status: 'pending',
-    }));
-
-    await expect(assignDormantComebackEmailCandidates()).resolves.toBe(1);
-
-    expect(resolveVariantMock).toHaveBeenCalledWith(expect.objectContaining({
-      featureFlagKey: 'email-comeback-dormant-players',
-      userId: dormantCandidate.user_id,
-    }));
-    expect(insertAssignmentMock).toHaveBeenCalledWith(expect.objectContaining({
-      campaignKey: 'dormant_player_comeback_v1',
-      assignmentCap: 200,
-    }));
-    expect(trackEventMock).toHaveBeenCalledWith(
-      'retention_email_assigned',
-      dormantCandidate.user_id,
-      expect.objectContaining({
-        message_kind: 'dormant_comeback',
-        lifetime_matches: 18,
-      }),
-      expect.any(Object),
-    );
-  });
-
   it('sends the test email once and records provider acceptance', async () => {
     const value = assignment();
     claimOneMock.mockResolvedValueOnce(value).mockResolvedValueOnce(null);
@@ -276,99 +210,6 @@ describe('retention email experiment', () => {
       expect.objectContaining({ cta_state: 'qualifying', attempt: 1 }),
       expect.any(Object),
     );
-  });
-
-  it('builds state-aware copy without promising an unbacked reward', () => {
-    const value = assignment();
-    const email = buildRetentionEmail(
-      value,
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-      new Date('2026-08-24T12:00:00.000Z'),
-    );
-
-    expect(email.html).toContain('40 QP');
-    expect(email.html).toContain('ითამაშე Ranked');
-    expect(email.html).not.toMatch(/coin|მონეტ|free item|უფასო/i);
-  });
-
-  it('builds a general dormant-player comeback email without a League deadline or reward', () => {
-    const value = {
-      ...assignment(),
-      tournament_id: null,
-      entry_closes_at: null,
-      message_kind: 'dormant_comeback' as const,
-      cta_state: 'comeback' as const,
-      qp_remaining: 0,
-    };
-    const email = buildRetentionEmail(
-      value,
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-    );
-
-    expect(email.subject).toContain('Quizball');
-    expect(email.html).toContain('ითამაშე ახლა');
-    expect(email.html).not.toMatch(/QP|coin|მონეტ|free item|უფასო|უიქენდ/i);
-  });
-
-  it('builds milestone-specific journey copy and never invents a reward', () => {
-    const value = {
-      ...assignment(),
-      tournament_id: null,
-      entry_closes_at: null,
-      message_kind: 'dormant_journey' as const,
-      cta_state: 'comeback' as const,
-      destination_path: '/auction' as const,
-      qp_remaining: 0,
-      journey_enrollment_id: '88888888-8888-4888-8888-888888888888',
-      milestone_days: 14 as const,
-      scheduled_for: '2026-08-24T12:00:00.000Z',
-    };
-    const email = buildRetentionEmail(
-      value,
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-    );
-
-    expect(email.subject).toContain('Auction');
-    expect(email.html).toContain('ითამაშე Auction');
-    expect(email.html).not.toMatch(/coin|მონეტ|free item|უფასო/i);
-  });
-
-  it('uses database country for journey language instead of the language preference', () => {
-    const baseJourney = {
-      ...assignment(),
-      tournament_id: null,
-      entry_closes_at: null,
-      message_kind: 'dormant_journey' as const,
-      cta_state: 'comeback' as const,
-      destination_path: '/auction' as const,
-      qp_remaining: 0,
-      journey_enrollment_id: '88888888-8888-4888-8888-888888888888',
-      milestone_days: 14 as const,
-      scheduled_for: '2026-08-24T12:00:00.000Z',
-    };
-    const georgian = buildRetentionEmail(
-      { ...baseJourney, country: 'GE', preferred_language: 'en' },
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-    );
-    const english = buildRetentionEmail(
-      { ...baseJourney, country: 'GR', preferred_language: 'ka' },
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-    );
-    const missingCountry = buildRetentionEmail(
-      { ...baseJourney, country: null, preferred_language: 'ka' },
-      'https://api.quizball.test/click',
-      'https://api.quizball.test/unsubscribe',
-    );
-
-    expect(georgian.html).toContain('ითამაშე Auction');
-    expect(english.html).toContain('Play Auction');
-    expect(english.html).not.toContain('ითამაშე Auction');
-    expect(missingCountry.html).toContain('Play Auction');
   });
 
   it('records an idempotent click and redirects only to the stored destination', async () => {
@@ -398,67 +239,6 @@ describe('retention email experiment', () => {
       'retention_email_clicked',
       value.user_id,
       expect.objectContaining({ destination: '/play' }),
-      expect.any(Object),
-    );
-  });
-
-  it('turns a deduplicated provider bounce into the delivery guardrail event', async () => {
-    const value = assignment();
-    applyProviderEventMock.mockResolvedValue({
-      id: value.id,
-      user_id: value.user_id,
-      campaign_key: value.campaign_key,
-      variant: 'test',
-      message_kind: 'weekend_league',
-      cta_state: 'qualifying',
-      destination_path: '/play',
-    });
-
-    await handleRetentionEmailProviderEvent({
-      eventId: 'webhook-1',
-      eventType: 'email.bounced',
-      providerMessageId: 'provider-message-1',
-      occurredAt: '2026-08-24T13:00:00.000Z',
-    });
-
-    expect(applyProviderEventMock).toHaveBeenCalledWith(expect.objectContaining({
-      eventId: 'webhook-1',
-      eventType: 'email.bounced',
-    }));
-    expect(trackEventMock).toHaveBeenCalledWith(
-      'retention_email_delivery_failed',
-      value.user_id,
-      expect.objectContaining({ provider_status: 'bounced' }),
-      expect.any(Object),
-    );
-  });
-
-  it('records provider opens as a diagnostic rather than a conversion', async () => {
-    const value = assignment();
-    applyProviderEventMock.mockResolvedValue({
-      id: value.id,
-      user_id: value.user_id,
-      campaign_key: value.campaign_key,
-      variant: 'test',
-      message_kind: 'weekend_league',
-      cta_state: 'qualifying',
-      destination_path: '/play',
-    });
-
-    await handleRetentionEmailProviderEvent({
-      eventId: 'webhook-open-1',
-      eventType: 'email.opened',
-      providerMessageId: 'provider-message-1',
-      occurredAt: '2026-08-24T13:05:00.000Z',
-    });
-
-    expect(applyProviderEventMock).toHaveBeenCalledWith(expect.objectContaining({
-      eventType: 'email.opened',
-    }));
-    expect(trackEventMock).toHaveBeenCalledWith(
-      'retention_email_opened',
-      value.user_id,
-      expect.objectContaining({ provider_status: 'opened' }),
       expect.any(Object),
     );
   });

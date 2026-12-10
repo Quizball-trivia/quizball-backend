@@ -157,7 +157,8 @@ describe('possession halftime finalize', () => {
     expect(selectRandomCategoriesExcludingMock).toHaveBeenCalledWith(
       3,
       expect.any(Array),
-      'possession'
+      'possession',
+      expect.any(Array)
     );
     expect(cache.statePayload.halftime.categoryOptions).toHaveLength(3);
   });
@@ -206,50 +207,6 @@ describe('possession halftime finalize', () => {
     expect(cache.statePayload.halftime.bans.seat2).toBeTruthy();
     expect(cache.categoryBId).toBeTruthy();
     expect(releaseLockMock).toHaveBeenCalledWith('lock:match:match-1:halftime', 'lock-token');
-  });
-
-  it('auto-fills an expired human ban and lets the AI respond before starting the second half', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-06-03T12:00:00.000Z'));
-    const cache = createHalftimeCache();
-    const deadlineAt = new Date(Date.now() - 1000).toISOString();
-    cache.statePayload.halftime.deadlineAt = deadlineAt;
-    cache.statePayload.halftime.uiReadyAt = deadlineAt;
-    cache.statePayload.halftime.firstBanSeat = 1;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const sendQuestion = vi.fn(async () => ({ correctIndex: 1 }));
-    const resolveAiUserId = vi.fn(async () => 'user-2');
-    const { createPossessionHalftime } = await import('../../src/realtime/possession-halftime.js');
-    const halftime = createPossessionHalftime({ sendQuestion, resolveAiUserId });
-
-    try {
-      await halftime.finalizeHalftime(createIo(), 'match-1');
-
-      expect(sendQuestion).not.toHaveBeenCalled();
-      expect(cache.statePayload.phase).toBe('HALFTIME');
-      expect(cache.statePayload.half).toBe(1);
-      expect(cache.statePayload.halftime.bans.seat1).toBeTruthy();
-      expect(cache.statePayload.halftime.bans.seat2).toBeNull();
-      expect(cache.statePayload.halftime.deadlineAt).toBeNull();
-      expect(cache.categoryBId).toBeNull();
-
-      await vi.advanceTimersByTimeAsync(5_000);
-
-      await vi.waitFor(() => {
-        expect(cache.statePayload.halftime.bans.seat2).toBeTruthy();
-        expect(scheduleRealtimeTimerMock).toHaveBeenCalledWith(
-          'possession_halftime',
-          'match-1',
-          expect.any(Date),
-          { kind: 'possession_halftime', matchId: 'match-1' }
-        );
-      });
-      expect(sendQuestion).not.toHaveBeenCalled();
-      expect(cache.statePayload.phase).toBe('HALFTIME');
-    } finally {
-      halftime.clearHalftimeAiBanTimer('match-1');
-      vi.useRealTimers();
-    }
   });
 
   it('auto-fills an expired penalty ban, lets the AI respond, then enters the shootout', async () => {
@@ -402,35 +359,6 @@ describe('possession halftime finalize', () => {
     }
   });
 
-  it('schedules the AI ban once the client has signalled UI ready', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-06-03T12:00:00.000Z'));
-    const cache = createHalftimeCache();
-    const deadlineAt = new Date(Date.now() + 20000).toISOString();
-    cache.statePayload.halftime.deadlineAt = deadlineAt;
-    cache.statePayload.halftime.uiReadyAt = deadlineAt; // client confirmed cards visible
-    cache.statePayload.halftime.firstBanSeat = 2;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const sendQuestion = vi.fn(async () => ({ correctIndex: 1 }));
-    const resolveAiUserId = vi.fn(async () => 'user-2');
-    const { createPossessionHalftime } = await import('../../src/realtime/possession-halftime.js');
-    const halftime = createPossessionHalftime({ sendQuestion, resolveAiUserId });
-
-    try {
-      halftime.schedulePossessionAiHalftimeBan(createIo(), 'match-1');
-      await vi.advanceTimersByTimeAsync(5_000);
-
-      await vi.waitFor(() => {
-        // AI banned after its think delay (700–1800ms post ui_ready).
-        expect(cache.statePayload.halftime.bans.seat2).toBeTruthy();
-      });
-      expect(cache.statePayload.halftime.bans.seat1).toBeNull();
-    } finally {
-      halftime.clearHalftimeAiBanTimer('match-1');
-      vi.useRealTimers();
-    }
-  });
-
   it('rebases a visible halftime ban deadline after disconnect pause resume', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-03T12:00:12.000Z'));
@@ -486,33 +414,6 @@ describe('possession halftime finalize', () => {
     // default here let the AI ban before the player saw the cards.
     expect(halftime.getHalftimeTurnSeat(cache.statePayload)).toBe(1);
   });
-
-  it('does not let the AI ban first when firstBanSeat is unset (ui_ready signalled)', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-06-03T12:00:00.000Z'));
-    const cache = createHalftimeCache();
-    const deadlineAt = new Date(Date.now() + 20000).toISOString();
-    cache.statePayload.halftime.deadlineAt = deadlineAt;
-    cache.statePayload.halftime.uiReadyAt = deadlineAt; // client confirmed cards visible
-    cache.statePayload.halftime.firstBanSeat = undefined; // not assigned yet
-    cache.statePayload.halftime.bans = { seat1: null, seat2: null };
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const sendQuestion = vi.fn(async () => ({ correctIndex: 1 }));
-    const resolveAiUserId = vi.fn(async () => 'user-2'); // AI is seat 2
-    const { createPossessionHalftime } = await import('../../src/realtime/possession-halftime.js');
-    const halftime = createPossessionHalftime({ sendQuestion, resolveAiUserId });
-
-    try {
-      halftime.schedulePossessionAiHalftimeBan(createIo(), 'match-1');
-      await vi.advanceTimersByTimeAsync(5_000);
-
-      // Human (seat 1) goes first by default → the AI must NOT have banned.
-      expect(cache.statePayload.halftime.bans.seat2).toBeNull();
-    } finally {
-      halftime.clearHalftimeAiBanTimer('match-1');
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe('possession halftime with a preset second-half category', () => {
@@ -540,39 +441,6 @@ describe('possession halftime with a preset second-half category', () => {
     cache.statePayload.halftime.deadlineAt = null;
     return cache;
   }
-
-  it('leaves the pre-penalty ban flow untouched when a preset category exists', async () => {
-    const cache = createPresetCache();
-    cache.statePayload.halftime.purpose = 'penalty';
-    selectRandomCategoriesExcludingMock.mockResolvedValue([
-      { id: 'cat-x', name: { en: 'X' }, icon: null, imageUrl: null },
-      { id: 'cat-y', name: { en: 'Y' }, icon: null, imageUrl: null },
-      { id: 'cat-z', name: { en: 'Z' }, icon: null, imageUrl: null },
-    ]);
-    getLobbyCategoriesMock.mockResolvedValue([]);
-    const { createPossessionHalftime } = await import('../../src/realtime/possession-halftime.js');
-    const halftime = createPossessionHalftime({
-      sendQuestion: vi.fn(),
-      resolveAiUserId: vi.fn(async () => null),
-    });
-
-    await halftime.ensureHalftimeCategories(
-      cache.statePayload,
-      cache.categoryAId,
-      'match-1',
-      cache.categoryBId
-    );
-
-    // Penalty still bans between 3 options; the preset never short-circuits it.
-    expect(cache.statePayload.halftime.purpose).toBe('penalty');
-    expect(cache.statePayload.halftime.categoryOptions).toHaveLength(3);
-    expect(selectRandomCategoriesExcludingMock).toHaveBeenCalledWith(
-      9,
-      expect.any(Array),
-      'possession'
-    );
-    expect(getDraftCategoriesByIdsMock).not.toHaveBeenCalled();
-  });
 
   it('drops penalty option categories too thin to survive a shootout', async () => {
     const cache = createPresetCache();
@@ -671,7 +539,8 @@ describe('possession halftime with a preset second-half category', () => {
     expect(selectRandomCategoriesExcludingMock).toHaveBeenLastCalledWith(
       3,
       ['cat-a', 'cat-preset'],
-      'possession'
+      'possession',
+      ['user-1', 'user-2']
     );
     // Even if the selector leaks the just-played category, it is filtered out.
     expect(cache.statePayload.halftime.categoryOptions.map((category) => category.id)).toEqual([

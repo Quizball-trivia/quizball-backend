@@ -173,6 +173,8 @@ export const updateBotTuningBodySchema = z
     ),
     activityScale: nullableNumber(z.number().min(0).max(2)),
     maxDailyCap: nullableNumber(z.number().int().min(1).max(MAX_DAILY_CAP)),
+    sameCountryShare: nullableNumber(z.number().min(0).max(1)),
+    sameLanguageShare: nullableNumber(z.number().min(0).max(1)),
     /** Free-text operator note recorded on the row for the audit trail. */
     updatedBy: z.string().min(1).max(200).optional(),
   })

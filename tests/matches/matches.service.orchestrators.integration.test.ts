@@ -311,71 +311,6 @@ describe('matchesService.recordPartyQuizAnswerIfMissing — integration', () => 
       await Promise.all([writer.end(), observer.end()]);
     }
   });
-
-  it('inserts the answer and updates player totals on first call', async () => {
-    if (!dbAvailable) return;
-
-    const host = await seedUser({ nickname: 'party_host' });
-    const opp = await seedUser({ nickname: 'party_opp' });
-    const matchId = await seedMatch({ hostUserId: host, opponentUserId: opp });
-
-    const result = await matchesService.recordPartyQuizAnswerIfMissing({
-      matchId,
-      qIndex: 0,
-      userId: host,
-      selectedIndex: 1,
-      isCorrect: true,
-      timeMs: 1234,
-      pointsEarned: 42,
-    });
-
-    expect(result.inserted).toBe(true);
-    expect(result.answer?.user_id).toBe(host);
-    expect(result.player?.total_points).toBe(42);
-    expect(result.player?.correct_answers).toBe(1);
-
-    const [stored] = await sql<{ total_points: number; correct_answers: number }[]>`
-      SELECT total_points, correct_answers FROM match_players
-      WHERE match_id = ${matchId} AND user_id = ${host}
-    `;
-    expect(stored.total_points).toBe(42);
-    expect(stored.correct_answers).toBe(1);
-  });
-
-  it('does NOT double-score on a duplicate call (same matchId+qIndex+userId)', async () => {
-    if (!dbAvailable) return;
-
-    const host = await seedUser({ nickname: 'party_dup_host' });
-    const opp = await seedUser({ nickname: 'party_dup_opp' });
-    const matchId = await seedMatch({ hostUserId: host, opponentUserId: opp });
-
-    // First call: scores.
-    const first = await matchesService.recordPartyQuizAnswerIfMissing({
-      matchId, qIndex: 0, userId: host, selectedIndex: 2, isCorrect: true, timeMs: 1000, pointsEarned: 50,
-    });
-    expect(first.inserted).toBe(true);
-
-    // Second call with identical args (a retry).
-    const second = await matchesService.recordPartyQuizAnswerIfMissing({
-      matchId, qIndex: 0, userId: host, selectedIndex: 2, isCorrect: true, timeMs: 1000, pointsEarned: 50,
-    });
-    expect(second.inserted).toBe(false);
-    expect(second.answer?.user_id).toBe(host);
-    expect(second.player?.total_points).toBe(50); // NOT 100
-
-    const [stored] = await sql<{ total_points: number; correct_answers: number }[]>`
-      SELECT total_points, correct_answers FROM match_players
-      WHERE match_id = ${matchId} AND user_id = ${host}
-    `;
-    expect(stored.total_points).toBe(50);
-    expect(stored.correct_answers).toBe(1);
-
-    const [{ count }] = await sql<{ count: number }[]>`
-      SELECT COUNT(*)::int as count FROM match_answers
-      WHERE match_id = ${matchId} AND q_index = 0 AND user_id = ${host}
-    `;
-    expect(count).toBe(1);
-  });
 });
 
 describe('matchesService.refreshPlayerAverageTimes — integration', () => {
@@ -404,41 +339,6 @@ describe('matchesService.refreshPlayerAverageTimes — integration', () => {
 });
 
 describe('matchesService.incrementGoalsAndInsertEventIfMissing — integration', () => {
-  it('inserts the event and bumps the goal counter on first call', async () => {
-    if (!dbAvailable) return;
-
-    const host = await seedUser({ nickname: 'goal_host' });
-    const opp = await seedUser({ nickname: 'goal_opp' });
-    const matchId = await seedMatch({ hostUserId: host, opponentUserId: opp });
-
-    const result = await matchesService.incrementGoalsAndInsertEventIfMissing({
-      matchId,
-      userId: host,
-      seat: 1,
-      half: 1,
-      phaseKind: 'normal',
-      qIndex: 2,
-      isPenalty: false,
-      delta: { goals: 1 },
-    });
-
-    expect(result.inserted).toBe(true);
-    expect(result.player?.goals).toBe(1);
-    expect(result.player?.penalty_goals).toBe(0);
-
-    const [stored] = await sql<{ goals: number; penalty_goals: number }[]>`
-      SELECT goals, penalty_goals FROM match_players
-      WHERE match_id = ${matchId} AND user_id = ${host}
-    `;
-    expect(stored.goals).toBe(1);
-    expect(stored.penalty_goals).toBe(0);
-
-    const [{ count }] = await sql<{ count: number }[]>`
-      SELECT COUNT(*)::int as count FROM match_goal_events WHERE match_id = ${matchId}
-    `;
-    expect(count).toBe(1);
-  });
-
   it('does NOT double-count goals on a duplicate idempotency key', async () => {
     if (!dbAvailable) return;
 

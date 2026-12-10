@@ -175,7 +175,7 @@ export const freeKicksRepo = {
       SELECT u.nickname, r.payout_coins, r.stake_coins, r.settled_at
       FROM free_kicks_rounds r
       JOIN users u ON u.id = r.user_id
-      WHERE r.status = 'cashed' AND r.payout_coins > r.stake_coins
+      WHERE r.status = 'cashed' AND u.ai_kind IS DISTINCT FROM 'staged' AND r.payout_coins > r.stake_coins
       ORDER BY r.settled_at DESC
       LIMIT ${limit}
     `;
@@ -187,7 +187,7 @@ export const freeKicksRepo = {
       SELECT u.nickname, MAX(r.payout_coins::float / r.stake_coins)::float AS run_mult
       FROM free_kicks_rounds r
       JOIN users u ON u.id = r.user_id
-      WHERE r.status = 'cashed'
+      WHERE r.status = 'cashed' AND u.ai_kind IS DISTINCT FROM 'staged'
         AND r.payout_coins > r.stake_coins
         AND r.settled_at > now() - interval '24 hours'
       GROUP BY u.id, u.nickname

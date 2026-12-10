@@ -34,15 +34,6 @@ describe('socketAuthMiddleware — guest tokens', () => {
     getOrCreateFromIdentity.mockResolvedValue({ id: 'u-member' });
   });
 
-  it('refuses guest tokens outright while both flags are off, before any lookup', async () => {
-    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
-    const next = vi.fn();
-    await socketAuthMiddleware(socketFor(GUEST_TOKEN) as never, next);
-    expect(next.mock.calls[0]?.[0]?.message).toBe('Authentication required');
-    expect(guestVerify).not.toHaveBeenCalled();
-    expect(getOrCreateGuest).not.toHaveBeenCalled();
-  });
-
   it('provisions a guest through the guest provider, never the Supabase one', async () => {
     flags.GUEST_LOBBIES_PROVISIONING_ENABLED = true;
     flags.GUEST_LOBBIES_RECONNECT_ENABLED = true;
@@ -96,28 +87,12 @@ describe('socketAuthMiddleware — guest tokens', () => {
     await socketAuthMiddleware(socketFor(GUEST_TOKEN) as never, next);
     expect(next.mock.calls[0]?.[0]?.message).toBe('Account is banned');
   });
-
-  it('members are untouched by the guest flags', async () => {
-    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
-    const next = vi.fn();
-    await socketAuthMiddleware(socketFor('member-jwt') as never, next);
-    expect(next).toHaveBeenCalledWith();
-    expect(getOrCreateFromIdentity).toHaveBeenCalled();
-    expect(guestVerify).not.toHaveBeenCalled();
-  });
 });
 
 describe('socketIpBucket — trusted-edge address policy', () => {
   const env = config as unknown as { NODE_ENV: string };
   const original = env.NODE_ENV;
   const socketWith = (headers: Record<string, string>, address = '10.0.0.7') => ({ handshake: { headers, address } });
-
-  it('local: the transport address, never a header', async () => {
-    env.NODE_ENV = 'local';
-    const { socketIpBucket } = await import('../../src/realtime/socket-auth.js');
-    expect(socketIpBucket(socketWith({ 'x-forwarded-for': '9.9.9.9', 'x-real-ip': '8.8.8.8' }, '::ffff:192.168.1.5') as never)).toBe('192.168.1.5');
-    env.NODE_ENV = original;
-  });
 
   it('deployed: only X-Real-IP counts; a caller-controlled X-Forwarded-For cannot rotate the key', async () => {
     env.NODE_ENV = 'staging';

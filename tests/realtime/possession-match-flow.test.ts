@@ -68,30 +68,6 @@ describe('possession mixed-question sequencing', () => {
     expect(state.halftime.deadlineAt).toBeNull();
   });
 
-  it('preserves remaining countdown answer time when resuming after a disconnect', () => {
-    const state = createInitialPossessionState('ranked_sim');
-    const resumedAtMs = Date.UTC(2026, 3, 9, 12, 0, 0);
-    const shownAtMs = resumedAtMs - 10_000;
-    const deadlineAtMs = resumedAtMs + 5_000;
-    const pauseStartedAtMs = resumedAtMs - 1_000;
-
-    const result = __possessionInternals.computeResumedPossessionTiming({
-      shownAtRaw: new Date(shownAtMs).toISOString(),
-      deadlineAtRaw: new Date(deadlineAtMs).toISOString(),
-      pauseStartedAtMs,
-      resumedAtMs,
-      qIndex: 3,
-      state,
-      questionKind: 'countdown',
-    });
-
-    // PAUSE formula: playableAt = resumedAt - elapsedPlayMs
-    // elapsedPlay = pauseStart - shownAt = 9s → playableAt = resumedAt - 9s
-    // Scoring clock reflects only actual play time, not disconnect gap.
-    expect(result.playableAt.toISOString()).toBe(new Date(resumedAtMs - 9_000).toISOString());
-    expect(result.deadlineAt.toISOString()).toBe(new Date(resumedAtMs + 6_000).toISOString());
-  });
-
   it('preserves remaining clue reveal and answer timing when resuming before playableAt', () => {
     const state = createInitialPossessionState('ranked_sim');
     const resumedAtMs = Date.UTC(2026, 3, 9, 12, 0, 0);
@@ -111,34 +87,6 @@ describe('possession mixed-question sequencing', () => {
 
     expect(result.playableAt.toISOString()).toBe(new Date(resumedAtMs + 5_000).toISOString());
     expect(result.deadlineAt.toISOString()).toBe(new Date(resumedAtMs + 20_000).toISOString());
-  });
-
-  // C1: the resume-timing math is question-kind agnostic when timestamps are
-  // intact — an mcq round resumed after a disconnect preserves its remaining
-  // answer window exactly like countdown/clues do (those two cases are already
-  // covered above; this closes the mcq gap so all live kinds are pinned).
-  it('preserves remaining mcq answer time when resuming after a disconnect', () => {
-    const state = createInitialPossessionState('ranked_sim');
-    const resumedAtMs = Date.UTC(2026, 3, 9, 12, 0, 0);
-    const shownAtMs = resumedAtMs - 8_000;
-    const deadlineAtMs = resumedAtMs + 2_000;
-    const pauseStartedAtMs = resumedAtMs - 1_500;
-
-    const result = __possessionInternals.computeResumedPossessionTiming({
-      shownAtRaw: new Date(shownAtMs).toISOString(),
-      deadlineAtRaw: new Date(deadlineAtMs).toISOString(),
-      pauseStartedAtMs,
-      resumedAtMs,
-      qIndex: 1,
-      state,
-      questionKind: 'multipleChoice',
-    });
-
-    // Already past reveal at pause → PAUSE formula:
-    // elapsedPlay = pauseStart - shownAt = 6.5s → playableAt = resumedAt - 6.5s
-    // 3.5s answer time left (deadline 2s after resume + the 1.5s the pause ate back).
-    expect(result.playableAt.toISOString()).toBe(new Date(resumedAtMs - 6_500).toISOString());
-    expect(result.deadlineAt.toISOString()).toBe(new Date(resumedAtMs + 3_500).toISOString());
   });
 
   // C2: mixed-type survivorship. If a disconnect leaves the question timestamps

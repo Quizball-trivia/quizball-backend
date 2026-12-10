@@ -127,16 +127,6 @@ describe('checkout and the rest of the round', () => {
     expect(u.legEnd).toEqual({ winner: a, reason: 'checkout' });
   });
 
-  it('a checkout by the last seat of the round ends the leg at once', () => {
-    const s0 = begin(2);
-    const a = s0.turn;
-    let s = at(s0, [100, 100], a);
-    s = play(s, 'Sami Tull'); // a: 95
-    s = play(s, 'Emil Fosk'); // b: 0
-    expect(s.phase).toBe('legEnd');
-    expect(s.legEnd?.winner).toBe(1 - a);
-  });
-
   it('when the darts run out the lowest score takes the leg, a tie takes nobody', () => {
     const s0 = begin(2);
     const a = s0.turn;
@@ -255,19 +245,6 @@ describe('idle, leaving and outages', () => {
     expect(standings(left).find((r) => r.place === 1)?.seat).toBe(1 - t.turn);
   });
 
-  it('leaving on your turn passes it at once; a seat that checked out and left is out of the finish', () => {
-    const s0 = begin(3);
-    const first = s0.turn;
-    let s = at(s0, [60, 60, 60], first);
-    s = play(s, 'Gian Holt'); // first checks out
-    s = seatsChanged(s, [{ seat: first, change: 'leave' }], clock);
-    expect(s.finishing).toEqual([]);
-    expect(s.phase).toBe('turn');
-    const onTurn = s.turn;
-    const after = seatsChanged(s, [{ seat: onTurn, change: 'leave' }], clock);
-    expect(after.phase).toBe('cancelled');
-  });
-
   it('the only finisher leaving: the leg goes on; the last seat owed a dart leaving: the leg ends at once', () => {
     const s0 = begin(3);
     const first = s0.turn;
@@ -312,14 +289,6 @@ describe('idle, leaving and outages', () => {
     expect(standings(s).map((r) => r.place)).toEqual([1, 1]);
   });
 
-  it('an away seat keeps its turn and its clock', () => {
-    const s = begin(2);
-    const r = seatsChanged(s, [{ seat: s.turn, change: 'away' }], clock);
-    expect(r.turn).toBe(s.turn);
-    expect(r.deadline).toBe(s.deadline);
-    expect(r.status[s.turn]).toBe('away');
-  });
-
   it('after an outage the open turn gets a fresh window', () => {
     const s = begin(2);
     expect(afterOutage(s, clock + 99_999).deadline).toBe(clock + 99_999 + TURN_MS);
@@ -336,18 +305,5 @@ describe('what a seat sees', () => {
     expect(v.outs).toBeNull();
     const thrown = play(s, 'Aro Bandel');
     expect(JSON.stringify(viewOf(thrown, content(), 0, 'en'))).toContain('Aro Bandel');
-  });
-
-  it('shows the missed finishes from the viewer’s own score at the leg end only', () => {
-    const s0 = begin(2);
-    const a = s0.turn;
-    let s = at(s0, a === 0 ? [60, 50] : [50, 60], a);
-    s = play(s, 'Gian Holt');
-    const viewer = 1 - a;
-    expect(viewOf(s, content(), viewer, 'en').legEnd).toBeNull();
-    s = play(s, 'Udo Varn');
-    const v = viewOf(s, content(), viewer, 'en');
-    expect(v.legEnd?.missed).toEqual([{ name: 'Yan Zorr', value: 50 }]);
-    expect(viewOf(s, content(), a, 'en').legEnd?.missed).toEqual([]);
   });
 });

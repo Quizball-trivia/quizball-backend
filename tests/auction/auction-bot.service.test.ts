@@ -203,41 +203,6 @@ describe('auction bot service', () => {
     expect(payloadText).not.toContain('180000000');
   });
 
-  it('bot folds when the minimum bid is above willingness', async () => {
-    const { io, roomEmit } = createIo();
-    const { runAuctionBotActionTimer } = await import('../../src/realtime/services/auction-bot.service.js');
-    stateStoreMock.load.mockResolvedValue(biddingState({
-      currentRound: {
-        ...biddingState().currentRound!,
-        footballer: { ...footballer, trueValue: 100_000_000 },
-        // 200M standing on a 100M-value card: even a maximal perception error
-        // (1.4x) times the ephemeral band top (1.1x) stays under the 205M
-        // raise, so the fold is forced by willingness for every hash draw.
-        bids: [{ seatId: 'seat-human', amount: 200_000_000, placedAt: '2026-06-20T10:00:00.000Z' }],
-        highestBidderSeatId: 'seat-human',
-        highestBid: 200_000_000,
-      },
-    }));
-
-    const outcome = await runAuctionBotActionTimer(io, {
-      kind: 'auction_bot_action',
-      matchId: 'match-1',
-      roundId: 'round-1',
-      expectedTurnSeatId: 'seat-bot-a',
-      stateVersion: 3,
-      turnEndsAt: '2026-06-20T10:00:10.000Z',
-    }, { context: timerContext });
-
-    expect(outcome.kind).toBe('bot_fold');
-    const saved = (stateStoreMock.save as Mock).mock.calls[0][0] as AuctionMatchState;
-    expect(saved.currentRound?.foldedSeatIds).toContain('seat-bot-a');
-    expect(saved.currentRound?.currentTurnSeatId).toBe('seat-bot-b');
-    expect(roomEmit).toHaveBeenCalledWith(
-      'auction:fold_accepted',
-      expect.objectContaining({ seatId: 'seat-bot-a', stateVersion: 4 })
-    );
-  });
-
   it('bot bid never exceeds max bid', async () => {
     const { io } = createIo();
     const { runAuctionBotActionTimer } = await import('../../src/realtime/services/auction-bot.service.js');

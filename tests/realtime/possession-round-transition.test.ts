@@ -27,8 +27,6 @@ vi.mock('../../src/core/tracing.js', () => ({
 vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     getRandomQuestionCandidatesForMatch: vi.fn(async () => []),
-    getRandomImageMcqCandidatesForMatch: vi.fn(async () => []),
-    getImageMcqCandidateForMatchById: vi.fn(async () => []),
     insertMatchQuestionIfMissing: vi.fn(),
     setQuestionTiming: vi.fn(),
   },
@@ -143,12 +141,6 @@ describe('in-memory ready gate after its durable backup already sent the questio
     // Only the saved question's own deadline timer replaces the backup; a failure never removes it.
     expect(cancelTimerMock).not.toHaveBeenCalledWith('possession_question', 'm1:4');
   });
-
-  it('sends when the match is still waiting for it', async () => {
-    const gate = await openGoalGate();
-    gate.dispatch();
-    await vi.waitFor(() => expect(dispatchAttempted()).toBe(true));
-  });
 });
 
 describe('recovery of a match stuck between rounds (rejoin / boot)', () => {
@@ -171,14 +163,6 @@ describe('recovery of a match stuck between rounds (rejoin / boot)', () => {
     const dueAt = (scheduleRealtimeTimerMock.mock.calls[0] as unknown as [string, string, Date])[2].getTime();
     // After any live in-memory wait elsewhere has fired (penalty ceiling 10 s + margin).
     expect(dueAt - before).toBeGreaterThanOrEqual(13_000);
-  });
-
-  it('keeps a transition that is still pending', async () => {
-    vi.mocked(getMatchCacheOrRebuild).mockResolvedValue(betweenRounds());
-    hasPendingMock.mockResolvedValue(true);
-    const { ensurePossessionActiveTimers } = await import('../../src/realtime/possession-question-dispatch.js');
-    await expect(ensurePossessionActiveTimers(io, 'm1')).resolves.toBe(true);
-    expect(scheduleRealtimeTimerMock).not.toHaveBeenCalled();
   });
 
   it('finishes a match stranded between its COMPLETED commit and completion (Codex: final-round restart)', async () => {

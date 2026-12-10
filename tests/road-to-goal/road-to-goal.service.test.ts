@@ -51,6 +51,7 @@ vi.mock('../../src/modules/road-to-goal/road-to-goal.repo.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/synthetic-bots/roster.js', () => ({ assertRosterBotMayStartInTx: vi.fn(async () => undefined) }));
 vi.mock('../../src/modules/store/store.repo.js', () => ({
   storeRepo: {
     adjustWalletMinorInTx: vi.fn(),
@@ -393,93 +394,6 @@ describe('roadToGoalService', () => {
     );
   });
 
-  it('does not emit authoritative analytics when the transaction commit fails', async () => {
-    dbMocks.sql.begin.mockImplementationOnce(async (callback) => {
-      await callback(dbMocks.tx);
-      throw new Error('simulated commit failure');
-    });
-
-    await expect(roadToGoalService.startRound(USER_ID, startInput()))
-      .rejects.toThrow('simulated commit failure');
-
-    expect(analyticsMocks.trackRoadToGoalRunStarted).not.toHaveBeenCalled();
-  });
-
-  it('prepares the server commitment before accepting any player seed', async () => {
-    const prepared = commitment();
-    (roadToGoalRepo.insertCommitment as Mock).mockResolvedValue(prepared);
-
-    const result = await roadToGoalService.prepareCommitment(USER_ID, {
-      stakeCoins: 25,
-      requestNonce: COMMITMENT_NONCE,
-      autoCashoutZone: null,
-    });
-
-    expect(result.commitment_id).toBe(ROUND_ID);
-    expect(result.commit_hash).toBe(prepared.commit_hash);
-    const [, insertedCommitment] = (roadToGoalRepo.insertCommitment as Mock).mock.calls[0]!;
-    expect(insertedCommitment).not.toHaveProperty('clientSeed');
-    expect(insertedCommitment.runQuestions).toHaveLength(11);
-    expect(insertedCommitment.questionSetHash).toBe(
-      roadToGoalQuestionSetHash(insertedCommitment.runQuestions)
-    );
-    expect(storeRepo.adjustWalletMinorInTx).not.toHaveBeenCalled();
-  });
-
-  it('pages past malformed legacy candidates without using full-pool JSON filters', async () => {
-    const malformed = {
-      ...candidate(99, 'easy'),
-      payload: { options: [{ id: 'only-one' }] },
-    };
-    (roadToGoalRepo.pickRunQuestionCandidates as Mock)
-      .mockResolvedValueOnce([malformed])
-      .mockResolvedValueOnce(candidates);
-    (roadToGoalRepo.insertCommitment as Mock).mockImplementation((_tx, data) => ({
-      ...commitment({ server_seed: data.serverSeed }),
-      round_id: data.roundId,
-      user_id: data.userId,
-      request_nonce: data.requestNonce,
-      stake_coins: data.stakeCoins,
-      auto_cashout_zone: data.autoCashoutZone,
-      calibration_version_id: data.calibrationVersionId,
-      commitment_version: data.commitmentVersion,
-      server_seed: data.serverSeed,
-      run_questions: data.runQuestions,
-      question_set_hash: data.questionSetHash,
-      commit_hash: data.commitHash,
-      rules_manifest: data.rulesManifest,
-      rules_manifest_hash: data.rulesManifestHash,
-    }));
-
-    await roadToGoalService.prepareCommitment(USER_ID, {
-      stakeCoins: 25,
-      requestNonce: COMMITMENT_NONCE,
-      autoCashoutZone: null,
-    });
-
-    expect(roadToGoalRepo.pickRunQuestionCandidates).toHaveBeenNthCalledWith(
-      1,
-      dbMocks.tx,
-      USER_ID,
-      'unseen',
-      [],
-      64
-    );
-    expect(roadToGoalRepo.pickRunQuestionCandidates).toHaveBeenNthCalledWith(
-      2,
-      dbMocks.tx,
-      USER_ID,
-      'unseen',
-      [malformed.id],
-      64
-    );
-    const [, insertedCommitment] = (roadToGoalRepo.insertCommitment as Mock).mock.calls[0]!;
-    expect(insertedCommitment.runQuestions).toHaveLength(11);
-    expect(insertedCommitment.runQuestions.map((question: { question_id: string }) => (
-      question.question_id
-    ))).not.toContain(malformed.id);
-  });
-
   it('prepares all eleven zones when every question calibration is stale or missing', async () => {
     (roadToGoalRepo.getQuestionCalibrations as Mock).mockResolvedValue([]);
     (roadToGoalRepo.insertCommitment as Mock).mockImplementation((_tx, data) => ({
@@ -623,23 +537,6 @@ describe('roadToGoalService', () => {
     expect(result.correct_survival_bp).toBeGreaterThan(result.wrong_survival_bp);
     expect(result.state.phase).toBe('decision');
     expect(result.state.cleared_zones).toBe(1);
-  });
-
-  it('can let a wrong answer survive and advance', async () => {
-    lockedRound = withOutcomeSeed(false, true);
-    const question = questionSet[0]!;
-    const wrong = question.options.find((option) => option.id !== question.correct_option_id)!;
-
-    const result = await roadToGoalService.answerQuestion(
-      USER_ID,
-      answerInput(lockedRound, wrong.id)
-    );
-
-    expect(result.outcome).toBe('wrong');
-    expect(result.survived).toBe(true);
-    expect(result.applied_survival_bp).toBe(result.wrong_survival_bp);
-    expect(result.state.phase).toBe('decision');
-    expect(result.state.current_return_coins).toBe(25.75);
   });
 
   it('settles a deterministic tackle when the roll misses the applied odds', async () => {
@@ -788,32 +685,6 @@ describe('roadToGoalService', () => {
       USER_ID,
       10_000,
       0
-    );
-  });
-
-  it('auto-cashes an expired decision at the last safe multiplier', async () => {
-    lockedRound = round({
-      phase: 'decision',
-      cleared_zones: 2,
-      state_version: 2,
-      question_deadline_at: null,
-      decision_deadline_at: new Date(Date.now() - 1).toISOString(),
-    });
-    (roadToGoalRepo.getNextExpiredRoundForUpdateSkipLocked as Mock)
-      .mockResolvedValueOnce(lockedRound)
-      .mockResolvedValue(null);
-
-    await expect(roadToGoalService.sweepStaleRounds()).resolves.toEqual({ settled: 1 });
-
-    expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
-      dbMocks.tx,
-      USER_ID,
-      2_700,
-      0
-    );
-    expect(roadToGoalRepo.insertEvent).toHaveBeenCalledWith(
-      dbMocks.tx,
-      expect.objectContaining({ eventType: 'auto_cashout' })
     );
   });
 

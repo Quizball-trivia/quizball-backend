@@ -2,11 +2,10 @@ import { logger } from '../core/logger.js';
 import { appMetrics } from '../core/metrics.js';
 import { withSpan } from '../core/tracing.js';
 import { matchQuestionsRepo } from '../modules/matches/match-questions.repo.js';
-import { lobbiesRepo } from '../modules/lobbies/lobbies.repo.js';
+import { lobbiesService } from '../modules/lobbies/lobbies.service.js';
 import { matchesRepo } from '../modules/matches/matches.repo.js';
 import {
   matchesService,
-  POSSESSION_QUESTIONS_PER_HALF,
   type PossessionStatePayload,
 } from '../modules/matches/matches.service.js';
 import { questionPayloadSchema, type QuestionType } from '../modules/questions/questions.schemas.js';
@@ -51,7 +50,6 @@ import {
   getDifficultyForState,
   parsePossessionState,
   phaseKindFromState,
-  reservedImageMcqForHalf,
   TIMEOUT_RESOLVE_BUFFER_MS,
   TIMEOUT_RESOLVE_GRACE_MS,
   toMatchStatePayload,
@@ -86,9 +84,6 @@ const SPECIAL_QUESTION_CANDIDATE_LIMIT = 50;
 // otherwise run dry). Applied by getRandomQuestionCandidatesForMatch.
 const QUESTION_HISTORY_WINDOW_DAYS = 14;
 
-// The 0-based slot within a half whose question is forced to be an image MCQ
-// (the 4th question → slot index 3). See questionTypeForState / NORMAL_HALF_SEQUENCE.
-const IMAGE_MCQ_SLOT_INDEX = 3;
 const GOAL_ROUND_READY_ACK_CEILING_MS =
   FRONTEND_RESULT_HOLD_MS + FRONTEND_TRANSITION_DELAY_MS + FRONTEND_GOAL_CELEBRATION_MS + 2000;
 // Penalty rounds gate on the same client ready-ack as goal rounds. Their
@@ -396,15 +391,12 @@ interface PickedQuestion {
   categoryId: string;
   correctIndex: number;
   questionKind: MatchQuestionKind;
-  /** Raw image URL for image MCQs (used for the up-front client preload). */
-  imageUrl: string | null;
 }
 
 /**
  * Scan a candidate batch and return the first row whose payload is a valid
  * question of `questionType` (well-formed MCQ with a correct option, or a valid
- * special question). The single authority for "valid candidate" — both the
- * normal and image-MCQ selection paths use it so they can't drift.
+ * special question).
  */
 function pickFirstValidCandidate(
   rows: Array<{ id: string; category_id: string; payload: unknown }>,
@@ -427,10 +419,6 @@ function pickFirstValidCandidate(
       continue;
     }
 
-    const imageUrl = parsed.data.type === 'mcq_single' && parsed.data.image?.url
-      ? parsed.data.image.url
-      : null;
-
     logger.info(
       {
         ...logContext,
@@ -448,7 +436,6 @@ function pickFirstValidCandidate(
       categoryId: row.category_id,
       correctIndex,
       questionKind: questionKindForType(questionType),
-      imageUrl,
     };
   }
 
@@ -464,158 +451,15 @@ function pickFirstValidCandidate(
   return null;
 }
 
-function isImageMcqSlot(state: PossessionStatePayload): boolean {
-  return (
-    state.phase === 'NORMAL_PLAY' &&
-    state.normalQuestionsAnsweredInHalf % POSSESSION_QUESTIONS_PER_HALF === IMAGE_MCQ_SLOT_INDEX
-  );
-}
-
-/**
- * Reserve the image MCQ for the current half up-front (at the half's first
- * normal question) so its image URL rides every match:state of the half and
- * the client can preload it long before the image slot (Q4) starts.
- *
- * Once selected, the reservation is stable for the half. A legacy/null
- * reservation is retried so matches created before the global fallback was
- * deployed can repair themselves before Q4. Drafted categories are preferred,
- * then a global ranked image question is reserved so Q4 stays image-only.
- * Mutates `state` — the caller persists it via the regular cache/state writes.
- */
-async function ensureImageMcqReservedForHalf(
-  matchId: string,
-  state: PossessionStatePayload,
-  categoryIds: string[]
-): Promise<void> {
-  if (state.phase !== 'NORMAL_PLAY') return;
-  const halfKey = state.half === 1 ? 'half1' : 'half2';
-  const reservations = state.imageMcq ?? (state.imageMcq = {});
-  if (reservations[halfKey]) return;
-
-  const categoryRows = await matchQuestionsRepo.getRandomImageMcqCandidatesForMatch({
-    matchId,
-    categoryIds,
-    limit: SPECIAL_QUESTION_CANDIDATE_LIMIT,
-  });
-  let picked = pickFirstValidCandidate(categoryRows, 'mcq_single', {
-    matchId,
-    imageMcqReservation: true,
-    half: state.half,
-    categoryIds,
-  });
-  let reservationSource: 'drafted_categories' | 'global_fallback' | 'unavailable' =
-    picked ? 'drafted_categories' : 'unavailable';
-
-  if (!picked) {
-    const globalRows = await matchQuestionsRepo.getRandomImageMcqCandidatesForMatch({
-      matchId,
-      limit: SPECIAL_QUESTION_CANDIDATE_LIMIT,
-    });
-    picked = pickFirstValidCandidate(globalRows, 'mcq_single', {
-      matchId,
-      imageMcqReservation: true,
-      half: state.half,
-      globalFallback: true,
-    });
-    if (picked) reservationSource = 'global_fallback';
-  }
-
-  reservations[halfKey] = picked?.imageUrl
-    ? { questionId: picked.questionId, imageUrl: picked.imageUrl }
-    : null;
-  logger.info(
-    {
-      matchId,
-      half: state.half,
-      categoryIds,
-      reservationSource,
-      reservedQuestionId: picked?.questionId ?? null,
-      reservedImageUrl: picked?.imageUrl ?? null,
-    },
-    picked?.imageUrl
-      ? 'Image MCQ reserved for half'
-      : 'No ranked image MCQ available to reserve for half'
-  );
-}
-
-/**
- * For the image-MCQ slot, prefer the question reserved for this half (whose
- * image the client has been preloading); if it has become invalid/used,
- * re-pick a random published image MCQ from the drafted categories, then from
- * the global ranked image pool. Returns null only when the entire image pool
- * is empty/exhausted, preserving a final anti-stall fallback in the caller.
- */
-async function pickImageMcqForState(
-  matchId: string,
-  state: PossessionStatePayload,
-  categoryIds: string[]
-): Promise<PickedQuestion | null> {
-  const reserved = reservedImageMcqForHalf(state);
-  if (reserved) {
-    const reservedRows = await matchQuestionsRepo.getImageMcqCandidateForMatchById({
-      matchId,
-      questionId: reserved.questionId,
-    });
-    const reservedPick = pickFirstValidCandidate(reservedRows, 'mcq_single', {
-      matchId,
-      imageMcqSlot: true,
-      reservedQuestionId: reserved.questionId,
-      categoryIds,
-    });
-    if (reservedPick) return reservedPick;
-    logger.warn(
-      { matchId, reservedQuestionId: reserved.questionId, half: state.half },
-      'Reserved image MCQ no longer valid at dispatch; re-picking'
-    );
-  }
-
-  const categoryRows = await matchQuestionsRepo.getRandomImageMcqCandidatesForMatch({
-    matchId,
-    categoryIds,
-    limit: SPECIAL_QUESTION_CANDIDATE_LIMIT,
-  });
-  const categoryPick = pickFirstValidCandidate(categoryRows, 'mcq_single', {
-    matchId,
-    imageMcqSlot: true,
-    categoryIds,
-  });
-  if (categoryPick) return categoryPick;
-
-  const globalRows = await matchQuestionsRepo.getRandomImageMcqCandidatesForMatch({
-    matchId,
-    limit: SPECIAL_QUESTION_CANDIDATE_LIMIT,
-  });
-  return pickFirstValidCandidate(globalRows, 'mcq_single', {
-    matchId,
-    imageMcqSlot: true,
-    globalFallback: true,
-  });
-}
-
 async function maybePickQuestionForState(
   matchId: string,
   state: PossessionStatePayload,
   categoryIds: string[],
   humanUserIds: string[] = []
 ): Promise<PickedQuestion | null> {
-  if (isImageMcqSlot(state)) {
-    const imagePicked = await pickImageMcqForState(matchId, state, categoryIds);
-    if (imagePicked) return imagePicked;
-    logger.warn(
-      { matchId, imageMcqSlot: true, categoryIds },
-      'Entire ranked image MCQ pool exhausted for Q4 slot; using anti-stall normal MCQ fallback'
-    );
-    // fall through to the normal mcq_single path below
-  }
-
   const questionType = questionTypeForState(state);
   const useDifficulty = questionType === 'mcq_single';
   const preferredDifficulties = useDifficulty ? getDifficultyForState(state) : undefined;
-  // Keep the half's reserved image MCQ out of every other slot so the
-  // preloaded image is never consumed early by a normal MCQ pick.
-  const reserved = reservedImageMcqForHalf(state);
-  const reservedExclusion = reserved && !isImageMcqSlot(state) ? [reserved.questionId] : [];
-
   // History-aware selection: bias the random pick AWAY from questions these
   // players already saw in the recency window, so heavy players stop re-seeing
   // the same question while unseen ones sit in the pool. Applied INSIDE the
@@ -631,20 +475,17 @@ async function maybePickQuestionForState(
     difficulties?: Array<'easy' | 'medium' | 'hard'>,
     opts?: {
       allowImageMcqs?: boolean;
-      dropReservedExclusion?: boolean;
       excludeSeen?: boolean;
       /** Exhaustion fallback: order the repeat by least-recently-seen. */
       leastRecent?: boolean;
     }
   ): Promise<PickedQuestion | null> => {
-    const exclude = opts?.dropReservedExclusion ? [] : reservedExclusion;
     const withHistory = Boolean(opts?.excludeSeen) && historyAvailable;
     const query = (useHistory: boolean) => matchQuestionsRepo.getRandomQuestionCandidatesForMatch({
       matchId,
       categoryIds,
       difficulties,
       questionTypes: [candidateQuestionType],
-      excludeQuestionIds: exclude.length > 0 ? exclude : undefined,
       excludeSeen: useHistory
         ? { userIds: humanUserIds, withinDays: QUESTION_HISTORY_WINDOW_DAYS }
         : undefined,
@@ -697,17 +538,14 @@ async function maybePickQuestionForState(
   }
   if (!picked && useDifficulty) {
     // Anti-stall last resort: the drafted category has no PLAIN MCQs left
-    // (e.g. it only contains image questions). An off-slot image beats a
-    // frozen match — but log it loudly, it means the category needs content.
-    // The reserved-image exclusion is dropped too: if the reservation is the
-    // ONLY remaining valid candidate, keeping it excluded would still stall.
+    // (e.g. it only contains image questions). An image question from the
+    // same category beats a frozen match — but log it loudly, it means the category needs content.
     logger.warn(
       { matchId, categoryIds, questionType },
       'Plain MCQ pool exhausted; retrying with image MCQs allowed (anti-stall)'
     );
     picked = await pickValidCandidate(questionType, ['easy', 'medium', 'hard'], {
       allowImageMcqs: true,
-      dropReservedExclusion: true,
     });
   }
   if (!picked && !useDifficulty) {
@@ -722,13 +560,11 @@ async function maybePickQuestionForState(
     );
     picked = await pickValidCandidate('mcq_single', ['easy', 'medium', 'hard'], {
       excludeSeen,
-      dropReservedExclusion: true,
     });
     if (!picked) {
       picked = await pickValidCandidate('mcq_single', ['easy', 'medium', 'hard'], {
         allowImageMcqs: true,
         excludeSeen,
-        dropReservedExclusion: true,
       });
     }
     // Preserve the normal freshness ladder: only reuse a question after both
@@ -736,13 +572,11 @@ async function maybePickQuestionForState(
     // unavoidable, choose the least-recently-seen candidate deterministically.
     if (!picked && excludeSeen) {
       picked = await pickValidCandidate('mcq_single', ['easy', 'medium', 'hard'], {
-        dropReservedExclusion: true,
         leastRecent: true,
       });
       if (!picked) {
         picked = await pickValidCandidate('mcq_single', ['easy', 'medium', 'hard'], {
           allowImageMcqs: true,
-          dropReservedExclusion: true,
           leastRecent: true,
         });
       }
@@ -755,10 +589,12 @@ async function maybePickQuestionForState(
     // relax published/public/ranked-eligible/active-category checks.
     // Reuse the draft pool so campaign-only, daily, and featured categories
     // cannot leak into ranked through this fallback.
-    const fallbackCategories = await lobbiesRepo.listAllRankedEligibleCategories();
-    const rows = fallbackCategories.length > 0 ? await matchQuestionsRepo.getRandomQuestionCandidatesForMatch({
+    // Only categories for all markets: this fallback is not drawn for the
+    // match's players, so market-only content must not reach them through it.
+    const fallbackCategoryIds = await lobbiesService.listRankedCategoryIdsForAllMarkets();
+    const rows = fallbackCategoryIds.length > 0 ? await matchQuestionsRepo.getRandomQuestionCandidatesForMatch({
       matchId,
-      categoryIds: fallbackCategories.map((category) => category.id),
+      categoryIds: fallbackCategoryIds,
       questionTypes: ['mcq_single'],
       difficulties: ['easy', 'medium', 'hard'],
       allowImageMcqs: true,
@@ -973,10 +809,6 @@ export async function sendPossessionMatchQuestion(
     });
 
     const categoryIds = categoryIdsForCurrentHalf(state, cache);
-    // Reserve the half's image MCQ at the first normal question of the half so
-    // the match:state emitted below carries its image URL — the client preloads
-    // it immediately, well before the image slot (Q4) dispatches.
-    await ensureImageMcqReservedForHalf(matchId, state, categoryIds);
     // Human players only — AI ids are never tracked as PostHog/seen persons and
     // their "history" is irrelevant. Used to bias the pick away from questions
     // these players have recently seen.

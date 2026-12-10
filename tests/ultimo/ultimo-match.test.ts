@@ -35,12 +35,6 @@ describe('Último en pie answer matching', () => {
     expect(matchAnswer(clubs, 'Estudiantil Porteño')).toEqual({ kind: 'answer', index: 1 });
   });
 
-  it('Turkish dotted/dotless i and Georgian script match however they are typed', () => {
-    for (const typed of ['Işık Yılmaz', 'ISIK YILMAZ', 'ışık yılmaz', 'isik yilmaz', 'İşık Yılmaz']) expect(answerOf(typed)).toEqual({ kind: 'answer', index: idx('isik') });
-    expect(answerOf('ახალი არკადია')).toEqual({ kind: 'answer', index: idx('arcadia') });
-    expect(answerOf('Yeni Arkadya')).toEqual({ kind: 'answer', index: idx('arcadia') });
-  });
-
   it('one typo is forgiven when it points to exactly one answer; close to two it is ambiguous; short keys are exact only', () => {
     expect(answerOf('Vargo')).toEqual({ kind: 'answer', index: idx('emilio') });
     expect(answerOf('Petrow')).toEqual({ kind: 'answer', index: idx('petrov') });

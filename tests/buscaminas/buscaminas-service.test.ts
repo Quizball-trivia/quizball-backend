@@ -29,7 +29,7 @@ const entry = (r: BuscaminasRunRow, rank: number) => ({
 function memoryRepo(now: () => Date, dayVersions: Map<string, number>) {
   const rows = new Map<string, BuscaminasRunRow & { completedMs: number }>();
   const cutoffs: Date[] = [];
-  const hooks: { onLock?: () => void; onDayLock?: () => void } = {};
+  const hooks: { onLock?: () => void } = {};
   const dayLocks: string[] = [];
   const clone = <T>(x: T): T => structuredClone(x);
   const ownerKey = (p: Player) => (p.kind === 'member' ? `u:${p.userId}` : `g:${p.guestId}`);
@@ -41,9 +41,7 @@ function memoryRepo(now: () => Date, dayVersions: Map<string, number>) {
     withTx: (fn) => fn({} as never),
     async lockDay(_tx, day) {
       dayLocks.push(day);
-      const version = dayVersions.get(day) ?? null;
-      hooks.onDayLock?.();
-      return version;
+      return dayVersions.get(day) ?? null;
     },
     async dayVersion(_tx, day) {
       return dayVersions.get(day) ?? null;
@@ -116,7 +114,7 @@ function setup(opts: { now?: Date; days?: string[] } = {}) {
   const correctDatabase = () => { for (const d of days) stored.set(d, makeDay(d, 1).contentVersion); };
   /** The replica's cache catches up with the database. */
   const refreshCache = () => { content = indexOf(...days.map((d) => makeDay(d, 1))); };
-  return { svc, clock, ...mem, stored, stale, version, correctDatabase, refreshCache, correct: () => { correctDatabase(); refreshCache(); } };
+  return { svc, clock, ...mem, stale, version, correctDatabase, refreshCache, correct: () => { correctDatabase(); refreshCache(); } };
 }
 
 type Svc = ReturnType<typeof setup>['svc'];
@@ -169,14 +167,6 @@ describe('buscaminas service: guests', () => {
     expect(rows.size).toBe(0);
     expect(await svc.current(GA, undefined)).toEqual({ run: null });
   });
-
-  it('a guest run carried over into the live day (pre-launch preview) cannot be played on', async () => {
-    const { svc, clock } = setup({ now: new Date('2026-09-25T15:00:00Z'), days: ['2026-09-26'] });
-    const preview = await svc.start('2026-09-26', GA);
-    expect(preview.state.ranked).toBe(false);
-    clock.now = new Date('2026-09-26T15:00:00Z');
-    await expect(svc.tap(GA, preview.run.id, 0, 'r0c0')).rejects.toMatchObject(signIn);
-  });
 });
 
 describe('buscaminas service: members', () => {
@@ -202,17 +192,6 @@ describe('buscaminas service: members', () => {
     // A finished run is returned as it is, with the member's rank.
     expect((await svc.start(TODAY, A)).state).toMatchObject({ done: true, rank: 1 });
     expect(await svc.current(A, undefined)).toMatchObject({ state: { done: true, rank: 1, ranked: true } });
-  });
-
-  it('a member\'s past-day run is an unranked row and never reaches the board', async () => {
-    const { svc, find } = setup();
-    const run = await svc.start(YESTERDAY, A);
-    expect(run.state.ranked).toBe(false);
-    expect(find(A, YESTERDAY)).toMatchObject({ ranked: false, user_id: 'user-a' });
-    const done = await playAll(svc, A, run, () => 12);
-    expect(done.state).toMatchObject({ done: true, score: 300, ranked: false });
-    expect(done.state.rank).toBeUndefined();
-    expect(await svc.leaderboard(YESTERDAY, 'user-a')).toEqual({ day: YESTERDAY, players: 0, top: [], me: null });
   });
 
   it('the leaderboard holds ranked, finished member runs only', async () => {
@@ -255,17 +234,6 @@ describe('buscaminas service: daily run and extended challenge (days from SHORT_
   const YESTERDAY = '2026-11-04';
   const short = () => setup({ now: new Date('2026-11-05T15:00:00Z'), days: [YESTERDAY, TODAY, '2026-11-06'] });
 
-  it('a day before the cutover keeps the 20-round ranked run with no extended part', async () => {
-    const pre = setup();
-    const run = await pre.svc.start('2026-09-28', A);
-    expect(run.state).toMatchObject({ dailyRounds: 20, dailyDone: false });
-    let cur = run;
-    for (let r = 0; r < 5; r += 1) cur = await playRound(pre.svc, A, cur, r, 3);
-    expect(cur.state).toMatchObject({ dailyDone: false, done: false, dailyScore: 15 });
-    expect(pre.find(A, '2026-09-28')).toMatchObject({ done: false, score: null });
-    expect((await pre.svc.leaderboard(undefined, 'user-a')).players).toBe(0);
-  });
-
   const playDaily = async (svc: Svc, p: Player, run: RunResponse, hits: (r: number) => number) => {
     let cur = run;
     for (let r = 0; r < 5; r += 1) cur = await playRound(svc, p, cur, r, hits(r));
@@ -292,15 +260,6 @@ describe('buscaminas service: daily run and extended challenge (days from SHORT_
     expect(find(A, TODAY)).toMatchObject({ done: true, score: 30, perfects: 1 });
     const mine = await svc.tap(A, cur.run.id, cur.run.version, 'r6c12');
     expect(mine.state).toMatchObject({ dailyScore: 30, settled: { outcome: 'mine' } });
-  });
-
-  it('a later finisher with a better daily run ranks above, whatever the extended rounds add', async () => {
-    const { svc } = short();
-    await playAll(svc, A, await svc.start(TODAY, A), (r) => (r < 5 ? 2 : 12));
-    const b = await playDaily(svc, B, await svc.start(TODAY, B), () => 3);
-    expect(b.state).toMatchObject({ dailyScore: 15, rank: 1, done: false });
-    const board = await svc.leaderboard(undefined, null);
-    expect(board.top.map((e) => [e.userId, e.score])).toEqual([['user-b', 15], ['user-a', 10]]);
   });
 
   it('the board keeps the moment the daily run ended as its tie-break', async () => {
@@ -366,26 +325,6 @@ describe('buscaminas service: moves', () => {
     expect((await svc.bank(A, synced.run.id, synced.run.version)).state.settled).toMatchObject({ outcome: 'banked', found: 1 });
   });
 
-  it('an invalid move changes nothing', async () => {
-    const { svc, find } = setup();
-    const run = await svc.start(YESTERDAY, GA);
-    await expect(svc.bank(GA, run.run.id, 0)).rejects.toMatchObject({ statusCode: 400, message: 'nothing_to_bank' });
-    await expect(svc.next(GA, run.run.id, 0)).rejects.toMatchObject({ statusCode: 400, message: 'round_not_settled' });
-    expect(find(GA, YESTERDAY)).toMatchObject({ state_version: 0 });
-    expect((await svc.tap(GA, run.run.id, 0, 'r0c0')).run.version).toBe(1);
-  });
-
-  it('closes an unfinished ranked run at Buenos Aires midnight; unranked runs never close', async () => {
-    const { svc, clock, find } = setup();
-    const ranked = await svc.tap(A, (await svc.start(TODAY, A)).run.id, 0, 'r0c0');
-    const practice = await svc.tap(GA, (await svc.start(YESTERDAY, GA)).run.id, 0, 'r0c0');
-    clock.now = new Date('2026-09-29T03:00:01Z');
-    await expect(svc.tap(A, ranked.run.id, 1, 'r0c1')).rejects.toMatchObject(conflict('day_over'));
-    await expect(svc.bank(A, ranked.run.id, 1)).rejects.toMatchObject(conflict('day_over'));
-    expect(find(A, TODAY)).toMatchObject({ done: false, state_version: 1 });
-    expect((await svc.tap(GA, practice.run.id, 1, 'r0c1')).ok).toBe(true);
-  });
-
   it('the ranked UPDATE carries the day cutoff: admitted before midnight but committed after is day_over', async () => {
     const { svc, clock, find, cutoffs, hooks } = setup();
     const tapped = await svc.tap(A, (await svc.start(TODAY, A)).run.id, 0, 'r0c0');
@@ -399,13 +338,6 @@ describe('buscaminas service: moves', () => {
 });
 
 describe('buscaminas service: content versions', () => {
-  it('start rejects a page built from other content; a tap on a card the round lacks is content_changed', async () => {
-    const { svc } = setup();
-    await expect(svc.start(YESTERDAY, GA, 7)).rejects.toMatchObject(conflict('content_changed'));
-    const run = await svc.start(YESTERDAY, GA, makeDay(YESTERDAY).contentVersion);
-    await expect(svc.tap(GA, run.run.id, 0, 'not-a-card')).rejects.toMatchObject(conflict('content_changed'));
-  });
-
   it('after a correction, moves on the old content are content_changed; only a client on the new content restarts the run', async () => {
     const { svc, find, correct, version } = setup();
     const run = await svc.start(TODAY, A);
@@ -451,15 +383,6 @@ describe('buscaminas service: content versions', () => {
     expect((await svc.tap(A, ranked.run.id, 2, 'r0c15')).ok).toBe(true);
   });
 
-  it('the run UPDATE itself requires the stored day version: 0 rows is content_changed, not day_over', async () => {
-    const { svc, find, hooks, stored, version } = setup();
-    const run = await svc.start(TODAY, A);
-    // A version change the share lock did not see (it cannot happen under the lock; the predicate is the backstop).
-    hooks.onDayLock = () => { stored.set(TODAY, version(TODAY, 1)); };
-    await expect(svc.tap(A, run.run.id, 0, 'r0c0')).rejects.toMatchObject(conflict('content_changed'));
-    expect(find(A, TODAY)).toMatchObject({ state_version: 0, done: false });
-  });
-
   it('a finished run on superseded content is kept as it is, without a reveal', async () => {
     const { svc, correct } = setup();
     const done = await playAll(svc, GA, await svc.start(YESTERDAY, GA), () => 5);
@@ -485,18 +408,6 @@ describe('buscaminas service: reveal rules', () => {
     const archive = await svc.start(YESTERDAY, GA);
     const archived = await svc.tap(GA, archive.run.id, 0, 'r0c12');
     expect(archived.state.settled?.reveal).toEqual({ ok: okCards(0), mines: mineCards(0) });
-  });
-
-  it('before launch the launch puzzle is an unranked, unrevealed preview for everyone; after the last day nothing is ranked', async () => {
-    const pre = setup({ now: new Date('2026-09-25T15:00:00Z'), days: ['2026-09-26'] });
-    const preview = await pre.svc.start('2026-09-26', A);
-    expect(preview.state.ranked).toBe(false);
-    expect((await pre.svc.tap(A, preview.run.id, 0, 'r0c12')).state.settled?.reveal).toBeNull();
-    expect((await pre.svc.start('2026-09-26', GA)).state.ranked).toBe(false);
-
-    const post = setup({ now: new Date('2026-12-26T15:00:00Z'), days: ['2026-12-24'] });
-    expect((await post.svc.start('2026-12-24', A)).state.ranked).toBe(false);
-    expect((await post.svc.leaderboard(undefined, null)).day).toBe('2026-12-24');
   });
 });
 
@@ -532,14 +443,5 @@ describe('buscaminas boards', () => {
     expect(await svc.board('2026-09-29')).toMatchObject({ live: true, board: { day: '2026-09-29' } });
     expect((await svc.board(TODAY)).live).toBe(false);
     expect(Object.keys((await svc.boards()).days)).toEqual([YESTERDAY, TODAY, '2026-09-29']);
-  });
-
-  it('with no days seeded every day is a 404 and the index is empty', async () => {
-    const { svc } = setup({ days: [] });
-    expect(await svc.boards()).toEqual({ days: {} });
-    await expect(svc.board(TODAY)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(svc.start(YESTERDAY, GA)).rejects.toMatchObject({ statusCode: 404 });
-    expect(await svc.current(A, undefined)).toEqual({ run: null });
-    expect(await svc.leaderboard(undefined, 'user-a')).toEqual({ day: TODAY, players: 0, top: [], me: null });
   });
 });

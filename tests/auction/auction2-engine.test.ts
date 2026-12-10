@@ -1,0 +1,584 @@
+import { describe, expect, it } from 'vitest';
+import { POSITION_GROUPS } from '../../src/modules/auction/auction.constants.js';
+import { getEmptySlots, getFilledCount, isTeamComplete } from '../../src/modules/auction/auction-rules.js';
+import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction/auction.types.js';
+import type { AuctionEngineContext } from '../../src/modules/auction/auction-context.js';
+import {
+  AUCTION2_BID_STEP,
+  AUCTION2_MAX_CONSECUTIVE_UNSOLD,
+  AUCTION2_MIN_PLAYER_COST,
+  AUCTION2_SEAT_COUNT,
+  AUCTION2_SQUAD_SIZE,
+  AUCTION2_STARTING_BUDGET,
+  auction2ChangeWindowMs,
+} from '../../src/modules/auction/v2/auction2.constants.js';
+import {
+  applyBid,
+  applyClockExpiry,
+  applyForfeit,
+  applyOut,
+  createAuction2Match,
+  finishAuction2Match,
+  applyFormation,
+  everyoneFormationReady,
+  applyTactic,
+  beginTournament,
+  changeWindowOpen,
+  markLeftReplay,
+  reviseTournament,
+  openNextLotOrFinish as openNextLot,
+} from '../../src/modules/auction/v2/auction2.engine.js';
+import { maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
+import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
+import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
+
+const M = 1_000_000;
+
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pool(perPosition: number): Auction2CardPool {
+  const cards = (position: PositionGroup): AuctionFootballer[] => Array.from({ length: perPosition }, (_, index) => ({
+    id: `${position}-${index}`,
+    clueCardId: `card-${position}-${index}`,
+    name: `${position} ${index}`,
+    positionGroup: position,
+    trueValue: 10 * M,
+    rating: 60 + ((index * 7) % 35),
+    startingPrice: 0,
+  }));
+  return { GK: cards('GK'), DEF: cards('DEF'), MID: cards('MID'), FWD: cards('FWD') };
+}
+
+function context(seed = 1): AuctionEngineContext {
+  let id = 0;
+  let clock = Date.parse('2026-12-06T10:00:00.000Z');
+  return {
+    now: () => new Date(clock += 250),
+    random: seeded(seed),
+    createId: (kind) => `${kind}-${++id}`,
+  };
+}
+
+/** Most tests are about the auction: they go straight through the tactics step with everyone on balanced. */
+const openNextLotOrFinish: typeof openNextLot = (state, cards, ctx) => beginTournament(openNextLot(state, cards, ctx), ctx);
+
+function newMatch(ctx: AuctionEngineContext, humans = 4): Auction2MatchState {
+  return createAuction2Match({
+    matchId: 'match-1',
+    humans: Array.from({ length: humans }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+    context: ctx,
+  });
+}
+
+/** Open lots until one is actually contested (an assigned lot settles at once). */
+function openContested(state: Auction2MatchState, cards: Auction2CardPool, ctx: AuctionEngineContext): Auction2MatchState {
+  let next = openNextLotOrFinish(state, cards, ctx);
+  while (next.phase === 'lot_result') next = openNextLotOrFinish(next, cards, ctx);
+  return next;
+}
+
+function assertInvariants(state: Auction2MatchState): void {
+  for (const seat of state.seats) {
+    expect(seat.budget).toBeGreaterThanOrEqual(0);
+    if (!seat.forfeited) {
+      // Rule 1: the reserve for every empty slot is always intact.
+      expect(seat.budget).toBeGreaterThanOrEqual(reserveFor(getEmptySlots(seat.team)));
+    }
+    for (const position of POSITION_GROUPS) {
+      expect(seat.team.slots[position].length).toBeLessThanOrEqual(seat.team.formation.required[position]);
+    }
+  }
+  const owned = state.seats.flatMap((seat) => POSITION_GROUPS.flatMap((p) => seat.team.slots[p].map((f) => f.id)));
+  expect(new Set(owned).size).toBe(owned.length);
+}
+
+describe('auction 2.0 engine', () => {
+  it('seats four managers on a 4-3-3 with the starting budget, filling with bots', () => {
+    const state = newMatch(context(), 2);
+    expect(state.seats).toHaveLength(AUCTION2_SEAT_COUNT);
+    expect(state.seats.filter((seat) => seat.isBot)).toHaveLength(2);
+    expect(state.formation).toBe('4-3-3');
+    for (const seat of state.seats) {
+      expect(seat.budget).toBe(AUCTION2_STARTING_BUDGET);
+      expect(getEmptySlots(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
+    }
+  });
+
+  it('caps the first bid so ten more players can still be bought', () => {
+    const state = newMatch(context());
+    expect(maxBidFor(state.seats[0])).toBe(AUCTION2_STARTING_BUDGET - 10 * AUCTION2_MIN_PLAYER_COST);
+  });
+
+  it('puts the lots up a line at a time: goalkeepers, then defenders, midfielders, forwards', () => {
+    const ctx = context(7);
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    const order: PositionGroup[] = [];
+    for (let lot = 0; lot < 12; lot++) {
+      state = openContested(state, cards, ctx);
+      order.push(state.currentLot!.positionGroup);
+      state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+      state = applyClockExpiry(state, ctx);
+    }
+    expect(new Set(order).size).toBeGreaterThan(1);
+    expect(order).toEqual([...order].sort((a, b) => POSITION_GROUPS.indexOf(a) - POSITION_GROUPS.indexOf(b)));
+    // Nobody is offered a defender while a manager is still without a goalkeeper.
+    expect(order.slice(0, 2)).toEqual(['GK', 'GK']);
+  });
+
+  it('resets the clock on every bid and sells to the leader when it runs out', () => {
+    const ctx = context();
+    let state = openContested(newMatch(ctx), pool(40), ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    const opened = state.currentLot!.clockEndsAt!;
+
+    state = applyBid(state, a, AUCTION2_MIN_PLAYER_COST, ctx);
+    const afterFirst = state.currentLot!.clockEndsAt!;
+    expect(Date.parse(afterFirst)).toBeGreaterThan(Date.parse(opened));
+
+    state = applyBid(state, b, AUCTION2_MIN_PLAYER_COST + AUCTION2_BID_STEP, ctx);
+    expect(Date.parse(state.currentLot!.clockEndsAt!)).toBeGreaterThan(Date.parse(afterFirst));
+
+    state = applyClockExpiry(state, ctx);
+    expect(state.phase).toBe('lot_result');
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 4 * M });
+    const winner = state.seats.find((seat) => seat.seatId === b)!;
+    expect(winner.budget).toBe(AUCTION2_STARTING_BUDGET - 4 * M);
+    expect(getFilledCount(winner.team)).toBe(1);
+  });
+
+  it('rejects bids that are too low, above the cap, off-step, or from the leader', () => {
+    const ctx = context();
+    let state = openContested(newMatch(ctx), pool(40), ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    expect(() => applyBid(state, a, AUCTION2_MIN_PLAYER_COST - M, ctx)).toThrow('Invalid auction bid');
+    expect(() => applyBid(state, a, AUCTION2_MIN_PLAYER_COST + 500_000, ctx)).toThrow('Invalid auction bid');
+    expect(() => applyBid(state, a, maxBidFor(state.seats[0]) + M, ctx)).toThrow('Invalid auction bid');
+    state = applyBid(state, a, 10 * M, ctx);
+    expect(() => applyBid(state, a, 11 * M, ctx)).toThrow('cannot bid against themselves');
+    expect(() => applyBid(state, b, 10 * M, ctx)).toThrow('Invalid auction bid');
+    expect(() => applyOut(state, a, ctx)).toThrow('cannot drop out');
+  });
+
+  it('sells at once when every other manager has dropped out', () => {
+    const ctx = context();
+    let state = openContested(newMatch(ctx), pool(40), ctx);
+    const [a, ...others] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(state, a, 5 * M, ctx);
+    for (const seatId of others) {
+      expect(state.phase).toBe('bidding');
+      state = applyOut(state, seatId, ctx);
+    }
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: a, winningBid: 5 * M });
+  });
+
+  it('charges the managers who needed the position when nobody bids, and re-offers the card later', () => {
+    const ctx = context();
+    let state = openContested(newMatch(ctx), pool(40), ctx);
+    const lot = state.currentLot!;
+    state = applyClockExpiry(state, ctx);
+    expect(state.currentLot).toMatchObject({ resolution: 'unsold', winnerSeatId: null });
+    expect(state.currentLot!.penalties).toHaveLength(lot.eligibleSeatIds.length);
+    for (const seat of state.seats) {
+      expect(seat.budget).toBe(AUCTION2_STARTING_BUDGET - AUCTION2_MIN_PLAYER_COST);
+      expect(getFilledCount(seat.team)).toBe(0);
+    }
+    state = openNextLotOrFinish(state, pool(40), ctx);
+    expect(state.unsoldCardIds).toContain(lot.footballer.clueCardId);
+  });
+
+  it('never lets the penalty eat into the reserve', () => {
+    const ctx = context();
+    const state = newMatch(ctx);
+    const seat = { ...state.seats[0], budget: reserveFor(AUCTION2_SQUAD_SIZE) + M };
+    expect(noBidPenaltyFor(seat)).toBe(M);
+    expect(noBidPenaltyFor({ ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) })).toBe(0);
+  });
+
+  it('assigns a lot instead of passing it again once the table has gone silent too long', () => {
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) {
+      state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+      expect(state.currentLot!.resolution).toBe('unsold');
+    }
+    state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    // Whoever he is: the minimum price, the money already set aside for that slot.
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST });
+    expect(state.currentLot!.winnerSeatId).not.toBeNull();
+    expect(state.consecutiveUnsold).toBe(0);
+  });
+
+  it('never charges a manager who did not bid more than the minimum, however good the player', () => {
+    // Reported by players: "I pressed nothing and it went all in for me." A silent table used to be
+    // signed a star at his list price, capped only by everything the manager had.
+    const star = (position: PositionGroup, index: number): AuctionFootballer => ({
+      id: `${position}-${index}`, clueCardId: `card-${position}-${index}`, name: `${position} ${index}`,
+      positionGroup: position, trueValue: 0, rating: 97, startingPrice: 0,
+    });
+    const stars: Auction2CardPool = Object.fromEntries((['GK', 'DEF', 'MID', 'FWD'] as const).map((position) => (
+      [position, Array.from({ length: 40 }, (_, index) => star(position, index))]
+    )));
+    const ctx = context();
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, stars, ctx), ctx);
+    const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
+    state = applyClockExpiry(openContested(state, stars, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('assigned');
+    for (const seat of state.seats) {
+      expect(before.get(seat.seatId)! - seat.budget).toBe(seat.seatId === state.currentLot!.winnerSeatId ? AUCTION2_MIN_PLAYER_COST : 0);
+    }
+  });
+
+  it('does not sign a player to the manager who passed on him while another manager has not', () => {
+    // Reported by players: "I pressed Pass and it bid for me."
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    state = openContested(state, cards, ctx);
+    // Before anyone passes, the lot would go to the first seat (all level: fewest players, most money).
+    const wouldGet = applyClockExpiry(state, ctx).currentLot!.winnerSeatId!;
+    state = applyClockExpiry(applyOut(state, wouldGet, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('assigned');
+    expect(state.currentLot!.winnerSeatId).not.toBe(wouldGet);
+    expect(state.seats.find((seat) => seat.seatId === wouldGet)!.team.slots.GK).toHaveLength(0);
+  });
+
+  it('signs a player nobody wanted to one of them for the minimum once every manager has passed', () => {
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    state = openContested(state, cards, ctx);
+    for (const seatId of state.currentLot!.eligibleSeatIds) {
+      if (state.phase === 'bidding') state = applyOut(state, seatId, ctx);
+    }
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST, bids: [] });
+  });
+
+  it('hands the player to the only manager who still needs the position, for the minimum price', () => {
+    const ctx = context(3);
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    // Play until some lot has a single needer.
+    for (let guard = 0; guard < 200 && state.phase !== 'tournament'; guard++) {
+      state = openNextLotOrFinish(state, cards, ctx);
+      if (state.phase === 'bidding') {
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      } else if (state.phase === 'lot_result' && state.currentLot!.eligibleSeatIds.length === 1) {
+        expect(state.currentLot).toMatchObject({
+          resolution: 'assigned',
+          winnerSeatId: state.currentLot!.eligibleSeatIds[0],
+          winningBid: AUCTION2_MIN_PLAYER_COST,
+        });
+        return;
+      }
+    }
+    throw new Error('no single-needer lot occurred');
+  });
+
+  it('charges a manager the minimum for every player only he still needs', () => {
+    // Seat 0 never bids; the other three always open at the minimum, so they sign cheaply too
+    // and seat 0 ends up the lone buyer for everything it needs.
+    const ctx = context(11);
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    const silent = state.seats[0].seatId;
+    for (let guard = 0; guard < 400 && state.phase !== 'tournament'; guard++) {
+      state = openNextLotOrFinish(state, cards, ctx);
+      if (state.phase !== 'bidding') continue;
+      const bidder = state.currentLot!.eligibleSeatIds.find((seatId) => seatId !== silent);
+      if (bidder) state = applyBid(state, bidder, minBidFor(state.currentLot!), ctx);
+      state = applyClockExpiry(state, ctx);
+    }
+    expect(state.phase).toBe('tournament');
+    const seat = state.seats.find((entry) => entry.seatId === silent)!;
+    expect(isTeamComplete(seat.team)).toBe(true);
+    const lots = state.completedLots.filter((lot) => lot.winnerSeatId === silent);
+    const alone = lots.filter((entry) => entry.resolution === 'assigned' && entry.eligibleSeatIds.length === 1);
+    expect(alone.length).toBeGreaterThan(0);
+    for (const lot of alone) expect(lot.winningBid).toBe(AUCTION2_MIN_PLAYER_COST);
+  });
+
+  it('voids a quitter\'s leading bid and lets the lot carry on from the next best one', () => {
+    const ctx = context();
+    let state = openContested(newMatch(ctx), pool(40), ctx);
+    const [a, b, c] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(state, a, 5 * M, ctx);
+    state = applyBid(state, b, 9 * M, ctx);
+    state = applyForfeit(state, b, ctx);
+    expect(state.phase).toBe('bidding');
+    expect(state.currentLot).toMatchObject({ highestBidderSeatId: a, highestBid: 5 * M });
+    expect(() => applyBid(state, b, 20 * M, ctx)).toThrow();
+    state = applyBid(state, c, 6 * M, ctx);
+    expect(state.currentLot!.highestBidderSeatId).toBe(c);
+  });
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('always completes four 11-player squads and a tournament (seed %i)', (seed) => {
+    const ctx = context(seed);
+    const cards = pool(30);
+    const dice = seeded(seed * 97);
+    let state = newMatch(ctx);
+    let steps = 0;
+
+    while (state.phase !== 'tournament') {
+      if (++steps > 5000) throw new Error('auction did not finish');
+      if (state.phase !== 'bidding') {
+        state = openNextLotOrFinish(state, cards, ctx);
+        assertInvariants(state);
+        continue;
+      }
+      const lot = state.currentLot!;
+      const live = state.seats.filter((seat) => (
+        lot.eligibleSeatIds.includes(seat.seatId) && !lot.outSeatIds.includes(seat.seatId) && seat.seatId !== lot.highestBidderSeatId
+      ));
+      const roll = dice();
+      const seat = live[Math.floor(dice() * live.length)];
+      if (!seat || roll < 0.25) {
+        state = applyClockExpiry(state, ctx);
+      } else if (roll < 0.4) {
+        state = applyOut(state, seat.seatId, ctx);
+      } else {
+        const floor = minBidFor(lot);
+        const ceiling = maxBidFor(seat);
+        if (ceiling < floor) { state = applyOut(state, seat.seatId, ctx); }
+        else {
+          // Sometimes bid recklessly close to the cap, to stress the reserve.
+          const reach = dice() < 0.15 ? ceiling : Math.min(ceiling, floor + Math.floor(dice() * 40) * M);
+          state = applyBid(state, seat.seatId, reach - (reach % AUCTION2_BID_STEP), ctx);
+        }
+      }
+      assertInvariants(state);
+    }
+
+    for (const seat of state.seats) {
+      expect(isTeamComplete(seat.team)).toBe(true);
+      expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
+    }
+    const tournament = state.tournament!;
+    expect(tournament.league).toHaveLength(12);
+    expect(tournament.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
+    expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
+      tournament.table[0].seatId,
+      tournament.table[1].seatId,
+    ]);
+
+    const finished = finishAuction2Match(state, ctx);
+    expect(finished.phase).toBe('finished');
+    expect(finished.rankings!.map((ranking) => ranking.rank)).toEqual([1, 2, 3, 4]);
+    expect(finished.rankings![0].seatId).toBe(tournament.championSeatId);
+  });
+
+  it('fills a position with an academy player when the category runs out of cards', () => {
+    const ctx = context(2);
+    const cards: Auction2CardPool = { ...pool(30), GK: pool(2).GK };
+    let state = newMatch(ctx);
+    for (let steps = 0; state.phase !== 'tournament'; steps++) {
+      if (steps > 5000) throw new Error('auction did not finish');
+      if (state.phase !== 'bidding') { state = openNextLotOrFinish(state, cards, ctx); continue; }
+      state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+      state = applyClockExpiry(state, ctx);
+    }
+    const keepers = state.seats.map((seat) => seat.team.slots.GK[0]);
+    expect(keepers.every(Boolean)).toBe(true);
+    expect(keepers.filter((keeper) => keeper.id.startsWith('academy-'))).toHaveLength(2);
+  });
+
+  describe('formation and tactics', () => {
+    const cards = pool(40);
+
+    it('lets a manager pick his shape before the first lot, and only then', () => {
+      const ctx = context(11);
+      let state = newMatch(ctx);
+      const seatId = state.seats[0].seatId;
+      state = applyFormation(state, seatId, '3-5-2', false, ctx);
+      expect(state.seats[0].team.formation.required).toEqual({ GK: 1, DEF: 3, MID: 5, FWD: 2 });
+      expect(() => applyFormation(state, seatId, '2-2-2', false, ctx)).toThrow();
+      state = openNextLot(state, cards, ctx);
+      expect(() => applyFormation(state, seatId, '4-4-2', false, ctx)).toThrow();
+    });
+
+    it('locks a formation in on ready, and knows when the whole table has', () => {
+      const ctx = context(13);
+      let state = newMatch(ctx, 2);
+      const [first, second] = state.seats.filter((seat) => !seat.isBot).map((seat) => seat.seatId);
+      state = applyFormation(state, first, '4-4-2', true, ctx);
+      expect(everyoneFormationReady(state)).toBe(false);
+      // Locked: the same shape again is a no-op, another shape is refused.
+      expect(applyFormation(state, first, '4-4-2', true, ctx)).toBe(state);
+      expect(() => applyFormation(state, first, '3-5-2', false, ctx)).toThrow();
+      state = applyFormation(state, second, '4-3-3', false, ctx);
+      expect(everyoneFormationReady(state)).toBe(false);
+      state = applyFormation(state, second, '3-5-2', true, ctx);
+      // The bots in the other seats never hold the table up.
+      expect(everyoneFormationReady(state)).toBe(true);
+      expect(everyoneFormationReady(openNextLot(state, cards, ctx))).toBe(false);
+    });
+
+    it('buys each seat the eleven its own formation needs, then waits for tactics', () => {
+      const ctx = context(12);
+      let state = newMatch(ctx);
+      state = applyFormation(state, state.seats[0].seatId, '3-5-2', false, ctx);
+      state = applyFormation(state, state.seats[1].seatId, '4-4-2', false, ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      expect(state.tournament).toBeNull();
+      expect(state.tacticsEndsAt).toBeTruthy();
+      expect(state.seats[0].team.slots.MID).toHaveLength(5);
+      expect(state.seats[0].team.slots.DEF).toHaveLength(3);
+      expect(state.seats[1].team.slots.FWD).toHaveLength(2);
+      expect(state.seats[2].team.slots.FWD).toHaveLength(3);
+
+      // The league starts when the last manager is ready; a locked choice cannot be changed.
+      const [a, b, c, d] = state.seats.map((seat) => seat.seatId);
+      state = applyTactic(state, a, 'aggressive', false, ctx);
+      state = applyTactic(state, a, 'counter', true, ctx);
+      expect(() => applyTactic(state, a, 'balanced', true, ctx)).toThrow();
+      state = applyTactic(state, b, 'aggressive', true, ctx);
+      state = applyTactic(state, c, 'balanced', true, ctx);
+      expect(state.phase).toBe('tactics');
+      state = applyTactic(state, d, 'balanced', true, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.seats.map((seat) => seat.tactic)).toEqual(['counter', 'aggressive', 'balanced', 'balanced']);
+      expect(state.tournament!.league).toHaveLength(12);
+    });
+
+    it('starts the league on the clock with whatever each manager had selected', () => {
+      const ctx = context(13);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      state = applyTactic(state, state.seats[0].seatId, 'aggressive', false, ctx);
+      state = beginTournament(state, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.seats[0].tactic).toBe('aggressive');
+      expect(state.seats[1].tactic).toBe('balanced');
+    });
+
+    it('lets a manager change his tactic after the first matchday; the matchday already played stands', () => {
+      const ctx = context(17);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      state = beginTournament(state, ctx);
+      const started = Date.parse(state.tournamentStartedAt!);
+      const { opensMs, closesMs } = auction2ChangeWindowMs();
+      const at = (ms: number): AuctionEngineContext => ({ ...ctx, now: () => new Date(started + ms) });
+      const [a] = state.seats.map((seat) => seat.seatId);
+      const before = state.tournament!;
+
+      // Not during the opening matchday.
+      expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs - 1000))).toThrow();
+
+      // In the window the pick is kept aside: nothing the others can see changes yet.
+      state = applyTactic(state, a, 'aggressive', true, at(opensMs + 1000));
+      state = applyTactic(state, a, 'counter', true, at(opensMs + 2000));
+      expect(state.seats[0].tactic).toBe('balanced');
+      expect(state.seats[0].nextTactic).toBe('counter');
+      expect(state.tournament).toEqual(before);
+
+      // Until the talk closes nobody is told a result past it: the later fixtures go out scoreless.
+      const shown = toPublicAuction2MatchState(state).tournament!;
+      expect(shown.league).toHaveLength(before.league.length);
+      expect(shown.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      for (const fixture of [...shown.league.filter((entry) => entry.matchday > 1), shown.final]) {
+        expect(fixture.goals).toEqual([]);
+        expect(fixture.events).toEqual([]);
+        expect(fixture.winnerSeatId).toBeNull();
+        expect(fixture.players).toBeUndefined();
+      }
+      expect(shown.championSeatId).toBe('');
+      expect(shown.awards).toBeUndefined();
+      expect(shown.table.every((row) => row.points === 0)).toBe(true);
+
+      state = reviseTournament(state, at(closesMs));
+      expect(state.tournamentRevised).toBe(true);
+      expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
+      // The replay keeps the calendar: the same fixtures in the same order, every pair home and away once.
+      expect(state.tournament!.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]))
+        .toEqual(before.league.map((fixture) => [fixture.fixtureId, fixture.homeSeatId, fixture.awaySeatId]));
+      expect(new Set(state.tournament!.league.map((fixture) => `${fixture.homeSeatId}>${fixture.awaySeatId}`)).size).toBe(12);
+      expect(markLeftReplay(state, a, at(closesMs)).seats[0].leftReplay).toBe(true);
+      expect(state.seats[0].tactic).toBe('counter');
+      expect(state.seats[0].nextTactic).toBeUndefined();
+      expect(state.tournament!.league).toHaveLength(12);
+      expect(state.tournament!.league.filter((fixture) => fixture.matchday === 1)).toEqual(before.league.filter((fixture) => fixture.matchday === 1));
+      expect(state.tournament!.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
+
+      // Once: the window does not reopen and a second revision changes nothing.
+      expect(() => applyTactic(state, a, 'aggressive', true, at(opensMs + 3000))).toThrow();
+      expect(reviseTournament(state, at(closesMs + 10))).toBe(state);
+    });
+
+    it('auctions a manager for every seat after the forwards, and lets his style be played', () => {
+      const ctx = context(19);
+      const managers = ['tiki_taka', 'gegenpress', 'park_the_bus', 'fortress', 'route_one'].map((style, index) => ({ id: `m-${index}`, name: `Manager ${index}`, style: style as 'tiki_taka' }));
+      const withManagers = { ...cards, managers };
+      let state = createAuction2Match({
+        matchId: 'match-managers',
+        humans: Array.from({ length: 4 }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+        managers: true,
+        context: ctx,
+      });
+      // The reserve covers the manager too: twelve things to buy, eleven kept back.
+      expect(maxBidFor(state.seats[0])).toBe(AUCTION2_STARTING_BUDGET - 11 * AUCTION2_MIN_PLAYER_COST);
+
+      const order: string[] = [];
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, withManagers, ctx); if (state.currentLot) order.push(state.currentLot.positionGroup); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      // Managers only once every squad is full.
+      expect(order.indexOf('MGR')).toBe(order.lastIndexOf('FWD') + 1);
+      expect(state.seats.every((seat) => isTeamComplete(seat.team) && seat.manager)).toBe(true);
+      expect(new Set(state.seats.map((seat) => seat.manager!.id)).size).toBe(4);
+      expect(state.seats.every((seat) => seat.budget >= 0)).toBe(true);
+
+      const [a, b, c, d] = state.seats.map((seat) => seat.seatId);
+      state = applyTactic(state, a, 'manager', true, ctx);
+      for (const seatId of [b, c, d]) state = applyTactic(state, seatId, 'balanced', true, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.seats[0].tactic).toBe('manager');
+    });
+
+    it('refuses the manager tactic to a seat without a manager, and runs without the stage when there are none', () => {
+      const ctx = context(23);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        expect(state.currentLot!.positionGroup).not.toBe('MGR');
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      expect(() => applyTactic(state, state.seats[0].seatId, 'manager', true, ctx)).toThrow();
+    });
+  });
+});

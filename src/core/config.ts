@@ -20,6 +20,8 @@ const configSchema = z.object({
   PUSH_TEST_USER_IDS: z.string().default('').refine(v => v.split(',').map(id=>id.trim()).filter(Boolean).every(id=>z.string().uuid().safeParse(id).success), 'Push test users must be UUIDs'),
   PUSH_CAMPAIGN_MAX_DEVICES: z.coerce.number().int().min(1).max(10000).default(1000),
   PUSH_EXPO_ACCESS_TOKEN: z.string().optional(),
+  // HQ's access to GitHub for building game changes (harness.game-builds.ts). Unset: building is not connected.
+  HQ_GITHUB_TOKEN: z.string().optional(),
   PUSH_TOKEN_ENCRYPTION_KEY: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   PUSH_TOKEN_ENCRYPTION_KEY_ID: z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/).default('v1'),
   PUSH_TOKEN_DECRYPTION_KEYS: z.string().optional(),
@@ -59,6 +61,24 @@ const configSchema = z.object({
   // Database
   DATABASE_URL: z.string().optional(),
   STAGING_DATABASE_URL: z.string().optional(),
+  // Table Derby's database as its read-only td_stats_reader role (pooler URL). Unset = no partner-stats sync.
+  TD_STATS_DATABASE_URL: z.string().optional(),
+  // PEM of the Table Derby project's Supabase CA (dashboard → Database → SSL): the pooler's certificate is verified
+  // against it. Required for a non-local TD_STATS_DATABASE_URL.
+  TD_STATS_DATABASE_CA: z.string().optional(),
+  // The Table Derby Supabase project ref this environment must read (staging → TD staging, prod → TD prod); the
+  // URL's user has to be td_stats_reader.<this ref>.
+  TD_STATS_PROJECT_REF: z.string().optional(),
+  // Local prototyping only (ignored unless NODE_ENV=local): CMS Analytics tiles read this database instead,
+  // always inside a READ ONLY transaction, so a local backend can show production numbers.
+  ANALYTICS_READ_DATABASE_URL: z.string().optional(),
+  // Comma-separated emails of team/test accounts left out of CMS Analytics ("filter out internal users").
+  ANALYTICS_INTERNAL_EMAILS: z.string().optional(),
+  // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
+  ANALYTICS_EVENTS_ENABLED: z.string().optional()
+    .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Shared secret of the web relay (x-qb-relay-secret on POST /api/v1/e). Unset = the relay answers 404.
+  ANALYTICS_RELAY_SECRET: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
   // Per-process budget. Aggregate this across all application replicas and
   // leave headroom for Supabase services and operational connections.
   DB_POOL_MAX: z.coerce.number().int().min(1).max(30).default(12),
@@ -83,6 +103,14 @@ const configSchema = z.object({
   // off mid-incident must never strand live players. Default OFF so a fresh
   // deploy is dark until the operator explicitly enables the mode.
   AUCTION_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  // Auction 2.0 cutover switch. Off: the auction queue starts the legacy
+  // 3-seat match. On: it seats four and starts the open-clock auction with the
+  // simulated league. Read at match start only, so matches already running
+  // finish in the mode they started in.
+  AUCTION_V2_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),

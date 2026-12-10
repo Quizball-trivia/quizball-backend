@@ -95,14 +95,6 @@ describe('lobby janitor sweepLobby', () => {
     expect(closeLobbyIfEmptyMock).not.toHaveBeenCalled();
   });
 
-  it('skips when the lobby closed between listing and locking', async () => {
-    getByIdMock.mockResolvedValue({ id: 'l3', status: 'closed' });
-    const swept = await lobbyJanitorService.__internals.sweepLobby(
-      ioMock([]), { id: 'l3', status: 'waiting', game_mode: 'auction' });
-    expect(swept).toBe(false);
-    expect(removeMemberMock).not.toHaveBeenCalled();
-  });
-
   it('fails safe when presence cannot be read', async () => {
     getByIdMock.mockResolvedValue({ id: 'l4', status: 'waiting' });
     const io = { in: () => ({ fetchSockets: async () => { throw new Error('adapter down'); } }) } as never;

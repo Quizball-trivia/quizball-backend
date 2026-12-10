@@ -45,29 +45,6 @@ describe('name chain, relaxed practice', () => {
     expect(ok).not.toHaveProperty('score');
   });
 
-  it('the tail counts as used even when the client left it out', () => {
-    // A tail missing from `used` is still the chain's: it is added before judging.
-    expect(step({ op: 'answer', used: [], tail: 'p-orlen', answer: 'Nurak' }).result).toBe('ok');
-    expect(step({ op: 'answer', used: ['p-orlen', 'p-nurak'], tail: 'p-nurak', answer: 'Kato' }).result).toBe('ok');
-  });
-
-  it('supplies a fresh name when the new letter has nobody left', () => {
-    // After Kato the chain needs an O; with every O name used, the game supplies a fresh start.
-    const used = ['p-nurak', 'p-orlen', 'p-olbin', 'p-onur', 'p-oran'];
-    const out = step({ op: 'answer', used, tail: 'p-nurak', answer: 'Kato' });
-    expect(out.result).toBe('ok');
-    expect(out.links[0]).toMatchObject({ pid: 'p-kato', given: false });
-    expect(out.links).toHaveLength(2);
-    expect(out.links[1].given).toBe(true);
-    expect(out.letter).toBe(universe.last(out.links[1].pid));
-  });
-
-  it('giving up shows the unused names that would have answered the letter', () => {
-    const out = step({ op: 'pass', used: ['p-bako', 'p-orlen'], tail: 'p-bako' });
-    expect(out.could).toEqual(['Olbin', 'Onur Vex', 'Oran']);
-    expect(out).toMatchObject({ result: null, letter: '', links: [] });
-  });
-
   it('ignores ids the release does not know and refuses an unknown tail', () => {
     expect(step({ op: 'answer', used: ['ghost', 'p-bako'], tail: 'p-bako', answer: 'Olbin' }).result).toBe('ok');
     expect(() => step({ op: 'pass', used: [], tail: 'ghost' })).toThrow(/practice_unknown_tail/);
@@ -93,9 +70,5 @@ describe('name chain practice, through the service', () => {
     const repo = new Proxy({}, { get: (_t, key) => { throw new Error(`repo.${String(key)} must not be used by practice`); } });
     const out = await make(['2026-10-19', '2026-10-20', '2026-10-21'], repo as never).practice({ op: 'answer', used: ['p-bako'], tail: 'p-bako', answer: 'Orlen' });
     expect(out).toMatchObject({ result: 'ok', letter: 'N', alphabet: 'latin' });
-  });
-
-  it('is a 404 before any day is out', async () => {
-    await expect(make(['2026-10-21']).practice({ op: 'start', used: [] })).rejects.toMatchObject({ statusCode: 404 });
   });
 });

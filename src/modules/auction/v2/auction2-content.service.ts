@@ -1,0 +1,158 @@
+import type { Auction2ManagerCard } from './auction2.managers.js';
+import { displayLeagueName } from '../auction-content.service.js';
+import { auction2ContentRepo } from './auction2-content.repo.js';
+import {
+  buildCategoryPool,
+  isPoolPlayable,
+  poolCounts,
+  poolShortfall,
+  type Auction2Category,
+  type Auction2PoolCounts,
+} from './auction2.categories.js';
+import { buildMatchDeck, buildPackPool, isPackPlayable, primeCardPicker, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
+import type { Auction2CardPool } from './auction2.types.js';
+
+/**
+ * A pool is a few hundred footballers and changes only when content does, so
+ * it is cached per category for a few minutes instead of queried per lot.
+ * A match takes its pool once, at creation, and keeps that copy to the end.
+ */
+const POOL_TTL_MS = 5 * 60_000;
+
+export interface Auction2ResolvedPool {
+  /** What the match is played with: a pack, or (until the cutover) a legacy category. */
+  category: Pick<Auction2Category, 'id' | 'slug' | 'title'>;
+  pool: Auction2CardPool;
+  counts: Auction2PoolCounts;
+}
+
+const cache = new Map<string, { at: number; value: Promise<Auction2ResolvedPool> }>();
+
+/** The league season in progress: July starts a new one (2026-12 → 2026, 2027-03 → 2026). */
+export function currentSeasonStartYear(now: Date): number {
+  return now.getUTCMonth() >= 6 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+}
+
+async function loadPool(category: Auction2Category, now: Date): Promise<Auction2ResolvedPool> {
+  const rows = category.kind === 'season'
+    ? await auction2ContentRepo.listSeasonCandidates(category.seasonStartYear!)
+    // "Recent" = this season or the last: an older season says nothing about today's form.
+    : await auction2ContentRepo.listCurrentCandidates(currentSeasonStartYear(now) - 1);
+  const pool = buildCategoryPool(rows, category, now, displayLeagueName);
+  return { category, pool, counts: poolCounts(pool) };
+}
+
+interface PackContent extends Auction2ResolvedPool { pack: Auction2Pack; rows: Auction2PackCardRow[] }
+const packCache = new Map<string, { at: number; value: Promise<PackContent> }>();
+
+async function loadPackPool(pack: Auction2Pack): Promise<PackContent> {
+  const rows = await auction2ContentRepo.listPackCards(pack.id);
+  const pool = buildPackPool(rows, pack.ratingBasis);
+  return { category: { id: pack.id, slug: pack.slug, title: pack.title }, pool, counts: poolCounts(pool), pack, rows };
+}
+
+/** The pack as one match plays it: a player with two cards shows the one this match drew, and the match is dealt its own deck from them. */
+function poolForMatch(content: PackContent, matchId: string | null | undefined) {
+  return matchId ? buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId) : content.pool;
+}
+
+function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {
+  const hit = packCache.get(pack.id);
+  if (hit && now.getTime() - hit.at < POOL_TTL_MS) return hit.value;
+  const value = loadPackPool(pack);
+  packCache.set(pack.id, { at: now.getTime(), value });
+  value.catch(() => { if (packCache.get(pack.id)?.value === value) packCache.delete(pack.id); });
+  return value;
+}
+
+export class Auction2NoPlayableCategoryError extends Error {
+  constructor() {
+    super('No Auction 2.0 category has enough players for a match');
+    this.name = 'Auction2NoPlayableCategoryError';
+  }
+}
+
+let managerCache: { at: number; value: Promise<readonly Auction2ManagerCard[]> } | null = null;
+
+export const auction2ContentService = {
+  async getPool(category: Auction2Category, now: Date = new Date()): Promise<Auction2ResolvedPool> {
+    const hit = cache.get(category.id);
+    if (hit && now.getTime() - hit.at < POOL_TTL_MS) return hit.value;
+    const value = loadPool(category, now);
+    cache.set(category.id, { at: now.getTime(), value });
+    // A failed load must not be served for five minutes.
+    value.catch(() => { if (cache.get(category.id)?.value === value) cache.delete(category.id); });
+    return value;
+  },
+
+  /**
+   * The category a ranked match is played in: a random one of the active
+   * ranked-rotation categories that can fill four squads.
+   */
+  async pickRankedPool(random: () => number = Math.random, now: Date = new Date()): Promise<Auction2ResolvedPool> {
+    // Packs first. Categories are the pre-pack model, used only while no pack is live.
+    const packs = await auction2ContentRepo.listRankedPacks();
+    const packPools = (await Promise.all(packs.map((pack) => getPackPool(pack, now)))).filter((entry) => isPackPlayable(entry.pool));
+    if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];
+    const categories = await auction2ContentRepo.listRankedCategories();
+    const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));
+    const playable = resolved.filter((entry) => isPoolPlayable(entry.pool));
+    if (playable.length === 0) throw new Auction2NoPlayableCategoryError();
+    return playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))];
+  },
+
+  /**
+   * The pool of a match already in progress. The category is looked up by id
+   * whatever its status: archiving a category must not starve the matches
+   * still playing it. A category that no longer exists gives an empty pool
+   * (the engine then fills squads with academy players).
+   */
+  async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
+    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(now)]);
+    return { ...players, managers };
+  },
+
+  /** The managers on offer, cached like the pools. A failed read never fails a match: it serves the last good list (and retries next time), or none if there never was one. */
+  async listManagers(now: Date = new Date()): Promise<readonly Auction2ManagerCard[]> {
+    if (managerCache && now.getTime() - managerCache.at < POOL_TTL_MS) return managerCache.value;
+    // A refresh that fails keeps the list it had: a match in the middle of its manager lots must not find the pool empty.
+    const previous = managerCache?.value;
+    const value = auction2ContentRepo.listManagers().then(
+      (rows) => rows,
+      async () => {
+        if (managerCache?.value === value) managerCache = previous ? { at: 0, value: previous } : null;
+        return previous ? await previous : [];
+      }
+    );
+    managerCache = { at: now.getTime(), value };
+    return value;
+  },
+
+  async getPlayerPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
+    if (!categoryId) return {};
+    const packHit = packCache.get(categoryId);
+    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId);
+    const pack = await auction2ContentRepo.getPack(categoryId);
+    if (pack) return poolForMatch(await getPackPool(pack, now), matchId);
+    const hit = cache.get(categoryId);
+    if (hit && now.getTime() - hit.at < POOL_TTL_MS) return (await hit.value).pool;
+    const category = await auction2ContentRepo.getCategory(categoryId);
+    if (!category) return {};
+    return (await this.getPool(category, now)).pool;
+  },
+
+  /** For HQ: what a category would serve right now, uncached. */
+  async previewCategory(category: Auction2Category, now: Date = new Date()): Promise<Auction2ResolvedPool & {
+    playable: boolean;
+    shortfall: Partial<Auction2PoolCounts>;
+  }> {
+    const resolved = await loadPool(category, now);
+    return { ...resolved, playable: isPoolPlayable(resolved.pool), shortfall: poolShortfall(resolved.pool) };
+  },
+
+  clearCache(): void {
+    cache.clear();
+    packCache.clear();
+    managerCache = null;
+  },
+};

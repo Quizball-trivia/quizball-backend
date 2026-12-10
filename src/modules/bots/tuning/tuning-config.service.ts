@@ -29,6 +29,7 @@ import {
   type GovernorConfig,
 } from '../governor/governor-state-machine.js';
 import { S1_CEILING_MARGIN } from '../calibration/hard-clamps.js';
+import { DEFAULT_SAME_COUNTRY_SHARE, DEFAULT_SAME_LANGUAGE_SHARE } from '../../synthetic-bots/country-affinity.js';
 import { MAX_DAILY_CAP } from './tuning.schemas.js';
 import { tuningRepo, type BotTuningOverrides } from './tuning.repo.js';
 
@@ -62,6 +63,9 @@ export interface ResolvedBotTuning {
   activityScale: number;
   /** Roster-wide ceiling on any single bot's effective daily cap. */
   maxDailyCap: number;
+  /** Share of pairings preferring a bot from the player's country / language group. */
+  sameCountryShare: number;
+  sameLanguageShare: number;
 }
 
 export const DEFAULT_RESOLVED_TUNING: ResolvedBotTuning = {
@@ -70,6 +74,8 @@ export const DEFAULT_RESOLVED_TUNING: ResolvedBotTuning = {
   ceilingMargin: S1_CEILING_MARGIN,
   activityScale: 1,
   maxDailyCap: MAX_DAILY_CAP,
+  sameCountryShare: DEFAULT_SAME_COUNTRY_SHARE,
+  sameLanguageShare: DEFAULT_SAME_LANGUAGE_SHARE,
 };
 
 /** Overlay: a non-null override wins, a null falls back to the code constant. */
@@ -89,6 +95,8 @@ export function resolveTuning(overrides: BotTuningOverrides): ResolvedBotTuning 
     ceilingMargin: pick(overrides.ceilingMargin, S1_CEILING_MARGIN),
     activityScale: pick(overrides.activityScale, 1),
     maxDailyCap: pick(overrides.maxDailyCap, MAX_DAILY_CAP),
+    sameCountryShare: pick(overrides.sameCountryShare, DEFAULT_SAME_COUNTRY_SHARE),
+    sameLanguageShare: pick(overrides.sameLanguageShare, DEFAULT_SAME_LANGUAGE_SHARE),
   };
 }
 

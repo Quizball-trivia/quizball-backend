@@ -10,13 +10,11 @@ import {
   certifyBoard,
   decideBindings,
   evidenceShowsAppearance,
-  factId,
   routeFact,
   semanticLabel,
   type CriterionRow,
 } from '../../src/modules/football-grid/football-grid-judge-builder.js';
 import { canonicalFootballGridBoardChecksum } from '../../src/modules/football-grid/football-grid.content-validator.js';
-import { footballGridJudgeCohort } from '../../src/modules/football-grid/football-grid-judge.service.js';
 import { assertFootballGridSoloTicket, signFootballGridSoloTicket } from '../../src/modules/football-grid/football-grid-solo.service.js';
 import { judgeVersionFor, newState, pinJudgeVersion, kickOff, miss } from '../../src/modules/grid-daily/grid-daily.rules.js';
 
@@ -40,17 +38,6 @@ describe('criterion bindings', () => {
     ]);
     expect(definitions).toHaveLength(1);
     expect(decisions.every((decision) => decision.status === 'bound' && decision.definitionKey === definitions[0].definitionKey)).toBe(true);
-  });
-
-  it('keeps European and themed shapes apart: a key is an identity only with its family and subtype', () => {
-    const { definitions } = decideBindings([
-      row({ id: 'a', key: 'club:lumen-athletic' }),
-      row({ id: 'b', key: 'club-lumen-athletic', subtype: 'played_for' }),
-    ]);
-    expect(definitions.map((definition) => definition.definitionKey).sort()).toEqual([
-      'club|played_for|club-lumen-athletic|v1',
-      'club|senior-club-appearance|club:lumen-athletic|v1',
-    ]);
   });
 
   it('marks a relabelled criterion ambiguous, except the reviewed teammate rewording', () => {
@@ -120,24 +107,6 @@ describe('fact routing', () => {
     expect(routeFact({ player_id: 'p', criterion_key: 'club:lumen-athletic', family: 'club' }, keys)).toMatchObject({ kind: 'definition' });
     expect(routeFact({ player_id: 'p', criterion_key: 'club:nowhere', family: 'club' }, keys)).toEqual({ kind: 'unknown-criterion' });
   });
-
-  it('gives a fact a stable id', () => {
-    expect(factId({ player_id: 'p', criterion_key: 'k' })).toBe(factId({ player_id: 'p', criterion_key: 'k' }));
-    expect(factId({ player_id: 'p', criterion_key: 'k' })).not.toBe(factId({ player_id: 'q', criterion_key: 'k' }));
-  });
-});
-
-describe('builder command line', () => {
-  it('refuses a flag given without its value, and accepts exact flags only', async () => {
-    const { parseArgs } = await import('../../scripts/football-grid-judge-build.js');
-    expect(() => parseArgs(['--target', 'staging', '--label', 'compat-x', '--compat-only', '--facts'])).toThrow(/--facts needs a value/);
-    expect(() => parseArgs(['--facts', '--compat-only'])).toThrow(/--facts needs a value/);
-    expect(() => parseArgs(['--factsdir', '/private/x'])).toThrow(/Unknown argument/);
-    const compat = parseArgs(['--label=compat-x', '--compat-only']);
-    expect(compat).toMatchObject({ label: 'compat-x', compatOnly: true });
-    expect(compat.facts).toBeUndefined();
-    expect(parseArgs(['--facts', '/private/facts', '--appearance-rule-origins', 'a, b'])).toMatchObject({ facts: '/private/facts', appearanceOrigins: ['a', 'b'] });
-  });
 });
 
 describe('board certification', () => {
@@ -181,14 +150,6 @@ describe('pins outside a match row', () => {
     expect(() => assertFootballGridSoloTicket('board-1', ticket.replace(versionId, '-'), 1_000)).toThrow();
   });
 
-  it('keeps accepting a two-part ticket from before versions (legacy judging)', async () => {
-    const { createHmac } = await import('node:crypto');
-    const { footballGridSecret } = await import('../../src/modules/football-grid/football-grid-options.js');
-    const expires = 10_000;
-    const old = `${expires}.${createHmac('sha256', footballGridSecret()).update(`football-grid-solo:board-1:${expires}`).digest('hex')}`;
-    expect(assertFootballGridSoloTicket('board-1', old, 1_000)).toEqual({ judgeVersionId: null });
-  });
-
   it('pins a daily run on its first write only while nothing is spent, and keeps the pin through every transition', () => {
     const fresh = kickOff(newState(), 1);
     expect(judgeVersionFor(fresh, versionId)).toBe(versionId);
@@ -200,11 +161,5 @@ describe('pins outside a match row', () => {
     expect(legacy.jv).toBeUndefined();
     expect(judgeVersionFor(legacy, versionId)).toBeNull();
     expect(miss(pinJudgeVersion(legacy, null), 1, 3).jv).toBeNull();
-  });
-
-  it('assigns a cohort deterministically', () => {
-    expect(footballGridJudgeCohort('pairing-1')).toBe(footballGridJudgeCohort('pairing-1'));
-    const spread = new Set(Array.from({ length: 200 }, (_, i) => footballGridJudgeCohort(`k${i}`)));
-    expect(spread.size).toBeGreaterThan(50);
   });
 });

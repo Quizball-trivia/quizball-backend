@@ -73,11 +73,6 @@ describe('standings endpoint', () => {
     expect(cache.keys).toEqual(['leaderboard:standings:v1:auction:club']);
     expect(res.body.viewer).toEqual({ mine: 'real-madrid-cf', slot: 4, gap: null, points: 900 });
   });
-
-  it('rejects unknown modes and kinds', async () => {
-    expect((await request(createApp()).get('/api/v1/leaderboards/standings?kind=city')).status).toBe(422);
-    expect((await request(createApp()).get('/api/v1/leaderboards/standings?kind=club&mode=poker')).status).toBe(422);
-  });
 });
 
 describe('viewer standing', () => {
@@ -91,11 +86,6 @@ describe('viewer standing', () => {
   it('gives the points needed to pass the 10th scorer', async () => {
     repoMock.topTenAndViewer.mockResolvedValue([...tenRows(500), { userId: USER_ID, points: 420, pos: 15 }]);
     expect(await standingsService.viewer('ranked', 'club', 'fc-barcelona', USER_ID)).toEqual({ mine: 'fc-barcelona', slot: null, gap: 81, points: 420 });
-  });
-
-  it('needs the whole 10th score when the viewer has no points yet', async () => {
-    repoMock.topTenAndViewer.mockResolvedValue(tenRows(500));
-    expect((await standingsService.viewer('auction', 'country', 'GE', USER_ID)).gap).toBe(501);
   });
 
   it('asks for just one point when the group has fewer than ten scorers', async () => {

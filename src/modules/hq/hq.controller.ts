@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { hqAnalyticsService } from './hq.analytics.service.js';
+import { hqMainNumbers } from './hq.main-numbers.js';
 import { hqGoalsService } from './hq.goals.service.js';
 import { hqService } from './hq.service.js';
 import { hqStandupService } from './hq.standup.service.js';
@@ -102,6 +103,9 @@ export const hqController = {
   async analytics(req: Request, res: Response): Promise<void> {
     const { days } = req.validated.query as AnalyticsQuery;
     res.json(await hqAnalyticsService.analytics(days));
+  },
+  async mainNumbers(_req: Request, res: Response): Promise<void> {
+    res.json(await hqMainNumbers.get());
   },
   async posthog(req: Request, res: Response): Promise<void> {
     const { days } = req.validated.query as AnalyticsQuery;

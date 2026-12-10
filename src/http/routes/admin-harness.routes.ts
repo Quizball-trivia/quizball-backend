@@ -1,0 +1,104 @@
+import { Router } from 'express';
+import { validate } from '../middleware/validate.js';
+import { authMiddleware } from '../middleware/auth.js';
+import { requireRole } from '../middleware/require-role.js';
+import {
+  applyAskBodySchema,
+  createGameChangeBodySchema,
+  acceptIdeaBodySchema,
+  createIdeaBodySchema,
+  refuseIdeaBodySchema,
+  setEngTaskBodySchema,
+  scoutIdeasBodySchema,
+  createReportBodySchema,
+  comedianReactionBodySchema,
+  dayGameParamSchema,
+  dayRoundActionBodySchema,
+  dayRoundParamSchema,
+  mergeGameChangeBodySchema,
+  replanGameChangeBodySchema,
+  approveShowPackBodySchema,
+  sendShowEmailBodySchema,
+  briefParamSchema,
+  createAskBodySchema,
+  createEventBodySchema,
+  createProposalBodySchema,
+  idParamSchema,
+  categoryParamSchema,
+  createRequestBodySchema,
+  contentDayParamSchema,
+  contentMapQuerySchema,
+  harnessController,
+  itemActionBodySchema,
+  itemParamSchema,
+  policyKeyParamSchema,
+  setDirectionBodySchema,
+  setPolicyBodySchema,
+  setSteeringBodySchema,
+  swapShowQuestionBodySchema,
+  updateHarnessSettingsBodySchema,
+} from '../../modules/harness/index.js';
+
+// Admin-only: the CMS Content tab for the new agent harness (`harness` schema).
+// Reading is open to every CMS admin; changing settings and policies is for
+// HQ owners only, and steering (priorities, direction, orders, decisions on
+// questions) for any active team member (both checked in the service).
+const router = Router();
+router.use(authMiddleware, requireRole('admin'));
+
+router.get('/overview', harnessController.overview);
+router.get('/games', harnessController.games);
+router.get('/games/changes', harnessController.gameChanges);
+router.post('/games/changes', validate({ body: createGameChangeBodySchema }), harnessController.createGameChange);
+router.post('/games/changes/:id/replan', validate({ params: idParamSchema, body: replanGameChangeBodySchema }), harnessController.replanGameChange);
+router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelGameChange);
+router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessController.contentMap);
+router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
+router.get('/days', harnessController.days);
+router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
+router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);
+router.post('/days/:game/rounds/:id/release', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.releaseDayRound);
+router.post('/days/:game/rounds/:id/restore', validate({ params: dayRoundParamSchema, body: dayRoundActionBodySchema }), harnessController.restoreDayRound);
+router.get('/feedback', harnessController.feedback);
+router.post('/feedback/read', harnessController.readFeedback);
+router.post('/feedback/past-emails', harnessController.importFeedbackEmails);
+router.get('/reports', harnessController.reports);
+router.post('/reports', validate({ body: createReportBodySchema }), harnessController.createReport);
+router.post('/reports/:id/archive', validate({ params: idParamSchema }), harnessController.archiveReport);
+router.get('/comedian', harnessController.comedian);
+router.post('/comedian', harnessController.askComedian);
+router.post('/comedian/:id/reaction', validate({ params: idParamSchema, body: comedianReactionBodySchema }), harnessController.reactToComedian);
+router.post('/games/changes/:id/build', validate({ params: idParamSchema }), harnessController.buildGameChange);
+router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: mergeGameChangeBodySchema }), harnessController.mergeGameChange);
+router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);
+router.patch('/settings', validate({ body: updateHarnessSettingsBodySchema }), harnessController.updateSettings);
+router.put('/policies/:key', validate({ params: policyKeyParamSchema, body: setPolicyBodySchema }), harnessController.setPolicy);
+
+router.put('/steering/:categoryId', validate({ params: categoryParamSchema, body: setSteeringBodySchema }), harnessController.setSteering);
+router.put('/direction', validate({ body: setDirectionBodySchema }), harnessController.setDirection);
+router.post('/requests', validate({ body: createRequestBodySchema }), harnessController.createRequest);
+router.post('/requests/:briefId/cancel', validate({ params: briefParamSchema }), harnessController.cancelRequest);
+router.post('/items/:itemId/action', validate({ params: itemParamSchema, body: itemActionBodySchema }), harnessController.itemAction);
+router.post('/events', validate({ body: createEventBodySchema }), harnessController.createEvent);
+router.post('/events/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelEvent);
+router.post('/proposals', validate({ body: createProposalBodySchema }), harnessController.createProposal);
+router.post('/proposals/:id/go-live', validate({ params: idParamSchema }), harnessController.proposalGoLive);
+router.post('/proposals/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelProposal);
+router.post('/ideas', validate({ body: createIdeaBodySchema }), harnessController.createIdea);
+router.post('/ideas/scout', validate({ body: scoutIdeasBodySchema }), harnessController.scoutIdeas);
+router.post('/ideas/:id/accept', validate({ params: idParamSchema, body: acceptIdeaBodySchema }), harnessController.acceptIdea);
+router.post('/ideas/:id/refuse', validate({ params: idParamSchema, body: refuseIdeaBodySchema }), harnessController.refuseIdea);
+router.get('/engineering', harnessController.engineering);
+router.post('/engineering/:id/status', validate({ params: idParamSchema, body: setEngTaskBodySchema }), harnessController.setEngTask);
+router.post('/asks', validate({ body: createAskBodySchema }), harnessController.createAsk);
+router.post('/asks/:id/apply', validate({ params: idParamSchema, body: applyAskBodySchema }), harnessController.applyAsk);
+router.post('/asks/:id/dismiss', validate({ params: idParamSchema }), harnessController.dismissAsk);
+router.get('/show/email', harnessController.showEmailState);
+router.post('/show/email/test', harnessController.testShowEmail);
+router.post('/show/email/send', validate({ body: sendShowEmailBodySchema }), harnessController.sendShowEmail);
+router.post('/show/:id/swap', validate({ params: idParamSchema, body: swapShowQuestionBodySchema }), harnessController.swapShowQuestion);
+router.post('/show/:id/new', validate({ params: idParamSchema }), harnessController.newShowPack);
+router.post('/show/:id/check', validate({ params: idParamSchema }), harnessController.checkShowPack);
+router.post('/show/:id/approve', validate({ params: idParamSchema, body: approveShowPackBodySchema }), harnessController.approveShowPack);
+
+export { router as adminHarnessRoutes };

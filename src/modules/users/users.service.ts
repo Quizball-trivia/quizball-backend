@@ -1,6 +1,6 @@
 import type { User } from '../../db/types.js';
 import { sql, type TransactionSql } from '../../db/index.js';
-import { isPartnerOrStaff } from './account-kind.js';
+import { isPartnerOrStaff, isUnreleasedBot } from './account-kind.js';
 import {
   isUserAccountInactive,
   isUserBanned,
@@ -13,6 +13,8 @@ import { identitiesRepo } from './identities.repo.js';
 import { AppError, AuthenticationError, BadRequestError, ConflictError, ErrorCode, NotFoundError } from '../../core/errors.js';
 import type { AuthIdentity } from '../../core/types.js';
 import { logger } from '../../core/logger.js';
+import { tbilisiDay } from '../partner-stats/partner-days.js';
+import { readPartnerSnapshot } from '../partner-stats/partner-totals.js';
 import { getRequestId } from '../../core/request-context.js';
 import { getCachedUser, invalidateByUserId, setCachedUser, updateCachedUser } from './user-cache.js';
 import { disconnectUserSockets } from '../../realtime/services/auth-realtime.service.js';
@@ -712,13 +714,17 @@ export const usersService = {
   /**
    * Admin: guest-inclusive user total for the CMS dashboard. Read-only.
    */
-  async getUserTotalForAdmin(): Promise<{
+  async getUserTotalForAdmin(now = new Date()): Promise<{
     registered: number;
     guestsPlayed: number;
     converters: number;
+    tableDerby: number;
     total: number;
   }> {
-    return usersRepo.getUserTotal();
+    const quizball = await usersRepo.getUserTotal();
+    const td = await readPartnerSnapshot(tbilisiDay(now));
+    const tableDerby = td?.totalUsers ?? 0;
+    return { ...quizball, tableDerby, total: quizball.total + tableDerby };
   },
 
   /**
@@ -870,7 +876,7 @@ export const usersService = {
 
   async assertPublicUserVisible(id: string): Promise<void> {
     const user = await usersRepo.getById(id);
-    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user)) {
+    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user) || isUnreleasedBot(user)) {
       throw new NotFoundError('User not found');
     }
   },
@@ -1043,7 +1049,7 @@ export const usersService = {
   async getPublicProfile(targetUserId: string, viewerUserId: string): Promise<PublicProfileData> {
     const user = await usersRepo.getById(targetUserId);
     // Guests, partner players and partner staff have no public projection (no profile, rank, history or achievements).
-    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user)) {
+    if (!user || isUserAccountInactive(user) || user.is_guest || isPartnerOrStaff(user) || isUnreleasedBot(user)) {
       throw new NotFoundError('User not found');
     }
 

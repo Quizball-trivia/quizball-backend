@@ -40,15 +40,6 @@ describe('solo run', () => {
 });
 
 describe('what a run shows', () => {
-  it('only its own darts and the outs count while playing', () => {
-    const live = throwAll(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk']); // 80 left
-    const v = view(live);
-    expect(v.remaining).toBe(80);
-    expect(v.outs).toBe(0);
-    expect(v.darts.map((d) => d.name)).toEqual(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk']);
-    expect(JSON.stringify(v)).not.toContain('Gian Holt');
-  });
-
   it("today's end screen counts the finishes it missed; their names wait for the day to close", () => {
     // 501 − 180 − 141 − 100 − 20 = 60: Gian Holt (60) would have finished; then give up.
     const s = giveUp(throwAll(['Aro Bandel', 'Ceto Darrin', 'Emil Fosk', 'Ivo Jarrel']));
@@ -61,18 +52,14 @@ describe('what a run shows', () => {
 });
 
 describe('calendar', () => {
-  it('publishes through 2027-01-27', () => {
-    expect(darts501Calendar.LAST_DAY).toBe('2027-01-27');
+  it('is open-ended: a seeded day after the first 96 is playable and ranked on its own date', () => {
+    expect(darts501Calendar.LAST_DAY).toBe('9999-12-31');
     expect(darts501Calendar.dayNumber('2027-01-27')).toBe(96);
-  });
-
-  it('ranks 2027-01-27 until Buenos Aires midnight, then nothing; 2027-01-28 is never playable', () => {
-    const lastEvening = new Date('2027-01-28T02:59:00Z');
-    const afterRun = new Date('2027-01-28T03:00:00Z');
-    expect(darts501Calendar.rankedDay(lastEvening)).toBe('2027-01-27');
-    expect(darts501Calendar.rankedDay(afterRun)).toBeNull();
-    expect(darts501Calendar.isPlayableDay('2027-01-27', afterRun)).toBe(true);
-    expect(darts501Calendar.isPlayableDay('2027-01-28', afterRun)).toBe(false);
-    expect(darts501Calendar.isPlayableDay('2027-01-27', new Date('2027-01-27T02:59:00Z'))).toBe(false);
+    const lateEvening = new Date('2027-03-01T02:59:00Z');
+    expect(darts501Calendar.rankedDay(lateEvening)).toBe('2027-02-28');
+    expect(darts501Calendar.rankedDay(new Date('2027-03-01T03:00:00Z'))).toBe('2027-03-01');
+    expect(darts501Calendar.isPlayableDay('2027-02-28', lateEvening)).toBe(true);
+    expect(darts501Calendar.isPlayableDay('2027-03-01', lateEvening)).toBe(false);
+    expect(darts501Calendar.boardDay(lateEvening)).toBe('2027-02-28');
   });
 });

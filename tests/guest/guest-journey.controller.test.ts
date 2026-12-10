@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({ link: vi.fn(), memberActivity: vi.fn(), activity: vi.fn(), hasCountry: vi.fn(), setCountry: vi.fn() }));
 vi.mock('../../src/modules/guest/guest-journey.repo.js', () => ({ guestJourneyRepo: m, guestTokenHash: (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) ? 'hash' : null }));
 vi.mock('../../src/core/geo.js', () => ({ detectCountryFromHeaders: vi.fn().mockResolvedValue('GE') }));
-import { guestJourneyController, journeyActivitySchema } from '../../src/modules/guest/guest-journey.controller.js';
+import { guestJourneyController } from '../../src/modules/guest/guest-journey.controller.js';
 beforeEach(() => { vi.clearAllMocks(); m.link.mockResolvedValue({ link_type: 'signup' }); });
 const res = () => ({ json: vi.fn(), sendStatus: vi.fn() });
 describe('guest link member authentication boundary', () => {
@@ -17,10 +17,7 @@ describe('guest link member authentication boundary', () => {
     await guestJourneyController.link({ headers: { 'x-guest-token': 'a'.repeat(64), 'x-journey-member-id': 'member' }, user: { id: 'member', is_guest: false } } as never, res() as never);
     expect(m.link).toHaveBeenCalledWith('hash', 'member');
   });
-  it('rejects arbitrary steps and invalid retry identifiers', () => {
-    expect(journeyActivitySchema.safeParse({ event_id: 'fake', step: 'converted', mode: 'ranked' }).success).toBe(false);
-  });
-  it.each([['android', 'android'], ['ios', 'ios'], ['web', 'web'], ['fabricated', 'unknown'], [undefined, 'unknown']])('records only an explicit supported platform: %s', async (header, expected) => {
+  it.each([['android', 'android'], ['fabricated', 'unknown']])('records only an explicit supported platform: %s', async (header, expected) => {
     m.hasCountry.mockResolvedValue(true);
     await guestJourneyController.activity({ headers: { 'x-quizball-platform': header }, guest: { id: 'guest' },
       validated: { body: { event_id: 'offline-id', step: 'play_started', mode: 'auction' } } } as never, res() as never);

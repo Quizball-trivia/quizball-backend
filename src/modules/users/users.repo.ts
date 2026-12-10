@@ -25,7 +25,7 @@ export interface NicknameQuota {
   nextChangeAt: string | null;
 }
 
-export type AiKind = 'ephemeral' | 'persistent' | 'auction';
+export type AiKind = 'ephemeral' | 'persistent' | 'auction' | 'staged';
 
 /** Postgres unique_violation on either nickname index (claimable / real). */
 function isNicknameUniqueViolation(error: unknown): boolean {
@@ -127,9 +127,10 @@ export const usersRepo = {
 
   /**
    * Case-insensitive nickname existence check among name-holding users: active
-   * real users plus persistent roster bots (whose names must block signups —
-   * a human registering a roster bot's exact name would out the bot). Backed by
-   * the partial unique index `uq_users_lower_nickname_claimable`, so this is an
+   * real users plus persistent and staged roster bots (whose names must block
+   * signups — a human registering a roster bot's exact name would out the bot,
+   * and a staged bot's would block its activation). Backed by
+   * the partial unique index `uq_users_lower_nickname_reserved`, so this is an
    * O(log n) index lookup even at high user counts.
    */
   async isNicknameTaken(
@@ -144,7 +145,7 @@ export const usersRepo = {
       SELECT EXISTS (
         SELECT 1 FROM users
         WHERE lower(nickname) = lower(${trimmed})
-          AND (is_ai = false OR ai_kind = 'persistent')
+          AND (is_ai = false OR ai_kind IN ('persistent', 'staged'))
           AND is_deleted = false
           AND deleted_at IS NULL
           AND pending_deletion_at IS NULL
@@ -221,8 +222,8 @@ export const usersRepo = {
 
   /**
    * Batch lookup: returns the subset of input nicknames already taken by
-   * active name-holding users — real users (non-seed) plus persistent roster
-   * bots, lowercased. Seed leaderboard users must not block ranked AI nickname
+   * active name-holding users — real users (non-seed) plus persistent and
+   * staged roster bots, lowercased. Seed leaderboard users must not block ranked AI nickname
    * selection, but roster bots must: an ephemeral opponent spawning with a
    * roster bot's exact name would show two identical players. Uses the partial
    * index on lower(nickname) — single query, O((k + matches) log n).
@@ -233,7 +234,7 @@ export const usersRepo = {
     const rows = await sql<{ lower_nickname: string }[]>`
       SELECT lower(nickname) AS lower_nickname FROM users
       WHERE lower(nickname) = ANY(${lowered}::text[])
-        AND (is_ai = false OR ai_kind = 'persistent')
+        AND (is_ai = false OR ai_kind IN ('persistent', 'staged'))
         AND is_seed = false
         AND is_deleted = false
         AND deleted_at IS NULL

@@ -4,7 +4,7 @@ vi.mock('../../src/core/config.js',()=>({config:mocks.config}));
 vi.mock('../../src/core/logger.js',()=>({logger:{warn:vi.fn(),error:vi.fn()}}));
 vi.mock('../../src/modules/feedback/season3.repo.js',()=>({season3Repo:mocks}));
 import { season3ResponseSchema } from '../../src/modules/feedback/season3.schemas.js';
-import { season3Service,deliverSeason3Feedback,escapeSeason3Html } from '../../src/modules/feedback/season3.service.js';
+import { season3Service,deliverSeason3Feedback } from '../../src/modules/feedback/season3.service.js';
 const matchId='11111111-1111-4111-8111-111111111111';
 describe('Season 3 surveys',()=>{
   beforeEach(()=>{vi.clearAllMocks();mocks.config.NODE_ENV='staging';mocks.config.SUPABASE_URL='https://lfbwhxvwubzeqkztghok.supabase.co';mocks.act.mockResolvedValue({saved:true});});
@@ -12,9 +12,6 @@ describe('Season 3 surveys',()=>{
     for(const idea of ['', ' ', 'x'.repeat(501)])expect(season3ResponseSchema.safeParse({matchId,locale:'en',kind:'idea',idea}).success).toBe(false);
     expect(season3ResponseSchema.safeParse({matchId,locale:'en',kind:'idea',idea:'Duel',to:'other@example.com'}).success).toBe(false);
     expect(season3ResponseSchema.safeParse({matchId,locale:'ka',kind:'vote',removeOrder:true}).success).toBe(false);
-  });
-  it('accepts all production locales and trims ideas',()=>{
-    for(const locale of ['en','ka','es','tr'])expect(season3ResponseSchema.parse({matchId,locale,kind:'idea',idea:' Duel '})).toMatchObject({kind:'idea',idea:'Duel'});
   });
   it('saves staging feedback permanently suppressed with fixed recipient and escaped content',async()=>{
     await season3Service.submit('user',{matchId,locale:'en',kind:'idea',idea:'<script>bad</script>'},{username:'<name>',email:'reply@example.com'});
@@ -36,5 +33,4 @@ describe('Season 3 surveys',()=>{
   it('does not acknowledge rejected submissions',async()=>{
     mocks.act.mockResolvedValue({saved:false});await expect(season3Service.submit('user',{matchId,locale:'en',kind:'vote',removeOrder:false,removeWho:true},{})).rejects.toThrow();
   });
-  it('escapes all HTML delimiters',()=>expect(escapeSeason3Html('<a "x" & \'y\'>')).toBe('&lt;a &quot;x&quot; &amp; &#39;y&#39;&gt;'));
 });

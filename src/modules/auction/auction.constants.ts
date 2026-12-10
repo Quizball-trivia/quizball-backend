@@ -37,12 +37,39 @@ export const FORMATIONS = [
   },
 ] as const satisfies readonly AuctionFormation[];
 
-export const FORMATION_BY_NAME = FORMATIONS.reduce<Record<FormationName, AuctionFormation>>(
-  (acc, formation) => {
-    acc[formation.name] = formation;
-    return acc;
+// Auction 2.0 shape: 11-a-side 4-3-3. Deliberately NOT in FORMATIONS, which the
+// legacy engine draws its formation from.
+export const AUCTION2_FORMATION = {
+  name: '4-3-3',
+  required: { GK: 1, DEF: 4, MID: 3, FWD: 3 },
+  rows: [
+    { pos: 'FWD', count: 3 },
+    { pos: 'MID', count: 3 },
+    { pos: 'DEF', count: 4 },
+    { pos: 'GK', count: 1 },
+  ],
+} as const satisfies AuctionFormation;
+
+/** The shapes a manager can pick before an Auction 2.0 match; the first is the default. */
+export const AUCTION2_FORMATIONS = [
+  AUCTION2_FORMATION,
+  {
+    name: '4-4-2',
+    required: { GK: 1, DEF: 4, MID: 4, FWD: 2 },
+    rows: [{ pos: 'FWD', count: 2 }, { pos: 'MID', count: 4 }, { pos: 'DEF', count: 4 }, { pos: 'GK', count: 1 }],
   },
-  {} as Record<FormationName, AuctionFormation>
-);
+  {
+    name: '3-5-2',
+    required: { GK: 1, DEF: 3, MID: 5, FWD: 2 },
+    rows: [{ pos: 'FWD', count: 2 }, { pos: 'MID', count: 5 }, { pos: 'DEF', count: 3 }, { pos: 'GK', count: 1 }],
+  },
+] as const satisfies readonly AuctionFormation[];
+
+export const FORMATION_BY_NAME: Record<FormationName, AuctionFormation> = {
+  '2-2-2': FORMATIONS[0],
+  '4-3-3': AUCTION2_FORMATION,
+  '4-4-2': AUCTION2_FORMATIONS[1],
+  '3-5-2': AUCTION2_FORMATIONS[2],
+};
 
 export const EMPTY_POSITION_NEEDS: PositionNeeds = { GK: 0, DEF: 0, MID: 0, FWD: 0 };

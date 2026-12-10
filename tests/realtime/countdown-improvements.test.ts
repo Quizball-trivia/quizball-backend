@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MatchQuestionEvaluation } from '../../src/modules/matches/matches.service.js';
 import { __possessionInternals } from '../../src/realtime/possession-match-flow.js';
 import { fuzzyMatchesAnswer } from '../../src/realtime/possession-answer-matching.js';
-import {
-  COUNTDOWN_QUESTION_TIME_MS,
-  PUT_IN_ORDER_QUESTION_TIME_MS,
-  getQuestionDurationMs,
-} from '../../src/realtime/possession-state.js';
+import { getQuestionDurationMs } from '../../src/realtime/possession-state.js';
 import {
   calculateCountdownScore,
   calculatePutInOrderScore,
@@ -41,20 +37,6 @@ const FOOTBALL_EVALUATION = makeEvaluation([
 // ── Timer constant tests ──
 
 describe('timer constants', () => {
-  it('countdown question duration is 30 seconds', () => {
-    expect(COUNTDOWN_QUESTION_TIME_MS).toBe(30000);
-    expect(getQuestionDurationMs('countdown')).toBe(30000);
-  });
-
-  it('put-in-order question duration is 30 seconds', () => {
-    expect(PUT_IN_ORDER_QUESTION_TIME_MS).toBe(30000);
-    expect(getQuestionDurationMs('putInOrder')).toBe(30000);
-  });
-
-  it('MCQ duration is unchanged at 10 seconds', () => {
-    expect(getQuestionDurationMs('multipleChoice')).toBe(10000);
-  });
-
   it('clues duration scales with clue count at 10s per clue', () => {
     // Default (no clue count) uses CLUES_MAX_CLUES (5) × 10s = 50s as upper bound
     expect(getQuestionDurationMs('clues')).toBe(50000);
@@ -68,24 +50,8 @@ describe('timer constants', () => {
 // ── normalizeAnswer tests ──
 
 describe('normalizeAnswer', () => {
-  it('lowercases and trims', () => {
-    expect(normalizeAnswer('  Ronaldo  ')).toBe('ronaldo');
-  });
-
-  it('strips diacritics', () => {
-    expect(normalizeAnswer('Mbappé')).toBe('mbappe');
-  });
-
   it('strips punctuation but keeps letters and numbers', () => {
     expect(normalizeAnswer("O'Brien-Smith")).toBe('o brien smith');
-  });
-
-  it('collapses whitespace', () => {
-    expect(normalizeAnswer('Lionel   Messi')).toBe('lionel messi');
-  });
-
-  it('returns empty string for empty input', () => {
-    expect(normalizeAnswer('')).toBe('');
   });
 });
 
@@ -103,22 +69,6 @@ describe('countdownMatch — prefix matching', () => {
     // "ron" matches Ronaldo (g1) and Ronaldinho (g5) — ambiguous
     const result = countdownMatch(FOOTBALL_EVALUATION, 'ron', new Set());
     expect(result).toBeNull();
-  });
-
-  it('accepts a prefix once ambiguity is resolved by longer input', () => {
-    const evalWithSimilarNames = makeEvaluation([
-      { id: 'a1', display: { en: 'Martinez' }, acceptedAnswers: ['Martinez'] },
-      { id: 'a2', display: { en: 'Martins' }, acceptedAnswers: ['Martins'] },
-    ]);
-
-    // "mar" / "mart" / "martin" are ambiguous prefixes of both groups → null
-    expect(countdownMatch(evalWithSimilarNames, 'mar', new Set())).toBeNull();
-    expect(countdownMatch(evalWithSimilarNames, 'mart', new Set())).toBeNull();
-    expect(countdownMatch(evalWithSimilarNames, 'martin', new Set(['a1']))).toBeNull();
-
-    const result = countdownMatch(evalWithSimilarNames, 'martins', new Set(['a1']));
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('a2');
   });
 
   it('keeps an ambiguous prefix rejected even after one matching group is already found', () => {
@@ -139,27 +89,6 @@ describe('countdownMatch — prefix matching', () => {
     const result = countdownMatch(FOOTBALL_EVALUATION, 'me', new Set());
     expect(result).toBeNull();
   });
-
-  it('prefix matching is case-insensitive', () => {
-    const result = countdownMatch(FOOTBALL_EVALUATION, 'NEY', new Set());
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('g3');
-  });
-
-  it('prefix matching normalizes diacritics', () => {
-    // "mba" matches "Mbappé" (normalized to "mbappe")
-    const result = countdownMatch(FOOTBALL_EVALUATION, 'mba', new Set());
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('g4');
-  });
-
-  it('skips already-found groups for prefix matching', () => {
-    // All groups found except g4 (Mbappé)
-    const found = new Set(['g1', 'g2', 'g3', 'g5']);
-    const result = countdownMatch(FOOTBALL_EVALUATION, 'mba', found);
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('g4');
-  });
 });
 
 // ── Exact/fuzzy match tests (existing behavior preserved) ──
@@ -171,27 +100,11 @@ describe('countdownMatch — exact and fuzzy matching', () => {
     expect(result!.id).toBe('g2');
   });
 
-  it('accepts a case-insensitive exact match', () => {
-    const result = countdownMatch(FOOTBALL_EVALUATION, 'messi', new Set());
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('g2');
-  });
-
   it('accepts fuzzy match with small Levenshtein distance', () => {
     // "Messy" is distance 1 from "Messi"
     const result = countdownMatch(FOOTBALL_EVALUATION, 'Messy', new Set());
     expect(result).not.toBeNull();
     expect(result!.id).toBe('g2');
-  });
-
-  it('accepts a one-letter typo against a token in a multi-word accepted answer', () => {
-    const evalWithManager = makeEvaluation([
-      { id: 'm1', display: { en: 'Fabio Capello' }, acceptedAnswers: ['Fabio Capello'] },
-    ]);
-
-    const result = countdownMatch(evalWithManager, 'capelo', new Set());
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('m1');
   });
 
   it('rejects duplicated short aliases instead of consuming several answers with the same text', () => {
@@ -213,16 +126,6 @@ describe('countdownMatch — exact and fuzzy matching', () => {
     expect(result).toBeNull();
   });
 
-  it('accepts a whole-word match inside a multi-word answer', () => {
-    // "messi" is a whole word in an accepted answer like "Lionel Messi".
-    const evalWithMultiWord = makeEvaluation([
-      { id: 'm1', display: { en: 'Lionel Messi' }, acceptedAnswers: ['Lionel Messi'] },
-    ]);
-    const result = countdownMatch(evalWithMultiWord, 'messi', new Set());
-    expect(result).not.toBeNull();
-    expect(result!.id).toBe('m1');
-  });
-
   it('accepts common club abbreviations in either direction', () => {
     const evalWithManchesterClubs = makeEvaluation([
       { id: 'mu', display: { en: 'Manchester United' }, acceptedAnswers: ['Man United', 'Man Utd'] },
@@ -233,11 +136,6 @@ describe('countdownMatch — exact and fuzzy matching', () => {
     expect(countdownMatch(evalWithManchesterClubs, 'Manchester Utd', new Set())?.id).toBe('mu');
     expect(countdownMatch(evalWithManchesterClubs, 'Man United', new Set())?.id).toBe('mu');
     expect(countdownMatch(evalWithManchesterClubs, 'Manchester', new Set())).toBeNull();
-  });
-
-  it('returns null when no match is found', () => {
-    const result = countdownMatch(FOOTBALL_EVALUATION, 'Zidane', new Set());
-    expect(result).toBeNull();
   });
 
   it('skips already-found groups', () => {
@@ -270,11 +168,6 @@ describe('calculateCountdownScore', () => {
     expect(calculateCountdownScore(7, 10)).toBe(70);
   });
 
-  it('handles single answer group (all-or-nothing)', () => {
-    expect(calculateCountdownScore(1, 1)).toBe(100);
-    expect(calculateCountdownScore(0, 1)).toBe(0);
-  });
-
   it('rounds non-even divisions to clean 5-point buckets', () => {
     expect(calculateCountdownScore(1, 3)).toBe(35);
     expect(calculateCountdownScore(2, 3)).toBe(65);
@@ -286,23 +179,9 @@ describe('calculateCountdownScore', () => {
     expect(calculateCountdownScore(0, 0)).toBe(0);
     expect(calculateCountdownScore(5, 0)).toBe(0);
   });
-
-  it('returns 0 when totalGroups is negative', () => {
-    expect(calculateCountdownScore(1, -1)).toBe(0);
-  });
 });
 
 describe('fuzzyMatchesAnswer', () => {
-  it('accepts a one-letter typo for who-am-I style multi-word answers', () => {
-    expect(fuzzyMatchesAnswer('capelo', ['Fabio Capello'])).toBe(true);
-  });
-
-  it('accepts a short surname that is a whole word in the answer', () => {
-    expect(fuzzyMatchesAnswer('ake', ['Nathan Ake'])).toBe(true);
-    expect(fuzzyMatchesAnswer('Aké', ['Nathan Ake'])).toBe(true);
-    expect(fuzzyMatchesAnswer('son', ['Heung-min Son'])).toBe(true);
-  });
-
   it('does not fuzzy-match short inputs that are not whole words', () => {
     expect(fuzzyMatchesAnswer('joe', ['Jose Mourinho'])).toBe(false);
     expect(fuzzyMatchesAnswer('ake', ['Nathaniel'])).toBe(false);

@@ -3,7 +3,7 @@ import type { Sql } from 'postgres';
 import { canonical, resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../pistas/pistas.seed.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { CATEGORIES_PER_DAY } from './ultimo.constants.js';
-import { addDays, CONTENT_START, dayNumber, PUBLISHED_DAYS } from './ultimo.days.js';
+import { addDays, CONTENT_START, dayNumber } from './ultimo.days.js';
 import { ultimoCategorySchema, unreachableAnswers, type UltimoCategory } from './ultimo.match.js';
 
 /**
@@ -53,7 +53,8 @@ export function parseDayFile(label: string, raw: unknown): SeedDay {
 
 /** Contiguous days from CONTENT_START covering every published day (a short set would leave later days empty). */
 export function assertCalendar(days: readonly { day: string; categories: readonly { id: string }[] }[]): void {
-  if (days.length < PUBLISHED_DAYS) throw new Error(`expected at least ${PUBLISHED_DAYS} days from ${CONTENT_START}, found ${days.length}`);
+  // The calendar is open-ended: any contiguous run from CONTENT_START is a calendar.
+  if (days.length === 0) throw new Error('no days');
   days.forEach((d, i) => {
     const expected = addDays(CONTENT_START, i);
     if (d.day !== expected) throw new Error(`days must be contiguous from ${CONTENT_START}: position ${i + 1} is ${d.day}, expected ${expected}`);
@@ -226,8 +227,18 @@ export function planSeed(
 export async function seedDays(
   sql: Sql, rows: readonly SeedDay[], opts: { dryRun: boolean; allowCorrection: boolean; allowPoolOverlap: boolean; append?: boolean },
 ): Promise<SeedPlan & { poolOverlap: number }> {
-  return sql.begin(async (transaction) => {
-    const tx = transaction as unknown as Sql;
+  return sql.begin((transaction) => seedDaysWithin(transaction as unknown as Sql, rows, opts)) as Promise<SeedPlan & { poolOverlap: number }>;
+}
+
+/**
+ * The same seed inside a transaction the caller already holds (HQ's Day Builder, which stores a day and marks the
+ * categories it was built from together, on one connection). The content lock and the time limits below then
+ * apply to the caller's transaction.
+ */
+export async function seedDaysWithin(
+  tx: Sql, rows: readonly SeedDay[], opts: { dryRun: boolean; allowCorrection: boolean; allowPoolOverlap: boolean; append?: boolean },
+): Promise<SeedPlan & { poolOverlap: number }> {
+  {
     // The production role kills a transaction idle for 15 s; keep generous but bounded budgets.
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '60s'`;
@@ -269,5 +280,5 @@ export async function seedDays(
     }
     await recordPublished(tx, 'day', rows.flatMap((row) => row.categories));
     return { ...plan, poolOverlap: overlap };
-  }) as Promise<SeedPlan & { poolOverlap: number }>;
+  }
 }

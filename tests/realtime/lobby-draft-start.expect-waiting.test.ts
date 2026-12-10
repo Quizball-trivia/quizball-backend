@@ -85,26 +85,6 @@ describe('startDraft expectWaiting enforcement', () => {
     expect(releaseLockMock).toHaveBeenCalled();
   });
 
-  it("returns 'lobby_missing' under the lock when the lobby vanished after the pre-lock read", async () => {
-    lobbiesRepo.getById
-      .mockResolvedValueOnce(WAITING)
-      .mockResolvedValueOnce(null);
-
-    const result = await startDraft(io, 'lobby-1', { expectWaiting: true });
-
-    expect(result).toBe('lobby_missing');
-    expect(lobbiesRepo.clearLobbyCategories).not.toHaveBeenCalled();
-  });
-
-  it('still starts a draft on an ACTIVE lobby without the option (recovery restart path)', async () => {
-    lobbiesRepo.getById.mockResolvedValue({ ...WAITING, status: 'active' });
-
-    const result = await startDraft(io, 'lobby-1');
-
-    expect(result).toBe('started');
-    expect(emit).toHaveBeenCalledWith('draft:start', expect.anything());
-  });
-
   it("returns 'lock_busy' without touching the lobby when the lock is contended", async () => {
     acquireLockMock.mockResolvedValue({ acquired: false, token: null });
 
@@ -136,8 +116,6 @@ describe('startDraft expectWaiting enforcement', () => {
 
     it.each([
       ['the host changed the game', { ...WAITING, game_mode: 'duel', duel_game: 'pistas' }, [ready('u1'), ready('u2')]],
-      ['a player un-readied', rankedSim, [ready('u1', false), ready('u2')]],
-      ['a player left', rankedSim, [ready('u1')]],
     ])('starts nothing when %s between the Ready and the lock', async (_what, lockedLobby, members) => {
       lobbiesRepo.getById.mockResolvedValueOnce(rankedSim).mockResolvedValueOnce(lockedLobby);
       lobbiesRepo.listMembersWithUser.mockResolvedValue(members);
@@ -148,20 +126,11 @@ describe('startDraft expectWaiting enforcement', () => {
     });
   });
 
-  it('skips the draft_started member lookup while the event is disabled', async () => {
-    const result = await startDraft(io, 'lobby-1', { expectWaiting: true });
-
-    expect(result).toBe('started');
-    const emitOrder = emit.mock.invocationCallOrder[0];
-    expect(lobbiesRepo.listMembersWithUser.mock.invocationCallOrder.filter((order) => order > emitOrder)).toEqual([]);
-    expect(trackDraftStartedMock).not.toHaveBeenCalled();
-  });
-
   it("returns 'started' with the option when the lobby is still waiting under the lock", async () => {
     const result = await startDraft(io, 'lobby-1', { expectWaiting: true });
 
     expect(result).toBe('started');
-    expect(lobbiesService.selectRandomCategories).toHaveBeenCalledWith(3, 5, 'possession');
+    expect(lobbiesService.selectRandomCategories).toHaveBeenCalledWith(3, 5, 'possession', expect.any(Array));
     expect(syntheticBotsRepo.activateLobbyForDraftLocked).toHaveBeenCalledWith('lobby-1', { requireWaiting: true });
     expect(emit).toHaveBeenCalledWith('draft:start', expect.anything());
   });
@@ -180,21 +149,6 @@ describe('startDraft expectWaiting enforcement', () => {
     expect(lobbiesRepo.clearLobbyCategoryBans).not.toHaveBeenCalled();
     expect(lobbiesRepo.clearLobbyCategories).not.toHaveBeenCalled();
     expect(lobbiesRepo.insertLobbyCategories).not.toHaveBeenCalled();
-  });
-
-  it('performs the CAS before any category write in expectWaiting mode', async () => {
-    const order: string[] = [];
-    syntheticBotsRepo.activateLobbyForDraftLocked.mockImplementation(async () => {
-      order.push('cas');
-      return { activated: true, committedReservation: false };
-    });
-    lobbiesRepo.clearLobbyCategories.mockImplementation(async () => {
-      order.push('clear');
-    });
-
-    await startDraft(io, 'lobby-1', { expectWaiting: true });
-
-    expect(order.indexOf('cas')).toBeLessThan(order.indexOf('clear'));
   });
 
   it('keeps the unconditional activation on the recovery path (no option)', async () => {

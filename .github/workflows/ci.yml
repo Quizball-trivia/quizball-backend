@@ -61,6 +61,13 @@ jobs:
       - run: npm run lint
       - run: npm run test:release-content
       - run: npm run test:ci
+        env:
+          ANALYTICS_BOARD_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
       - run: npm run test:push
         env:
           PUSH_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55439/quizball_push_test_20261007
+      # HQ SQL functions on a throwaway database of the same disposable server (it creates hq_sql_test itself). Last, because
+      # it also creates cluster-wide roles the suites above do not expect.
+      - run: npm run test:hq-sql
+        env:
+          HQ_SQL_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres

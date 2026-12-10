@@ -582,7 +582,10 @@ export interface Pulse {
   generatedAt: string;
   timezone: string;
   days: number;
-  totals: { registeredUsers: number };
+  /** usersInclPartners = registeredUsers + Table Derby's players (counts only, latest synced day). */
+  totals: { registeredUsers: number; tableDerbyUsers?: number; usersInclPartners?: number };
+  /** Series newUsers / activePlayers include Table Derby's per-day counts; this says how fresh they are. */
+  tableDerby?: { day: string; updatedAt: string } | null;
   series: ({ date: string } & PulseDay)[];
   today: PulseDay;
   yesterday: PulseDay;
@@ -669,7 +672,18 @@ export interface Analytics {
   days: number;
   series: AnalyticsDay[];
   actives: { dau: number; wau: number; mau: number };
-  totals: { registeredUsers: number };
+  /** As in Pulse: series and totals include Table Derby's counts; actives only when its latest day is today. */
+  totals: { registeredUsers: number; tableDerbyUsers?: number; usersInclPartners?: number };
+  tableDerby?: {
+    day: string;
+    updatedAt: string;
+    totalUsers: number;
+    dau: number;
+    wau: number;
+    mau: number;
+    /** Whether dau/wau/mau are included in `actives` (its latest day is today). */
+    inActives: boolean;
+  } | null;
   modes: { mode: string; matches: number; share: number }[];
   modesByDay: ({ date: string } & Record<string, number | string>)[];
   modeLabels: Record<string, string>;
@@ -678,6 +692,23 @@ export interface Analytics {
   countriesTotalPlayers: number;
   countriesTotalRegistered: number;
   retention: { cohortStart: string; size: number; d1: number | null; d7: number | null; d30: number | null }[];
+}
+
+/** The main numbers at the top of the HQ home page (see hq.main-numbers.ts for where each comes from). */
+export interface MainNumbers {
+  generatedAt: string;
+  /** Unique visitors ever. `since` is the first day counted; null when no source could be read. */
+  visitors: { total: number; since: string | null; source: 'posthog' | 'own' } | null;
+  /** Players and guests who played at least one game, from `since`. */
+  played: { total: number; since: string | null };
+  registered: number;
+  active: { last30Days: number; last7Days: number; last24Hours: number };
+  /** The ten countries with the most registered players (by account country); `played` is ever, `active30` the last 30 days. */
+  countries: { country: string; registered: number; played: number; active30: number }[];
+  /** How many countries have registered players at all. */
+  countriesCount: number;
+  /** Registered players with no country on the account. */
+  noCountry: number;
 }
 
 export type PosthogAnalytics =

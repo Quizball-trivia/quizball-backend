@@ -37,7 +37,9 @@ let categoryIds: string[] = [];
 const SEASON_START = new Date('2026-07-21T00:00:00Z');
 const SEASON_END = new Date('2026-07-28T00:00:00Z');
 
-async function seedBot(i: number, baseSkill: number): Promise<BurnInBot> {
+async function seedBot(i: number, offset: number): Promise<BurnInBot> {
+  // base_skill must sit in the admin band [0.05, 0.90] (synthetic_profiles_base_skill_band); offsets are around 0.5.
+  const baseSkill = 0.5 + offset;
   const [u] = await sql<{ id: string; nickname: string }[]>`
     INSERT INTO users (nickname, is_ai, ai_kind, is_seed, coins, onboarding_complete)
     VALUES (${`ex_bot_${i}_${Date.now()}`}, true, 'persistent', false, 0, true) RETURNING id, nickname
@@ -261,6 +263,39 @@ describe('execute (chunked)', () => {
     // Teardown: remove the colliding match.
     await sql`DELETE FROM match_players WHERE match_id = ${first.matchId}`;
     await sql`DELETE FROM matches WHERE id = ${first.matchId}`;
+  });
+
+  it('resume ABORTS on a written match that gained a third seat, or changed its winner, score or length', async ({ skip }) => {
+    if (!dbAvailable) skip();
+    await clearMarker();
+    const bots = await Promise.all([seedBot(81, -0.2), seedBot(82, 0.1), seedBot(83, 0.0), seedBot(84, 0.2)]);
+    const third = await seedBot(85, 0.0);
+    const fixtures = plan(bots, 100_000).schedule.fixtures;
+    await expect(execute(bots, 100_000, { chunk: 2, crashAfterChunk: 1 })).rejects.toThrow(/simulated crash/);
+    const f = fixtures[0]!;
+    expect((await sql`SELECT 1 FROM matches WHERE id = ${f.matchId}`).length).toBe(1);
+
+    // The planned pair still sits in seats 1 and 2; a third player in seat 3 would source achievements in this match.
+    await sql`INSERT INTO match_players (match_id, user_id, seat) VALUES (${f.matchId}, ${third.userId}, 3)`;
+    await expect(data.validatedExistingMatchIds(fixtures)).rejects.toThrow(/participant pair mismatch/);
+    await sql`DELETE FROM match_players WHERE match_id = ${f.matchId} AND user_id = ${third.userId}`;
+
+    const loser = f.winnerUserId === f.botAUserId ? f.botBUserId : f.botAUserId;
+    await sql`UPDATE matches SET winner_user_id = ${loser} WHERE id = ${f.matchId}`;
+    await expect(data.validatedExistingMatchIds(fixtures)).rejects.toThrow(/winner mismatch/);
+    await sql`UPDATE matches SET winner_user_id = ${f.winnerUserId} WHERE id = ${f.matchId}`;
+
+    // An altered scoreline or question count is not the planned match either.
+    await sql`UPDATE match_players SET correct_answers = correct_answers + 1 WHERE match_id = ${f.matchId} AND seat = 1`;
+    await expect(data.validatedExistingMatchIds(fixtures)).rejects.toThrow(/seat 1 score mismatch/);
+    await sql`UPDATE match_players SET correct_answers = correct_answers - 1 WHERE match_id = ${f.matchId} AND seat = 1`;
+    await sql`UPDATE matches SET current_q_index = 2 WHERE id = ${f.matchId}`;
+    await expect(data.validatedExistingMatchIds(fixtures)).rejects.toThrow(/current_q_index mismatch/);
+    await sql`UPDATE matches SET current_q_index = ${f.questionsPlayed ?? 12} WHERE id = ${f.matchId}`;
+    expect((await data.validatedExistingMatchIds(fixtures)).has(f.matchId)).toBe(true);
+
+    await rollbackBurnIn(fixtures.map((x) => x.matchId), [...bots, third].map((b) => b.userId));
+    await clearMarker();
   });
 
   it('writes all fixtures + the complete marker atomically; a second run refuses', async ({ skip }) => {

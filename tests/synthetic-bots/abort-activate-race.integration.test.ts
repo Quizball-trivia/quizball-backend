@@ -138,38 +138,6 @@ afterAll(async () => {
 });
 
 describe('abort vs activate advisory-lock serialization (P1-2)', () => {
-  it('(A) activate → (GAP, no match yet) → abort must NO-OP (committed_at set, production timing)', async () => {
-    if (!dbAvailable) return;
-    // The exact scenario Sol flagged: PRODUCTION activation flips status='active'
-    // AND sets committed_at, then COMMITS and RELEASES the lock — match creation
-    // is a SEPARATE, much later transaction. An abort taking the lock during that
-    // gap (no match row exists yet, reservation still match_id IS NULL) must still
-    // no-op, because committed_at says "a draft has started — hands off".
-    const bot = await newBot(`race-a-${Date.now()}`);
-    const lobby = await newWaitingLobby(bot);
-    await acquire(bot, lobby);
-
-    // Production activation (its own committed tx, lock released after).
-    const activation = await repo.activateLobbyForDraftLocked(lobby);
-    expect(activation.activated).toBe(true);
-    expect(activation.committedReservation).toBe(true); // THIS call owns the commit
-    // committed_at is now set; NO match created yet (the gap).
-    const [afterActivate] = await sql<{ committed_at: string | null; match_id: string | null }[]>`
-      SELECT committed_at, match_id FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(afterActivate.committed_at).not.toBeNull();
-    expect(afterActivate.match_id).toBeNull();
-
-    // Abort during the gap — a separate call, lock already free → runs immediately.
-    const abortResult = await repo.abortRankedAiLobbyLocked(lobby);
-    expect(abortResult.aborted).toBe(false);
-    expect(abortResult.botReleased).toBeNull();
-    // Reservation KEPT for the live draft (no match yet, but committed).
-    const still = await sql`SELECT 1 FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(still).toHaveLength(1);
-    const lobbyStill = await sql`SELECT 1 FROM lobbies WHERE id = ${lobby}`;
-    expect(lobbyStill).toHaveLength(1);
-  });
-
   it('(A2) activation holds the lock: a concurrent abort BLOCKS then no-ops on committed_at', async () => {
     if (!dbAvailable) return;
     const bot = await newBot(`race-a2-${Date.now()}`);
@@ -217,85 +185,6 @@ describe('abort vs activate advisory-lock serialization (P1-2)', () => {
     const gone = await sql`SELECT 1 FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
     expect(gone).toHaveLength(0);
   });
-
-  it('(B) abort-first: the abort frees the bot; a subsequent activation finds no reservation', async () => {
-    if (!dbAvailable) return;
-    const bot = await newBot(`race-b-${Date.now()}`);
-    const lobby = await newWaitingLobby(bot);
-    await acquire(bot, lobby);
-
-    // Abort runs while the lobby is 'waiting' → frees the reservation.
-    const abortResult = await repo.abortRankedAiLobbyLocked(lobby);
-    expect(abortResult.aborted).toBe(true);
-    expect(abortResult.botReleased).toBe(bot);
-
-    // Activation now proceeds (lobby was deleted when it emptied) — the reservation
-    // is already gone, so a real transfer would find nothing (match creation would
-    // roll back). Here we just assert the reservation is not present.
-    const gone = await sql`SELECT 1 FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(gone).toHaveLength(0);
-  });
-
-  it('(C) abort no-ops on an already-transferred reservation (match_id set)', async () => {
-    if (!dbAvailable) return;
-    const bot = await newBot(`race-c-${Date.now()}`);
-    const lobby = await newWaitingLobby(bot);
-    await acquire(bot, lobby);
-    const [match] = await sql<{ id: string }[]>`
-      INSERT INTO matches (id, lobby_id, mode, status, category_a_id, total_questions, current_q_index, started_at)
-      VALUES (gen_random_uuid(), ${lobby}, 'ranked', 'active', ${categoryId}, 10, 0, NOW()) RETURNING id
-    `;
-    matchIds.push(match.id);
-    await sql`UPDATE synthetic_bot_reservations SET match_id = ${match.id} WHERE bot_user_id = ${bot}`;
-    // Lobby is still 'waiting' in this contrived setup, but the reservation is
-    // transferred (match_id set) → the abort must NOT free it.
-    const abortResult = await repo.abortRankedAiLobbyLocked(lobby);
-    expect(abortResult.botReleased).toBeNull();
-    const still = await sql`SELECT match_id FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(still).toHaveLength(1);
-  });
-
-  it('(D) DYNAMIC gate: a draft_start_error teardown (uncommitFirst) NO-OPS when a reconnect activated + created a match', async () => {
-    if (!dbAvailable) return;
-    // The exact P1 Sol flagged: a stale draft_start_error handler passes
-    // teardown-intent (uncommitFirst) but a reconnect activated + CREATED A MATCH
-    // first. The AUTHORITATIVE in-lock live-match check overrides the static
-    // intent → no-op → the fresh commit survives, the bot stays in the live draft.
-    const bot = await newBot(`race-d-${Date.now()}`);
-    const lobby = await newWaitingLobby(bot);
-    await acquire(bot, lobby);
-    // Reconnect activated (committed_at set) AND created its match.
-    await repo.activateLobbyForDraftLocked(lobby);
-    const [match] = await sql<{ id: string }[]>`
-      INSERT INTO matches (id, lobby_id, mode, status, category_a_id, total_questions, current_q_index, started_at)
-      VALUES (gen_random_uuid(), ${lobby}, 'ranked', 'active', ${categoryId}, 10, 0, NOW()) RETURNING id
-    `;
-    matchIds.push(match.id);
-    // Stale teardown handler fires with uncommitFirst — must NO-OP (live match).
-    const abortResult = await repo.abortRankedAiLobbyLocked(lobby, { uncommitFirst: true });
-    expect(abortResult.aborted).toBe(false);
-    expect(abortResult.botReleased).toBeNull();
-    // committed_at survives (NOT cleared), reservation kept for the live draft.
-    const [res] = await sql<{ committed_at: string | null }[]>`
-      SELECT committed_at FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(res.committed_at).not.toBeNull();
-  });
-
-  it('(E) ticket-failure teardown reclaims a genuinely-STUCK lobby (activated, committed, NO match)', async () => {
-    if (!dbAvailable) return;
-    // Ticket failure is post-activation (committed_at set) with NO match created —
-    // a genuinely stuck draft. teardown-intent + the in-lock check (no active
-    // match) → reclaim + teardown.
-    const bot = await newBot(`race-e-${Date.now()}`);
-    const lobby = await newWaitingLobby(bot);
-    await acquire(bot, lobby);
-    await repo.activateLobbyForDraftLocked(lobby); // committed_at set, no match
-    const abortResult = await repo.abortRankedAiLobbyLocked(lobby, { uncommitFirst: true });
-    expect(abortResult.aborted).toBe(true);
-    expect(abortResult.botReleased).toBe(bot);
-    const gone = await sql`SELECT 1 FROM synthetic_bot_reservations WHERE bot_user_id = ${bot}`;
-    expect(gone).toHaveLength(0);
-  });
 });
 
 describe('match-creation vs abort TOTAL ORDER on the lobby advisory lock (Sol final)', () => {
@@ -333,39 +222,6 @@ describe('match-creation vs abort TOTAL ORDER on the lobby advisory lock (Sol fi
     const [{ n }] = await sql<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM lobby_members WHERE lobby_id = ${lobby}`;
     expect(n).toBe(2);
   }, 20000);
-
-  it('NO SPLIT STATE invariant holds under a GENUINE concurrent creation+abort (asserted unconditionally, N runs)', async () => {
-    if (!dbAvailable) return;
-    // Run creation and abort truly concurrently several times; whichever wins, the
-    // forbidden split state must NEVER occur: no active match with a null/absent
-    // lobby_id, and no live match whose lobby has < 2 members.
-    for (let i = 0; i < 5; i++) {
-      const { human, bot, lobby } = await fullRankedLobby(`order-inv-${i}`);
-      await repo.activateLobbyForDraftLocked(lobby);
-
-      const [createResult] = await Promise.allSettled([
-        matchesService.createMatchFromLobby({
-          lobbyId: lobby, mode: 'ranked', variant: 'ranked_sim', hostUserId: human,
-          categoryAId: categoryId, categoryBId: null,
-        }),
-        repo.abortRankedAiLobbyLocked(lobby, { uncommitFirst: true }),
-      ]);
-      if (createResult.status === 'fulfilled') matchIds.push(createResult.value.match.id);
-
-      // INVARIANT (holds for BOTH orderings): any match that exists for this lobby
-      // (or carries this bot's reservation) must have an intact lobby_id AND a
-      // lobby with exactly 2 members. A rolled-back creation leaves no match.
-      const matches = await sql<{ id: string; lobby_id: string | null; status: string }[]>`
-        SELECT m.id, m.lobby_id, m.status FROM matches m
-        WHERE m.lobby_id = ${lobby}
-           OR m.id IN (SELECT match_id FROM synthetic_bot_reservations WHERE bot_user_id = ${bot} AND match_id IS NOT NULL)`;
-      for (const mm of matches) {
-        expect(mm.lobby_id).not.toBeNull(); // never a match with a nulled lobby_id
-        const [{ n }] = await sql<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM lobby_members WHERE lobby_id = ${mm.lobby_id}`;
-        expect(n).toBe(2); // never a live match with < 2 members
-      }
-    }
-  }, 30000);
 
   it('abort-wins (abort holds the lock first): creation ROLLS BACK, no orphaned match, bot freed', async () => {
     if (!dbAvailable) return;

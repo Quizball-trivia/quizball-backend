@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { canonical } from '../pistas/pistas.seed.js';
 import { GOALS_PER_DAY } from './minuto.constants.js';
-import { addDays, CONTENT_START, dayNumber, PUBLISHED_DAYS } from './minuto.days.js';
+import { addDays, CONTENT_START, dayNumber } from './minuto.days.js';
 import { goalBaseSchema, goalSchema, minuteLeaks, MINUTO_TIERS, type MinutoGoal } from './minuto.goal.js';
 import type { MinutoDayRow } from './minuto.types.js';
 
@@ -77,7 +77,8 @@ export function parseDayFile(label: string, raw: unknown): SeedDay {
  * publishes its minutes, so a repeat would hand later players the answer.
  */
 export function assertCalendar(days: readonly SeedDay[]): void {
-  if (days.length < PUBLISHED_DAYS) throw new Error(`expected at least ${PUBLISHED_DAYS} days from ${CONTENT_START}, found ${days.length}`);
+  // The calendar is open-ended: any contiguous run from CONTENT_START is a calendar.
+  if (days.length === 0) throw new Error('no days');
   const seen = new Map<string, string>();
   days.forEach((d, i) => {
     const expected = addDays(CONTENT_START, i);
@@ -213,8 +214,33 @@ export function planSeed(
 export async function seedDays(
   sql: Sql, rows: readonly SeedDay[], opts: { dryRun: boolean; allowCorrection: boolean; allowPoolOverlap: boolean },
 ): Promise<SeedPlan & { poolOverlap: number }> {
-  return sql.begin(async (transaction) => {
-    const tx = transaction as unknown as Sql;
+  return sql.begin((transaction) => seedDaysWithin(transaction as unknown as Sql, rows, opts)) as Promise<SeedPlan & { poolOverlap: number }>;
+}
+
+/**
+ * Refuses an append that is not exactly the next new days: none may be stored already, and stored plus new must stay
+ * one contiguous calendar from CONTENT_START with no goal on two days.
+ */
+export function assertAppend(stored: Iterable<{ day: string; goals: unknown }>, incoming: readonly SeedDay[]): void {
+  if (incoming.length === 0) throw new Error('nothing to append');
+  const storedDays = [...stored].map((row) => ({
+    day: row.day,
+    goals: (Array.isArray(row.goals) ? row.goals : []).map((g: { id?: unknown; fingerprint?: unknown }) => ({ id: String(g?.id), fingerprint: String(g?.fingerprint) })),
+  }));
+  const storedSet = new Set(storedDays.map((row) => row.day));
+  const already = incoming.filter((d) => storedSet.has(d.day)).map((d) => d.day);
+  if (already.length > 0) throw new Error(`append only adds days that are not stored yet; already stored: ${already.join(', ')}`);
+  assertCalendar([...storedDays, ...incoming].sort((a, b) => a.day.localeCompare(b.day)) as unknown as SeedDay[]);
+}
+
+/**
+ * The seed inside the caller's transaction (the HQ Day Builder stores a day together with the rounds it was built
+ * from). `append`: only new days after the last stored one (see assertAppend).
+ */
+export async function seedDaysWithin(
+  tx: Sql, rows: readonly SeedDay[], opts: { dryRun: boolean; allowCorrection: boolean; allowPoolOverlap: boolean; append?: boolean },
+): Promise<SeedPlan & { poolOverlap: number }> {
+  {
     // The production role kills a transaction idle for 15 s; keep generous but bounded budgets.
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '60s'`;
@@ -229,6 +255,7 @@ export async function seedDays(
       SELECT day::text AS day, number, content_version AS "contentVersion", goals FROM minuto_days
     `;
     const stored = new Map(storedRows.map((r) => [r.day, { ...r, contentVersion: Number(r.contentVersion) }]));
+    if (opts.append) assertAppend(stored.values(), rows);
     const correcting = rows.filter((row) => stored.has(row.day) && contentDiffers(stored.get(row.day)!, row)).map((row) => row.day).sort();
     if (correcting.length > 0) {
       await tx`SELECT day FROM minuto_days WHERE day = ANY(${tx.array(correcting)}::date[]) ORDER BY day FOR UPDATE`;
@@ -251,7 +278,7 @@ export async function seedDays(
     }
     await recordPublished(tx, 'day', rows.flatMap((row) => row.goals.map((goal) => ({ ...goal, day: row.day }))));
     return { ...plan, poolOverlap: overlap };
-  }) as Promise<SeedPlan & { poolOverlap: number }>;
+  }
 }
 
 /** A pool goal's duel difficulty is its tier. */

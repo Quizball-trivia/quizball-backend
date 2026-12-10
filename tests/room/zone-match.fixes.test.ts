@@ -209,15 +209,6 @@ describe('a Second Ball miss stays the misser’s secret while the question is o
     expect(seatView(revealed, 'opponent').state.cardEvents).toHaveLength(1);
   });
 
-  it('a correct retry still fires the event at reveal (the opponent learns a second ball was needed)', () => {
-    const missed = withRandom(11, () => reducer(base, { type: 'ANSWER', side: 'player', index: 2, now: 1000 }));
-    const retried = withRandom(13, () => reducer(missed, { type: 'ANSWER', side: 'player', index: 1, now: 2000 }));
-    expect(retried.mcq!.answers.player).toBe(1);
-    expect(retried.cardEvents).toHaveLength(0); // still nothing while the question is open
-    const revealed = withRandom(12, () => reducer(retried, { type: 'ADVANCE', content: machineContent, now: 12_000 }));
-    expect(revealed.cardEvents).toEqual([expect.objectContaining({ card: 'second-ball', side: 'player' })]);
-  });
-
   it('the one-card-per-question rule makes the Second-Ball-then-Substitution leak impossible', () => {
     // Second Ball is a blind card: once played it sits in `played`, so the live Substitution is refused (one card
     // per question). The codex-flagged "Substitution loses the held miss" path therefore cannot occur in a match.

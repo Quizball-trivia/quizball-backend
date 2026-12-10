@@ -66,17 +66,9 @@ export interface RandomQuestionForMatchParams {
   difficulties?: Array<'easy' | 'medium' | 'hard'>;
   questionTypes?: QuestionType[];
   /**
-   * Question ids that must NOT be returned even though they are otherwise
-   * eligible — e.g. the half's reserved image MCQ, which must stay unused
-   * until its slot so the preloaded image is never wasted.
-   */
-  excludeQuestionIds?: string[];
-  /**
    * Last-resort escape hatch: include image MCQs in the candidate pool.
-   * By default this picker serves PLAIN questions only — image MCQs are
-   * reserved for the dedicated image slot (Q4 of each half) and are picked
-   * via getRandomImageMcqCandidatesForMatch. Set this ONLY for anti-stall
-   * fallbacks where any valid question beats no question at all.
+   * By default this picker serves PLAIN questions only. Set this ONLY for
+   * anti-stall fallbacks where any valid question beats no question at all.
    */
   allowImageMcqs?: boolean;
 }
@@ -299,11 +291,8 @@ export const matchQuestionsRepo = {
       // reference and made this hot-path pick ~45ms; the lateral keeps it
       // single-digit ms (see sql-fragments.ts).
       const perRowMcqPayloadValidation = VALID_PAYLOAD_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
-      // This is the PLAIN-question picker: image MCQs must never leak into
-      // normal slots (Q1-3/5/6, penalties, last attack, party quiz) — they are
-      // served exclusively by the dedicated image-slot picker. Without this
-      // filter, the moment a category gains image questions every random MCQ
-      // pick can come back with a picture (observed on staging 2026-06-10).
+      // This is the PLAIN-question picker: image MCQs are only served by the
+      // anti-stall retries that pass allowImageMcqs.
       const imageMcqConditions = MCQ_HAS_IMAGE_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
       const excludeImageMcqClause = includesMcq && !params.allowImageMcqs
         ? `AND (q.type <> 'mcq_single' OR NOT (${imageMcqConditions}))`
@@ -314,11 +303,6 @@ export const matchQuestionsRepo = {
       if (params.difficulties?.length) {
         values.push(params.difficulties);
         difficultyClause = `AND q.difficulty = ANY($${values.length}::text[])`;
-      }
-      let excludeClause = '';
-      if (params.excludeQuestionIds?.length) {
-        values.push(params.excludeQuestionIds);
-        excludeClause = `AND q.id <> ALL($${values.length}::uuid[])`;
       }
       // The players' recent question set is built ONCE (MATERIALIZED, so the
       // planner cannot re-probe match history per candidate) and anti-joined —
@@ -412,7 +396,6 @@ export const matchQuestionsRepo = {
           ${includesMcq ? `AND (q.type <> 'mcq_single' OR (${perRowMcqPayloadValidation}))` : ''}
           ${excludeImageMcqClause}
           ${difficultyClause}
-          ${excludeClause}
           ${excludeSeenClause}
           AND NOT EXISTS (
             SELECT 1
@@ -434,118 +417,6 @@ export const matchQuestionsRepo = {
   async getRandomQuestionForMatch(params: RandomQuestionForMatchParams): Promise<RandomQuestionCandidate | null> {
     const rows = await this.getRandomQuestionCandidatesForMatch({ ...params, limit: 1 });
     return rows[0] ?? null;
-  },
-
-  /**
-   * Pick random published image-MCQ candidates for a match. When categoryIds
-   * is present, selection stays within the drafted/banned-survivor categories
-   * of the current half. An omitted/empty list deliberately searches the
-   * global ranked pool as the Q4 image-only anti-stall fallback.
-   * Unlike getRandomQuestionCandidatesForMatch this requires a non-empty image
-   * payload. Still respects active categories and excludes questions already
-   * used in the match.
-   */
-  async getRandomImageMcqCandidatesForMatch(params: {
-    matchId: string;
-    categoryIds?: string[];
-    limit?: number;
-  }): Promise<RandomQuestionCandidate[]> {
-    const categoryIds = params.categoryIds ?? [];
-    return withSpan('db.matches.getRandomImageMcqCandidatesForMatch', {
-      'db.operation.name': 'select',
-      'quizball.match_id': params.matchId,
-      'quizball.category_count': categoryIds.length,
-      'quizball.global_fallback': categoryIds.length === 0,
-    }, async (span) => {
-      const perRowMcqPayloadValidation = VALID_PAYLOAD_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
-      const imageOnly = MCQ_HAS_IMAGE_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
-
-      const categoryPredicate = categoryIds.length > 0
-        ? 'q.category_id = ANY($2::uuid[]) AND'
-        : '';
-      const limitPlaceholder = categoryIds.length > 0 ? '$3' : '$2';
-      const values = categoryIds.length > 0
-        ? [params.matchId, categoryIds, params.limit ?? 1]
-        : [params.matchId, params.limit ?? 1];
-
-      const rows = await sql.unsafe<RandomQuestionCandidate[]>(
-        `
-        SELECT q.id, q.prompt, q.difficulty, q.category_id, qp.payload
-        FROM questions q
-        JOIN categories c ON c.id = q.category_id
-        JOIN question_payloads qp ON qp.question_id = q.id
-        ${NORMALIZED_MCQ_PAYLOAD_LATERAL_RAW}
-        WHERE ${categoryPredicate}
-          c.is_active = true
-          AND q.status = 'published'
-          AND q.visibility = 'public'
-          AND q.ranked_eligible = true
-          AND q.type = 'mcq_single'
-          AND (${perRowMcqPayloadValidation})
-          AND (${imageOnly})
-          AND NOT EXISTS (
-            SELECT 1
-            FROM match_questions mq
-            WHERE mq.match_id = $1
-              AND mq.question_id = q.id
-          )
-        ORDER BY ${RANDOM_ORDER_SQL}
-        LIMIT ${limitPlaceholder}
-        `,
-        values,
-      );
-      span.setAttribute('quizball.question_found', rows.length > 0);
-      span.setAttribute('quizball.question_candidate_count', rows.length);
-      return rows;
-    });
-  },
-
-  /**
-   * Re-validate a previously reserved image MCQ at dispatch time: returns the
-   * candidate row iff the question is still a published, valid image MCQ in an
-   * active category AND has not already been used in this match. Empty result
-   * → the caller re-picks (random image MCQ, then normal-MCQ fallback).
-   */
-  async getImageMcqCandidateForMatchById(params: {
-    matchId: string;
-    questionId: string;
-  }): Promise<RandomQuestionCandidate[]> {
-    return withSpan('db.matches.getImageMcqCandidateForMatchById', {
-      'db.operation.name': 'select',
-      'quizball.match_id': params.matchId,
-      'quizball.question_id': params.questionId,
-    }, async (span) => {
-      const perRowMcqPayloadValidation = VALID_PAYLOAD_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
-      const imageOnly = MCQ_HAS_IMAGE_CONDITIONS_NP_RAW.replace(/^\s*AND\s*/u, '');
-
-      const rows = await sql.unsafe<RandomQuestionCandidate[]>(
-        `
-        SELECT q.id, q.prompt, q.difficulty, q.category_id, qp.payload
-        FROM questions q
-        JOIN categories c ON c.id = q.category_id
-        JOIN question_payloads qp ON qp.question_id = q.id
-        ${NORMALIZED_MCQ_PAYLOAD_LATERAL_RAW}
-        WHERE q.id = $2
-          AND c.is_active = true
-          AND q.status = 'published'
-          AND q.visibility = 'public'
-          AND q.ranked_eligible = true
-          AND q.type = 'mcq_single'
-          AND (${perRowMcqPayloadValidation})
-          AND (${imageOnly})
-          AND NOT EXISTS (
-            SELECT 1
-            FROM match_questions mq
-            WHERE mq.match_id = $1
-              AND mq.question_id = q.id
-          )
-        LIMIT 1
-        `,
-        [params.matchId, params.questionId],
-      );
-      span.setAttribute('quizball.question_found', rows.length > 0);
-      return rows;
-    });
   },
 
   async getMatchQuestion(matchId: string, qIndex: number): Promise<MatchQuestionWithCategory | null> {

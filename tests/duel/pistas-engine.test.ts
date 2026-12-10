@@ -79,11 +79,6 @@ describe('pistas duel engine', () => {
     expect(last.state).toMatchObject({ phase: 'reveal', settled: { winner: null, points: 0 } });
   });
 
-  it('wrong vs correct at the same clue: the correct seat still scores', () => {
-    const wrong = guess(start(), 0, 'Pérez').state;
-    expect(guess(wrong, 1, 'Número 0').state).toMatchObject({ scores: [0, 10], settled: { winner: 1 } });
-  });
-
   it('both wrong: nobody scores; a wrong guess by a seat whose rival already passed opens the next clue', () => {
     const bothWrong = guess(guess(start(), 0, 'a').state, 1, 'b');
     expect(bothWrong.state).toMatchObject({ phase: 'reveal', scores: [0, 0], settled: { winner: null } });

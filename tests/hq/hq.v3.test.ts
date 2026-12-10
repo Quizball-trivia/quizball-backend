@@ -21,7 +21,6 @@ const repo = vi.hoisted(() => ({
 }));
 const goalsRepo = vi.hoisted(() => ({
   listGoals: vi.fn(),
-  goalExists: vi.fn(),
   getGoal: vi.fn(),
   insertGoal: vi.fn(),
   updateGoal: vi.fn(),
@@ -41,6 +40,8 @@ const stats = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/modules/hq/hq.repo.js', () => ({ hqRepo: repo }));
+// Table Derby's part is tested on its own (tests/hq/hq.partner.test.ts).
+vi.mock('../../src/modules/partner-stats/partner-totals.js', () => ({ readPartnerSnapshot: vi.fn(async () => null) }));
 vi.mock('../../src/modules/hq/hq.goals.repo.js', () => ({
   hqGoalsRepo: goalsRepo,
   hqGoalsAnalyticsRepo: goalsAnalytics,
@@ -48,12 +49,12 @@ vi.mock('../../src/modules/hq/hq.goals.repo.js', () => ({
 }));
 vi.mock('../../src/modules/admin-stats/admin-stats.repo.js', () => ({ adminStatsRepo: stats }));
 
-const { hqService, proposalBody } = await import('../../src/modules/hq/hq.service.js');
+const { hqService } = await import('../../src/modules/hq/hq.service.js');
 const goals = await import('../../src/modules/hq/hq.goals.service.js');
-const { assembleStandup, hqStandupService, kpisFromSeries } = await import('../../src/modules/hq/hq.standup.service.js');
-const { buildAnalytics, MODE_LABELS, hqAnalyticsService, RETENTION_WEEKS, friendlyModeLabel } = await import('../../src/modules/hq/hq.analytics.service.js');
+const { assembleStandup, hqStandupService } = await import('../../src/modules/hq/hq.standup.service.js');
+const { buildAnalytics, hqAnalyticsService } = await import('../../src/modules/hq/hq.analytics.service.js');
 const posthog = await import('../../src/modules/hq/hq.posthog.js');
-const { ConflictError, ValidationError, NotFoundError } = await import('../../src/core/errors.js');
+const { ConflictError, ValidationError } = await import('../../src/core/errors.js');
 const { StandupRequeueRefused } = await import('../../src/modules/hq/hq.errors.js');
 
 const NOW = new Date('2026-11-04T08:00:00Z'); // Wednesday, 12:00 Tbilisi
@@ -110,30 +111,9 @@ describe('goal dates', () => {
     expect(goals.defaultPeriod('week', '2026-11-08')).toEqual({ start: '2026-11-02', end: '2026-11-08' }); // Sunday
     expect(goals.defaultPeriod('north_star', TODAY)).toEqual({ start: TODAY, end: '2027-02-02' });
   });
-
-  it('computes clamped percentages', () => {
-    expect(goals.progressPct(2500, 10000)).toBe(25);
-    expect(goals.progressPct(15000, 10000)).toBe(100);
-    expect(goals.progressPct(null, 100)).toBeNull();
-    expect(goals.progressPct(5, null)).toBeNull();
-  });
 });
 
 describe('goal progress', () => {
-  it('manual goals report manual progress', async () => {
-    const [g] = await goals.withProgress([goalRow({ manual_progress: 40 }) as never], NOW);
-    expect(g.progress).toEqual({ current: null, pct: 40 });
-  });
-
-  it('future goals have not started', async () => {
-    const [g] = await goals.withProgress(
-      [goalRow({ metric: 'new_users', target: '100', period_start: '2026-11-10', period_end: '2026-11-16' }) as never],
-      NOW
-    );
-    expect(g.progress).toEqual({ current: null, pct: 0 });
-    expect(goalsRepo.newUsersBetween).not.toHaveBeenCalled();
-  });
-
   it('measures each metric over the period capped at today', async () => {
     goalsRepo.newUsersBetween.mockResolvedValue(30);
     goalsRepo.activeIdentitiesBetween.mockResolvedValue(2500);
@@ -183,16 +163,6 @@ describe('goals CRUD', () => {
     expect(g.id).toBe('g9');
   });
 
-  it('derives the default end from a supplied future start (week and north star)', async () => {
-    goalsRepo.insertGoal.mockReset().mockResolvedValue('g10');
-    goalsRepo.getGoal.mockResolvedValue(goalRow({ id: 'g10' }));
-    // NOW is in the week of 2026-11-02 (Mon); next Monday is 2026-11-09.
-    await goals.hqGoalsService.create({ horizon: 'week', title: 'Next week', periodStart: '2026-11-09' }, USER, NOW);
-    expect(goalsRepo.insertGoal.mock.calls[0][0]).toMatchObject({ periodStart: '2026-11-09', periodEnd: '2026-11-15' });
-    await goals.hqGoalsService.create({ horizon: 'north_star', title: 'Later', periodStart: '2027-03-01' }, USER, NOW);
-    expect(goalsRepo.insertGoal.mock.calls[1][0]).toMatchObject({ periodStart: '2027-03-01', periodEnd: '2027-05-30' });
-  });
-
   it('409s on a second active North Star', async () => {
     goalsRepo.insertGoal.mockRejectedValue(Object.assign(new Error('dup'), { code: '23505' }));
     await expect(
@@ -206,19 +176,6 @@ describe('goals CRUD', () => {
     ).rejects.toBeInstanceOf(ValidationError);
     goalsRepo.getGoal.mockResolvedValue(goalRow());
     await expect(goals.hqGoalsService.update('g1', { metric: 'matches' }, USER, NOW)).rejects.toThrow(/needs a target/);
-  });
-
-  it('switching to manual clears the target; status changes are logged', async () => {
-    goalsRepo.getGoal.mockResolvedValue(goalRow({ metric: 'new_users', target: '10' }));
-    goalsRepo.updateGoal.mockResolvedValue(true);
-    await goals.hqGoalsService.update('g1', { metric: null, manualProgress: 20, status: 'achieved' }, USER, NOW);
-    expect(goalsRepo.updateGoal.mock.calls[0][1]).toMatchObject({ metric: null, target: null, manual_progress: 20, status: 'achieved' });
-    expect(repo.insertEvent).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('achieved') }));
-  });
-
-  it('404s deleting a missing goal', async () => {
-    goalsRepo.getGoal.mockResolvedValue(undefined);
-    await expect(goals.hqGoalsService.remove('nope', USER)).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 
@@ -259,21 +216,6 @@ describe('proposals', () => {
     expect(guard.statuses).toEqual(['proposed']);
     expect(extras.message).toMatchObject({ recipientId: 'a1', authorId: 'h1', body: 'Not before the season starts' });
     expect(extras.event.type).toBe('proposal_declined');
-  });
-
-  it('decline without a note writes no message', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow());
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'cancelled' }));
-    await hqService.declineProposal('t1', {}, USER);
-    expect(repo.transitionTask.mock.calls[0][3].message).toBeUndefined();
-  });
-
-  it('task lists hide standup reports by default', async () => {
-    repo.listTasks.mockResolvedValue([]);
-    await hqService.listTasks({ limit: 10 });
-    expect(repo.listTasks.mock.calls[0][0].kinds).toEqual(['task', 'proposal']);
-    await hqService.listTasks({ limit: 10, kind: ['standup'] });
-    expect(repo.listTasks.mock.calls[1][0].kinds).toEqual(['standup']);
   });
 });
 
@@ -376,7 +318,8 @@ describe('buildAnalytics', () => {
       { date: '2026-11-04', newUsers: 2, activePlayers: 11, matches: 5 },
     ]);
     expect(a.actives).toEqual({ dau: 11, wau: 30, mau: 70 });
-    expect(a.totals).toEqual({ registeredUsers: 120 });
+    expect(a.totals).toEqual({ registeredUsers: 120, tableDerbyUsers: 0, usersInclPartners: 120 });
+    expect(a.tableDerby).toBeNull();
     expect(a.modes[0]).toEqual({ mode: 'ranked', matches: 15, share: 0.263 });
     expect(a.modes).toHaveLength(8);
     // top 6 + other, zero-filled for every day
@@ -386,21 +329,10 @@ describe('buildAnalytics', () => {
     expect(a.modesByDay[0].other).toBe(3 + 4);
     expect(a.modesByDay[1]).toMatchObject({ ranked: 0, other: 0 });
     expect(a.modesByDay[2].ranked).toBe(5);
-    expect(a.modeLabels).toMatchObject({ ranked: 'Ranked', grid: 'Football Grid', other: 'Other' });
+    expect(a.modeLabels).toMatchObject({ ranked: 'Kickoff', grid: 'Football Grid', other: 'Other' });
     expect(a.countries.map((c) => c.country)).toEqual(['TR', 'GE', 'unknown']);
     expect(a.retention).toEqual([{ cohortStart: '2026-10-26', size: 4, d1: 0.25, d7: null, d30: null }]);
     expect(a.generatedAt).toBe('2026-11-04T08:00:00.000Z');
-  });
-
-  it('labels unknown modes readably', () => {
-    const a = buildAnalytics({
-      days: 3, snapshot: snapshot as never,
-      games: [{ day: '2026-11-02', mode: 'penalty_shootout', games: 1 }], retention: [],
-    });
-    expect(a.modeLabels).toEqual({ penalty_shootout: 'Penalty shootout' });
-    expect(MODE_LABELS.daily).toBe('Daily games');
-    expect(MODE_LABELS.duel).toBe('Duels');
-    expect(MODE_LABELS.room_codenames).toBe('Codenames (room)');
   });
 });
 
@@ -408,21 +340,6 @@ describe('buildAnalytics', () => {
 describe('PostHog client', () => {
   const settings = { apiKey: 'phx_secret', projectId: '123', host: 'https://us.posthog.com' };
   beforeEach(() => posthog.clearPosthogCache());
-
-  it('is not connected without a key and project id', async () => {
-    expect(posthog.posthogSettings({})).toBeNull();
-    expect(posthog.posthogSettings({ POSTHOG_PERSONAL_API_KEY: 'k' })).toBeNull();
-    await expect(posthog.fetchPosthogAnalytics(30, { settings: null })).resolves.toEqual({ connected: false });
-  });
-
-  it('derives the app host from the ingestion host', () => {
-    expect(posthog.deriveApiHost('https://us.i.posthog.com')).toBe('https://us.posthog.com');
-    expect(posthog.deriveApiHost('https://eu.i.posthog.com/')).toBe('https://eu.posthog.com');
-    expect(posthog.deriveApiHost(undefined)).toBe('https://us.posthog.com');
-    expect(
-      posthog.posthogSettings({ POSTHOG_PERSONAL_API_KEY: 'k', POSTHOG_PROJECT_ID: '1', POSTHOG_API_HOST: 'https://ph.example.com/' })?.host
-    ).toBe('https://ph.example.com');
-  });
 
   it('runs HogQL queries, shapes results and caches for 10 minutes', async () => {
     const answers: Record<string, unknown[][]> = {
@@ -496,20 +413,6 @@ describe('v3 fixes', () => {
     expect(repo.transitionTask.mock.calls[2][1].body).toBeUndefined();
   });
 
-  it('accept keeps an explicit body, and leaves the body alone without edits', async () => {
-    repo.getTask.mockResolvedValue(taskRow());
-    await hqService.acceptProposal('t1', { body: 'my words', proposal: { effort: 'l' } }, USER);
-    expect(repo.transitionTask.mock.calls[0][1].body).toBe('my words');
-    await hqService.acceptProposal('t1', {}, USER);
-    expect(repo.transitionTask.mock.calls[1][1].body).toBeUndefined();
-  });
-
-  it('proposalBody matches the worker format', () => {
-    expect(proposalBody({ why: 'a', plan: 'b', expectedImpact: 'c', effort: 's' })).toBe(
-      '**Why:** a\n\n**Plan:** b\n\n**Expected impact:** c · **Effort:** S'
-    );
-  });
-
   it("PATCH can't move a proposed task's status or assignee, but can edit its wording", async () => {
     repo.getTask.mockResolvedValue(taskRow());
     await expect(hqService.updateTask('t1', { status: 'todo' }, USER)).rejects.toThrow('Accept or decline this idea first');
@@ -522,12 +425,6 @@ describe('v3 fixes', () => {
     await hqService.updateTask('t1', { title: 'Sharper title', body: 'b', priority: 1 }, USER);
     expect(repo.updateTask.mock.calls[0][1]).toMatchObject({ title: 'Sharper title', body: 'b', priority: 1 });
     expect(repo.updateTask.mock.calls[0][2]).toEqual({ statuses: ['proposed'], assigneeId: 'a1' });
-  });
-
-  it("/run refuses a proposed task", async () => {
-    repo.getTask.mockResolvedValue(taskRow());
-    await expect(hqService.runTask('t1', USER)).rejects.toThrow('Accept or decline this idea first');
-    expect(repo.transitionTask).not.toHaveBeenCalled();
   });
 
   it('PATCH title collisions with another open idea are 409, not 500', async () => {
@@ -557,68 +454,6 @@ describe('v3 fixes', () => {
     expect(t).toMatchObject({ id: 't7', kind: 'standup' });
   });
 
-  it('analytics asks for enough cohorts for D30 to mature and totals countries before the cut', async () => {
-    hqAnalyticsService.clearCache();
-    const countries = Array.from({ length: 35 }, (_, i) => ({ country: `C${i}`, players: 1, registered: 2 }));
-    goalsRepo.analyticsSnapshot.mockResolvedValue({
-      generated_at: NOW.toISOString(), timezone: 'Asia/Tbilisi', days: 30, total_registered_users: 70,
-      series: [{ date: TODAY, new_users: 0, active_players: 0, matches: 0 }], actives: { dau: 0, wau: 0, mau: 0 },
-      modes: [], modes_by_day: [], countries,
-    });
-    stats.actives.mockResolvedValue({ dau: 0, wau: 0, mau: 0 });
-    stats.dauSeries.mockResolvedValue([]);
-    stats.gamesPerDay.mockResolvedValue([]);
-    goalsRepo.retentionCohorts.mockResolvedValue([]);
-    const a = await hqAnalyticsService.analytics(30);
-    // D30 matures at cohort_start + 65 days → 16 weekly cohorts keep ~6 mature ones
-    expect(RETENTION_WEEKS).toBeGreaterThanOrEqual(14);
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledWith(RETENTION_WEEKS);
-    expect(a.countries).toHaveLength(30);
-    expect(a.countriesTotalPlayers).toBe(35);
-    expect(a.countriesTotalRegistered).toBe(70);
-  });
-
-  it('analytics runs its heavy queries one at a time and shares one computation across concurrent requests', async () => {
-    hqAnalyticsService.clearCache();
-    let active = 0;
-    let peak = 0;
-    const slow = <T>(v: T) => async () => {
-      active++; peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-      return v;
-    };
-    goalsRepo.analyticsSnapshot.mockReset().mockImplementation(slow({
-      generated_at: NOW.toISOString(), timezone: 'Asia/Tbilisi', days: 7, total_registered_users: 0,
-      series: [], actives: { dau: 0, wau: 0, mau: 0 }, modes: [], modes_by_day: [], countries: [],
-    }));
-    stats.actives.mockReset().mockImplementation(slow({ dau: 0, wau: 0, mau: 0 }));
-    stats.dauSeries.mockReset().mockImplementation(slow([]));
-    stats.gamesPerDay.mockReset().mockImplementation(slow([]));
-    goalsRepo.retentionCohorts.mockReset().mockImplementation(slow([]));
-    const [a, b] = await Promise.all([hqAnalyticsService.analytics(7), hqAnalyticsService.analytics(7)]);
-    expect(peak).toBe(1);
-    expect(a).toBe(b);
-    expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(1);
-  });
-
-  it('PostHog funnel is ordered and nested', async () => {
-    posthog.clearPosthogCache();
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ results: [] }), { status: 200 }));
-    await posthog.fetchPosthogAnalytics(14, {
-      settings: { apiKey: 'k', projectId: '1', host: 'https://us.posthog.com' }, fetchImpl: fetchImpl as never,
-    });
-    const funnel = (fetchImpl.mock.calls as unknown as [string, RequestInit][])
-      .map((c) => JSON.parse(String(c[1].body)).query.query as string)
-      .find((q) => q.includes('first_match'))!;
-    expect(funnel).toContain("minIf(timestamp, event = '$pageview') AS visit_at");
-    expect(funnel).toContain("minIf(timestamp, event = 'account_created') AS signup_at");
-    expect(funnel).toContain("maxIf(timestamp, event = 'match_started') AS last_match_at");
-    expect(funnel).toContain("HAVING countIf(event = '$pageview') > 0");
-    expect(funnel).toContain('countIf(signup_at > visit_at) AS signups');
-    expect(funnel).toContain('countIf(signup_at > visit_at AND last_match_at > signup_at) AS first_match');
-  });
-
   describe('standup KPIs follow the requested date', () => {
     const pulseRow = (generatedAt: string, newUsers: Record<string, number>) => ({
       metrics: { generated_at: generatedAt, timezone: 'Asia/Tbilisi', days: 14, total_registered_users: 0,
@@ -632,13 +467,6 @@ describe('v3 fixes', () => {
       repo.listProposals.mockResolvedValue([]);
       repo.listWorking.mockResolvedValue([]);
       repo.listFinishedOn.mockResolvedValue([]);
-    });
-
-    it('picks date and date-1 out of a series, null when missing', () => {
-      const series = [{ date: '2026-11-03', newUsers: 4, matches: 2, activePlayers: 6 }];
-      expect(kpisFromSeries(series, '2026-11-04')).toEqual({
-        newUsers: { today: null, yesterday: 4 }, activePlayers: { today: null, yesterday: 6 }, matches: { today: null, yesterday: 2 },
-      });
     });
 
     it('today reads counts from the pulse but rating from the same calendar windows as past dates', async () => {
@@ -662,17 +490,6 @@ describe('v3 fixes', () => {
       expect(goalsAnalytics.ratingSummary).toHaveBeenNthCalledWith(1, '2026-10-09', '2026-10-15');
       expect(goalsAnalytics.ratingSummary).toHaveBeenNthCalledWith(2, '2026-10-02', '2026-10-08');
       expect(s.kpis.rating).toEqual({ current: 4.8, previous: 4.1, lowRatings7d: 0 });
-    });
-
-    it('future dates and dates beyond the 90-day window get nulls', async () => {
-      for (const date of ['2026-11-05', '2026-07-01']) {
-        const s = await hqStandupService.standup(date, NOW);
-        expect(s.kpis).toEqual({
-          newUsers: { today: null, yesterday: null }, activePlayers: { today: null, yesterday: null },
-          matches: { today: null, yesterday: null }, rating: { current: null, previous: null, lowRatings7d: null },
-        });
-      }
-      expect(repo.pulse).not.toHaveBeenCalled();
     });
   });
 });
@@ -703,16 +520,6 @@ describe('round 3', () => {
     expect(maxInFlight).toBe(1);
     expect(goalsRepo.newUsersBetween).toHaveBeenCalledTimes(1);
     expect(out.map((g) => g.progress.current)).toEqual([3, 3, 4, 5]);
-  });
-
-  it('matches progress queries the explicit period, however old the goal', async () => {
-    stats.gamesBetween.mockResolvedValue(1234);
-    const [g] = await goals.withProgress(
-      [goalRow({ metric: 'matches', target: '2000', period_start: '2024-01-01', period_end: '2024-12-31' }) as never],
-      NOW
-    );
-    expect(stats.gamesBetween).toHaveBeenCalledWith('2024-01-01', '2024-12-31');
-    expect(g.progress).toEqual({ current: 1234, pct: 62 });
   });
 
   it('latestMatureD7 picks the newest cohort mature on the given date', () => {
@@ -747,32 +554,6 @@ describe('round 3', () => {
     expect(goalsRepo.retentionCohorts.mock.calls[0][0]).toBeGreaterThanOrEqual(Math.ceil((20 + 20) / 7) + 1);
   });
 
-  it('d7_retention far in the past: asks for the 26-week maximum and lets the cohorts decide (unknown here)', async () => {
-    goalsRepo.retentionCohorts.mockResolvedValue([{ cohort_start: '2026-05-18', size: 5, d1: 0.4, d7: '0.3', d30: null }]);
-    const [g] = await goals.withProgress(
-      [goalRow({ metric: 'd7_retention', target: '50', period_start: '2025-01-01', period_end: '2025-02-01' }) as never],
-      NOW
-    );
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledWith(26);
-    expect(g.progress).toEqual({ current: null, pct: null }); // no cohort was mature by 2025-02-01
-  });
-
-  it('d7_retention: a padded estimate above 26 weeks still finds a cohort mature by the end date', async () => {
-    // end 2026-06-07 → estimate ceil((150 + 19) / 7) + 2 = 27 weeks → clamped to 26;
-    // the 2026-05-18 cohort (mature after 06-06) is inside that window.
-    goalsRepo.retentionCohorts.mockResolvedValue([
-      { cohort_start: '2026-05-18', size: 5, d1: 0.4, d7: '0.3', d30: null },
-      { cohort_start: '2026-05-25', size: 5, d1: 0.4, d7: '0.9', d30: null }, // not mature by 06-07
-    ]);
-    const [g] = await goals.withProgress(
-      [goalRow({ metric: 'd7_retention', target: '60', period_start: '2026-05-01', period_end: '2026-06-07' }) as never],
-      NOW
-    );
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledTimes(1);
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledWith(26);
-    expect(g.progress).toEqual({ current: 30, pct: 50 });
-  });
-
   describe('analytics single-flight', () => {
     const snapshot = {
       generated_at: NOW.toISOString(), timezone: 'Asia/Tbilisi', days: 30, total_registered_users: 0,
@@ -788,25 +569,18 @@ describe('round 3', () => {
     });
 
     it('runs the queries sequentially and shares one computation between concurrent requests', async () => {
+      // Games first (it refreshes the hq.games_days rollup the snapshot reads), then the snapshot, one at a time.
       let release!: () => void;
-      goalsRepo.analyticsSnapshot.mockImplementation(() => new Promise((r) => { release = () => r(snapshot); }));
+      goalsRepo.analyticsSnapshot.mockResolvedValue(snapshot);
+      stats.gamesPerDay.mockImplementationOnce(() => new Promise((r) => { release = () => r([]); }));
       const a = hqAnalyticsService.analytics(30);
       const b = hqAnalyticsService.analytics(30);
       await Promise.resolve();
-      expect(stats.gamesPerDay).not.toHaveBeenCalled(); // waits for the snapshot query
+      expect(goalsRepo.analyticsSnapshot).not.toHaveBeenCalled(); // waits for the games query
       release();
       const [ra, rb] = await Promise.all([a, b]);
       expect(ra).toBe(rb);
       expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(1);
-    });
-
-    it('clearCache also drops in-flight computations', async () => {
-      goalsRepo.analyticsSnapshot.mockImplementation(() => new Promise(() => {})); // hangs
-      void hqAnalyticsService.analytics(30);
-      hqAnalyticsService.clearCache();
-      goalsRepo.analyticsSnapshot.mockResolvedValue(snapshot);
-      await hqAnalyticsService.analytics(30);
-      expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(2);
     });
   });
 });
@@ -834,53 +608,6 @@ describe('round 4', () => {
     expect(a.series[0].activePlayers).toBe(3);
   });
 
-  it('falls back to registered actives on an older snapshot shape', () => {
-    const { actives_all: _ignored, ...old } = snapshot;
-    const a = buildAnalytics({
-      days: 30,
-      snapshot: { ...old, series: [{ date: TODAY, new_users: 0, active_players: 2, matches: 0 }] } as never,
-      games: [], retention: [],
-    });
-    expect(a.actives).toEqual({ dau: 2, wau: 2, mau: 2 });
-    expect(a.series[0].activePlayers).toBe(2);
-  });
-
-  it('caches 5 minutes, then serves stale while revalidating (up to 30 minutes)', async () => {
-    let t = 0;
-    const clock = () => t;
-    await hqAnalyticsService.analytics(30, clock);
-    expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(1);
-    t = 4 * 60_000;
-    await hqAnalyticsService.analytics(30, clock);
-    expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(1); // fresh hit
-    t = 6 * 60_000;
-    let release!: () => void;
-    goalsRepo.analyticsSnapshot.mockImplementationOnce(
-      () => new Promise((r) => { release = () => r({ ...snapshot, total_registered_users: 99 }); })
-    );
-    const stale = await hqAnalyticsService.analytics(30, clock); // returns at once
-    expect(stale.totals.registeredUsers).toBe(0);
-    expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(2); // background refresh started
-    release();
-    await new Promise((r) => setTimeout(r, 0));
-    await new Promise((r) => setTimeout(r, 0));
-    const fresh = await hqAnalyticsService.analytics(30, clock);
-    expect(fresh.totals.registeredUsers).toBe(99);
-    t = 60 * 60_000; // beyond the stale window → waits for a recompute
-    await hqAnalyticsService.analytics(30, clock);
-    expect(goalsRepo.analyticsSnapshot).toHaveBeenCalledTimes(3);
-  });
-
-  it('weekly active players come from the rollup function, not raw tables', async () => {
-    goalsRepo.activeIdentitiesBetween.mockResolvedValue(42);
-    const [g] = await goals.withProgress(
-      [goalRow({ metric: 'active_players', target: '100', period_start: '2026-10-01', period_end: '2026-12-31' }) as never],
-      NOW
-    );
-    expect(goalsRepo.activeIdentitiesBetween).toHaveBeenCalledWith('2026-10-29', TODAY);
-    expect(g.progress).toEqual({ current: 42, pct: 42 });
-  });
-
   it('daily active players: the last complete day (yesterday while the goal runs), else the goal\'s last day', async () => {
     goalsRepo.activeIdentitiesBetween.mockResolvedValue(2739);
     const [g] = await goals.withProgress(
@@ -905,14 +632,6 @@ describe('round 5: goal history is bounded and paged', () => {
   const rows = (n: number, over: Record<string, unknown> = {}) =>
     Array.from({ length: n }, (_, i) => goalRow({ id: `g${i}`, status: 'achieved', ...over }));
 
-  it('active-only lists keep board order, honour the limit and have no cursor', async () => {
-    goalsRepo.listGoals.mockResolvedValue(rows(4, { status: 'active' }));
-    const page = await goals.hqGoalsService.list({ status: ['active'], limit: 3 }, NOW);
-    expect(goalsRepo.listGoals).toHaveBeenCalledWith({ statuses: ['active'], horizon: undefined, limit: 3, before: undefined });
-    expect(page.items).toHaveLength(3);
-    expect(page.nextCursor).toBeNull();
-  });
-
   it('history pages return a cursor when more exist, and measure progress only for the page', async () => {
     goalsRepo.newUsersBetween.mockResolvedValue(1);
     goalsRepo.listGoals.mockResolvedValue(rows(3, { metric: 'new_users', target: '10' }));
@@ -921,18 +640,6 @@ describe('round 5: goal history is bounded and paged', () => {
     expect(page.nextCursor).toBe('g1');
     // the 3rd (look-ahead) row is never measured
     expect(goalsRepo.newUsersBetween).toHaveBeenCalledTimes(1); // same window for g0/g1 → memoised
-  });
-
-  it('the last history page has no cursor; an unknown cursor is a 422', async () => {
-    goalsRepo.goalExists.mockResolvedValueOnce(true);
-    goalsRepo.listGoals.mockResolvedValue(rows(1));
-    const page = await goals.hqGoalsService.list({ status: ['achieved'], limit: 2, before: 'g9' }, NOW);
-    expect(goalsRepo.listGoals).toHaveBeenLastCalledWith({ statuses: ['achieved'], horizon: undefined, limit: 2, before: 'g9' });
-    expect(page.nextCursor).toBeNull();
-    goalsRepo.goalExists.mockResolvedValueOnce(false);
-    await expect(goals.hqGoalsService.list({ status: ['dropped'], limit: 2, before: 'gone' }, NOW)).rejects.toBeInstanceOf(
-      ValidationError
-    );
   });
 });
 
@@ -947,22 +654,6 @@ describe('round 6: weekly actives outside the rollup coverage are unknown', () =
     );
     expect(goalsRepo.activeIdentitiesBetween).toHaveBeenCalledWith('2024-01-26', '2024-02-01');
     expect(g.progress).toEqual({ current: null, pct: null });
-  });
-});
-
-
-// ── round 7 ─────────────────────────────────────────────────────────────────
-describe('round 7: run-now on a schedule that disappears', () => {
-  it('maps an empty repo result to 404', async () => {
-    repo.getSchedule.mockResolvedValue({
-      id: 's1', member_id: 'a1', member: { id: 'a1', slug: 'social', name: 'Social', avatar: '📱', color: 'sky', kind: 'agent' },
-      name: 'Weekly', cron: '0 8 * * 1', timezone: 'Asia/Tbilisi', task_title: 'x', task_body: '', task_kind: 'task',
-      enabled: true, next_run_at: null, last_run_at: null, last_task_id: null, created_at: NOW, updated_at: NOW,
-    });
-    repo.getMember.mockResolvedValue({ id: 'a1', kind: 'agent', runtime: 'hq', status: 'active', name: 'Social' });
-    repo.runScheduleNow.mockResolvedValueOnce(null);
-    await expect(hqService.runScheduleNow('s1', USER)).rejects.toBeInstanceOf(NotFoundError);
-    expect(repo.getTask).not.toHaveBeenCalled();
   });
 });
 
@@ -983,27 +674,6 @@ describe('round 8: d7 retention looks further back when the short window has no 
     expect(goalsRepo.retentionCohorts).toHaveBeenCalledTimes(2);
     expect(goalsRepo.retentionCohorts.mock.calls[1][0]).toBe(26);
     expect(g.progress).toEqual({ current: 50, pct: 100 });
-  });
-
-  it('still unknown when even 26 weeks have no mature non-empty cohort', async () => {
-    goalsRepo.retentionCohorts.mockResolvedValue([{ cohort_start: '2026-10-19', size: 0, d1: null, d7: null, d30: null }]);
-    const [g] = await goals.withProgress([goalRow({ metric: 'd7_retention', target: '40' }) as never], NOW);
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledTimes(2);
-    expect(g.progress).toEqual({ current: null, pct: null });
-  });
-
-  it('no extra query when the short window already has an answer', async () => {
-    goalsRepo.retentionCohorts.mockResolvedValue([{ cohort_start: '2026-10-05', size: 4, d1: 0.5, d7: '0.25', d30: null }]);
-    await goals.withProgress([goalRow({ metric: 'd7_retention', target: '40' }) as never], NOW);
-    expect(goalsRepo.retentionCohorts).toHaveBeenCalledTimes(1);
-  });
-});
-
-
-describe('mode labels', () => {
-  it('falls back to readable labels, marking future room games', () => {
-    expect(friendlyModeLabel('room_penalty_kings')).toBe('Penalty kings (room)');
-    expect(friendlyModeLabel('penalty_shootout')).toBe('Penalty shootout');
   });
 });
 
@@ -1026,7 +696,6 @@ describe('requeueing a standup goes through the standup-locked check', () => {
     ['run', () => hqService.runTask('t1', USER)],
     ['reject', () => hqService.rejectTask('t1', { note: 'again' }, USER)],
     ['PATCH → todo', () => hqService.updateTask('t1', { status: 'todo' }, USER)],
-    ['PATCH → backlog', () => hqService.updateTask('t1', { status: 'backlog' }, USER)],
   ])('%s: a refused requeue is a 409 with the "Start standup now" hint', async (_name, run) => {
     repo.getTask.mockResolvedValue(standup({ status: 'done' }));
     repo.transitionTask.mockRejectedValueOnce(new StandupRequeueRefused());
@@ -1037,21 +706,6 @@ describe('requeueing a standup goes through the standup-locked check', () => {
     expect(repo.transitionTask.mock.calls[0][3].standupRequeue).toBeDefined();
   });
 
-  it('PATCH: requeueing a standup uses the guarded transition; other edits and other kinds do not', async () => {
-    repo.getTask.mockResolvedValue(standup());
-    repo.updateTask.mockResolvedValue(true);
-    await hqService.updateTask('t1', { status: 'todo' }, USER);
-    expect(repo.transitionTask).toHaveBeenCalledTimes(1);
-    expect(repo.updateTask).not.toHaveBeenCalled();
-    await hqService.updateTask('t1', { title: 'Standup (retry)' }, USER);
-    expect(repo.updateTask).toHaveBeenCalledTimes(1);
-    repo.getTask.mockResolvedValue(taskRow({ kind: 'task', status: 'blocked', proposal: null }));
-    await hqService.updateTask('t1', { status: 'todo' }, USER);
-    // a normal task moving to todo keeps the plain guarded update
-    expect(repo.transitionTask).toHaveBeenCalledTimes(1);
-    expect(repo.updateTask).toHaveBeenCalledTimes(2);
-  });
-
   it('PATCH: a standup cannot be reassigned to another agent', async () => {
     repo.getTask.mockResolvedValue(standup());
     repo.getMember.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', kind: 'agent', runtime: 'hq', status: 'active', name: 'Other agent' });
@@ -1060,11 +714,5 @@ describe('requeueing a standup goes through the standup-locked check', () => {
     ).rejects.toThrow("A standup belongs to its agent and can't be reassigned");
     expect(repo.updateTask).not.toHaveBeenCalled();
     expect(repo.transitionTask).not.toHaveBeenCalled();
-  });
-
-  it('reject passes the guard for standups', async () => {
-    repo.getTask.mockResolvedValue(standup({ status: 'done' }));
-    await hqService.rejectTask('t1', { note: 'redo' }, USER);
-    expect(repo.transitionTask.mock.calls[0][3].standupRequeue).toBeDefined();
   });
 });

@@ -1,4 +1,6 @@
-import { sql } from '../../db/index.js';
+import { sql, withStatementTimeout } from '../../db/index.js';
+import { logger } from '../../core/logger.js';
+import { addDays, tbilisiDay } from '../partner-stats/partner-days.js';
 
 /** All stats run in Asia/Tbilisi days — the convention every Quizball report uses. */
 const TZ = 'Asia/Tbilisi';
@@ -155,15 +157,15 @@ function gamesInRange(range: PlayRange) {
     UNION ALL
     -- Weekend League: wl_answers holds one row per participant per question, so
     -- count each game once — a game is (tournament_id, game_index) — and skip
-    -- test tournaments. A game is timed by its FIRST answer overall (a live game
+    -- test tournaments (ორშაბათობა show nights are test tournaments but real play). A game is timed by its FIRST answer overall (a live game
     -- lasts minutes, so scanning one extra day back finds it), then filtered by
     -- that time: a game crossing midnight counts on exactly one day, whatever
     -- window is asked for.
-    SELECT wg.at, 'weekend_league' FROM (
-      SELECT min(a.created_at) AS at
+    SELECT wg.at, wg.mode FROM (
+      SELECT min(a.created_at) AS at, CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END AS mode
       FROM wl_answers a
       JOIN real_users ru ON ru.id = a.user_id
-      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+      JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
       WHERE ${inRangeWidened('a.created_at', range)}
       GROUP BY a.tournament_id, a.game_index
     ) wg
@@ -232,7 +234,7 @@ const PLAY_IDENTITIES = (interval: string) => sql`
   UNION ALL
   SELECT 'u:' || a.user_id, a.created_at
   FROM wl_answers a JOIN real_users ru ON ru.id = a.user_id
-  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+  JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
   WHERE a.created_at > now() - ${interval}::interval
   UNION ALL
   SELECT 'u:' || dp.user_id, dm.started_at
@@ -248,6 +250,153 @@ const PLAY_IDENTITIES = (interval: string) => sql`
   WHERE rm.started_at > now() - ${interval}::interval
   ${dualRunIdentityUnions(interval)}
 `;
+
+// ── hq.games_days rollup ────────────────────────────────────────────────────
+// Counting games re-reads every play table (121k matches a month, each checked for a real player), so finished
+// days are counted once into hq.games_days and only the last days are recounted, at most once a minute — the same
+// pattern as hq.ensure_activity_days. The count is exactly gamesInRange's, so the numbers do not change.
+// The rollup never makes a reader fail: when it cannot be brought up to date (another replica holds the lock on a
+// window not covered yet, or an error), the reader gets the raw count as before.
+
+const GAMES_FRESH_MS = 60_000;
+// A covered rollup is still served while another replica refreshes it, or after a failed refresh, up to this age.
+const GAMES_STALE_MAX_MS = 15 * 60_000;
+const GAMES_STATEMENT_MS = 30_000;
+const GAMES_CHUNK_DAYS = 31;
+const GAMES_ROLLUP_MAX_DAYS = 400;
+// A day becomes final only once it is two days old and recounted after that, so late rows (a game recorded after
+// midnight under the day it started) are always caught; days after complete_through are recounted on every refresh.
+const GAMES_FINAL_LAG_DAYS = 2;
+// _v2 since the games query counts ორშაბათობა show games: a replica still running the old query during a deploy keeps
+// writing the old tables, which nothing reads, so it can never leave old counts here.
+const GAMES_LOCK = 'hq.games_days_v2';
+
+interface GamesRollupState { computed_from: string | null; complete_through: string | null; fresh: boolean; recent: boolean }
+type GamesRollup = 'ready' | 'stale' | 'unavailable';
+
+async function readGamesState(tx: typeof sql, lock = false): Promise<GamesRollupState> {
+  const fresh = `${GAMES_FRESH_MS} milliseconds`;
+  const recent = `${GAMES_STALE_MAX_MS} milliseconds`;
+  const [st] = lock
+    ? await tx<GamesRollupState[]>`
+        SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
+               refreshed_at > now() - ${recent}::interval AS recent
+          FROM hq.games_rollup_state_v2 WHERE id FOR UPDATE`
+    : await tx<GamesRollupState[]>`
+        SELECT computed_from::text, complete_through::text, refreshed_at > now() - ${fresh}::interval AS fresh,
+               refreshed_at > now() - ${recent}::interval AS recent
+          FROM hq.games_rollup_state_v2 WHERE id`;
+  return {
+    computed_from: st?.computed_from ?? null, complete_through: st?.complete_through ?? null,
+    fresh: st?.fresh === true, recent: st?.recent === true,
+  };
+}
+
+function gamesCovered(st: GamesRollupState, from: string, today: string): boolean {
+  return st.computed_from !== null && st.computed_from <= from
+    && st.complete_through !== null && st.complete_through >= addDays(today, -GAMES_FINAL_LAG_DAYS);
+}
+
+const minDay = (a: string, b: string) => (a < b ? a : b);
+const maxDay = (a: string, b: string) => (a > b ? a : b);
+
+/**
+ * One committed step towards covering [from, today]: catch up the newest days (in chunks when the rollup has been
+ * idle), then extend backwards in chunks, each in its own short transaction so a slow fill never loses finished work.
+ * Returns false when another replica holds the lock.
+ */
+async function gamesRollupStep(from: string, today: string): Promise<boolean> {
+  return withStatementTimeout(async (t) => {
+    const tx = t as unknown as typeof sql;
+    const [got] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext(${GAMES_LOCK})) AS ok`;
+    if (!got?.ok) return false;
+    const st = await readGamesState(tx, true);
+    if (gamesCovered(st, from, today) && st.fresh) return true;
+    const recount = async (a: string, b: string) => {
+      await tx`DELETE FROM hq.games_days_v2 WHERE day BETWEEN ${a}::date AND ${b}::date`;
+      await tx`
+        INSERT INTO hq.games_days_v2 (day, mode, games)
+        SELECT (at AT TIME ZONE ${TZ})::date, mode, count(*)::int
+          FROM (${gamesInRange({ from: a, to: b })}) games GROUP BY 1, 2`;
+    };
+    const finalThrough = addDays(today, -GAMES_FINAL_LAG_DAYS);
+    const chunkFloor = addDays(today, -(GAMES_CHUNK_DAYS - 1));
+    // complete_through and computed_from only ever move forward / backward respectively, so a slow run that started
+    // before midnight cannot undo a newer one.
+    const recountLatest = async (start: string) => {
+      await recount(start, today);
+      await tx`
+        UPDATE hq.games_rollup_state_v2
+           SET computed_from = LEAST(coalesce(computed_from, ${start}::date), ${start}::date),
+               complete_through = GREATEST(coalesce(complete_through, ${finalThrough}::date), ${finalThrough}::date),
+               refreshed_at = now()
+         WHERE id`;
+    };
+    if (st.computed_from === null) {
+      await recountLatest(maxDay(from, chunkFloor));
+    } else if (!gamesCovered(st, st.computed_from, today) || !st.fresh) {
+      const start = maxDay(st.complete_through === null ? finalThrough : addDays(st.complete_through, 1), st.computed_from);
+      if (start < chunkFloor) {
+        // Idle for weeks: catch up one chunk at a time, oldest first.
+        const end = addDays(start, GAMES_CHUNK_DAYS - 1);
+        await recount(start, end);
+        await tx`
+          UPDATE hq.games_rollup_state_v2
+             SET complete_through = GREATEST(coalesce(complete_through, ${end}::date), ${minDay(end, finalThrough)}::date)
+           WHERE id`;
+      } else {
+        await recountLatest(minDay(start, addDays(finalThrough, 1)));
+      }
+    } else {
+      const end = addDays(st.computed_from, -1);
+      const start = maxDay(from, addDays(st.computed_from, -GAMES_CHUNK_DAYS));
+      await recount(start, end);
+      await tx`UPDATE hq.games_rollup_state_v2 SET computed_from = LEAST(computed_from, ${start}::date) WHERE id`;
+    }
+    return true;
+  }, GAMES_STATEMENT_MS);
+}
+
+/** 'ready' = covered and fresh; 'stale' = covered, refreshed in the last 15 min, refresh not possible right now. */
+async function settleGamesDays(from: string, today: string): Promise<GamesRollup> {
+  const started = Date.now();
+  try {
+    for (let step = 0; step < Math.ceil(GAMES_ROLLUP_MAX_DAYS / GAMES_CHUNK_DAYS) * 2 + 2; step += 1) {
+      const st = await readGamesState(sql);
+      if (gamesCovered(st, from, today) && st.fresh) return 'ready';
+      if (!(await gamesRollupStep(from, today))) break;
+    }
+  } catch (err) {
+    logger.warn({ err, from }, 'hq.games_days refresh failed; reading what is there or the raw count');
+  } finally {
+    const ms = Date.now() - started;
+    if (ms > 5_000) logger.info({ ms, from }, 'hq.games_days refreshed');
+  }
+  // Decide on what is committed now, not on what was read before the last attempt.
+  const st = await readGamesState(sql).catch(() => null);
+  if (!st || !gamesCovered(st, from, today)) return 'unavailable';
+  return st.fresh ? 'ready' : st.recent ? 'stale' : 'unavailable';
+}
+
+const gamesPerDayRuns = new Map<string, Promise<GamesPerDayRow[]>>();
+
+async function readGamesPerDay(from: string, today: string): Promise<GamesPerDayRow[]> {
+  if (from >= addDays(today, -GAMES_ROLLUP_MAX_DAYS) && (await settleGamesDays(from, today)) !== 'unavailable') {
+    return sql<GamesPerDayRow[]>`
+      SELECT to_char(day, 'YYYY-MM-DD') AS day, mode, games
+        FROM hq.games_days_v2 WHERE day BETWEEN ${from}::date AND ${today}::date
+       ORDER BY 1, 2
+    `;
+  }
+  // The raw count, as before the rollup existed, bounded like the rollup's own statements.
+  return withStatementTimeout((t) => {
+    const tx = t as unknown as typeof sql;
+    return tx<GamesPerDayRow[]>`
+      SELECT to_char((at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day, mode, count(*)::int AS games
+      FROM (${gamesInRange({ from, to: today })}) games GROUP BY 1, 2 ORDER BY 1, 2
+    `;
+  }, GAMES_STATEMENT_MS * 2);
+}
 
 export const adminStatsRepo = {
   /** Registered + played-guest totals with 30d conversion, same definitions as the PostHog tiles. */
@@ -278,18 +427,20 @@ export const adminStatsRepo = {
           WHERE (at AT TIME ZONE ${TZ})::date = (now() AT TIME ZONE ${TZ})::date)::int AS dau,
         count(DISTINCT ident) FILTER (
           WHERE (at AT TIME ZONE ${TZ})::date > (now() AT TIME ZONE ${TZ})::date - 7)::int AS wau,
-        count(DISTINCT ident)::int AS mau
-      FROM (${PLAY_IDENTITIES('30 days')}) plays
+        count(DISTINCT ident) FILTER (
+          WHERE (at AT TIME ZONE ${TZ})::date > (now() AT TIME ZONE ${TZ})::date - 30)::int AS mau
+      FROM (${PLAY_IDENTITIES('31 days')}) plays
     `;
     return row;
   },
 
-  /** Distinct active identities per Tbilisi day, for the DAU trend chart. */
+  /** Distinct active identities per Tbilisi day, for the DAU trend chart: the last `days` Tbilisi days, today included. */
   async dauSeries(days: number): Promise<DayCountRow[]> {
     return sql<DayCountRow[]>`
       SELECT to_char((at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day,
              count(DISTINCT ident)::int AS count
-      FROM (${PLAY_IDENTITIES(`${days} days`)}) plays
+      FROM (${PLAY_IDENTITIES(`${days + 1} days`)}) plays
+      WHERE (at AT TIME ZONE ${TZ})::date > (now() AT TIME ZONE ${TZ})::date - ${days}::int
       GROUP BY 1 ORDER BY 1
     `;
   },
@@ -299,17 +450,25 @@ export const adminStatsRepo = {
       SELECT to_char((created_at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day, count(*)::int AS count
       FROM users
       WHERE NOT is_ai AND NOT is_seed AND NOT is_deleted AND NOT is_guest
-        AND created_at > now() - make_interval(days => ${days})
+        AND created_at >= (((now() AT TIME ZONE ${TZ})::date - ${days}::int + 1)::timestamp AT TIME ZONE ${TZ})
       GROUP BY 1 ORDER BY 1
     `;
   },
 
   /** Games played per Tbilisi day per mode. A match counts once however many humans sat in it. */
-  async gamesPerDay(days: number): Promise<GamesPerDayRow[]> {
-    return sql<GamesPerDayRow[]>`
-      SELECT to_char((at AT TIME ZONE ${TZ})::date, 'YYYY-MM-DD') AS day, mode, count(*)::int AS games
-      FROM (${gamesInRange({ days })}) games GROUP BY 1, 2 ORDER BY 1, 2
-    `;
+  /**
+   * Games per Tbilisi day and mode for today and the days-1 before it (whole days), from the hq.games_days rollup.
+   * Concurrent callers for the same window share one read.
+   */
+  gamesPerDay(days: number): Promise<GamesPerDayRow[]> {
+    const today = tbilisiDay(new Date());
+    const from = addDays(today, -(days - 1));
+    const key = `${from}:${today}`;
+    const running = gamesPerDayRuns.get(key);
+    if (running) return running;
+    const run = readGamesPerDay(from, today).finally(() => gamesPerDayRuns.delete(key));
+    gamesPerDayRuns.set(key, run);
+    return run;
   },
 
   /** Total games (same definition as gamesPerDay) between two Tbilisi dates, inclusive. */
@@ -388,6 +547,13 @@ export const adminPersonsRepo = {
     `;
   },
 
+  /** Bots and seed fillers have no journey: the person list never shows them, and neither does opening one by id. */
+  async isPerson(userId: string): Promise<boolean> {
+    const rows = await sql<{ ok: boolean }[]>`
+      SELECT true AS ok FROM users WHERE id = ${userId} AND NOT is_ai AND NOT is_seed`;
+    return rows.length > 0;
+  },
+
   /** A registered player's activity, newest first — the DB-truth "journey". */
   async registeredActivity(userId: string, limit: number): Promise<ActivityRow[]> {
     return sql<ActivityRow[]>`
@@ -427,12 +593,12 @@ export const adminPersonsRepo = {
         FROM guess_the_goal_sessions s WHERE s.user_id = ${userId}
         ${dailyRunTimeline('user_id', userId)}
         UNION ALL
-        -- Weekend League: one entry per game played (non-test tournaments), at its first answer.
-        SELECT min(a.created_at), 'weekend_league', jsonb_build_object(
+        -- Weekend League: one entry per game played (non-test tournaments and ორშაბათობა shows), at its first answer.
+        SELECT min(a.created_at), CASE WHEN bool_or(wt.is_test) THEN 'orshabatoba' ELSE 'weekend_league' END, jsonb_build_object(
           'tournament_id', a.tournament_id, 'game', a.game_index,
           'answers', count(*), 'correct', count(*) FILTER (WHERE a.correct), 'points', sum(a.points))
         FROM wl_answers a
-        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND NOT wt.is_test
+        JOIN wl_tournaments wt ON wt.id = a.tournament_id AND (NOT wt.is_test OR (wt.config->>'event_slug' = 'orshabatoba' AND wt.config ? 'event_date'))
         WHERE a.user_id = ${userId}
         GROUP BY a.tournament_id, a.game_index
         UNION ALL
@@ -447,7 +613,8 @@ export const adminPersonsRepo = {
         WHERE rs.user_id = ${userId} AND rs.admitted AND rm.started_at IS NOT NULL
         UNION ALL
         SELECT l.created_at, 'coins', jsonb_build_object(
-          'event', l.event_type, 'delta', l.coins_delta, 'reason', l.reason)
+          -- coins_delta is truncated to whole coins; the minor-unit delta keeps fractions (25.75).
+          'event', l.event_type, 'delta', coalesce(l.coins_delta_minor / 100.0, l.coins_delta), 'reason', l.reason)
         FROM store_transaction_logs l WHERE l.user_id = ${userId} AND l.outcome = 'success'
       ) activity
       ORDER BY at DESC
@@ -475,6 +642,16 @@ export const adminPersonsRepo = {
           'points', s.points, 'correct', s.guess_correct)
         FROM guess_the_goal_sessions s WHERE s.guest_id = ${guestId}
         ${dailyRunTimeline('guest_id', guestId)}
+        UNION ALL
+        -- Matches the guest played under a guest account (friend lobbies), kept after guest cleanup.
+        SELECT m.started_at, 'match', jsonb_build_object(
+          'mode', m.mode, 'variant', m.game_variant,
+          'placement', mp.placement, 'points', mp.total_points)
+        FROM match_players mp JOIN matches m ON m.id = mp.match_id
+        WHERE m.is_dev = false AND mp.user_id IN (
+          SELECT g.guest_user_id FROM guest_journeys g WHERE g.guest_id = ${guestId} AND g.guest_user_id IS NOT NULL
+          UNION SELECT ui.user_id FROM user_identities ui WHERE ui.provider = 'guest' AND ui.subject = ${guestId}::text
+          UNION SELECT ga.user_id FROM audience.guest_accounts ga WHERE ga.guest_id = ${guestId}::text)
       ) activity
       ORDER BY at DESC
       LIMIT ${limit}

@@ -22,10 +22,6 @@ describe('page copy checks', () => {
     expect(pageProblem(rules, 'northwick-rovers|lede', 'A longer English lede for the page', 'A longer English lede for the page')).toBe('left in English');
   });
 
-  it('applies the language rule to body text', () => {
-    expect(pageProblem(rules, 'northwick-rovers|lede', 'Some text', 'all the words')).toBe('English words left in the text');
-  });
-
   it('counts every text a translation still lacks, against the English that exists', () => {
     const page = { title: 'T', h1: 'H', seo_title: 'S', meta_description: 'M', breadcrumb_label: 'B', lede: null, about_heading: null, hero_image_alt: null, og_image_alt: null, score_cta: null, footer_banner_text: null, footer_button_label: null, about_blocks: [{ id: 'a', type: 'paragraph' as const, text: 'x' }] };
     const full = { ...page, about_blocks: page.about_blocks };

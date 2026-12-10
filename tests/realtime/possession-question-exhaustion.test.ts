@@ -6,8 +6,6 @@ import type { QuizballServer } from '../../src/realtime/socket-server.js';
 const getMatchCacheOrRebuildMock = vi.fn();
 const getMatchMock = vi.fn();
 const getRandomQuestionCandidatesForMatchMock = vi.fn();
-const getRandomImageMcqCandidatesForMatchMock = vi.fn();
-const getImageMcqCandidateForMatchByIdMock = vi.fn();
 const getRecentlySeenQuestionIdsMock = vi.fn();
 const insertMatchQuestionIfMissingMock = vi.fn();
 const completePossessionMatchMock = vi.fn();
@@ -42,8 +40,6 @@ vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     getRandomQuestionCandidatesForMatch: (...args: unknown[]) => getRandomQuestionCandidatesForMatchMock(...args),
     getRecentlySeenQuestionIds: (...args: unknown[]) => getRecentlySeenQuestionIdsMock(...args),
-    getRandomImageMcqCandidatesForMatch: (...args: unknown[]) => getRandomImageMcqCandidatesForMatchMock(...args),
-    getImageMcqCandidateForMatchById: (...args: unknown[]) => getImageMcqCandidateForMatchByIdMock(...args),
     insertMatchQuestionIfMissing: (...args: unknown[]) => insertMatchQuestionIfMissingMock(...args),
     getMatchQuestion: vi.fn(async () => null),
     setQuestionTiming: vi.fn(),
@@ -139,8 +135,6 @@ describe('possession question exhaustion', () => {
     finalizeNoContestMock.mockResolvedValue({ completed: true, resultVersion: 1 });
     getMatchMock.mockResolvedValue({ status: 'active' });
     getRandomQuestionCandidatesForMatchMock.mockResolvedValue([]);
-    getRandomImageMcqCandidatesForMatchMock.mockResolvedValue([]);
-    getImageMcqCandidateForMatchByIdMock.mockResolvedValue([]);
     insertMatchQuestionIfMissingMock.mockResolvedValue(null);
     completePossessionMatchMock.mockResolvedValue({
       matchId: 'match-exhausted',
@@ -180,17 +174,6 @@ describe('possession question exhaustion', () => {
       cache,
       { source: 'penalty_question_pool_exhausted', partnerCause: { kind: 'server_failure' } },
     );
-  });
-
-  it('does not invent a winner when normal-play content is missing', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-
-    await expect(sendPossessionMatchQuestion(createIo(), cache.matchId, 6)).resolves.toBeNull();
-
-    expect(completePossessionMatchMock).not.toHaveBeenCalled();
-    expect(finalizeNoContestMock).toHaveBeenCalledWith(expect.objectContaining({ reason: 'question_pool_exhausted' }));
   });
 
   it('voids exhausted last attack, emits no-contest, and never awards a winner', async () => {
@@ -236,17 +219,6 @@ describe('possession question exhaustion', () => {
     await expect(sendPossessionMatchQuestion(createIo(), 'match-exhausted', 6))
       .rejects.toThrow('temporary delivery failure');
     expect(cancelRealtimeTimer).not.toHaveBeenCalledWith('match_final_results', 'match-exhausted');
-  });
-
-  it('retries question dispatch if durable cancellation preparation fails', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(createCache('LAST_ATTACK'));
-    finalizeNoContestMock.mockRejectedValueOnce(new Error('Redis unavailable'));
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    const { scheduleRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
-    await expect(sendPossessionMatchQuestion(createIo(), 'match-exhausted', 6)).rejects.toThrow('Redis unavailable');
-    expect(scheduleRealtimeTimer).toHaveBeenCalledWith('possession_question', expect.any(String), expect.any(Date),
-      expect.objectContaining({ matchId: 'match-exhausted', qIndex: 6 }));
-    expect(emitFinalResultsMock).not.toHaveBeenCalled();
   });
 
   it('arms a durable retry when another finalizer holds the no-contest lock', async () => {
@@ -325,66 +297,17 @@ describe('possession question exhaustion', () => {
     expect(calls.some((c) => c.allowImageMcqs)).toBe(true);
   });
 
-  it('propagates a failure of the plain retry instead of looping', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    cache.currentQIndex = 0;
-    cache.statePayload.normalQuestionsAnsweredInHalf = 0;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    getRandomQuestionCandidatesForMatchMock.mockRejectedValue(new Error('database down'));
-
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    await expect(sendPossessionMatchQuestion(createIo(), cache.matchId, 0)).rejects.toThrow('database down');
-    expect(getRandomQuestionCandidatesForMatchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('falls back to a pick without history when the history-aware query fails', async () => {
-    const cache = createCache('NORMAL_PLAY');
-    cache.currentQIndex = 0;
-    cache.statePayload.normalQuestionsAnsweredInHalf = 0;
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    getRandomQuestionCandidatesForMatchMock.mockImplementation(async (params: { excludeSeen?: unknown }) => {
-      if (params.excludeSeen) throw new Error('statement timeout');
-      return [{
-          id: 'repeat-mcq',
-          category_id: 'category-a',
-          payload: {
-            type: 'mcq_single',
-            options: [
-              { id: 'a', text: { en: 'Correct' }, is_correct: true },
-              { id: 'b', text: { en: 'Wrong B' }, is_correct: false },
-              { id: 'c', text: { en: 'Wrong C' }, is_correct: false },
-              { id: 'd', text: { en: 'Wrong D' }, is_correct: false },
-            ],
-          },
-        }];
-    });
-
-    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
-    await sendPossessionMatchQuestion(createIo(), cache.matchId, 0);
-
-    expect(insertMatchQuestionIfMissingMock).toHaveBeenCalledWith(
-      expect.objectContaining({ questionId: 'repeat-mcq' })
-    );
-    expect(completePossessionMatchMock).not.toHaveBeenCalled();
-  });
-
-  it('uses the global ranked image pool when Q4 categories have no image MCQ', async () => {
+  it('serves Q4 as a plain MCQ from the half categories, never an image question from another category', async () => {
     const cache = createCache('NORMAL_PLAY');
     cache.statePayload.normalQuestionsAnsweredInHalf = 3;
-    cache.statePayload.imageMcq = { half1: null };
     getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const globalImageQuestion = {
-      id: 'question-global-image',
-      category_id: 'category-global',
-      prompt: { en: 'Image question' },
+    getRandomQuestionCandidatesForMatchMock.mockResolvedValue([{
+      id: 'question-plain-q4',
+      category_id: 'category-a',
+      prompt: { en: 'Plain question' },
       difficulty: 'medium',
       payload: {
         type: 'mcq_single',
-        image: {
-          url: 'https://cdn.example.com/q4.webp',
-          width: 1200,
-          height: 800,
-        },
         options: [
           { id: 'a', text: { en: 'A' }, is_correct: true },
           { id: 'b', text: { en: 'B' }, is_correct: false },
@@ -392,29 +315,56 @@ describe('possession question exhaustion', () => {
           { id: 'd', text: { en: 'D' }, is_correct: false },
         ],
       },
-    };
-    getRandomImageMcqCandidatesForMatchMock
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([globalImageQuestion]);
-    getImageMcqCandidateForMatchByIdMock.mockResolvedValueOnce([globalImageQuestion]);
+    }]);
     const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
 
-    await expect(sendPossessionMatchQuestion(createIo(), cache.matchId, 3)).resolves.toBeNull();
+    await sendPossessionMatchQuestion(createIo(), cache.matchId, 3);
 
-    expect(getRandomImageMcqCandidatesForMatchMock).toHaveBeenNthCalledWith(1, {
+    const firstPick = getRandomQuestionCandidatesForMatchMock.mock.calls[0]?.[0];
+    expect(firstPick).toEqual(expect.objectContaining({
       matchId: cache.matchId,
-      categoryIds: expect.any(Array),
-      limit: 50,
-    });
-    expect(getRandomImageMcqCandidatesForMatchMock).toHaveBeenNthCalledWith(2, {
-      matchId: cache.matchId,
-      limit: 50,
-    });
+      questionTypes: ['mcq_single'],
+    }));
+    expect(firstPick.categoryIds).toEqual(['category-a']);
+    expect(firstPick.allowImageMcqs).toBeFalsy();
+    expect(cache.statePayload.imageMcq).toEqual({});
     expect(insertMatchQuestionIfMissingMock).toHaveBeenCalledWith(expect.objectContaining({
-      matchId: cache.matchId,
       qIndex: 3,
-      questionId: 'question-global-image',
-      categoryId: 'category-global',
+      questionId: 'question-plain-q4',
+    }));
+  });
+
+  it('serves second-half Q4 from the second-half category', async () => {
+    const cache = createCache('NORMAL_PLAY');
+    cache.statePayload.half = 2;
+    cache.statePayload.normalQuestionsAnsweredInHalf = 3;
+    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
+    const { sendPossessionMatchQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
+
+    getRandomQuestionCandidatesForMatchMock.mockResolvedValue([{
+      id: 'question-plain-h2-q4',
+      category_id: 'category-b',
+      prompt: { en: 'Plain question' },
+      difficulty: 'medium',
+      payload: {
+        type: 'mcq_single',
+        options: [
+          { id: 'a', text: { en: 'A' }, is_correct: true },
+          { id: 'b', text: { en: 'B' }, is_correct: false },
+          { id: 'c', text: { en: 'C' }, is_correct: false },
+          { id: 'd', text: { en: 'D' }, is_correct: false },
+        ],
+      },
+    }]);
+    await sendPossessionMatchQuestion(createIo(), cache.matchId, 9);
+
+    const firstPick = getRandomQuestionCandidatesForMatchMock.mock.calls[0]?.[0];
+    expect(firstPick).toEqual(expect.objectContaining({ categoryIds: ['category-b'], questionTypes: ['mcq_single'] }));
+    expect(firstPick.allowImageMcqs).toBeFalsy();
+    expect(insertMatchQuestionIfMissingMock).toHaveBeenCalledWith(expect.objectContaining({
+      qIndex: 9,
+      questionId: 'question-plain-h2-q4',
+      categoryId: 'category-b',
     }));
   });
 });

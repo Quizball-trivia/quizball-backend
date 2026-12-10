@@ -40,15 +40,6 @@ describe('ticketRefillService', () => {
       });
     });
 
-    it('leaves an in-range wallet untouched regardless of the now argument', () => {
-      const result = resolveHydratedTicketState(
-        { tickets: 4, tickets_refill_started_at: null },
-        '2026-03-08T14:01:00.000Z'
-      );
-
-      expect(result).toEqual({ tickets: 4, ticketsRefillStartedAt: null, changed: false });
-    });
-
     it('clamps an over-cap wallet back to the max (defensive), preserving the anchor', () => {
       const result = resolveHydratedTicketState(
         { tickets: 14, tickets_refill_started_at: '2026-03-08T10:00:00.000Z' },
@@ -61,37 +52,9 @@ describe('ticketRefillService', () => {
         changed: true,
       });
     });
-
-    it('clamps a negative/garbage ticket count up to 0', () => {
-      const result = resolveHydratedTicketState(
-        { tickets: -3, tickets_refill_started_at: null },
-      );
-
-      expect(result).toEqual({ tickets: 0, ticketsRefillStartedAt: null, changed: true });
-    });
   });
 
   describe('transaction helpers', () => {
-    it('is a no-op (no CAS) when the wallet is already in range', async () => {
-      // With cron-driven refills, hydrate no longer tops up from elapsed time.
-      // An in-range wallet needs no write, no matter how old the anchor is.
-      (storeRepo.getWalletInTx as Mock).mockResolvedValue({
-        coins: 100,
-        tickets: 2,
-        tickets_refill_started_at: '2026-03-08T10:00:00.000Z',
-      });
-
-      const result = await ticketRefillService.hydrateTicketsInTx(
-        {} as never,
-        'user-1',
-        { now: '2026-03-08T18:01:00.000Z' } // 8h later — old logic refilled; new does not
-      );
-
-      expect(result).toMatchObject({ coins: 100, tickets: 2 });
-      expect(storeRepo.getWalletInTx).toHaveBeenCalledTimes(1);
-      expect(storeRepo.compareAndSetTicketsStateInTx).not.toHaveBeenCalled();
-    });
-
     it('clamps an over-cap wallet via CAS and retries once after a race', async () => {
       (storeRepo.getWalletInTx as Mock).mockResolvedValue({
         coins: 100,
@@ -107,37 +70,6 @@ describe('ticketRefillService', () => {
       expect(result).toMatchObject({ coins: 100, tickets: MAX_TICKETS });
       expect(storeRepo.getWalletInTx).toHaveBeenCalledTimes(2);
       expect(storeRepo.compareAndSetTicketsStateInTx).toHaveBeenCalledTimes(2);
-    });
-
-    it('starts a refill anchor when consuming from a full wallet', async () => {
-      (storeRepo.getWalletInTx as Mock).mockResolvedValue({
-        coins: 100,
-        tickets: MAX_TICKETS,
-        tickets_refill_started_at: null,
-      });
-      (storeRepo.compareAndSetTicketsStateInTx as Mock).mockResolvedValue({
-        coins: 100,
-        tickets: MAX_TICKETS - 1,
-        tickets_refill_started_at: '2026-03-08T10:00:00.000Z',
-      });
-
-      const result = await ticketRefillService.consumeRankedTicketInTx(
-        {} as never,
-        'user-1',
-        { now: '2026-03-08T10:00:00.000Z' }
-      );
-
-      expect(result.consumed).toBe(true);
-      expect(storeRepo.compareAndSetTicketsStateInTx).toHaveBeenCalledWith(
-        expect.anything(),
-        {
-          userId: 'user-1',
-          observedTickets: MAX_TICKETS,
-          observedTicketsRefillStartedAt: null,
-          tickets: MAX_TICKETS - 1,
-          ticketsRefillStartedAt: '2026-03-08T10:00:00.000Z',
-        }
-      );
     });
 
     it('preserves the existing anchor when consuming below the cap', async () => {

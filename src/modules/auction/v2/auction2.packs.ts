@@ -1,0 +1,281 @@
+import { POSITION_GROUPS } from '../auction.constants.js';
+import type { AuctionFootballer, PositionGroup } from '../auction.types.js';
+import { AUCTION2_MIN_PLAYER_COST } from './auction2.constants.js';
+import { positionInLine, type Auction2Position } from './auction2.positions.js';
+import type { Auction2CardPool } from './auction2.types.js';
+
+/**
+ * Packs: a hand-built list of footballers, one pack per match. A pack only
+ * decides who is in; the rating belongs to the player and is the same in
+ * every pack. The pack picks which of his two ratings its cards use. Pure.
+ */
+
+/**
+ * 'prime' = everyone at his best sustained level; 'today' = everyone as he is now.
+ * 'mixed' = a retired player at his prime; a player still playing as he is now, and
+ * when he is clearly past his best he has a second card, at his prime. One match
+ * sees one of the two.
+ */
+export type Auction2RatingBasis = 'prime' | 'today' | 'mixed';
+/** Which of a footballer's two ratings one card shows. On every lot and squad card. */
+export type Auction2CardVersion = 'prime' | 'today';
+/** How far below his prime a player still playing must be to get a prime card of his own. */
+export const AUCTION2_PRIME_CARD_GAP = 3;
+export type Auction2PackStatus = 'draft' | 'active' | 'archived';
+
+export interface Auction2Pack {
+  id: string;
+  slug: string;
+  title: Record<string, string>;
+  ratingBasis: Auction2RatingBasis;
+  status: Auction2PackStatus;
+  inRankedRotation: boolean;
+  sortOrder: number;
+}
+
+/** One footballer of a pack as the repo returns him. */
+export interface Auction2PackCardRow {
+  footballPlayerId: string;
+  name: string;
+  imageUrl: string | null;
+  nationality: string | null;
+  currentClub: string | null;
+  /** The pack's override when set, else the player's own position; null when neither exists. */
+  positionGroup: PositionGroup | null;
+  primeRating: number | null;
+  todayRating: number | null;
+  /** False when his card as he is today does not belong in this pack. */
+  todayCard: boolean;
+  /** The exact position he is known for and others he also plays, when on file. */
+  position?: Auction2Position | null;
+  altPositions?: readonly Auction2Position[];
+}
+
+type RatedRow = Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'> & Partial<Pick<Auction2PackCardRow, 'todayCard'>>;
+
+/** The cards a footballer has in a pack, current form first. Only a player still playing has a rating for today. */
+export function packCardsOf(row: RatedRow, basis: Auction2RatingBasis): { version: Auction2CardVersion; rating: number }[] {
+  const prime = row.primeRating === null ? null : { version: 'prime' as const, rating: row.primeRating };
+  const today = row.todayRating === null ? null : { version: 'today' as const, rating: row.todayRating };
+  if (basis === 'prime') return prime ? [prime] : [];
+  if (basis === 'today') return today ? [today] : [];
+  // His card as he is today belongs only where he plays today (not in a Champions League pack from another continent).
+  const current = today && row.todayCard !== false ? today : null;
+  if (!current) return prime ? [prime] : [];
+  if (prime && prime.rating - current.rating >= AUCTION2_PRIME_CARD_GAP) return [current, prime];
+  return [current];
+}
+
+/** The rating a pack plays a footballer at when nothing chooses between his cards, or null when he has none (and so cannot be drawn). */
+export function packRatingOf(row: RatedRow, basis: Auction2RatingBasis): number | null {
+  return packCardsOf(row, basis)[0]?.rating ?? null;
+}
+
+/** A stable unsigned 32-bit draw from text: FNV-1a, then mixed so texts that differ only in their last characters do not land together. */
+function seededHash(text: string): number {
+  let hash = 2166136261;
+  for (const char of text) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b);
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35);
+  hash ^= hash >>> 16;
+  return hash >>> 0;
+}
+
+/**
+ * Chooses between a player's two cards for one match: the same answer every time
+ * the match asks, so the pool can be rebuilt between lots.
+ */
+export function primeCardPicker(matchId: string): (footballPlayerId: string) => boolean {
+  return (footballPlayerId) => (seededHash(`${matchId}|${footballPlayerId}`) & 1) === 1;
+}
+
+/** Why a footballer of a pack cannot be dealt. The pack's editor sees these; the match never sees the card. */
+export const AUCTION2_CARD_PROBLEMS = ['no_rating', 'no_line', 'no_photo', 'no_position', 'position_off_line'] as const;
+export type Auction2CardProblem = (typeof AUCTION2_CARD_PROBLEMS)[number];
+
+/**
+ * What a card still needs before it can be put up. A card is a face and a
+ * place on the pitch: without a picture we are free to show, or without the
+ * exact position he plays (in the line he is filed in), he stays out of every match.
+ */
+export function packCardProblems(
+  row: RatedRow & Pick<Auction2PackCardRow, 'positionGroup' | 'imageUrl' | 'position'>,
+  basis: Auction2RatingBasis
+): Auction2CardProblem[] {
+  const problems: Auction2CardProblem[] = [];
+  if (packCardsOf(row, basis).length === 0) problems.push('no_rating');
+  const line = row.positionGroup !== null && POSITION_GROUPS.includes(row.positionGroup) ? row.positionGroup : null;
+  if (!line) problems.push('no_line');
+  if (!row.imageUrl) problems.push('no_photo');
+  if (!row.position) problems.push('no_position');
+  else if (line && !positionInLine(row.position, line)) problems.push('position_off_line');
+  return problems;
+}
+
+export function buildPackPool(
+  rows: readonly Auction2PackCardRow[],
+  basis: Auction2RatingBasis,
+  /** For a player with two cards: true plays his prime one. Without it, his current one. */
+  prefersPrime: (footballPlayerId: string) => boolean = () => false
+): Auction2CardPool {
+  const pool: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (packCardProblems(row, basis).length > 0) continue;
+    const cards = packCardsOf(row, basis);
+    const card = cards.length > 1 && prefersPrime(row.footballPlayerId) ? cards[1] : cards[0];
+    const line = row.positionGroup!;
+    if (seen.has(row.footballPlayerId)) continue;
+    seen.add(row.footballPlayerId);
+    pool[line].push({
+      id: row.footballPlayerId,
+      name: row.name,
+      positionGroup: line,
+      rating: card.rating,
+      trueValue: 0,
+      startingPrice: AUCTION2_MIN_PLAYER_COST,
+      imageUrl: row.imageUrl,
+      // A prime card is the player at his peak: today's club would be the wrong one to show.
+      currentClub: card.version === 'today' ? row.currentClub : null,
+      nationality: row.nationality,
+      league: null,
+      version: card.version,
+      position: row.position ?? null,
+      altPositions: row.altPositions ?? [],
+    });
+  }
+  return pool;
+}
+
+/**
+ * The least a pack must hold to be played: four squads in the most demanding
+ * formation at each position, with room left to pass on players.
+ */
+export const AUCTION2_PACK_MINIMUM: Record<PositionGroup, number> = { GK: 8, DEF: 28, MID: 28, FWD: 20 };
+
+export type Auction2PackCounts = Record<PositionGroup, number>;
+
+export function packCounts(pool: Auction2CardPool): Auction2PackCounts {
+  return { GK: pool.GK?.length ?? 0, DEF: pool.DEF?.length ?? 0, MID: pool.MID?.length ?? 0, FWD: pool.FWD?.length ?? 0 };
+}
+
+/** Positions where the pack is too thin for a match; empty means playable. */
+export function packShortfall(pool: Auction2CardPool): Partial<Auction2PackCounts> {
+  const counts = packCounts(pool);
+  const short: Partial<Auction2PackCounts> = {};
+  for (const position of POSITION_GROUPS) {
+    if (counts[position] < AUCTION2_PACK_MINIMUM[position]) short[position] = AUCTION2_PACK_MINIMUM[position] - counts[position];
+  }
+  return short;
+}
+
+export function isPackPlayable(pool: Auction2CardPool): boolean {
+  return Object.keys(packShortfall(pool)).length === 0;
+}
+
+export const AUCTION2_PACK_TIERS = ['elite', 'good', 'normal', 'weak'] as const;
+export type Auction2PackTier = (typeof AUCTION2_PACK_TIERS)[number];
+
+/** Share of a pack in each tier, best first: about 20 / 40 / 55 / 35 of 150 cards. */
+const TIER_SHARE: Record<Auction2PackTier, number> = { elite: 0.13, good: 0.27, normal: 0.37, weak: 0.23 };
+
+/**
+ * Tiers are relative to the pack: in a pack of famous players nobody is bad in
+ * absolute terms, so "weak" means the weakest names of THIS pack. Ranked
+ * within each position, so every position has its own stars and fillers.
+ */
+export function packTiers(pool: Auction2CardPool): Map<string, Auction2PackTier> {
+  const tiers = new Map<string, Auction2PackTier>();
+  for (const position of POSITION_GROUPS) {
+    const cards = [...(pool[position] ?? [])].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || a.id.localeCompare(b.id));
+    let from = 0;
+    let share = 0;
+    for (const tier of AUCTION2_PACK_TIERS) {
+      share += TIER_SHARE[tier];
+      const to = tier === 'weak' ? cards.length : Math.round(cards.length * share);
+      for (const card of cards.slice(from, to)) tiers.set(card.id, tier);
+      from = Math.max(from, to);
+    }
+  }
+  return tiers;
+}
+
+/**
+ * The match deck: the cards of a pack one match can put up. A pack is a few
+ * hundred names; a match sells 44 of them. Drawn blind from the whole pack, a
+ * match is as rich as the pack happens to be. So a match is dealt a deck of a
+ * fixed shape instead: a few superstars, more stars, and mostly good and squad
+ * players, at every position. What is scarce is then the same in every match
+ * and in every pack, and a pack can grow without watering its stars down.
+ *
+ * The bands are absolute ratings (one scale for every player in every pack);
+ * the shares are what the 44 cards sold should hold: 4 superstars, 8 stars,
+ * 14 good players, 18 squad players.
+ */
+export const AUCTION2_DECK_BANDS = [
+  { band: 'superstar', from: 93, share: 4 / 44 },
+  { band: 'star', from: 89, share: 8 / 44 },
+  { band: 'good', from: 84, share: 14 / 44 },
+  { band: 'squad', from: 0, share: 18 / 44 },
+] as const;
+export type Auction2DeckBand = (typeof AUCTION2_DECK_BANDS)[number]['band'];
+
+/**
+ * Cards dealt per position: the most four squads can need (4 keepers, 16
+ * defenders, 20 midfielders, 12 forwards) and about a quarter more, so the
+ * table can pass on a player and the last buyer still has someone to sign.
+ */
+export const AUCTION2_DECK_SIZE: Record<PositionGroup, number> = { GK: 6, DEF: 20, MID: 24, FWD: 15 };
+
+export function deckBandOf(rating: number | null | undefined): Auction2DeckBand {
+  return AUCTION2_DECK_BANDS.find((entry) => (rating ?? 0) >= entry.from)!.band;
+}
+
+/** How many cards of each band a deck of this size holds: the shares, rounded so they add up (largest remainder first). */
+export function deckQuota(size: number): Record<Auction2DeckBand, number> {
+  const exact = AUCTION2_DECK_BANDS.map((entry) => ({ band: entry.band, want: size * entry.share }));
+  const quota = Object.fromEntries(exact.map((entry) => [entry.band, Math.floor(entry.want)])) as Record<Auction2DeckBand, number>;
+  let left = size - exact.reduce((sum, entry) => sum + Math.floor(entry.want), 0);
+  for (const entry of [...exact].sort((a, b) => (b.want % 1) - (a.want % 1))) {
+    if (left <= 0) break;
+    quota[entry.band]++;
+    left--;
+  }
+  return quota;
+}
+
+/**
+ * Deals one match's deck from its pool. The same match always gets the same
+ * deck, so the pool can be rebuilt between lots. A band the pack is short of
+ * at a position is made up from the band below, and only when there is
+ * nothing below from the cards above.
+ */
+export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction2CardPool {
+  const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  for (const position of POSITION_GROUPS) {
+    // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
+    const cards = [...(pool[position] ?? [])]
+      .map((card) => ({ card, draw: seededHash(`${matchId}|deck|${card.id}`) }))
+      .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
+      .map((entry) => entry.card);
+    const size = Math.min(AUCTION2_DECK_SIZE[position], cards.length);
+    const quota = deckQuota(size);
+    const dealt = new Set<AuctionFootballer>();
+    let owed = 0;
+    for (const { band } of AUCTION2_DECK_BANDS) {
+      const want = quota[band] + owed;
+      const taken = cards.filter((card) => deckBandOf(card.rating) === band).slice(0, want);
+      for (const card of taken) dealt.add(card);
+      owed = want - taken.length;
+    }
+    // Still short: the pack has too few lower cards here. The best of what is left would tilt the match, so it is the draw that decides.
+    for (const card of cards) {
+      if (dealt.size >= size) break;
+      dealt.add(card);
+    }
+    deck[position] = cards.filter((card) => dealt.has(card));
+  }
+  return { ...pool, ...deck };
+}

@@ -36,7 +36,7 @@ export async function runMigrations({ directory = MIGRATIONS_DIR, env = process.
   const assertIndexes = async () => {
     const invalid = await query(`SELECT n.nspname AS schema, c.relname AS name
       FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ('public','agents') AND (NOT i.indisvalid OR NOT i.indisready)`);
+      WHERE n.nspname IN ('public','agents','analytics','hq','audience') AND (NOT i.indisvalid OR NOT i.indisready)`);
     if (invalid.length) throw new Error(`Invalid indexes require reviewed repair before retry: ${invalid.map(x => `${x.schema}.${x.name}`).join(', ')}`);
   };
   try {

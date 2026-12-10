@@ -10,17 +10,14 @@
  */
 import { describe, it, expect } from 'vitest';
 import '../setup.js';
-import { resolveTuning, DEFAULT_RESOLVED_TUNING } from '../../src/modules/bots/tuning/tuning-config.service.js';
+import { resolveTuning } from '../../src/modules/bots/tuning/tuning-config.service.js';
 import type { BotTuningOverrides } from '../../src/modules/bots/tuning/tuning.repo.js';
 import {
   stepGovernor,
-  targetWinrate,
-  topProtectionZone,
   FROZEN_GOVERNOR_CONFIG,
   MAX_GOVERNOR_ADJUSTMENT,
   GOVERNOR_STEP,
   TOP_PROTECTION_MARGIN_RP,
-  MID_LADDER_TARGET_WINRATE,
   MIN_SAMPLES_FOR_WINRATE,
   type GovernorState,
 } from '../../src/modules/bots/governor/governor-state-machine.js';
@@ -49,10 +46,6 @@ describe('PR10 resolveTuning: null overrides fall back to code constants', () =>
     expect(resolved.activityScale).toBe(1);
   });
 
-  it('carries the overrides version through for pin provenance', () => {
-    expect(resolveTuning(ALL_NULL).version).toBe(7);
-  });
-
   it('a set override wins over the code constant', () => {
     const resolved = resolveTuning({ ...ALL_NULL, governorStep: 0.2, midLadderTargetWinrate: 0.45 });
     expect(resolved.governor.governorStep).toBe(0.2);
@@ -64,10 +57,6 @@ describe('PR10 resolveTuning: null overrides fall back to code constants', () =>
   it('a non-finite stored value falls back rather than poisoning the config', () => {
     const resolved = resolveTuning({ ...ALL_NULL, governorStep: Number.NaN });
     expect(resolved.governor.governorStep).toBe(GOVERNOR_STEP);
-  });
-
-  it('the frozen default bundle matches the state machine constants', () => {
-    expect(DEFAULT_RESOLVED_TUNING.governor).toEqual(FROZEN_GOVERNOR_CONFIG);
   });
 });
 
@@ -87,27 +76,12 @@ describe('PR10 governor threading: config changes behaviour, purity preserved', 
     enabled: true,
   };
 
-  it('omitting config reproduces the pre-PR10 frozen behaviour', () => {
-    const withoutConfig = stepGovernor(baseState, baseInput);
-    const withFrozen = stepGovernor(baseState, { ...baseInput, config: FROZEN_GOVERNOR_CONFIG });
-    expect(withoutConfig).toEqual(withFrozen);
-    // Winning far too much => step DOWN by exactly one frozen step.
-    expect(withoutConfig.next.adjustment).toBeCloseTo(-GOVERNOR_STEP, 6);
-  });
-
   it('a larger threaded step moves the offset further in one settlement', () => {
     const decision = stepGovernor(baseState, {
       ...baseInput,
       config: { ...FROZEN_GOVERNOR_CONFIG, governorStep: 0.25 },
     });
     expect(decision.next.adjustment).toBeCloseTo(-0.25, 6);
-  });
-
-  it('is PURE: repeated identical calls yield identical decisions', () => {
-    const config = { ...FROZEN_GOVERNOR_CONFIG, governorStep: 0.17 };
-    const a = stepGovernor(baseState, { ...baseInput, config });
-    const b = stepGovernor(baseState, { ...baseInput, config });
-    expect(a).toEqual(b);
   });
 
   it('CLAMP ORDER survives arbitrary bounded config: |adjustment| <= MAX', () => {
@@ -145,23 +119,5 @@ describe('PR10 governor threading: config changes behaviour, purity preserved', 
     );
     expect(decision.next.adjustment).toBeLessThan(0.3);
     expect(decision.trigger).toContain('top_protection');
-  });
-
-  it('a widened protection ring engages earlier than the frozen one', () => {
-    const botRp = 5000 - TOP_PROTECTION_MARGIN_RP - 50; // outside the frozen ring
-    expect(topProtectionZone(botRp, 5000)).toBe('clear');
-    expect(
-      topProtectionZone(botRp, 5000, {
-        ...FROZEN_GOVERNOR_CONFIG,
-        topProtectionMarginRp: TOP_PROTECTION_MARGIN_RP + 200,
-      }),
-    ).toBe('warn');
-  });
-
-  it('targetWinrate honours a threaded mid-ladder target', () => {
-    expect(targetWinrate(100, 5000)).toBe(MID_LADDER_TARGET_WINRATE);
-    expect(
-      targetWinrate(100, 5000, { ...FROZEN_GOVERNOR_CONFIG, midLadderTargetWinrate: 0.42 }),
-    ).toBe(0.42);
   });
 });

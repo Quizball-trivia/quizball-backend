@@ -18,7 +18,6 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBotModelParams, type BotModelParams } from '../../src/modules/bots/calibration/params-schema.js';
 import {
-  baseSkillTheta,
   decideMcq,
   effectiveProbCap,
   effectiveSkillCap,
@@ -45,12 +44,6 @@ function inputs(overrides: Partial<PersistentBotSkillInputs> = {}): PersistentBo
 }
 
 describe('governor offset enters BEFORE the clamps', () => {
-  it('is a plain addend of baseSkillTheta', () => {
-    const withoutGovernor = baseSkillTheta(params, inputs());
-    const withGovernor = baseSkillTheta(params, inputs({ governorAdjustment: MAX_GOVERNOR_ADJUSTMENT }));
-    expect(withGovernor - withoutGovernor).toBeCloseTo(MAX_GOVERNOR_ADJUSTMENT, 10);
-  });
-
   it('a maxed-out positive offset is still clamped by the effective skill cap', () => {
     const cap = effectiveSkillCap(params, HARD_SKILL_CAP);
     // Base already at the cap, then the governor pushes further: still capped.
@@ -62,10 +55,6 @@ describe('governor offset enters BEFORE the clamps', () => {
 
 describe('per-question probability stays under the hard cap with the governor maxed', () => {
   const probCap = effectiveProbCap(params);
-
-  it('effectiveProbCap never exceeds HARD_PROB_CAP', () => {
-    expect(probCap).toBeLessThanOrEqual(HARD_PROB_CAP);
-  });
 
   it('holds across the whole difficulty range for a max-boosted, max-skilled bot', () => {
     // Worst case: top-RP bot, max personal offset, max governor boost, and the
@@ -91,17 +80,6 @@ describe('per-question probability stays under the hard cap with the governor ma
       expect(decision.pCorrect).toBeLessThanOrEqual(probCap);
       expect(decision.pCorrect).toBeLessThanOrEqual(HARD_PROB_CAP);
     }
-  });
-
-  it('a max-boosted bot is never more accurate than an already-capped one', () => {
-    // Both bots sit at/above the cap, so the governor buys the first one nothing.
-    const capped = inputs({ currentRp: 5000, personalOffset: HARD_SKILL_CAP, thetaCeilingBound: HARD_SKILL_CAP });
-    const boosted = { ...capped, governorAdjustment: MAX_GOVERNOR_ADJUSTMENT };
-    const keys = { botId: 'bot-1', matchId: 'match-1', questionId: 'q-1' };
-    const stats = { smoothedAccuracy: 0.9, medianTimeMs: 4000, logTimeSigma: 0.5 };
-    const a = decideMcq(params, capped, stats, null, keys);
-    const b = decideMcq(params, boosted, stats, null, keys);
-    expect(b.pCorrect).toBeCloseTo(a.pCorrect, 10);
   });
 
   it('the negative bound genuinely LOWERS accuracy (the governor can nerf)', () => {

@@ -58,6 +58,7 @@
     "pistas:seed": "tsx scripts/pistas-seed-days.ts",
     "ultimo:seed": "tsx scripts/ultimo-seed-days.ts",
     "minuto:seed": "tsx scripts/minuto-seed-days.ts",
+    "minuto:candidates": "tsx scripts/minuto-candidates-load.ts",
     "wordgames:seed-release": "tsx scripts/wordgames-seed-release.ts",
     "wordgames:seed-days": "tsx scripts/wordgames-seed-days.ts",
     "bot:refresh-question-stats": "tsx scripts/refresh-question-stats.ts",

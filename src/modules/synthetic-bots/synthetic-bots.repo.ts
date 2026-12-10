@@ -73,7 +73,7 @@ export interface EligibleBotRow extends SyntheticPlayerProfileRow {
 /** The columns selection ranks and filters on; the winner is loaded in full with getEligibleBot. */
 export type EligibleBotCandidate = Pick<
   EligibleBotRow,
-  'user_id' | 'rp' | 'tier' | 'placement_status' | 'daily_cap' | 'matches_today' | 'matches_day' | 'schedule'
+  'user_id' | 'rp' | 'tier' | 'placement_status' | 'daily_cap' | 'matches_today' | 'matches_day' | 'schedule' | 'country'
 >;
 
 /** A roster bot the rename worker may consider this tick. */
@@ -105,17 +105,25 @@ export const syntheticBotsRepo = {
     holder: string;
     expiresAt: Date;
   }): Promise<SyntheticBotReservationRow | null> {
-    const [row] = await sql<SyntheticBotReservationRow[]>`
-      INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, holder, expires_at)
-      SELECT ${params.botUserId}, ${params.lobbyId}, ${params.holder}, ${params.expiresAt}
-      FROM synthetic_player_profiles p
-      WHERE p.user_id = ${params.botUserId}
-        AND p.status = 'active'
-        AND NOT p.selection_frozen
-      ON CONFLICT (bot_user_id) DO NOTHING
-      RETURNING *
-    `;
-    return row ?? null;
+    // Batch deactivation locks the user row in both of its steps: a reservation holding it lands before the busy check,
+    // one that waited re-reads the profile in the next statement. A lock in the same statement would keep the profile
+    // as it was before the wait. Not the profile itself: match creation updates the reservation, then the profile.
+    return sql.begin(async (tx) => {
+      const locked = await tx.unsafe(
+        `SELECT 1 FROM users WHERE id = $1 AND is_ai AND ai_kind = 'persistent' FOR SHARE`,
+        [params.botUserId],
+      );
+      if (locked.length === 0) return null;
+      const [row] = await tx.unsafe<SyntheticBotReservationRow[]>(
+        `INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, holder, expires_at)
+         SELECT p.user_id, $2, $3, $4 FROM synthetic_player_profiles p
+         WHERE p.user_id = $1 AND p.status = 'active' AND NOT p.selection_frozen
+         ON CONFLICT (bot_user_id) DO NOTHING
+         RETURNING *`,
+        [params.botUserId, params.lobbyId, params.holder, params.expiresAt],
+      );
+      return row ?? null;
+    });
   },
 
   /**
@@ -517,13 +525,24 @@ export const syntheticBotsRepo = {
    * profile columns are left to getEligibleBot for the candidate actually tried.
    * Empty roster → empty array → ephemeral fallback.
    */
+  /** The player's country (upper case) for the home-opponent preference; null when unset. */
+  async getUserCountry(userId: string): Promise<string | null> {
+    const [row] = await sql<{ country: string | null }[]>`SELECT upper(country) AS country FROM users WHERE id = ${userId}`;
+    return row?.country ?? null;
+  },
+
   async listEligibleBots(): Promise<EligibleBotCandidate[]> {
     return withSpan('db.synthetic_bots.list_eligible', {
       'db.operation.name': 'select',
     }, async () => {
       return sql<EligibleBotCandidate[]>`
         SELECT p.user_id, rp.rp AS rp, rp.tier AS tier, rp.placement_status AS placement_status,
-               p.daily_cap, p.matches_today, p.matches_day, p.schedule
+               p.daily_cap, p.matches_day::text AS matches_day, p.schedule, upper(u.country) AS country,
+               -- The day rolls over here with the same expression the bump writes, so a counter from an earlier
+               -- day reads as 0. Comparing in JS failed twice: postgres.js parses date as a Date (never equal to
+               -- a string), and JS and SQL disagree about 07:00 local on DST change days.
+               CASE WHEN p.matches_day = (now() AT TIME ZONE synthetic_bot_zone(p.schedule) - interval '7 hours')::date
+                    THEN p.matches_today ELSE 0 END AS matches_today
         FROM synthetic_player_profiles p
         JOIN users u ON u.id = p.user_id
         -- INNER JOIN: a persistent bot without a ranked_profile has no RP and
@@ -752,11 +771,11 @@ export const syntheticBotsRepo = {
         SET
           matches_today = CASE
             WHEN matches_day IS DISTINCT FROM (
-              (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date
+              (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date
             ) THEN 1
             ELSE matches_today + 1
           END,
-          matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+          matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
           last_selected_at = now(),
           updated_at = now()
       WHERE user_id = ${botUserId}
@@ -780,9 +799,9 @@ export const syntheticBotsRepo = {
          SET
            matches_today = CASE
              WHEN matches_day IS DISTINCT FROM
-               ((now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date)
+               ((now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date)
              THEN 1 ELSE matches_today + 1 END,
-           matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+           matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
            last_selected_at = now(),
            schedule = jsonb_set(
              COALESCE(schedule, '{}'::jsonb),
@@ -837,11 +856,11 @@ export const syntheticBotsRepo = {
         SET
           matches_today = CASE
             WHEN matches_day IS DISTINCT FROM (
-              (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date
+              (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date
             ) THEN 1
             ELSE matches_today + 1
           END,
-          matches_day = (now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date,
+          matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date,
           last_selected_at = now(),
           schedule = jsonb_set(
             COALESCE(schedule, '{}'::jsonb),

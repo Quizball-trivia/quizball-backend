@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { resolveSeedTarget, type SeedTargetName } from '../buscaminas/buscaminas.seed.js';
 import { CLUES_PER_ROUND, ROUNDS_PER_DAY } from './pistas.constants.js';
-import { addDays, CONTENT_START, dayNumber, PUBLISHED_DAYS } from './pistas.days.js';
+import { addDays, CONTENT_START, dayNumber } from './pistas.days.js';
 import { containsWords, normalizeAnswer, samePlayer } from './pistas.normalize.js';
 import {
   CLUE_KINDS, PISTAS_DIFFICULTIES, PISTAS_LOCALES, type Clue, type ClueKind, type LocalizedText, type PistasDayRow, type PistasDifficulty,
@@ -118,7 +118,8 @@ export function parseDayFile(label: string, raw: unknown): SeedDay {
  * day (a short set would silently leave later days empty). Days past the calendar are stored for later.
  */
 export function assertCalendar(days: readonly { day: string }[]): void {
-  if (days.length < PUBLISHED_DAYS) throw new Error(`expected at least ${PUBLISHED_DAYS} days from ${CONTENT_START}, found ${days.length}`);
+  // The calendar is open-ended: any contiguous run from CONTENT_START is a calendar.
+  if (days.length === 0) throw new Error('no days');
   days.forEach((d, i) => {
     const expected = addDays(CONTENT_START, i);
     if (d.day !== expected) throw new Error(`days must be contiguous from ${CONTENT_START}: position ${i + 1} is ${d.day}, expected ${expected}`);
@@ -236,9 +237,18 @@ export async function duelPoolOverlap(sql: Sql, rows: readonly PistasDayRow[]): 
 export async function seedDays(
   sql: Sql, rows: readonly PistasDayRow[], opts: { dryRun: boolean; allowCorrection: boolean; append?: boolean },
 ): Promise<SeedPlan> {
-  return sql.begin(async (transaction) => {
-    // postgres.js types a transaction without its call signature; it is the same tagged function.
-    const tx = transaction as unknown as Sql;
+  // postgres.js types a transaction without its call signature; it is the same tagged function.
+  return sql.begin((transaction) => seedDaysWithin(transaction as unknown as Sql, rows, opts)) as Promise<SeedPlan>;
+}
+
+/**
+ * The same seed inside a transaction the caller already holds (HQ's Day Builder, which stores a day and marks the
+ * rounds it was built from together, on one connection). The time limits below then apply to the caller's transaction.
+ */
+export async function seedDaysWithin(
+  tx: Sql, rows: readonly PistasDayRow[], opts: { dryRun: boolean; allowCorrection: boolean; append?: boolean },
+): Promise<SeedPlan> {
+  {
     // The production role kills a transaction idle for 15 s; keep generous but bounded budgets.
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '60s'`;
@@ -280,7 +290,7 @@ export async function seedDays(
       }
     }
     return plan;
-  }) as Promise<SeedPlan>;
+  }
 }
 
 export type PistasSeedTarget = 'local' | SeedTargetName;

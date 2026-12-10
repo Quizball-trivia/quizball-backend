@@ -212,6 +212,7 @@ export function registerWeekendLeagueOpenApi(registry: OpenAPIRegistry): void {
     method: 'post',
     path: '/api/v1/admin/wl/create-test',
     summary: 'Create a compressed/any-date TEST tournament (admin, non-prod)',
+    description: 'config.event_date is refused (400): it keys the weekly host-run show, one per slug and date.',
     tags: ['WeekendLeagueAdmin'],
     security: [{ bearerAuth: [] }],
     body: wlCreateTestSchema.omit({ actor: true }).partial(),

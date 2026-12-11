@@ -1,7 +1,7 @@
 -- Season 3: the game-keyed rank layer (one rank per game and season) for every ranked 1v1 game. New, empty tables:
 -- nothing reads or writes them until a season is opened by the cutover script and a game's ranked admission is switched
 -- on. Private: RLS on, no client grants; only the server reads and writes them.
--- Rollback: supabase/rollback/20261130100000_rank_layer_rollback.sql
+-- Rollback: supabase/rollback/20261130100001_rank_layer_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

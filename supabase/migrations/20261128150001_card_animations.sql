@@ -21,7 +21,7 @@
 -- A slug that already exists is kept as it is only if it is the same product (type, metadata, price); any other row
 -- under one of these slugs fails the migration instead of being silently adopted.
 --
--- Rollback: supabase/rollback/20261128150000_card_animations_rollback.sql
+-- Rollback: supabase/rollback/20261128150001_card_animations_rollback.sql
 CREATE TABLE IF NOT EXISTS public.user_profile_loadouts (
   user_id uuid PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
   card_animation text CHECK (char_length(card_animation) BETWEEN 1 AND 64),

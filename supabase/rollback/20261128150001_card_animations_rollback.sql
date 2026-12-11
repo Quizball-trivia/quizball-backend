@@ -1,4 +1,4 @@
--- Rollback for 20261128150000_card_animations.sql. Touches only the rows that migration seeds (slug AND profile
+-- Rollback for 20261128150001_card_animations.sql. Touches only the rows that migration seeds (slug AND profile
 -- card-animation metadata).
 --
 -- Step 1 (always safe, keeps every purchase and every saved choice): take the card animations off sale. user_inventory

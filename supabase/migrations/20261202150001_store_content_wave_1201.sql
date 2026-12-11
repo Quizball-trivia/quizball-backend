@@ -2,7 +2,7 @@
 -- minimalist but cool, more for football fans and from our countries"): 6 goal celebrations, 6 card animations and the
 -- 12 Home Kit frames (one recipe: the national shirt as a thin band, its trim, collar and a match pennant; no crest, no
 -- lettering; never Russia or Germany). Same row shapes as 20261127200020_zone_match_items_tables.sql (zm_cel_*),
--- 20261128150000_card_animations.sql (card_anim_*) and 20261201100010_profile_frames_products.sql (profile_frame_*);
+-- 20261128150001_card_animations.sql (card_anim_*) and 20261201100010_profile_frames_products.sql (profile_frame_*);
 -- prices on the ladder (docs/season3/ITEM-RARITY-AND-EARNING.md): Common 1,500 · Rare 3,000 · Epic 5,000 ·
 -- Legendary 8,000; acquire 'buy' as 20261202100010_item_rarity_catalogue.sql gives every coin item (it runs first and
 -- doesn't see these rows). Neutral English product names; the web catalogues translate them.
@@ -18,7 +18,7 @@
 -- A slug that already exists is kept as it is only if it is the same product (type, catalogue metadata, price); any
 -- other row under one of these slugs fails the migration instead of being silently adopted.
 --
--- Rollback: supabase/rollback/20261202150000_store_content_wave_1201_rollback.sql
+-- Rollback: supabase/rollback/20261202150001_store_content_wave_1201_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 DO $$

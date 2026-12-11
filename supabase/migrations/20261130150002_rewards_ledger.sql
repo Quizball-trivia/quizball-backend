@@ -1,7 +1,7 @@
 -- Season 3 rewards: the Matchday (account-day) calendar and streak, first-finish pay per game and UTC day, and one
 -- receipt per reward. New, empty tables: nothing reads or writes them while SEASON3_REWARDS_ENABLED is off. Private:
 -- RLS on, no client grants; only the server reads and writes them.
--- Rollback: supabase/rollback/20261130150000_rewards_ledger_rollback.sql
+-- Rollback: supabase/rollback/20261130150002_rewards_ledger_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

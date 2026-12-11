@@ -1,4 +1,4 @@
--- Rollback for 20261127200000_zone_match_items.sql and its set (200010 intent columns, 200020 tables + seeds,
+-- Rollback for 20261127200001_zone_match_items.sql and its set (200010 intent columns, 200020 tables + seeds,
 -- 200100 validate, 200200 index).
 --
 -- Step 1 (always safe, keeps every purchase): take the Quiz Match items off sale. Rows stay — user_inventory,

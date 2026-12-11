@@ -24,7 +24,7 @@ import {
 
 /**
  * Season 3 game items sold for coins (Quiz Match helplines, packs, cosmetics, bundles). Slugs: zm_<kind>_<id>, see
- * supabase/migrations/20261127200000_zone_match_items.sql. The server switch is SEASON3_ITEMS_ENABLED.
+ * supabase/migrations/20261127200001_zone_match_items.sql. The server switch is SEASON3_ITEMS_ENABLED.
  */
 
 /** Season 3 items switch (catalogue, purchases, starter gift, loadout writes; Step B: v5 match creation). */

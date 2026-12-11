@@ -1,6 +1,6 @@
 -- Quiz Match items: loadouts, spends, grant markers and the catalogue seeded INACTIVE (header, slugs and the
--- activation UPDATE: 20261127200000_zone_match_items.sql).
--- Rollback: supabase/rollback/20261127200000_zone_match_items_rollback.sql
+-- activation UPDATE: 20261127200001_zone_match_items.sql).
+-- Rollback: supabase/rollback/20261127200001_zone_match_items_rollback.sql
 CREATE TABLE IF NOT EXISTS public.user_game_loadouts (
   user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   game text NOT NULL CHECK (game IN ('zone_match')),

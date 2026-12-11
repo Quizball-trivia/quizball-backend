@@ -1,6 +1,6 @@
 -- Season 3: how well each player does per question category (Quiz Match category cards). Counts only — no question,
 -- no answer. Additive; nothing reads it until the backend that writes it is live.
--- Rollback: supabase/rollback/20261127150000_user_category_stats_rollback.sql
+-- Rollback: supabase/rollback/20261127150001_user_category_stats_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

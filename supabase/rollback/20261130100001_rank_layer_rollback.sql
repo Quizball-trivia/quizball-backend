@@ -1,4 +1,4 @@
--- Rollback of 20261130100000_rank_layer.sql. Run by hand, only while ranked admission is off (SEASON3_RANKED_GAMES empty)
+-- Rollback of 20261130100001_rank_layer.sql. Run by hand, only while ranked admission is off (SEASON3_RANKED_GAMES empty)
 -- and after exporting the tables if any season was opened: dropping them deletes every per-game rank and receipt.
 -- DROP TABLE IF EXISTS public.game_bot_governor;
 -- DROP TABLE IF EXISTS public.rank_claims;

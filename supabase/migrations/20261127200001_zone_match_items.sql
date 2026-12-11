@@ -22,7 +22,7 @@
 -- A bundle's price_cents is its full-set price; the charge is computed at purchase: 25 % off the children not owned.
 -- Free defaults (Classic Jump, Classic ball, Matchday Mix tifo) are not products.
 --
--- Rollback: supabase/rollback/20261127200000_zone_match_items_rollback.sql
+-- Rollback: supabase/rollback/20261127200001_zone_match_items_rollback.sql
 ALTER TABLE public.store_products
   DROP CONSTRAINT IF EXISTS store_products_type_check;
 ALTER TABLE public.store_products

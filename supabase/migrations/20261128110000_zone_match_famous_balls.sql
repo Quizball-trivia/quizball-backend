@@ -1,7 +1,7 @@
 -- Season 3 Quiz Match: ball skins for the remaining famous tournament balls, plus the Vintage Classics bundle
 -- (docs/season3/research/BALL-SKINS.md). Additive, same rows' shape as 20261127200020_zone_match_items_tables.sql.
 -- Seeded INACTIVE like the rest of the catalogue; activate together with it (the UPDATE in
--- 20261127200000_zone_match_items.sql covers these rows). Names are a pattern word and a year: no maker, ball trade
+-- 20261127200001_zone_match_items.sql covers these rows). Names are a pattern word and a year: no maker, ball trade
 -- name or tournament mark. The bundle's price_cents is its full-set price at 25 % off (16,500 -> 12,375); the charge
 -- is computed at purchase from the children not owned yet.
 --

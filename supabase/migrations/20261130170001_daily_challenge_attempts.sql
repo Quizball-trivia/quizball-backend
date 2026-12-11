@@ -3,7 +3,7 @@
 -- judges every step against the database clock and settles the completion itself. A guest (the public Stat Sniper
 -- page) plays the day's frozen guest set the same way and may replay once an attempt is finished.
 -- New, empty table: nothing reads or writes it while SEASON3_REWARDS_ENABLED is off. Private: RLS on, no client grants.
--- Rollback: supabase/rollback/20261130170000_daily_challenge_attempts_rollback.sql
+-- Rollback: supabase/rollback/20261130170001_daily_challenge_attempts_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

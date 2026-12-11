@@ -1,4 +1,4 @@
--- Rollback for 20261201100000_badges_core.sql.
+-- Rollback for 20261201100001_badges_core.sql.
 -- Step 1 (always safe, keeps every grant): SEASON3_BADGES_ENABLED=off stops projection and hides badges and titles.
 --
 -- Step 2 (only on a rehearsal, never once players hold badges): drop what the migration added.

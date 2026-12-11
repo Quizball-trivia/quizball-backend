@@ -1,4 +1,4 @@
--- Rollback for 20261202150000_store_content_wave_1201.sql. Touches only the rows that migration seeds (slug AND the same
+-- Rollback for 20261202150001_store_content_wave_1201.sql. Touches only the rows that migration seeds (slug AND the same
 -- product: a cosmetic in one of its slots), never another product that happens to use one of these slugs.
 --
 -- Step 1 (always safe, keeps every purchase): take these items off sale. user_inventory and store_purchases may

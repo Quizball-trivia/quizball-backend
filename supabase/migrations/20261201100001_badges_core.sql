@@ -1,7 +1,7 @@
 -- Season 3 badges, earned titles and stamped frames (docs/season3/BADGES-TITLES-FRAMES-BUILD-PLAN.md §2 M1,
 -- IDENTITY-AND-COLLECTION.md). New, empty tables plus new nullable/defaulted loadout columns: nothing reads or writes
 -- them while SEASON3_BADGES_ENABLED is off. Private: RLS on, no client grants; only the server reads and writes them.
--- Rollback: supabase/rollback/20261201100000_badges_core_rollback.sql
+-- Rollback: supabase/rollback/20261201100001_badges_core_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

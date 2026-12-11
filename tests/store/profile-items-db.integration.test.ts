@@ -5,7 +5,7 @@ import '../setup.js';
 
 /**
  * Opt-in, real PostgreSQL with the full schema and the card animation catalogue active (migration
- * 20261128150000_card_animations.sql applied), e.g.
+ * 20261128150001_card_animations.sql applied), e.g.
  *   ZONE_ITEMS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_items
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));

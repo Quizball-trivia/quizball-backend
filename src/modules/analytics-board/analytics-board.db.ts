@@ -91,10 +91,12 @@ export async function readOnly<T>(
   fn: (tx: Tx) => Promise<T>,
   opts: { snapshot?: boolean; priority?: ReadPriority } = {},
 ): Promise<T> {
+  const priority = opts.priority ?? 'interactive';
+  const timeoutMs = priority === 'background' ? 60_000 : 25_000;
   return slot(() => reader().begin(opts.snapshot ? 'isolation level repeatable read read only' : 'read only', async (tx) => {
-    await tx.unsafe('SET LOCAL statement_timeout = 25000');
+    await tx.unsafe(`SET LOCAL statement_timeout = ${timeoutMs}`);
     return fn(tx as unknown as Tx);
-  }) as Promise<T>, opts.priority ?? 'interactive');
+  }) as Promise<T>, priority);
 }
 
 export function internalEmails(): string[] {

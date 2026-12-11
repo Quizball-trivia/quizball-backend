@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday, weekStart } from '../analytics-board.days.js';
-import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
+import { anonIdExpr, type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 /**
  * PostHog dashboards "Football Quiz — SEO Campaign (Production)" (1915701) and "SEO Daily Command Center —
@@ -20,8 +20,8 @@ import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 type Frag = ReturnType<typeof realIdentity>;
 
-const TRACKING_START = '2026-11-30';
-const NOTE = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const NOTE = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 const BOTS_NOTE = `${NOTE} Bots are recognised by user agent only (no IP-range check).`;
 const SERVER_STEPS_NOTE = `${BOTS_NOTE} Onboarding and match start come from the server's record, not the browser's.`;
 
@@ -220,29 +220,35 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
   const range = tx`e.event = ANY(${events}::text[])
     AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'`;
   const mask = join(tx, ms.map((m, i) => tx`(CASE WHEN ${cond(tx, m)} THEN ${2 ** i}::int ELSE 0 END)`), ' + ');
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
+    -- Scan analytics.events once per tile, then classify only the distinct user agents in that slice.
+    WITH base AS MATERIALIZED (
+      SELECT e.ts, e.event, e.distinct_id, e.user_id, e.host, e.path, e.referring_domain, e.country, e.device_type,
+             e.props, (e.props->>'$raw_user_agent') COLLATE "C" AS ua
+        FROM analytics.events e
+       WHERE ${range}
+    ),
     -- Only the non-regular user agents (few), so the lookup below is a small hash join.
-    WITH c AS MATERIALIZED (
+    c AS MATERIALIZED (
       SELECT k.ua, k.category FROM (
         SELECT d.ua, ${trafficCategory(tx)} AS category
-          FROM (SELECT DISTINCT (e.props->>'$raw_user_agent') COLLATE "C" AS ua FROM analytics.events e WHERE ${range}) d
-         WHERE d.ua IS NOT NULL) k
+          FROM (SELECT DISTINCT ua FROM base WHERE ua IS NOT NULL) d) k
        WHERE k.category <> 'regular'
     ),
     m AS (
       SELECT e.ts, e.distinct_id, e.user_id, ${mask} AS mask,
              ${x.label ? tx`(${x.label(tx)})::text` : tx`NULL::text`} AS label,
              ${x.value ? tx`(${x.value(tx)})::float8` : tx`NULL::float8`} AS v
-        FROM (SELECT e.*, coalesce(c.category, 'regular') AS traffic_category
-                FROM analytics.events e LEFT JOIN c ON c.ua = (e.props->>'$raw_user_agent') COLLATE "C"
-               WHERE ${range}) e
+        FROM (SELECT b.*, coalesce(c.category, 'regular') AS traffic_category
+                FROM base b LEFT JOIN c ON c.ua = b.ua) e
     ),
     l AS (
-      SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon,
-             coalesce(i.user_id::text, i.distinct_id) AS person
+      SELECT DISTINCT ON (${anon}) ${anon} AS anon,
+             i.user_id::text AS person
         FROM analytics.events i
-       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.props->>'$anon_distinct_id' IS NOT NULL
-       ORDER BY i.props->>'$anon_distinct_id', i.ts
+       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+       ORDER BY ${anon}, i.ts
     )
     SELECT m.ts, (m.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, p.person, m.mask, m.label, m.v
       FROM m

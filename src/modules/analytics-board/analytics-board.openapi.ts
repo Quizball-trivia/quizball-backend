@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { OpenAPIRegistry } from '@asteasolutions/zod-to-openapi';
 import { errorResponseSchema } from '../../http/openapi/common-schemas.js';
 import { registerEndpoint } from '../../http/openapi/register-endpoint.js';
-import { tileParamsSchema, tileQuerySchema } from './analytics-board.controller.js';
+import { tileParamsSchema, tileQuerySchema, tilesBatchQuerySchema } from './analytics-board.controller.js';
 import { personsPageSchema, personsQuerySchema } from './analytics-board.persons.js';
 import { personEventsQuerySchema, personParamsSchema } from './analytics-board.person.js';
 
@@ -13,6 +13,12 @@ const tileResultSchema = z.object({
   rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))),
   note: z.string().nullable(),
   computedAt: z.string(),
+});
+
+const tilesBatchResultSchema = z.object({
+  tiles: z.record(z.string(), tileResultSchema),
+  missing: z.array(z.string()),
+  errors: z.record(z.string(), z.string()),
 });
 
 const value = z.union([z.string().nullable(), z.number(), z.boolean()]);
@@ -41,6 +47,15 @@ export function registerAnalyticsBoardOpenApi(registry: OpenAPIRegistry): void {
     method: 'get', path: '/api/v1/admin/analytics/tiles',
     summary: 'Dashboard tiles the database can answer (admin)', tags: ['Admin Analytics'], security: [{ bearerAuth: [] }],
     responses: { 200: { description: 'Tile ids', schema: z.object({ ids: z.array(z.string()) }) }, ...denied },
+  });
+  registerEndpoint(registry, {
+    method: 'get', path: '/api/v1/admin/analytics/tiles/batch',
+    summary: 'Batch of dashboard tiles in one cached round-trip (admin)', tags: ['Admin Analytics'], security: [{ bearerAuth: [] }],
+    query: tilesBatchQuerySchema,
+    responses: {
+      200: { description: 'Loaded tiles keyed by id, plus unported ids and per-tile errors', schema: tilesBatchResultSchema },
+      422: { description: 'Invalid tile ids list', schema: errorResponseSchema }, ...denied,
+    },
   });
   registerEndpoint(registry, {
     method: 'get', path: '/api/v1/admin/analytics/tiles/{id}',

@@ -16,7 +16,7 @@ import { badgesMode } from '../badges/badges.definitions.js';
 import { badgesRepo } from '../badges/badges.repo.js';
 import { SEASON_TIER_BADGE, grantEarnedItemInTx, seasonTierKey } from '../items/items.grants.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
-import { AWARD_BY_KEY, SEASON_AWARDS_RULES_VERSION, TOTS_SLOTS, computeSeason, digestOf, itemSlug, titleScope, type AwardRow, type Recap, type SeasonResult, type TotsRow } from './season-awards.rules.js';
+import { AWARD_BY_KEY, SEASON_AWARDS_RULES_VERSION, computeSeason, digestOf, itemSlug, titleScope, type AwardRow, type Recap, type SeasonResult } from './season-awards.rules.js';
 import { GRANT_ELIGIBLE_SQL, readSeason } from './season-awards.sources.js';
 
 type Q = TransactionSql | typeof sql;
@@ -90,9 +90,10 @@ export async function freezeSeason(season: number, excluded: string[] = []): Pro
     const result = await compute(tx, w, excluded);
     const digest = digestOf(result);
     await q`
-      INSERT INTO season_award_runs (season, rules_version, season_from, season_to, reset_batch_id, totals, digest)
+      INSERT INTO season_award_runs (season, rules_version, season_from, season_to, reset_batch_id, totals, result, digest)
       VALUES (${season}, ${SEASON_AWARDS_RULES_VERSION}, ${w.from}, ${w.to}, ${w.resetBatchId},
-              ${q.json({ ...result.totals, seasonDays: result.seasonDays, excluded: excluded.length } as unknown as Json)}, ${digest})`;
+              ${q.json({ ...result.totals, seasonDays: result.seasonDays, excluded: excluded.length } as unknown as Json)},
+              ${q.json(result as unknown as Json)}, ${digest})`;
     for (const part of chunks(result.recaps)) {
       await q`
         INSERT INTO season_recaps (season, user_id, days, plays, tier, rp, story)
@@ -119,39 +120,26 @@ export async function freezeSeason(season: number, excluded: string[] = []): Pro
 }
 
 /** The frozen result, read back from its rows (the digest is recomputed from these, never trusted). */
+/**
+ * The frozen result: the manifest stored at freeze (never the per-member rows, which a deleted account cascades
+ * away). Its digest is recomputed here, never trusted.
+ */
 export async function storedResult(season: number, q: Q = sql): Promise<{ result: SeasonResult; digest: string; run: RunRow }> {
   const [run] = await db(q)<RunRow[]>`SELECT * FROM season_award_runs WHERE season = ${season}`;
   if (!run) throw new SeasonAwardsRefused('not_frozen', `Season ${season} is not frozen yet`);
-  const recaps = await db(q)<Array<{ user_id: string; days: number; plays: number; tier: string | null; rp: number | null; story: Recap['story'] }>>`
-    SELECT user_id, days, plays, tier, rp, story FROM season_recaps WHERE season = ${season} ORDER BY user_id`;
-  const awards = await db(q)<Array<{ user_id: string; award_key: string; scope: string; exclusive: boolean; params: AwardRow['params'] }>>`
-    SELECT user_id, award_key, scope, exclusive, params FROM season_awards WHERE season = ${season}`;
-  const tots = await db(q)<Array<{ slot: string; user_id: string; game_key: string; game_rank: number; params: TotsRow['params'] }>>`
-    SELECT slot, user_id, game_key, game_rank, params FROM season_tots WHERE season = ${season}`;
-  const totals = run.totals as Record<string, number>;
-  const byAward = (x: AwardRow, y: AwardRow) => (x.award < y.award ? -1 : x.award > y.award ? 1 : x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0);
-  const result: SeasonResult = {
-    season, rulesVersion: run.rules_version, from: new Date(run.season_from).toISOString(), to: new Date(run.season_to).toISOString(),
-    seasonDays: Number(totals.seasonDays),
-    totals: { members: Number(totals.members), frame: Number(totals.frame), regular: Number(totals.regular), placed: Number(totals.placed) },
-    recaps: recaps.map((r) => ({ userId: r.user_id, days: r.days, plays: r.plays, tier: r.tier, rp: r.rp, story: r.story })),
-    awards: awards.map((a) => ({ userId: a.user_id, award: a.award_key, scope: a.scope, exclusive: a.exclusive, params: a.params })).sort(byAward),
-    tots: tots.map((t) => ({ slot: t.slot, userId: t.user_id, game: t.game_key, gameRank: t.game_rank, params: t.params })),
-  };
-  // The team in its slot order, as it was decided.
-  const order = new Map(TOTS_SLOTS.map((t, i) => [t.slot, i]));
-  result.tots.sort((x, y) => (order.get(x.slot) ?? 99) - (order.get(y.slot) ?? 99));
-  return { result, digest: run.digest, run };
+  const result = run.result as unknown as SeasonResult;
+  return { result, digest: digestOf(result), run };
 }
 
 export interface RunRow {
-  season: number; rules_version: number; season_from: Date; season_to: Date; totals: Json; digest: string; frozen_at: Date;
+  season: number; rules_version: number; season_from: Date; season_to: Date; totals: Json; result: Json; digest: string; frozen_at: Date;
   approved_digest: string | null; approved_at: Date | null; granted_at: Date | null; published_at: Date | null; opens_at: Date | null; closes_at: Date | null;
 }
 
 export async function approveSeason(season: number, digest: string): Promise<void> {
   await migrated();
-  const { run } = await storedResult(season);
+  const { run, digest: recomputed } = await storedResult(season);
+  if (recomputed !== run.digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches its digest; nothing approved`);
   if (run.digest !== digest) throw new SeasonAwardsRefused('digest', `Digest does not match the frozen result of season ${season} (frozen: ${run.digest})`);
   await sql`UPDATE season_award_runs SET approved_digest = ${digest}, approved_at = now() WHERE season = ${season} AND digest = ${digest}`;
 }
@@ -238,9 +226,18 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
   const missing = [...slugs].filter((s) => !products.has(s));
   if (missing.length) throw new SeasonAwardsRefused('catalogue', `Missing store_products: ${missing.join(', ')}`);
 
-  const receipts = new Map((await sql<Array<{ user_id: string; n: number }>>`
-    SELECT user_id, count(*)::int AS n FROM season_award_receipts WHERE season = ${season} GROUP BY user_id`).map((r) => [r.user_id, r.n]));
-  const owed = result.recaps.filter((r) => (receipts.get(r.userId) ?? 0) < rewardsOf(season, r, byUser.get(r.userId) ?? []).length);
+  // Owed = members still eligible now (an account deleted, banned or made staff since the freeze is left out, never
+  // retried forever) who miss a receipt. Done when no eligible member owes anything.
+  const owedNow = async () => {
+    const receipts = new Map((await sql<Array<{ user_id: string; n: number }>>`
+      SELECT user_id, count(*)::int AS n FROM season_award_receipts WHERE season = ${season} GROUP BY user_id`).map((r) => [r.user_id, r.n]));
+    const candidates = result.recaps.filter((r) => (receipts.get(r.userId) ?? 0) < rewardsOf(season, r, byUser.get(r.userId) ?? []).length);
+    if (candidates.length === 0) return [];
+    const eligible = new Set((await sql<Array<{ id: string }>>`
+      SELECT u.id FROM users u WHERE u.id = ANY(${candidates.map((r) => r.userId)}::uuid[]) AND ${sql.unsafe(GRANT_ELIGIBLE_SQL)}`).map((r) => r.id));
+    return candidates.filter((r) => eligible.has(r.userId));
+  };
+  const owed = await owedNow();
   const batch = owed.slice(0, opts.limit ?? owed.length);
   let granted = 0;
   let skipped = 0;
@@ -253,7 +250,7 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
     else skipped += 1;
     if ((granted + skipped) % 500 === 0) opts.log?.(`… ${granted + skipped} of ${batch.length}`);
   }
-  const remaining = owed.length - batch.length;
+  const remaining = (await owedNow()).length;
   const completed = remaining === 0;
   if (completed) await sql`UPDATE season_award_runs SET granted_at = coalesce(granted_at, now()) WHERE season = ${season}`;
   return { granted, skipped, remaining, completed };

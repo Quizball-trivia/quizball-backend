@@ -79,6 +79,54 @@ describe('toPublicProfileResponse', () => {
     countryRank: { rank: 5, total: 50 },
   };
 
+
+  it('excludes private fields (email, preferred_language, onboarding_complete)', () => {
+    const result = toPublicProfileResponse(fullProfile);
+
+    expect(result).not.toHaveProperty('email');
+    expect(result).not.toHaveProperty('preferred_language');
+    expect(result).not.toHaveProperty('onboarding_complete');
+    expect(result).not.toHaveProperty('created_at');
+  });
+
+
+  it('handles null ranked, headToHead, and rank positions', () => {
+    const profile: PublicProfileData = {
+      ...fullProfile,
+      ranked: null,
+      headToHead: null,
+      globalRank: null,
+      countryRank: null,
+    };
+    const result = toPublicProfileResponse(profile);
+
+    expect(result.ranked).toBeNull();
+    expect(result.headToHead).toBeNull();
+    expect(result.globalRank).toBeNull();
+    expect(result.countryRank).toBeNull();
+  });
+
+
+  it('handles null user fields', () => {
+    const profile: PublicProfileData = {
+      ...fullProfile,
+      user: {
+        id: 'user-456',
+        nickname: null,
+        avatar_url: null,
+        country: null,
+        favorite_club: null,
+        total_xp: 0,
+      },
+    };
+    const result = toPublicProfileResponse(profile);
+
+    expect(result.nickname).toBeNull();
+    expect(result.avatarUrl).toBeNull();
+    expect(result.country).toBeNull();
+    expect(result.favoriteClub).toBeNull();
+  });
+
   it('passes the Season 3 card animation and board places through', () => {
     const result = toPublicProfileResponse({
       ...fullProfile,

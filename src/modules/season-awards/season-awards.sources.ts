@@ -14,13 +14,12 @@ const db = (q: TransactionSql) => q as unknown as typeof sql;
 
 /** Still a member account now (rechecked at grant time: an account deleted, banned or turned partner since the freeze). */
 export const GRANT_ELIGIBLE_SQL = `NOT (COALESCE(u.is_ai, false) OR COALESCE(u.is_guest, false) OR COALESCE(u.is_seed, false) OR COALESCE(u.is_banned, false)
-  OR COALESCE(u.is_deleted, false) OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL OR u.partner_slug IS NOT NULL)`;
+  OR COALESCE(u.is_deleted, false) OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL OR u.partner_slug IS NOT NULL
+  OR coalesce(u.role, 'user') = 'partner_staff')`;
 /** Who a season's result is decided from: members, and not staff (the owner's approved list decides the rest). */
 export const MEMBER_SQL = `(${GRANT_ELIGIBLE_SQL} AND coalesce(u.role, 'user') NOT IN ('admin', 'partner_staff'))`;
 
 const COIN_GAMES = ['squad_spin', 'free_kicks', 'trivia_mines'];
-/** Daily games (one run a day) and the classic dailies: what Daily Hero counts. */
-const DAILY_MODES = ['buscaminas', 'minuto', 'guess_the_goal', 'tenable', 'shared_player', 'ultimo', 'pistas', 'name_chain', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'grid_daily'];
 
 /** A daily cup game's run table (completed runs, summed score). */
 const RUN_TABLES: Record<string, string> = {
@@ -51,7 +50,7 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
       FROM audience.activity(${w.from}, ${w.to}) a JOIN users u ON u.id = a.user_id
      WHERE a.ident LIKE 'u:%' AND ${member} AND NOT (a.mode = ANY(${COIN_GAMES}::text[]))`;
 
-  const activity = await q<Array<{ user_id: string; created_at: Date; country: string | null; days: number[]; plays: number; games: Record<string, number>; big_day: number; big_plays: number; daily_runs: number }>>`
+  const activity = await q<Array<{ user_id: string; created_at: Date; country: string | null; days: number[]; plays: number; games: Record<string, number>; big_day: number; big_plays: number }>>`
     WITH a AS (
       SELECT user_id, day_ix, CASE WHEN mode IN ('ranked', 'friendly') THEN 'quiz_match' ELSE regexp_replace(mode, '^(room|duel):', '') END AS game
         FROM season_activity WHERE NOT (mode = ANY(${COIN_GAMES}::text[]))
@@ -59,22 +58,20 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     per_day AS (SELECT user_id, day_ix, count(*)::int AS plays FROM a GROUP BY 1, 2),
     per_user AS (SELECT user_id, array_agg(day_ix ORDER BY day_ix) AS days, sum(plays)::int AS plays FROM per_day GROUP BY 1),
     big AS (SELECT DISTINCT ON (user_id) user_id, day_ix, plays FROM per_day ORDER BY user_id, plays DESC, day_ix),
-    per_game AS (SELECT user_id, jsonb_object_agg(game, n) AS games FROM (SELECT user_id, game, count(*)::int AS n FROM a GROUP BY 1, 2) g GROUP BY 1),
-    dailies AS (SELECT user_id, count(*)::int AS n FROM season_activity WHERE mode = ANY(${DAILY_MODES}::text[]) OR mode LIKE 'daily:%' GROUP BY 1)
-    SELECT u.id AS user_id, u.created_at, u.country, pu.days, pu.plays, pg.games, b.day_ix AS big_day, b.plays AS big_plays, coalesce(dl.n, 0) AS daily_runs
-      FROM per_user pu JOIN users u ON u.id = pu.user_id JOIN big b ON b.user_id = pu.user_id JOIN per_game pg ON pg.user_id = pu.user_id
-      LEFT JOIN dailies dl ON dl.user_id = pu.user_id`;
+    per_game AS (SELECT user_id, jsonb_object_agg(game, n) AS games FROM (SELECT user_id, game, count(*)::int AS n FROM a GROUP BY 1, 2) g GROUP BY 1)
+    SELECT u.id AS user_id, u.created_at, u.country, pu.days, pu.plays, pg.games, b.day_ix AS big_day, b.plays AS big_plays
+      FROM per_user pu JOIN users u ON u.id = pu.user_id JOIN big b ON b.user_id = pu.user_id JOIN per_game pg ON pg.user_id = pu.user_id`;
 
   const members: MemberActivity[] = activity.map((r) => ({
     userId: r.user_id, createdAt: new Date(r.created_at).toISOString(), country: r.country, days: (r.days ?? []).map(Number), plays: Number(r.plays),
-    games: r.games ?? {}, bigDay: { day: Number(r.big_day), plays: Number(r.big_plays) }, dailyRuns: Number(r.daily_runs),
+    games: r.games ?? {}, bigDay: { day: Number(r.big_day), plays: Number(r.big_plays) },
   }));
 
-  const rankedRows = await q<Array<{ user_id: string; rp: number; tier: string }>>`
-    SELECT a.user_id, a.rp, a.tier FROM ranked_profiles_archive a JOIN users u ON u.id = a.user_id
+  const rankedRows = await q<Array<{ user_id: string; rp: number; tier: string; last_at: string | null }>>`
+    SELECT a.user_id, a.rp, a.tier, a.last_ranked_match_at::text AS last_at FROM ranked_profiles_archive a JOIN users u ON u.id = a.user_id
      WHERE a.reset_batch_id = ${resetBatchId} AND a.placement_status = 'placed' AND ${member}`;
   const ranked: RankedFinal[] = rankedRows
-    .map((r) => ({ userId: r.user_id, rp: Number(r.rp), tier: r.tier, grade: TIER_NAMES.indexOf(r.tier as (typeof TIER_NAMES)[number]) + 1 }))
+    .map((r) => ({ userId: r.user_id, rp: Number(r.rp), tier: r.tier, grade: TIER_NAMES.indexOf(r.tier as (typeof TIER_NAMES)[number]) + 1, lastRankedAt: r.last_at ? new Date(r.last_at).toISOString() : null }))
     .filter((r) => r.grade >= 1);
 
   // Quiz Match (ranked + friendly), plus every match's hour for the story.
@@ -127,10 +124,13 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     if (g.source === 'daily') {
       const table = RUN_TABLES[g.key];
       if (!table) throw new Error(`season awards: no run table for ${g.key}`);
+      // The daily leaderboards' rule: ranked, finished runs only (no archive or late practice runs; ranked runs are
+      // always a member's). Football Draft packs its score (points × 1,000,000 + tiebreakers): its points are summed.
+      const points = g.key === 'football_draft' ? q`floor(r.score / 1000000)` : q`r.score`;
       scores[g.key] = toScores(await q`
-        SELECT r.user_id, sum(r.score)::int AS value, count(DISTINCT r.day)::int AS days
+        SELECT r.user_id, sum(${points})::bigint AS value, count(DISTINCT r.day)::int AS days
           FROM ${q(table)} r JOIN users u ON u.id = r.user_id
-         WHERE r.done AND r.completed_at >= ${w.from} AND r.completed_at < ${w.to} AND ${member} GROUP BY r.user_id`);
+         WHERE r.done AND r.ranked AND r.completed_at >= ${w.from} AND r.completed_at < ${w.to} AND ${member} GROUP BY r.user_id`);
     } else if (g.source === 'ttt_wins' || g.source === 'auction_wins') {
       const variant = g.source === 'ttt_wins' ? 'football_grid' : 'auction';
       scores[g.key] = toScores(await q`
@@ -138,10 +138,14 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
           FROM season_matches m JOIN match_players mp ON mp.match_id = m.id JOIN users u ON u.id = mp.user_id
          WHERE m.variant = ${variant} AND ${member} GROUP BY mp.user_id`);
     } else if (g.source === 'ggt') {
+      // Answered goals only; a guest's sessions count for the member they became (as the recap's activity does).
       scores[g.key] = toScores(await q`
-        SELECT s.user_id, sum(coalesce(s.points, 0) + coalesce(s.bonus_points, 0))::int AS value, count(*)::int AS played
-          FROM guess_the_goal_sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.created_at >= ${w.from} AND s.created_at < ${w.to} AND ${member} GROUP BY s.user_id`);
+        SELECT o.owner AS user_id, sum(coalesce(s.points, 0) + coalesce(s.bonus_points, 0))::bigint AS value, count(*)::int AS played
+          FROM guess_the_goal_sessions s
+          LEFT JOIN guest_journeys gj ON s.user_id IS NULL AND gj.guest_id::text = s.guest_id::text
+          CROSS JOIN LATERAL (SELECT coalesce(s.user_id, gj.linked_user_id) AS owner) o
+          JOIN users u ON u.id = o.owner
+         WHERE s.guessed_at IS NOT NULL AND s.created_at >= ${w.from} AND s.created_at < ${w.to} AND ${member} GROUP BY o.owner`);
     } else if (g.source === 'classics') {
       scores[g.key] = toScores(await q`
         SELECT d.user_id, count(*)::int AS value, count(DISTINCT d.challenge_day)::int AS days

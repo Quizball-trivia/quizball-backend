@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
-import { cabinetHiddenFrom } from '../profile-items/profile-collection.service.js';
+import { canView, profileSettings } from '../profile-items/profile-privacy.js';
 import { usersService } from '../users/users.service.js';
 import type { UserIdParam } from '../users/users.schemas.js';
 import { AWARD_BY_KEY, type Story } from './season-awards.rules.js';
@@ -99,16 +99,27 @@ export const seasonTeamResponseSchema = z.object({
 
 /* ── reads ────────────────────────────────────────────────────────────── */
 
+/**
+ * Does `owner` keep their Collection from `viewer`? Their saved setting applies whatever the Season 3 profile switch
+ * says (the season pages are new: they never fall back to "everyone can see").
+ */
+async function collectionHidden(viewerId: string, ownerId: string): Promise<boolean> {
+  if (viewerId.toLowerCase() === ownerId.toLowerCase()) return false;
+  const settings = await profileSettings(ownerId.toLowerCase());
+  return !(await canView(viewerId, ownerId.toLowerCase(), settings.collectionVisibility));
+}
+
 interface PlayerRow { id: string; nickname: string | null; country: string | null; avatar_customization: Record<string, unknown> | null; visible: boolean }
 async function players(viewerId: string, ids: string[]): Promise<Map<string, z.infer<typeof playerSchema>>> {
   const out = new Map<string, z.infer<typeof playerSchema>>();
   if (ids.length === 0) return out;
   const rows = await sql<PlayerRow[]>`
     SELECT u.id, u.nickname, u.country, u.avatar_customization,
-           NOT (COALESCE(u.is_deleted, false) OR u.deleted_at IS NOT NULL OR COALESCE(u.is_banned, false) OR u.pending_deletion_at IS NOT NULL) AS visible
+           NOT (COALESCE(u.is_deleted, false) OR u.deleted_at IS NOT NULL OR COALESCE(u.is_banned, false) OR u.pending_deletion_at IS NOT NULL
+                OR u.partner_slug IS NOT NULL OR coalesce(u.role, 'user') = 'partner_staff') AS visible
       FROM users u WHERE u.id = ANY(${ids}::uuid[])`;
   for (const r of rows) {
-    const hidden = !r.visible || (await cabinetHiddenFrom(viewerId, r.id)) !== null;
+    const hidden = !r.visible || (await collectionHidden(viewerId, r.id));
     out.set(r.id, hidden
       ? { userId: null, nickname: null, country: null, avatar: null, private: true }
       : { userId: r.id, nickname: r.nickname, country: r.country, avatar: r.avatar_customization, private: false });
@@ -178,6 +189,11 @@ export async function recapFor(userId: string, now = new Date()): Promise<z.infe
 export async function markRecapSeen(userId: string, season: number): Promise<boolean> {
   return sql.begin(async (tx) => {
     const q = tx as unknown as typeof sql;
+    // Only a published recap the caller has; its board trophies are acknowledged with it, never on their own.
+    const [mine] = await q<Array<{ seen: boolean }>>`
+      SELECT s.seen_at IS NOT NULL AS seen FROM season_recaps s JOIN season_award_runs r ON r.season = s.season AND r.published_at IS NOT NULL
+       WHERE s.season = ${season} AND s.user_id = ${userId} FOR UPDATE OF s`;
+    if (!mine) return false;
     const rows = await q`UPDATE season_recaps SET seen_at = now() WHERE season = ${season} AND user_id = ${userId} AND seen_at IS NULL RETURNING 1`;
     await q`UPDATE event_awards SET seen_at = now() WHERE user_id = ${userId} AND seen_at IS NULL AND event_slug LIKE ${`lb-s${season}-%`}`;
     return rows.length > 0;
@@ -186,7 +202,9 @@ export async function markRecapSeen(userId: string, season: number): Promise<boo
 
 export async function honoursFor(viewerId: string, userId: string): Promise<z.infer<typeof seasonHonoursResponseSchema>> {
   if (!(await seasonRecapOn())) return { enabled: false, hidden: false, seasons: [] };
-  if ((await cabinetHiddenFrom(viewerId, userId)) !== null) return { enabled: true, hidden: true, seasons: [] };
+  const [target] = await sql<Array<{ banned: boolean }>>`SELECT COALESCE(is_banned, false) AS banned FROM users WHERE id = ${userId}`;
+  if (target?.banned && viewerId.toLowerCase() !== userId.toLowerCase()) return { enabled: true, hidden: true, seasons: [] };
+  if (await collectionHidden(viewerId, userId)) return { enabled: true, hidden: true, seasons: [] };
   const runs = await sql<Array<{ season: number; season_from: Date; season_to: Date }>>`
     SELECT r.season, r.season_from, r.season_to FROM season_award_runs r
      WHERE r.published_at IS NOT NULL AND EXISTS (SELECT 1 FROM season_awards a WHERE a.season = r.season AND a.user_id = ${userId})

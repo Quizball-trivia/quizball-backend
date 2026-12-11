@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS public.season_award_runs (
   season_to timestamptz NOT NULL,
   reset_batch_id uuid REFERENCES public.ranked_reset_batches(id),
   totals jsonb NOT NULL DEFAULT '{}'::jsonb,
+  -- The whole frozen result (the manifest the digest is the hash of). Immutable: it outlives the per-member rows
+  -- below, which cascade away with a deleted account; grants read this, never those rows.
+  result jsonb NOT NULL,
   digest text NOT NULL,
   frozen_at timestamptz NOT NULL DEFAULT now(),
   approved_digest text,

@@ -27,6 +27,7 @@ supabase/.temp/
 # Secrets/scripts
 scripts/*
 !scripts/generate-image-question-preview.ts
+!scripts/season-awards.ts
 !scripts/moderate-nicknames.ts
 !scripts/wl-show-pack-load.ts
 !scripts/wl-show-pack-from-bank.ts

@@ -120,10 +120,9 @@ export interface MemberActivity {
   /** Plays per game (activity mode, coin games left out). */
   games: Record<string, number>;
   bigDay: { day: number; plays: number };
-  /** Runs finished in daily games + classic dailies (Daily Hero). */
-  dailyRuns: number;
 }
-export interface RankedFinal { userId: string; rp: number; tier: string; grade: number }
+/** `lastRankedAt`: the archive's tie-break (equal RP: the earlier last ranked match first, none last). */
+export interface RankedFinal { userId: string; rp: number; tier: string; grade: number; lastRankedAt?: string | null }
 export interface QuizMatchStats {
   userId: string; matches: number; wins: number; rankedVsHumans: number; rankedWinsVsHumans: number; rankedMatches: number; rankedWins: number;
   goals: number; correct: number; avgMs: number | null; bestGoals: number; bestGoalsAt: string | null;
@@ -293,7 +292,11 @@ export function computeSeason(input: SeasonInput): SeasonResult {
   }
 
   const eligible = (id: string) => memberIds.has(id) && !excluded.has(id);
-  const podium = ranked(input.ranked.filter((r) => eligible(r.userId)), (r) => r.rp);
+  // The archived leaderboard's order: RP, then the earlier last ranked match (none last), then the member id.
+  const podium = input.ranked.filter((r) => eligible(r.userId)).sort((x, y) =>
+    y.rp - x.rp
+    || (x.lastRankedAt && y.lastRankedAt ? x.lastRankedAt.localeCompare(y.lastRankedAt) : x.lastRankedAt ? -1 : y.lastRankedAt ? 1 : 0)
+    || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0));
   const held = new Set<string>();
   (['champion', 'silver', 'bronze'] as const).forEach((key, i) => {
     const r = podium[i];
@@ -321,14 +324,16 @@ export function computeSeason(input: SeasonInput): SeasonResult {
       const w = best(qms.filter((q) => q.rankedMatches >= INVINCIBLE_MIN_MATCHES), (q) => q.rankedWins / q.rankedMatches, held);
       spread(key, w, (q: QuizMatchStats) => ({ pct: Math.round((100 * q.rankedWins) / q.rankedMatches), matches: q.rankedMatches }));
     } else if (key === 'lightning') {
-      const w = best(qms.filter((q) => q.matches >= LIGHTNING_MIN_MATCHES && q.avgMs), (q) => -q.avgMs!, held);
+      // The lowest average answer time (a positive number: best() only takes positive scores, so not through it).
+      const w = qms.filter((q) => !held.has(q.userId) && q.matches >= LIGHTNING_MIN_MATCHES && (q.avgMs ?? 0) > 0)
+        .sort((x, y) => x.avgMs! - y.avgMs! || (x.userId < y.userId ? -1 : 1))[0];
       spread(key, w, (q: QuizMatchStats) => ({ ms: Math.round(q.avgMs!) }));
     } else if (key === 'encyclopedia') {
       spread(key, best(qms, (q) => q.correct, held), (q: QuizMatchStats) => ({ correct: q.correct }));
     } else if (key === 'record') {
       // Most goals in one match; a tie goes to whoever scored it first.
       const pool = qms.filter((q) => !held.has(q.userId) && q.bestGoals > 0);
-      const top = Math.max(0, ...pool.map((q) => q.bestGoals));
+      const top = pool.reduce((m, q) => Math.max(m, q.bestGoals), 0);
       const w = pool.filter((q) => q.bestGoals === top).sort((x, y) => (x.bestGoalsAt ?? '').localeCompare(y.bestGoalsAt ?? '') || (x.userId < y.userId ? -1 : 1))[0];
       spread(key, w, (q: QuizMatchStats) => ({ goals: q.bestGoals }));
     } else if (key === 'breakthrough') {
@@ -336,7 +341,14 @@ export function computeSeason(input: SeasonInput): SeasonResult {
       const w = joined.find((r) => !held.has(r.userId));
       spread(key, w, (r: RankedFinal) => ({ joined: member.get(r.userId)!.createdAt.slice(0, 10), rank: podium.indexOf(r) + 1, tier: r.tier }));
     } else if (key === 'daily_hero') {
-      spread(key, best(input.members.filter((m) => eligible(m.userId)), (m) => m.dailyRuns, held), (m: MemberActivity) => ({ runs: m.dailyRuns }));
+      // Days of daily games finished (ranked runs, one per game a day) + classic dailies completed.
+      const runs = new Map<string, number>();
+      for (const g of CUP_GAMES) {
+        if (g.source !== 'daily' && g.source !== 'classics') continue;
+        for (const sc of input.scores[g.key] ?? []) runs.set(sc.userId, (runs.get(sc.userId) ?? 0) + (g.source === 'daily' ? sc.days ?? 0 : sc.value));
+      }
+      const pool = [...runs.entries()].filter(([id]) => eligible(id)).map(([userId, n]) => ({ userId, n }));
+      spread(key, best(pool, (x) => x.n, held), (x: { userId: string; n: number }) => ({ runs: x.n }));
     } else if (key === 'night_owl') {
       spread(key, best(qms, (q) => q.night, held), (q: QuizMatchStats) => ({ matches: q.night }));
     } else if (key === 'early_bird') {
@@ -347,7 +359,7 @@ export function computeSeason(input: SeasonInput): SeasonResult {
   // Joint medals.
   const active = input.members.filter((m) => eligible(m.userId));
   for (const m of active) if (m.days.length === input.seasonDays) give(m.userId, 'ever_present', { days: m.days.length });
-  const mostGames = Math.max(0, ...active.map((m) => Object.keys(m.games).length));
+  const mostGames = active.reduce((m, a) => Math.max(m, Object.keys(a.games).length), 0);
   if (mostGames > 0) for (const m of active) if (Object.keys(m.games).length === mostGames) give(m.userId, 'explorer', { games: mostGames });
 
   // Old Guard: the oldest account among the season's regulars.

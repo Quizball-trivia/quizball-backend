@@ -8,7 +8,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')
 const days = (n: number, from = 0) => Array.from({ length: n }, (_, i) => from + i);
 const member = (n: number, d: number, extra: Partial<MemberActivity> = {}): MemberActivity => ({
   userId: id(n), createdAt: '2026-05-01T00:00:00.000Z', country: 'GE', days: days(d), plays: d * 3, games: { quiz_match: d * 3 },
-  bigDay: { day: 0, plays: 3 }, dailyRuns: 0, ...extra,
+  bigDay: { day: 0, plays: 3 }, ...extra,
 });
 const qm = (n: number, extra: Partial<QuizMatchStats> = {}): QuizMatchStats => ({
   userId: id(n), matches: 10, wins: 5, rankedVsHumans: 5, rankedWinsVsHumans: 2, rankedMatches: 10, rankedWins: 5, goals: 10, correct: 50,
@@ -110,5 +110,34 @@ describe('season awards rules', () => {
     expect(parseTitleScope(titleScope(2, 'cup', 'tenable'))).toEqual({ season: '2', award: 'cup', scope: 'tenable' });
     expect(parseTitleScope(titleScope(2, 'champion', ''))).toEqual({ season: '2', award: 'champion' });
     expect(parseTitleScope('S2')).toBeNull();
+  });
+
+  it('Lightning goes to the fastest average answer', () => {
+    const r = computeSeason(input({
+      members: [member(1, 30), member(2, 30)],
+      quizMatch: [qm(1, { matches: 250, avgMs: 4200 }), qm(2, { matches: 250, avgMs: 850 })],
+    }));
+    expect(awardsOf(r, 'lightning')[0]!.userId).toBe(id(2));
+  });
+
+  it('podium ties follow the archive: equal RP, the earlier last ranked match first', () => {
+    const r = computeSeason(input({
+      members: [member(1, 30), member(2, 30)],
+      ranked: [{ ...rk(1, 900), lastRankedAt: '2026-12-01T10:00:00.000Z' }, { ...rk(2, 900), lastRankedAt: '2026-11-20T10:00:00.000Z' }],
+    }));
+    expect(awardsOf(r, 'champion')[0]!.userId).toBe(id(2));
+  });
+
+  it('Daily Hero counts finished daily days and classic completions', () => {
+    const r = computeSeason(input({
+      members: [member(1, 30), member(2, 30)],
+      scores: { tenable: [{ userId: id(1), value: 500, days: 10 }, { userId: id(2), value: 900, days: 3 }], daily_classics: [{ userId: id(2), value: 4, days: 4 }] },
+    }));
+    expect(awardsOf(r, 'daily_hero')[0]).toMatchObject({ userId: id(1), params: { runs: 10 } });
+  });
+
+  it('a very large season does not overflow the stack', () => {
+    const many = Array.from({ length: 150_000 }, (_, i) => member(i + 1, 1, { games: { a: 1 } }));
+    expect(() => computeSeason(input({ members: many, quizMatch: many.slice(0, 1000).map((m, i) => qm(i + 1, { bestGoals: 3 })) }))).not.toThrow();
   });
 });

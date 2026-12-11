@@ -18,5 +18,8 @@ BEGIN
   DROP TABLE IF EXISTS public.season_awards;
   DROP TABLE IF EXISTS public.season_recaps;
   DROP TABLE IF EXISTS public.season_award_runs;
+  IF to_regclass('public.runtime_switches') IS NOT NULL THEN
+    DELETE FROM public.runtime_switches WHERE key = 'season_recap';
+  END IF;
 END $$;
 COMMIT;

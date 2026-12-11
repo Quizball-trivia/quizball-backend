@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eventsMiscTiles } from '../../src/modules/analytics-board/tiles/events-misc.js';
+
+import { seoTiles } from '../../src/modules/analytics-board/tiles/seo.js';
 
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
@@ -30,7 +33,7 @@ describe.skipIf(!ADMIN_URL)('analytics board: bots never counted (real Postgres)
         partner_slug text, role text, email text);
       CREATE SCHEMA analytics;
       CREATE TABLE analytics.events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), ts timestamptz NOT NULL, event text NOT NULL,
-        distinct_id text NOT NULL, user_id uuid, browser text, props jsonb NOT NULL DEFAULT '{}');`);
+        distinct_id text NOT NULL, user_id uuid, browser text, host text, props jsonb NOT NULL DEFAULT '{}');`);
   }, 60_000);
 
   afterAll(async () => {
@@ -68,6 +71,36 @@ describe.skipIf(!ADMIN_URL)('analytics board: bots never counted (real Postgres)
     const rows = await tile.run(sql, { internal: [] });
     const total = rows.reduce((n, r) => n + Number(r.api_error ?? 0), 0);
     expect(total).toBe(3);
+  });
+
+  it('organic daily totals keep repeated human views and merge identified browsers into one visitor', async () => {
+    for (const migration of ['20261211130600_seo_traffic_category.sql', '20261211130700_seo_regular_organic_cover.sql']) {
+      await sql.unsafe(await readFile(new URL(`../../supabase/migrations/${migration}`, import.meta.url), 'utf8'));
+    }
+
+    const member = randomUUID();
+    const staff = randomUUID();
+    await sql`INSERT INTO users (id, role) VALUES (${member}, 'user'), (${staff}, 'admin')`;
+    await sql`INSERT INTO analytics.events (ts, event, distinct_id, user_id, props)
+              VALUES (now(), '$identify', ${member}, ${member}, ${sql.json({ $anon_distinct_id: 'organic-browser' })})`;
+    const samples = [
+      ['organic-browser', null], [member, 'Mozilla/5.0 (iPhone)'], [member, 'Mozilla/5.0 (iPhone)'],
+      ['guest', null], [staff, null], ['crawler', 'Googlebot/2.1'], ['assistant', 'Claude/1 Electron'],
+      ['empty', ''], ['automation', 'python-requests/2'],
+    ] as const;
+    for (const [id, agent] of samples) {
+      await sql`INSERT INTO analytics.events (ts, event, distinct_id, host, props)
+                VALUES (now(), '$pageview', ${id}, 'quizball.io',
+                  ${sql.json({ $search_engine: 'google', $raw_user_agent: agent })})`;
+    }
+    const tile = seoTiles.find((item) => item.id === '11459126')!;
+    const rows = await tile.run(sql, { internal: [] });
+    expect(rows).toHaveLength(31);
+    expect(rows.at(-1)).toMatchObject({ 'Organic pageviews': 4, 'Organic unique visitors': 2 });
+
+    const funnel = seoTiles.find((item) => item.id === '11459131')!;
+    const steps = await funnel.run(sql, { internal: [] });
+    expect(steps.map((step) => step.users)).toEqual([2, 0, 0, 0]);
   });
 
   it('admin person timeline: a person is a person; a bot or a seed filler is nobody', async () => {

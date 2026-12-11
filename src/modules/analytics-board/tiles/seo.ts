@@ -12,7 +12,7 @@ import { anonIdExpr, type Ctx, dayStart, realIdentity } from '../analytics-board
  * internal account is left out.
  *
  * $virt_traffic_type / $virt_traffic_category are PostHog's user-agent classification ($raw_user_agent matched
- * against its built-in bot list, below): "Regular" = no rule matches. PostHog also matches crawler IP ranges; we never
+ * against its built-in bot list in analytics.seo_traffic_category_v1): "Regular" = no rule matches. PostHog also matches crawler IP ranges; we never
  * store IPs, so that part is skipped. Server events and web events whose user agent was not kept count as Regular
  * (PostHog exempts server SDK events; posthog-js always sends a user agent, so a missing one was cut by our key cap).
  * AI categories (ai_search, ai_assistant) are AI agents' own user agents, not visitors referred by AI sites.
@@ -31,139 +31,8 @@ function since(days: number): string {
   return from < TRACKING_START ? TRACKING_START : from;
 }
 
-/**
- * PostHog's built-in user-agent rules (products/web_analytics/backend/hogql_queries/bot_definitions.py, 2026-11-30),
- * grouped by [category, traffic type] in PostHog's order. Case-sensitive regular expressions, like PostHog's.
- */
-const BOT_RULES: readonly (readonly [category: string, type: string, patterns: readonly string[]])[] = [
-  ['ai_crawler', 'AI Agent', [
-    'GPTBot', 'Google-CloudVertexBot', 'Google-Extended', 'GoogleOther', 'ClaudeBot', 'Claude-Web', 'anthropic-ai',
-    'CCBot', 'meta-externalagent', 'Bytespider', 'TikTokSpider', 'cohere-ai', 'Diffbot', 'omgili', 'Webzio-Extended',
-    'Timpibot', 'Amazonbot', 'PetalBot', 'Brightbot', 'amazon-kendra', 'TwilioKnowledge', 'FirecrawlAgent',
-    'firecrawl-search/', 'FirecrawlLocal/', 'amazon-QBusiness', 'VelenPublicWebCrawler', 'Inkeep-Crawler',
-    'KhojifyBot', 'AzureAI-SearchBot', 'GrowthXBot', 'RegieBrainBot', 'IntelvaneBot', 'ModelContextProtocol',
-    'ResearchBot', 'ABEvalBot', 'OzDocsCrawler', 'polygazer', 'BIC-Probe', 'AIWebIndex', 'VioscaleAIBot',
-    'LeapwaveVIP', 'docs-puller', 'ToolchestBot', 'scopy-docs-crawler', 'unstale-collector', 'llms-txt-sync',
-    'PromptingBot', 'llm-code-docs-scraper', 'whichapi-bot', 'Codex-YCB2B', 'PostHog-BusinessKnowledge', 'LlmsTxtBot',
-    'every-api/', 'RightAIChoiceBot', 'FlashBrain', 'NagetBot', 'ContextRocketBot', 'AgentNativeSearchBot',
-    'ElevenlabsCrawler', 'rag-customer-support-ingest', 'OmnichannelWebsiteIngestionBot', 'llms-txt-check/',
-    'ref-tools-crawler', 'KimiBot/', 'MistralAI-Training/', 'AI2Bot', 'Ai2Bot', 'Context7-Crawler/',
-    'Cloudflare-AutoRAG', 'Cloudflare-AI-Search', 'amazon-bedrock-knowledgebase-on-behalf-of-', 'atlassian-bot',
-    'ImagesiftBot', 'SBIntuitionsBot', 'img2dataset', 'img2downloader', 'laion-huggingface-processor', 'ICC-Crawler/',
-    'PostHogCrawler', 'Reflectionbot', 'kapa\\.ai', 'code-docs-corpus/', 'ConareBot', 'atlaswiedzy/',
-    'TrainingDataFoundationBot', 'Docs-Mirrors-', '-docs-ingest', 'ClawifiBot', 'InfraStack surface reader',
-    'GeneralRetrieval-Research', 'AiInsightsBot', 'imagelocbot',
-  ]],
-  ['ai_search', 'AI Agent', [
-    'Claude-SearchBot', 'PerplexityBot', 'OAI-SearchBot', 'Applebot-Extended', 'ExaSearchBot/', 'Kimi-SearchBot/',
-    'MistralAI-Index/', 'LinerBot/', 'PhindBot', 'TavilyBot', 'Applebot/', 'YouBot', 'ShapBot', 'Amzn-SearchBot',
-    'LinkupBot', 'KeenableBot', 'zedsearch-bot/',
-  ]],
-  ['ai_assistant', 'AI Agent', [
-    'Claude-User', 'Perplexity-User', 'ChatGPT-User', 'meta-externalfetcher', 'Meta-ExternalFetcher', 'DuckAssistBot',
-    'MistralAI-User', 'Manus-User', 'Google-NotebookLM', 'Shap-User', 'claude-code/', 'claude-code-mcp-client',
-    'GitHubCopilot', 'OpenCode-User/', '^opencode[/-]', 'GoogleAgent-URLContext', 'Google-Jetski-Antigravity',
-    '^Cursor/[0-9.]+ \\(', 'qodercli', 'KiroServer/', 'Augment-WebFetch/', 'QwenCode/', 'ZCode-WebFetch/',
-    'deepseek-harness/', 'ExaUser/', 'amazon-Quick-on-behalf-of-', 'grok-agent/', 'PerplexityUser/', 'Kimi-User/',
-    'Liner-User/', 'Gemini-Deep-Research', 'Amzn-User/', 'kagi-fetcher', 'Mozilla-Tabstack/', '^MiniMaxAgent',
-    'desktop\\.hog\\.dev', 'mobile\\.hog\\.dev', 'agent\\.hog\\.dev', 'cloud\\.hog\\.dev', 'Claude/.*Electron',
-    'ChatGPT/.*Electron', 'Google-Agent', 'GoogleAgent-Mariner', 'Amazon-Bedrock-AgentCore-Browser',
-    'ZenaAI-DocResearch', 'mdbrowse', 'docs-reader', 'vault-research-capture', 'OpenAI File Downloader',
-    'XaiImageApiFetch',
-  ]],
-  ['search_crawler', 'Bot', [
-    'Googlebot', 'bingbot', 'Bingbot', 'YandexBot', 'Baiduspider', 'DuckDuckBot', 'Slurp', 'Yeti/', 'YisouSpider',
-    'Sogou web spider', 'pageburst', '360Spider', 'Qwantbot', 'DataForSeoBot', 'AwarioBot', 'ArchiveTeam ArchiveBot',
-    'AdsBot-Google', 'Google-InspectionTool', 'Google-Food', 'Google-Adwords', 'google-structured-data-testing-tool',
-    'adbeat', 'Ads-Naver', 'woorankreview', 'Archive-It', 'ArchiveBox', 'Dataprovider', 'TagInspector',
-    'Mediapartners', 'Siteimprove', 'SeznamBot', 'WPMU DEV', 'Google Web Preview', 'Blackboard', 'Seekport',
-    'ev-crawler', 'AppEngine-Google', 'WellKnownBot', 'Asana', 'charlotte', 'ClueWeb-Crawler', 'mwmbl', 'MojeekBot',
-    'meta-webindexer', 'archive\\.org_bot', 'jobcrawler', 'url-crawler', 'FlamingoBot', 'heritrix',
-    'crawlcrawl-actors', 'crawler_eb_germany', 'redCactiBot', 'BelleaireCrawler', 'PersimmonDesignResearch',
-    'barkReleasesBot', 'prospector/', 'YandexRenderResourcesBot', 'YandexAccessibilityBot', 'rewebbot',
-    'Querit-SearchBot', 'ImpactVibeDesignResearch', 'crawl-engine', 'CompanyFeedServer', 'BranchenbuchBot',
-    'ReachBot', 'IbouBot', 'Hypeline', 'OldSchoolBot', 'TutusooBot', 'HiringRadarBot', 'slopsearch-linux-crawler',
-    'ForgeYourPathAiJobCrawler', 'OkaraBot', 'DesignMD-Extract-Bot', 'LyonlBot', 'Sokjan Crawler', 'ScryBot',
-    'Heexybot', 'bne\\.es_bot', 'Zetlyn', 'algorand-platform-newspaper', 'VendiditBot', 'Zee Company Intelligence',
-    'NicheStuffBot', 'Axiom-DocBot', 'RealPressBot', 'StraddleLibraryBot', 'LurantaBot', 'UnstenciledBot',
-    'InloraBot', 'EfficientRustCrawler', 'DatalenkCreatorResearch', 'Wrzutka-Bot', 'Polon/', 'Babel42Bot',
-    'jscrawler', 'PolycoreSupabaseDetector', 'UnboundCompute-PublicSnapshot', 'swissAItalentBot', 'AtlasSearchBot',
-    'KakaoBot', 'ibou-search', 'matnx\\.com/bot', 'DittaBot', 'T2Bot/', 'CitePackBot', 'ContextFetchBot', 'MachBot/',
-    'KERN-OSINT-Crawler', 'NCKU-CSIE-WebMining', 'PoliasBot', 'DevParekhResearch', 'TalarionSearchBot', 'SofyaBot',
-    'PkgSeer Documentation Crawler', 'WorklynSearchBot', 'SterkinmatchesLeadgen', 'Brevva/', 'FastCrawler/',
-    'GTMStackResearch', 'JobSearchBot', 'Walsingham/', 'SubBegoneBot', 'scrape-site/', 'RevnoxBot', 'AlterionLabs/',
-    'usehardal-analytics-crawler', 'Yoinka-Events', 'Coveobot', 'coccoc', 'Algolia Crawler', 'ia_archiver',
-    'Turnitin', 'FeedFetcher-Google', 'AmazonSelectionExplorerBot', 'Bravebot', 'Kagibot', 'CREDBot',
-    'SearchMisterBot', 'SearcliBot', 'RiverBot', 'BashBot',
-  ]],
-  ['seo_crawler', 'Bot', [
-    'AhrefsSiteAudit', 'AhrefsBot', 'Barkrowler', 'SemrushBot', 'SERankingBacklinksBot', 'MJ12bot', 'DotBot',
-    'Lighthouse', 'MeltwaterNews', 'SiteAuditBot', 'Screaming Frog SEO Spider', 'PTST', 'Google-AdWords-Express',
-    'meta-externalads', 'Taboolabot', 'seo4ajax.com', 'DareBoost', 'SnapchatAds', 'MarketGoo', 'oncrawl',
-    'linkchecker.pro', 'BrightEdge Crawler', 'SearchAtlas Bot', 'MBCrawler', 'AffsignalCrawler', 'RankyDockyBot',
-    'pricingbrief-bot', 'SolvedEarthPriceBot', 'SiteavailObservatory', 'appzbot', 'Optimize Pilot Research Bot',
-    'LaunchReadyCodeBot', 'PricingArchiveBot', 'SEOMasterBot', 'CanICancelIt-LinkCheck', 'serpstatbot', 'StackPick',
-    'UXXRAYBot', 'NoFluffGraderBot', 'PagePilot-SiteAudit', 'double-ats-customer-discoverer', 'BenchRankBot',
-    'QlyzeBot', 'AutozellaBot', 'DottpaceAudit', 'Clearscopebot', 'OAI-AdsBot/', 'Google-Display-Ads-Bot',
-  ]],
-  ['social_crawler', 'Bot', [
-    'FacebookBot', 'facebookexternalhit', 'Twitterbot', 'LinkedInBot', 'Pinterest', 'Slackbot', 'Slack-ImgProxy',
-    'TelegramBot', 'WhatsApp', 'GoogleImageProxy', 'Iframely', 'SkypeUriPreview', 'Viber', 'BingPreview', 'Bluesky',
-    'Snap URL Preview Service', 'vercel-screenshot', 'Google-PageRenderer', 'MicrosoftPreview', 'Discordbot',
-    'PagePeeker', 'Synapse \\(bot', 'Unfurlist', 'Facebot', 'googlemessages/',
-  ]],
-  ['monitoring', 'Bot', [
-    'Pingdom', 'UptimeRobot', 'Site24x7', 'StatusCake', 'Google-Ads-Conversions', 'Datadog',
-    'GrafanaSyntheticMonitoring', 'DMBrowser', 'DigitalOcean Uptime Probe', 'HubSpot', 'Checkly', 'RuxitSynthetic',
-    'Google-Safety', 'GTmetrix', 'Google-Structured-Data-Testing', 'SEBot-WA', 'Better Uptime Bot', 'BitSightBot',
-    'AccessibleWebBot', 'Stripebot', 'oast', 'CookieScript', 'OhDear', 'kinsta-bot', 'CensysInspect', 'Catchpoint',
-    'Foregenix', 'bitdiscovery', 'SecurityHeaders', 'InternetMeasurement', 'OKX-dolphin-crawler', 'Splunk Synthetics',
-    'Detectify', 'Ghost Inspector', 'Monsidobot', 'Cookiebot', 'KalleWorks-Monitor', 'LosClouds-Monitor',
-    'Exit1-Website-Monitor', 'UptimeWizardBot', 'PreflightBot', 'MerchantSecurityScanner',
-    'heap\\.page source monitor', 'PulseWatch-Prober', 'Scryer/', 'UnusualAgentAudit', 'VersionWatchBot', 'a14y/',
-    'UptimeLensBot', 'InterruptIndexBot', 'CurbCutScanner', 'VantageBot', 'NimbusBlocklistSync', 'latency\\.app/bot',
-    'HonestClaw-Scanner', 'PricingWatchBot', 'ORBIQ Research Lab', 'StackClarityWatcher', 'RimetryStatusBot',
-    'lychee/', 'Consul Health Check', 'Google-Site-Verification/', 'Google Search Console', 'CloudflareObservatory/',
-    'SentryUptimeBot', 'Amazon-Route53-Health-Check-Service', 'GoogleStackdriverMonitoring-UptimeChecks',
-    'HetrixTools', 'projectdiscovery/nuclei', 'Acunetix', 'l9scan/', 'Cortex-Xpanse', 'NetcraftSurveyAgent',
-    'Blackbox Exporter/', 'markdown-link-check/', 'link-check/',
-  ]],
-  ['http_client', 'Automation', [
-    'curl/', '^curl$', 'Wget', 'python-requests', 'axios', 'node-fetch', 'Go-http-client', 'okhttp',
-    'Apache-HttpClient', 'libwww-perl', 'Scrapy', 'httpx', 'Google-Apps-Script', '^node$', 'undici', 'Bun/', 'Deno/',
-    'Python-urllib/', '^Java/', 'GuzzleHttp/', 'reqwest/', 'lua-resty-http/', '^colly', '^n8n$', 'PostmanRuntime/',
-    'PowerShell/', '^Ruby$', '^got \\(', 'aria2/', 'HTTrack', 'crawl4ai', 'Vercel Edge Functions',
-    'Google-Cloud-Scheduler', 'Google-Cloud-Tasks', 'CookieHubScan', 'Convertify', 'GoogleDocs', 'zgrab', 'aiohttp',
-    'AmazonSellerInitiatedListing', 'nmap', 'Chrome Privacy Preserving Prefetch Proxy', 'scrapibara',
-  ]],
-  ['http_client', 'Bot', [
-    'PlayStore-Google', 'Amazon CloudFront', 'AmazonProductDiscovery', 'Google-BusinessLinkVerification',
-    'Storebot-Google', 'Google-Read-Aloud', 'Google-Appointments', 'Google-Actions', 'OneTrust', 'MrAnandPortfolio',
-    'PostHogImageFetcherBot', '1nsight-logo-fetcher',
-  ]],
-  ['headless_browser', 'Automation', [
-    'Lightpanda', 'Mozlila/', '\\) AppleWebKit/537\\.36 Chrome/', 'HeadlessChrome', 'PhantomJS', 'Puppeteer',
-    'Playwright', 'Selenium', 'SlimerJS', 'wkhtmltopdf', 'Chrome/1\\d\\d.*Edge/1[2-8]\\.', 'Safari/537\\.3$',
-    'AppleWebKit/537\\.36$', '(^\\s|\\s$)', '^Mozilla/5\\.0$',
-    'Chrome/\\d+\\.\\d+\\.\\d+\\.\\d{4,} (Mobile )?Safari/537\\.36$',
-  ]],
-];
-
 const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 const SEO_PAGES = '^/(?:(?:en|ka)(?:/football-quiz(?:/[^/?#]+)?)?|es(?:/quiz-de-futbol(?:/[^/?#]+)?)?)/?$';
-
-/**
- * The rules split for speed (one 500-way regex costs ~7 ms per user agent in Postgres): plain words become
- * case-sensitive LIKE '%word%' (same match), real regular expressions stay regexes.
- */
-const RULE_MATCHERS = BOT_RULES.map(([category, , patterns]) => {
-  const isRegex = (p: string) => /[\\^$.*+?()[\]{}|]/.test(p);
-  return {
-    category,
-    likes: patterns.filter((p) => !isRegex(p)).map((p) => `%${p.replace(/[\\%_]/g, '\\$&')}%`),
-    regex: patterns.filter(isRegex).map((p) => `(?:${p})`).join('|') || null,
-  };
-});
 
 function join(tx: Tx, parts: Frag[], sep: string): Frag {
   return parts.reduce((a, b) => tx`${a}${tx.unsafe(sep)}${b}`);
@@ -171,15 +40,6 @@ function join(tx: Tx, parts: Frag[], sep: string): Frag {
 
 function and(tx: Tx, ...parts: Frag[]): Frag {
   return join(tx, parts, ' AND ');
-}
-
-/** $virt_traffic_category of user agent column d.ua. */
-function trafficCategory(tx: Tx): Frag {
-  const whens = RULE_MATCHERS.map((m) => {
-    const like = tx`d.ua LIKE ANY(${tx.array(m.likes)}::text[])`;
-    return tx`WHEN ${m.regex ? tx`${like} OR d.ua ~ ${m.regex}` : like} THEN ${m.category}::text`;
-  });
-  return tx`CASE WHEN d.ua IS NULL THEN 'regular' WHEN d.ua = '' THEN 'no_user_agent' ${join(tx, whens, ' ')} ELSE 'regular' END`;
 }
 
 const prodHost = (tx: Tx) => tx`e.host = 'quizball.io'`;
@@ -193,6 +53,18 @@ const campaign = (tx: Tx) => and(tx, prodHost(tx), prop(tx, 'quiz_type', 'campai
 const googleOrganic = (tx: Tx) => and(tx, prodHost(tx), prop(tx, '$search_engine', 'google'));
 const prodAccount = (tx: Tx) => prop(tx, 'environment', 'prod');
 const guestGameView = (tx: Tx) => prop(tx, 'access_type', 'guest');
+
+const regularUserAgent = (tx: Tx) =>
+  tx`analytics.seo_traffic_category_v1((e.props->>'$raw_user_agent') COLLATE "C") = 'regular'`;
+
+function browserLinks(tx: Tx, ctx: Ctx, from: string): Frag {
+  const anon = anonIdExpr(tx, 'i', ctx);
+  return tx`SELECT DISTINCT ON (${anon}) ${anon} AS anon, i.user_id::text AS person
+              FROM analytics.events i
+             WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)}
+               AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+             ORDER BY ${anon}, i.ts`;
+}
 
 interface Match { event: string; where?: (tx: Tx) => Frag; traffic?: 'regular' | 'ai' }
 
@@ -225,23 +97,27 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
     const eligible = where.includes(undefined) ? tx`true` : join(tx, where.map((f) => tx`(${f!(tx)})`), ' OR ');
     const mask = where.length === 1 ? tx`${matches.reduce((bits, m) => bits | m.bit, 0)}::int`
       : join(tx, matches.map((m) => tx`(CASE WHEN ${m.where ? m.where(tx) : tx`true`} THEN ${m.bit}::int ELSE 0 END)`), ' + ');
-    const needUa = trafficLabel || matches.some((m) => m.traffic);
+    // This predicate matches the covering index. These pageviews have already passed
+    // the regular-traffic check, so they can share the NULL-UA (regular) path in m.
+    const indexedOrganic = !trafficLabel && event === '$pageview'
+      && matches.every((m) => m.where === googleOrganic && m.traffic === 'regular');
+    const needUa = !indexedOrganic && (trafficLabel || matches.some((m) => m.traffic));
     return tx`SELECT e.ts, e.distinct_id, e.user_id, ${mask} AS mask,
                      ${needUa ? tx`(e.props->>'$raw_user_agent') COLLATE "C"` : tx`NULL::text`} AS ua,
                      ${typeof x.label === 'function' ? tx`(${x.label(tx)})::text` : tx`NULL::text`} AS label,
                      ${x.value ? tx`(${x.value(tx)})::float8` : tx`NULL::float8`} AS v
                 FROM analytics.events e
-               WHERE e.event = ${event} AND ${range} AND (${eligible})`;
+               WHERE e.event = ${event} AND ${range} AND (${eligible})
+                 ${indexedOrganic ? tx`AND ${regularUserAgent(tx)}` : tx``}`;
   });
   const categories = classify ? tx`categories AS MATERIALIZED (
-    SELECT d.ua, ${trafficCategory(tx)} AS category
+    SELECT d.ua, analytics.seo_traffic_category_v1(d.ua) AS category
       FROM (SELECT DISTINCT ua FROM base WHERE ua IS NOT NULL) d
   ),` : tx``;
   const effectiveMask = classify ? tx`b.mask & (CASE
     WHEN coalesce(c.category, 'regular') = 'regular' THEN ${allBits & ~aiBits}::int
     WHEN c.category IN ('ai_search', 'ai_assistant') THEN ${allBits & ~regularBits}::int
     ELSE ${allBits & ~(regularBits | aiBits)}::int END)` : tx`b.mask`;
-  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
     WITH base AS (${join(tx, scans, ' UNION ALL ')}),
     ${categories}
@@ -250,19 +126,41 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
              ${trafficLabel ? tx`coalesce(c.category, 'regular')` : tx`b.label`} AS label, b.v
         FROM base b ${classify ? tx`LEFT JOIN categories c ON c.ua = b.ua` : tx``}
     ),
-    l AS (
-      SELECT DISTINCT ON (${anon}) ${anon} AS anon,
-             i.user_id::text AS person
-        FROM analytics.events i
-       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
-       ORDER BY ${anon}, i.ts
-    )
+    l AS (${browserLinks(tx, ctx, from)})
     SELECT m.ts, (m.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, p.person, m.mask, m.label, m.v
       FROM m
       LEFT JOIN l ON l.anon = m.distinct_id
       CROSS JOIN LATERAL (SELECT coalesce(l.person, m.user_id::text, m.distinct_id) AS person) p
       LEFT JOIN users u ON u.id = (CASE WHEN p.person ~ ${UUID_RE} THEN p.person::uuid END)
      WHERE m.mask <> 0 AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))`;
+}
+
+/** Group repeat visits before resolving browser ownership and checking the current account. */
+async function organicDaily(tx: Tx, ctx: Ctx, from: string): Promise<TileRow[]> {
+  const to = georgiaToday();
+  const rows = await tx<{ day: string; views: number; visitors: number }[]>`
+    WITH visits AS (
+      SELECT (e.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, e.distinct_id, e.user_id, count(*) AS views
+        FROM analytics.events e
+       WHERE e.event = '$pageview' AND ${googleOrganic(tx)}
+         AND ${regularUserAgent(tx)}
+         AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'
+       GROUP BY 1, 2, 3
+    ), links AS (${browserLinks(tx, ctx, from)}), people AS (
+      SELECT v.day, coalesce(l.person, v.user_id::text, v.distinct_id) AS person, sum(v.views) AS views
+        FROM visits v LEFT JOIN links l ON l.anon = v.distinct_id
+       GROUP BY 1, 2
+    )
+    SELECT to_char(p.day, 'YYYY-MM-DD') AS day, sum(p.views)::int AS views, count(*)::int AS visitors
+      FROM people p LEFT JOIN users u ON u.id = CASE WHEN p.person ~ ${UUID_RE} THEN p.person::uuid END
+     WHERE u.id IS NULL OR (${realIdentity(tx, 'u', ctx)})
+     GROUP BY p.day`;
+  const days = new Map(rows.map((row) => [row.day, row]));
+  return buckets(from, to, false).map((day) => ({
+    day,
+    'Organic pageviews': days.get(day)?.views ?? 0,
+    'Organic unique visitors': days.get(day)?.visitors ?? 0,
+  }));
 }
 
 function buckets(from: string, to: string, week: boolean): string[] {
@@ -578,10 +476,7 @@ export const seoTiles: TileDef[] = [
   {
     id: '11459126', // Google organic traffic — daily production
     note: `${BOTS_NOTE} No previous-period comparison yet.`,
-    run: (tx, ctx) => daily(tx, ctx, since(30), [
-      { name: 'Organic pageviews', event: '$pageview', traffic: 'regular', where: googleOrganic, math: 'total' },
-      { name: 'Organic unique visitors', event: '$pageview', traffic: 'regular', where: googleOrganic, math: 'dau' },
-    ]),
+    run: (tx, ctx) => organicDaily(tx, ctx, since(30)),
   },
   {
     id: '11459207', // Signup stages — raw daily production totals

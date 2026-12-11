@@ -151,9 +151,10 @@ describe('auction 2.0 match story', () => {
 
   it('adds the shootout to the timetable only when there is one', () => {
     const t = AUCTION2_TOURNAMENT_TIMELINE;
-    expect(auction2TournamentDurationMs(3)).toBe(t.introMs + 3 * (t.matchdayMs + t.tableMs) + t.changeMs + t.finalMs + t.awardsMs);
-    // A league of one matchday has nothing left to change tactics for.
-    expect(auction2TournamentDurationMs(1)).toBe(t.introMs + t.matchdayMs + t.tableMs + t.finalMs + t.awardsMs);
+    // A team talk after every matchday's table: one before each match still to come, the final included.
+    expect(auction2TournamentDurationMs(3)).toBe(t.introMs + 3 * (t.matchdayMs + t.tableMs) + 3 * t.changeMs + t.finalMs + t.awardsMs);
+    // A league of one matchday still has the final to talk about.
+    expect(auction2TournamentDurationMs(1)).toBe(t.introMs + t.matchdayMs + t.tableMs + t.changeMs + t.finalMs + t.awardsMs);
     expect(auction2TournamentDurationMs(3, true) - auction2TournamentDurationMs(3)).toBe(t.shootoutMs);
   });
 });

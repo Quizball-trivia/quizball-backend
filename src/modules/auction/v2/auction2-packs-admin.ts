@@ -112,7 +112,10 @@ export const createAuction2PackPlayerSchema = z.object({
   position_group: lineEnum,
   nationality: z.string().trim().min(2).max(60).nullable().default(null),
   current_club: z.string().trim().min(1).max(80).nullable().default(null),
-  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => !Number.isNaN(Date.parse(value)), { message: 'Not a date' }).nullable().default(null),
+  // A real day of the calendar: 31 February would otherwise be read as a day in March and stored as that.
+  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((value) => { const time = Date.parse(`${value}T00:00:00Z`); return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value; }, { message: 'Not a date' })
+    .nullable().default(null),
   /** Retired: only ever a prime card. */
   retired: z.boolean().default(false),
   /** Set after the editor has been shown the footballers of the same name and still wants a new one. */
@@ -532,28 +535,34 @@ export const auction2PacksAdminController = {
   /** A footballer who is not in the database yet. Nothing a match can see changes until he is given a card's details and put in a pack. */
   async createPlayer(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as z.infer<typeof createAuction2PackPlayerSchema>;
-    if (!body.allow_same_name) {
-      const same = await sql<{ id: string; name: string; position_group: string | null; current_club: string | null; date_of_birth: Date | string | null }[]>`
-        SELECT id, name, position_group, current_club, date_of_birth FROM football_players
-        WHERE lower(name) = lower(${body.name}) ORDER BY id LIMIT 5
-      `;
-      if (same.length > 0) {
-        throw new ConflictError('A footballer with this name is already in the database', {
-          same_name: same.map((row) => ({
-            id: row.id, name: row.name, position_group: row.position_group, current_club: row.current_club,
-            birth_year: row.date_of_birth ? new Date(row.date_of_birth).getUTCFullYear() : null,
-          })),
-        });
+    const created = await sql.begin(async (handle) => {
+      const tx = handle as unknown as Db;
+      // One creation per name at a time: two editors adding the same man at once must not both be told he is new.
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${`auction2-new-player:${body.name.toLowerCase()}`}))`;
+      if (!body.allow_same_name) {
+        const same = await tx<{ id: string; name: string; position_group: string | null; current_club: string | null; date_of_birth: Date | string | null }[]>`
+          SELECT id, name, position_group, current_club, date_of_birth FROM football_players
+          WHERE lower(name) = lower(${body.name}) ORDER BY id LIMIT 5
+        `;
+        if (same.length > 0) {
+          throw new ConflictError('A footballer with this name is already in the database', {
+            same_name: same.map((row) => ({
+              id: row.id, name: row.name, position_group: row.position_group, current_club: row.current_club,
+              birth_year: row.date_of_birth ? new Date(row.date_of_birth).getUTCFullYear() : null,
+            })),
+          });
+        }
       }
-    }
-    const [created] = await sql<{ id: string }[]>`
-      INSERT INTO football_players (name, position_group, nationality, current_club, date_of_birth, active_status, data_quality_status, source_payload)
-      VALUES (
-        ${body.name}, ${body.position_group}, ${body.nationality}, ${body.retired ? null : body.current_club}, ${body.date_of_birth},
-        ${body.retired ? 'legend' : 'unknown'}, 'pending', ${sql.json({ source: 'hq-auction', created_by: req.user?.id ?? null })}
-      )
-      RETURNING id
-    `;
+      const [row] = await tx<{ id: string }[]>`
+        INSERT INTO football_players (name, position_group, nationality, current_club, date_of_birth, active_status, data_quality_status, source_payload)
+        VALUES (
+          ${body.name}, ${body.position_group}, ${body.nationality}, ${body.retired ? null : body.current_club}, ${body.date_of_birth},
+          ${body.retired ? 'legend' : 'unknown'}, 'pending', ${tx.json({ source: 'hq-auction', created_by: req.user?.id ?? null })}
+        )
+        RETURNING id
+      `;
+      return row;
+    });
     const [saved] = await sql<PlayerRow[]>`SELECT ${playerColumns} FROM football_players fp ${playerJoins} WHERE fp.id = ${created.id}`;
     res.status(201).json({ ...playerJson(saved), packs: [] });
   },

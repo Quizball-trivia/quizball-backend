@@ -18,6 +18,10 @@ describe('auction 2.0 HQ: a new footballer and his picture', () => {
     expect(createAuction2PackPlayerSchema.safeParse({ name: 'X', position_group: 'GK' }).success).toBe(false);
     expect(createAuction2PackPlayerSchema.safeParse({ name: 'New Player', position_group: 'ST' }).success).toBe(false);
     expect(createAuction2PackPlayerSchema.safeParse({ name: 'New Player', position_group: 'GK', date_of_birth: '12/05/1990' }).success).toBe(false);
+    // A day the calendar does not have would be stored as another day.
+    expect(createAuction2PackPlayerSchema.safeParse({ name: 'New Player', position_group: 'GK', date_of_birth: '1990-02-31' }).success).toBe(false);
+    expect(createAuction2PackPlayerSchema.safeParse({ name: 'New Player', position_group: 'GK', date_of_birth: '2025-02-29' }).success).toBe(false);
+    expect(createAuction2PackPlayerSchema.safeParse({ name: 'New Player', position_group: 'GK', date_of_birth: '2024-02-29' }).success).toBe(true);
   });
 
   it('takes a picture only as base64 of a size the server accepts', () => {

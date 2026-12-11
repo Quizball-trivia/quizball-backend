@@ -4,7 +4,7 @@ import { createEmptyTeam } from '../../src/modules/auction/auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../../src/modules/auction/auction.types.js';
 import { auction2TournamentDurationMs, AUCTION2_TOURNAMENT_TIMELINE } from '../../src/modules/auction/v2/auction2.constants.js';
 import { playTournament } from '../../src/modules/auction/v2/auction2.tournament.js';
-import type { Auction2Fixture } from '../../src/modules/auction/v2/auction2.types.js';
+import type { Auction2Fixture, Auction2Tournament } from '../../src/modules/auction/v2/auction2.types.js';
 
 function squad(seatId: string, rating: number): AuctionPlayer {
   const team = createEmptyTeam(AUCTION2_FORMATION);
@@ -18,8 +18,17 @@ function squad(seatId: string, rating: number): AuctionPlayer {
 }
 
 const seats = [84, 80, 76, 72].map((rating, index) => squad(`seat-${index + 1}`, rating));
+const tournamentCache = new Map<string, Auction2Tournament>();
+const tournamentOf = (seed: string): Auction2Tournament => {
+  let cached = tournamentCache.get(seed);
+  if (!cached) {
+    cached = playTournament(seats, seed, [], seed, { computeOdds: false });
+    tournamentCache.set(seed, cached);
+  }
+  return cached;
+};
 const fixturesOf = (seed: string): Auction2Fixture[] => {
-  const tournament = playTournament(seats, seed);
+  const tournament = tournamentOf(seed);
   return [...tournament.league, tournament.final];
 };
 const SEEDS = Array.from({ length: 120 }, (_, index) => `story-${index}`);
@@ -111,7 +120,7 @@ describe('auction 2.0 match story', () => {
   it('replays a shootout kick by kick to the stored score', () => {
     let shootouts = 0;
     for (const seed of Array.from({ length: 400 }, (_, index) => `pens-${index}`)) {
-      const final = playTournament(seats, seed).final;
+      const final = playTournament(seats, seed, [], seed, { computeOdds: false }).final;
       if (!final.penalties) { expect(final.shootout).toBeUndefined(); continue; }
       shootouts++;
       expect(final.shootout!.filter((kick) => kick.seatId === final.homeSeatId && kick.scored)).toHaveLength(final.penalties.home);
@@ -123,7 +132,7 @@ describe('auction 2.0 match story', () => {
 
   it('hands out the prizes from what happened on the pitch', () => {
     for (const seed of SEEDS.slice(0, 40)) {
-      const tournament = playTournament(seats, seed);
+      const tournament = tournamentOf(seed);
       const awards = tournament.awards!;
       const all = [...tournament.league, tournament.final];
       const goalsBy = (id: string) => all.flatMap((fixture) => fixture.goals).filter((goal) => goal.footballerId === id).length;
@@ -137,7 +146,7 @@ describe('auction 2.0 match story', () => {
   });
 
   it('is the same story for the same seed', () => {
-    expect(fixturesOf('same')).toEqual(fixturesOf('same'));
+    expect(playTournament(seats, 'same')).toEqual(playTournament(seats, 'same'));
   });
 
   it('adds the shootout to the timetable only when there is one', () => {

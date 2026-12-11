@@ -37,14 +37,20 @@ describe('auction 2.0 tournament', () => {
 
   it('is the same tournament for the same squads and seed', () => {
     const seats = four([82, 78, 74, 70]);
-    expect(playTournament(seats, 'match-x')).toEqual(playTournament(seats, 'match-x'));
-    expect(playTournament(seats, 'match-x')).not.toEqual(playTournament(seats, 'match-y'));
+    const full = playTournament(seats, 'match-x');
+    expect(full).toEqual(playTournament(seats, 'match-x'));
+    expect(full).not.toEqual(playTournament(seats, 'match-y'));
+    expect(full.final.odds).toBeDefined();
+    expect(full.final.odds!.home).toBeGreaterThanOrEqual(1.01);
+    const fast = playTournament(seats, 'match-x', [], 'match-x', { computeOdds: false });
+    expect(fast.championSeatId).toBe(full.championSeatId);
+    expect(fast.table).toEqual(full.table);
   });
 
   it('plays every pair home and away, then a final between first and second with a winner', () => {
     const seats = four([80, 80, 80, 80]);
     for (let seed = 0; seed < 200; seed++) {
-      const t = playTournament(seats, `seed-${seed}`);
+      const t = playTournament(seats, `seed-${seed}`, [], `seed-${seed}`, { computeOdds: false });
       const pairs = t.league.map((f) => [f.homeSeatId, f.awaySeatId].sort().join('|'));
       expect(new Set(pairs).size).toBe(6);
       expect(t.league.map((f) => f.matchday)).toEqual([1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]);
@@ -71,7 +77,7 @@ describe('auction 2.0 tournament', () => {
     let titles = 0;
     const runs = 2000;
     for (let seed = 0; seed < runs; seed++) {
-      if (playTournament(seats, `odds-${seed}`).championSeatId === 'seat-1') titles++;
+      if (playTournament(seats, `odds-${seed}`, [], `odds-${seed}`, { computeOdds: false }).championSeatId === 'seat-1') titles++;
     }
     const share = titles / runs;
     // Six rating points clear of three level rivals: clearly the favourite (a
@@ -85,7 +91,7 @@ describe('auction 2.0 tournament', () => {
     const titles: Record<string, number> = {};
     const runs = 4000;
     for (let seed = 0; seed < runs; seed++) {
-      const champion = playTournament(seats, `fair-${seed}`).championSeatId;
+      const champion = playTournament(seats, `fair-${seed}`, [], `fair-${seed}`, { computeOdds: false }).championSeatId;
       titles[champion] = (titles[champion] ?? 0) + 1;
     }
     for (const seat of seats) {
@@ -100,7 +106,7 @@ describe('auction 2.0 tournament', () => {
     let games = 0;
     let biggest = 0;
     for (let seed = 0; seed < 500; seed++) {
-      for (const fixture of playTournament(seats, `goals-${seed}`).league) {
+      for (const fixture of playTournament(seats, `goals-${seed}`, [], `goals-${seed}`, { computeOdds: false }).league) {
         goals += fixture.homeGoals + fixture.awayGoals;
         biggest = Math.max(biggest, fixture.homeGoals, fixture.awayGoals);
         games++;
@@ -129,7 +135,7 @@ describe('auction 2.0 tournament', () => {
     for (let seed = 0; seed < 150; seed++) {
       // The one who stayed has the weakest squad by far: on merit he would lose most finals.
       const seats = [squad('seat-1', 62), squad('seat-2', 92, { forfeited: true }), squad('seat-3', 90, { forfeited: true }), squad('seat-4', 88, { forfeited: true })];
-      const t = playTournament(seats, `alone-${seed}`);
+      const t = playTournament(seats, `alone-${seed}`, [], `alone-${seed}`, { computeOdds: false });
       expect(t.championSeatId).toBe('seat-1');
       expect(t.final.winnerSeatId).toBe('seat-1');
       expect(rankTournament(seats, t)[0].seatId).toBe('seat-1');
@@ -154,7 +160,7 @@ describe('auction 2.0 tournament', () => {
       let goals = 0;
       for (let index = 0; index < 150; index++) {
         const seats = four([80, 80, 80, 80]).map((seat) => ({ ...seat, tactic }));
-        const played = playTournament(seats, `tactic-${index}`);
+        const played = playTournament(seats, `tactic-${index}`, [], `tactic-${index}`, { computeOdds: false });
         goals += played.league.reduce((sum, fixture) => sum + fixture.homeGoals + fixture.awayGoals, 0);
       }
       return goals;
@@ -165,7 +171,7 @@ describe('auction 2.0 tournament', () => {
     let points = 0;
     for (let index = 0; index < 300; index++) {
       const seats = four([80, 80, 80, 80]).map((seat, at) => ({ ...seat, tactic: at === 0 ? 'counter' as const : 'aggressive' as const }));
-      points += playTournament(seats, `edge-${index}`).table.find((row) => row.seatId === 'seat-1')!.points;
+      points += playTournament(seats, `edge-${index}`, [], `edge-${index}`, { computeOdds: false }).table.find((row) => row.seatId === 'seat-1')!.points;
     }
     expect(points / 300).toBeGreaterThan(4.6);
   });

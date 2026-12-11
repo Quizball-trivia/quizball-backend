@@ -235,12 +235,14 @@ function playFixture(input: {
   hot?: ReadonlySet<string>;
   /** The return meeting of a match somebody lost: more fouls, more cards. */
   grudge?: boolean;
+  /** Skip Monte Carlo pre-match odds (independent RNG stream; never affects match outcome). */
+  computeOdds?: boolean;
 }): Auction2Fixture {
   const { seed, fixtureId, stage, matchday, home, away } = input;
   const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
   const fullAway = withTactic(input.strengths.get(away.seatId)!, away.tactic, home.tactic, away.manager?.style);
   // The prices are set before kick-off: the bookmaker does not know who will be sent off.
-  const odds = oddsFor(fullHome, fullAway, `${seed}|${fixtureId}`);
+  const odds = input.computeOdds === false ? undefined : oddsFor(fullHome, fullAway, `${seed}|${fixtureId}`);
   const reds = redCardsFor([home, away], `${seed}|${fixtureId}`);
   const homeLines = shortHanded(fullHome, reds.find((card) => card.seatId === home.seatId));
   const awayLines = shortHanded(fullAway, reds.find((card) => card.seatId === away.seatId));
@@ -295,7 +297,7 @@ function playFixture(input: {
     penalties,
     events: story.events,
     stats: story.stats,
-    odds,
+    ...(odds === undefined ? {} : { odds }),
     // Every review and every sending-off adds a minute at the end.
     addedTime: [added[0], Math.min(9, added[1] + story.reviews + reds.length)],
     inForm: [...hot].filter((id) => squadIds.has(id)),
@@ -387,7 +389,8 @@ export function playTournament(
   seed: string,
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
-  calendarSeed: string = seed
+  calendarSeed: string = seed,
+  options?: { computeOdds?: boolean }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const teams = seats.map(teamStrengthOf);
@@ -422,6 +425,7 @@ export function playTournament(
         strengths,
         hot,
         grudge: Boolean(first && first.winnerSeatId !== null),
+        computeOdds: options?.computeOdds,
       });
     });
     // Every side plays once a round, so the round's scorers are exactly "scored last time out".
@@ -453,6 +457,7 @@ export function playTournament(
     away: bySeat.get(table[1].seatId)!,
     strengths: finalStrengths,
     hot,
+    computeOdds: options?.computeOdds,
   });
   let final = playFinal(seed);
   for (let replay = 1; walkover && final.winnerSeatId !== walkover && replay <= 500; replay++) {

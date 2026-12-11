@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { addDays, georgiaToday } from '../../src/modules/analytics-board/analytics-board.days.js';
 import { seoTiles } from '../../src/modules/analytics-board/tiles/seo.js';
 
 // Set this to a disposable Postgres server for the integration test.
@@ -43,6 +44,13 @@ describe.skipIf(!ADMIN_URL)('organic SEO analytics (real Postgres)', () => {
     await sql`INSERT INTO users (id, role) VALUES (${member}, 'user'), (${staff}, 'admin')`;
     await sql`INSERT INTO analytics.events (ts, event, distinct_id, user_id, props)
               VALUES (now(), '$identify', ${member}, ${member}, ${sql.json({ $anon_distinct_id: 'organic-browser' })})`;
+    const secondDay = addDays(georgiaToday(), -2);
+    const firstDay = addDays(secondDay, -1);
+    const emptyDay = addDays(firstDay, -1);
+    const beforeMidnight = `${firstDay}T23:59:59+04:00`;
+    const afterMidnight = `${secondDay}T00:00:01+04:00`;
+    await sql`INSERT INTO analytics.events (ts, event, distinct_id, host, props)
+              VALUES (${beforeMidnight}, '$pageview', 'guest', 'quizball.io', ${sql.json({ $search_engine: 'google' })})`;
     const samples = [
       ['organic-browser', null], [member, 'Mozilla/5.0 (iPhone)'], [member, 'Mozilla/5.0 (iPhone)'],
       ['guest', null], [staff, null], ['crawler', 'Googlebot/2.1'], ['assistant', 'Claude/1 Electron'],
@@ -50,13 +58,17 @@ describe.skipIf(!ADMIN_URL)('organic SEO analytics (real Postgres)', () => {
     ] as const;
     for (const [id, agent] of samples) {
       await sql`INSERT INTO analytics.events (ts, event, distinct_id, host, props)
-                VALUES (now(), '$pageview', ${id}, 'quizball.io',
+                VALUES (${afterMidnight}, '$pageview', ${id}, 'quizball.io',
                   ${sql.json({ $search_engine: 'google', $raw_user_agent: agent })})`;
     }
     const tile = seoTiles.find((item) => item.id === '11459126')!;
     const rows = await tile.run(sql, { internal: [] });
     expect(rows).toHaveLength(31);
-    expect(rows.at(-1)).toMatchObject({ 'Organic pageviews': 4, 'Organic unique visitors': 2 });
+    expect(rows.filter((row) => row.day === emptyDay || row.day === firstDay || row.day === secondDay)).toEqual([
+      { day: emptyDay, 'Organic pageviews': 0, 'Organic unique visitors': 0 },
+      { day: firstDay, 'Organic pageviews': 1, 'Organic unique visitors': 1 },
+      { day: secondDay, 'Organic pageviews': 4, 'Organic unique visitors': 2 },
+    ]);
 
     const funnel = seoTiles.find((item) => item.id === '11459131')!;
     const steps = await funnel.run(sql, { internal: [] });

@@ -6,7 +6,7 @@ import { HQ_WARM_WINDOWS, hqAnalyticsService } from '../hq/hq.analytics.service.
 import { hqMainNumbers } from '../hq/hq.main-numbers.js';
 import { analyticsBoardService } from './analytics-board.service.js';
 
-const FIRST_TICK_MS = 90_000;
+const FIRST_TICK_MS = 15_000;
 const INTERVAL_MS = 8 * 60_000;
 const LEASE_KEY = 'analytics:board:warmer:lease:v1';
 const LEASE_MS = 7 * 60_000;

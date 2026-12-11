@@ -221,21 +221,26 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
     AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'`;
   const mask = join(tx, ms.map((m, i) => tx`(CASE WHEN ${cond(tx, m)} THEN ${2 ** i}::int ELSE 0 END)`), ' + ');
   return tx`
+    -- Scan analytics.events once per tile, then classify only the distinct user agents in that slice.
+    WITH base AS MATERIALIZED (
+      SELECT e.ts, e.event, e.distinct_id, e.user_id, e.host, e.path, e.referring_domain, e.country, e.device_type,
+             e.props, (e.props->>'$raw_user_agent') COLLATE "C" AS ua
+        FROM analytics.events e
+       WHERE ${range}
+    ),
     -- Only the non-regular user agents (few), so the lookup below is a small hash join.
-    WITH c AS MATERIALIZED (
+    c AS MATERIALIZED (
       SELECT k.ua, k.category FROM (
         SELECT d.ua, ${trafficCategory(tx)} AS category
-          FROM (SELECT DISTINCT (e.props->>'$raw_user_agent') COLLATE "C" AS ua FROM analytics.events e WHERE ${range}) d
-         WHERE d.ua IS NOT NULL) k
+          FROM (SELECT DISTINCT ua FROM base WHERE ua IS NOT NULL) d) k
        WHERE k.category <> 'regular'
     ),
     m AS (
       SELECT e.ts, e.distinct_id, e.user_id, ${mask} AS mask,
              ${x.label ? tx`(${x.label(tx)})::text` : tx`NULL::text`} AS label,
              ${x.value ? tx`(${x.value(tx)})::float8` : tx`NULL::float8`} AS v
-        FROM (SELECT e.*, coalesce(c.category, 'regular') AS traffic_category
-                FROM analytics.events e LEFT JOIN c ON c.ua = (e.props->>'$raw_user_agent') COLLATE "C"
-               WHERE ${range}) e
+        FROM (SELECT b.*, coalesce(c.category, 'regular') AS traffic_category
+                FROM base b LEFT JOIN c ON c.ua = b.ua) e
     ),
     l AS (
       SELECT DISTINCT ON (i.anon_distinct_id) i.anon_distinct_id AS anon,

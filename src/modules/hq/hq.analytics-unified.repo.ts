@@ -313,10 +313,14 @@ export async function unifiedWebsiteAnalytics(
                e.user_id,
                e.distinct_id,
                coalesce(nullif(upper(btrim(e.country)), ''), 'unknown') AS country,
-               coalesce(nullif(btrim(e.referring_domain), ''), '$direct') AS source,
+               CASE
+                 WHEN btrim(coalesce(e.referring_domain, '')) IN ('', '$direct', 'quizball.io', 'www.quizball.io') THEN '$direct'
+                 ELSE lower(regexp_replace(btrim(e.referring_domain), '^www\\.', ''))
+               END AS source,
                coalesce(nullif(btrim(e.path), ''), '/') AS path
           FROM analytics.events e
          WHERE e.event = '$pageview'
+           AND e.host IN ('quizball.io', 'www.quizball.io')
            AND e.ts >= ${dayStart(tx, from)}
            AND e.ts < ${dayStart(tx, today)} + interval '1 day'
       ),
@@ -324,41 +328,59 @@ export async function unifiedWebsiteAnalytics(
         SELECT DISTINCT ON (${anonExpr}) ${anonExpr} AS anon, i.user_id
           FROM analytics.events i
          WHERE ${identifyWhere}
+           AND i.ts >= ${dayStart(tx, from)}
          ORDER BY ${anonExpr}, i.ts
       ),
       pv_grouped AS MATERIALIZED (
         SELECT r.day,
-               coalesce(r.user_id::text, l.user_id::text, r.distinct_id) AS person,
+               coalesce(l.user_id::text, r.user_id::text, r.distinct_id) AS person,
                r.country,
                r.source,
                count(*)::int AS hits,
                min(r.ts) AS first_ts
           FROM pv_raw r
-          LEFT JOIN idl l ON r.user_id IS NULL AND l.anon = r.distinct_id
+          LEFT JOIN idl l ON l.anon = r.distinct_id
          GROUP BY 1, 2, 3, 4
+      ),
+      staff_or_bot AS MATERIALIZED (
+        SELECT u.id::text AS person
+          FROM users u
+         WHERE NOT (${realIdentity(tx, 'u', ctx)})
+      ),
+      pv_clean AS MATERIALIZED (
+        SELECT g.*
+          FROM pv_grouped g
+         WHERE NOT EXISTS (SELECT 1 FROM staff_or_bot sb WHERE sb.person = g.person)
       ),
       day_agg AS (
         SELECT day,
                count(DISTINCT person)::int AS visitors,
                sum(hits)::int AS pageviews
-          FROM pv_grouped
+          FROM pv_clean
          GROUP BY day
       ),
       pv_people AS (
         SELECT person, min(first_ts) AS visit_at
-          FROM pv_grouped
+          FROM pv_clean
          GROUP BY person
       ),
-      conv_events AS (
-        SELECT coalesce(e.user_id::text, l.user_id::text, e.distinct_id) AS person,
-               min(e.ts) FILTER (WHERE e.event = 'account_created') AS signup_at,
-               max(e.ts) FILTER (WHERE e.event = 'match_started') AS match_at
-          FROM analytics.events e
-          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
-         WHERE e.event IN ('account_created', 'match_started')
-           AND e.ts >= ${dayStart(tx, from)}
-           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
-         GROUP BY 1
+      funnel_users AS (
+        SELECT u.id,
+               u.id::text AS person,
+               u.created_at,
+               (u.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS signup_day
+          FROM users u
+         WHERE NOT u.is_guest
+           AND ${realIdentity(tx, 'u', ctx)}
+           AND u.created_at >= ${dayStart(tx, from)}
+           AND u.created_at < ${dayStart(tx, today)} + interval '1 day'
+      ),
+      funnel_played AS (
+        SELECT DISTINCT fu.id
+          FROM funnel_users fu
+          JOIN audience.player_days d
+            ON d.ident = 'u:' || fu.id::text
+           AND d.day >= fu.signup_day
       )
       SELECT
         coalesce((
@@ -373,7 +395,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT country, count(DISTINCT person)::int AS visitors
-              FROM pv_grouped
+              FROM pv_clean
              GROUP BY country
              ORDER BY visitors DESC, country
              LIMIT 15
@@ -382,7 +404,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT source, count(DISTINCT person)::int AS visitors
-              FROM pv_grouped
+              FROM pv_clean
              GROUP BY source
              ORDER BY visitors DESC, source
              LIMIT 15
@@ -400,11 +422,12 @@ export async function unifiedWebsiteAnalytics(
         (
           SELECT jsonb_build_object(
             'visitors', count(*)::int,
-            'signups', count(*) FILTER (WHERE ce.signup_at > pp.visit_at)::int,
-            'first_match', count(*) FILTER (WHERE ce.signup_at > pp.visit_at AND ce.match_at > ce.signup_at)::int
+            'signups', count(*) FILTER (WHERE fu.id IS NOT NULL AND fu.created_at >= pp.visit_at - interval '5 minutes')::int,
+            'first_match', count(*) FILTER (WHERE fu.id IS NOT NULL AND fu.created_at >= pp.visit_at - interval '5 minutes' AND fp.id IS NOT NULL)::int
           )
             FROM pv_people pp
-            LEFT JOIN conv_events ce ON ce.person = pp.person
+            LEFT JOIN funnel_users fu ON fu.person = pp.person
+            LEFT JOIN funnel_played fp ON fp.id = fu.id
         ) AS funnel`;
 
     const byDay = Array.isArray(agg?.by_day) ? agg.by_day : [];
@@ -442,7 +465,7 @@ export async function unifiedMainNumbersData(
   const d7From = addDays(today, -6);
   const ctx = analyticsCtx();
 
-  return readOnly(async (tx) => {
+  const { row, todayActive } = await readOnly(async (tx) => {
     const tdOn = await hasTableDerby(tx);
 
     const [totals] = await tx<(MainNumbersRow & { dau_today: number })[]>`
@@ -491,8 +514,22 @@ export async function unifiedMainNumbersData(
                ) c
              ), '[]'::jsonb) AS countries`;
 
-    let visitors: VisitorsEver | null = null;
-    try {
+    const mainRow: MainNumbersRow = {
+      registered: Number(totals?.registered ?? 0),
+      played: Number(totals?.played ?? 0),
+      d30: Number(totals?.d30 ?? 0),
+      d7: Number(totals?.d7 ?? 0),
+      since: totals?.since ?? null,
+      countries: Array.isArray(totals?.countries) ? totals.countries : [],
+    };
+    return { row: mainRow, todayActive: Number(totals?.dau_today ?? 0) };
+  }, { priority });
+
+  // Run the all-time visitor query in its own read-only transaction so a timeout
+  // on analytics.events never aborts or discards the HQ Home totals above.
+  let visitors: VisitorsEver | null = null;
+  try {
+    visitors = await readOnly(async (tx) => {
       const hasAnonCol = await hasAnonDistinctIdColumn(tx);
       const vCtx = analyticsCtx(hasAnonCol);
       const anonExpr = anonIdExpr(tx, 'i', vCtx);
@@ -507,24 +544,17 @@ export async function unifiedMainNumbersData(
            WHERE ${identifyWhere}
            ORDER BY ${anonExpr}, i.ts
         )
-        SELECT count(DISTINCT coalesce(e.user_id::text, l.user_id::text, e.distinct_id))::int AS n,
+        SELECT count(DISTINCT coalesce(l.user_id::text, e.user_id::text, e.distinct_id))::int AS n,
                (min(e.ts) AT TIME ZONE 'Asia/Tbilisi')::date::text AS since
           FROM analytics.events e
-          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
-         WHERE e.event = '$pageview'`;
-      if (v && Number(v.n) > 0) visitors = { total: Number(v.n), since: v.since, source: 'own' };
-    } catch {
-      visitors = null;
-    }
+          LEFT JOIN idl l ON l.anon = e.distinct_id
+         WHERE e.event = '$pageview'
+           AND e.host IN ('quizball.io', 'www.quizball.io')`;
+      return v && Number(v.n) > 0 ? { total: Number(v.n), since: v.since, source: 'own' as const } : null;
+    }, { priority });
+  } catch {
+    visitors = null;
+  }
 
-    const row: MainNumbersRow = {
-      registered: Number(totals?.registered ?? 0),
-      played: Number(totals?.played ?? 0),
-      d30: Number(totals?.d30 ?? 0),
-      d7: Number(totals?.d7 ?? 0),
-      since: totals?.since ?? null,
-      countries: Array.isArray(totals?.countries) ? totals.countries : [],
-    };
-    return { row, todayActive: Number(totals?.dau_today ?? 0), visitors };
-  }, { priority });
+  return { row, todayActive, visitors };
 }

@@ -2,7 +2,7 @@ import { config } from '../../core/config.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../../realtime/redis.js';
-import { georgiaToday } from './analytics-board.days.js';
+import { addDays, georgiaToday } from './analytics-board.days.js';
 import { internalEmails, readOnly, type ReadPriority } from './analytics-board.db.js';
 import { hasAnonDistinctIdColumn } from './analytics-board.sql.js';
 import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
@@ -32,6 +32,10 @@ const TILES = new Map<string, TileDef>([
   ...eventsMiscTiles,
   ...extraDbTiles,
 ].map((t) => [t.id, t]));
+
+const seoIds = new Set(seoTiles.map((tile) => tile.id));
+// First visible cards in SEO & Acquisition. Fill these before revisiting stale charts.
+const acquisitionFirstCards = ['11459126', '11459131', '11627699', '10963142'];
 
 /** Within this window a cached tile is served with zero DB queries. Past it (same Georgia day), it is served
  *  immediately while a background refresh updates L1 + Redis (stale-while-revalidate). */
@@ -114,6 +118,28 @@ async function readRedisTiles(ids: string[], day: string): Promise<Map<string, C
     logger.warn({ err, count: ids.length }, 'Analytics tile Redis batch read failed');
   }
   return hits;
+}
+
+// Retain the original computation time and label the reporting day in the card.
+async function previousSeoResults(ids: string[], day: string): Promise<Map<string, TileResult>> {
+  const yesterday = addDays(day, -1);
+  const results = new Map<string, TileResult>();
+  const cold: string[] = [];
+  const publish = (id: string, hit: CachedTile) => {
+    if (hit.day !== yesterday || hit.result.id !== id || Date.now() - hit.at >= REDIS_TTL_SECONDS * 1000) return;
+    results.set(id, {
+      ...hit.result,
+      note: [`Reporting through ${yesterday} (Tbilisi).`, hit.result.note].filter(Boolean).join(' '),
+    });
+  };
+  for (const id of ids) {
+    if (!seoIds.has(id)) continue;
+    const hit = memoryCache.get(id);
+    if (hit?.day === yesterday) publish(id, hit);
+    if (!results.has(id)) cold.push(id);
+  }
+  for (const [id, hit] of await readRedisTiles(cold, yesterday)) publish(id, hit);
+  return results;
 }
 
 async function writeRedisTile(entry: CachedTile): Promise<void> {
@@ -239,6 +265,11 @@ export const analyticsBoardService = {
         if (now - redisHit.at >= TILE_FRESH_MS) scheduleRevalidate(def, day);
         return redisHit.result;
       }
+      const previous = (await previousSeoResults([id], day)).get(id);
+      if (previous) {
+        scheduleRevalidate(def, day);
+        return previous;
+      }
     }
 
     return computeAndCache(def, day, 'interactive');
@@ -286,12 +317,16 @@ export const analyticsBoardService = {
 
       if (needRedis.length > 0) {
         const redisHits = await readRedisTiles(needRedis.map((d) => d.id), day);
+        const previous = await previousSeoResults(needRedis.map((d) => d.id).filter((id) => !redisHits.has(id)), day);
         for (const def of needRedis) {
           const hit = redisHits.get(def.id);
           if (hit) {
             memoryCache.set(def.id, hit);
             tiles[def.id] = hit.result;
             if (now - hit.at >= TILE_FRESH_MS && !cachedOnly) scheduleRevalidate(def, day);
+          } else if (previous.has(def.id)) {
+            tiles[def.id] = previous.get(def.id)!;
+            if (!cachedOnly) scheduleRevalidate(def, day);
           } else if (!cachedOnly) {
             needCompute.push(def);
           }
@@ -334,6 +369,12 @@ export const analyticsBoardService = {
     let skipped = 0;
     let failed = 0;
 
+    const priority = (def: TileDef) => {
+      if (redisHits.has(def.id) || memoryCache.get(def.id)?.day === day) return acquisitionFirstCards.length + 1;
+      const position = acquisitionFirstCards.indexOf(def.id);
+      return position >= 0 ? position : acquisitionFirstCards.length;
+    };
+    allDefs.sort((a, b) => priority(a) - priority(b));
     for (const def of allDefs) {
       if (shouldStop()) break;
       // Stop early if Georgia midnight rolled over; the next sweep will warm the new day cleanly.

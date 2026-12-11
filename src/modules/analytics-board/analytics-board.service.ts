@@ -4,6 +4,7 @@ import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../../realtime/redis.js';
 import { georgiaToday } from './analytics-board.days.js';
 import { internalEmails, readOnly, type ReadPriority } from './analytics-board.db.js';
+import { hasAnonDistinctIdColumn } from './analytics-board.sql.js';
 import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
 import { personRepo, type PersonDetail, type PersonEvent, type PersonEventsQuery, type PersonParams } from './analytics-board.person.js';
 import type { TileDef, TileResult, TileRow } from './analytics-board.types.js';
@@ -146,7 +147,8 @@ async function compute(def: TileDef, priority: ReadPriority): Promise<TileResult
   let read: { rows: TileRow[]; uncounted: number };
   try {
     read = await readOnly(async (tx) => {
-      const r = [...(await def.run(tx, { internal }))];
+      const hasAnonCol = await hasAnonDistinctIdColumn(tx);
+      const r = [...(await def.run(tx, { internal, hasAnonCol }))];
       if (!def.from) return { rows: r, uncounted: 0 };
       // Past days the audience worker has not finalised (never refreshed, or reopened for a recount) can read low;
       // today is always partial and refreshed every 10 minutes, so it is not flagged.

@@ -5,7 +5,6 @@ import {
   anonIdExpr,
   dayStart,
   eligible,
-  eventAccount,
   hasAnonDistinctIdColumn,
   hasTableDerby,
   partnerNewPlayers,
@@ -59,8 +58,8 @@ export interface UnifiedSnapshotRow extends AnalyticsSnapshotRow {
 
 /**
  * Single read-only snapshot powering `/admin/hq/analytics?days=7|30|90`.
- * Reads `audience.player_days` (all games incl. Football Draft, guests & linked
- * members) + Freecroco `partner_plays` + canonical `users` totals.
+ * Scans `plays()` ONCE (deduplicated to `(day, person)`) and derives daily
+ * series, DAU/WAU/MAU breakdowns, and country stats from that single snapshot.
  */
 export async function unifiedAnalyticsSnapshot(
   days: number,
@@ -74,22 +73,24 @@ export async function unifiedAnalyticsSnapshot(
   const ctx = analyticsCtx();
 
   return readOnly(async (tx) => {
-    const [totalsRow] = await tx<{ registered: number; freecroco: number }[]>`
-      SELECT (${registeredTotal(tx)})::int AS registered,
-             (${partnerPlayersTotal(tx)})::int AS freecroco`;
-
-    const seriesRows = await tx<{
-      date: string;
-      new_users: number;
-      active_players: number;
-      active_all: number;
+    const [row] = await tx<{
+      registered: number;
+      freecroco: number;
+      series: Array<{ date: string; new_users: number; active_players: number; active_all: number }>;
+      actives: Array<{ period: 'dau' | 'wau' | 'mau'; total: number; members: number; guests: number; freecroco: number }>;
+      countries: Array<{ country: string; players: number; registered: number }>;
     }[]>`
-      WITH p AS MATERIALIZED (${plays(tx, ctx, seriesFrom, today)}),
+      WITH p AS MATERIALIZED (
+        SELECT day, person, max(access)::int AS access
+          FROM (${plays(tx, ctx, scanFrom, today)}) raw
+         GROUP BY day, person
+      ),
       per_day AS (
         SELECT day,
-               count(DISTINCT person)::int AS active_all,
-               count(DISTINCT person) FILTER (WHERE access >= 2)::int AS active_players
+               count(*)::int AS active_all,
+               count(*) FILTER (WHERE access >= 2)::int AS active_players
           FROM p
+         WHERE day >= ${seriesFrom}::date
          GROUP BY day
       ),
       q_new AS (
@@ -97,58 +98,64 @@ export async function unifiedAnalyticsSnapshot(
       ),
       fc_new AS (
         SELECT day, count(*)::int AS n FROM (${partnerNewPlayers(tx, seriesFrom, today)}) s GROUP BY day
-      )
-      SELECT to_char(d::date, 'YYYY-MM-DD') AS date,
-             (coalesce(q_new.n, 0) + coalesce(fc_new.n, 0))::int AS new_users,
-             coalesce(pd.active_players, 0)::int AS active_players,
-             coalesce(pd.active_all, 0)::int AS active_all
-        FROM generate_series(${seriesFrom}::date, ${today}::date, interval '1 day') d
-        LEFT JOIN per_day pd ON pd.day = d::date
-        LEFT JOIN q_new ON q_new.day = d::date
-        LEFT JOIN fc_new ON fc_new.day = d::date
-       ORDER BY d`;
-
-    const activeRows = await tx<{
-      period: 'dau' | 'wau' | 'mau';
-      total: number;
-      members: number;
-      guests: number;
-      freecroco: number;
-    }[]>`
-      WITH p AS MATERIALIZED (${plays(tx, ctx, scanFrom, today)}),
-      per AS (
-        SELECT 'dau' AS period, person, max(access) AS access FROM p WHERE day = ${today}::date GROUP BY person
+      ),
+      per_active AS (
+        SELECT 'dau' AS period, person, access FROM p WHERE day = ${today}::date
         UNION ALL
-        SELECT 'wau', person, max(access) FROM p WHERE day >= ${wauFrom}::date GROUP BY person
+        SELECT 'wau', person, max(access)::int FROM p WHERE day >= ${wauFrom}::date GROUP BY person
         UNION ALL
-        SELECT 'mau', person, max(access) FROM p WHERE day >= ${mauFrom}::date GROUP BY person
-      )
-      SELECT p.period,
-             count(per.person)::int AS total,
-             count(per.person) FILTER (WHERE per.access = 2)::int AS members,
-             count(per.person) FILTER (WHERE per.access = 1)::int AS guests,
-             count(per.person) FILTER (WHERE per.access = 3)::int AS freecroco
-        FROM (VALUES ('dau'), ('wau'), ('mau')) p(period)
-        LEFT JOIN per ON per.period = p.period
-       GROUP BY p.period`;
-
-    const countryRows = await tx<{ country: string; players: number; registered: number }[]>`
-      WITH real_u AS MATERIALIZED (
+        SELECT 'mau', person, max(access)::int FROM p WHERE day >= ${mauFrom}::date GROUP BY person
+      ),
+      real_u AS (
         SELECT u.id, coalesce(nullif(upper(btrim(u.country)), ''), 'unknown') AS country
           FROM users u
          WHERE NOT u.is_guest AND ${eligible(tx, 'u', ctx)}
       ),
       active_u AS (
-        SELECT DISTINCT substr(p.person, 3)::uuid AS user_id
-          FROM (${plays(tx, ctx, seriesFrom, today)}) p
-         WHERE p.person LIKE 'u:%'
+        SELECT DISTINCT substr(person, 3)::uuid AS user_id
+          FROM p
+         WHERE day >= ${seriesFrom}::date AND person LIKE 'u:%'
       )
-      SELECT ru.country,
-             count(au.user_id)::int AS players,
-             count(*)::int AS registered
-        FROM real_u ru
-        LEFT JOIN active_u au ON au.user_id = ru.id
-       GROUP BY ru.country`;
+      SELECT (${registeredTotal(tx)})::int AS registered,
+             (${partnerPlayersTotal(tx)})::int AS freecroco,
+             coalesce((
+               SELECT jsonb_agg(row_to_json(x) ORDER BY x.date) FROM (
+                 SELECT to_char(d::date, 'YYYY-MM-DD') AS date,
+                        (coalesce(q_new.n, 0) + coalesce(fc_new.n, 0))::int AS new_users,
+                        coalesce(pd.active_players, 0)::int AS active_players,
+                        coalesce(pd.active_all, 0)::int AS active_all
+                   FROM generate_series(${seriesFrom}::date, ${today}::date, interval '1 day') d
+                   LEFT JOIN per_day pd ON pd.day = d::date
+                   LEFT JOIN q_new ON q_new.day = d::date
+                   LEFT JOIN fc_new ON fc_new.day = d::date
+               ) x
+             ), '[]'::jsonb) AS series,
+             coalesce((
+               SELECT jsonb_agg(row_to_json(x)) FROM (
+                 SELECT pr.period,
+                        count(pa.person)::int AS total,
+                        count(pa.person) FILTER (WHERE pa.access = 2)::int AS members,
+                        count(pa.person) FILTER (WHERE pa.access = 1)::int AS guests,
+                        count(pa.person) FILTER (WHERE pa.access = 3)::int AS freecroco
+                   FROM (VALUES ('dau'), ('wau'), ('mau')) pr(period)
+                   LEFT JOIN per_active pa ON pa.period = pr.period
+                  GROUP BY pr.period
+               ) x
+             ), '[]'::jsonb) AS actives,
+             coalesce((
+               SELECT jsonb_agg(row_to_json(x)) FROM (
+                 SELECT ru.country,
+                        count(au.user_id)::int AS players,
+                        count(*)::int AS registered
+                   FROM real_u ru
+                   LEFT JOIN active_u au ON au.user_id = ru.id
+                  GROUP BY ru.country
+               ) x
+             ), '[]'::jsonb) AS countries`;
+
+    const activeRows = Array.isArray(row?.actives) ? row.actives : [];
+    const seriesRows = Array.isArray(row?.series) ? row.series : [];
+    const countryRows = Array.isArray(row?.countries) ? row.countries : [];
 
     const byPeriod = new Map(activeRows.map((r) => [r.period, r]));
     const pick = (k: 'dau' | 'wau' | 'mau') => {
@@ -166,8 +173,8 @@ export async function unifiedAnalyticsSnapshot(
       generated_at: new Date().toISOString(),
       timezone: 'Asia/Tbilisi',
       days,
-      total_registered_users: Number(totalsRow?.registered ?? 0),
-      freecroco_users: Number(totalsRow?.freecroco ?? 0),
+      total_registered_users: Number(row?.registered ?? 0),
+      freecroco_users: Number(row?.freecroco ?? 0),
       series: seriesRows.map((r) => ({
         date: r.date,
         new_users: Number(r.new_users),
@@ -194,9 +201,11 @@ export async function unifiedAnalyticsSnapshot(
 }
 
 /**
- * Weekly signup cohorts over `audience.player_days` (includes all play surfaces
- * including Football Draft, and merges pre-signup guest play for linked members).
- * Same window definitions as `hq.retention_cohorts`:
+ * Weekly signup cohorts over `audience.player_days` using the `(ident, day)`
+ * index directly (includes all play surfaces including Football Draft, and
+ * merges pre-signup guest play via `guest_journeys.linked_user_id`).
+ *
+ * Window definitions match `hq.retention_cohorts`:
  *   d1  = played on signup_day + 1
  *   d7  = played on any day in [signup_day + 7, signup_day + 13]
  *   d30 = played on any day in [signup_day + 30, signup_day + 59]
@@ -214,6 +223,7 @@ export async function unifiedRetentionCohorts(
     const rows = await tx<RetentionCohortRow[]>`
       WITH cohort_users AS MATERIALIZED (
         SELECT u.id,
+               'u:' || u.id::text AS ident,
                (u.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS signup_day,
                date_trunc('week', (u.created_at AT TIME ZONE 'Asia/Tbilisi')::date)::date AS cohort_start
           FROM users u
@@ -222,27 +232,33 @@ export async function unifiedRetentionCohorts(
            AND u.created_at >= ${dayStart(tx, firstCohort)}
            AND u.created_at < ${dayStart(tx, today)} + interval '1 day'
       ),
-      user_days AS (
-        SELECT DISTINCT substr(p.person, 3)::uuid AS user_id, p.day
-          FROM (${plays(tx, ctx, firstCohort, today)}) p
-         WHERE p.person LIKE 'u:%'
+      cohort_idents AS MATERIALIZED (
+        SELECT id, ident, signup_day FROM cohort_users
+        UNION ALL
+        SELECT cu.id, 'g:' || gj.guest_id::text AS ident, cu.signup_day
+          FROM guest_journeys gj
+          JOIN cohort_users cu ON cu.id = gj.linked_user_id
       ),
-      flags AS (
-        SELECT cu.cohort_start,
-               cu.id,
-               EXISTS (SELECT 1 FROM user_days ud WHERE ud.user_id = cu.id AND ud.day = cu.signup_day + 1) AS hit_d1,
-               EXISTS (SELECT 1 FROM user_days ud WHERE ud.user_id = cu.id AND ud.day BETWEEN cu.signup_day + 7 AND cu.signup_day + 13) AS hit_d7,
-               EXISTS (SELECT 1 FROM user_days ud WHERE ud.user_id = cu.id AND ud.day BETWEEN cu.signup_day + 30 AND cu.signup_day + 59) AS hit_d30
-          FROM cohort_users cu
+      hits AS (
+        SELECT ci.id,
+               bool_or(d.day = ci.signup_day + 1) AS hit_d1,
+               bool_or(d.day BETWEEN ci.signup_day + 7 AND ci.signup_day + 13) AS hit_d7,
+               bool_or(d.day BETWEEN ci.signup_day + 30 AND ci.signup_day + 59) AS hit_d30
+          FROM cohort_idents ci
+          JOIN audience.player_days d
+            ON d.ident = ci.ident
+           AND d.day BETWEEN ci.signup_day + 1 AND ci.signup_day + 59
+         GROUP BY ci.id
       ),
       agg AS (
-        SELECT cohort_start,
+        SELECT cu.cohort_start,
                count(*)::int AS size,
-               count(*) FILTER (WHERE hit_d1)::int AS n1,
-               count(*) FILTER (WHERE hit_d7)::int AS n7,
-               count(*) FILTER (WHERE hit_d30)::int AS n30
-          FROM flags
-         GROUP BY cohort_start
+               count(*) FILTER (WHERE coalesce(h.hit_d1, false))::int AS n1,
+               count(*) FILTER (WHERE coalesce(h.hit_d7, false))::int AS n7,
+               count(*) FILTER (WHERE coalesce(h.hit_d30, false))::int AS n30
+          FROM cohort_users cu
+          LEFT JOIN hits h ON h.id = cu.id
+         GROUP BY cu.cohort_start
       )
       SELECT to_char(w::date, 'YYYY-MM-DD') AS cohort_start,
              coalesce(a.size, 0)::int AS size,
@@ -261,8 +277,13 @@ export async function unifiedRetentionCohorts(
 
 /**
  * First-party website & acquisition analytics directly from `analytics.events`
- * (replaces live PostHog Cloud HogQL HTTP calls). Single-pass scan over
- * `$pageview` + indexed `$identify` resolution.
+ * (replaces live PostHog Cloud HogQL HTTP calls).
+ *
+ * Uses dedicated heap columns (`country`, `referring_domain`, `path`) so Postgres
+ * never decompresses `props` JSONB TOAST chunks, scopes `$identify` lookups to
+ * anonymous ids actually seen in the window, and computes daily visitors, top
+ * countries/referrers/pages, and the visit → signup → first-match funnel from a
+ * single `$pageview` scan.
  */
 export async function unifiedWebsiteAnalytics(
   days: number,
@@ -275,39 +296,69 @@ export async function unifiedWebsiteAnalytics(
     const hasAnonCol = await hasAnonDistinctIdColumn(tx);
     const ctx = analyticsCtx(hasAnonCol);
     const anonExpr = anonIdExpr(tx, 'i', ctx);
-    const acct = eventAccount(tx, 'l', 'e');
     const identifyWhere = hasAnonCol
       ? tx`i.event = '$identify' AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL`
       : tx`i.event = '$identify' AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'`;
 
-    const [pvAgg] = await tx<{
-      by_day: { date: string; visitors: number; pageviews: number }[];
-      countries: { country: string; visitors: number }[];
-      referrers: { source: string; visitors: number }[];
-      pages: { path: string; views: number }[];
+    const [agg] = await tx<{
+      by_day: Array<{ date: string; visitors: number; pageviews: number }>;
+      countries: Array<{ country: string; visitors: number }>;
+      referrers: Array<{ source: string; visitors: number }>;
+      pages: Array<{ path: string; views: number }>;
+      funnel: { visitors: number; signups: number; first_match: number };
     }[]>`
-      WITH idl AS MATERIALIZED (
+      WITH pv_raw AS MATERIALIZED (
+        SELECT e.ts,
+               (e.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day,
+               e.user_id,
+               e.distinct_id,
+               coalesce(nullif(upper(btrim(e.country)), ''), 'unknown') AS country,
+               coalesce(nullif(btrim(e.referring_domain), ''), '$direct') AS source,
+               coalesce(nullif(btrim(e.path), ''), '/') AS path
+          FROM analytics.events e
+         WHERE e.event = '$pageview'
+           AND e.ts >= ${dayStart(tx, from)}
+           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
+      ),
+      idl AS MATERIALIZED (
         SELECT DISTINCT ON (${anonExpr}) ${anonExpr} AS anon, i.user_id
           FROM analytics.events i
          WHERE ${identifyWhere}
          ORDER BY ${anonExpr}, i.ts
       ),
-      pv AS MATERIALIZED (
-        SELECT (e.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day,
-               coalesce(${acct}::text, e.distinct_id) AS person,
-               coalesce(nullif(upper(btrim(e.props->>'$geoip_country_code')), ''), 'unknown') AS country,
-               coalesce(nullif(btrim(e.props->>'$referring_domain'), ''), '$direct') AS source,
-               coalesce(nullif(btrim(e.props->>'$pathname'), ''), '/') AS path
-          FROM analytics.events e
-          LEFT JOIN idl l ON l.anon = e.distinct_id
-         WHERE e.event = '$pageview'
-           AND e.ts >= ${dayStart(tx, from)}
-           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
+      pv_grouped AS MATERIALIZED (
+        SELECT r.day,
+               coalesce(r.user_id::text, l.user_id::text, r.distinct_id) AS person,
+               r.country,
+               r.source,
+               count(*)::int AS hits,
+               min(r.ts) AS first_ts
+          FROM pv_raw r
+          LEFT JOIN idl l ON r.user_id IS NULL AND l.anon = r.distinct_id
+         GROUP BY 1, 2, 3, 4
       ),
       day_agg AS (
-        SELECT day, count(DISTINCT person)::int AS visitors, count(*)::int AS pageviews
-          FROM pv
+        SELECT day,
+               count(DISTINCT person)::int AS visitors,
+               sum(hits)::int AS pageviews
+          FROM pv_grouped
          GROUP BY day
+      ),
+      pv_people AS (
+        SELECT person, min(first_ts) AS visit_at
+          FROM pv_grouped
+         GROUP BY person
+      ),
+      conv_events AS (
+        SELECT coalesce(e.user_id::text, l.user_id::text, e.distinct_id) AS person,
+               min(e.ts) FILTER (WHERE e.event = 'account_created') AS signup_at,
+               max(e.ts) FILTER (WHERE e.event = 'match_started') AS match_at
+          FROM analytics.events e
+          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
+         WHERE e.event IN ('account_created', 'match_started')
+           AND e.ts >= ${dayStart(tx, from)}
+           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
+         GROUP BY 1
       )
       SELECT
         coalesce((
@@ -322,7 +373,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT country, count(DISTINCT person)::int AS visitors
-              FROM pv
+              FROM pv_grouped
              GROUP BY country
              ORDER BY visitors DESC, country
              LIMIT 15
@@ -331,7 +382,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT source, count(DISTINCT person)::int AS visitors
-              FROM pv
+              FROM pv_grouped
              GROUP BY source
              ORDER BY visitors DESC, source
              LIMIT 15
@@ -340,42 +391,27 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT path, count(*)::int AS views
-              FROM pv
+              FROM pv_raw
              GROUP BY path
              ORDER BY views DESC, path
              LIMIT 15
           ) x
-        ), '[]'::jsonb) AS pages`;
+        ), '[]'::jsonb) AS pages,
+        (
+          SELECT jsonb_build_object(
+            'visitors', count(*)::int,
+            'signups', count(*) FILTER (WHERE ce.signup_at > pp.visit_at)::int,
+            'first_match', count(*) FILTER (WHERE ce.signup_at > pp.visit_at AND ce.match_at > ce.signup_at)::int
+          )
+            FROM pv_people pp
+            LEFT JOIN conv_events ce ON ce.person = pp.person
+        ) AS funnel`;
 
-    const [funnel] = await tx<{ visitors: number; signups: number; first_match: number }[]>`
-      WITH idl AS MATERIALIZED (
-        SELECT DISTINCT ON (${anonExpr}) ${anonExpr} AS anon, i.user_id
-          FROM analytics.events i
-         WHERE ${identifyWhere}
-         ORDER BY ${anonExpr}, i.ts
-      ),
-      per AS (
-        SELECT coalesce(${acct}::text, e.distinct_id) AS person,
-               min(e.ts) FILTER (WHERE e.event = '$pageview') AS visit_at,
-               min(e.ts) FILTER (WHERE e.event = 'account_created') AS signup_at,
-               max(e.ts) FILTER (WHERE e.event = 'match_started') AS match_at
-          FROM analytics.events e
-          LEFT JOIN idl l ON l.anon = e.distinct_id
-         WHERE e.event IN ('$pageview', 'account_created', 'match_started')
-           AND e.ts >= ${dayStart(tx, from)}
-           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
-         GROUP BY 1
-        HAVING count(*) FILTER (WHERE e.event = '$pageview') > 0
-      )
-      SELECT count(*)::int AS visitors,
-             count(*) FILTER (WHERE signup_at > visit_at)::int AS signups,
-             count(*) FILTER (WHERE signup_at > visit_at AND match_at > signup_at)::int AS first_match
-        FROM per`;
-
-    const byDay = Array.isArray(pvAgg?.by_day) ? pvAgg.by_day : [];
-    const countries = Array.isArray(pvAgg?.countries) ? pvAgg.countries : [];
-    const referrers = Array.isArray(pvAgg?.referrers) ? pvAgg.referrers : [];
-    const pages = Array.isArray(pvAgg?.pages) ? pvAgg.pages : [];
+    const byDay = Array.isArray(agg?.by_day) ? agg.by_day : [];
+    const countries = Array.isArray(agg?.countries) ? agg.countries : [];
+    const referrers = Array.isArray(agg?.referrers) ? agg.referrers : [];
+    const pages = Array.isArray(agg?.pages) ? agg.pages : [];
+    const funnel = agg?.funnel;
     return {
       connected: true,
       source: 'own',
@@ -393,10 +429,10 @@ export async function unifiedWebsiteAnalytics(
 }
 
 /**
- * Unified HQ Home main numbers (`totals` + `dau` + all-time first-party visitors)
- * directly from `audience.player_days`, `partner_plays`, `partner_daily_stats`,
- * canonical `users`, and `analytics.events`. Zero synchronous rollup writes and
- * zero external PostHog Cloud calls.
+ * Unified HQ Home main numbers (`GET /admin/hq/analytics/main`).
+ * Uses the exact same all-platform definitions as `Overview > Players` and
+ * `Dashboards > Active Users`, plus all-time unique visitors from first-party
+ * `analytics.events` (including the backfilled PostHog history since Feb 2026).
  */
 export async function unifiedMainNumbersData(
   priority: ReadPriority = 'interactive',
@@ -474,7 +510,6 @@ export async function unifiedMainNumbersData(
       const hasAnonCol = await hasAnonDistinctIdColumn(tx);
       const vCtx = analyticsCtx(hasAnonCol);
       const anonExpr = anonIdExpr(tx, 'i', vCtx);
-      const acct = eventAccount(tx, 'l', 'e');
       const identifyWhere = hasAnonCol
         ? tx`i.event = '$identify' AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL`
         : tx`i.event = '$identify' AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'`;
@@ -486,10 +521,10 @@ export async function unifiedMainNumbersData(
            WHERE ${identifyWhere}
            ORDER BY ${anonExpr}, i.ts
         )
-        SELECT count(DISTINCT coalesce(${acct}::text, e.distinct_id))::int AS n,
+        SELECT count(DISTINCT coalesce(e.user_id::text, l.user_id::text, e.distinct_id))::int AS n,
                (min(e.ts) AT TIME ZONE 'Asia/Tbilisi')::date::text AS since
           FROM analytics.events e
-          LEFT JOIN idl l ON l.anon = e.distinct_id
+          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
          WHERE e.event = '$pageview'`;
       return v && Number(v.n) > 0 ? { total: Number(v.n), since: v.since, source: 'own' as const } : null;
     }, { priority });

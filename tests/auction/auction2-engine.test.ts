@@ -206,6 +206,16 @@ describe('auction 2.0 engine', () => {
     expect(shown.length).toBeGreaterThanOrEqual(real.length);
   });
 
+  it('draws the plain players of the reserve before any star in it', () => {
+    const card = (id: string, rating: number): AuctionFootballer => ({ id, clueCardId: `card-${id}`, name: id, positionGroup: 'GK', trueValue: 10 * M, rating, startingPrice: 0 });
+    // One good keeper left, then two stars: all three fit the draw's window.
+    const cards: Auction2CardPool = { ...pool(2), GK: [], reserve: { GK: [card('plain', 85), card('star-1', 94), card('star-2', 90)] } };
+    for (let seed = 1; seed <= 12; seed++) {
+      const state = openContested(newMatch(context(seed)), cards, context(seed));
+      expect(state.currentLot!.footballer.id).toBe('plain');
+    }
+  });
+
   it('charges the managers who needed the position when nobody bids, and never re-offers the card', () => {
     const ctx = context();
     let state = openContested(newMatch(ctx), pool(40), ctx);

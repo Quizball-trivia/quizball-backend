@@ -1,3 +1,4 @@
+import { deckBandOf } from './auction2.packs.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -183,7 +184,10 @@ function availableCards(
   const pool = cards[position] ?? [];
   const unseen = pool.filter((card) => !used.has(cardKeyOf(card)));
   if (unseen.length > 0) return unseen;
-  return (cards.reserve?.[position] ?? []).filter((card) => !used.has(cardKeyOf(card))).slice(0, RESERVE_WINDOW);
+  const left = (cards.reserve?.[position] ?? []).filter((card) => !used.has(cardKeyOf(card)));
+  // Good and squad players until there are none: the draw must not reach past them to a star.
+  const plain = left.filter((card) => deckBandOf(card.rating) === 'good' || deckBandOf(card.rating) === 'squad');
+  return (plain.length > 0 ? plain : left).slice(0, RESERVE_WINDOW);
 }
 
 /** Stand-in for a position the category has run dry of, so a squad can always be completed. */

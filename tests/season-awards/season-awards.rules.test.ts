@@ -123,7 +123,7 @@ describe('season awards rules', () => {
   it('podium ties follow the archive: equal RP, the earlier last ranked match first', () => {
     const r = computeSeason(input({
       members: [member(1, 30), member(2, 30)],
-      ranked: [{ ...rk(1, 900), lastRankedAt: '2026-12-01T10:00:00.000Z' }, { ...rk(2, 900), lastRankedAt: '2026-11-20T10:00:00.000Z' }],
+      ranked: [{ ...rk(1, 900), archiveRank: 2 }, { ...rk(2, 900), archiveRank: 1 }],
     }));
     expect(awardsOf(r, 'champion')[0]!.userId).toBe(id(2));
   });

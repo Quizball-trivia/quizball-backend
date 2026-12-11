@@ -3,7 +3,7 @@ import type { OpenAPIRegistry } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
 import { errorResponseSchema } from '../../http/openapi/common-schemas.js';
 import { registerEndpoint } from '../../http/openapi/register-endpoint.js';
-import { seasonHonoursResponseSchema, seasonRecapResponseSchema, seasonTeamResponseSchema } from './season-awards.api.js';
+import { recapSeenBodySchema, seasonHonoursResponseSchema, seasonRecapResponseSchema, seasonTeamResponseSchema } from './season-awards.api.js';
 
 export function registerSeasonAwardsOpenApi(registry: OpenAPIRegistry): void {
   registry.register('SeasonRecapResponse', seasonRecapResponseSchema);
@@ -20,6 +20,7 @@ export function registerSeasonAwardsOpenApi(registry: OpenAPIRegistry): void {
     method: 'post', path: '/api/v1/users/me/season-recap/{season}/seen', tags: ['Season awards'], security: [{ bearerAuth: [] }],
     summary: 'Acknowledge the season recap (and the season board trophies shown inside it)',
     pathParams: season,
+    body: recapSeenBodySchema,
     responses: { 200: { description: 'Acknowledged', schema: z.object({ acknowledged: z.boolean() }) }, 404: { description: 'Switched off', schema: errorResponseSchema }, ...common },
   });
   registerEndpoint(registry, {

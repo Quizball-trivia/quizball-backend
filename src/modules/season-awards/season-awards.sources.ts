@@ -67,11 +67,14 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     games: r.games ?? {}, bigDay: { day: Number(r.big_day), plays: Number(r.big_plays) },
   }));
 
-  const rankedRows = await q<Array<{ user_id: string; rp: number; tier: string; last_at: string | null }>>`
-    SELECT a.user_id, a.rp, a.tier, a.last_ranked_match_at::text AS last_at FROM ranked_profiles_archive a JOIN users u ON u.id = a.user_id
+  // The archive's own leaderboard order, decided here at the database's precision (a JS Date drops microseconds).
+  const rankedRows = await q<Array<{ user_id: string; rp: number; tier: string; archive_rank: number }>>`
+    SELECT a.user_id, a.rp, a.tier,
+           row_number() OVER (ORDER BY a.rp DESC, a.last_ranked_match_at ASC NULLS LAST, a.user_id)::int AS archive_rank
+      FROM ranked_profiles_archive a JOIN users u ON u.id = a.user_id
      WHERE a.reset_batch_id = ${resetBatchId} AND a.placement_status = 'placed' AND ${member}`;
   const ranked: RankedFinal[] = rankedRows
-    .map((r) => ({ userId: r.user_id, rp: Number(r.rp), tier: r.tier, grade: TIER_NAMES.indexOf(r.tier as (typeof TIER_NAMES)[number]) + 1, lastRankedAt: r.last_at ? new Date(r.last_at).toISOString() : null }))
+    .map((r) => ({ userId: r.user_id, rp: Number(r.rp), tier: r.tier, grade: TIER_NAMES.indexOf(r.tier as (typeof TIER_NAMES)[number]) + 1, archiveRank: Number(r.archive_rank) }))
     .filter((r) => r.grade >= 1);
 
   // Quiz Match (ranked + friendly), plus every match's hour for the story.
@@ -153,6 +156,12 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
          WHERE d.completed_at >= ${w.from} AND d.completed_at < ${w.to} AND ${member} GROUP BY d.user_id`);
     }
   }
+
+  // Daily Grid (Tic Tac Toe's daily): no cup of its own, but its finished days count for Daily Hero.
+  scores.daily_grid = toScores(await q`
+    SELECT r.user_id, count(*)::int AS value, count(DISTINCT r.day)::int AS days
+      FROM grid_daily_runs r JOIN users u ON u.id = r.user_id
+     WHERE r.done AND r.ranked AND r.completed_at >= ${w.from} AND r.completed_at < ${w.to} AND ${member} GROUP BY r.user_id`);
 
   // Room games: first places in rooms with 2+ members (bots and guests do not make a room count).
   const roomRows = await q<Array<{ game: string; user_id: string; value: number; played: number }>>`

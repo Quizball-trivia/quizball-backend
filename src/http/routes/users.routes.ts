@@ -5,7 +5,7 @@ import { requireRole } from '../middleware/require-role.js';
 import { config } from '../../core/config.js';
 import { usersController, updateProfileSchema, userIdParamSchema, userSearchQuerySchema, nicknameParamSchema } from '../../modules/users/index.js';
 import { eventAwardsController, awardIdParamSchema } from '../../modules/event-awards/event-awards.controller.js';
-import { seasonAwardsController, seasonParamSchema } from '../../modules/season-awards/season-awards.api.js';
+import { recapSeenBodySchema, seasonAwardsController, seasonParamSchema } from '../../modules/season-awards/season-awards.api.js';
 import { collectionFor, collectionQuerySchema, playStatsResponse, type CollectionQuery } from '../../modules/profile-items/profile-collection.service.js';
 
 const router = Router();
@@ -72,7 +72,7 @@ router.get('/me/season-recap', seasonAwardsController.myRecap);
  * POST /api/v1/users/me/season-recap/:season/seen
  * Acknowledge the season recap (and its board trophies) so it never replays.
  */
-router.post('/me/season-recap/:season/seen', validate({ params: seasonParamSchema }), seasonAwardsController.markSeen);
+router.post('/me/season-recap/:season/seen', validate({ params: seasonParamSchema, body: recapSeenBodySchema }), seasonAwardsController.markSeen);
 
 /**
  * PUT /api/v1/users/me

@@ -38,9 +38,10 @@ function args(argv: string[]) {
   const limit = opts.has('limit') ? Number(opts.get('limit')) : undefined;
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new SeasonAwardsRefused('not_frozen', 'Refused: --limit needs a whole number of at least 1');
   const excluded = opts.has('exclude')
-    ? readFileSync(opts.get('exclude')!, 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean)
+    ? readFileSync(opts.get('exclude')!, 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim().toLowerCase()).filter(Boolean)
     : [];
-  if (excluded.some((id) => !/^[0-9a-f-]{36}$/i.test(id))) throw new SeasonAwardsRefused('not_frozen', 'Refused: --exclude must list member ids (uuid), one per line');
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  if (excluded.some((id) => !UUID.test(id))) throw new SeasonAwardsRefused('not_frozen', 'Refused: --exclude must list member ids (uuid), one per line');
   return { command: command!, season, digest: opts.get('digest'), limit, excluded };
 }
 
@@ -57,7 +58,7 @@ async function main(): Promise<void> {
     console.log(`Season ${a.season} approved.`);
   } else if (a.command === 'grant') {
     const r = await grantSeason(a.season, { ...(a.limit ? { limit: a.limit } : {}), log: (l) => console.log(l) });
-    console.log(`Granted ${r.granted}, skipped ${r.skipped} (no longer eligible), remaining ${r.remaining}.${r.completed ? ' Complete.' : ' Run again to continue.'}`);
+    console.log(`Granted ${r.granted}, skipped ${r.skipped} (became ineligible mid-run), left out ${r.ineligible} (no longer eligible), remaining ${r.remaining}.${r.completed ? ' Complete.' : ' Run again to continue.'}`);
   } else {
     const r = await publishSeason(a.season);
     console.log(`Published: the recap shows from ${r.opensAt.toISOString()} until ${r.closesAt.toISOString()}.`);

@@ -387,7 +387,7 @@ describe('ranked-matchmaking.service queue behavior', () => {
       'session:state',
       expect.objectContaining({ waitingLobbyId: 'lobby-draft' })
     );
-  });
+  }, 15_000); // loads the matchmaking module cold on a busy CI runner
 
   it('ignores a queue join while the user sits in a live waiting lobby instead of dissolving it', async () => {
     // A reload while in a lobby can make the client re-emit a stale

@@ -38,6 +38,8 @@ export async function seasonRecapOn(): Promise<boolean> {
 }
 
 export const seasonParamSchema = z.object({ season: z.coerce.number().int().min(1).max(999) });
+/** The board trophies the recap actually showed (only those are acknowledged with it). */
+export const recapSeenBodySchema = z.object({ trophyIds: z.array(z.string().uuid()).max(50).default([]) }).strict();
 type SeasonParam = z.infer<typeof seasonParamSchema>;
 
 /* ── response shapes ──────────────────────────────────────────────────── */
@@ -186,17 +188,20 @@ export async function recapFor(userId: string, now = new Date()): Promise<z.infe
 }
 
 /** Acknowledges the caller's recap of that season and its board trophies (shown inside it). True when it changed. */
-export async function markRecapSeen(userId: string, season: number): Promise<boolean> {
+export async function markRecapSeen(userId: string, season: number, trophyIds: string[] = []): Promise<boolean> {
   return sql.begin(async (tx) => {
     const q = tx as unknown as typeof sql;
     // Only a published recap the caller has; its board trophies are acknowledged with it, never on their own.
     const [mine] = await q<Array<{ seen: boolean }>>`
       SELECT s.seen_at IS NOT NULL AS seen FROM season_recaps s JOIN season_award_runs r ON r.season = s.season AND r.published_at IS NOT NULL
        WHERE s.season = ${season} AND s.user_id = ${userId} FOR UPDATE OF s`;
-    if (!mine) return false;
-    const rows = await q`UPDATE season_recaps SET seen_at = now() WHERE season = ${season} AND user_id = ${userId} AND seen_at IS NULL RETURNING 1`;
-    await q`UPDATE event_awards SET seen_at = now() WHERE user_id = ${userId} AND seen_at IS NULL AND event_slug LIKE ${`lb-s${season}-%`}`;
-    return rows.length > 0;
+    // Already acknowledged: nothing more (a trophy that arrived since keeps its own ceremony).
+    if (!mine || mine.seen) return false;
+    await q`UPDATE season_recaps SET seen_at = now() WHERE season = ${season} AND user_id = ${userId} AND seen_at IS NULL`;
+    if (trophyIds.length) {
+      await q`UPDATE event_awards SET seen_at = now() WHERE user_id = ${userId} AND seen_at IS NULL AND id = ANY(${trophyIds}::uuid[]) AND event_slug LIKE ${`lb-s${season}-%`}`;
+    }
+    return true;
   });
 }
 
@@ -239,8 +244,9 @@ export const seasonAwardsController = {
   },
   async markSeen(req: Request, res: Response): Promise<void> {
     const { season } = req.validated.params as SeasonParam;
+    const { trophyIds } = recapSeenBodySchema.parse(req.body ?? {});
     if (!(await seasonRecapOn())) throw featureOff();
-    res.json({ acknowledged: await markRecapSeen(req.user!.id, season) });
+    res.json({ acknowledged: await markRecapSeen(req.user!.id, season, trophyIds) });
   },
   async honours(req: Request, res: Response): Promise<void> {
     const { userId } = req.validated.params as UserIdParam;

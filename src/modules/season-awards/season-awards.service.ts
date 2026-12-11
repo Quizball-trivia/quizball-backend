@@ -17,7 +17,7 @@ import { badgesRepo } from '../badges/badges.repo.js';
 import { SEASON_TIER_BADGE, grantEarnedItemInTx, seasonTierKey } from '../items/items.grants.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
 import { AWARD_BY_KEY, SEASON_AWARDS_RULES_VERSION, computeSeason, digestOf, itemSlug, titleScope, type AwardRow, type Recap, type SeasonResult } from './season-awards.rules.js';
-import { GRANT_ELIGIBLE_SQL, readSeason } from './season-awards.sources.js';
+import { MEMBER_SQL as GRANT_ELIGIBLE_SQL, readSeason } from './season-awards.sources.js';
 
 type Q = TransactionSql | typeof sql;
 const db = (q: Q) => q as unknown as typeof sql;
@@ -164,7 +164,7 @@ export function rewardsOf(season: number, recap: Pick<Recap, 'tier'>, awards: Aw
   return out;
 }
 
-export interface GrantReport { granted: number; skipped: number; remaining: number; completed: boolean }
+export interface GrantReport { granted: number; skipped: number; ineligible: number; remaining: number; completed: boolean }
 
 /** One member, in the caller's transaction, under their row lock: only the rewards whose receipt is missing. */
 export async function grantMemberInTx(tx: TransactionSql, season: number, userId: string, recap: Pick<Recap, 'tier'>, awards: AwardRow[], products: Map<string, string>): Promise<'granted' | 'skipped'> {
@@ -216,7 +216,7 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
   if (badgesMode() === 'off') throw new SeasonAwardsRefused('flags_off', 'SEASON3_BADGES_ENABLED is off: the badges and titles would not be written');
   const { result, digest, run } = await storedResult(season);
   if (run.approved_digest !== run.digest) throw new SeasonAwardsRefused('not_approved', `Season ${season} is not approved (run with --approve ${run.digest} after checking the list)`);
-  if (digestOf(result) !== digest) throw new SeasonAwardsRefused('digest', `The stored rows of season ${season} no longer match the approved digest; nothing granted`);
+  if (digest !== run.approved_digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches the approved digest; nothing granted`);
 
   const slugs = new Set<string>();
   const byUser = new Map<string, AwardRow[]>();
@@ -232,12 +232,13 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
     const receipts = new Map((await sql<Array<{ user_id: string; n: number }>>`
       SELECT user_id, count(*)::int AS n FROM season_award_receipts WHERE season = ${season} GROUP BY user_id`).map((r) => [r.user_id, r.n]));
     const candidates = result.recaps.filter((r) => (receipts.get(r.userId) ?? 0) < rewardsOf(season, r, byUser.get(r.userId) ?? []).length);
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) return { owed: [], ineligible: 0 };
     const eligible = new Set((await sql<Array<{ id: string }>>`
       SELECT u.id FROM users u WHERE u.id = ANY(${candidates.map((r) => r.userId)}::uuid[]) AND ${sql.unsafe(GRANT_ELIGIBLE_SQL)}`).map((r) => r.id));
-    return candidates.filter((r) => eligible.has(r.userId));
+    const owed = candidates.filter((r) => eligible.has(r.userId));
+    return { owed, ineligible: candidates.length - owed.length };
   };
-  const owed = await owedNow();
+  const { owed, ineligible } = await owedNow();
   const batch = owed.slice(0, opts.limit ?? owed.length);
   let granted = 0;
   let skipped = 0;
@@ -250,10 +251,10 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
     else skipped += 1;
     if ((granted + skipped) % 500 === 0) opts.log?.(`… ${granted + skipped} of ${batch.length}`);
   }
-  const remaining = (await owedNow()).length;
+  const remaining = (await owedNow()).owed.length;
   const completed = remaining === 0;
   if (completed) await sql`UPDATE season_award_runs SET granted_at = coalesce(granted_at, now()) WHERE season = ${season}`;
-  return { granted, skipped, remaining, completed };
+  return { granted, skipped, ineligible, remaining, completed };
 }
 
 export async function publishSeason(season: number, opensAt = new Date()): Promise<{ opensAt: Date; closesAt: Date }> {

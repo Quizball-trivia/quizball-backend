@@ -33,6 +33,8 @@ const FIXTURE = `
   CREATE TABLE matches (id uuid PRIMARY KEY, mode text, status text, game_variant text, is_dev boolean NOT NULL DEFAULT false,
     started_at timestamptz NOT NULL DEFAULT now());
   CREATE TABLE match_players (match_id uuid, user_id uuid, seat smallint);
+  CREATE TABLE room_matches (id uuid PRIMARY KEY, game text, status text, ended_at timestamptz);
+  CREATE TABLE room_seats (match_id uuid, user_id uuid);
   CREATE TABLE daily_challenge_completions (user_id uuid, challenge_type text, completed_at timestamptz NOT NULL DEFAULT now());
   ${SOURCE_TABLES.filter((t) => t !== 'daily_challenge_completions').map((t) => `CREATE TABLE ${t} (
     user_id uuid, guest_id uuid, challenge_type text, created_at timestamptz NOT NULL DEFAULT now(),

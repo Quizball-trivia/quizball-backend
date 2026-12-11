@@ -121,8 +121,8 @@ export interface MemberActivity {
   games: Record<string, number>;
   bigDay: { day: number; plays: number };
 }
-/** `lastRankedAt`: the archive's tie-break (equal RP: the earlier last ranked match first, none last). */
-export interface RankedFinal { userId: string; rp: number; tier: string; grade: number; lastRankedAt?: string | null }
+/** `archiveRank`: the archived leaderboard's place (RP, then the earlier last ranked match, then the id), from SQL. */
+export interface RankedFinal { userId: string; rp: number; tier: string; grade: number; archiveRank?: number }
 export interface QuizMatchStats {
   userId: string; matches: number; wins: number; rankedVsHumans: number; rankedWinsVsHumans: number; rankedMatches: number; rankedWins: number;
   goals: number; correct: number; avgMs: number | null; bestGoals: number; bestGoalsAt: string | null;
@@ -295,7 +295,7 @@ export function computeSeason(input: SeasonInput): SeasonResult {
   // The archived leaderboard's order: RP, then the earlier last ranked match (none last), then the member id.
   const podium = input.ranked.filter((r) => eligible(r.userId)).sort((x, y) =>
     y.rp - x.rp
-    || (x.lastRankedAt && y.lastRankedAt ? x.lastRankedAt.localeCompare(y.lastRankedAt) : x.lastRankedAt ? -1 : y.lastRankedAt ? 1 : 0)
+    || (x.archiveRank ?? Number.MAX_SAFE_INTEGER) - (y.archiveRank ?? Number.MAX_SAFE_INTEGER)
     || (x.userId < y.userId ? -1 : x.userId > y.userId ? 1 : 0));
   const held = new Set<string>();
   (['champion', 'silver', 'bronze'] as const).forEach((key, i) => {
@@ -347,6 +347,7 @@ export function computeSeason(input: SeasonInput): SeasonResult {
         if (g.source !== 'daily' && g.source !== 'classics') continue;
         for (const sc of input.scores[g.key] ?? []) runs.set(sc.userId, (runs.get(sc.userId) ?? 0) + (g.source === 'daily' ? sc.days ?? 0 : sc.value));
       }
+      for (const sc of input.scores.daily_grid ?? []) runs.set(sc.userId, (runs.get(sc.userId) ?? 0) + (sc.days ?? 0));
       const pool = [...runs.entries()].filter(([id]) => eligible(id)).map(([userId, n]) => ({ userId, n }));
       spread(key, best(pool, (x) => x.n, held), (x: { userId: string; n: number }) => ({ runs: x.n }));
     } else if (key === 'night_owl') {

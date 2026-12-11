@@ -1,4 +1,10 @@
 import { sql } from '../../db/index.js';
+import type { ReadPriority } from '../analytics-board/analytics-board.db.js';
+import {
+  unifiedAnalyticsSnapshot,
+  unifiedRetentionCohorts,
+  type UnifiedPeriodBreakdown,
+} from './hq.analytics-unified.repo.js';
 import type { NewEvent } from './hq.repo.js';
 
 // hq.goals + the analytics reads goal progress needs
@@ -170,14 +176,12 @@ export const hqGoalsRepo = {
     return row?.n ?? null;
   },
 
-  async retentionCohorts(weeks: number): Promise<RetentionCohortRow[]> {
-    const [row] = await sql<{ r: RetentionCohortRow[] }[]>`SELECT hq.retention_cohorts(${weeks}) AS r`;
-    return row?.r ?? [];
+  async retentionCohorts(weeks: number, priority: ReadPriority = 'interactive'): Promise<RetentionCohortRow[]> {
+    return unifiedRetentionCohorts(weeks, priority);
   },
 
-  async analyticsSnapshot(days: number): Promise<AnalyticsSnapshotRow> {
-    const [row] = await sql<{ a: AnalyticsSnapshotRow }[]>`SELECT hq.analytics_snapshot(${days}) AS a`;
-    return row.a;
+  async analyticsSnapshot(days: number, priority: ReadPriority = 'interactive'): Promise<AnalyticsSnapshotRow> {
+    return unifiedAnalyticsSnapshot(days, priority);
   },
 };
 
@@ -186,11 +190,17 @@ export interface AnalyticsSnapshotRow {
   timezone: string;
   days: number;
   total_registered_users: number;
+  freecroco_users?: number;
   series: { date: string; new_users: number; active_players: number; active_all?: number; matches: number }[];
   /** Registered players only. */
   actives: { dau: number; wau: number; mau: number };
-  /** Registered + guests (admin-stats identities), from 20261103180000. */
+  /** Registered + guests + Freecroco (unified audience.player_days + partner_plays). */
   actives_all?: { dau: number; wau: number; mau: number };
+  actives_breakdown?: {
+    dau: UnifiedPeriodBreakdown;
+    wau: UnifiedPeriodBreakdown;
+    mau: UnifiedPeriodBreakdown;
+  };
   modes: { mode: string; matches: number }[];
   modes_by_day: { date: string; mode: string; matches: number }[];
   countries: { country: string; players: number; registered: number }[];

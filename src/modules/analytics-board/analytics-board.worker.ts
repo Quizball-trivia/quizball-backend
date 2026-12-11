@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../../realtime/redis.js';
+import { HQ_WARM_WINDOWS, hqAnalyticsService } from '../hq/hq.analytics.service.js';
+import { hqMainNumbers } from '../hq/hq.main-numbers.js';
 import { analyticsBoardService } from './analytics-board.service.js';
 
 const FIRST_TICK_MS = 90_000;
@@ -37,16 +39,46 @@ async function releaseClusterLease(token: string): Promise<void> {
   }
 }
 
-/** Warm all stale/cold analytics dashboard tiles for today's Georgia day, one low-priority query at a time. */
+async function warmHqViews(shouldStop: () => boolean): Promise<{ warmed: number; skipped: number; failed: number }> {
+  let warmed = 0;
+  let skipped = 0;
+  let failed = 0;
+  const tasks: Array<{ name: string; run: () => Promise<'warmed' | 'skipped'> }> = [
+    { name: 'hq:main', run: () => hqMainNumbers.warm() },
+    ...HQ_WARM_WINDOWS.map((d) => ({ name: `hq:players:${d}`, run: () => hqAnalyticsService.warmPlayers(d) })),
+    ...HQ_WARM_WINDOWS.map((d) => ({ name: `hq:website:${d}`, run: () => hqAnalyticsService.warmWebsite(d) })),
+  ];
+  for (const t of tasks) {
+    if (shouldStop()) break;
+    try {
+      const outcome = await t.run();
+      if (outcome === 'warmed') warmed += 1;
+      else skipped += 1;
+    } catch (err) {
+      failed += 1;
+      logger.warn({ err, scope: t.name }, 'HQ analytics warmup scope failed');
+    }
+  }
+  return { warmed, skipped, failed };
+}
+
+/** Warm all stale/cold HQ analytics views & dashboard tiles for today's Georgia day, one low-priority query at a time. */
 export async function runAnalyticsBoardWarmup(shouldStop: () => boolean = () => stopped): Promise<void> {
   const token = randomUUID();
   if (!(await acquireClusterLease(token))) return;
   const startedAt = Date.now();
   try {
+    const hqStats = await warmHqViews(shouldStop);
     const stats = await analyticsBoardService.warmStaleTiles(shouldStop);
-    if (stats.warmed > 0 || stats.failed > 0) {
+    if (hqStats.warmed > 0 || hqStats.failed > 0 || stats.warmed > 0 || stats.failed > 0) {
       logger.info(
-        { ...stats, durationMs: Date.now() - startedAt },
+        {
+          hqWarmed: hqStats.warmed,
+          hqSkipped: hqStats.skipped,
+          hqFailed: hqStats.failed,
+          ...stats,
+          durationMs: Date.now() - startedAt,
+        },
         'Analytics board tile cache warmup sweep completed',
       );
     }

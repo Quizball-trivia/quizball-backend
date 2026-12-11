@@ -1,6 +1,8 @@
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
-import { fetchPosthogVisitorsEver } from './hq.posthog.js';
+import type { ReadPriority } from '../analytics-board/analytics-board.db.js';
+import { clearHqAnalyticsCache, readThroughHqCache, warmHqCacheScope } from './hq.analytics-cache.js';
+import { unifiedMainNumbersData } from './hq.analytics-unified.repo.js';
 import type { MainNumbers } from './hq.schemas.js';
 
 // The company's main numbers, for the top of the HQ home page: how many people ever visited, how many of them
@@ -17,8 +19,6 @@ import type { MainNumbers } from './hq.schemas.js';
 //   countries   registered accounts by the country on the account; guests have none.
 
 export const TOP_COUNTRIES = 10;
-const CACHE_MS = 5 * 60_000;
-const STALE_MS = 30 * 60_000;
 
 export interface MainNumbersRow {
   registered: number;
@@ -147,46 +147,40 @@ type Deps = {
   posthogVisitors: () => Promise<{ total: number; since: string | null } | null>;
 };
 
-const defaults: Deps = { repo: mainNumbersRepo, posthogVisitors: fetchPosthogVisitorsEver };
+const defaults: Deps = { repo: mainNumbersRepo, posthogVisitors: async () => null };
 
-export async function computeMainNumbers(now: () => number = Date.now, deps: Deps = defaults): Promise<MainNumbers> {
-  // One after the other, like the analytics page: never fan heavy reads out over the small pool.
-  const row = await deps.repo.totals();
-  const last24Hours = await deps.repo.last24Hours();
-  const fromPosthog = await deps.posthogVisitors();
-  const visitors: VisitorsEver | null = fromPosthog ? { ...fromPosthog, source: 'posthog' } : await deps.repo.ownVisitors();
-  return buildMainNumbers({ row, last24Hours, visitors, now: new Date(now()) });
+export async function computeMainNumbers(now: () => number = Date.now, deps?: Deps): Promise<MainNumbers> {
+  if (deps) {
+    const row = await deps.repo.totals();
+    const last24Hours = await deps.repo.last24Hours();
+    const fromPosthog = await deps.posthogVisitors();
+    const visitors: VisitorsEver | null = fromPosthog ? { ...fromPosthog, source: 'posthog' } : await deps.repo.ownVisitors();
+    return buildMainNumbers({ row, last24Hours, visitors, now: new Date(now()) });
+  }
+  const { row, todayActive, visitors } = await unifiedMainNumbersData('interactive');
+  return buildMainNumbers({ row, last24Hours: todayActive, visitors, now: new Date(now()) });
 }
 
-let cached: { at: number; value: MainNumbers } | null = null;
-let running: Promise<MainNumbers> | null = null;
-
-function recompute(now: () => number): Promise<MainNumbers> {
-  if (running) return running;
-  running = computeMainNumbers(now)
-    .then((value) => {
-      cached = { at: now(), value };
-      return value;
-    })
-    .finally(() => {
-      running = null;
-    });
-  return running;
+async function computeMainNumbersWithPriority(priority: ReadPriority, now: () => number = Date.now): Promise<MainNumbers> {
+  const { row, todayActive, visitors } = await unifiedMainNumbersData(priority);
+  return buildMainNumbers({ row, last24Hours: todayActive, visitors, now: new Date(now()) });
 }
 
 export const hqMainNumbers = {
-  /** Fresh for 5 minutes; then the stale copy is returned at once (for up to 30 minutes) while a new one is computed. */
-  async get(now: () => number = Date.now): Promise<MainNumbers> {
-    const age = cached ? now() - cached.at : Infinity;
-    if (cached && age < CACHE_MS) return cached.value;
-    if (cached && age < STALE_MS) {
-      recompute(now).catch((err) => logger.warn({ err }, 'hq: main numbers background refresh failed'));
-      return cached.value;
-    }
-    return recompute(now);
+  /** 2-tier L1 + L2 Redis cache: fresh for 5 minutes, same-day SWR with Redis lock. */
+  get(optsOrNow: (() => number) | { fresh?: boolean; now?: () => number } = {}): Promise<MainNumbers> {
+    const opts = typeof optsOrNow === 'function' ? { now: optsOrNow } : optsOrNow;
+    const now = opts.now ?? Date.now;
+    return readThroughHqCache('main', () => computeMainNumbersWithPriority('interactive', now), opts);
   },
+
+  warm(): Promise<'warmed' | 'skipped'> {
+    return warmHqCacheScope('main', () => computeMainNumbersWithPriority('background'));
+  },
+
   clearCache(): void {
-    cached = null;
-    running = null;
+    clearHqAnalyticsCache();
   },
 };
+
+export { defaults as _mainNumbersDefaults };

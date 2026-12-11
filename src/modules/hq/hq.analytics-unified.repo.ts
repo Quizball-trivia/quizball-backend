@@ -314,8 +314,8 @@ export async function unifiedWebsiteAnalytics(
                e.distinct_id,
                coalesce(nullif(upper(btrim(e.country)), ''), 'unknown') AS country,
                CASE
-                 WHEN btrim(coalesce(e.referring_domain, '')) IN ('', '$direct', 'quizball.io', 'www.quizball.io') THEN '$direct'
-                 ELSE lower(regexp_replace(btrim(e.referring_domain), '^www\\.', ''))
+                 WHEN lower(btrim(coalesce(e.referring_domain, ''))) IN ('', '$direct', 'quizball.io', 'www.quizball.io') THEN '$direct'
+                 ELSE regexp_replace(lower(btrim(e.referring_domain)), '^www\\.', '')
                END AS source,
                coalesce(nullif(btrim(e.path), ''), '/') AS path
           FROM analytics.events e
@@ -328,29 +328,32 @@ export async function unifiedWebsiteAnalytics(
         SELECT DISTINCT ON (${anonExpr}) ${anonExpr} AS anon, i.user_id
           FROM analytics.events i
          WHERE ${identifyWhere}
-           AND i.ts >= ${dayStart(tx, from)}
-         ORDER BY ${anonExpr}, i.ts
-      ),
-      pv_grouped AS MATERIALIZED (
-        SELECT r.day,
-               coalesce(l.user_id::text, r.user_id::text, r.distinct_id) AS person,
-               r.country,
-               r.source,
-               count(*)::int AS hits,
-               min(r.ts) AS first_ts
-          FROM pv_raw r
-          LEFT JOIN idl l ON l.anon = r.distinct_id
-         GROUP BY 1, 2, 3, 4
+           AND ${anonExpr} IN (SELECT DISTINCT distinct_id FROM pv_raw)
+         ORDER BY ${anonExpr}, i.ts, i.user_id
       ),
       staff_or_bot AS MATERIALIZED (
         SELECT u.id::text AS person
           FROM users u
          WHERE NOT (${realIdentity(tx, 'u', ctx)})
       ),
+      pv_eligible AS MATERIALIZED (
+        SELECT r.*, coalesce(l.user_id::text, r.user_id::text, r.distinct_id) AS person
+          FROM pv_raw r
+          LEFT JOIN idl l ON l.anon = r.distinct_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM staff_or_bot sb
+            WHERE sb.person = coalesce(l.user_id::text, r.user_id::text, r.distinct_id)
+         )
+      ),
       pv_clean AS MATERIALIZED (
-        SELECT g.*
-          FROM pv_grouped g
-         WHERE NOT EXISTS (SELECT 1 FROM staff_or_bot sb WHERE sb.person = g.person)
+        SELECT r.day,
+               r.person,
+               r.country,
+               r.source,
+               count(*)::int AS hits,
+               min(r.ts) AS first_ts
+          FROM pv_eligible r
+         GROUP BY 1, 2, 3, 4
       ),
       day_agg AS (
         SELECT day,
@@ -413,7 +416,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT path, count(*)::int AS views
-              FROM pv_raw
+              FROM pv_eligible
              GROUP BY path
              ORDER BY views DESC, path
              LIMIT 15

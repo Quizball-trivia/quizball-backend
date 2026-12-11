@@ -157,6 +157,21 @@ describe('auction 2.0 packs', () => {
       expect(seen.size).toBeGreaterThan(100);
     });
 
+    it('keeps the rest of the pack as a reserve: good and squad players first, never a card of the deck', () => {
+      const pool = deepPool();
+      const deck = buildMatchDeck(pool, 'match-a');
+      for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+        const dealt = new Set(deck[position]!.map((card) => card.id));
+        const reserve = deck.reserve![position]!;
+        expect(reserve.some((card) => dealt.has(card.id))).toBe(false);
+        expect(reserve.length + dealt.size).toBe(pool[position]!.length);
+        const plain = reserve.map((card) => ['good', 'squad'].includes(deckBandOf(card.rating)));
+        // Once a star appears in the reserve, no plain card follows it.
+        expect(plain.lastIndexOf(true)).toBeLessThan(plain.includes(false) ? plain.indexOf(false) : plain.length);
+        expect(buildMatchDeck(pool, 'match-a').reserve![position]!.map((card) => card.id)).toEqual(reserve.map((card) => card.id));
+      }
+    });
+
     it('makes up a band the pack is short of from the band below, never by adding stars', () => {
       // No superstar and one star among the forwards: the deck plays lower, not higher.
       const rows = [row('star', 'FWD', 90), ...Array.from({ length: 30 }, (_, i) => row(`good-${i}`, 'FWD', 85)), ...Array.from({ length: 30 }, (_, i) => row(`squad-${i}`, 'FWD', 78))];

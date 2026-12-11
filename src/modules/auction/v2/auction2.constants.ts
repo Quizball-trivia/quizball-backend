@@ -57,10 +57,12 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
   matchdayMs: 40_000,
   /** The league table after each matchday. */
   tableMs: 7_000,
-  /** After this matchday's table the managers may change their tactic for the rest of the tournament. */
+  /** The team talk: from this matchday's table on, before every match still to come (the final too), the managers may change their tactic. */
   changeAfterMatchday: 1,
-  /** How long that window stays open. */
-  changeMs: 25_000,
+  /** A talk after every matchday from there on, not only that one. */
+  changeEvery: true,
+  /** How long each talk stays open. */
+  changeMs: 7_000,
   /** The final. */
   finalMs: 60_000,
   /** Added only when the final goes to penalties. */
@@ -72,14 +74,19 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
 /** Start of the replay to the end of the awards. */
 export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false): number {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
-  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + (leagueMatchdays > t.changeAfterMatchday ? t.changeMs : 0) + t.finalMs
+  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays) * t.changeMs + t.finalMs
     + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs;
 }
 
-/** When the change window opens and closes, in milliseconds after the replay started. */
-export function auction2ChangeWindowMs(): { opensMs: number; closesMs: number } {
+/** How many team talks a league of this many matchdays has: one after every matchday's table from the first one named. */
+export function auction2ChangeWindows(leagueMatchdays: number): number {
+  return Math.max(0, leagueMatchdays - AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday + 1);
+}
+
+/** When the talk after this matchday's table opens and closes, in milliseconds after the replay started. */
+export function auction2ChangeWindowMs(matchday: number = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday): { opensMs: number; closesMs: number } {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
-  const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * t.changeAfterMatchday;
+  const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * matchday + t.changeMs * (matchday - t.changeAfterMatchday);
   return { opensMs, closesMs: opensMs + t.changeMs };
 }
 

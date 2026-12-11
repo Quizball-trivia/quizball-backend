@@ -11,6 +11,7 @@ import { minutoCalendar } from '../minuto/minuto.days.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { pistasCalendar } from '../pistas/pistas.days.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
+import { skyShotCalendar } from '../sky-shot/sky-shot.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { ultimoCalendar } from '../ultimo/ultimo.days.js';
 
@@ -35,6 +36,7 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'name-chain', label: 'Name Chain', table: 'name_chain_days', lastAllowed: nameChainCalendar.LAST_DAY },
   { key: 'pistas', label: 'Pistas', table: 'pistas_days', lastAllowed: pistasCalendar.LAST_DAY },
   { key: 'shared-player', label: 'Shared Player', table: 'shared_player_days', lastAllowed: sharedPlayerCalendar.LAST_DAY },
+  { key: 'sky-shot', label: 'Sky Shot', table: 'sky_shot_days', lastAllowed: skyShotCalendar.LAST_DAY },
   { key: 'tenable', label: 'Tenable', table: 'tenable_days', lastAllowed: tenableCalendar.LAST_DAY },
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
 ];

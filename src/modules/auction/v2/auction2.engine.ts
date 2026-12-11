@@ -1,3 +1,4 @@
+import { deckBandOf } from './auction2.packs.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -32,6 +33,7 @@ import {
   AUCTION2_STARTING_BUDGET,
   AUCTION2_TOURNAMENT_TIMELINE,
   auction2ChangeWindowMs,
+  auction2ChangeWindows,
 } from './auction2.constants.js';
 import {
   canRaise,
@@ -164,9 +166,14 @@ function buyers(state: Auction2MatchState): AuctionPlayer[] {
   return state.seats.filter((seat) => !seat.forfeited && (!isTeamComplete(seat.team) || needsManager(seat)));
 }
 
+/** How many of the reserve's next cards the draw chooses between once a line's deck is spent. */
+const RESERVE_WINDOW = 3;
+
 /**
- * Cards that can be put up for a position: unseen ones first; once those are
- * gone, the ones that went unsold come back. Sold cards never return.
+ * Cards that can be put up for a position: the ones this match has not seen.
+ * A lot that has gone, sold or not, never comes back. When the table has
+ * passed on so many players that the deck is spent, the next ones come from
+ * the rest of the pack.
  */
 function availableCards(
   state: Auction2MatchState,
@@ -177,8 +184,10 @@ function availableCards(
   const pool = cards[position] ?? [];
   const unseen = pool.filter((card) => !used.has(cardKeyOf(card)));
   if (unseen.length > 0) return unseen;
-  const unsold = new Set(state.unsoldCardIds);
-  return pool.filter((card) => unsold.has(cardKeyOf(card)));
+  const left = (cards.reserve?.[position] ?? []).filter((card) => !used.has(cardKeyOf(card)));
+  // Good and squad players until there are none: the draw must not reach past them to a star.
+  const plain = left.filter((card) => deckBandOf(card.rating) === 'good' || deckBandOf(card.rating) === 'squad');
+  return (plain.length > 0 ? plain : left).slice(0, RESERVE_WINDOW);
 }
 
 /** Stand-in for a position the category has run dry of, so a squad can always be completed. */
@@ -273,10 +282,8 @@ function openManagerLot(
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
   const used = new Set(state.usedCardIds);
-  const unsold = new Set(state.unsoldCardIds);
-  const all = cards.managers ?? [];
-  const unseen = all.filter((manager) => !used.has(managerKeyOf(manager)));
-  const options = unseen.length > 0 ? unseen : all.filter((manager) => unsold.has(managerKeyOf(manager)));
+  // A manager nobody wanted does not come back either.
+  const options = (cards.managers ?? []).filter((manager) => !used.has(managerKeyOf(manager)));
   if (options.length === 0) {
     return startTactics({ ...state, seats: state.seats.map((seat) => (seat.needsManager ? { ...seat, needsManager: false } : seat)) }, context);
   }
@@ -513,29 +520,42 @@ export function beginTournament(
   return startTournament(state, resolveAuctionContext(contextInput));
 }
 
-/** The mid-league window in which a manager may change his tactic. */
+/** The matchday whose table the next team talk follows, or null when every talk has closed. */
+export function nextChangeMatchday(state: Auction2MatchState): number | null {
+  if (state.phase !== 'tournament' || !state.tournament || state.tournamentRevised) return null;
+  const matchdays = new Set(state.tournament.league.map((fixture) => fixture.matchday)).size;
+  const closed = state.tournamentRevisions ?? 0;
+  return closed < auction2ChangeWindows(matchdays) ? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday + closed : null;
+}
+
+/** A team talk is open: the few seconds before a match in which a manager may change his tactic. */
 export function changeWindowOpen(state: Auction2MatchState, nowMs: number): boolean {
-  if (state.phase !== 'tournament' || state.tournamentRevised || !state.tournamentStartedAt) return false;
+  const matchday = nextChangeMatchday(state);
+  if (matchday === null || !state.tournamentStartedAt) return false;
   const started = Date.parse(state.tournamentStartedAt);
-  const { opensMs, closesMs } = auction2ChangeWindowMs();
+  const { opensMs, closesMs } = auction2ChangeWindowMs(matchday);
   return nowMs >= started + opensMs && nowMs < started + closesMs;
 }
 
 /**
- * The change window has closed: the matchdays already shown stand, the rest of the league and the final are
- * played again with the tactics the managers chose. A bot that lost its opening match tries something else.
+ * A team talk has closed: the matchdays already shown stand, what is left of the league and the final are
+ * played again with the tactics the managers chose. A bot that has just lost tries something else.
+ * Closes one talk per call; the caller decides when a talk's time is up.
  */
 export function reviseTournament(
   state: Auction2MatchState,
   contextInput?: AuctionEngineContext
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
-  if (state.phase !== 'tournament' || !state.tournament || state.tournamentRevised) return state;
-  const shown = state.tournament.league.filter((fixture) => fixture.matchday <= AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday);
+  const matchday = nextChangeMatchday(state);
+  if (matchday === null || !state.tournament) return state;
+  const shown = state.tournament.league.filter((fixture) => fixture.matchday <= matchday);
+  const last = shown.filter((fixture) => fixture.matchday === matchday);
+  const closed = (state.tournamentRevisions ?? 0) + 1;
   // The replay runs on a seed no client has seen: with the public match id alone, a manager could work out
   // the rest of the league for each tactic before choosing one.
   const seed = `${state.matchId}|${context.createId('round')}`;
-  const lost = new Set(shown.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
+  const lost = new Set(last.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
   const seats = state.seats.map((seat, index): AuctionPlayer => {
     const { nextTactic, ...rest } = seat;
     if (seat.isBot && lost.has(seat.seatId)) {
@@ -549,7 +569,8 @@ export function reviseTournament(
     seats,
     // Same calendar as before: only the results of what is still to be played are new.
     tournament: playTournament(seats, seed, shown, state.matchId),
-    tournamentRevised: true,
+    tournamentRevisions: closed,
+    tournamentRevised: closed >= auction2ChangeWindows(new Set(state.tournament.league.map((fixture) => fixture.matchday)).size),
   }, context);
 }
 

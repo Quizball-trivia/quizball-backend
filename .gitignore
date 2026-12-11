@@ -32,6 +32,8 @@ scripts/*
 !scripts/wl-show-pack-from-bank.ts
 # One-off Table Derby counts backfill (counts only, no secrets).
 !scripts/partner-stats-backfill.ts
+# One-off PostHog historical events backfill (no secrets).
+!scripts/posthog-events-backfill.ts
 !scripts/optimize-question-images.ts
 !scripts/fix-storage-cache-control.ts
 # OpenAPI baseline regeneration — referenced by tests/openapi/spec-snapshot.test.ts
@@ -50,6 +52,7 @@ scripts/*
 !scripts/auction-beta-announcement-blast.ts
 # Migration runner — must ship in the deploy image (Railway preDeployCommand).
 !scripts/run-migrations.mjs
+!scripts/sky-shot-seed-days.ts
 !scripts/migration-safety.mjs
 # Zone-match engine parity — imported by tests/room/zone-match.parity.test.ts; must ship or the test cannot run.
 !scripts/zone-engine-parity.ts

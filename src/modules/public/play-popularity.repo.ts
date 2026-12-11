@@ -22,6 +22,7 @@ export const playPopularityRepo = {
             FROM guest_daily_completions WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'minuto', user_id, guest_id, created_at FROM minuto_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'shared-player', user_id, guest_id, created_at FROM shared_player_runs WHERE created_at > now() - interval '7 days'
+          UNION ALL SELECT 'sky-shot', user_id, guest_id, created_at FROM sky_shot_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'name-chain', user_id, guest_id, created_at FROM name_chain_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'tenable', user_id, guest_id, created_at FROM tenable_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'football-darts-501', user_id, guest_id, created_at FROM darts501_runs WHERE created_at > now() - interval '7 days'

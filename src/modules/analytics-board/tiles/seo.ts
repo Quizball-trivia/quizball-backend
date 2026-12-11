@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday, weekStart } from '../analytics-board.days.js';
-import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
+import { anonIdExpr, type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 /**
  * PostHog dashboards "Football Quiz — SEO Campaign (Production)" (1915701) and "SEO Daily Command Center —
@@ -20,8 +20,8 @@ import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 type Frag = ReturnType<typeof realIdentity>;
 
-const TRACKING_START = '2026-11-30';
-const NOTE = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const NOTE = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 const BOTS_NOTE = `${NOTE} Bots are recognised by user agent only (no IP-range check).`;
 const SERVER_STEPS_NOTE = `${BOTS_NOTE} Onboarding and match start come from the server's record, not the browser's.`;
 
@@ -182,9 +182,6 @@ function trafficCategory(tx: Tx): Frag {
   return tx`CASE WHEN d.ua IS NULL THEN 'regular' WHEN d.ua = '' THEN 'no_user_agent' ${join(tx, whens, ' ')} ELSE 'regular' END`;
 }
 
-/** $virt_traffic_type = 'Regular' on event alias e. */
-const regular = (tx: Tx) => tx`e.traffic_category = 'regular'`;
-
 const prodHost = (tx: Tx) => tx`e.host = 'quizball.io'`;
 const prop = (tx: Tx, key: string, value: string) => tx`e.props->>${key} = ${value}`;
 const propSet = (tx: Tx, key: string) => tx`e.props->>${key} IS NOT NULL`;
@@ -192,57 +189,73 @@ const propSet = (tx: Tx, key: string) => tx`e.props->>${key} IS NOT NULL`;
 const num = (tx: Tx, key: string) =>
   tx`(CASE WHEN e.props->>${key} ~ '^-?[0-9]{1,15}(\\.[0-9]{1,15})?$' THEN (e.props->>${key})::float8 END)`;
 
-const prodHuman = (tx: Tx) => and(tx, prodHost(tx), regular(tx));
 const campaign = (tx: Tx) => and(tx, prodHost(tx), prop(tx, 'quiz_type', 'campaign'));
-const campaignHuman = (tx: Tx) => and(tx, campaign(tx), regular(tx));
-const googleOrganic = (tx: Tx) => and(tx, prodHost(tx), prop(tx, '$search_engine', 'google'), regular(tx));
+const googleOrganic = (tx: Tx) => and(tx, prodHost(tx), prop(tx, '$search_engine', 'google'));
 const prodAccount = (tx: Tx) => prop(tx, 'environment', 'prod');
-const aiTraffic = (tx: Tx) => tx`${prodHost(tx)} AND e.traffic_category IN ('ai_search', 'ai_assistant')`;
 const guestGameView = (tx: Tx) => prop(tx, 'access_type', 'guest');
 
-interface Match { event: string; where?: (tx: Tx) => Frag }
+interface Match { event: string; where?: (tx: Tx) => Frag; traffic?: 'regular' | 'ai' }
 
 interface Extract {
   /** Breakdown value, read from event alias e. */
-  label?: (tx: Tx) => Frag;
+  label?: ((tx: Tx) => Frag) | 'traffic_category';
   /** Numeric value for avg / p75, read from event alias e. */
   value?: (tx: Tx) => Frag;
 }
 
 /**
  * Tracked events in [from, to] (Georgia days) that match at least one of `ms`, one narrow row each: ts, day, person,
- * mask (bit i set when the event matches ms[i]), label, v. Conditions see the analytics.events columns as alias e plus
- * e.traffic_category. Persons whose account is staff, partner, bot or internal are left out (filterTestAccounts).
+ * mask (bit i set when the event matches ms[i]), label, v. Event predicates use analytics.events columns. Traffic filters use the classified user agent. Persons whose account is staff, partner, bot or internal are left out (filterTestAccounts).
  * The user-agent rules run once per distinct user agent; persons are resolved only for matching events.
  */
 function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[], x: Extract = {}): Frag {
-  const events = tx.array([...new Set(ms.map((m) => m.event))]);
-  const range = tx`e.event = ANY(${events}::text[])
-    AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'`;
-  const mask = join(tx, ms.map((m, i) => tx`(CASE WHEN ${cond(tx, m)} THEN ${2 ** i}::int ELSE 0 END)`), ' + ');
+  // Push each event's cheap predicates into the scan. Only carry narrow match rows into
+  // classification, without materializing the JSON payload of every pageview or match.
+  const range = tx`e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'`;
+  const allBits = 2 ** ms.length - 1;
+  const bitsFor = (traffic: Match['traffic']) => ms.reduce((bits, m, i) => m.traffic === traffic ? bits | (1 << i) : bits, 0);
+  const regularBits = bitsFor('regular');
+  const aiBits = bitsFor('ai');
+  const trafficLabel = x.label === 'traffic_category';
+  const classify = Boolean(regularBits || aiBits || trafficLabel);
+  // Group identical predicates (e.g. organic pageviews and unique visitors) into one scan.
+  const scans = [...new Set(ms.map((m) => m.event))].map((event) => {
+    const matches = ms.map((m, i) => ({ ...m, bit: 1 << i })).filter((m) => m.event === event);
+    const where = [...new Set(matches.map((m) => m.where))];
+    const eligible = where.includes(undefined) ? tx`true` : join(tx, where.map((f) => tx`(${f!(tx)})`), ' OR ');
+    const mask = where.length === 1 ? tx`${matches.reduce((bits, m) => bits | m.bit, 0)}::int`
+      : join(tx, matches.map((m) => tx`(CASE WHEN ${m.where ? m.where(tx) : tx`true`} THEN ${m.bit}::int ELSE 0 END)`), ' + ');
+    const needUa = trafficLabel || matches.some((m) => m.traffic);
+    return tx`SELECT e.ts, e.distinct_id, e.user_id, ${mask} AS mask,
+                     ${needUa ? tx`(e.props->>'$raw_user_agent') COLLATE "C"` : tx`NULL::text`} AS ua,
+                     ${typeof x.label === 'function' ? tx`(${x.label(tx)})::text` : tx`NULL::text`} AS label,
+                     ${x.value ? tx`(${x.value(tx)})::float8` : tx`NULL::float8`} AS v
+                FROM analytics.events e
+               WHERE e.event = ${event} AND ${range} AND (${eligible})`;
+  });
+  const categories = classify ? tx`categories AS MATERIALIZED (
+    SELECT d.ua, ${trafficCategory(tx)} AS category
+      FROM (SELECT DISTINCT ua FROM base WHERE ua IS NOT NULL) d
+  ),` : tx``;
+  const effectiveMask = classify ? tx`b.mask & (CASE
+    WHEN coalesce(c.category, 'regular') = 'regular' THEN ${allBits & ~aiBits}::int
+    WHEN c.category IN ('ai_search', 'ai_assistant') THEN ${allBits & ~regularBits}::int
+    ELSE ${allBits & ~(regularBits | aiBits)}::int END)` : tx`b.mask`;
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
-    -- Only the non-regular user agents (few), so the lookup below is a small hash join.
-    WITH c AS MATERIALIZED (
-      SELECT k.ua, k.category FROM (
-        SELECT d.ua, ${trafficCategory(tx)} AS category
-          FROM (SELECT DISTINCT (e.props->>'$raw_user_agent') COLLATE "C" AS ua FROM analytics.events e WHERE ${range}) d
-         WHERE d.ua IS NOT NULL) k
-       WHERE k.category <> 'regular'
-    ),
+    WITH base AS (${join(tx, scans, ' UNION ALL ')}),
+    ${categories}
     m AS (
-      SELECT e.ts, e.distinct_id, e.user_id, ${mask} AS mask,
-             ${x.label ? tx`(${x.label(tx)})::text` : tx`NULL::text`} AS label,
-             ${x.value ? tx`(${x.value(tx)})::float8` : tx`NULL::float8`} AS v
-        FROM (SELECT e.*, coalesce(c.category, 'regular') AS traffic_category
-                FROM analytics.events e LEFT JOIN c ON c.ua = (e.props->>'$raw_user_agent') COLLATE "C"
-               WHERE ${range}) e
+      SELECT b.ts, b.distinct_id, b.user_id, ${effectiveMask} AS mask,
+             ${trafficLabel ? tx`coalesce(c.category, 'regular')` : tx`b.label`} AS label, b.v
+        FROM base b ${classify ? tx`LEFT JOIN categories c ON c.ua = b.ua` : tx``}
     ),
     l AS (
-      SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon,
-             coalesce(i.user_id::text, i.distinct_id) AS person
+      SELECT DISTINCT ON (${anon}) ${anon} AS anon,
+             i.user_id::text AS person
         FROM analytics.events i
-       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.props->>'$anon_distinct_id' IS NOT NULL
-       ORDER BY i.props->>'$anon_distinct_id', i.ts
+       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+       ORDER BY ${anon}, i.ts
     )
     SELECT m.ts, (m.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, p.person, m.mask, m.label, m.v
       FROM m
@@ -250,10 +263,6 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
       CROSS JOIN LATERAL (SELECT coalesce(l.person, m.user_id::text, m.distinct_id) AS person) p
       LEFT JOIN users u ON u.id = (CASE WHEN p.person ~ ${UUID_RE} THEN p.person::uuid END)
      WHERE m.mask <> 0 AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))`;
-}
-
-function cond(tx: Tx, m: Match): Frag {
-  return m.where ? tx`e.event = ${m.event} AND ${m.where(tx)}` : tx`e.event = ${m.event}`;
 }
 
 function buckets(from: string, to: string, week: boolean): string[] {
@@ -325,7 +334,7 @@ async function dailyBy(tx: Tx, ctx: Ctx, from: string, b: Breakdown): Promise<Ti
 }
 
 interface Table extends Match, Extract {
-  label: (tx: Tx) => Frag;
+  label: NonNullable<Extract['label']>;
   math: 'total' | 'dau' | 'p75';
   limit: number;
   labelCol: string;
@@ -378,7 +387,7 @@ async function funnel(
     SELECT t.person, array_agg(extract(epoch FROM t.ts)::float8 ORDER BY t.ts) AS ts,
            array_agg(t.mask ORDER BY t.ts) AS mask, array_agg(t.label ORDER BY t.ts) AS label
       FROM (${tracked(tx, ctx, from, georgiaToday(), steps, by ? { label: by.label } : {})}) t
-     GROUP BY t.person`;
+     GROUP BY t.person HAVING bool_or((t.mask & 1) <> 0)`;
   const n = steps.length;
   const window = windowDays * 86_400;
   // Per person: the furthest step reached (1-based) for each entry label ('' without a breakdown).
@@ -435,7 +444,7 @@ const p75 = (id: string, metric: 'LCP' | 'INP' | 'CLS', digits: number): TileDef
   note: `${BOTS_NOTE} SEO pages: localized homepages and the football-quiz / quiz-de-futbol hubs and quizzes.`,
   run: (tx, ctx) => table(tx, ctx, since(14), {
     event: '$web_vitals',
-    where: (t) => and(t, prodHuman(t), t`e.path ~ ${SEO_PAGES}`, propSet(t, `$web_vitals_${metric}_value`)),
+    traffic: 'regular', where: (t) => and(t, prodHost(t), t`e.path ~ ${SEO_PAGES}`, propSet(t, `$web_vitals_${metric}_value`)),
     label: (t) => t`e.path`,
     value: (t) => num(t, `$web_vitals_${metric}_value`),
     math: 'p75', digits, limit: 15, labelCol: 'route', valueCol: `p75_${metric.toLowerCase()}${metric === 'CLS' ? '' : '_ms'}`, samples: true,
@@ -448,11 +457,11 @@ export const seoTiles: TileDef[] = [
     id: '10963142', // Quiz completion to account — matched people
     note: SERVER_STEPS_NOTE,
     run: (tx, ctx) => funnel(tx, ctx, since(30), [
-      { name: 'campaign_quiz_page_view', event: 'campaign_quiz_page_view', where: campaignHuman },
-      { name: 'quiz_start', event: 'quiz_start', where: campaignHuman },
-      { name: 'quiz_complete', event: 'quiz_complete', where: campaignHuman },
-      { name: 'signup_click', event: 'signup_click', where: campaignHuman },
-      { name: 'auth_started', event: 'auth_started', where: prodHuman },
+      { name: 'campaign_quiz_page_view', event: 'campaign_quiz_page_view', traffic: 'regular', where: campaign },
+      { name: 'quiz_start', event: 'quiz_start', traffic: 'regular', where: campaign },
+      { name: 'quiz_complete', event: 'quiz_complete', traffic: 'regular', where: campaign },
+      { name: 'signup_click', event: 'signup_click', traffic: 'regular', where: campaign },
+      { name: 'auth_started', event: 'auth_started', traffic: 'regular', where: prodHost },
       { name: 'account_created', event: 'account_created', where: prodAccount },
       { name: 'onboarding_completed', event: 'onboarding_completed' },
       { name: 'match_started', event: 'match_started' },
@@ -541,14 +550,14 @@ export const seoTiles: TileDef[] = [
     id: '11456298', // AI referral visitors — production
     note: `${BOTS_NOTE} As in PostHog, "AI" means AI agents' own user agents (ChatGPT-User, Perplexity-User…), not visitors referred by AI sites.`,
     run: (tx, ctx) => dailyBy(tx, ctx, since(90), {
-      event: '$pageview', where: aiTraffic, label: (t) => t`e.referring_domain`, math: 'dau', limit: 20, week: true,
+      event: '$pageview', traffic: 'ai', where: prodHost, label: (t) => t`e.referring_domain`, math: 'dau', limit: 20, week: true,
     }),
   },
   {
     id: '11456299', // AI referral → account funnel — production
     note: `${BOTS_NOTE} As in PostHog, "AI" means AI agents' own user agents, not visitors referred by AI sites.`,
     run: (tx, ctx) => funnel(tx, ctx, since(90), [
-      { name: 'AI landing', event: '$pageview', where: aiTraffic },
+      { name: 'AI landing', event: '$pageview', traffic: 'ai', where: prodHost },
       { name: 'Quiz started', event: 'quiz_start' },
       { name: 'Quiz completed', event: 'quiz_complete' },
       { name: 'Signup reached', event: 'signup_page_view' },
@@ -560,7 +569,7 @@ export const seoTiles: TileDef[] = [
     id: '11456300', // Site-wide traffic by category (crawler visibility) — ALL of quizball.io
     note: BOTS_NOTE,
     run: (tx, ctx) => table(tx, ctx, since(90), {
-      event: '$pageview', where: prodHost, label: (t) => t`e.traffic_category`, math: 'total', limit: 20,
+      event: '$pageview', where: prodHost, label: 'traffic_category', math: 'total', limit: 20,
       labelCol: 'traffic_category', valueCol: 'pageviews',
     }),
   },
@@ -570,8 +579,8 @@ export const seoTiles: TileDef[] = [
     id: '11459126', // Google organic traffic — daily production
     note: `${BOTS_NOTE} No previous-period comparison yet.`,
     run: (tx, ctx) => daily(tx, ctx, since(30), [
-      { name: 'Organic pageviews', event: '$pageview', where: googleOrganic, math: 'total' },
-      { name: 'Organic unique visitors', event: '$pageview', where: googleOrganic, math: 'dau' },
+      { name: 'Organic pageviews', event: '$pageview', traffic: 'regular', where: googleOrganic, math: 'total' },
+      { name: 'Organic unique visitors', event: '$pageview', traffic: 'regular', where: googleOrganic, math: 'dau' },
     ]),
   },
   {
@@ -579,9 +588,9 @@ export const seoTiles: TileDef[] = [
     note: BOTS_NOTE,
     run: (tx, ctx) => daily(tx, ctx, since(30), [
       { name: 'Campaign CTA clicks', event: 'signup_click',
-        where: (t) => and(t, prodHuman(t), prop(t, 'source', 'campaign_quiz')), math: 'total' },
-      { name: 'Signup tab views (not all panels)', event: 'signup_page_view', where: prodHuman, math: 'total' },
-      { name: 'Auth attempts (new + returning)', event: 'auth_started', where: prodHuman, math: 'total' },
+        traffic: 'regular', where: (t) => and(t, prodHost(t), prop(t, 'source', 'campaign_quiz')), math: 'total' },
+      { name: 'Signup tab views (not all panels)', event: 'signup_page_view', traffic: 'regular', where: prodHost, math: 'total' },
+      { name: 'Auth attempts (new + returning)', event: 'auth_started', traffic: 'regular', where: prodHost, math: 'total' },
       { name: 'Accounts created', event: 'account_created', where: prodAccount, math: 'total' },
     ]),
   },
@@ -589,8 +598,8 @@ export const seoTiles: TileDef[] = [
     id: '11459208', // Signup-tab visitors → account — historical coverage
     note: BOTS_NOTE,
     run: (tx, ctx) => funnel(tx, ctx, since(30), [
-      { name: 'Signup tab viewed (historical coverage)', event: 'signup_page_view', where: prodHuman },
-      { name: 'Authentication attempted — any tab', event: 'auth_started', where: prodHuman },
+      { name: 'Signup tab viewed (historical coverage)', event: 'signup_page_view', traffic: 'regular', where: prodHost },
+      { name: 'Authentication attempted — any tab', event: 'auth_started', traffic: 'regular', where: prodHost },
       { name: 'Account created', event: 'account_created', where: prodAccount },
     ], 7),
   },
@@ -598,10 +607,10 @@ export const seoTiles: TileDef[] = [
     id: '11459131', // Google organic → free quiz → signup CTA → account
     note: BOTS_NOTE,
     run: (tx, ctx) => funnel(tx, ctx, since(30), [
-      { name: 'Google organic visit', event: '$pageview', where: googleOrganic },
-      { name: 'Free SEO quiz started', event: 'quiz_start', where: (t) => and(t, prodHuman(t), prop(t, 'quiz_type', 'campaign')) },
+      { name: 'Google organic visit', event: '$pageview', traffic: 'regular', where: googleOrganic },
+      { name: 'Free SEO quiz started', event: 'quiz_start', traffic: 'regular', where: (t) => and(t, prodHost(t), prop(t, 'quiz_type', 'campaign')) },
       { name: 'Campaign signup CTA clicked', event: 'signup_click',
-        where: (t) => and(t, prodHuman(t), prop(t, 'source', 'campaign_quiz')) },
+        traffic: 'regular', where: (t) => and(t, prodHost(t), prop(t, 'source', 'campaign_quiz')) },
       { name: 'New account', event: 'account_created', where: prodAccount },
     ], 7),
   },
@@ -609,16 +618,16 @@ export const seoTiles: TileDef[] = [
     id: '11459127', // Organic visitors by URL language — daily
     note: BOTS_NOTE,
     run: (tx, ctx) => daily(tx, ctx, since(30), [
-      { name: 'English organic visitors', event: '$pageview', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/en(?:/|$)'`), math: 'dau' },
-      { name: 'Spanish organic visitors', event: '$pageview', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/es(?:/|$)'`), math: 'dau' },
-      { name: 'Georgian organic visitors', event: '$pageview', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/ka(?:/|$)'`), math: 'dau' },
+      { name: 'English organic visitors', event: '$pageview', traffic: 'regular', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/en(?:/|$)'`), math: 'dau' },
+      { name: 'Spanish organic visitors', event: '$pageview', traffic: 'regular', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/es(?:/|$)'`), math: 'dau' },
+      { name: 'Georgian organic visitors', event: '$pageview', traffic: 'regular', where: (t) => and(t, googleOrganic(t), t`e.path ~ '^/ka(?:/|$)'`), math: 'dau' },
     ]),
   },
   {
     id: '11459130', // Google organic visitors by country — 30 days
     note: `${BOTS_NOTE} Each visitor is counted once over the 30 days.`,
     run: (tx, ctx) => table(tx, ctx, since(30), {
-      event: '$pageview', where: googleOrganic, label: (t) => t`coalesce(e.country, 'Unknown')`,
+      event: '$pageview', traffic: 'regular', where: googleOrganic, label: (t) => t`coalesce(e.country, 'Unknown')`,
       math: 'dau', limit: 15, labelCol: 'country', valueCol: 'organic_unique_visitors',
     }),
   },
@@ -626,7 +635,7 @@ export const seoTiles: TileDef[] = [
     id: '11459128', // Organic visitors across SEO pages — 30 days
     note: `${BOTS_NOTE} Each visitor is counted once per page over the 30 days.`,
     run: (tx, ctx) => table(tx, ctx, since(30), {
-      event: '$pageview', where: (t) => and(t, googleOrganic(t), t`e.path ~ ${SEO_PAGES}`), label: (t) => t`e.path`,
+      event: '$pageview', traffic: 'regular', where: (t) => and(t, googleOrganic(t), t`e.path ~ ${SEO_PAGES}`), label: (t) => t`e.path`,
       math: 'dau', limit: 20, labelCol: 'page', valueCol: 'organic_visitors',
     }),
   },
@@ -637,7 +646,7 @@ export const seoTiles: TileDef[] = [
     id: '11459136', // Production API 5xx errors by endpoint — 7 days
     note: BOTS_NOTE,
     run: (tx, ctx) => table(tx, ctx, since(7), {
-      event: 'api_error', where: (t) => and(t, prodHuman(t), t`${num(t, 'status')} > 499`),
+      event: 'api_error', traffic: 'regular', where: (t) => and(t, prodHost(t), t`${num(t, 'status')} > 499`),
       label: (t) => t`e.props->>'endpoint'`, math: 'total', limit: 10, labelCol: 'endpoint', valueCol: 'server_errors',
     }),
   },
@@ -645,7 +654,7 @@ export const seoTiles: TileDef[] = [
     id: '11627699', // Google organic → new account → match — overall
     note: SERVER_STEPS_NOTE,
     run: (tx, ctx) => funnel(tx, ctx, since(30), [
-      { name: 'Google organic visit', event: '$pageview', where: googleOrganic },
+      { name: 'Google organic visit', event: '$pageview', traffic: 'regular', where: googleOrganic },
       { name: 'New account', event: 'account_created', where: prodAccount },
       { name: 'First observed match after signup', event: 'match_started' },
     ], 7),

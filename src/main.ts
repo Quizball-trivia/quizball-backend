@@ -5,6 +5,7 @@ import { startPartnerDeliveryWorker, stopPartnerDeliveryWorker } from './modules
 import { getScoreDeliveryHealth } from './modules/partners/delivery/deliveries.js';
 import { registerScoreDeliveryStatus } from './modules/partners/partner-status.js';
 import { startRegisteredMemberCountWorker, stopRegisteredMemberCountWorker } from './modules/analytics/registered-members.worker.js';
+import { startAnalyticsBoardWarmer, stopAnalyticsBoardWarmer } from './modules/analytics-board/index.js';
 import { startAudienceWorker, stopAudienceWorker } from './modules/audience/index.js';
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
@@ -29,6 +30,7 @@ import { startBuscaminasReadinessCheck } from './modules/buscaminas/index.js';
 import { startPistasReadinessCheck } from './modules/pistas/index.js';
 import { startUltimoReadinessCheck } from './modules/ultimo/index.js';
 import { startSharedPlayerDailyReadinessCheck } from './modules/shared-player-daily/shared-player-daily.service.js';
+import { startSkyShotReadinessCheck } from './modules/sky-shot/sky-shot.service.js';
 import { startNameChainDailyReadinessCheck } from './modules/name-chain-daily/name-chain-daily.service.js';
 import { startTenableDailyReadinessCheck } from './modules/tenable-daily/tenable-daily.service.js';
 import { startDarts501ReadinessCheck } from './modules/darts501-daily/darts501-daily.service.js';
@@ -107,6 +109,7 @@ startPartnerDeliveryWorker();
 registerScoreDeliveryStatus(async () => ({ ...(await getScoreDeliveryHealth()), measuredAt: new Date() }));
 startRegisteredMemberCountWorker();
 startAudienceWorker();
+startAnalyticsBoardWarmer();
 // Idle until TD_STATS_DATABASE_URL is set: Table Derby's player counts into partner_daily_stats.
 startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
@@ -147,6 +150,7 @@ startBuscaminasReadinessCheck();
 startPistasReadinessCheck();
 startUltimoReadinessCheck();
 startSharedPlayerDailyReadinessCheck();
+startSkyShotReadinessCheck();
 startNameChainDailyReadinessCheck();
 startFootballerNamesLoader();
 startTenableDailyReadinessCheck();
@@ -224,6 +228,7 @@ const shutdown = async (signal: string) => {
     stopPartnerDeliveryWorker(),
     stopRegisteredMemberCountWorker(),
     stopAudienceWorker(),
+    stopAnalyticsBoardWarmer(),
     stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),
     stopPartnerJanitor(),

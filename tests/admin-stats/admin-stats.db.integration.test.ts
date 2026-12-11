@@ -15,7 +15,7 @@ if (url && !/^postgres(ql)?:\/\/[^@]+@127\.0\.0\.1:\d+\/quizball_admin_stats_[a-
 
 const RUN_TABLES = ['ultimo_runs', 'name_chain_runs', 'buscaminas_runs', 'minuto_runs', 'pistas_runs', 'conexiones_runs',
   'dato_falso_runs', 'codenames_runs', 'tenable_runs', 'football_race_runs', 'darts501_runs', 'draft_runs_budget',
-  'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs', 'shared_player_runs'];
+  'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs', 'shared_player_runs', 'sky_shot_runs'];
 const ROUND_TABLES = ['squad_spin_rounds', 'trivia_mines_rounds', 'free_kicks_rounds', 'road_to_goal_rounds'];
 
 // Only the columns the overview reads; partner_daily_stats comes from its real migration.

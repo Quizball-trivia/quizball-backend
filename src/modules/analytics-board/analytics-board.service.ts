@@ -1,8 +1,10 @@
 import { config } from '../../core/config.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { getRedisClient } from '../../realtime/redis.js';
 import { georgiaToday } from './analytics-board.days.js';
-import { internalEmails, readOnly } from './analytics-board.db.js';
+import { internalEmails, readOnly, type ReadPriority } from './analytics-board.db.js';
+import { hasAnonDistinctIdColumn } from './analytics-board.sql.js';
 import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
 import { personRepo, type PersonDetail, type PersonEvent, type PersonEventsQuery, type PersonParams } from './analytics-board.person.js';
 import type { TileDef, TileResult, TileRow } from './analytics-board.types.js';
@@ -17,15 +19,126 @@ import { playersTiles } from './tiles/players.js';
 import { seoTiles } from './tiles/seo.js';
 import { tableDerbyTiles } from './tiles/table-derby.js';
 
-const TILES = new Map<string, TileDef>([...activeUsersTiles, ...freecrocoTiles, ...journeysTiles, ...matchesTiles, ...playersTiles, ...monitoringTiles, ...eventsMiscTiles, ...extraDbTiles, ...tableDerbyTiles, ...seoTiles].map((t) => [t.id, t]));
+// Pinned dashboards' tile sets come first so the background warmer heats them first after midnight or deploy.
+const TILES = new Map<string, TileDef>([
+  ...activeUsersTiles,
+  ...freecrocoTiles,
+  ...tableDerbyTiles,
+  ...seoTiles,
+  ...journeysTiles,
+  ...matchesTiles,
+  ...playersTiles,
+  ...monitoringTiles,
+  ...eventsMiscTiles,
+  ...extraDbTiles,
+].map((t) => [t.id, t]));
 
-const CACHE_MS = 5 * 60_000;
-// pending: a Refresh joins a computation already running for the tile instead of queueing another.
-const cache = new Map<string, { at: number; day: string; value: Promise<TileResult>; pending: boolean }>();
+/** Within this window a cached tile is served with zero DB queries. Past it (same Georgia day), it is served
+ *  immediately while a background refresh updates L1 + Redis (stale-while-revalidate). */
+export const TILE_FRESH_MS = 5 * 60_000;
+/** Shared Redis TTL covers a full Georgia day; keys include the Georgia date so midnight naturally rotates them. */
+const REDIS_TTL_SECONDS = 24 * 60 * 60;
+/** Per-tile Redis lock prevents multiple replicas from recomputing the same stale tile in parallel. */
+const REVALIDATE_LOCK_MS = 60_000;
+const REDIS_MGET_CHUNK = 50;
+const WARMER_PAUSE_MS = 50;
+
+const TILE_KEY_PREFIX = 'analytics:board:tile:v1';
+const LOCK_KEY_PREFIX = 'analytics:board:lock:v1';
+
+interface CachedTile {
+  at: number;
+  day: string;
+  result: TileResult;
+}
+
+export interface TilesBatchResult {
+  tiles: Record<string, TileResult>;
+  missing: string[];
+  errors: Record<string, string>;
+}
+
+const memoryCache = new Map<string, CachedTile>();
+// Single-flight live computations keyed by `${day}:${id}` so concurrent callers (and Refresh) share one query.
+const inflight = new Map<string, Promise<TileResult>>();
+// Tracks in-progress background revalidations (including the Redis lock probe) so repeated SWR hits don't pile up.
+const revalidating = new Set<string>();
 
 let warnedNoInternal = false;
 
-async function compute(def: TileDef): Promise<TileResult> {
+function redisTileKey(day: string, id: string): string {
+  return `${TILE_KEY_PREFIX}:${day}:${id}`;
+}
+
+function redisLockKey(day: string, id: string): string {
+  return `${LOCK_KEY_PREFIX}:${day}:${id}`;
+}
+
+function parseCachedTile(raw: string | null, expectedDay: string): CachedTile | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CachedTile>;
+    if (
+      typeof parsed?.at === 'number'
+      && Number.isFinite(parsed.at)
+      && parsed.day === expectedDay
+      && parsed.result
+      && typeof parsed.result.id === 'string'
+      && Array.isArray(parsed.result.rows)
+    ) {
+      return parsed as CachedTile;
+    }
+  } catch {
+    // Ignore corrupt cache payload and fall through to live compute.
+  }
+  return null;
+}
+
+async function readRedisTiles(ids: string[], day: string): Promise<Map<string, CachedTile>> {
+  const hits = new Map<string, CachedTile>();
+  if (ids.length === 0) return hits;
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return hits;
+
+  try {
+    for (let i = 0; i < ids.length; i += REDIS_MGET_CHUNK) {
+      const chunkIds = ids.slice(i, i + REDIS_MGET_CHUNK);
+      const keys = chunkIds.map((id) => redisTileKey(day, id));
+      const values = await redis.mGet(keys);
+      for (let j = 0; j < chunkIds.length; j += 1) {
+        const parsed = parseCachedTile(values[j] ?? null, day);
+        if (parsed) hits.set(chunkIds[j], parsed);
+      }
+    }
+  } catch (err) {
+    logger.warn({ err, count: ids.length }, 'Analytics tile Redis batch read failed');
+  }
+  return hits;
+}
+
+async function writeRedisTile(entry: CachedTile): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return;
+  try {
+    await redis.set(redisTileKey(entry.day, entry.result.id), JSON.stringify(entry), { EX: REDIS_TTL_SECONDS });
+  } catch (err) {
+    logger.warn({ err, tileId: entry.result.id }, 'Analytics tile Redis write failed');
+  }
+}
+
+async function tryAcquireRevalidateLock(day: string, id: string): Promise<boolean> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return true;
+  try {
+    const claimed = await redis.set(redisLockKey(day, id), '1', { NX: true, PX: REVALIDATE_LOCK_MS });
+    return claimed === 'OK';
+  } catch (err) {
+    logger.warn({ err, tileId: id }, 'Analytics tile revalidate lock failed');
+    return true;
+  }
+}
+
+async function compute(def: TileDef, priority: ReadPriority): Promise<TileResult> {
   const internal = internalEmails();
   if (internal.length === 0 && config.NODE_ENV !== 'local' && !warnedNoInternal) {
     warnedNoInternal = true;
@@ -34,16 +147,17 @@ async function compute(def: TileDef): Promise<TileResult> {
   let read: { rows: TileRow[]; uncounted: number };
   try {
     read = await readOnly(async (tx) => {
-    const r = [...(await def.run(tx, { internal }))];
-    if (!def.from) return { rows: r, uncounted: 0 };
-    // Past days the audience worker has not finalised (never refreshed, or reopened for a recount) can read low;
-    // today is always partial and refreshed every 10 minutes, so it is not flagged.
-    const today = georgiaToday();
-    const [c] = await tx<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM generate_series(${def.from()}::date, ${today}::date - 1, interval '1 day') d
-       WHERE NOT EXISTS (SELECT 1 FROM audience.refresh_state s WHERE s.day = d::date AND s.complete)`;
-    return { rows: r, uncounted: c?.n ?? 0 };
-  });
+      const hasAnonCol = await hasAnonDistinctIdColumn(tx);
+      const r = [...(await def.run(tx, { internal, hasAnonCol }))];
+      if (!def.from) return { rows: r, uncounted: 0 };
+      // Past days the audience worker has not finalised (never refreshed, or reopened for a recount) can read low;
+      // today is always partial and refreshed every 10 minutes, so it is not flagged.
+      const today = georgiaToday();
+      const [c] = await tx<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM generate_series(${def.from()}::date, ${today}::date - 1, interval '1 day') d
+         WHERE NOT EXISTS (SELECT 1 FROM audience.refresh_state s WHERE s.day = d::date AND s.complete)`;
+      return { rows: r, uncounted: c?.n ?? 0 };
+    }, { priority });
   } catch (error) {
     // A table a release has not created yet (analytics.events before its migration) must read as "no data", not 500.
     if ((error as { code?: string })?.code !== '42P01') throw error;
@@ -60,25 +174,209 @@ async function compute(def: TileDef): Promise<TileResult> {
   };
 }
 
+function computeAndCache(def: TileDef, day: string, priority: ReadPriority): Promise<TileResult> {
+  const key = `${day}:${def.id}`;
+  const running = inflight.get(key);
+  if (running) return running;
+
+  const promise = compute(def, priority).then((result) => {
+    const entry: CachedTile = { at: Date.now(), day, result };
+    // Never overwrite a newer Georgia day's entry with a computation that started before midnight.
+    const existing = memoryCache.get(def.id);
+    if (!existing || existing.day <= day) memoryCache.set(def.id, entry);
+    void writeRedisTile(entry);
+    return result;
+  });
+
+  inflight.set(key, promise);
+  promise.finally(() => {
+    if (inflight.get(key) === promise) inflight.delete(key);
+  }).catch(() => {});
+  return promise;
+}
+
+function scheduleRevalidate(def: TileDef, day: string): void {
+  const key = `${day}:${def.id}`;
+  if (inflight.has(key) || revalidating.has(key)) return;
+  revalidating.add(key);
+
+  void (async () => {
+    try {
+      if (!(await tryAcquireRevalidateLock(day, def.id))) return;
+      await computeAndCache(def, day, 'background');
+    } catch (err) {
+      logger.warn({ err, tileId: def.id }, 'Analytics tile background refresh failed');
+    } finally {
+      revalidating.delete(key);
+    }
+  })();
+}
+
 export const analyticsBoardService = {
   tileIds(): string[] {
     return [...TILES.keys()];
   },
 
-  /** One tile's rows; cached for five minutes per tile so a dashboard full of admins doesn't re-run every query. */
+  /** One tile's rows; served from L1 memory / L2 Redis with stale-while-revalidate within the same Georgia day. */
   async tile(id: string, fresh = false): Promise<TileResult> {
     const def = TILES.get(id);
     if (!def) throw new AppError('Tile not available yet', 404, ErrorCode.NOT_FOUND, { reason: 'not_ported' });
-    const hit = cache.get(id);
     // A result from before Georgia midnight answers "today" for the wrong day.
     const day = georgiaToday();
-    if (hit && hit.day === day && (hit.pending || (!fresh && Date.now() - hit.at < CACHE_MS))) return hit.value;
-    const value = compute(def);
-    const entry = { at: Date.now(), day, value, pending: true };
-    cache.set(id, entry);
-    // Settle only this entry: a calculation from before midnight must not clear the one that replaced it.
-    value.then(() => { entry.pending = false; }, () => { if (cache.get(id) === entry) cache.delete(id); });
-    return value;
+    const now = Date.now();
+
+    if (!fresh) {
+      const memHit = memoryCache.get(id);
+      if (memHit && memHit.day === day) {
+        if (now - memHit.at >= TILE_FRESH_MS) scheduleRevalidate(def, day);
+        return memHit.result;
+      }
+
+      const redisHits = await readRedisTiles([id], day);
+      const redisHit = redisHits.get(id);
+      if (redisHit) {
+        memoryCache.set(id, redisHit);
+        if (now - redisHit.at >= TILE_FRESH_MS) scheduleRevalidate(def, day);
+        return redisHit.result;
+      }
+    }
+
+    return computeAndCache(def, day, 'interactive');
+  },
+
+  /**
+   * Fetch many tiles in one round-trip. Checks L1 memory, then one Redis MGET for the rest, returning fresh and
+   * stale-same-day hits immediately (revalidating stale ones in the background) and computing only true misses.
+   * cachedOnly=true skips DB computation completely (used by dashboard list preloading).
+   */
+  async tilesBatch(
+    ids: string[],
+    opts: { fresh?: boolean; cachedOnly?: boolean } = {},
+  ): Promise<TilesBatchResult> {
+    const fresh = Boolean(opts.fresh);
+    const cachedOnly = Boolean(opts.cachedOnly);
+    const uniqueIds = [...new Set(ids)];
+
+    const tiles: Record<string, TileResult> = {};
+    const missing: string[] = [];
+    const errors: Record<string, string> = {};
+    const defs: TileDef[] = [];
+
+    for (const id of uniqueIds) {
+      const def = TILES.get(id);
+      if (!def) missing.push(id);
+      else defs.push(def);
+    }
+
+    const day = georgiaToday();
+    const now = Date.now();
+    const needRedis: TileDef[] = [];
+    const needCompute: TileDef[] = [];
+
+    if (!fresh) {
+      for (const def of defs) {
+        const memHit = memoryCache.get(def.id);
+        if (memHit && memHit.day === day) {
+          tiles[def.id] = memHit.result;
+          if (now - memHit.at >= TILE_FRESH_MS && !cachedOnly) scheduleRevalidate(def, day);
+        } else {
+          needRedis.push(def);
+        }
+      }
+
+      if (needRedis.length > 0) {
+        const redisHits = await readRedisTiles(needRedis.map((d) => d.id), day);
+        for (const def of needRedis) {
+          const hit = redisHits.get(def.id);
+          if (hit) {
+            memoryCache.set(def.id, hit);
+            tiles[def.id] = hit.result;
+            if (now - hit.at >= TILE_FRESH_MS && !cachedOnly) scheduleRevalidate(def, day);
+          } else if (!cachedOnly) {
+            needCompute.push(def);
+          }
+        }
+      }
+    } else {
+      needCompute.push(...defs);
+    }
+
+    if (needCompute.length > 0) {
+      const settled = await Promise.allSettled(
+        needCompute.map((def) => computeAndCache(def, day, 'interactive')),
+      );
+      for (let i = 0; i < needCompute.length; i += 1) {
+        const def = needCompute[i];
+        const res = settled[i];
+        if (res.status === 'fulfilled') {
+          tiles[def.id] = res.value;
+        } else {
+          logger.warn({ err: res.reason, tileId: def.id }, 'Analytics batch tile compute failed');
+          errors[def.id] = 'Could not load this chart.';
+        }
+      }
+    }
+
+    return { tiles, missing, errors };
+  },
+
+  /**
+   * Gently warms any tile missing or older than TILE_FRESH_MS for today's Georgia day.
+   * Runs one tile at a time through the low-priority DB slot with a brief pause between tiles.
+   */
+  async warmStaleTiles(shouldStop: () => boolean = () => false): Promise<{ warmed: number; skipped: number; failed: number }> {
+    const day = georgiaToday();
+    const now = Date.now();
+    const allDefs = [...TILES.values()];
+    const redisHits = await readRedisTiles(allDefs.map((d) => d.id), day);
+
+    let warmed = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const def of allDefs) {
+      if (shouldStop()) break;
+      // Stop early if Georgia midnight rolled over; the next sweep will warm the new day cleanly.
+      if (georgiaToday() !== day) break;
+
+      const hit = redisHits.get(def.id) ?? memoryCache.get(def.id);
+      if (hit && hit.day === day && now - hit.at < TILE_FRESH_MS) {
+        memoryCache.set(def.id, hit);
+        skipped += 1;
+        continue;
+      }
+
+      if (inflight.has(`${day}:${def.id}`)) {
+        skipped += 1;
+        continue;
+      }
+
+      if (!(await tryAcquireRevalidateLock(day, def.id))) {
+        skipped += 1;
+        continue;
+      }
+
+      try {
+        await computeAndCache(def, day, 'background');
+        warmed += 1;
+      } catch (err) {
+        failed += 1;
+        logger.warn({ err, tileId: def.id }, 'Analytics warmer tile failed');
+      }
+
+      if (!shouldStop() && WARMER_PAUSE_MS > 0) {
+        await new Promise((r) => setTimeout(r, WARMER_PAUSE_MS));
+      }
+    }
+
+    return { warmed, skipped, failed };
+  },
+
+  /** Test-only helper to clear in-memory caches between cases. */
+  _resetCacheForTest(): void {
+    memoryCache.clear();
+    inflight.clear();
+    revalidating.clear();
   },
 
   persons(q: PersonsQuery): Promise<PersonsPage> {

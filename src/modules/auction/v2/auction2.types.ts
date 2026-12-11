@@ -302,8 +302,10 @@ export interface Auction2MatchState {
   tacticsEndsAt?: string | null;
   /** When the league started playing on every screen; the replay is timed from here. */
   tournamentStartedAt?: string | null;
-  /** The change window has closed and the rest of the tournament has been played with the tactics chosen in it. */
+  /** Every team talk has closed: what is left of the tournament has been played with the tactics chosen. */
   tournamentRevised?: boolean;
+  /** How many team talks have closed so far. After each, the matches still to come were played again. */
+  tournamentRevisions?: number;
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;
@@ -312,4 +314,9 @@ export interface Auction2MatchState {
 export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {
   /** Managers for the last lots; a match auctions them only when there is one for every seat. */
   managers?: readonly Auction2ManagerCard[];
+  /**
+   * For a match dealt a deck: the rest of the pack, per position, in the order this match would draw it.
+   * When the table has passed on so many players that a line's deck is spent, the next lots come from here.
+   */
+  reserve?: Partial<Record<PositionGroup, readonly AuctionFootballer[]>>;
 };

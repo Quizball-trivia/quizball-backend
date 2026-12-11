@@ -250,10 +250,13 @@ export function deckQuota(size: number): Record<Auction2DeckBand, number> {
  * Deals one match's deck from its pool. The same match always gets the same
  * deck, so the pool can be rebuilt between lots. A band the pack is short of
  * at a position is made up from the band below, and only when there is
- * nothing below from the cards above.
+ * nothing below from the cards above. The cards left over are the match's
+ * reserve: a player who went unsold never comes back, so a table that keeps
+ * passing is shown new ones from there.
  */
 export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction2CardPool {
   const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  const reserve: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   for (const position of POSITION_GROUPS) {
     // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
     const cards = [...(pool[position] ?? [])]
@@ -276,6 +279,37 @@ export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction
       dealt.add(card);
     }
     deck[position] = cards.filter((card) => dealt.has(card));
+    // The rest of the pack, for a table that passes on more players than the deck allows for. Good and squad
+    // players first, in the match's own order: passing on players must not be a way to more stars.
+    const rest = cards.filter((card) => !dealt.has(card));
+    const plain = (card: AuctionFootballer) => deckBandOf(card.rating) === 'good' || deckBandOf(card.rating) === 'squad';
+    reserve[position] = [...rest.filter(plain), ...rest.filter((card) => !plain(card))];
   }
-  return { ...pool, ...deck };
+  return { ...pool, ...deck, reserve };
+}
+
+/**
+ * One match's deal, for an editor to look at: the deck the match with this id
+ * is dealt (the same functions the match itself uses), each line in an order
+ * its cards could come up in. In a match the order inside a line is a fresh
+ * draw every lot, and how many of a line are put up depends on the bidding;
+ * the deck, and which of a player's two cards is in it, are exactly the match's.
+ */
+export function simulatePackDeal(
+  rows: readonly Auction2PackCardRow[],
+  basis: Auction2RatingBasis,
+  matchId: string
+): Record<PositionGroup, AuctionFootballer[]> {
+  const deck = buildMatchDeck(buildPackPool(rows, basis, primeCardPicker(matchId)), matchId);
+  const lines = { GK: [], DEF: [], MID: [], FWD: [] } as Record<PositionGroup, AuctionFootballer[]>;
+  for (const position of POSITION_GROUPS) lines[position] = dealOrder(deck[position] ?? [], `${matchId}|${position}`);
+  return lines;
+}
+
+/** A shuffle that is the same every time for the same seed. */
+export function dealOrder<T extends { id: string }>(cards: readonly T[], seed: string): T[] {
+  return cards
+    .map((card) => ({ card, draw: seededHash(`${seed}|order|${card.id}`) }))
+    .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
+    .map((entry) => entry.card);
 }

@@ -278,6 +278,7 @@ export type StandupQuery = z.infer<typeof standupQuerySchema>;
 
 export const analyticsQuerySchema = z.object({
   days: z.coerce.number().int().min(7).max(90).default(30),
+  fresh: boolish.optional().default(false),
 });
 export type AnalyticsQuery = z.infer<typeof analyticsQuerySchema>;
 
@@ -667,13 +668,35 @@ export interface AnalyticsDay {
   matches: number;
 }
 
+export interface AnalyticsPeriodBreakdown {
+  quizball: number;
+  members: number;
+  guests: number;
+  freecroco: number;
+  tableDerby: number;
+}
+
 export interface Analytics {
   generatedAt: string;
   days: number;
   series: AnalyticsDay[];
-  actives: { dau: number; wau: number; mau: number };
-  /** As in Pulse: series and totals include Table Derby's counts; actives only when its latest day is today. */
-  totals: { registeredUsers: number; tableDerbyUsers?: number; usersInclPartners?: number };
+  actives: {
+    dau: number;
+    wau: number;
+    mau: number;
+    breakdown?: {
+      dau: AnalyticsPeriodBreakdown;
+      wau: AnalyticsPeriodBreakdown;
+      mau: AnalyticsPeriodBreakdown;
+    };
+  };
+  /** All platforms combined in usersInclPartners = registeredUsers (Quizball) + freecrocoUsers + tableDerbyUsers. */
+  totals: {
+    registeredUsers: number;
+    freecrocoUsers?: number;
+    tableDerbyUsers?: number;
+    usersInclPartners?: number;
+  };
   tableDerby?: {
     day: string;
     updatedAt: string;
@@ -716,6 +739,7 @@ export type PosthogAnalytics =
   | { connected: true; error: string }
   | {
       connected: true;
+      source?: 'own' | 'posthog';
       visitorsByDay: { date: string; visitors: number; pageviews: number }[];
       topCountries: { country: string; visitors: number }[];
       topReferrers: { source: string; visitors: number }[];

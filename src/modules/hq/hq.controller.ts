@@ -101,15 +101,16 @@ export const hqController = {
 
   // analytics
   async analytics(req: Request, res: Response): Promise<void> {
-    const { days } = req.validated.query as AnalyticsQuery;
-    res.json(await hqAnalyticsService.analytics(days));
+    const { days, fresh } = req.validated.query as AnalyticsQuery;
+    res.json(await hqAnalyticsService.analytics(days, fresh ? { fresh: true } : undefined));
   },
-  async mainNumbers(_req: Request, res: Response): Promise<void> {
-    res.json(await hqMainNumbers.get());
+  async mainNumbers(req: Request, res: Response): Promise<void> {
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    res.json(await hqMainNumbers.get(fresh ? { fresh: true } : undefined));
   },
   async posthog(req: Request, res: Response): Promise<void> {
-    const { days } = req.validated.query as AnalyticsQuery;
-    res.json(await hqAnalyticsService.posthog(days));
+    const { days, fresh } = req.validated.query as AnalyticsQuery;
+    res.json(await hqAnalyticsService.posthog(days, fresh ? { fresh: true } : undefined));
   },
 
   async departments(_req: Request, res: Response): Promise<void> {

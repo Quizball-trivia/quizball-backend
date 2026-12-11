@@ -140,9 +140,9 @@ export async function hasTableDerby(tx: Tx): Promise<boolean> {
  */
 export function tableDerbyDays(tx: Tx, present: boolean, from: string, to: string) {
   return present
-    ? tx`SELECT day, new_users, active_users, active_7d, total_users FROM partner_daily_stats
+    ? tx`SELECT day, new_users, active_users, active_7d, active_30d, total_users FROM partner_daily_stats
           WHERE partner = 'table-derby' AND day BETWEEN ${from}::date AND ${to}::date`
-    : tx`SELECT NULL::date AS day, 0 AS new_users, 0 AS active_users, 0 AS active_7d, 0 AS total_users WHERE false`;
+    : tx`SELECT NULL::date AS day, 0 AS new_users, 0 AS active_users, 0 AS active_7d, 0 AS active_30d, 0 AS total_users WHERE false`;
 }
 
 /** Table Derby's latest synced all-time user count (0 before the first sync). */

@@ -2,7 +2,7 @@
 -- participant's recap, the season's awards and Team of the Season — and the receipts of what was granted from it.
 -- Written only by the by-hand job (scripts/season-awards.ts); the API reads it once a run is published. New, empty
 -- tables. Private: RLS on, no client grants.
--- Rollback: supabase/rollback/20261210120000_season_awards_rollback.sql
+-- Rollback: supabase/rollback/20261211150000_season_awards_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

@@ -1,4 +1,4 @@
--- Rollback of 20261210120000_season_awards.sql. Run by hand after the application is rolled back. The receipts are the
+-- Rollback of 20261211150000_season_awards.sql. Run by hand after the application is rolled back. The receipts are the
 -- record of what a season-awards run granted (badges, titles, frames) and what makes a rerun write nothing: a database
 -- holding any receipt is never touched, this refuses. A frozen result with no receipt yet is dropped.
 -- Locks taken NOWAIT, so the check and the drop see the same rows. Re-runnable: a second run finds no table.

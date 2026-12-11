@@ -2,7 +2,7 @@
 -- awards job (scripts/season-awards.ts). The Season 2 frame (5+ days), its animated version (20+ days), the Champion's
 -- frame and the Team of the Season frame. Same rules as the season-end frames: type 'avatar', rewardOnly, inactive, a
 -- high price so an accidental activation is no giveaway. Not offered in the Collection while not held (no 'acquire').
--- Rollback: supabase/rollback/20261210120010_season2_award_frames_rollback.sql
+-- Rollback: supabase/rollback/20261211150010_season2_award_frames_rollback.sql
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

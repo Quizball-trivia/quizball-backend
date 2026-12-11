@@ -46,10 +46,13 @@ describe('bots feel the attacks', () => {
     const view = viewOf(noisy, content, 1, 'en');
     expect(attacksOn(view.match)).toEqual(['noise']);
     expect(zoneBotInternals.decide(view, content, d, now + 20)).toBeNull();
-    expect(d.planned.get(`mcq-${s.match.mcq!.key}`)).toBe(planned + BOT_ATTACK_PENALTY.noise.slowMs);
+    // Later by the noise's delay, but never past the question's deadline (a random plan near the end is cut there).
+    const slowed = d.planned.get(`mcq-${s.match.mcq!.key}`)!;
+    expect(slowed).toBeGreaterThan(planned);
+    expect(slowed).toBeLessThanOrEqual(planned + BOT_ATTACK_PENALTY.noise.slowMs);
     // Once per question: looking again adds nothing.
     zoneBotInternals.decide(view, content, d, now + 30);
-    expect(d.planned.get(`mcq-${s.match.mcq!.key}`)).toBe(planned + BOT_ATTACK_PENALTY.noise.slowMs);
+    expect(d.planned.get(`mcq-${s.match.mcq!.key}`)).toBe(slowed);
   });
 
   it('under a Shuffle Press it answers at the place it sees the option (right as often as its skill says, less the press)', () => {

@@ -313,10 +313,14 @@ export async function unifiedWebsiteAnalytics(
                e.user_id,
                e.distinct_id,
                coalesce(nullif(upper(btrim(e.country)), ''), 'unknown') AS country,
-               coalesce(nullif(btrim(e.referring_domain), ''), '$direct') AS source,
+               CASE
+                 WHEN lower(btrim(coalesce(e.referring_domain, ''))) IN ('', '$direct', 'quizball.io', 'www.quizball.io') THEN '$direct'
+                 ELSE regexp_replace(lower(btrim(e.referring_domain)), '^www\\.', '')
+               END AS source,
                coalesce(nullif(btrim(e.path), ''), '/') AS path
           FROM analytics.events e
          WHERE e.event = '$pageview'
+           AND e.host IN ('quizball.io', 'www.quizball.io')
            AND e.ts >= ${dayStart(tx, from)}
            AND e.ts < ${dayStart(tx, today)} + interval '1 day'
       ),
@@ -324,41 +328,62 @@ export async function unifiedWebsiteAnalytics(
         SELECT DISTINCT ON (${anonExpr}) ${anonExpr} AS anon, i.user_id
           FROM analytics.events i
          WHERE ${identifyWhere}
-         ORDER BY ${anonExpr}, i.ts
+           AND ${anonExpr} IN (SELECT DISTINCT distinct_id FROM pv_raw)
+         ORDER BY ${anonExpr}, i.ts, i.user_id
       ),
-      pv_grouped AS MATERIALIZED (
+      staff_or_bot AS MATERIALIZED (
+        SELECT u.id::text AS person
+          FROM users u
+         WHERE NOT (${realIdentity(tx, 'u', ctx)})
+      ),
+      pv_eligible AS MATERIALIZED (
+        SELECT r.*, coalesce(l.user_id::text, r.user_id::text, r.distinct_id) AS person
+          FROM pv_raw r
+          LEFT JOIN idl l ON l.anon = r.distinct_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM staff_or_bot sb
+            WHERE sb.person = coalesce(l.user_id::text, r.user_id::text, r.distinct_id)
+         )
+      ),
+      pv_clean AS MATERIALIZED (
         SELECT r.day,
-               coalesce(r.user_id::text, l.user_id::text, r.distinct_id) AS person,
+               r.person,
                r.country,
                r.source,
                count(*)::int AS hits,
                min(r.ts) AS first_ts
-          FROM pv_raw r
-          LEFT JOIN idl l ON r.user_id IS NULL AND l.anon = r.distinct_id
+          FROM pv_eligible r
          GROUP BY 1, 2, 3, 4
       ),
       day_agg AS (
         SELECT day,
                count(DISTINCT person)::int AS visitors,
                sum(hits)::int AS pageviews
-          FROM pv_grouped
+          FROM pv_clean
          GROUP BY day
       ),
       pv_people AS (
         SELECT person, min(first_ts) AS visit_at
-          FROM pv_grouped
+          FROM pv_clean
          GROUP BY person
       ),
-      conv_events AS (
-        SELECT coalesce(e.user_id::text, l.user_id::text, e.distinct_id) AS person,
-               min(e.ts) FILTER (WHERE e.event = 'account_created') AS signup_at,
-               max(e.ts) FILTER (WHERE e.event = 'match_started') AS match_at
-          FROM analytics.events e
-          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
-         WHERE e.event IN ('account_created', 'match_started')
-           AND e.ts >= ${dayStart(tx, from)}
-           AND e.ts < ${dayStart(tx, today)} + interval '1 day'
-         GROUP BY 1
+      funnel_users AS (
+        SELECT u.id,
+               u.id::text AS person,
+               u.created_at,
+               (u.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS signup_day
+          FROM users u
+         WHERE NOT u.is_guest
+           AND ${realIdentity(tx, 'u', ctx)}
+           AND u.created_at >= ${dayStart(tx, from)}
+           AND u.created_at < ${dayStart(tx, today)} + interval '1 day'
+      ),
+      funnel_played AS (
+        SELECT DISTINCT fu.id
+          FROM funnel_users fu
+          JOIN audience.player_days d
+            ON d.ident = 'u:' || fu.id::text
+           AND d.day >= fu.signup_day
       )
       SELECT
         coalesce((
@@ -373,7 +398,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT country, count(DISTINCT person)::int AS visitors
-              FROM pv_grouped
+              FROM pv_clean
              GROUP BY country
              ORDER BY visitors DESC, country
              LIMIT 15
@@ -382,7 +407,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT source, count(DISTINCT person)::int AS visitors
-              FROM pv_grouped
+              FROM pv_clean
              GROUP BY source
              ORDER BY visitors DESC, source
              LIMIT 15
@@ -391,7 +416,7 @@ export async function unifiedWebsiteAnalytics(
         coalesce((
           SELECT jsonb_agg(row_to_json(x)) FROM (
             SELECT path, count(*)::int AS views
-              FROM pv_raw
+              FROM pv_eligible
              GROUP BY path
              ORDER BY views DESC, path
              LIMIT 15
@@ -400,11 +425,12 @@ export async function unifiedWebsiteAnalytics(
         (
           SELECT jsonb_build_object(
             'visitors', count(*)::int,
-            'signups', count(*) FILTER (WHERE ce.signup_at > pp.visit_at)::int,
-            'first_match', count(*) FILTER (WHERE ce.signup_at > pp.visit_at AND ce.match_at > ce.signup_at)::int
+            'signups', count(*) FILTER (WHERE fu.id IS NOT NULL AND fu.created_at >= pp.visit_at - interval '5 minutes')::int,
+            'first_match', count(*) FILTER (WHERE fu.id IS NOT NULL AND fu.created_at >= pp.visit_at - interval '5 minutes' AND fp.id IS NOT NULL)::int
           )
             FROM pv_people pp
-            LEFT JOIN conv_events ce ON ce.person = pp.person
+            LEFT JOIN funnel_users fu ON fu.person = pp.person
+            LEFT JOIN funnel_played fp ON fp.id = fu.id
         ) AS funnel`;
 
     const byDay = Array.isArray(agg?.by_day) ? agg.by_day : [];
@@ -521,11 +547,12 @@ export async function unifiedMainNumbersData(
            WHERE ${identifyWhere}
            ORDER BY ${anonExpr}, i.ts
         )
-        SELECT count(DISTINCT coalesce(e.user_id::text, l.user_id::text, e.distinct_id))::int AS n,
+        SELECT count(DISTINCT coalesce(l.user_id::text, e.user_id::text, e.distinct_id))::int AS n,
                (min(e.ts) AT TIME ZONE 'Asia/Tbilisi')::date::text AS since
           FROM analytics.events e
-          LEFT JOIN idl l ON e.user_id IS NULL AND l.anon = e.distinct_id
-         WHERE e.event = '$pageview'`;
+          LEFT JOIN idl l ON l.anon = e.distinct_id
+         WHERE e.event = '$pageview'
+           AND e.host IN ('quizball.io', 'www.quizball.io')`;
       return v && Number(v.n) > 0 ? { total: Number(v.n), since: v.since, source: 'own' as const } : null;
     }, { priority });
   } catch {

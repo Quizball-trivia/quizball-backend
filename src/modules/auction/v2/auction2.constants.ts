@@ -20,13 +20,14 @@ export const AUCTION2_BID_STEP = 1_000_000;
 /** Open clock: every accepted bid resets it. */
 export const AUCTION2_BID_CLOCK_MS = 10_000;
 /**
- * After this many no-bid lots in a row the next uncontested lot is assigned
- * instead of passed, so an idle table cannot stall the auction: penalties stop
- * at the reserve, and without this a silent table would loop until every seat
- * hit it (~90 lots). An assigned player costs the minimum price and nothing
- * more: only a manager's own bid may ever take more than that from him.
+ * A player goes to a manager without a bid in one case only: he is the last
+ * manager who still needs the position. This is not that case but the guard
+ * behind it, for a table that has stopped playing: after this many lots in a
+ * row with no bid at all (two minutes of silence from every manager) the next
+ * one is assigned at the minimum price, or the auction would run through the
+ * whole pack before it ended. A table that is bidding never reaches it.
  */
-export const AUCTION2_MAX_CONSECUTIVE_UNSOLD = 3;
+export const AUCTION2_MAX_CONSECUTIVE_UNSOLD = 12;
 
 /** A squad slot nobody could be bought for plays as a youth player. */
 export const AUCTION2_ACADEMY_RATING = 55;

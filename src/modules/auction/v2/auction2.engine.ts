@@ -623,8 +623,8 @@ function settleWithoutBid(
   const needers = state.seats.filter((seat) => (
     lot.eligibleSeatIds.includes(seat.seatId) && !seat.forfeited && seatNeeds(seat, lot.positionGroup)
   ));
-  // The table has passed too many lots in a row: this one is assigned so the
-  // auction always reaches the tournament. It costs the minimum price, the
+  // The table has gone silent: lot after lot with no bid from anyone. This one is assigned so the
+  // auction still reaches the tournament. It costs the minimum price, the
   // money already set aside for that slot, never a price nobody agreed to. A
   // manager who said "out" on this very lot gets it only when everyone did.
   if (needers.length > 0 && state.consecutiveUnsold >= AUCTION2_MAX_CONSECUTIVE_UNSOLD) {

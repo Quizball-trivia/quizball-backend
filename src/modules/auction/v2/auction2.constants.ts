@@ -19,16 +19,6 @@ export const AUCTION2_MIN_PLAYER_COST = 3_000_000;
 export const AUCTION2_BID_STEP = 1_000_000;
 /** Open clock: every accepted bid resets it. */
 export const AUCTION2_BID_CLOCK_MS = 10_000;
-/**
- * A player goes to a manager without a bid in one case only: he is the last
- * manager who still needs the position. This is not that case but the guard
- * behind it, for a table that has stopped playing: after this many lots in a
- * row with no bid at all (two minutes of silence from every manager) the next
- * one is assigned at the minimum price, or the auction would run through the
- * whole pack before it ended. A table that is bidding never reaches it.
- */
-export const AUCTION2_MAX_CONSECUTIVE_UNSOLD = 12;
-
 /** A squad slot nobody could be bought for plays as a youth player. */
 export const AUCTION2_ACADEMY_RATING = 55;
 /** Used when a card reaches a match without a rating (content gap, never the norm). */

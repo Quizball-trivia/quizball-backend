@@ -25,7 +25,6 @@ import {
   AUCTION2_ACADEMY_RATING,
   AUCTION2_FORMATION,
   AUCTION2_FORMATIONS,
-  AUCTION2_MAX_CONSECUTIVE_UNSOLD,
   AUCTION2_MIN_PLAYER_COST,
   AUCTION2_TACTICS,
   AUCTION2_TACTICS_MS,
@@ -623,16 +622,20 @@ function settleWithoutBid(
   const needers = state.seats.filter((seat) => (
     lot.eligibleSeatIds.includes(seat.seatId) && !seat.forfeited && seatNeeds(seat, lot.positionGroup)
   ));
-  // The table has gone silent: lot after lot with no bid from anyone. This one is assigned so the
-  // auction still reaches the tournament. It costs the minimum price, the
-  // money already set aside for that slot, never a price nobody agreed to. A
-  // manager who said "out" on this very lot gets it only when everyone did.
-  if (needers.length > 0 && state.consecutiveUnsold >= AUCTION2_MAX_CONSECUTIVE_UNSOLD) {
-    const stillIn = needers.filter((seat) => !lot.outSeatIds.includes(seat.seatId));
-    const seat = neediest(stillIn.length > 0 ? stillIn : needers);
-    return settle(state, lot, {
-      resolution: 'assigned', winnerSeatId: seat.seatId, price: AUCTION2_MIN_PLAYER_COST,
-    }, context);
+  // Passing on a player costs every manager who needed him the no-bid penalty. A manager who can no
+  // longer pay it has nothing left to pass with: the player is his, for the minimum price, out of the
+  // money already set aside for that slot. This is the only way a player is given to a manager who
+  // still has rivals for the position, and it is what ends an auction nobody bids in.
+  // When several of them are out of money for it, the one who ran out first is served first.
+  const cannotPass = needers.filter((seat) => noBidPenaltyFor(seat) < AUCTION2_MIN_PLAYER_COST);
+  if (cannotPass.length > 0) {
+    const order = state.cannotPassOrder ?? [];
+    const first = order.map((seatId) => cannotPass.find((seat) => seat.seatId === seatId)).find(Boolean);
+    const served = (first ?? neediest(cannotPass)).seatId;
+    const settled = settle(state, lot, { resolution: 'assigned', winnerSeatId: served, price: AUCTION2_MIN_PLAYER_COST }, context);
+    // Served, he goes to the back of the queue: the next player nobody bids for is the next manager's.
+    const queue = settled.cannotPassOrder ?? [];
+    return { ...settled, cannotPassOrder: [...queue.filter((seatId) => seatId !== served), served] };
   }
   return settle(state, lot, { resolution: 'unsold', winnerSeatId: null, price: 0 }, context, needers);
 }
@@ -673,10 +676,18 @@ function settle(
     return penalty ? { ...seat, budget: seat.budget - penalty } : seat;
   });
 
+  // Whoever this lot left unable to pay for another pass joins the queue behind those already in it.
+  const queued = state.cannotPassOrder ?? [];
+  const cannotPassOrder = [
+    ...queued,
+    ...seats.filter((seat) => !queued.includes(seat.seatId) && noBidPenaltyFor(seat) < AUCTION2_MIN_PLAYER_COST).map((seat) => seat.seatId),
+  ];
+
   return touch({
     ...state,
     phase: 'lot_result',
     seats,
+    cannotPassOrder,
     consecutiveUnsold: outcome.resolution === 'unsold' ? state.consecutiveUnsold + 1 : 0,
     currentLot: {
       ...lot,

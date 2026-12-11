@@ -302,8 +302,10 @@ export interface Auction2MatchState {
   tacticsEndsAt?: string | null;
   /** When the league started playing on every screen; the replay is timed from here. */
   tournamentStartedAt?: string | null;
-  /** The change window has closed and the rest of the tournament has been played with the tactics chosen in it. */
+  /** Every team talk has closed: what is left of the tournament has been played with the tactics chosen. */
   tournamentRevised?: boolean;
+  /** How many team talks have closed so far. After each, the matches still to come were played again. */
+  tournamentRevisions?: number;
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;

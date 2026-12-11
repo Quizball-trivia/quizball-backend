@@ -430,7 +430,8 @@ export function playTournament(
     league.push(...played);
   });
 
-  const table = buildTable(seats, league, seed);
+  // The lot that separates two sides level on everything is drawn from the calendar's seed: a replay must not reorder a table already shown.
+  const table = buildTable(seats, league, calendarSeed);
   const finalists = [table[0], table[1]];
   // Only one manager is left: the squad of someone who quit fills the other place in the final and must not win it.
   // His side plays the final as an academy eleven, and the final is replayed until the manager who stayed has won.

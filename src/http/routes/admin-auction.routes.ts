@@ -32,6 +32,8 @@ import {
   simulateAuction2PackSchema,
   updateAuction2PackCardSchema,
   updateAuction2PackPlayerSchema,
+  createAuction2PackPlayerSchema,
+  uploadAuction2PlayerPhotoSchema,
   updateAuction2PackSchema,
 } from '../../modules/auction/v2/auction2-packs-admin.js';
 
@@ -127,6 +129,12 @@ router.post(
   auction2PacksAdminController.simulatePack
 );
 router.get('/v2/pack-players', validate({ query: listAuction2PackPlayersQuerySchema }), auction2PacksAdminController.listPlayers);
+router.post('/v2/pack-players', validate({ body: createAuction2PackPlayerSchema }), auction2PacksAdminController.createPlayer);
+router.post(
+  '/v2/pack-players/:id/photo',
+  validate({ params: auction2PlayerIdParamSchema, body: uploadAuction2PlayerPhotoSchema }),
+  auction2PacksAdminController.uploadPlayerPhoto
+);
 router.patch(
   '/v2/pack-players/:id',
   validate({ params: auction2PlayerIdParamSchema, body: updateAuction2PackPlayerSchema }),

@@ -237,6 +237,8 @@ function playFixture(input: {
   grudge?: boolean;
   /** Skip Monte Carlo pre-match odds (independent RNG stream; never affects match outcome). */
   computeOdds?: boolean;
+  /** Skip play-by-play commentary/ratings (independent RNG stream; never affects match outcome). */
+  computeStory?: boolean;
 }): Auction2Fixture {
   const { seed, fixtureId, stage, matchday, home, away } = input;
   const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
@@ -288,6 +290,14 @@ function playFixture(input: {
     fixtureId, stage, matchday, homeSeatId: home.seatId, awaySeatId: away.seatId, homeGoals, awayGoals, goals, winnerSeatId,
   };
   // Told after the result, on its own random stream: it cannot change a score.
+  if (input.computeStory === false) {
+    return {
+      ...result,
+      penalties,
+      ...(odds === undefined ? {} : { odds }),
+      ...(shootoutList && shootoutList.length > 0 ? { shootout: shootoutList } : {}),
+    };
+  }
   const story = tellMatch({ seed, fixture: result, home, away, homeLines, awayLines, reds, heat: input.grudge ? AUCTION2_DRAMA.grudgeHeat : 1 });
   const squadIds = new Set([home, away].flatMap((seat) => POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => footballer.id))));
 
@@ -390,7 +400,7 @@ export function playTournament(
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
   calendarSeed: string = seed,
-  options?: { computeOdds?: boolean }
+  options?: { computeOdds?: boolean; computeStory?: boolean }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const teams = seats.map(teamStrengthOf);
@@ -426,6 +436,7 @@ export function playTournament(
         hot,
         grudge: Boolean(first && first.winnerSeatId !== null),
         computeOdds: options?.computeOdds,
+        computeStory: options?.computeStory,
       });
     });
     // Every side plays once a round, so the round's scorers are exactly "scored last time out".
@@ -458,13 +469,22 @@ export function playTournament(
     strengths: finalStrengths,
     hot,
     computeOdds: options?.computeOdds,
+    computeStory: options?.computeStory,
   });
   let final = playFinal(seed);
   for (let replay = 1; walkover && final.winnerSeatId !== walkover && replay <= 500; replay++) {
     final = playFinal(`${seed}|replay-${replay}`);
   }
 
-  return { seed, teams, league, table, final, championSeatId: final.winnerSeatId!, awards: awardsOf([...league, final]) };
+  return {
+    seed,
+    teams,
+    league,
+    table,
+    final,
+    championSeatId: final.winnerSeatId!,
+    ...(options?.computeStory === false ? {} : { awards: awardsOf([...league, final]) }),
+  };
 }
 
 /** Champion, beaten finalist, then the rest in league order. Managers who quit always rank below those who stayed. */

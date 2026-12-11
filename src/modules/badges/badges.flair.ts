@@ -112,6 +112,8 @@ function parseRef(ref: string | null | undefined): Ref | null {
 /** What a grant's scope names, as display params. */
 export function scopeParams(scope: string): Record<string, string> {
   if (scope.startsWith('zone_match:')) return { category: scope.slice('zone_match:'.length) };
+  const award = /^award:S(\d+):([a-z][a-z0-9_]*)(?::([A-Za-z0-9_]+))?$/.exec(scope);
+  if (award) return { season: award[1]!, award: award[2]!, ...(award[3] ? { scope: award[3] } : {}) };
   const topFan = /^topfan:(.+):(\d{4}-\d{2})$/.exec(scope);
   if (topFan) return { game: topFan[1]!, month: topFan[2]! };
   if (scope.startsWith('game:')) return { game: scope.slice(5) };
@@ -154,7 +156,7 @@ export function titleMatches(titleId: string, summary: BadgeSummary, place?: num
   const s = def.source;
   switch (s.kind) {
     case 'grant':
-      return summary.ref.startsWith('grant:') && summary.badge === s.badge && summary.grade >= s.minGrade;
+      return summary.ref.startsWith('grant:') && summary.badge === s.badge && summary.grade >= s.minGrade && (s.maxGrade === undefined || summary.grade <= s.maxGrade);
     case 'legacy':
       return summary.ref === `legacy:${s.achievement}`;
     case 'event':

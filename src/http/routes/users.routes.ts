@@ -5,6 +5,7 @@ import { requireRole } from '../middleware/require-role.js';
 import { config } from '../../core/config.js';
 import { usersController, updateProfileSchema, userIdParamSchema, userSearchQuerySchema, nicknameParamSchema } from '../../modules/users/index.js';
 import { eventAwardsController, awardIdParamSchema } from '../../modules/event-awards/event-awards.controller.js';
+import { seasonAwardsController, seasonParamSchema } from '../../modules/season-awards/season-awards.api.js';
 import { collectionFor, collectionQuerySchema, playStatsResponse, type CollectionQuery } from '../../modules/profile-items/profile-collection.service.js';
 
 const router = Router();
@@ -60,6 +61,18 @@ router.post(
   validate({ params: awardIdParamSchema }),
   eventAwardsController.markSeen
 );
+
+/**
+ * GET /api/v1/users/me/season-recap
+ * The caller's latest published season: story (while its window is open), rewards, team spot (one-time login recap).
+ */
+router.get('/me/season-recap', seasonAwardsController.myRecap);
+
+/**
+ * POST /api/v1/users/me/season-recap/:season/seen
+ * Acknowledge the season recap (and its board trophies) so it never replays.
+ */
+router.post('/me/season-recap/:season/seen', validate({ params: seasonParamSchema }), seasonAwardsController.markSeen);
 
 /**
  * PUT /api/v1/users/me
@@ -127,6 +140,12 @@ router.get(
  * GET /api/v1/users/:userId/event-awards
  * Event podium awards for any visible user (profile achievement cards).
  */
+router.get(
+  '/:userId/season-honours',
+  validate({ params: userIdParamSchema }),
+  seasonAwardsController.honours
+);
+
 router.get(
   '/:userId/event-awards',
   validate({ params: userIdParamSchema }),

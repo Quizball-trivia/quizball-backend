@@ -70,7 +70,7 @@ export function ownedTitles(records: EarnedRecords): OwnedTitle[] {
     const s = def.source;
     if (s.kind === 'grant') {
       for (const g of records.grants) {
-        if (g.badge_key !== s.badge || g.grade < s.minGrade) continue;
+        if (g.badge_key !== s.badge || g.grade < s.minGrade || (s.maxGrade !== undefined && g.grade > s.maxGrade)) continue;
         out.push({ id: def.id, ref: `grant:${g.id}`, seal: def.seal, params: scopeParams(g.scope_key), validUntil: g.valid_until?.toISOString() ?? null });
       }
     } else if (s.kind === 'legacy') {

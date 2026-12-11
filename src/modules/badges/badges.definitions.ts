@@ -14,7 +14,7 @@ import { config } from '../../core/config.js';
 
 export type BadgeFamily =
   | 'classics' | 'events' | 'feats' | 'specialist' | 'streak' | 'mastery' | 'breadth' | 'rank' | 'collect'
-  | 'time' | 'road' | 'topfan' | 'album' | 'community' | 'career';
+  | 'time' | 'road' | 'topfan' | 'album' | 'community' | 'career' | 'season';
 export type BadgeSource = 'legacy' | 'event' | 'facts' | 'derived' | 'road' | 'job' | 'hook';
 /** What a grant's scope_key names: nothing (''), a Quiz Match category, a game, a season, a calendar month. */
 export type BadgeScope = 'none' | 'category' | 'game' | 'season' | 'month';
@@ -82,6 +82,11 @@ export const BADGE_DEFS: readonly BadgeDef[] = [
   def('voice_of_the_fans', 'community', 'hook', 'none', [30]),
   def('bug_hunter', 'community', 'hook', 'none', [1, 5, 15]),
   def('old_guard', 'career', 'job', 'none', [1]),
+  // Season awards (modules/season-awards, by-hand job at a season's close): the season badge every member who played
+  // gets (scope 'S<n>'), and the titles of the season's awards (scope 'award:S<n>:<award>[:<scope>]'; the grade is the
+  // title's seal: 1 bronze, 2 silver, 3 gold, 4 animated).
+  def('season_member', 'season', 'job', 'season', [1]),
+  def('season_title', 'season', 'job', 'season', [1, 2, 3, 4], { meta: true, titleOnly: true }),
 ];
 
 export const BADGE_BY_KEY = new Map(BADGE_DEFS.map((d) => [d.key, d]));

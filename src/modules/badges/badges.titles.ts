@@ -11,10 +11,10 @@ import type { ClassicId, EventKind } from './badges.definitions.js';
 export type TitleSeal = 'bronze' | 'silver' | 'gold' | 'animated';
 export type TitleGroup =
   | 'feats' | 'knowledge' | 'mastery' | 'topfan' | 'rank' | 'road' | 'streak' | 'time' | 'breadth' | 'album'
-  | 'community' | 'events' | 'classics' | 'career' | 'collect';
+  | 'community' | 'events' | 'classics' | 'career' | 'collect' | 'season';
 
 export type TitleSource =
-  | { kind: 'grant'; badge: string; minGrade: number }
+  | { kind: 'grant'; badge: string; minGrade: number; /** Exact-grade titles (one seal per grade of the same badge). */ maxGrade?: number }
   | { kind: 'legacy'; achievement: ClassicId }
   | { kind: 'event'; event: EventKind; places: readonly number[] }
   | { kind: 'pending' };
@@ -26,7 +26,7 @@ export interface TitleDef {
   source: TitleSource;
 }
 
-const grant = (badge: string, minGrade = 1): TitleSource => ({ kind: 'grant', badge, minGrade });
+const grant = (badge: string, minGrade = 1, maxGrade?: number): TitleSource => ({ kind: 'grant', badge, minGrade, ...(maxGrade ? { maxGrade } : {}) });
 const pending: TitleSource = { kind: 'pending' };
 const t = (id: string, group: TitleGroup, seal: TitleSeal, source: TitleSource): TitleDef => ({ id, group, seal, source });
 
@@ -87,6 +87,11 @@ export const TITLE_DEFS: readonly TitleDef[] = [
   t('utility_player', 'collect', 'gold', grant('utility_player')),
   t('season_complete', 'collect', 'silver', pending),
   t('golden_season', 'collect', 'animated', pending),
+  // Season awards: the text comes from the grant's scope (season, award, game or country), the seal from its grade.
+  t('season_award', 'season', 'bronze', grant('season_title', 1, 1)),
+  t('season_award_silver', 'season', 'silver', grant('season_title', 2, 2)),
+  t('season_award_gold', 'season', 'gold', grant('season_title', 3, 3)),
+  t('season_award_animated', 'season', 'animated', grant('season_title', 4, 4)),
 ];
 
 export const TITLE_BY_ID = new Map(TITLE_DEFS.map((d) => [d.id, d]));

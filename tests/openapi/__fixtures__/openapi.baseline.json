@@ -4808,6 +4808,569 @@
           "tier"
         ]
       },
+      "SeasonRecapResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "recap": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "season": {
+                "type": "integer"
+              },
+              "shouldShow": {
+                "type": "boolean"
+              },
+              "open": {
+                "type": "boolean"
+              },
+              "opensAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "closesAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "seasonFrom": {
+                "type": "string"
+              },
+              "seasonDays": {
+                "type": "integer"
+              },
+              "playersRounded": {
+                "type": "integer"
+              },
+              "days": {
+                "type": "integer"
+              },
+              "plays": {
+                "type": "integer"
+              },
+              "tier": {
+                "type": "string",
+                "nullable": true
+              },
+              "rp": {
+                "type": "integer",
+                "nullable": true
+              },
+              "story": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "days": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "plays": {
+                    "type": "integer"
+                  },
+                  "games": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "game": {
+                          "type": "string"
+                        },
+                        "plays": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "game",
+                        "plays"
+                      ]
+                    }
+                  },
+                  "streak": {
+                    "type": "object",
+                    "properties": {
+                      "len": {
+                        "type": "integer"
+                      },
+                      "from": {
+                        "type": "integer"
+                      },
+                      "to": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "len",
+                      "from",
+                      "to"
+                    ]
+                  },
+                  "bigDay": {
+                    "type": "object",
+                    "properties": {
+                      "day": {
+                        "type": "integer"
+                      },
+                      "plays": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "day",
+                      "plays"
+                    ]
+                  },
+                  "topDaysPct": {
+                    "type": "number"
+                  },
+                  "topPlaysPct": {
+                    "type": "number"
+                  },
+                  "qm": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "matches": {
+                        "type": "integer"
+                      },
+                      "wins": {
+                        "type": "integer"
+                      },
+                      "goals": {
+                        "type": "integer"
+                      },
+                      "correct": {
+                        "type": "integer"
+                      },
+                      "ms": {
+                        "type": "number",
+                        "nullable": true
+                      }
+                    },
+                    "required": [
+                      "matches",
+                      "wins",
+                      "goals",
+                      "correct",
+                      "ms"
+                    ]
+                  },
+                  "hours": {
+                    "type": "number",
+                    "nullable": true
+                  },
+                  "favHour": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "favDow": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "rival": {
+                    "type": "object",
+                    "nullable": true,
+                    "properties": {
+                      "player": {
+                        "type": "object",
+                        "properties": {
+                          "userId": {
+                            "type": "string",
+                            "nullable": true,
+                            "format": "uuid"
+                          },
+                          "nickname": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "country": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "avatar": {
+                            "type": "object",
+                            "nullable": true,
+                            "additionalProperties": {
+                              "nullable": true
+                            }
+                          },
+                          "private": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "userId",
+                          "nickname",
+                          "country",
+                          "avatar",
+                          "private"
+                        ]
+                      },
+                      "n": {
+                        "type": "integer"
+                      },
+                      "w": {
+                        "type": "integer"
+                      },
+                      "l": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "player",
+                      "n",
+                      "w",
+                      "l"
+                    ]
+                  }
+                },
+                "required": [
+                  "days",
+                  "plays",
+                  "games",
+                  "top",
+                  "streak",
+                  "bigDay",
+                  "topDaysPct",
+                  "topPlaysPct",
+                  "qm",
+                  "hours",
+                  "favHour",
+                  "favDow",
+                  "rival"
+                ]
+              },
+              "awards": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "award": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "string",
+                      "enum": [
+                        "everyone",
+                        "trophy",
+                        "game",
+                        "medal"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "award",
+                    "group",
+                    "scope",
+                    "params"
+                  ]
+                }
+              },
+              "tots": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "slot": {
+                    "type": "string"
+                  },
+                  "game": {
+                    "type": "string"
+                  },
+                  "gameRank": {
+                    "type": "integer"
+                  },
+                  "params": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "slot",
+                  "game",
+                  "gameRank",
+                  "params"
+                ]
+              },
+              "boardTrophies": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "eventSlug": {
+                      "type": "string"
+                    },
+                    "place": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "eventSlug",
+                    "place"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "season",
+              "shouldShow",
+              "open",
+              "opensAt",
+              "closesAt",
+              "seasonFrom",
+              "seasonDays",
+              "playersRounded",
+              "days",
+              "plays",
+              "tier",
+              "rp",
+              "story",
+              "awards",
+              "tots",
+              "boardTrophies"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "recap"
+        ]
+      },
+      "SeasonHonoursResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "season": {
+                  "type": "integer"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "awards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "award": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string",
+                        "enum": [
+                          "everyone",
+                          "trophy",
+                          "game",
+                          "medal"
+                        ]
+                      },
+                      "scope": {
+                        "type": "string"
+                      },
+                      "params": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "award",
+                      "group",
+                      "scope",
+                      "params"
+                    ]
+                  }
+                },
+                "tots": {
+                  "type": "object",
+                  "nullable": true,
+                  "properties": {
+                    "slot": {
+                      "type": "string"
+                    },
+                    "game": {
+                      "type": "string"
+                    },
+                    "gameRank": {
+                      "type": "integer"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "slot",
+                    "game",
+                    "gameRank",
+                    "params"
+                  ]
+                }
+              },
+              "required": [
+                "season",
+                "from",
+                "to",
+                "awards",
+                "tots"
+              ]
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "hidden",
+          "seasons"
+        ]
+      },
+      "SeasonTeamResponse": {
+        "type": "object",
+        "properties": {
+          "season": {
+            "type": "integer"
+          },
+          "spots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "type": "string"
+                },
+                "game": {
+                  "type": "string"
+                },
+                "gameRank": {
+                  "type": "integer"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "player": {
+                  "type": "object",
+                  "properties": {
+                    "userId": {
+                      "type": "string",
+                      "nullable": true,
+                      "format": "uuid"
+                    },
+                    "nickname": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "country": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "avatar": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    },
+                    "private": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "userId",
+                    "nickname",
+                    "country",
+                    "avatar",
+                    "private"
+                  ]
+                }
+              },
+              "required": [
+                "slot",
+                "game",
+                "gameRank",
+                "params",
+                "player"
+              ]
+            }
+          }
+        },
+        "required": [
+          "season",
+          "spots"
+        ]
+      },
       "RoadToGoalStateResponse": {
         "type": "object",
         "properties": {
@@ -29362,6 +29925,771 @@
           },
           "404": {
             "description": "Not a public player",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me/season-recap": {
+      "get": {
+        "summary": "The caller's latest published season: story while its window is open, rewards, Team of the Season spot",
+        "tags": [
+          "Season awards"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Season recap (recap null: nothing to show)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "recap": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "season": {
+                          "type": "integer"
+                        },
+                        "shouldShow": {
+                          "type": "boolean"
+                        },
+                        "open": {
+                          "type": "boolean"
+                        },
+                        "opensAt": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "closesAt": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "seasonFrom": {
+                          "type": "string"
+                        },
+                        "seasonDays": {
+                          "type": "integer"
+                        },
+                        "playersRounded": {
+                          "type": "integer"
+                        },
+                        "days": {
+                          "type": "integer"
+                        },
+                        "plays": {
+                          "type": "integer"
+                        },
+                        "tier": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "rp": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "story": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "days": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer"
+                              }
+                            },
+                            "plays": {
+                              "type": "integer"
+                            },
+                            "games": {
+                              "type": "integer"
+                            },
+                            "top": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "game": {
+                                    "type": "string"
+                                  },
+                                  "plays": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "game",
+                                  "plays"
+                                ]
+                              }
+                            },
+                            "streak": {
+                              "type": "object",
+                              "properties": {
+                                "len": {
+                                  "type": "integer"
+                                },
+                                "from": {
+                                  "type": "integer"
+                                },
+                                "to": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "len",
+                                "from",
+                                "to"
+                              ]
+                            },
+                            "bigDay": {
+                              "type": "object",
+                              "properties": {
+                                "day": {
+                                  "type": "integer"
+                                },
+                                "plays": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "day",
+                                "plays"
+                              ]
+                            },
+                            "topDaysPct": {
+                              "type": "number"
+                            },
+                            "topPlaysPct": {
+                              "type": "number"
+                            },
+                            "qm": {
+                              "type": "object",
+                              "nullable": true,
+                              "properties": {
+                                "matches": {
+                                  "type": "integer"
+                                },
+                                "wins": {
+                                  "type": "integer"
+                                },
+                                "goals": {
+                                  "type": "integer"
+                                },
+                                "correct": {
+                                  "type": "integer"
+                                },
+                                "ms": {
+                                  "type": "number",
+                                  "nullable": true
+                                }
+                              },
+                              "required": [
+                                "matches",
+                                "wins",
+                                "goals",
+                                "correct",
+                                "ms"
+                              ]
+                            },
+                            "hours": {
+                              "type": "number",
+                              "nullable": true
+                            },
+                            "favHour": {
+                              "type": "integer",
+                              "nullable": true
+                            },
+                            "favDow": {
+                              "type": "integer",
+                              "nullable": true
+                            },
+                            "rival": {
+                              "type": "object",
+                              "nullable": true,
+                              "properties": {
+                                "player": {
+                                  "type": "object",
+                                  "properties": {
+                                    "userId": {
+                                      "type": "string",
+                                      "nullable": true,
+                                      "format": "uuid"
+                                    },
+                                    "nickname": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "country": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "avatar": {
+                                      "type": "object",
+                                      "nullable": true,
+                                      "additionalProperties": {
+                                        "nullable": true
+                                      }
+                                    },
+                                    "private": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "userId",
+                                    "nickname",
+                                    "country",
+                                    "avatar",
+                                    "private"
+                                  ]
+                                },
+                                "n": {
+                                  "type": "integer"
+                                },
+                                "w": {
+                                  "type": "integer"
+                                },
+                                "l": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "player",
+                                "n",
+                                "w",
+                                "l"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "days",
+                            "plays",
+                            "games",
+                            "top",
+                            "streak",
+                            "bigDay",
+                            "topDaysPct",
+                            "topPlaysPct",
+                            "qm",
+                            "hours",
+                            "favHour",
+                            "favDow",
+                            "rival"
+                          ]
+                        },
+                        "awards": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "award": {
+                                "type": "string"
+                              },
+                              "group": {
+                                "type": "string",
+                                "enum": [
+                                  "everyone",
+                                  "trophy",
+                                  "game",
+                                  "medal"
+                                ]
+                              },
+                              "scope": {
+                                "type": "string"
+                              },
+                              "params": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "award",
+                              "group",
+                              "scope",
+                              "params"
+                            ]
+                          }
+                        },
+                        "tots": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "slot": {
+                              "type": "string"
+                            },
+                            "game": {
+                              "type": "string"
+                            },
+                            "gameRank": {
+                              "type": "integer"
+                            },
+                            "params": {
+                              "type": "object",
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "number"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "slot",
+                            "game",
+                            "gameRank",
+                            "params"
+                          ]
+                        },
+                        "boardTrophies": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "eventSlug": {
+                                "type": "string"
+                              },
+                              "place": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "eventSlug",
+                              "place"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "season",
+                        "shouldShow",
+                        "open",
+                        "opensAt",
+                        "closesAt",
+                        "seasonFrom",
+                        "seasonDays",
+                        "playersRounded",
+                        "days",
+                        "plays",
+                        "tier",
+                        "rp",
+                        "story",
+                        "awards",
+                        "tots",
+                        "boardTrophies"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "recap"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me/season-recap/{season}/seen": {
+      "post": {
+        "summary": "Acknowledge the season recap (and the season board trophies shown inside it)",
+        "tags": [
+          "Season awards"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "name": "season",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Acknowledged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "acknowledged": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "acknowledged"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{userId}/season-honours": {
+      "get": {
+        "summary": "A member's season awards, per published season (hidden when their Collection is hidden from the caller)",
+        "tags": [
+          "Season awards"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "userId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Season honours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "type": "boolean"
+                    },
+                    "seasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "season": {
+                            "type": "integer"
+                          },
+                          "from": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          },
+                          "awards": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "award": {
+                                  "type": "string"
+                                },
+                                "group": {
+                                  "type": "string",
+                                  "enum": [
+                                    "everyone",
+                                    "trophy",
+                                    "game",
+                                    "medal"
+                                  ]
+                                },
+                                "scope": {
+                                  "type": "string"
+                                },
+                                "params": {
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "award",
+                                "group",
+                                "scope",
+                                "params"
+                              ]
+                            }
+                          },
+                          "tots": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "slot": {
+                                "type": "string"
+                              },
+                              "game": {
+                                "type": "string"
+                              },
+                              "gameRank": {
+                                "type": "integer"
+                              },
+                              "params": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "slot",
+                              "game",
+                              "gameRank",
+                              "params"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "season",
+                          "from",
+                          "to",
+                          "awards",
+                          "tots"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "hidden",
+                    "seasons"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not a public player",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seasons/{season}/team": {
+      "get": {
+        "summary": "Team of the Season: XI, bench and manager, each place a game",
+        "tags": [
+          "Season awards"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "name": "season",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Team of the Season",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "season": {
+                      "type": "integer"
+                    },
+                    "spots": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "slot": {
+                            "type": "string"
+                          },
+                          "game": {
+                            "type": "string"
+                          },
+                          "gameRank": {
+                            "type": "integer"
+                          },
+                          "params": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ]
+                            }
+                          },
+                          "player": {
+                            "type": "object",
+                            "properties": {
+                              "userId": {
+                                "type": "string",
+                                "nullable": true,
+                                "format": "uuid"
+                              },
+                              "nickname": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "country": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "avatar": {
+                                "type": "object",
+                                "nullable": true,
+                                "additionalProperties": {
+                                  "nullable": true
+                                }
+                              },
+                              "private": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "userId",
+                              "nickname",
+                              "country",
+                              "avatar",
+                              "private"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "slot",
+                          "game",
+                          "gameRank",
+                          "params",
+                          "player"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "season",
+                    "spots"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No published team, or switched off",
             "content": {
               "application/json": {
                 "schema": {

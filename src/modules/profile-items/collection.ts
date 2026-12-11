@@ -272,8 +272,8 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
     }
     const heldTitles = new Set(titles.map((t) => t.id));
     for (const def of TITLE_DEFS) {
-      // Not offered while it can't be earned: no source yet, or a one-off event that is over.
-      if (def.source.kind === 'pending' || (def.source.kind === 'event' && def.source.event === 'world_cup') || heldTitles.has(def.id)) continue;
+      // Not offered while it can't be earned: no source yet, a one-off event that is over, or a past season's award.
+      if (def.source.kind === 'pending' || (def.source.kind === 'event' && def.source.event === 'world_cup') || def.group === 'season' || heldTitles.has(def.id)) continue;
       entries.push({ key: `tl:${def.id}`, kind: 'title', slot: 'title', owned: false, rarity: null, earnedOnly: true, title: { id: def.id, seal: def.seal, params: {} }, path: titlePath(def) });
     }
     for (const b of badges) entries.push({ key: `b:${b.ref}`, kind: 'badge', slot: 'badge', owned: true, rarity: null, earnedOnly: true, badge: b });

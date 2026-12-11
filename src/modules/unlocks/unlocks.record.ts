@@ -98,6 +98,7 @@ export function grantEvents(change: { id: string; badgeKey: string; scopeKey: st
   }
   for (const t of TITLE_DEFS) {
     if (t.source.kind !== 'grant' || t.source.badge !== change.badgeKey || t.source.minGrade > change.grade || t.source.minGrade <= previous) continue;
+    if (t.source.maxGrade !== undefined && change.grade > t.source.maxGrade) continue;
     events.push({ kind: 'title', ref: `${t.id}:grant:${change.id}`, payload: { ...base, titleId: t.id, minGrade: t.source.minGrade } });
   }
   return events;

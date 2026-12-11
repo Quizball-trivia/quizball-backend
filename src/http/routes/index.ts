@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { healthRoutes } from './health.routes.js';
 import { authRoutes } from './auth.routes.js';
 import { usersRoutes } from './users.routes.js';
+import { seasonsRoutes } from './seasons.routes.js';
 import { categoriesRoutes } from './categories.routes.js';
 import { questionsRoutes } from './questions.routes.js';
 import { featuredCategoriesRoutes } from './featured-categories.routes.js';
@@ -102,6 +103,7 @@ if (config.DOCS_ENABLED) {
 router.use('/api/v1', rejectPartnerCredentials);
 router.use('/api/v1/auth', authRoutes);
 router.use('/api/v1/users', usersRoutes);
+router.use('/api/v1/seasons', seasonsRoutes);
 router.use('/api/v1/friends', friendsRoutes);
 router.use('/api/v1/categories', categoriesRoutes);
 router.use('/api/v1/questions', questionsRoutes);

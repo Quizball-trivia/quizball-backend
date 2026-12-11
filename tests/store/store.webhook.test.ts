@@ -21,6 +21,17 @@ vi.mock('../../src/modules/store/store.service.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/store/real-money.service.js', () => ({
+  realMoneyService: {
+    settleReducedTier: vi.fn(),
+    closeUnpaidCheckout: vi.fn(),
+    reconcileReversals: vi.fn(),
+    paymentReceived: vi.fn(),
+  },
+}));
+
+import { realMoneyService } from '../../src/modules/store/real-money.service.js';
+
 function createTestApp(stripeClient: Stripe) {
   const app = express();
   app.use(createStoreWebhookRouter(stripeClient));
@@ -76,7 +87,7 @@ describe('Store Webhook', () => {
 
     expect(response.status).toBe(200);
     expect(storeService.logWebhookReceived).toHaveBeenCalledTimes(1);
-    expect(storeService.fulfillCheckout).toHaveBeenCalledWith('cs_test_123', 'pi_123');
+    expect(storeService.fulfillCheckout).toHaveBeenCalledWith('cs_test_123', 'pi_123', expect.objectContaining({ id: 'evt_123', type: 'checkout.session.completed' }));
   });
 
   it('returns 500 when fulfillment fails', async () => {
@@ -101,5 +112,80 @@ describe('Store Webhook', () => {
       .send({ id: 'evt_456' });
 
     expect(response.status).toBe(500);
+  });
+
+  describe('Season 3 events', () => {
+    const send = async (event: unknown, extra: Record<string, unknown> = {}) => {
+      const app = createTestApp({ webhooks: { constructEvent: vi.fn(() => event) }, ...extra } as unknown as Stripe);
+      return request(app).post('/api/v1/store/webhook').set('Stripe-Signature', 'sig').set('Content-Type', 'application/json').send({});
+    };
+
+    it('does not fulfil a completed session that is still unpaid (delayed payment method)', async () => {
+      const response = await send({ id: 'evt_u', type: 'checkout.session.completed', data: { object: { id: 'cs_u', payment_intent: 'pi_u', payment_status: 'unpaid' } } });
+      expect(response.status).toBe(200);
+      expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
+    });
+
+    it('reduced tier: settles the authorization first and fulfils only what was captured', async () => {
+      const session = { id: 'cs_r', payment_intent: 'pi_r', payment_status: 'unpaid', status: 'complete', metadata: { tier: 'reduced', purchaseId: 'p' } };
+      (storeService.fulfillCheckout as Mock).mockResolvedValue(undefined);
+      (realMoneyService.settleReducedTier as Mock).mockResolvedValueOnce({ paymentIntentId: 'pi_r', cardCountry: 'GE' });
+      expect((await send({ id: 'evt_r', type: 'checkout.session.completed', data: { object: session } })).status).toBe(200);
+      expect(storeService.fulfillCheckout).toHaveBeenCalledWith('cs_r', 'pi_r', expect.objectContaining({ id: 'evt_r', captured: { paymentIntentId: 'pi_r', cardCountry: 'GE' } }));
+      (realMoneyService.settleReducedTier as Mock).mockResolvedValueOnce(null);
+      await send({ id: 'evt_v', type: 'checkout.session.completed', data: { object: { ...session, id: 'cs_v' } } });
+      expect(storeService.fulfillCheckout).toHaveBeenCalledTimes(1);
+      (realMoneyService.settleReducedTier as Mock).mockRejectedValueOnce(new Error('stripe down'));
+      expect((await send({ id: 'evt_x', type: 'checkout.session.completed', data: { object: session } })).status).toBe(500);
+    });
+
+    it('a released (never captured) authorization is not a refund', async () => {
+      await send({ id: 'evt_rel', type: 'charge.refunded', data: { object: { payment_intent: 'pi_v', amount: 99, amount_refunded: 99, refunded: true, captured: false } } });
+      expect(realMoneyService.reconcileReversals).not.toHaveBeenCalled();
+    });
+
+    it('Season 3 sessions: reads what Stripe received before fulfilling; legacy sessions do not', async () => {
+      (realMoneyService.paymentReceived as Mock).mockResolvedValueOnce({ paymentIntentId: 'pi_s', status: 'succeeded', amountReceived: 499, currency: 'usd' });
+      await send({ id: 'evt_s', type: 'checkout.session.completed', data: { object: { id: 'cs_s', payment_intent: 'pi_s', payment_status: 'paid', metadata: { quoteHash: 'h', purchaseId: 'p' } } } });
+      expect(storeService.fulfillCheckout).toHaveBeenCalledWith('cs_s', 'pi_s', expect.objectContaining({ received: expect.objectContaining({ amountReceived: 499 }) }));
+      await send({ id: 'evt_l', type: 'checkout.session.completed', data: { object: { id: 'cs_l', payment_intent: 'pi_l', payment_status: 'paid' } } });
+      expect(realMoneyService.paymentReceived).toHaveBeenCalledTimes(1);
+      expect(storeService.fulfillCheckout).toHaveBeenLastCalledWith('cs_l', 'pi_l', expect.objectContaining({ received: null }));
+    });
+
+    it('fulfils on async_payment_succeeded and closes expired / failed sessions', async () => {
+      await send({ id: 'evt_a', type: 'checkout.session.async_payment_succeeded', data: { object: { id: 'cs_a', payment_intent: 'pi_a', payment_status: 'paid' } } });
+      expect(storeService.fulfillCheckout).toHaveBeenCalledWith('cs_a', 'pi_a', expect.objectContaining({ id: 'evt_a' }));
+      await send({ id: 'evt_e', type: 'checkout.session.expired', data: { object: { id: 'cs_e' } } });
+      await send({ id: 'evt_f', type: 'checkout.session.async_payment_failed', data: { object: { id: 'cs_f' } } });
+      expect(realMoneyService.closeUnpaidCheckout).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt_e' }), expect.objectContaining({ id: 'cs_e' }));
+      expect(realMoneyService.closeUnpaidCheckout).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt_f' }), expect.objectContaining({ id: 'cs_f' }));
+    });
+
+    it('#4 every refund and dispute event, whatever its snapshot says, makes the payment be reconciled from Stripe', async () => {
+      const events: Array<[string, Record<string, unknown>]> = [
+        ['charge.refunded', { payment_intent: 'pi_1', amount: 999, amount_refunded: 500, refunded: false }],
+        ['refund.created', { id: 're_1', payment_intent: 'pi_1', status: 'pending' }],
+        ['refund.updated', { id: 're_1', payment_intent: 'pi_1', status: 'succeeded' }],
+        ['refund.failed', { id: 're_1', payment_intent: 'pi_1', status: 'failed' }],
+        ['charge.refund.updated', { id: 're_1', payment_intent: 'pi_1', status: 'failed' }],
+        ['charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1', status: 'needs_response' }],
+        ['charge.dispute.updated', { id: 'dp_1', payment_intent: 'pi_1', status: 'under_review' }],
+        ['charge.dispute.closed', { id: 'dp_1', payment_intent: 'pi_1', status: 'won' }],
+        ['charge.dispute.funds_withdrawn', { id: 'dp_1', payment_intent: 'pi_1', status: 'needs_response' }],
+        ['charge.dispute.funds_reinstated', { id: 'dp_1', payment_intent: 'pi_1', status: 'won' }],
+      ];
+      for (const [type, object] of events) {
+        expect((await send({ id: `evt_${type}`, type, data: { object } })).status).toBe(200);
+        expect(realMoneyService.reconcileReversals).toHaveBeenLastCalledWith(expect.objectContaining({ id: `evt_${type}`, type }), 'pi_1');
+      }
+      expect(realMoneyService.reconcileReversals).toHaveBeenCalledTimes(events.length);
+    });
+
+    it('answers 500 so Stripe retries when a reversal cannot be applied yet', async () => {
+      (realMoneyService.reconcileReversals as Mock).mockRejectedValueOnce(new Error('not fulfilled yet'));
+      const response = await send({ id: 'evt_x', type: 'charge.refunded', data: { object: { payment_intent: 'pi_x', amount: 99, amount_refunded: 99, refunded: true } } });
+      expect(response.status).toBe(500);
+    });
   });
 });

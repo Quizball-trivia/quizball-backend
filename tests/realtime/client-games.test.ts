@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { declaredGames, declares, isGated, joinLegacyRooms, legacyRoom, membersCanDraw, toCapable } from '../../src/realtime/client-games.js';
+import { CLIENT_VERSION_TOKENS } from '../../src/modules/room/room.registry.js';
+import { ROOM_GAMES } from '../../src/modules/room/room.types.js';
+import { declaredGames, declares, declaresRoomOptions, isGated, joinLegacyRooms, legacyRoom, membersCanDraw, roomOptionsToken, roomOptionsVersion, toCapable, zoneMatchMaxVersion } from '../../src/realtime/client-games.js';
 
 describe('client games', () => {
   it('cleans the handshake declaration', () => {
     expect(declaredGames(['tenable', 'name_chain', 'tenable', 7, '', 'x'.repeat(40)])).toEqual(['tenable', 'name_chain']);
     expect(declaredGames('tenable')).toEqual([]);
-    expect(declaredGames(Array.from({ length: 40 }, (_, i) => `g${i}`))).toHaveLength(16);
+    expect(declaredGames(Array.from({ length: 80 }, (_, i) => `g${i}`))).toHaveLength(48);
+    // Everything a Season 3 tab declares fits, with room for the games still to come (at the old limit of 16 the last
+    // token, the newest version, was dropped as soon as one game was added).
+    const season3 = [...ROOM_GAMES, ...CLIENT_VERSION_TOKENS];
+    expect(season3.length).toBeGreaterThan(16);
+    expect(declaredGames(season3)).toEqual(season3);
+    expect(season3.length).toBeLessThanOrEqual(48 - 16);
   });
 
   it('only gated games need a declaration', () => {
@@ -19,9 +27,13 @@ describe('client games', () => {
 
   it('an old tab joins the legacy room of every gated game it did not declare', () => {
     const old = { data: {}, join: vi.fn() };
-    const fresh = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'draft'] }, join: vi.fn() };
-    const picturesOnly = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft'] }, join: vi.fn() };
-    const noTimer = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'zone_match', 'draft'] }, join: vi.fn() };
+    const fresh = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    const picturesOnly = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    const noTimer = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    // A tab from before paid helplines draws free zone matches only.
+    const freeZone = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    joinLegacyRooms(freeZone);
+    expect(freeZone.join.mock.calls).toEqual([[legacyRoom('zone_match@2')], [legacyRoom('zone_match@4')], [legacyRoom('zone_match@5')]]);
     joinLegacyRooms(picturesOnly);
     // A tab from before Codenames word boards is kept out of version-2 (word) and version-3 (timer) matches only.
     expect(picturesOnly.join.mock.calls).toEqual([[legacyRoom('codenames@2')], [legacyRoom('codenames@3')]]);
@@ -72,5 +84,52 @@ describe('client games', () => {
     expect(await membersCanDraw(io, ['b'], 'name_chain')).toBe(true);
     const broken = { in: () => ({ fetchSockets: async () => { throw new Error('adapter timeout'); } }) } as never;
     expect(await membersCanDraw(broken, ['a'], 'tenable')).toBe(false);
+  });
+
+  it('a zone match room asks every tab for paid helplines (zone_match@2); the draft is not required to join', () => {
+    const lobby = { room_game: 'zone_match', room_options: null };
+    expect(roomOptionsToken(lobby)).toBe('zone_match@2');
+    expect(roomOptionsVersion(lobby)).toBe(2);
+    expect(declaresRoomOptions({ games: ['zone_match'] }, lobby)).toBe(false);
+    // A Season-3-off tab (no draft) still plays.
+    expect(declaresRoomOptions({ games: ['zone_match', 'zone_match@2'] }, lobby)).toBe(true);
+    expect(declaresRoomOptions({ games: ['zone_match', 'zone_match@2', 'zone_match@4'] }, lobby)).toBe(true);
+  });
+
+  it('starts the draft (4) only when every player is online with a tab that declares it; else version 2', async () => {
+    const sockets: Record<string, Array<{ data: { games: string[] } }>> = {
+      drafter: [{ data: { games: ['zone_match', 'zone_match@2', 'zone_match@4'] } }],
+      mixed: [{ data: { games: ['zone_match', 'zone_match@2'] } }, { data: { games: ['zone_match', 'zone_match@2', 'zone_match@4'] } }],
+      old: [{ data: { games: ['zone_match', 'zone_match@2'] } }],
+      offline: [],
+    };
+    const io = { in: (room: string) => ({ fetchSockets: async () => sockets[room.slice('user:'.length)] ?? [] }) } as never;
+    expect(await zoneMatchMaxVersion(io, ['drafter', 'drafter'])).toBe(4);
+    // An older tab beside a newer one: which one plays is unknown.
+    expect(await zoneMatchMaxVersion(io, ['drafter', 'mixed'])).toBe(2);
+    expect(await zoneMatchMaxVersion(io, ['drafter', 'old'])).toBe(2);
+    expect(await zoneMatchMaxVersion(io, ['drafter', 'offline'])).toBe(2);
+    const broken = { in: () => ({ fetchSockets: async () => { throw new Error('adapter timeout'); } }) } as never;
+    expect(await zoneMatchMaxVersion(broken, ['drafter'])).toBe(2);
+  });
+
+  it('starts Season 3 items (5) only with the switch on and every playing tab declaring zone_match@5', async () => {
+    const { config } = await import('../../src/core/config.js');
+    const flags = config as unknown as { SEASON3_ITEMS_ENABLED: boolean };
+    const was = flags.SEASON3_ITEMS_ENABLED;
+    const sockets: Record<string, Array<{ data: { games: string[] } }>> = {
+      items: [{ data: { games: ['zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5'] } }],
+      drafter: [{ data: { games: ['zone_match', 'zone_match@2', 'zone_match@4'] } }],
+    };
+    const io = { in: (room: string) => ({ fetchSockets: async () => sockets[room.slice('user:'.length)] ?? [] }) } as never;
+    try {
+      flags.SEASON3_ITEMS_ENABLED = true;
+      expect(await zoneMatchMaxVersion(io, ['items', 'items'])).toBe(5);
+      expect(await zoneMatchMaxVersion(io, ['items', 'drafter'])).toBe(4);
+      flags.SEASON3_ITEMS_ENABLED = false;
+      expect(await zoneMatchMaxVersion(io, ['items', 'items'])).toBe(4);
+    } finally {
+      flags.SEASON3_ITEMS_ENABLED = was;
+    }
   });
 });

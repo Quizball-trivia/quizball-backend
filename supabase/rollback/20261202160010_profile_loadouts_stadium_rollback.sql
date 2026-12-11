@@ -1,0 +1,3 @@
+-- Rollback for 20261202160010_profile_loadouts_stadium.sql. Only after the backend that reads the column is rolled back
+-- (it selects stadium_item on every loadout and flair read). Drops every equipped stadium; owned ones stay owned.
+-- ALTER TABLE public.user_profile_loadouts DROP COLUMN IF EXISTS stadium_item;

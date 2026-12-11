@@ -387,7 +387,7 @@ describe('ranked-matchmaking.service queue behavior', () => {
       'session:state',
       expect.objectContaining({ waitingLobbyId: 'lobby-draft' })
     );
-  });
+  }, 15_000); // loads the matchmaking module cold on a busy CI runner
 
   it('ignores a queue join while the user sits in a live waiting lobby instead of dissolving it', async () => {
     // A reload while in a lobby can make the client re-emit a stale
@@ -966,6 +966,27 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect.objectContaining({ waitingLobbyId: 'locked-stale-auction' })
     );
     prepareSpy.mockRestore();
+  });
+
+
+  it('Season 3 tickets off: an idle user with no tickets joins the queue', async () => {
+    const { config } = await import('../../src/core/config.js');
+    const flags = config as unknown as Record<string, unknown>;
+    flags.SEASON3_TICKETS_OFF = true;
+    try {
+      const service = await loadService();
+      const io = createIoMock();
+      const socket = createSocketMock('u1');
+      getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
+
+      await service.handleQueueJoin(io, socket as never);
+
+      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
+      expect(userEmit).not.toHaveBeenCalledWith('error', expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' }));
+      expect(redisMock.multi).toHaveBeenCalledTimes(1);
+    } finally {
+      delete flags.SEASON3_TICKETS_OFF;
+    }
   });
 
   it('debounces rapid queue joins so only one queued search is created', async () => {

@@ -5,8 +5,10 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { getMatchXpReward } from '../progression/progression.logic.js';
 import { progressionRepo } from '../progression/progression.repo.js';
+import { recordFinishSafely } from '../rewards/rewards.service.js';
 import { reservationService } from '../synthetic-bots/reservation.service.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
+import { gridRatedSeason, recordGridContestTx } from './football-grid.rank.js';
 
 // Ranked parity: same win/loss coin payout as RANKED_WIN_COINS /
 // RANKED_LOSS_COINS in season-rp-formula.ts (a draw pays the non-win amount,
@@ -352,6 +354,11 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
     }
   } else {
     await lockBudgets(tx, humans.map((human) => human.user_id));
+    // Season 3 rank layer: a queue series settling while Tic Tac Toe's ranked switch is on (and a season is open) is
+    // one rated contest; the ranked payout path then pays its coins instead of the coins below. Null: today's rules.
+    const ratedSeasonId = await gridRatedSeason(tx, row.origin, matchId);
+    const withheld = new Set<string>();
+    const heldForCheck = new Set<string>();
     const startedAtMs = Date.parse(row.match_created_at);
     const endedAtMs = row.ended_at ? Date.parse(row.ended_at) : Number.NaN;
     const durationMs = Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
@@ -397,7 +404,11 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
       else if (risk?.decision === 'held') sharedReason = `risk_hold:${risk.reason}`;
 
       let coinReason = sharedReason;
-      if (!config.FOOTBALL_GRID_COINS_ENABLED) coinReason = 'coins_disabled';
+      if (ratedSeasonId !== null) {
+        // One payout owner: the rank layer pays this result (through its daily allowance), never both.
+        if (risk?.decision === 'ineligible') withheld.add(human.user_id);
+        coinReason = 'ranked_layer_pays';
+      } else if (!config.FOOTBALL_GRID_COINS_ENABLED) coinReason = 'coins_disabled';
       else if (row.origin !== 'random') coinReason = 'friend_match_no_coins';
       else if (isForfeitReason(row.completion_reason)) coinReason = 'forfeit_no_coins';
       else if (budget.coins + proposedCoins > COIN_DAILY_CAP) coinReason = 'daily_coin_cap';
@@ -458,6 +469,28 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
           );
         }
       }
+      // Season 3 rewards: a member's finished queue match (vs a bot or a person; not a friend match) counts for
+      // Matchday and first-finish pay. A rated contest is counted from its rank receipt instead (one producer). Tic Tac
+      // Toe keeps its own coins above until its ranked adapter ships.
+      if (row.origin === 'random' && row.ended_at && ratedSeasonId === null) {
+        const walkedOut = isForfeitReason(row.completion_reason) && result === 'loss';
+        const tookPart = human.claim_count >= 1 || human.answer_turn_count >= 2;
+        const riskBlocked = risk?.decision === 'ineligible' || risk?.decision === 'held';
+        const played = !walkedOut && tookPart && !riskBlocked;
+        await recordFinishSafely(tx, {
+          userId: human.user_id, source: 'ttt', ref: matchId, game: 'tic_tac_toe', kind: 'game',
+          finishedAt: new Date(row.ended_at), good: result === 'win', played,
+          reason: played ? undefined : walkedOut ? 'forfeit' : riskBlocked ? `risk_${risk?.decision}` : 'participation',
+          online: { win: result === 'win' },
+        });
+      }
+      // Ranked coins wait only where the hold has a handle to clear it: the held points event an admin releases or
+      // refuses. A risk hold that leaves no such event (another rule already took the points) cannot be cleared, so
+      // those coins are paid by the ranked rules instead of waiting for ever (with the exception below).
+      if (ratedSeasonId !== null && pointsDecision === 'held' && pointEventAmount > 0) heldForCheck.add(human.user_id);
+      // The exception: a risk-held player who won because the opponent walked out or idled gets no coins for it, as in
+      // Grid itself (walk-out wins are the easiest thing to farm; orchestrator's decision 2026-11-29).
+      else if (ratedSeasonId !== null && risk?.decision === 'held' && result === 'win' && isForfeitReason(row.completion_reason)) withheld.add(human.user_id);
       if (pointEventAmount > 0) {
         const inserted = await tx.unsafe<Array<{ amount: number }>>(
           `INSERT INTO football_grid_point_events (
@@ -497,6 +530,12 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
         origin: row.origin,
         opponent_type: opponentType,
         reward_type: 'tp',
+      });
+    }
+    if (ratedSeasonId !== null) {
+      await recordGridContestTx(tx, {
+        seasonId: ratedSeasonId, matchId, participants, winnerUserId: row.winner_user_id,
+        forfeit: isForfeitReason(row.completion_reason), durationMs, endedAt: row.ended_at, withheld, held: heldForCheck,
       });
     }
   }

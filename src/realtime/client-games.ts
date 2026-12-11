@@ -1,7 +1,9 @@
 import type { QuizballServer } from './socket-server.js';
 import { CODENAMES_TIMER_VERSION, CODENAMES_WORDS_VERSION } from '../modules/room/games/codenames/codenames.room.js';
+import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION } from '../modules/room/games/zone-match/zone-match.room.js';
+import { isSeason3ItemsEnabled } from '../modules/store/game-items.js';
 import { CLIENT_VERSION_TOKENS, clientVersionToken } from '../modules/room/room.registry.js';
-import type { RoomGameId } from '../modules/room/room.types.js';
+import { isOnlineOnlyRoomGame, type RoomGameId } from '../modules/room/room.types.js';
 
 /**
  * Room games that a tab must declare (handshake `auth.games`) before it is sent anything about them: an older bundle
@@ -9,9 +11,16 @@ import type { RoomGameId } from '../modules/room/room.types.js';
  * are not listed. A tab that does not declare a gated game sits in its `caps:no-<game>` room, and every lobby or match
  * broadcast of that game skips that room: one adapter broadcast, the same on every replica.
  */
-export const GATED_ROOM_GAMES: readonly RoomGameId[] = ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft'];
+export const GATED_ROOM_GAMES: readonly RoomGameId[] = ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'];
 
-const MAX_DECLARED = 16;
+/**
+ * How many declarations of a tab are kept. Season 3's web already sends 16 (11 games + 5 version tokens) and every new
+ * game adds one: at the old limit of 16 the last token (the newest version) was silently dropped. This backend must
+ * be on every replica BEFORE any web build that declares a 17th entry.
+ */
+export const MAX_DECLARED = 48;
+/** The gated games a friend room can be of (an online-only game never reaches a lobby, so no lobby check asks for it). */
+export const GATED_LOBBY_GAMES: readonly RoomGameId[] = GATED_ROOM_GAMES.filter((game) => !isOnlineOnlyRoomGame(game));
 export const legacyRoom = (game: string) => `caps:no-${game}`;
 export const isGated = (game: string | null | undefined): game is RoomGameId => !!game && (GATED_ROOM_GAMES as readonly string[]).includes(game);
 
@@ -80,14 +89,46 @@ export const isCodenamesWords = (lobby: LobbyOptions): boolean =>
   lobby.room_game === 'codenames' && (lobby.room_options as { board?: unknown } | null | undefined)?.board === 'words';
 const isCodenamesTimed = (lobby: LobbyOptions): boolean =>
   lobby.room_game === 'codenames' && !!(lobby.room_options as { timer?: unknown } | null | undefined)?.timer;
-/** The match version these room options start (null: the game's own), and what a tab must list to draw it. */
-export const roomOptionsVersion = (lobby: LobbyOptions): number | null => (isCodenamesTimed(lobby) ? CODENAMES_TIMER_VERSION : isCodenamesWords(lobby) ? CODENAMES_WORDS_VERSION : null);
-export const roomOptionsToken = (lobby: LobbyOptions): string | null => (isCodenamesTimed(lobby) ? CODENAMES_TIMER_TOKEN : isCodenamesWords(lobby) ? CODENAMES_WORDS_TOKEN : null);
-/** The tab can draw the room's options (only a word board or a timer asks more than the game itself). */
+/**
+ * The match version these room options start (null: the game's own), and what a tab must list to draw it. A zone match
+ * room needs paid helplines (`zone_match@2`); it drafts (version 4) only when every player's screen can draw the draft
+ * (zoneMatchMaxVersion), so a tab without the draft still plays.
+ */
+export const roomOptionsVersion = (lobby: LobbyOptions): number | null =>
+  lobby.room_game === 'zone_match' ? ZONE_MATCH_PAID_VERSION : isCodenamesTimed(lobby) ? CODENAMES_TIMER_VERSION : isCodenamesWords(lobby) ? CODENAMES_WORDS_VERSION : null;
+export const ZONE_MATCH_PAID_TOKEN = clientVersionToken('zone_match', ZONE_MATCH_PAID_VERSION)!;
+export const ZONE_MATCH_DRAFT_TOKEN = clientVersionToken('zone_match', ZONE_MATCH_DRAFT_VERSION)!;
+export const ZONE_MATCH_ITEMS_TOKEN = clientVersionToken('zone_match', ZONE_MATCH_ITEMS_VERSION)!;
+export const roomOptionsToken = (lobby: LobbyOptions): string | null =>
+  lobby.room_game === 'zone_match' ? ZONE_MATCH_PAID_TOKEN : isCodenamesTimed(lobby) ? CODENAMES_TIMER_TOKEN : isCodenamesWords(lobby) ? CODENAMES_WORDS_TOKEN : null;
+/** The tab can draw the room's options (a word board or a timer asks more than the game itself; a zone match always does). */
 export const declaresRoomOptions = (data: { games?: readonly string[] } | undefined, lobby: LobbyOptions): boolean => {
   const token = roomOptionsToken(lobby);
   return !token || (data?.games ?? []).includes(token);
 };
+
+/**
+ * The zone match version to start for these players: Season 3 items (5) when every such tab also declares
+ * `zone_match@5` and the items switch is on; the draft (4) only when every one of them is online and every
+ * tab of theirs that plays zone matches declares it — strict, unlike membersCanDraw: which tab is the one playing is
+ * unknown, so an older tab beside a newer one, an offline player, or a lookup that fails gets the version every zone
+ * match tab draws (2).
+ */
+export async function zoneMatchMaxVersion(io: QuizballServer, userIds: readonly string[]): Promise<number> {
+  let items = true;
+  try {
+    for (const userId of userIds) {
+      const games = (await io.in(`user:${userId}`).fetchSockets()).map((s) => (s.data as { games?: readonly string[] }).games ?? []);
+      const playing = games.filter((g) => g.includes(ZONE_MATCH_PAID_TOKEN));
+      if (playing.length === 0 || !playing.every((g) => g.includes(ZONE_MATCH_DRAFT_TOKEN))) return ZONE_MATCH_PAID_VERSION;
+      if (!playing.every((g) => g.includes(ZONE_MATCH_ITEMS_TOKEN))) items = false;
+    }
+    // Season 3 items (a friends room: cosmetics, no helplines — there is no pick step there) with the switch on.
+    return items && isSeason3ItemsEnabled() ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION;
+  } catch {
+    return ZONE_MATCH_PAID_VERSION;
+  }
+}
 
 /** Room options as one string (keys sorted; null for none): what a Ready or Start says its screen showed. */
 export const roomOptionsKey = (options: unknown): string | null =>

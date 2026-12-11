@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from 'jose';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { AppError, AuthenticationError, ErrorCode } from '../../core/errors.js';
@@ -63,6 +63,7 @@ export class SupabaseAuthProvider implements AuthProvider {
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
   private readonly introspectionInFlight = new Map<string, Promise<AuthIdentity>>();
+  private readonly localTest: { issuer: string; jwks: ReturnType<typeof createRemoteJWKSet> } | null;
 
   constructor() {
     if (!config.SUPABASE_URL || !config.SUPABASE_ANON_KEY) {
@@ -83,6 +84,29 @@ export class SupabaseAuthProvider implements AuthProvider {
       this.jwks = null;
       logger.info('Using introspection fallback for Supabase tokens (no JWKS URL)');
     }
+    this.localTest = config.NODE_ENV === 'local' && config.LOCAL_TEST_AUTH_ISSUER && config.LOCAL_TEST_AUTH_JWKS_URL
+      ? { issuer: config.LOCAL_TEST_AUTH_ISSUER, jwks: createRemoteJWKSet(new URL(config.LOCAL_TEST_AUTH_JWKS_URL)) }
+      : null;
+    if (this.localTest) logger.info({ issuer: this.localTest.issuer }, 'Local test sign-in tokens accepted (NODE_ENV=local)');
+  }
+
+  /** The token was minted by the local test issuer (local stack only). Synchronous: real tokens take no extra step. */
+  private isLocalTest(token: string): boolean {
+    if (!this.localTest) return false;
+    try {
+      return decodeJwt(token).iss === this.localTest.issuer;
+    } catch {
+      return false;
+    }
+  }
+
+  private async verifyLocalTest(token: string): Promise<AuthIdentity> {
+    try {
+      const { payload } = await jwtVerify(token, this.localTest!.jwks, { issuer: this.localTest!.issuer, audience: 'authenticated' });
+      return this.extractIdentity(payload);
+    } catch {
+      throw new AuthenticationError('Invalid or expired token');
+    }
   }
 
   async verifyToken(token: string): Promise<AuthIdentity> {
@@ -90,6 +114,7 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
       'quizball.auth_verify_method': this.jwks ? 'jwks' : 'introspection',
     }, async () => {
+      if (this.isLocalTest(token)) return this.verifyLocalTest(token);
       if (this.jwks) {
         return this.verifyWithJwks(token);
       }

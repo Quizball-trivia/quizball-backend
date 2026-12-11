@@ -1,0 +1,103 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import '../setup.js';
+
+vi.mock('../../src/db/index.js', () => ({
+  sql: { begin: vi.fn(async (fn: (tx: unknown) => unknown) => fn({})) },
+}));
+
+vi.mock('../../src/modules/store/store.repo.js', () => ({
+  storeRepo: {
+    listActiveProducts: vi.fn(),
+    listInventoryWithProducts: vi.fn(),
+    getProductBySlugInTx: vi.fn(),
+    getWalletForUpdateInTx: vi.fn(),
+    findPurchaseReceiptInTx: vi.fn(),
+    insertTransactionLog: vi.fn(),
+  },
+}));
+
+const { config } = await import('../../src/core/config.js');
+const { storeRepo } = await import('../../src/modules/store/store.repo.js');
+const { storeService } = await import('../../src/modules/store/store.service.js');
+
+const product = (slug: string, type: string, metadata: unknown) => ({
+  id: `00000000-0000-4000-8000-${slug.length.toString().padStart(12, '0')}`,
+  slug,
+  type,
+  name: { en: slug },
+  description: {},
+  price_cents: 250,
+  currency: 'coins',
+  metadata,
+  is_active: true,
+  sort_order: 1,
+  created_at: '2026-11-27T00:00:00.000Z',
+});
+
+const ROWS = [
+  product('coin_pack_100', 'coin_pack', { coins: 100 }),
+  product('mystery_box', 'mystery', { anything: true }),
+  product('zm_helpline_fifty', 'helpline', { game: 'zone_match', helplineId: 'fifty' }),
+  product('zm_helpline_broken', 'helpline', { game: 'zone_match', helplineId: 'teleport' }),
+];
+
+const inventoryRow = (row: ReturnType<typeof product>) => ({
+  inventory_id: row.id,
+  user_id: 'u',
+  product_id: row.id,
+  quantity: 2,
+  acquired_at: '2026-11-27T00:00:00.000Z',
+  product_slug: row.slug,
+  product_type: row.type,
+  product_name: row.name,
+  product_description: row.description,
+  product_metadata: row.metadata,
+});
+
+describe('store readers with game items and unknown types', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue(ROWS);
+    (storeRepo.listInventoryWithProducts as Mock).mockResolvedValue(ROWS.map(inventoryRow));
+  });
+  afterEach(() => { config.SEASON3_ITEMS_ENABLED = false; });
+
+  it('switch off: lists the legacy products only, skipping unknown types instead of failing', async () => {
+    config.SEASON3_ITEMS_ENABLED = false;
+    expect((await storeService.listProducts()).items.map((p) => p.slug)).toEqual(['coin_pack_100']);
+    expect((await storeService.getInventory('u')).items.map((p) => p.slug)).toEqual(['coin_pack_100']);
+  });
+
+  it('switch on: adds valid game items, still skipping unknown types and malformed game items', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    // Season 3 sells its own coin packs: the legacy ones leave the catalogue (an owned row still reads).
+    expect((await storeService.listProducts()).items.map((p) => p.slug)).toEqual(['zm_helpline_fifty']);
+    expect((await storeService.getInventory('u')).items.map((p) => p.slug)).toEqual(['coin_pack_100', 'zm_helpline_fifty']);
+  });
+
+  it('keeps the legacy types strict: a malformed legacy row still fails loudly', async () => {
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([product('coin_pack_bad', 'coin_pack', { coins: -1 })]);
+    await expect(storeService.listProducts()).rejects.toMatchObject({ statusCode: 500 });
+  });
+});
+
+describe('coin purchases of game items', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (storeRepo.getProductBySlugInTx as Mock).mockResolvedValue(ROWS[2]);
+    (storeRepo.getWalletForUpdateInTx as Mock).mockResolvedValue({ coins: 1000, coin_fraction_minor: 0, tickets: 0, tickets_refill_started_at: null });
+    (storeRepo.findPurchaseReceiptInTx as Mock).mockResolvedValue(null);
+  });
+  afterEach(() => { config.SEASON3_ITEMS_ENABLED = false; });
+
+  it('switch off: a game item is not for sale (404)', async () => {
+    config.SEASON3_ITEMS_ENABLED = false;
+    await expect(storeService.purchaseWithCoins('u', 'zm_helpline_fifty', { requestId: '6f1c4f9e-6a0e-4b8b-9a51-0d6c8f1d2e3a' }))
+      .rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('switch on: a game item needs a purchase intent id (400)', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    await expect(storeService.purchaseWithCoins('u', 'zm_helpline_fifty')).rejects.toMatchObject({ statusCode: 400 });
+  });
+});

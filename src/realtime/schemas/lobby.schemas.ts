@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { DUEL_GAMES } from '../../modules/duel/duel.types.js';
-import { ROOM_GAMES } from '../../modules/room/room.types.js';
+import { LOBBY_ROOM_GAMES } from '../../modules/room/room.types.js';
 import { LOBBY_GAME_MODES, LOBBY_MODES } from '../../modules/lobbies/lobby-modes.js';
 
 const correlationIdSchema = z.string().min(1).max(128).optional();
 const duelGameSchema = z.enum(DUEL_GAMES);
-const roomGameSchema = z.enum(ROOM_GAMES);
+// (Not the online-only games: no friend room can be of one.)
+const roomGameSchema = z.enum(LOBBY_ROOM_GAMES);
 
 /** A duel room names its game; no other room has one (mirrors lobbies_duel_game_check). */
 function refineDuelGame(data: { gameMode?: string; duelGame?: string | null; roomGame?: string | null }, ctx: z.RefinementCtx): void {

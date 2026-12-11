@@ -1,3 +1,4 @@
+import { GUEST_TOKEN_SHAPE } from '../modules/guest/guest.service.js';
 import { declaredGames } from './client-games.js';
 import type { Socket } from 'socket.io';
 import { detectCountryFromHeaders } from '../core/geo.js';
@@ -169,7 +170,12 @@ export async function socketAuthMiddleware(
         user = guest.user;
         span.setAttribute('quizball.is_guest', true);
       } else {
-        user = await usersService.getOrCreateFromIdentity(identity, detectedCountry);
+        // A browser that played as a guest sends its guest token beside the account's: when this connection is the one
+        // that creates the account, the guest session is linked in that same transaction (the sign-up record itself),
+        // so its journey and its provisional ranks bind to the account's creation, not to a later request.
+        const rawGuestToken = (socket.handshake.auth as { guestToken?: unknown } | undefined)?.guestToken;
+        const guestToken = typeof rawGuestToken === 'string' && GUEST_TOKEN_SHAPE.test(rawGuestToken) ? rawGuestToken : undefined;
+        user = await usersService.getOrCreateFromIdentity(identity, detectedCountry, guestToken ? { accountCreation: { guestToken } } : undefined);
       }
       // Partner staff are CMS principals, not players.
       if (user.role === 'partner_staff') {

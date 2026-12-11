@@ -1,3 +1,4 @@
+import { flairSchema } from '../badges/badges.schemas.js';
 import { z } from 'zod';
 import { boardQueryFields } from '../leaderboards/board-filter.js';
 import { nextTargetSchema } from '../leaderboards/board-response.js';
@@ -54,6 +55,8 @@ export const rankedLeaderboardEntryResponseSchema = z.object({
   username: z.string(),
   avatarUrl: z.string().nullable(),
   avatarCustomization: z.unknown().nullable(),
+  /** Season 3: frame + stamp, earned title, pin 1 (absent when switched off). */
+  flair: flairSchema.nullable().optional(),
   rp: z.number().int().nonnegative(),
   tier: rankedTierSchema,
   country: z.string().nullable(),

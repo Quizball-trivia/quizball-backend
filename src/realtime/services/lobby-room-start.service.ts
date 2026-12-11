@@ -4,6 +4,7 @@ import { roomService, ROOM_MAX_SEATS } from '../../modules/room/room.service.js'
 import { roomGameSeats } from '../../modules/room/room.types.js';
 import { RoomError, type RoomGameId } from '../../modules/room/room.types.js';
 import { emitLobbyState, orderLobbyMembersByJoinTime } from '../lobby-utils.js';
+import { zoneMatchMaxVersion } from '../client-games.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { socketIpBucket } from '../socket-auth.js';
 import { allowDuelOperation } from './duel-rate-limit.service.js';
@@ -47,6 +48,8 @@ export async function startRoomMatchFromLobby(
       game: input.roomGame,
       options: input.options ?? null,
       players,
+      // A zone match drafts only when every member's screen can draw the draft.
+      ...(input.roomGame === 'zone_match' ? { maxVersion: await zoneMatchMaxVersion(io, members.map((m) => m.user_id)) } : {}),
     });
   } catch (error) {
     // A bot minted for a start that failed must not linger until the weekly ephemeral sweep — but createFromLobby

@@ -1,3 +1,4 @@
+import { isOnlineOnlyRoomGame } from '../room/room.types.js';
 import { config } from '../../core/config.js';
 import { isDuelGameEnabled } from '../duel/duel.config.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
@@ -101,7 +102,8 @@ export const LOBBY_MODES: Readonly<Record<LobbyGameMode, LobbyModeCapabilities>>
     hostStart: { min: 2, max: ROOM_GAME_LOBBY_MAX_MEMBERS },
     needsCategories: false,
     promotesToPartyQuiz: false,
-    unavailable: (roomGame) => (isRoomGameEnabled(roomGame)
+    // (An online-only game has ranked tables, never a friend room.)
+    unavailable: (roomGame) => (isRoomGameEnabled(roomGame) && !isOnlineOnlyRoomGame(roomGame)
       ? null
       : { code: 'ROOM_GAME_UNAVAILABLE', message: 'This game cannot be played with friends right now' }),
   },

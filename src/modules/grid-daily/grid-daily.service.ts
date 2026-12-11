@@ -74,7 +74,7 @@ export function createGridDailyService(deps: GridDailyDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.speed(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day, { ...extra, serverNow: now }),
     },
-    { calendar: gridDailyCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'grid_daily', good: (s) => s.cells.every(Boolean) }, calendar: gridDailyCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   async function withBoard<T extends DailyRunResponse<PublicRunState>>(response: T): Promise<T & { board: FootballGridBoardView | null; serverNow: number }> {

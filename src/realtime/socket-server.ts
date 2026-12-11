@@ -5,6 +5,7 @@ import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.s
 import { registerDuelHandlers } from './handlers/duel.handler.js';
 import { registerRoomHandlers } from './handlers/room.handler.js';
 import { roomRealtimeService } from './services/room-realtime.service.js';
+import { onlineQueueService } from './services/online-queue.service.js';
 import { duelRealtimeService } from './services/duel-realtime.service.js';
 import { footballGridRealtimeService } from './services/football-grid-realtime.service.js';
 import { footballGridSettlementService } from '../modules/football-grid/football-grid-settlement.service.js';
@@ -775,6 +776,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   duelRealtimeService.startMaintenance(io);
   roomRealtimeService.startRecovery(io);
   roomRealtimeService.startMaintenance(io);
+  onlineQueueService.start(io);
   footballGridMatchmakingService.startRecovery(io);
   footballGridMatchmakingService.startSweep(io);
 

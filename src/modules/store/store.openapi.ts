@@ -15,14 +15,29 @@ import {
   resetTicketWindowResponseSchema,
   purchaseWithCoinsBodySchema,
   purchaseWithCoinsResponseSchema,
+  realMoneyOffersQuerySchema,
+  realMoneyOffersResponseSchema,
+  realMoneyPurchaseParamsSchema,
+  realMoneyPurchaseStatusResponseSchema,
   storeInventoryResponseSchema,
   storeProductsResponseSchema,
   storeTransactionLogResponseSchema,
   storeWalletResponseSchema,
+  cratesListResponseSchema,
+  openCrateBodySchema,
+  openCrateParamsSchema,
+  openCrateResponseSchema,
+  crateHistoryQuerySchema,
+  crateHistoryResponseSchema,
+  crateIntentBodySchema,
+  crateIntentResponseSchema,
+  cratePendingResponseSchema,
 } from './store.schemas.js';
+import { earnItemsResponseSchema } from '../items/items.controller.js';
 
 export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
   registry.register('StoreProductsResponse', storeProductsResponseSchema);
+  registry.register('EarnItemsResponse', earnItemsResponseSchema);
   registry.register('StoreWalletResponse', storeWalletResponseSchema);
   registry.register('StoreInventoryResponse', storeInventoryResponseSchema);
   registry.register('CreateCheckoutResponse', createCheckoutResponseSchema);
@@ -42,6 +57,16 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
   });
 
   registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/earn',
+    summary: 'Season 3: items earned, not bought (path, your progress, owned share)',
+    tags: ['Store'],
+    responses: {
+      200: { description: 'Earn-only items (empty while Season 3 items are off)', schema: earnItemsResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
     method: 'post',
     path: '/api/v1/store/checkout',
     summary: 'Create Stripe checkout session',
@@ -49,10 +74,42 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     security: [{ bearerAuth: [] }],
     body: createCheckoutBodySchema,
     responses: {
-      200: { description: 'Checkout URL created', schema: createCheckoutResponseSchema },
+      200: { description: 'Checkout URL created (Season 3: with the quote it charges for)', schema: createCheckoutResponseSchema },
+      400: { description: 'Season 3 product without quoteHash, or without a valid pick (choice)', schema: errorResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
+      403: { description: 'Guests cannot buy (CAPABILITY_REQUIRED); the cash switch is off (feature_disabled)', schema: errorResponseSchema },
       404: { description: 'Product not found', schema: errorResponseSchema },
+      409: { description: 'The quote changed (price_changed, details.quote), the item is unavailable, or a once-only bundle was already bought (already_claimed)', schema: errorResponseSchema },
       502: { description: 'Stripe checkout creation failed', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/real-money/offers',
+    summary: "Season 3 coin packs and bundles in the request country's price tier, with what each gives this account now",
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    query: realMoneyOffersQuerySchema,
+    responses: {
+      200: { description: 'Offers with their quotes', schema: realMoneyOffersResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      403: { description: 'The cash switch is off (feature_disabled)', schema: errorResponseSchema },
+      404: { description: 'Season 3 items are off', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/real-money/purchases/{sessionId}',
+    summary: "The caller's Season 3 purchase by its Checkout session id",
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    pathParams: realMoneyPurchaseParamsSchema,
+    responses: {
+      200: { description: 'Purchase status, its quote and (once paid) what was granted', schema: realMoneyPurchaseStatusResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      404: { description: 'No such purchase for this account', schema: errorResponseSchema },
     },
   });
 
@@ -60,6 +117,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     method: 'post',
     path: '/api/v1/store/purchase-coins',
     summary: 'Purchase non-coin-pack products with coin balance',
+    description: 'Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. Legacy types ignore requestId.',
     tags: ['Store'],
     security: [{ bearerAuth: [] }],
     body: purchaseWithCoinsBodySchema,
@@ -68,6 +126,94 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
       400: { description: 'Insufficient coins or invalid product type', schema: errorResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       404: { description: 'Product not found', schema: errorResponseSchema },
+      409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)', schema: errorResponseSchema },
+    },
+  });
+
+  registry.register('CratesListResponse', cratesListResponseSchema);
+  registry.register('OpenCrateResponse', openCrateResponseSchema);
+  registry.register('CrateHistoryResponse', crateHistoryResponseSchema);
+  registry.register('CrateIntentResponse', crateIntentResponseSchema);
+  registry.register('CratePendingResponse', cratePendingResponseSchema);
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/crates',
+    summary: 'Season 3 crates: what each can give and its tier odds, for this member',
+    description: 'Items are listed common to epic; the legendary tier is never named (special: its chance and count only). Where crates are refused (account or trusted request country blocked, or neither known) blocked is true and crates is empty.',
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    responses: {
+      200: { description: 'Crates for this member', schema: cratesListResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      404: { description: 'Crates are off: flag or runtime switch (feature_disabled)', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/crates/history',
+    summary: "The member's own crate opens, newest first",
+    description: 'Readable while the runtime switch is off or the country is refused.',
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    query: crateHistoryQuerySchema,
+    responses: {
+      200: { description: 'Receipts (prize as it was when opened)', schema: crateHistoryResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      404: { description: 'Crates are off (feature_disabled)', schema: errorResponseSchema },
+      422: { description: 'Invalid limit (1-50)', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/crates/pending',
+    summary: "The member's confirmed crate opens that have not settled",
+    description: 'For recovery after a lost reply. Readable while the runtime switch is off or the country is refused; an open of a pending intent is then refused (and the refusal stored), never charged.',
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    responses: {
+      200: { description: 'Pending intents, oldest first', schema: cratePendingResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      404: { description: 'Crates are off (feature_disabled)', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'post',
+    path: '/api/v1/store/crates/{crateId}/intent',
+    summary: 'Start a crate open: the requestId to open it with',
+    description: "Returns the member's pending intent for this crate, or makes one (at most one pending per member and crate, served under the member's wallet lock, so every tab and device gets the same requestId). Same checks as an open except funds; no coins move. Once an open settles it (opened or refused), the next call makes a new one.",
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    pathParams: openCrateParamsSchema,
+    body: crateIntentBodySchema,
+    responses: {
+      200: { description: 'The pending intent', schema: crateIntentResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      403: { description: 'Guests cannot buy (CAPABILITY_REQUIRED); refused in this country (item_unavailable, details.reason country_blocked | country_unknown)', schema: errorResponseSchema },
+      404: { description: 'Crates are off (feature_disabled), or no such crate', schema: errorResponseSchema },
+      409: { description: 'Stale version (price_changed, details.version), crate unavailable (item_unavailable)', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'post',
+    path: '/api/v1/store/crates/{crateId}/open',
+    summary: 'Open a crate for an intent (server-side draw, one charge per requestId)',
+    description: "requestId must come from POST /intent for this crate. Each intent settles once, under the wallet lock: a retry returns the first receipt (replayed: true), even after the crate changed or was switched off, or the same refusal again (details.intent = 'refused'; that requestId is spent, get a new intent). The intent's version is the one opened. replayOnly: never runs a pending intent (409, details.reason intent_pending). An intent for a crate that no longer exists is refused (item_unavailable) on any call. coinsBack is what reached the wallet; coinsToDebt what repaid coin debt.",
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    pathParams: openCrateParamsSchema,
+    body: openCrateBodySchema,
+    responses: {
+      200: { description: 'The receipt and the wallet after it', schema: openCrateResponseSchema },
+      400: { description: 'Not enough coins (not_enough_coins)', schema: errorResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      403: { description: 'Guests cannot buy (CAPABILITY_REQUIRED); refused in this country (item_unavailable, details.reason country_blocked | country_unknown)', schema: errorResponseSchema },
+      404: { description: 'Crates are off (feature_disabled), or no such crate', schema: errorResponseSchema },
+      409: { description: 'Unknown requestId (CONFLICT, details.reason intent_required), pending with replayOnly (CONFLICT, details.reason intent_pending), stale version (price_changed, details.version), crate unavailable (item_unavailable), or requestId used for another crate (request_id_reused)', schema: errorResponseSchema },
     },
   });
 

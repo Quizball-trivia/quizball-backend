@@ -1,3 +1,4 @@
+import { flairSchema } from '../badges/badges.schemas.js';
 import { z } from 'zod';
 import { leaderboardOffsetSchema } from '../../http/schemas/shared.js';
 import { boardQueryFields } from '../leaderboards/board-filter.js';
@@ -24,6 +25,8 @@ export const footballGridLeaderboardEntryResponseSchema = z.object({
   username: z.string(),
   avatarUrl: z.string().nullable(),
   avatarCustomization: z.unknown().nullable(),
+  /** Season 3: frame + stamp, earned title, pin 1 (absent when switched off). */
+  flair: flairSchema.nullable().optional(),
   ticTacToePoints: z.number().int().nonnegative(),
   country: z.string().nullable(),
   tier: z.string().nullable(),

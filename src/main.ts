@@ -22,6 +22,8 @@ import { startRoadToGoalSweeper, stopRoadToGoalSweeper, startRoadToGoalBots, sto
 import { startSquadSpinSweeper, stopSquadSpinSweeper, startSquadSpinBots, stopSquadSpinBots } from './modules/squad-spin/index.js';
 import { stopContentGapsRecorder } from './modules/content-gaps/content-gaps.recorder.js';
 import { startContentGapsSweeper, stopContentGapsSweeper } from './modules/content-gaps/content-gaps.sweeper.js';
+import { startItemOwnershipSweeper, stopItemOwnershipSweeper } from './modules/items/items.ownership.js';
+import { startRealMoneyReconciler, stopRealMoneyReconciler } from './modules/store/real-money.reconcile.js';
 import { startTriviaMinesSweeper, stopTriviaMinesSweeper, startTriviaMinesBots, stopTriviaMinesBots } from './modules/trivia-mines/index.js';
 import { startFreeKicksSweeper, stopFreeKicksSweeper, startFreeKicksBots, stopFreeKicksBots } from './modules/free-kicks/index.js';
 import { startBuscaminasReadinessCheck } from './modules/buscaminas/index.js';
@@ -47,6 +49,8 @@ import { footballGridJudgeWarmer } from './modules/football-grid/football-grid-j
 import { registerReadinessGate } from './core/readiness.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
+import { startRewards, stopRewards } from './modules/rewards/rewards.ranked.js';
+import { startDailyAttemptSweeper, stopDailyAttemptSweeper } from './modules/daily-challenges/verified/attempt.service.js';
 import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
@@ -123,6 +127,8 @@ startRoadToGoalSweeper();
 startRoadToGoalBots();
 startSquadSpinSweeper();
 startContentGapsSweeper();
+startItemOwnershipSweeper();
+startRealMoneyReconciler();
 startSquadSpinBots();
 startTriviaMinesSweeper();
 startPartyRewardReconciler();
@@ -136,6 +142,8 @@ startDailyComebackReminderWorker();
 startMobilePushWorker();
 startRetentionEmailWorker();
 startSeason3FeedbackWorker();
+startRewards();
+startDailyAttemptSweeper();
 // Loads the Buscaminas days in the background; warns once if none are seeded.
 startBuscaminasReadinessCheck();
 // Same for the Pistas futboleras days.
@@ -241,6 +249,8 @@ const shutdown = async (signal: string) => {
     stopMobilePushWorker(),
     stopRetentionEmailWorker(),
     stopSeason3FeedbackWorker(),
+    stopRewards(),
+    stopDailyAttemptSweeper(),
     stopWlRewardsWorker(),
     footballGridJudgeWarmer.stop(),
   ]).catch((error) => {
@@ -252,7 +262,7 @@ const shutdown = async (signal: string) => {
   server.close(async () => {
     await responderStopped;
     // Requests are done: drain the content-gap and analytics-event buffers (bounded) and let a running sweep finish, before the pool closes.
-    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), shutdownAnalyticsEvents()]);
+    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents()]);
     const results = await Promise.allSettled([
       closeRedisClients(),
       shutdownPostHog(),

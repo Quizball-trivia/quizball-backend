@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { healthRoutes } from './health.routes.js';
 import { authRoutes } from './auth.routes.js';
 import { usersRoutes } from './users.routes.js';
+import { seasonsRoutes } from './seasons.routes.js';
 import { categoriesRoutes } from './categories.routes.js';
 import { questionsRoutes } from './questions.routes.js';
 import { featuredCategoriesRoutes } from './featured-categories.routes.js';
@@ -72,6 +73,15 @@ import { gridDailyRoutes } from './grid-daily.routes.js';
 import { squadSpinRoutes } from './squad-spin.routes.js';
 
 import { guestRoutes } from './guest.routes.js';
+import { zoneMatchRoutes } from './zone-match.routes.js';
+import { profileItemsRoutes } from './profile-items.routes.js';
+import { badgesRoutes } from './badges.routes.js';
+import { stickersRoutes } from './stickers.routes.js';
+import { rankRoutes } from './rank.routes.js';
+import { seasonRoadRoutes } from '../../modules/season-road/season-road.routes.js';
+import { unlocksRoutes } from '../../modules/unlocks/unlocks.routes.js';
+import { playRoutes } from '../../modules/play/play.routes.js';
+import { rewardsRoutes } from './rewards.routes.js';
 
 import { roadToGoalRoutes } from './road-to-goal.routes.js';
 
@@ -94,6 +104,7 @@ if (config.DOCS_ENABLED) {
 router.use('/api/v1', rejectPartnerCredentials);
 router.use('/api/v1/auth', authRoutes);
 router.use('/api/v1/users', usersRoutes);
+router.use('/api/v1/seasons', seasonsRoutes);
 router.use('/api/v1/friends', friendsRoutes);
 router.use('/api/v1/categories', categoriesRoutes);
 router.use('/api/v1/questions', questionsRoutes);
@@ -163,6 +174,15 @@ router.use('/api/v1/grid-daily', gridDailyRoutes);
 router.use('/api/v1/squad-spin', squadSpinRoutes);
 
 router.use('/api/v1/guest', guestRoutes);
+router.use('/api/v1/zone-match', zoneMatchRoutes);
+router.use('/api/v1/profile-items', profileItemsRoutes);
+router.use('/api/v1/badges', badgesRoutes);
+router.use('/api/v1/stickers', stickersRoutes);
+router.use('/api/v1/rank', rankRoutes);
+router.use('/api/v1/season-road', seasonRoadRoutes);
+router.use('/api/v1/unlocks', unlocksRoutes);
+router.use('/api/v1/play', playRoutes);
+router.use('/api/v1/rewards', rewardsRoutes);
 
 router.use('/api/v1/road-to-goal', roadToGoalRoutes);
 

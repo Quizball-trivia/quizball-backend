@@ -53,6 +53,34 @@ describe('storeService', () => {
     vi.clearAllMocks();
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    config.SEASON3_ITEMS_ENABLED = false;
+    config.REAL_MONEY_ENABLED = true;
+  });
+
+  it('cash switch off with Season 3 on: the legacy Stripe path is refused before Stripe', async () => {
+    config.REAL_MONEY_ENABLED = false;
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.getProductBySlug as Mock).mockResolvedValue({
+      id: 'prod-t', slug: 'ticket_pack_1', type: 'ticket_pack', name: { en: '1 ticket' }, description: {}, price_cents: 2000,
+      currency: 'coins', metadata: { tickets: 1 }, is_active: true, sort_order: 50, created_at: '2026-01-01T00:00:00.000Z',
+    });
+    await expect(storeService.createCheckoutSession('user-1', 'ticket_pack_1')).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
+    expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('Season 3 and cash both off (prod today): the legacy coin pack checkout works exactly as before', async () => {
+    config.REAL_MONEY_ENABLED = false;
+    config.SEASON3_ITEMS_ENABLED = false;
+    (storeRepo.getProductBySlug as Mock).mockResolvedValue({
+      id: 'prod-1', slug: 'coin_pack_100', type: 'coin_pack', name: { en: '100 Coins' }, description: { en: 'Coins' }, price_cents: 99,
+      currency: 'usd', metadata: { coins: 100 }, is_active: true, sort_order: 1, created_at: '2026-01-01T00:00:00.000Z',
+    });
+    (storeRepo.createPurchase as Mock).mockResolvedValue({ id: 'purchase-1', user_id: 'user-1', product_id: 'prod-1' });
+    (stripe!.checkout.sessions.create as Mock).mockResolvedValue({ id: 'cs_test_legacy', url: 'https://checkout.stripe.com/c/pay/cs_test_legacy' });
+    (storeRepo.insertTransactionLog as Mock).mockResolvedValue({ id: 'log-1' });
+    const result = await storeService.createCheckoutSession('user-1', 'coin_pack_100');
+    expect(result.url).toContain('cs_test_legacy');
+    expect(stripe!.checkout.sessions.create).toHaveBeenCalledTimes(1);
   });
 
   it('createCheckoutSession logs successful checkout creation', async () => {

@@ -1,11 +1,19 @@
 import { z } from 'zod';
 
-export const ROOM_GAMES = ['aproximado', 'shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft'] as const;
+export const ROOM_GAMES = ['aproximado', 'shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] as const;
 export type RoomGameId = (typeof ROOM_GAMES)[number];
 /** Seats of a room game without its own cap (the runtime holds up to eight; only Football Codenames uses them). */
 export const ROOM_GAME_DEFAULT_SEATS = 6;
 /** Room games with their own seat cap (Football Horserace: past four the race stops being fair; Football Codenames: two teams of four; Conexiones: a 1v1). */
-export const ROOM_GAME_MAX_SEATS: Readonly<Partial<Record<RoomGameId, number>>> = { football_race: 4, codenames: 8, conexiones: 2, zone_match: 2 };
+export const ROOM_GAME_MAX_SEATS: Readonly<Partial<Record<RoomGameId, number>>> = { football_race: 4, codenames: 8, conexiones: 2, zone_match: 2, minuto: 2, buscaminas: 2, pistas: 2, ultimo: 2 };
+/**
+ * Room games that exist only as ranked tables of the online queue (Season 3: the "duel" games, whose friend matches
+ * stay on the duel runtime). No lobby may be of one; their content is dealt from `duel_pool`.
+ */
+export const ONLINE_ONLY_ROOM_GAMES: readonly RoomGameId[] = ['minuto', 'buscaminas', 'pistas', 'ultimo'];
+export const isOnlineOnlyRoomGame = (game: unknown): boolean => ONLINE_ONLY_ROOM_GAMES.includes(game as RoomGameId);
+/** The games a friend room can be of. */
+export const LOBBY_ROOM_GAMES = ROOM_GAMES.filter((g) => !ONLINE_ONLY_ROOM_GAMES.includes(g)) as unknown as readonly [RoomGameId, ...RoomGameId[]];
 /** Seats a room of this game may hold: its own cap (six by default), never more than `ceiling`. */
 export const roomGameSeats = (game: unknown, ceiling: number): number =>
   Math.min(ceiling, (typeof game === 'string' ? ROOM_GAME_MAX_SEATS[game as RoomGameId] : undefined) ?? ROOM_GAME_DEFAULT_SEATS);

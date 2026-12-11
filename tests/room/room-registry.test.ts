@@ -6,7 +6,9 @@ describe('room engine registry', () => {
   it('finds an engine by game and version, and nothing for a version this build does not have', () => {
     const engine = currentRoomEngine('aproximado');
     expect(roomEngineFor('aproximado', engine.version)).toBe(engine);
-    expect(roomEngineFor('aproximado', engine.version + 1)).toBeNull();
+    // (Version 2 is the ranked queue's engine; friend rooms stay on the current one.)
+    expect(roomEngineFor('aproximado', 2)?.version).toBe(2);
+    expect(roomEngineFor('aproximado', 99)).toBeNull();
     expect(roomEngineFor('unknown_game', 1)).toBeNull();
   });
 

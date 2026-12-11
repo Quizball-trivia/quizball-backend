@@ -28,6 +28,8 @@ export interface DailyRunRowBase<State> {
   closes_at: Date;
   /** The database clock has passed closes_at (evaluated when the row was read or written). */
   closed: boolean;
+  /** When the run was started (the server-issued attempt). */
+  created_at?: Date;
 }
 
 export interface DailyBoardEntryBase {
@@ -81,7 +83,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
   if (opts.boardPartition !== undefined && !/^[a-z]+$/.test(opts.boardPartition)) throw new Error(`Bad board partition: ${opts.boardPartition}`);
   const partitionOf = (alias: string) => `coalesce(${alias}.state->>'${opts.boardPartition}', '')`;
   const RUN_COLUMNS = `id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, ${t.stat},
-  completed_at, closes_at, clock_timestamp() >= closes_at AS closed`;
+  created_at, completed_at, closes_at, clock_timestamp() >= closes_at AS closed`;
 
   type RawRow = Omit<Row, 'content_version'> & { content_version: string | number };
   // content_version is bigint (a content hash); postgres.js returns int8 as a string.

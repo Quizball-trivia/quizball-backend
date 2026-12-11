@@ -3,7 +3,7 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
-import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from './pistas.constants.js';
+import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, ROUNDS_PER_DAY } from './pistas.constants.js';
 import { copyClue, copyText, createContentStore, type ContentIndex, type IndexedDay } from './pistas.content.js';
 import { pistasCalendar, RANKED_START } from './pistas.days.js';
 import { contentChanged } from './pistas.errors.js';
@@ -49,7 +49,7 @@ export function createPistasService(deps: PistasDeps) {
       // A missed round's answer waits for the database clock to close the day, for every run.
       publicState: (s, run, day, _now, extra) => rules.publicState(s, run.day, day?.rounds[s.r] ?? null, extra),
     },
-    { calendar: pistasCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
+    { rewards: { game: 'pistas', good: (s) => rules.solved(s) >= ROUNDS_PER_DAY }, calendar: pistasCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
   );
 
   const roundOf = (s: RunState, day: IndexedDay) => {

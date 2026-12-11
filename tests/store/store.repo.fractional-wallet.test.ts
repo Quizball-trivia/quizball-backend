@@ -24,7 +24,7 @@ describe('storeRepo fractional wallet mutations', () => {
 
     const [statement, parameters] = unsafe.mock.calls[0] as [string, unknown[]];
     expect(statement).toContain('coins::bigint * 100 + coin_fraction_minor::bigint + $1::bigint >= 0');
-    expect(statement).toContain('RETURNING coins, coin_fraction_minor, tickets');
+    expect(statement).toContain('RETURNING coins, coin_fraction_minor, coin_debt_minor, tickets');
     expect(parameters).toEqual([-125, -1, 'user-1']);
   });
 

@@ -19,6 +19,8 @@ export const REVEAL_MS = 5_000;
 /** A wrong answer blocks that seat for a moment, so typing every name you know is not a strategy. */
 export const WRONG_LOCK_MS = 1_000;
 export const TIE_MS = 300;
+/** A round whose first right answer came later than this was open long enough for the other seat to offer a name. */
+export const FAIR_CHANCE_MS = 5_000;
 export const POINTS_TO_WIN = 3;
 export const DUEL_ROUNDS = 10;
 export const PARTY_ROUNDS = 8;
@@ -92,6 +94,17 @@ export interface SharedPlayerState extends RoomEngineState {
   results: Round[];
   /** Seats that left while the match was still open: they rank below everyone who stayed. */
   quit: boolean[];
+  /**
+   * Ranked tables only (the payout's participation rule): per seat, the rounds it really tried, and whether it has
+   * tried the open round. Trying = typing a real footballer's name, so nonsense typed to look busy does not count.
+   * Absent on friend rooms.
+   */
+  tried?: number[];
+  typed?: boolean[];
+  /** Per seat, the rounds it had a fair chance at: it tried, nobody found an answer, or the first answer came late in the race. */
+  had?: number[];
+  /** The open round's first right answer came after FAIR_CHANCE_MS of the race. */
+  late?: boolean;
   /** The Russian names frozen when the gate closed. Absent: no Cyrillic reading. */
   ov?: string;
   /** The Greek names frozen when the gate closed. Absent: no Greek reading. */
@@ -132,15 +145,19 @@ const decided = (s: SharedPlayerState) => s.phase === 'over' || (s.phase === 're
 function reveal(s: SharedPlayerState, now: number): SharedPlayerState {
   const gains = fill(s.status.length, 0);
   s.order.forEach((seat, position) => { gains[seat] = isDuel(s) ? 1 : partyPoints(position); });
+  const counted = s.tried && s.typed && s.had ? {
+    tried: s.tried.map((n, seat) => n + (s.typed![seat] ? 1 : 0)),
+    had: s.had.map((n, seat) => n + (s.typed![seat] || s.order.length === 0 || s.late ? 1 : 0)),
+  } : {};
   return {
-    ...s, phase: 'reveal', deadline: now + REVEAL_MS, scores: s.scores.map((score, seat) => score + gains[seat]),
+    ...s, ...counted, phase: 'reveal', deadline: now + REVEAL_MS, scores: s.scores.map((score, seat) => score + gains[seat]),
     results: [...s.results, { winners: s.order, answers: s.hits, gains }],
   };
 }
 
 function openRound(s: SharedPlayerState, round: number, now: number): SharedPlayerState {
   const seats = s.status.length;
-  return { ...s, phase: 'countdown', round, deadline: now + COUNTDOWN_MS, hits: fill(seats, null), order: [], lockedUntil: fill(seats, 0), attempts: fill(seats, 0), last: fill(seats, null) };
+  return { ...s, phase: 'countdown', round, deadline: now + COUNTDOWN_MS, hits: fill(seats, null), order: [], lockedUntil: fill(seats, 0), attempts: fill(seats, 0), last: fill(seats, null), ...(s.typed ? { typed: fill(seats, false), late: false } : {}) };
 }
 
 /** Three or more seats: the round closes early once every connected seat has found a footballer. */
@@ -202,11 +219,14 @@ export function submitAnswer(s: SharedPlayerState, content: SharedPlayerContent,
   const pid = universe.pickAmong(text, pair.accepted);
   const attempts = s.attempts.map((n, i) => (i === seat ? n + 1 : n));
   const say = (feedback: Feedback) => s.last.map((f, i) => (i === seat ? feedback : f));
+  // (Counted as a try when the text is some footballer's name, right for this pair or not.)
+  const typed = s.typed && !s.typed[seat] && (pid !== null || universe.resolve(text).length > 0) ? { typed: s.typed.map((t, i) => t || i === seat) } : {};
   if (pid === null) {
-    return { state: { ...s, attempts, lockedUntil: s.lockedUntil.map((t, i) => (i === seat ? now + WRONG_LOCK_MS : t)), last: say({ attempt: command.attempt, kind: 'wrong', text }) } };
+    return { state: { ...s, ...typed, attempts, lockedUntil: s.lockedUntil.map((t, i) => (i === seat ? now + WRONG_LOCK_MS : t)), last: say({ attempt: command.attempt, kind: 'wrong', text }) } };
   }
   const next: SharedPlayerState = {
-    ...s, attempts, hits: s.hits.map((hit, i) => (i === seat ? pid : hit)), order: [...s.order, seat],
+    ...s, ...typed, ...(s.typed && s.phase === 'race' && now - (s.deadline - RACE_MS) >= FAIR_CHANCE_MS ? { late: true } : {}),
+    attempts, hits: s.hits.map((hit, i) => (i === seat ? pid : hit)), order: [...s.order, seat],
     last: say({ attempt: command.attempt, kind: 'ok', text: universe.player(pid)?.name ?? text }),
   };
   if (!isDuel(s)) return { state: next };
@@ -215,6 +235,42 @@ export function submitAnswer(s: SharedPlayerState, content: SharedPlayerContent,
   // The full tie window, even when the first answer came in the race's last moment.
   return { state: { ...next, phase: 'settle', deadline: now + TIE_MS } };
 }
+
+/** The same match with its per-seat round counters switched on (ranked tables). */
+export const withRoundCounters = (s: SharedPlayerState): SharedPlayerState => ({ ...s, tried: s.status.map(() => 0), typed: s.status.map(() => false), had: s.status.map(() => 0), late: false });
+
+/** How much each seat really played (a round still open when the match ended counts when the seat had tried it). */
+export const participationOf = (s: SharedPlayerState): Array<{ attempted: number; total: number | null; scored: boolean }> =>
+  s.status.map((_, seat) => {
+    const open = (s.phase === 'race' || s.phase === 'settle' || ((s.phase === 'over' || s.phase === 'cancelled') && s.results.length <= s.round)) && s.typed?.[seat] ? 1 : 0;
+    const attempted = (s.tried?.[seat] ?? 0) + open;
+    const unrevealed = s.results.length <= s.round;
+    // (A footballer found in a round the match ended in, before its reveal, is a point in all but the score.)
+    const scored = s.scores[seat] > 0 || (unrevealed && s.hits[seat] !== null);
+    if (!s.tried || !s.had) return { attempted, total: null, scored };
+    // A seat that scored was playing: rounds it had no name for are not held against it (not knowing a footballer is
+    // the game). A seat without a point answers for the rounds it had a fair chance at (not one the opponent closed
+    // within seconds), and for at least half the match: one name typed in a match it was swept in is not taking part.
+    const total = scored ? attempted : Math.max(s.had[seat] + open, Math.ceil((s.results.length + (unrevealed && s.order.length > 0 ? 1 : 0)) / 2));
+    return { attempted, total, scored };
+  });
+
+/**
+ * Rounds played, the game's unit for "a match really played": the revealed ones, and the open one once somebody has
+ * found a footballer in it (a walk-out inside the tie window does not take that round away from the one who won it).
+ */
+export const roundsPlayed = (s: SharedPlayerState): number => s.results.length + (s.results.length <= s.round && s.order.length > 0 ? 1 : 0);
+
+/**
+ * The match's length for the payout's minimum (POINTS_TO_WIN rounds played). A seat that stayed and had already won two
+ * rounds has played a match whatever the count says: a quitter can never deny a 2–0 leader's coins (orchestrator's
+ * call 2026-11-30, the same rule in every first-to-three game).
+ */
+export const matchUnits = (s: SharedPlayerState): number => {
+  const played = roundsPlayed(s);
+  const leaderStayed = s.scores.some((score, seat) => !s.quit[seat] && score >= POINTS_TO_WIN - 1);
+  return leaderStayed ? Math.max(POINTS_TO_WIN, played) : played;
+};
 
 /** The table, best first; places are shared on ties and seats that quit rank below everyone who stayed. */
 export function standings(s: SharedPlayerState): RoomEngineStanding[] {

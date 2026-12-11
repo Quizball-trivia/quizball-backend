@@ -11,6 +11,7 @@ import {
   dailyChallengesController,
   setDailyComebackReminderBodySchema,
 } from '../../modules/daily-challenges/index.js';
+import { attemptActBodySchema, attemptIdParamSchema, attemptOpenBodySchema } from '../../modules/daily-challenges/verified/attempt.service.js';
 
 const router = Router();
 
@@ -43,6 +44,10 @@ router.post(
   validate({ body: passChainLinkBodySchema }),
   dailyChallengesController.passChainLink
 );
+
+router.get('/attempts/:attemptId', validate({ params: attemptIdParamSchema }), dailyChallengesController.getAttempt);
+router.post('/attempts/:attemptId/open', validate({ params: attemptIdParamSchema, body: attemptOpenBodySchema }), dailyChallengesController.openAttemptItem);
+router.post('/attempts/:attemptId/act', validate({ params: attemptIdParamSchema, body: attemptActBodySchema }), dailyChallengesController.actOnAttempt);
 
 router.post(
   '/:challengeType/session',

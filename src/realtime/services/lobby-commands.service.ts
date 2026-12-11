@@ -1,4 +1,4 @@
-import { declares, declaresRoomOptions, GATED_ROOM_GAMES, isGated, MEMBERS_NEED_RELOAD_MESSAGE, membersCanDraw, NEEDS_RELOAD_CODE, NEEDS_RELOAD_MESSAGE, roomOptionsKey, roomOptionsToken } from '../client-games.js';
+import { declares, declaresRoomOptions, GATED_LOBBY_GAMES, isGated, MEMBERS_NEED_RELOAD_MESSAGE, membersCanDraw, NEEDS_RELOAD_CODE, NEEDS_RELOAD_MESSAGE, roomOptionsKey, roomOptionsToken } from '../client-games.js';
 import type { LobbySeenGame, MatchVariant } from '../socket.types.js';
 import { hasCapability } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
@@ -99,7 +99,9 @@ export async function createLobby(
   if (unavailable) {
     return { ok: false, code: unavailable.code, message: unavailable.message, retryable: false, correlationId };
   }
-  if (payload.gameMode === 'room_game' && !declares(socket.data, payload.roomGame)) {
+  // The game, and any newer version every match of it needs (a zone match: paid helplines, zone_match@2).
+  if (payload.gameMode === 'room_game'
+    && (!declares(socket.data, payload.roomGame) || !declaresRoomOptions(socket.data, { room_game: payload.roomGame, room_options: null }))) {
     return { ok: false, code: NEEDS_RELOAD_CODE, message: NEEDS_RELOAD_MESSAGE, retryable: false, correlationId };
   }
   const duelGame = payload.gameMode === 'duel' && isDuelGame(payload.duelGame) ? payload.duelGame : null;
@@ -535,7 +537,7 @@ export async function setReady(io: QuizballServer, socket: QuizballSocket, ready
     // Without the lock the check and the write are best effort (accepted for current pages). A page that cannot draw
     // every game could be readied for one it cannot show if a switch lands in between: it retries instead.
     // A Ready that names the board it saw (Codenames) is judged only under the lock: a board switch cannot slip between.
-    if (!guard.acquired && (!GATED_ROOM_GAMES.every((game) => declares(socket.data, game)) || seen?.roomOptions !== undefined)) {
+    if (!guard.acquired && (!GATED_LOBBY_GAMES.every((game) => declares(socket.data, game)) || seen?.roomOptions !== undefined)) {
       socket.emit('error', { code: 'LOBBY_SETTINGS_LOCKED', message: 'Lobby settings update is busy. Please retry.' });
       return;
     }
@@ -690,7 +692,10 @@ export async function updateSettings(
   let checkedMembers: string | null = null;
   if (payload.gameMode === 'room_game' && isGated(payload.roomGame) && payload.roomGame !== lobby.room_game) {
     const memberIds = (await lobbiesRepo.listMembersWithUser(lobbyId)).map((member) => member.user_id).sort();
-    if (!declares(socket.data, payload.roomGame) || !(await membersCanDraw(io, memberIds, payload.roomGame))) {
+    // A game whose every match needs a newer tab (a zone match: paid helplines) asks for that too.
+    const token = roomOptionsToken({ room_game: payload.roomGame, room_options: null }) ?? undefined;
+    if (!declares(socket.data, payload.roomGame) || (token && !(socket.data.games ?? []).includes(token))
+      || !(await membersCanDraw(io, memberIds, payload.roomGame, token))) {
       socket.emit('error', { code: 'ROOM_GAME_UNAVAILABLE', message: MEMBERS_NEED_RELOAD_MESSAGE });
       return;
     }

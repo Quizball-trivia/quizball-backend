@@ -69,6 +69,11 @@ export interface UpdateUserData {
    * Decided against the locked row, so a stale request cannot slip through.
    */
   enforceAffiliationLock?: boolean;
+  /**
+   * An avatar save with no frame keeps a stored frame other than a Weekend League one: those (store and season frames)
+   * are set by the profile loadout, and a client that can't express them must not drop them.
+   */
+  keepStoredFrame?: boolean;
 }
 
 function normalizeOptionalText(value: string | null | undefined): string | null {
@@ -818,7 +823,13 @@ export const usersRepo = {
           ELSE phone_verified_at
         END,
         avatar_url = CASE WHEN ${data.avatarUrl !== undefined} THEN ${data.avatarUrl ?? null} ELSE avatar_url END,
-        avatar_customization = CASE WHEN ${data.avatarCustomization !== undefined} THEN ${db.json((data.avatarCustomization ?? null) as Json)}::jsonb ELSE avatar_customization END,
+        avatar_customization = CASE
+          WHEN ${data.avatarCustomization === undefined} THEN avatar_customization
+          WHEN ${data.keepStoredFrame === true} AND ${db.json((data.avatarCustomization ?? null) as Json)}::jsonb IS NOT NULL
+               AND avatar_customization ? 'frame' AND left(avatar_customization->>'frame', 9) <> 'frame_wl_'
+            THEN ${db.json((data.avatarCustomization ?? null) as Json)}::jsonb || jsonb_build_object('frame', avatar_customization->'frame')
+          ELSE ${db.json((data.avatarCustomization ?? null) as Json)}::jsonb
+        END,
         favorite_club = CASE WHEN ${data.favoriteClub !== undefined} THEN ${data.favoriteClub ?? null} ELSE favorite_club END,
         preferred_language = CASE WHEN ${data.preferredLanguage !== undefined} THEN ${data.preferredLanguage ?? null} ELSE preferred_language END,
         onboarding_complete = CASE WHEN ${data.onboardingComplete !== undefined} THEN ${data.onboardingComplete ?? false} ELSE onboarding_complete END,

@@ -1,8 +1,8 @@
 // COPY of the web's src/features/zone-match/zoneMatch.reveal.ts (one rules implementation; keep byte-identical apart from import paths).
 /**
- * The showdown's playstyle reveal, timed so every card can be followed: your three playstyles land on your card one at
- * a time, each playing its whole reaction before the next; then the opponent's three the same way; then time to read
- * both loadouts. Pure (the machine schedules the step's end from it; the screen lands the cards on it).
+ * The showdown's playstyle reveal: both sides' cards land together, slot by slot (your first with their first), each
+ * pair playing its reaction before the next; then a moment to read both loadouts. Pure (the machine schedules the
+ * step's end from it; the screen lands the cards on it).
  */
 
 import type { CardId } from './zoneMatch.cards.js';
@@ -39,14 +39,19 @@ export const CARD_REACTION_S: Record<CardId, number> = {
   feint: 2.2,
   'poker-face': 2.2,
   screamer: 2.4,
+  // Season 3 helplines (live only: never in a showdown reveal).
+  'ask-the-fans': 1.6,
+  'freeze-frame': 1.6,
+  'crowd-noise': 1.6,
+  'shuffle-press': 1.6,
 };
 
-/** The phase curtain first, then a beat before the first card. */
-const START_MS = 2900;
-/** A pause after each card's reaction before the next one lands. */
-const BETWEEN_MS = 450;
-/** Once all six have landed: time to read and remember them. */
-export const REVEAL_READ_MS = 5000;
+/** A beat before the first pair. */
+const START_MS = 500;
+/** A pause after each pair's reactions before the next pair lands. */
+const BETWEEN_MS = 150;
+/** Once every card has landed: time to read them. */
+export const REVEAL_READ_MS = 2500;
 
 export interface RevealSchedule {
   /** When each card lands, per side (ms from the start of the step). */
@@ -58,14 +63,17 @@ export interface RevealSchedule {
 }
 
 export function revealSchedule(decks: Record<DuelSide, readonly CardId[]>): RevealSchedule {
+  const landAt: Record<DuelSide, number[]> = { player: [], opponent: [] };
   let at = START_MS;
-  const land = (cards: readonly CardId[]) =>
-    cards.map((card) => {
-      const t = at;
-      at += CARD_REACTION_S[card] * 1000 + BETWEEN_MS;
-      return t;
-    });
-  const player = land(decks.player);
-  const opponent = land(decks.opponent);
-  return { landAt: { player, opponent }, readFrom: at, total: at + REVEAL_READ_MS };
+  for (let slot = 0; slot < Math.max(decks.player.length, decks.opponent.length); slot += 1) {
+    let longest = 0;
+    for (const side of ['player', 'opponent'] as const) {
+      const card = decks[side][slot];
+      if (!card) continue;
+      landAt[side].push(at);
+      longest = Math.max(longest, CARD_REACTION_S[card]);
+    }
+    at += longest * 1000 + BETWEEN_MS;
+  }
+  return { landAt, readFrom: at, total: at + REVEAL_READ_MS };
 }

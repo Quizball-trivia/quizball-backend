@@ -46,7 +46,7 @@ export function createUltimoService(deps: UltimoDeps) {
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.categories[s.c] ?? null, now, extra, day?.categories ?? []),
       settledAt: rules.settledAt,
     },
-    { calendar: ultimoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'ultimo', good: () => false }, calendar: ultimoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   const categoryOf = (s: RunState, day: IndexedDay) => {

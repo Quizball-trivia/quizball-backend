@@ -24,7 +24,7 @@ const toEntry = (row: RawEntry): LeaderboardEntry => ({
 const ownedBy = (q: typeof sql, player: Player) =>
   player.kind === 'member' ? q`user_id = ${player.userId}` : q`guest_id = ${player.guestId}`;
 
-const RUN_COLUMNS = 'id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, perfects, completed_at';
+const RUN_COLUMNS = 'id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, perfects, completed_at, created_at';
 
 export const buscaminasRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {

@@ -8,7 +8,7 @@ import { footballersService } from '../../../footballers/footballers.service.js'
 import type { RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { refusedForPair } from '../../../wordgame-reports/wordgame-reports.rules.js';
 import {
-  afterOutage, judgingOf, PACK_PAIRS, seatsChanged, sharedPlayerCommandSchema, sharedPlayerItemSchema, sharedPlayerPackSchema, standings, startMatch, submitAnswer, tick, viewOf,
+  afterOutage, judgingOf, matchUnits, PACK_PAIRS, participationOf, seatsChanged, sharedPlayerCommandSchema, sharedPlayerItemSchema, sharedPlayerPackSchema, standings, startMatch, submitAnswer, tick, viewOf,
   type SharedPlayerCommand, type SharedPlayerContent, type SharedPlayerItem, type SharedPlayerState,
 } from './shared-player.engine.js';
 
@@ -109,6 +109,9 @@ export const sharedPlayerRoomEngine: RoomEngine<SharedPlayerContent, SharedPlaye
   apply: (state, content, seat, command, nowMs) => submitAnswer(state, content, seat, command, nowMs),
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
+  forfeited: (state) => state.quit,
+  participation: (state) => participationOf(state),
+  unitsPlayed: (state) => matchUnits(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
 
   /** A refused answer `seat` just gave, as a content gap on the round's pair. */

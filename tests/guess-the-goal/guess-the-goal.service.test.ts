@@ -512,3 +512,22 @@ describe('guests', () => {
     );
   });
 });
+
+describe('Season 3 rewards on (SEASON3_REWARDS_ENABLED)', () => {
+  it('pays no Guess the Goal coins (XP still flows) and reports the finish to the rewards ledger', async () => {
+    const rewards = await import('../../src/modules/rewards/rewards.service.js');
+    rewards.setRewardsEnabledForTests(true);
+    try {
+      getOpenSessionForUpdateMock.mockResolvedValue(makeSession());
+      insertSolveMock.mockResolvedValue(true);
+      const outcome = await guessTheGoalService.guess(USER, 'session-1', 'a');
+      expect(outcome.correct).toBe(true);
+      expect(outcome.awards.coins).toBe(0);
+      expect(outcome.awards.daily_cap_reached).toBe(false);
+      expect(outcome.awards.xp).toBe(50);
+      expect(addCoinsInTxMock).not.toHaveBeenCalled();
+    } finally {
+      rewards.setRewardsEnabledForTests(null);
+    }
+  });
+});

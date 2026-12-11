@@ -2,6 +2,9 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { eventAwardsRepo, type EventAwardRow } from './event-awards.repo.js';
 import { usersService } from '../users/users.service.js';
+import { usersRepo } from '../users/users.repo.js';
+import { cabinetHiddenFrom } from '../profile-items/profile-collection.service.js';
+import { isProfileEnabled } from '../profile-items/profile-privacy.js';
 import type { UserIdParam } from '../users/users.schemas.js';
 
 export const awardIdParamSchema = z.object({
@@ -52,7 +55,21 @@ export const eventAwardsController = {
   async getUserAwards(req: Request, res: Response): Promise<void> {
     const { userId } = req.validated.params as UserIdParam;
     await usersService.assertPublicUserVisible(userId);
+    if (!isProfileEnabled()) {
+      res.json(toPublicResponse(visibleTo(req, await eventAwardsRepo.listForUser(userId))));
+      return;
+    }
+    // Season 3 profile: what a viewer sees follows the target's Collection rules, so the answer is per viewer.
+    res.setHeader('Cache-Control', 'private, no-store');
+    const own = req.user!.id.toLowerCase() === userId.toLowerCase();
+    if (!own && (await usersRepo.getById(userId))?.is_banned) {
+      res.json(toPublicResponse([]));
+      return;
+    }
     const rows = await eventAwardsRepo.listForUser(userId);
-    res.json(toPublicResponse(visibleTo(req, rows)));
+    // A Collection kept to friends / the owner hides these like the badge cabinet (pins stay public).
+    const hidden = await cabinetHiddenFrom(req.user!.id, userId);
+    const shown = hidden ? rows.filter((row) => hidden.pins.includes(`event:${row.id}`)) : rows;
+    res.json(toPublicResponse(visibleTo(req, shown)));
   },
 };

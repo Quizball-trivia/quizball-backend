@@ -7,9 +7,12 @@ import { resolveTrustedClientIp } from '../client-ip.js';
 import { bucketIp, ipv6Prefix64 } from '../../core/ip-bucket.js';
 import { AuthenticationError } from '../../core/errors.js';
 import { GUEST_TOKEN_HEADER, GUEST_TOKEN_SHAPE, createGuestSessionSchema, guestAuthMiddleware, guestController } from '../../modules/guest/index.js';
+import { attemptActBodySchema, attemptIdParamSchema, attemptOpenBodySchema } from '../../modules/daily-challenges/verified/attempt.service.js';
 import { completeDailyChallengeBodySchema, dailyChallengeLocaleQuerySchema, dailyChallengeParamSchema, passChainLinkBodySchema } from '../../modules/daily-challenges/index.js';
 import { publicStandingsService } from '../../modules/public/public-standings.service.js';
 import { playPopularityService } from '../../modules/public/play-popularity.service.js';
+import { zoneCategoryCatalog } from '../../modules/room/games/zone-match/zone-match.categories.js';
+import { rankService } from '../../modules/rank/rank.service.js';
 
 /**
  * Public play without an account. Budgets, in order: an aggregate per-address
@@ -26,6 +29,7 @@ const mintLimiter = guestHttpBudget('mint', 30, ipBucket);
 const standingsLimiter = guestHttpBudget('standings', 300, ipBucket);
 // Served from the replica's own copy: an unreachable counter must not hide it.
 const playPopularityLimiter = guestHttpBudget('play-popularity', 300, ipBucket, 'allow');
+const zoneCategoriesLimiter = guestHttpBudget('zone-categories', 300, ipBucket, 'allow');
 // Its own budget: the page board and the in-game board refresh together while a guest plays.
 const statSniperBoardLimiter = guestHttpBudget('stat-sniper-board', 600, ipBucket);
 const guestIpLimiter = guestHttpBudget('ip', 600, ipBucket);
@@ -45,6 +49,11 @@ router.get('/play-popularity', playPopularityLimiter, async (_req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300');
   res.json(await playPopularityService.get());
 });
+// The Quiz Match categories players may choose before the search (names and art only); members use it too.
+router.get('/zone-match/categories', zoneCategoriesLimiter, async (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json(await zoneCategoryCatalog.get());
+});
 router.use(requireGuestHttpEnabled);
 router.post('/session', mintLimiter, validate({ body: createGuestSessionSchema }), guestController.createSession);
 router.get('/standings', standingsLimiter, async (_req, res) => { res.json(await publicStandingsService.get()); });
@@ -53,12 +62,25 @@ router.get('/daily-challenges/stat-sniper/leaderboard', statSniperBoardLimiter, 
 
 // Friend lobbies: the principal behind a token (rate-limited like every guest call).
 router.post('/principal', guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter, guestController.principal);
+// Season 3: what this guest session would bring to an account at sign-up (its provisional ranks and held coins), for
+// the sign-up screen's "Add your guest progress" line. Null when there is nothing.
+router.get('/rank-progress', guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter, async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(await rankService.guestProgress(req.guest!.id));
+});
+router.post('/rank-progress/skip', guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter, async (req, res) => {
+  await rankService.declineGuestProgress(req.guest!.id);
+  res.status(204).end();
+});
 router.post('/journey/activity', guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter, validate({ body: journeyActivitySchema }), guestJourneyController.activity);
 router.post('/journey/link', guestIpLimiter, requireTokenShape, authMiddleware, guestJourneyController.link);
 router.post('/journey/member-activity', guestIpLimiter, authMiddleware, validate({ body: journeyActivitySchema }), guestJourneyController.memberActivity);
 const daily = Router();
 daily.use(guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter);
 daily.post('/pass-chain/link', validate({ body: passChainLinkBodySchema }), guestController.passChainLink);
+daily.get('/attempts/:attemptId', validate({ params: attemptIdParamSchema }), guestController.getDailyAttempt);
+daily.post('/attempts/:attemptId/open', validate({ params: attemptIdParamSchema, body: attemptOpenBodySchema }), guestController.openDailyAttemptItem);
+daily.post('/attempts/:attemptId/act', validate({ params: attemptIdParamSchema, body: attemptActBodySchema }), guestController.actOnDailyAttempt);
 daily.post('/:challengeType/session', validate({ params: dailyChallengeParamSchema, query: dailyChallengeLocaleQuerySchema }), guestController.createDailySession);
 daily.post('/:challengeType/complete', validate({ params: dailyChallengeParamSchema, body: completeDailyChallengeBodySchema }), guestController.completeDaily);
 router.use('/daily-challenges', daily);

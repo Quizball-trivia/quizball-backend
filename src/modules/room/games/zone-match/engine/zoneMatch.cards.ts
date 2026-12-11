@@ -25,7 +25,8 @@ export type CardId =
   | 'floodlight-failure' | 'muddy-pitch' | 'fog' | 'yellow-card' | 'offside-trap'
   | 'var-review' | 'goalkeeper-gloves' | 'park-the-bus' | 'shin-pads'
   | 'long-ball' | 'counter-attack' | 'substitution' | 'home-advantage' | 'dummy-run' | 'tiki-taka'
-  | 'nutmeg' | 'bicycle-kick' | 'high-press' | 'time-wasting' | 'super-sub' | 'feint' | 'poker-face' | 'screamer';
+  | 'nutmeg' | 'bicycle-kick' | 'high-press' | 'time-wasting' | 'super-sub' | 'feint' | 'poker-face' | 'screamer'
+  | 'ask-the-fans' | 'freeze-frame' | 'crowd-noise' | 'shuffle-press';
 
 export interface CardDef {
   id: CardId;
@@ -40,6 +41,8 @@ export interface CardDef {
   original?: string;
   /** The artifact's cost, when playtesting or the balance sims changed it. */
   originalEnergy?: number;
+  /** A Season 3 helpline only (owned items, engine v5): never in a playstyle loadout or a random deck. */
+  item?: true;
 }
 
 /** Playtest: five was too many to keep in mind — a loadout is up to three playstyles, at most one of them sabotage. */
@@ -81,7 +84,8 @@ export const CARDS: CardDef[] = [
   },
   { id: 'muddy-pitch', name: 'Muddy Pitch', icon: '🟫', type: 'sabotage', energy: 2, phase: 'blind', role: 'any' },
   {
-    id: 'fog', name: 'Fog', icon: '🌫️', type: 'sabotage', energy: 1, originalEnergy: 2, phase: 'blind', role: 'any',
+    // A paid helpline (owner 2026-11-16): played during the question, on the other side's screen at once.
+    id: 'fog', name: 'Fog', icon: '🌫️', type: 'sabotage', energy: 1, originalEnergy: 2, phase: 'live', role: 'any',
   },
   {
     id: 'yellow-card', name: 'Yellow Card', icon: '🟨', type: 'sabotage', energy: 2, phase: 'blind', role: 'any',
@@ -114,7 +118,7 @@ export const CARDS: CardDef[] = [
     id: 'counter-attack', name: 'Counter-Attack', icon: '↩️', type: 'tactical', energy: 2, originalEnergy: 1, phase: 'blind', role: 'defend',
     original: 'Win the ball back in this duel and move 2 zones.',
   },
-  { id: 'substitution', name: 'Substitution', icon: '🔄', type: 'tactical', energy: 1, phase: 'live', role: 'any' },
+  { id: 'substitution', name: 'Swap Question', icon: '🔄', type: 'tactical', energy: 1, phase: 'live', role: 'any' },
   {
     id: 'home-advantage', name: 'Home Advantage', icon: '🏠', type: 'tactical', energy: 2, phase: 'blind', role: 'any',
     original: 'You choose the topic of this question.',
@@ -149,7 +153,42 @@ export const CARDS: CardDef[] = [
   {
     id: 'screamer', name: 'Screamer', icon: '🚀', type: 'boost', energy: 3, phase: 'blind', role: 'attack',
   },
+  // Season 3 helplines (owned items, picked before the search; engine v5).
+  { id: 'ask-the-fans', name: 'Ask the Fans', icon: '📣', type: 'boost', energy: 1, phase: 'live', role: 'any', item: true },
+  { id: 'freeze-frame', name: 'Freeze Frame', icon: '⏸️', type: 'boost', energy: 1, phase: 'live', role: 'any', item: true },
+  { id: 'crowd-noise', name: 'Crowd Noise', icon: '📢', type: 'sabotage', energy: 1, phase: 'live', role: 'any', item: true },
+  { id: 'shuffle-press', name: 'Shuffle Press', icon: '🔀', type: 'sabotage', energy: 1, phase: 'live', role: 'any', item: true },
 ];
+
+/** The playstyles a loadout or a random deck draws from (the Season 3 helplines are items, not playstyles). */
+export const PLAYSTYLES: CardDef[] = CARDS.filter((card) => !card.item);
+
+/**
+ * Ranked 2.0 helplines (owner 2026-11-16): no loadout to pick — every player has these three in every match, each
+ * usable once, during a question, for coins (the server charges on use; HELPLINE_COINS is the price).
+ */
+export const HELPLINES: readonly CardId[] = ['fifty-fifty', 'substitution', 'fog'];
+export const HELPLINE_COINS: Partial<Record<CardId, number>> = { 'fifty-fifty': 100, substitution: 100, fog: 150 };
+
+/** Season 3 (engine v5): the eight helplines a player owns, as the engine's cards (the store's ids → card ids). */
+export type ItemHelplineId = 'fifty' | 'fans' | 'freeze' | 'second' | 'swap' | 'noise' | 'shuffle' | 'fog';
+export const ITEM_HELPLINE_CARD: Readonly<Record<ItemHelplineId, CardId>> = {
+  fifty: 'fifty-fifty',
+  fans: 'ask-the-fans',
+  freeze: 'freeze-frame',
+  second: 'second-ball',
+  swap: 'substitution',
+  noise: 'crowd-noise',
+  shuffle: 'shuffle-press',
+  fog: 'fog',
+};
+export const ITEM_HELPLINE_IDS = Object.keys(ITEM_HELPLINE_CARD) as ItemHelplineId[];
+/** The helpline a card stands for in a v5 match (undefined: not one). */
+export const itemHelplineOf = (card: CardId): ItemHelplineId | undefined => ITEM_HELPLINE_IDS.find((id) => ITEM_HELPLINE_CARD[id] === card);
+/** Freeze Frame: seconds added to the user's clock (the other side's stays as it was). */
+export const FREEZE_MS = 5000;
+/** Crowd Noise: how long the other side's answers wobble. */
+export const NOISE_MS = 3000;
 
 /** Bluff cards: they show the other side a fake card and have no effect of their own. */
 export const BLUFF_CARDS: readonly CardId[] = ['dummy-run', 'feint', 'poker-face'];
@@ -187,6 +226,7 @@ export type DeckBlocker = 'deck-full' | 'deck-sabotage' | 'deck-budget';
 export function deckBlocker(deck: CardId[], id: CardId): DeckBlocker | null {
   if (deck.includes(id)) return null;
   if (deck.length >= DECK_SIZE) return 'deck-full';
+  if (CARD_BY_ID[id].item) return 'deck-full';
   if (CARD_BY_ID[id].type === 'sabotage' && deck.filter((c) => CARD_BY_ID[c].type === 'sabotage').length >= MAX_SABOTAGE_IN_DECK) {
     return 'deck-sabotage';
   }
@@ -197,7 +237,7 @@ export function deckBlocker(deck: CardId[], id: CardId): DeckBlocker | null {
 
 /** Nothing else can join: three playstyles, or no other one fits what is left of the budget. */
 export function deckFull(deck: CardId[]): boolean {
-  return CARDS.every((card) => deck.includes(card.id) || deckBlocker(deck, card.id) !== null);
+  return PLAYSTYLES.every((card) => deck.includes(card.id) || deckBlocker(deck, card.id) !== null);
 }
 
 /** The picks that make a legal loadout, in order (unknown, repeated or over-budget ones dropped). */
@@ -213,7 +253,7 @@ export function legalDeck(partial: readonly CardId[]): CardId[] {
 export function completeDeck(partial: readonly CardId[], random: () => number = rand): CardId[] {
   const deck = legalDeck(partial);
   // Fisher–Yates: the same draws give the same order on every runtime (a sort with a random comparator does not).
-  const pool = [...CARDS];
+  const pool = [...PLAYSTYLES];
   for (let i = pool.length - 1; i > 0; i -= 1) {
     const j = Math.floor(random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];

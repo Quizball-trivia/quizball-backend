@@ -1,3 +1,6 @@
+import { profileFlairService, type Flair } from '../badges/badges.flair.js';
+import { badgesVisible } from '../badges/badges.definitions.js';
+import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { config } from '../../core/config.js';
 import { lobbiesRepo, type FriendlyCategoryPool, type PoolCategoryRow } from './lobbies.repo.js';
 import type { LobbyRow, LobbyMemberWithUser, LobbyCategoryWithDetails } from './lobbies.types.js';
@@ -30,7 +33,8 @@ function toDraftCategory(row: PoolCategoryRow): DraftCategory {
 function toLobbyMember(
   row: LobbyMemberWithUser,
   hostUserId: string,
-  rankPointsByUserId: Map<string, number>
+  rankPointsByUserId: Map<string, number>,
+  flair: Map<string, Flair> | null = null
 ): LobbyMember {
   return {
     userId: row.user_id,
@@ -41,6 +45,7 @@ function toLobbyMember(
     isReady: row.is_ready,
     isHost: row.user_id === hostUserId,
     ...(row.is_guest ? { isGuest: true } : {}),
+    ...(flair?.has(row.user_id) ? { flair: flair.get(row.user_id) } : {}),
   };
 }
 
@@ -135,10 +140,27 @@ export function invalidateCategoryCache(): void {
   rankedCategoryCache = null;
 }
 
+/** Members' flair (title + frame on lobby seats); never holds up the lobby: an error or a slow read shows none. */
+async function lobbyFlair(userIds: string[]): Promise<Map<string, Flair> | null> {
+  if (userIds.length === 0 || (!isSeason3ItemsEnabled() && !badgesVisible())) return null;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), 300);
+  });
+  try {
+    return await Promise.race([profileFlairService.forUsers(userIds, { pins: 1 }).catch(() => null), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const lobbiesService = {
   async buildLobbyState(lobby: LobbyRow): Promise<LobbyState> {
     const members = await lobbiesRepo.listMembersWithUser(lobby.id);
-    const rankPointsByUserId = await buildRankPointsByUserId(lobby, members);
+    const [rankPointsByUserId, flair] = await Promise.all([
+      buildRankPointsByUserId(lobby, members),
+      lobbyFlair(members.filter((m) => !m.is_guest).map((m) => m.user_id)),
+    ]);
     return {
       lobbyId: lobby.id,
       mode: lobby.mode,
@@ -159,7 +181,7 @@ export const lobbiesService = {
         friendlyCategoryAId: lobby.friendly_category_a_id ?? null,
         friendlyCategoryBId: lobby.friendly_category_b_id ?? null,
       },
-      members: members.map((m) => toLobbyMember(m, lobby.host_user_id, rankPointsByUserId)),
+      members: members.map((m) => toLobbyMember(m, lobby.host_user_id, rankPointsByUserId, flair)),
     };
   },
 
@@ -335,6 +357,7 @@ export const lobbiesService = {
 
   async listPublicLobbies(params: { limit: number; joinableOnly: boolean; hideRoomGames?: readonly string[] }) {
     const rows = await lobbiesRepo.listPublicLobbies(params);
+    const flair = await lobbyFlair([...new Set(rows.map((row) => row.host_user_id))]);
     return rows.map((row) => ({
       lobbyId: row.lobby_id,
       inviteCode: row.invite_code,
@@ -351,6 +374,7 @@ export const lobbiesService = {
         username: row.host_nickname ?? 'Player',
         avatarUrl: row.host_avatar_url ?? null,
         avatarCustomization: parseStoredAvatarCustomization(row.host_avatar_customization),
+        ...(flair?.has(row.host_user_id) ? { flair: flair.get(row.host_user_id) } : {}),
       },
     }));
   },

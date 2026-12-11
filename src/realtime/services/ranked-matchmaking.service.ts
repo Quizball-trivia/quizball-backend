@@ -413,6 +413,8 @@ async function hasTicketForRankedQueue(io: QuizballServer, userId: string, sourc
     throw error;
   }
 
+  // Season 3 has no tickets (the wallet read above still catches a deleted account).
+  if (config.SEASON3_TICKETS_OFF) return true;
   if (wallet.tickets >= 1) {
     logger.info({ userId, source, tickets: wallet.tickets }, 'Ranked ticket preflight passed');
     rankedDebug('ticket_preflight_passed', {
@@ -703,8 +705,9 @@ export async function startHumanRankedMatch(
         rankedService.ensureProfile(userBId),
       ]);
       // Partner players hold a reserved play instead of a ticket (checked again when the match is created).
-      const wallets = partnerPool ? {} : await getRankedTicketWallets([userAId, userBId]);
-      const insufficientUserIds = partnerPool
+      const skipTickets = partnerPool || config.SEASON3_TICKETS_OFF;
+      const wallets = skipTickets ? {} : await getRankedTicketWallets([userAId, userBId]);
+      const insufficientUserIds = skipTickets
         ? []
         : [userAId, userBId].filter((userId) => (wallets[userId]?.tickets ?? 0) < 1);
       if (insufficientUserIds.length > 0) {

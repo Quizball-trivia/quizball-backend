@@ -85,7 +85,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
       settledAt: rules.settledAt,
       dayFor: dayForRun,
     },
-    { calendar: sharedPlayerCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'shared_player', good: (s) => rules.score(s) >= rules.PAIRS_PER_DAY }, calendar: sharedPlayerCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   return {

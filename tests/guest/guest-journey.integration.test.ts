@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import postgres from 'postgres';
 import { randomBytes, randomUUID } from 'node:crypto';
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
@@ -47,6 +47,33 @@ describe.skipIf(!url)('guest journey durable attribution (real Postgres)', () =>
     expect((await db.sql`SELECT linked_user_id FROM guest_sessions`)[0].linked_user_id).toBe(x.member);
     const events = await db.sql`SELECT event FROM guest_journey_events ORDER BY occurred_at`;
     expect(events.map(e => e.event)).toEqual(['guest_play_started', 'guest_converted']);
+  });
+  it('with every Season 3 switch off the link sends exactly the legacy statements and dates linked_at at the transaction start', async () => {
+    // As in production today (a local .env may switch them on).
+    const { config } = await import('../../src/core/config.js');
+    const was = { games: config.SEASON3_RANKED_GAMES, rewards: config.SEASON3_REWARDS_ENABLED };
+    config.SEASON3_RANKED_GAMES = [];
+    config.SEASON3_REWARDS_ENABLED = false;
+    onTestFinished(() => { config.SEASON3_RANKED_GAMES = was.games; config.SEASON3_REWARDS_ENABLED = was.rewards; });
+    const x = await fixture();
+    const [guest] = await db.sql`INSERT INTO users (is_guest) VALUES (true) RETURNING id`;
+    await db.sql`INSERT INTO user_identities (id, user_id, provider, subject) VALUES (${randomUUID()}, ${guest.id}, 'guest', ${x.guest})`;
+    const { linked, sent, started } = await db.sql.begin(async (tx) => {
+      const sent: string[] = [];
+      const counted = new Proxy(tx, {
+        get: (t, k) => (k === 'unsafe' ? (q: string, p?: unknown[]) => { sent.push(q.replace(/\s+/g, ' ').trim()); return t.unsafe(q, p as never); } : Reflect.get(t, k)),
+        apply: (t, self, args) => { sent.push('tagged'); return Reflect.apply(t as never, self, args); },
+      });
+      const linked = await linkGuestInTx(counted as never, guestTokenHash(x.token)!, x.member, true);
+      const [{ started }] = await tx`SELECT now() AS started`;
+      return { linked, sent, started: started as Date };
+    });
+    expect(linked).toMatchObject({ linked_user_id: x.member, guest_user_id: guest.id, link_type: 'signup' });
+    expect(new Date(linked!.linked_at!).getTime()).toBe(started.getTime());
+    expect(sent.map((q) => q.split(' ').slice(0, 3).join(' '))).toEqual([
+      'SELECT id FROM', 'INSERT INTO guest_journeys', 'SELECT * FROM', 'SELECT id FROM', 'UPDATE guest_journeys SET', 'UPDATE guest_sessions SET', 'INSERT INTO guest_journey_events',
+    ]);
+    expect(sent.find((q) => q.startsWith('UPDATE guest_journeys'))).toContain('linked_at = now()');
   });
   it('classifies existing-member authentication separately', async () => {
     const x = await fixture();

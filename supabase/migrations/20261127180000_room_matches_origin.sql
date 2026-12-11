@@ -6,12 +6,9 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+-- The column and its NOT VALID check only (catalog changes, no scan): the ACCESS EXCLUSIVE lock is held for an instant.
+-- The backfill of older queue matches is its own migration (20261127180005), under row locks only.
 ALTER TABLE public.room_matches ADD COLUMN IF NOT EXISTS origin text;
-
--- Queue matches from before the column, while their ranked lobby still says so (zone matches only: few rows).
-UPDATE public.room_matches m SET origin = 'queue'
-FROM public.lobbies l
-WHERE l.id = m.lobby_id AND m.origin IS NULL AND m.game = 'zone_match' AND l.mode = 'ranked';
 
 DO $$
 BEGIN

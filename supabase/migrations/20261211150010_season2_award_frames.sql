@@ -9,7 +9,8 @@ SET LOCAL statement_timeout = '60s';
 INSERT INTO public.store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
 SELECT 'avatar_frame_s2_' || t.key, 'avatar', jsonb_build_object('en', t.label),
        '{"en":"Season 2 award"}'::jsonb, 100000, 'coins',
-       jsonb_build_object('avatarPartId', 'frame_s2_' || t.key, 'slot', 'frame', 'rewardOnly', true, 'season', 2),
+       jsonb_build_object('avatarPartId', 'frame_s2_' || t.key, 'slot', 'frame', 'assetUrl', '/assets/awards/frame_s2_' || t.key || '.png',
+                          'rewardOnly', true, 'season', 2),
        false, 960 + t.n
 FROM (VALUES
   (1, 'member', 'Season 2 frame'), (2, 'regular', 'Season 2 Regular frame'),

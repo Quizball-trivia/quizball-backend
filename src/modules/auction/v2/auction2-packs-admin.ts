@@ -538,7 +538,8 @@ export const auction2PacksAdminController = {
     const created = await sql.begin(async (handle) => {
       const tx = handle as unknown as Db;
       // One creation per name at a time: two editors adding the same man at once must not both be told he is new.
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${`auction2-new-player:${body.name.toLowerCase()}`}))`;
+      // The key is lowered by the database, as the check below lowers the name: the two must agree on what the same name is.
+      await tx`SELECT pg_advisory_xact_lock(hashtext('auction2-new-player:' || lower(${body.name})))`;
       if (!body.allow_same_name) {
         const same = await tx<{ id: string; name: string; position_group: string | null; current_club: string | null; date_of_birth: Date | string | null }[]>`
           SELECT id, name, position_group, current_club, date_of_birth FROM football_players

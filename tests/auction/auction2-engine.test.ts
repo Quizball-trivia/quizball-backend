@@ -239,6 +239,21 @@ describe('auction 2.0 engine', () => {
     expect(noBidPenaltyFor({ ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) })).toBe(0);
   });
 
+  it('does not hand a player to anyone because a few lots in a row went unbid', () => {
+    // Reported by the owner: players were being bought for managers who had not bid.
+    // Only a table that has stopped playing altogether is ever helped along.
+    expect(AUCTION2_MAX_CONSECUTIVE_UNSOLD).toBeGreaterThanOrEqual(12);
+    const ctx = context();
+    const cards = pool(40);
+    let state = newMatch(ctx);
+    for (let pass = 0; pass < 8; pass++) {
+      state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+      expect(state.currentLot!.resolution).toBe('unsold');
+      expect(state.currentLot!.winnerSeatId).toBeNull();
+    }
+    for (const seat of state.seats) expect(getFilledCount(seat.team)).toBe(0);
+  });
+
   it('assigns a lot instead of passing it again once the table has gone silent too long', () => {
     const ctx = context();
     const cards = pool(40);

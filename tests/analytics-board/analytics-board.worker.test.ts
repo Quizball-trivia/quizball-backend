@@ -20,6 +20,9 @@ const redisMock = {
 };
 
 const warmStaleTilesMock = vi.fn(async () => ({ warmed: 3, skipped: 10, failed: 0 }));
+const warmPlayersMock = vi.fn(async () => 'warmed' as const);
+const warmWebsiteMock = vi.fn(async () => 'warmed' as const);
+const warmMainMock = vi.fn(async () => 'warmed' as const);
 
 vi.mock('../../src/realtime/redis.js', () => ({
   getRedisClient: () => redisMock,
@@ -28,6 +31,20 @@ vi.mock('../../src/realtime/redis.js', () => ({
 vi.mock('../../src/modules/analytics-board/analytics-board.service.js', () => ({
   analyticsBoardService: {
     warmStaleTiles: (shouldStop?: () => boolean) => warmStaleTilesMock(shouldStop),
+  },
+}));
+
+vi.mock('../../src/modules/hq/hq.analytics.service.js', () => ({
+  HQ_WARM_WINDOWS: [30, 7, 90],
+  hqAnalyticsService: {
+    warmPlayers: (d: number) => warmPlayersMock(d),
+    warmWebsite: (d: number) => warmWebsiteMock(d),
+  },
+}));
+
+vi.mock('../../src/modules/hq/hq.main-numbers.js', () => ({
+  hqMainNumbers: {
+    warm: () => warmMainMock(),
   },
 }));
 
@@ -40,9 +57,12 @@ describe('analytics-board warmer worker', () => {
     vi.clearAllMocks();
   });
 
-  it('acquires the Redis cluster lease, warms stale tiles, and releases the lease', async () => {
+  it('acquires the Redis cluster lease, warms HQ views and stale tiles, and releases the lease', async () => {
     await runAnalyticsBoardWarmup();
 
+    expect(warmMainMock).toHaveBeenCalledTimes(1);
+    expect(warmPlayersMock).toHaveBeenCalledTimes(3);
+    expect(warmWebsiteMock).toHaveBeenCalledTimes(3);
     expect(warmStaleTilesMock).toHaveBeenCalledTimes(1);
     expect(redisMock.set).toHaveBeenCalledWith(
       'analytics:board:warmer:lease:v1',
@@ -57,6 +77,7 @@ describe('analytics-board warmer worker', () => {
 
     await runAnalyticsBoardWarmup();
 
+    expect(warmMainMock).not.toHaveBeenCalled();
     expect(warmStaleTilesMock).not.toHaveBeenCalled();
     expect(redisMock.del).not.toHaveBeenCalled();
   });

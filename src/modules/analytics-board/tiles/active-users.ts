@@ -1,5 +1,5 @@
 import type { TileDef } from '../analytics-board.types.js';
-import { addDays, georgiaToday, monthStart, weekStart } from '../analytics-board.days.js';
+import { addDays, georgiaToday, weekStart } from '../analytics-board.days.js';
 import {
   hasTableDerby, partnerNewPlayers, partnerPlayersTotal, plays, registeredTotal, signups, tableDerbyDays,
   tableDerbyTotal, unlinkedPlayedGuests,
@@ -24,39 +24,42 @@ const sinceMay = () => '2026-05-01';
 export const activeUsersTiles: TileDef[] = [
   {
     id: '12142642', // Active players — DAU / WAU / MAU
-    note: `${SEVEN_DAYS} ${TD} Table Derby only syncs daily and 7-day counts, so it is missing from this month's row.`,
-    from: () => { const w = last7(); const m = monthStart(georgiaToday()); return m < w ? m : w; },
+    note: `${SEVEN_DAYS} Last 30 days = today and the 29 Georgia days before it. ${TD}`,
+    from: () => addDays(georgiaToday(), -29),
     async run(tx, ctx) {
       const t = georgiaToday();
       const w = addDays(t, -6);
-      const m = monthStart(t);
-      const from = m < w ? m : w;
+      const m = addDays(t, -29);
       const tdOn = await hasTableDerby(tx);
       // Each period takes the person's access inside that period only.
       return tx`
-        WITH x AS (${plays(tx, ctx, from, t)}),
+        WITH x AS (${plays(tx, ctx, m, t)}),
         td AS (${tableDerbyDays(tx, tdOn, t, t)}),
         per AS (
           SELECT '1 · Today (DAU)' AS period, person, max(access) AS access FROM x WHERE day = ${t}::date GROUP BY person
           UNION ALL SELECT '2 · Last 7 days (WAU)', person, max(access) FROM x WHERE day >= ${w}::date GROUP BY person
-          UNION ALL SELECT '3 · This month (MAU)', person, max(access) FROM x WHERE day >= ${m}::date GROUP BY person
+          UNION ALL SELECT '3 · Last 30 days (MAU)', person, max(access) FROM x WHERE day >= ${m}::date GROUP BY person
         )
         SELECT p.period,
                (count(per.person) + coalesce(max(tdp.n), 0))::int AS including_guests,
                count(per.person) FILTER (WHERE per.access = 2)::int AS members_only,
                count(per.person) FILTER (WHERE per.access = 3)::int AS freecroco,
-               max(tdp.n)::int AS table_derby
-          FROM (VALUES ('1 · Today (DAU)'), ('2 · Last 7 days (WAU)'), ('3 · This month (MAU)')) p(period)
+               coalesce(max(tdp.n), 0)::int AS table_derby
+          FROM (VALUES ('1 · Today (DAU)'), ('2 · Last 7 days (WAU)'), ('3 · Last 30 days (MAU)')) p(period)
           LEFT JOIN per ON per.period = p.period
           LEFT JOIN (SELECT '1 · Today (DAU)' AS period, active_users AS n FROM td
-                     UNION ALL SELECT '2 · Last 7 days (WAU)', active_7d FROM td) tdp ON tdp.period = p.period
+                     UNION ALL SELECT '2 · Last 7 days (WAU)', active_7d FROM td
+                     UNION ALL SELECT '3 · Last 30 days (MAU)', active_30d FROM td) tdp ON tdp.period = p.period
          GROUP BY p.period ORDER BY p.period`;
     },
   },
   {
-    id: '11916540', // Total registered users
+    id: '11916540', // Total registered users (all platforms combined)
+    note: `All platforms combined: Quizball registered accounts + Freecroco production players + Table Derby players.`,
     async run(tx) {
-      return tx`SELECT ((${registeredTotal(tx)}) + (${partnerPlayersTotal(tx)}))::int AS registered_members`;
+      const tdOn = await hasTableDerby(tx);
+      return tx`
+        SELECT ((${registeredTotal(tx)}) + (${partnerPlayersTotal(tx)}) + (${tableDerbyTotal(tx, tdOn)}))::int AS registered_members`;
     },
   },
   {
@@ -92,7 +95,7 @@ export const activeUsersTiles: TileDef[] = [
     },
   },
   {
-    id: '9305410', // Daily active players — including guests vs members only
+    id: '9305410', // Daily active players — stacked by access/platform + total line
     note: TD,
     from: last31,
     async run(tx, ctx) {
@@ -105,6 +108,7 @@ export const activeUsersTiles: TileDef[] = [
         SELECT to_char(d::date, 'YYYY-MM-DD') AS day,
                (count(a.person) + coalesce(max(td.active_users), 0))::int AS including_guests,
                count(a.person) FILTER (WHERE a.access = 2)::int AS members_only,
+               count(a.person) FILTER (WHERE a.access = 1)::int AS guests_only,
                count(a.person) FILTER (WHERE a.access = 3)::int AS freecroco,
                coalesce(max(td.active_users), 0)::int AS table_derby
           FROM generate_series(${f}::date, ${t}::date, interval '1 day') d

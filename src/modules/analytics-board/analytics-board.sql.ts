@@ -39,6 +39,14 @@ export function eligible(tx: Tx, a: string, ctx: Ctx) {
   return tx`${realIdentity(tx, a, ctx)} AND ${tx.unsafe(`NOT ${a}.is_deleted AND ${a}.deleted_at IS NULL`)}`;
 }
 
+/**
+ * The account behind an analytics row: the browser's signed-in account, else the row's user_id, else a UUID-shaped
+ * distinct_id (server events stored before user_id was filled carry the account only there).
+ */
+export function eventAccount(tx: Tx, link: string, e: string) {
+  return tx`coalesce(${tx.unsafe(`${link}.user_id, ${e}.user_id, CASE WHEN ${e}.distinct_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${e}.distinct_id::uuid END`)})`;
+}
+
 /** Start of a Georgia day as timestamptz. */
 export function dayStart(tx: Tx, day: string) {
   return tx`((${day}::date)::timestamp AT TIME ZONE 'Asia/Tbilisi')`;
@@ -132,9 +140,9 @@ export async function hasTableDerby(tx: Tx): Promise<boolean> {
  */
 export function tableDerbyDays(tx: Tx, present: boolean, from: string, to: string) {
   return present
-    ? tx`SELECT day, new_users, active_users, active_7d, total_users FROM partner_daily_stats
+    ? tx`SELECT day, new_users, active_users, active_7d, active_30d, total_users FROM partner_daily_stats
           WHERE partner = 'table-derby' AND day BETWEEN ${from}::date AND ${to}::date`
-    : tx`SELECT NULL::date AS day, 0 AS new_users, 0 AS active_users, 0 AS active_7d, 0 AS total_users WHERE false`;
+    : tx`SELECT NULL::date AS day, 0 AS new_users, 0 AS active_users, 0 AS active_7d, 0 AS active_30d, 0 AS total_users WHERE false`;
 }
 
 /** Table Derby's latest synced all-time user count (0 before the first sync). */

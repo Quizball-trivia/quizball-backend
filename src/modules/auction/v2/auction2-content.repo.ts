@@ -215,6 +215,22 @@ async function listPackPhotos(packId: string): Promise<Map<string, string> | nul
   }
 }
 
+/** The managers' pictures, credited like the players'. An environment without the table or its credit columns has none. */
+async function listManagerPhotoCredits(): Promise<Auction2PhotoCredit[]> {
+  try {
+    const rows = await sql<{ name: string; source_url: string; author: string | null; licence: string; licence_url: string | null }[]>`
+      SELECT name, photo_source_url AS source_url, photo_author AS author, photo_licence AS licence, photo_licence_url AS licence_url
+      FROM auction2_managers
+      WHERE image_url IS NOT NULL AND photo_source_url IS NOT NULL AND photo_licence IS NOT NULL
+    `;
+    return rows.map((row) => ({ name: row.name, sourceUrl: row.source_url, author: row.author, licence: row.licence, licenceUrl: row.licence_url }));
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === '42P01' || code === '42703') return [];
+    throw error;
+  }
+}
+
 export const auction2ContentRepo = {
   /** Who took each picture the auction shows, and under which licence: the credits page. */
   async listPhotoCredits(): Promise<Auction2PhotoCredit[]> {
@@ -225,7 +241,8 @@ export const auction2ContentRepo = {
         JOIN football_players fp ON fp.id = ph.football_player_id
         ORDER BY fp.name
       `;
-      return rows.map((row) => ({ name: row.name, sourceUrl: row.source_url, author: row.author, licence: row.licence, licenceUrl: row.licence_url }));
+      const credits = rows.map((row) => ({ name: row.name, sourceUrl: row.source_url, author: row.author, licence: row.licence, licenceUrl: row.licence_url }));
+      return [...credits, ...await listManagerPhotoCredits()].sort((a, b) => a.name.localeCompare(b.name));
     } catch (error) {
       if ((error as { code?: string }).code === '42P01') return [];
       throw error;

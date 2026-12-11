@@ -26,6 +26,13 @@ interface Entry<T> {
 const l1 = new Map<string, Entry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
 
+function setL1<T>(key: string, entry: Entry<T>): void {
+  for (const [k, existing] of l1) {
+    if (existing.day !== entry.day) l1.delete(k);
+  }
+  l1.set(key, entry);
+}
+
 const redisKey = (day: string, scope: string) => `${KEY_PREFIX}:${day}:${scope}`;
 const lockKey = (day: string, scope: string) => `${LOCK_PREFIX}:${day}:${scope}`;
 
@@ -113,7 +120,7 @@ export function readThroughHqCache<T>(
       try {
         const value = await compute();
         const entry: Entry<T> = { at: now(), day, value };
-        l1.set(key, entry);
+        setL1(key, entry);
         if (getRedisClient()?.isOpen) await writeRedis(entry, scope);
         return value;
       } finally {

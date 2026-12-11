@@ -406,7 +406,7 @@ export async function unifiedMainNumbersData(
   const d7From = addDays(today, -6);
   const ctx = analyticsCtx();
 
-  return readOnly(async (tx) => {
+  const { row, todayActive } = await readOnly(async (tx) => {
     const tdOn = await hasTableDerby(tx);
 
     const [totals] = await tx<(MainNumbersRow & { dau_today: number })[]>`
@@ -455,8 +455,22 @@ export async function unifiedMainNumbersData(
                ) c
              ), '[]'::jsonb) AS countries`;
 
-    let visitors: VisitorsEver | null = null;
-    try {
+    const mainRow: MainNumbersRow = {
+      registered: Number(totals?.registered ?? 0),
+      played: Number(totals?.played ?? 0),
+      d30: Number(totals?.d30 ?? 0),
+      d7: Number(totals?.d7 ?? 0),
+      since: totals?.since ?? null,
+      countries: Array.isArray(totals?.countries) ? totals.countries : [],
+    };
+    return { row: mainRow, todayActive: Number(totals?.dau_today ?? 0) };
+  }, { priority });
+
+  // Run the all-time visitor query in its own read-only transaction so a timeout
+  // on analytics.events never aborts or discards the HQ Home totals above.
+  let visitors: VisitorsEver | null = null;
+  try {
+    visitors = await readOnly(async (tx) => {
       const hasAnonCol = await hasAnonDistinctIdColumn(tx);
       const vCtx = analyticsCtx(hasAnonCol);
       const anonExpr = anonIdExpr(tx, 'i', vCtx);
@@ -477,19 +491,11 @@ export async function unifiedMainNumbersData(
           FROM analytics.events e
           LEFT JOIN idl l ON l.anon = e.distinct_id
          WHERE e.event = '$pageview'`;
-      if (v && Number(v.n) > 0) visitors = { total: Number(v.n), since: v.since, source: 'own' };
-    } catch {
-      visitors = null;
-    }
+      return v && Number(v.n) > 0 ? { total: Number(v.n), since: v.since, source: 'own' as const } : null;
+    }, { priority });
+  } catch {
+    visitors = null;
+  }
 
-    const row: MainNumbersRow = {
-      registered: Number(totals?.registered ?? 0),
-      played: Number(totals?.played ?? 0),
-      d30: Number(totals?.d30 ?? 0),
-      d7: Number(totals?.d7 ?? 0),
-      since: totals?.since ?? null,
-      countries: Array.isArray(totals?.countries) ? totals.countries : [],
-    };
-    return { row, todayActive: Number(totals?.dau_today ?? 0), visitors };
-  }, { priority });
+  return { row, todayActive, visitors };
 }

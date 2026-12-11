@@ -25,7 +25,7 @@ export function emitAuctionMatchFound(
   locale: AuctionContentLocale,
   formation: FormationName,
   origin: AuctionAnalyticsOrigin = 'queue'
-): void {
+): { countdownEndsAtMs: number } {
   const serverNowMs = Date.now();
   // Bots pop into the lineup at staggered, randomized moments — sometimes
   // together, usually seconds apart — instead of materializing as a block.
@@ -71,6 +71,7 @@ export function emitAuctionMatchFound(
       occurredAt: foundAt,
     });
   }
+  return { countdownEndsAtMs: showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS };
 }
 
 export function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundPayload['botPlayers'] {

@@ -3,7 +3,11 @@ import type { AuctionBotProfile } from '../../realtime/services/auction-bot-prof
 export type { AuctionBotProfile };
 
 export type PositionGroup = 'GK' | 'DEF' | 'MID' | 'FWD';
-export type FormationName = '2-2-2';
+// '4-3-3' is the Auction 2.0 shape (11-a-side); '2-2-2' is the legacy 7-a-side one.
+export type FormationName = '2-2-2' | '4-3-3' | '4-4-2' | '3-5-2';
+/** Auction 2.0: how a manager sets his side up for the league. */
+/** 'manager': Auction 2.0 only, the style of the manager the seat bought. */
+export type AuctionTactic = 'balanced' | 'counter' | 'aggressive' | 'manager';
 
 export type PositionNeeds = Record<PositionGroup, number>;
 
@@ -60,6 +64,11 @@ export interface AuctionFootballer {
   name: string;
   positionGroup: PositionGroup;
   trueValue: number;
+  /**
+   * Auction 2.0 match rating (50–99). Hidden from clients until the lot is
+   * sold; it is what the simulated league is played on.
+   */
+  rating?: number;
   startingPrice: number;
   startingPriceOrigin?: AuctionStartingPriceOrigin;
   clues?: readonly string[];
@@ -70,6 +79,11 @@ export interface AuctionFootballer {
   nationality?: string | null;
   /** Competition the player's club plays in — a chemistry dimension. */
   league?: string | null;
+  /** Auction 2.0: the exact position he is known for, and others he also plays. Unset: at home anywhere in his line. */
+  position?: import('./v2/auction2.positions.js').Auction2Position | null;
+  altPositions?: readonly import('./v2/auction2.positions.js').Auction2Position[];
+  /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
+  version?: 'prime' | 'today' | null;
   /**
    * Career seasons, chronological. First entry = the anonymised clue season;
    * last entry = the scoring season, whose valueEur is forced equal to
@@ -103,6 +117,20 @@ export interface AuctionPlayer {
   tier?: string | null;
   rp?: number | null;
   isBot: boolean;
+  /** Auction 2.0: chosen before the league; absent means balanced. */
+  tactic?: AuctionTactic;
+  /** Auction 2.0: the manager has confirmed his tactic. */
+  tacticReady?: boolean;
+  /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
+  leftReplay?: boolean;
+  /** Auction 2.0: this match auctions managers and the seat has yet to get one unless `manager` is set. */
+  needsManager?: boolean;
+  /** Auction 2.0: the manager the seat bought. `style` is a key of AUCTION2_MANAGER_STYLES. */
+  manager?: { id: string; name: string; imageUrl?: string | null; style: string } | null;
+  /** Auction 2.0: the tactic picked in the mid-league change window; it takes effect when the window closes. */
+  nextTactic?: AuctionTactic;
+  /** Auction 2.0: the formation is locked in; the first lot opens early once every manager's is. */
+  formationReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */
   isGuest?: boolean;
   /**

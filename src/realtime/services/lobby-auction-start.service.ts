@@ -2,11 +2,7 @@ import { ErrorCode } from '../../core/errors.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
-import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
-import {
-  findAuctionSeatByUserId,
-  toPublicAuctionMatchState,
-} from '../../modules/auction/auction-match-state.js';
+import { toPublicAuctionMatchState } from '../../modules/auction/auction-match-state.js';
 import type { AuctionContentLocale } from '../../modules/auction/index.js';
 import { AUCTION_SEAT_COUNT } from '../../modules/auction/auction.constants.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
@@ -18,6 +14,7 @@ import {
   type AuctionMatchHumanPlayer,
 } from './auction-realtime.service.js';
 import { toAuctionErrorPayload } from './auction-action-errors.js';
+import { activeAuctionMatchIdForUser, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
 
 export interface StartAuctionMatchFromLobbyInput {
   lobbyId: string;
@@ -153,14 +150,10 @@ async function findMemberInLiveAuctionMatch(
   userIds: readonly string[]
 ): Promise<{ userId: string; matchId: string } | null> {
   for (const userId of userIds) {
-    const matchId = await auctionStateStore.getActiveMatchIdForUser(userId).catch(() => null);
+    // Either auction mode: a ranked Auction 2.0 match in progress counts too.
+    const matchId = await activeAuctionMatchIdForUser(userId);
     if (!matchId) continue;
-    const state = await auctionStateStore.load(matchId).catch(() => null);
-    if (!state || state.phase === 'finished') continue;
-    const seat = findAuctionSeatByUserId(state, userId);
-    if (seat && !seat.isBot && !seat.forfeited) {
-      return { userId, matchId };
-    }
+    if (await isUserInLiveAuctionMatchAnyMode(matchId, userId)) return { userId, matchId };
   }
   return null;
 }

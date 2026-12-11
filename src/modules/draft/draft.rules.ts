@@ -245,8 +245,8 @@ export type LineStrengths = Omit<Lines, "overall">;
 export interface Opponent extends LineStrengths { id: string; name: string; strength: number }
 
 /** Every line counts in both directions: midfield helps create and protect, the keeper only protects. */
-const attackPower = (l: LineStrengths) => l.att * 0.65 + l.mid * 0.35;
-const defencePower = (l: LineStrengths) => l.def * 0.6 + l.gk * 0.25 + l.mid * 0.15;
+export const attackPower = (l: LineStrengths) => l.att * 0.65 + l.mid * 0.35;
+export const defencePower = (l: LineStrengths) => l.def * 0.6 + l.gk * 0.25 + l.mid * 0.15;
 
 /** One fixture's luck. It comes from the seed and the fixture only, so swapping a player can never change a team's luck. */
 export interface FixtureLuck { mine: number; theirs: number; swing: number }
@@ -265,7 +265,7 @@ const LEAGUE_BASES = [1.35, 1.15] as const;
 const TIE_GOALS = { base: 1.1, cap: 2.5 };
 
 /** Expected goals from an edge in rating points: steep around level, flattening out so an elite side wins 3–0, not 7–0. */
-function expectedGoals(base: number, edge: number, cap: number = SIM.cap): number {
+export function expectedGoals(base: number, edge: number, cap: number = SIM.cap): number {
   if (edge <= 0) return base * Math.exp((SIM.lowEdge * edge) / base);
   const room = cap - base;
   return base + room * (1 - Math.exp((-SIM.edge * edge) / room));
@@ -537,7 +537,7 @@ export interface MatchDay { battles: Battle[];
   goals: [number, number]; penalties: [number, number] | null; winner: 0 | 1 }
 
 /** A shootout: the better keeper has the edge, not a guarantee. */
-function shootout(gkA: number, gkB: number, seed: string): [number, number] {
+export function shootout(gkA: number, gkB: number, seed: string): [number, number] {
   const r = rng(`${seed}|pens`);
   const edge = Math.max(-0.2, Math.min(0.2, (gkA - gkB) * 0.012));
   const a = 0.75 + edge, b = 0.75 - edge;
@@ -550,7 +550,7 @@ function shootout(gkA: number, gkB: number, seed: string): [number, number] {
 
 /** Three line battles and a scoreline from the same match the league plays. A draw goes to penalties. */
 /** Goals around the expected number, as in real football. The draw is fixed first, so more expected goals can never mean fewer goals. */
-function naturalGoals(expected: number, draw: number): number {
+export function naturalGoals(expected: number, draw: number): number {
   let goals = 0, chance = Math.exp(-expected), total = chance;
   while (draw > total && goals < 12) { goals++; chance *= expected / goals; total += chance; }
   return goals;

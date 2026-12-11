@@ -91,12 +91,16 @@ export interface AuctionStartAiMatchOptions {
    * room, but before any live Auction state is emitted. This guarantees the
    * ranked-style pre-match sequence (`match_found` -> showdown -> countdown)
    * cannot be overtaken by `match_started` / `round_started` on fast clients.
+   *
+   * May return when that pre-match sequence ends: Auction 2.0 opens its first
+   * lot at that instant instead of guessing a delay. The legacy mode ignores it
+   * (it waits for the clients' own "ready" acks).
    */
   beforeStartEvents?: (match: {
     matchId: string;
     formation: FormationName;
     seats: readonly AuctionPlayer[];
-  }) => void;
+  }) => void | { countdownEndsAtMs: number };
 }
 
 export interface AuctionMatchHumanPlayer {
@@ -139,7 +143,8 @@ export const auctionRealtimeService = {
     }
 
     try {
-      const saved = await startAuctionMatchForHumans(io, {
+      const { startAuctionMatchInCurrentMode } = await import('./auction-mode.js');
+      const saved = await startAuctionMatchInCurrentMode(io, {
         humanPlayers: [{
           userId: user.id,
           displayName: user.nickname ?? 'Player',
@@ -155,7 +160,7 @@ export const auctionRealtimeService = {
           userId: user.id,
           locale: input.locale,
           formation: saved.formation,
-          positionGroup: saved.currentRound?.positionGroup,
+          mode: saved.mode,
         },
         'Auction AI match started'
       );
@@ -174,7 +179,7 @@ export const auctionRealtimeService = {
 };
 
 /** The guest cancelled (or left) between admission and seating: no table, no error to show. */
-class AuctionPracticeStartAbandonedError extends Error {
+export class AuctionPracticeStartAbandonedError extends Error {
   constructor() { super('auction practice start abandoned'); }
 }
 
@@ -205,6 +210,14 @@ async function handleStartPracticeMatch(
   const current = () => isPracticeStartCurrent(key, token);
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
+    // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
+    const { auction2StateStore } = await import('../../modules/auction/v2/auction2-state.store.js');
+    const activeV2MatchId = await auction2StateStore.getActiveMatchIdForUser(user.id).catch(() => null);
+    if (activeV2MatchId) {
+      const { syncAuction2Socket } = await import('./auction2-realtime.service.js');
+      if (await syncAuction2Socket(io, socket, activeV2MatchId).catch(() => false)) return true;
+      await auction2StateStore.clearUserMatchIndex(user.id, activeV2MatchId).catch(() => {});
+    }
     const activeMatchId = await auctionStateStore.getActiveMatchIdForUser(user.id).catch(() => null);
     if (!activeMatchId) return false;
     const state = await auctionStateStore.load(activeMatchId).catch(() => null);
@@ -242,7 +255,7 @@ async function handleStartPracticeMatch(
       searchId: randomUUID(),
       locale: input.locale,
       queuedUserCount: 1,
-      seatsNeeded: 2,
+      seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount() - 1,
       fallbackAt: new Date(searchStartedAt + delayMs).toISOString(),
       queuedPlayers: [{ userId: user.id, displayName: humans[0].displayName, avatarCustomization }],
       botCount: 0,
@@ -277,7 +290,8 @@ async function handleStartPracticeMatch(
       return;
     }
     try {
-      const saved = await startAuctionMatchForHumans(io, {
+      const { startAuctionMatchInCurrentMode } = await import('./auction-mode.js');
+      const saved = await startAuctionMatchInCurrentMode(io, {
         humanPlayers: humans,
         formation: input.formation,
         locale: input.locale,
@@ -287,7 +301,7 @@ async function handleStartPracticeMatch(
         ...options,
         anonymousBots: true,
         beforeStartEvents: (prepared) => {
-          emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice');
+          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice');
         },
         stillWanted: () => current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
@@ -474,7 +488,7 @@ export async function startAuctionMatchForHumans(
  * distinct guest-style names derived from the match id (stable across
  * reloads), no avatar, no tier/RP. Reservation ids and bot profiles stay.
  */
-function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotSeatProfile[]): AuctionBotSeatProfile[] {
+export function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotSeatProfile[]): AuctionBotSeatProfile[] {
   const names = guestNameCandidates(`auction-bot:${matchId}`, bots.length + 6);
   const used = new Set<string>();
   return bots.map((bot, index) => {
@@ -490,7 +504,7 @@ function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotSeatProf
  * instead of "Bot 1"/"Bot 2". Avoids names already taken by real users and
  * keeps the bots in one match distinct from each other.
  */
-async function generateAuctionBotProfiles(
+export async function generateAuctionBotProfiles(
   count: number
 ): Promise<AuctionBotSeatProfile[]> {
   if (count <= 0) return [];
@@ -525,7 +539,7 @@ async function generateAuctionBotProfiles(
  * lookup failure leaves avatarCustomization null and the client falls back.
  * Skips users that already carry an avatar.
  */
-async function resolveHumanAvatars(
+export async function resolveHumanAvatars(
   players: readonly AuctionMatchHumanPlayer[]
 ): Promise<AuctionMatchHumanPlayer[]> {
   return Promise.all(
@@ -557,7 +571,7 @@ async function resolveHumanAvatars(
   );
 }
 
-async function attachUserSocketsToAuctionMatch(
+export async function attachUserSocketsToAuctionMatch(
   io: QuizballServer,
   userId: string,
   matchId: string,

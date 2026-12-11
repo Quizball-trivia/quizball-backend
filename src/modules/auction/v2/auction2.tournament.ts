@@ -1,0 +1,521 @@
+import {
+  SIM,
+  attackPower,
+  defencePower,
+  expectedGoals,
+  naturalGoals,
+  rng,
+  shootout,
+} from '../../draft/draft.rules.js';
+import { POSITION_GROUPS } from '../auction.constants.js';
+import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
+import {
+  AUCTION2_ACADEMY_RATING,
+  AUCTION2_DEFAULT_RATING,
+  AUCTION2_MATCH_GOALS,
+  AUCTION2_DRAMA,
+  AUCTION2_POINTS,
+  AUCTION2_RED,
+  AUCTION2_TACTIC_EFFECT,
+} from './auction2.constants.js';
+import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
+import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle } from './auction2.managers.js';
+import { lineRatings } from './auction2.positions.js';
+import type {
+  Auction2Fixture,
+  Auction2Goal,
+  Auction2Odds,
+  Auction2RedCard,
+  Auction2Ranking,
+  Auction2TableRow,
+  Auction2TeamStrength,
+  Auction2Tournament,
+} from './auction2.types.js';
+
+/**
+ * The simulated league and final. Pure and seeded: the same squads and seed
+ * always give the same tournament, so it is computed once when the auction ends
+ * and every client replays the stored result.
+ *
+ * The match model is Football Draft's (attack v defence per line, an edge in
+ * rating points turned into expected goals, a per-fixture luck swing), so the
+ * two modes agree on what a rating point is worth.
+ */
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+export function ratingOf(footballer: AuctionFootballer): number {
+  return footballer.rating ?? AUCTION2_DEFAULT_RATING;
+}
+
+/** Line averages; a slot left empty (only possible for a seat that quit) plays as an academy player. */
+export function teamStrengthOf(seat: AuctionPlayer): Auction2TeamStrength {
+  const line = (position: PositionGroup) => {
+    const required = seat.team.formation.required[position];
+    if (required <= 0) return AUCTION2_ACADEMY_RATING;
+    // A player standing in a slot he does not play counts a point lower there.
+    const ratings = lineRatings(seat.team.slots[position], seat.team.formation.name, position, required, ratingOf);
+    while (ratings.length < required) ratings.push(AUCTION2_ACADEMY_RATING);
+    return ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length;
+  };
+  const gk = line('GK');
+  const def = line('DEF');
+  const mid = line('MID');
+  const att = line('FWD');
+  return {
+    seatId: seat.seatId,
+    gk: round1(gk),
+    def: round1(def),
+    mid: round1(mid),
+    att: round1(att),
+    overall: round1(gk * 0.12 + def * 0.3 + mid * 0.28 + att * 0.3),
+  };
+}
+
+const BEATS: Partial<Record<AuctionTactic, AuctionTactic>> = { aggressive: 'balanced', balanced: 'counter', counter: 'aggressive' };
+
+/** A side's lines for one fixture: its own tactic, and whether that tactic has the better of the opponent's. */
+export function withTactic<T extends { att: number; def: number; mid?: number; gk?: number }>(lines: T, own: AuctionTactic = 'balanced', opponent: AuctionTactic = 'balanced', style?: string | null): T {
+  // The manager's own style: it moves the lines and stands outside the three-way match-up.
+  if (own === 'manager') {
+    if (!isAuction2ManagerStyle(style)) return lines;
+    const move = AUCTION2_MANAGER_STYLES[style];
+    return {
+      ...lines,
+      att: lines.att + move.att,
+      def: lines.def + move.def,
+      ...(lines.mid === undefined ? {} : { mid: lines.mid + move.mid }),
+      ...(lines.gk === undefined ? {} : { gk: lines.gk + move.gk }),
+    };
+  }
+  const { shift, matchupAttack, matchupDefence } = AUCTION2_TACTIC_EFFECT;
+  const lean = own === 'aggressive' ? shift : own === 'counter' ? -shift : 0;
+  const edge = BEATS[own] === opponent;
+  return {
+    ...lines,
+    att: lines.att + lean + (edge ? matchupAttack : 0),
+    def: lines.def - lean + (edge ? matchupDefence : 0),
+  };
+}
+
+const SCORER_WEIGHT: Record<PositionGroup, number> = { GK: 0, DEF: 0.12, MID: 0.45, FWD: 1 };
+
+/** Who scored and when. Drawn on its own stream AFTER the score, so it can never change a result. */
+function goalsFor(
+  seat: AuctionPlayer,
+  count: number,
+  seed: string,
+  takenMinutes: Set<number>,
+  context: { added: readonly [number, number]; sentOff: Auction2RedCard | null; hot: ReadonlySet<string> }
+): Auction2Goal[] {
+  if (count <= 0) return [];
+  const draw = rng(`${seed}|scorers|${seat.seatId}`);
+  const squad = POSITION_GROUPS.flatMap((position) => (
+    seat.team.slots[position].map((footballer) => ({ footballer, position }))
+  ));
+  // Better players score more: every rating point above 60 adds 4% to the position's weight.
+  // A man who scored last time out is in form; a man who has been sent off scores no more.
+  const scorer = (minute: number): AuctionFootballer | null => {
+    const weights = squad.map(({ footballer, position }) => (
+      context.sentOff && footballer.id === context.sentOff.footballerId && minute >= context.sentOff.minute
+        ? 0
+        : SCORER_WEIGHT[position] * (1 + Math.max(0, ratingOf(footballer) - 60) * 0.04) * (context.hot.has(footballer.id) ? AUCTION2_DRAMA.hotScorer : 1)
+    ));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    if (total <= 0) return null;
+    let at = draw() * total;
+    for (let index = 0; index < weights.length; index++) {
+      at -= weights[index];
+      if (weights[index] > 0 && at <= 0) return squad[index].footballer;
+    }
+    for (let index = weights.length - 1; index >= 0; index--) {
+      if (weights[index] > 0) return squad[index].footballer;
+    }
+    return null;
+  };
+  // A few goals fall in added time: 45+2, 90+4.
+  const when = (): { minute: number; extra?: number } => {
+    const late = draw(), half = draw(), into = draw();
+    if (late < AUCTION2_DRAMA.stoppageGoal) {
+      const second = half < 0.7;
+      return { minute: second ? 90 : 45, extra: 1 + Math.floor(into * context.added[second ? 1 : 0]) };
+    }
+    let value = 1 + Math.floor(into * 90);
+    while (takenMinutes.has(value)) value = (value % 90) + 1;
+    takenMinutes.add(value);
+    return { minute: value };
+  };
+  return Array.from({ length: count }, () => {
+    const at = when();
+    const by = scorer(at.minute);
+    return {
+      ...at,
+      seatId: seat.seatId,
+      footballerId: by?.id ?? null,
+      scorerName: by?.name ?? '',
+    };
+  });
+}
+
+const FOULER_WEIGHT: Record<PositionGroup, number> = { GK: 0, DEF: 1, MID: 0.8, FWD: 0.3 };
+
+/** Who is sent off, if anyone. Its own stream, drawn before the score: the one event that changes a result. */
+function redCardsFor(sides: readonly AuctionPlayer[], seed: string): Auction2RedCard[] {
+  const draw = rng(`${seed}|reds`);
+  return sides.flatMap((seat) => {
+    const roll = draw(), who = draw(), when = draw();
+    if (roll >= AUCTION2_RED.chance) return [];
+    const squad = POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => ({ footballer, weight: FOULER_WEIGHT[position] })));
+    const total = squad.reduce((sum, entry) => sum + entry.weight, 0);
+    if (total <= 0) return [];
+    let at = who * total;
+    const sent = squad.find((entry) => (at -= entry.weight) <= 0) ?? squad[squad.length - 1];
+    return [{
+      seatId: seat.seatId,
+      footballerId: sent.footballer.id,
+      name: sent.footballer.name,
+      minute: AUCTION2_RED.fromMinute + Math.floor(when * (AUCTION2_RED.toMinute - AUCTION2_RED.fromMinute + 1)),
+      second: roll < AUCTION2_RED.chance * AUCTION2_RED.secondYellowShare,
+    }];
+  });
+}
+
+/** Ten men for the rest of the match: weaker going forward and at the back, by the share of the match still to play. */
+function shortHanded<T extends { att: number; def: number }>(lines: T, card: Auction2RedCard | undefined): T {
+  if (!card) return lines;
+  const cost = AUCTION2_RED.points * Math.min(1, (90 - card.minute) / (90 - AUCTION2_RED.fromMinute));
+  return { ...lines, att: lines.att - cost, def: lines.def - cost };
+}
+
+const ODDS_RUNS = 1500;
+/** The bookmaker's cut: prices are a little shorter than the true chances. */
+const ODDS_MARGIN = 1.06;
+
+/**
+ * Prices for a fixture before it is played: the same score model run many
+ * times on a separate random stream, so they say what is likely and nothing
+ * about what will actually happen.
+ */
+function oddsFor(
+  homeLines: Parameters<typeof attackPower>[0] & Parameters<typeof defencePower>[0],
+  awayLines: Parameters<typeof attackPower>[0] & Parameters<typeof defencePower>[0],
+  seed: string
+): Auction2Odds {
+  const draw = rng(`${seed}|odds`);
+  const { base, cap } = AUCTION2_MATCH_GOALS;
+  const homeEdge = attackPower(homeLines) - defencePower(awayLines);
+  const awayEdge = attackPower(awayLines) - defencePower(homeLines);
+  let home = 0, level = 0, both = 0;
+  for (let run = 0; run < ODDS_RUNS; run++) {
+    const u = 2 * draw() - 1;
+    const swing = u * u * u * SIM.swing;
+    const homeGoals = naturalGoals(expectedGoals(base, homeEdge + swing, cap), draw());
+    const awayGoals = naturalGoals(expectedGoals(base, awayEdge - swing, cap), draw());
+    if (homeGoals > awayGoals) home++;
+    else if (homeGoals === awayGoals) level++;
+    if (homeGoals > 0 && awayGoals > 0) both++;
+  }
+  // Never a certainty and never a giveaway: chances are kept between 2% and 96%.
+  const price = (hits: number) => {
+    const chance = Math.min(0.96, Math.max(0.02, hits / ODDS_RUNS));
+    return Math.max(1.01, Math.round((1 / (chance * ODDS_MARGIN)) * 100) / 100);
+  };
+  return { home: price(home), draw: price(level), away: price(ODDS_RUNS - home - level), bothScore: price(both), bothScoreNo: price(ODDS_RUNS - both) };
+}
+
+function playFixture(input: {
+  seed: string;
+  fixtureId: string;
+  stage: 'league' | 'final';
+  matchday: number;
+  home: AuctionPlayer;
+  away: AuctionPlayer;
+  strengths: ReadonlyMap<string, Auction2TeamStrength>;
+  /** Footballers who scored in their side's previous match. */
+  hot?: ReadonlySet<string>;
+  /** The return meeting of a match somebody lost: more fouls, more cards. */
+  grudge?: boolean;
+  /** Skip Monte Carlo pre-match odds (independent RNG stream; never affects match outcome). */
+  computeOdds?: boolean;
+  /** Skip play-by-play commentary/ratings (independent RNG stream; never affects match outcome). */
+  computeStory?: boolean;
+}): Auction2Fixture {
+  const { seed, fixtureId, stage, matchday, home, away } = input;
+  const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
+  const fullAway = withTactic(input.strengths.get(away.seatId)!, away.tactic, home.tactic, away.manager?.style);
+  // The prices are set before kick-off: the bookmaker does not know who will be sent off.
+  const odds = input.computeOdds === false ? undefined : oddsFor(fullHome, fullAway, `${seed}|${fixtureId}`);
+  const reds = redCardsFor([home, away], `${seed}|${fixtureId}`);
+  const homeLines = shortHanded(fullHome, reds.find((card) => card.seatId === home.seatId));
+  const awayLines = shortHanded(fullAway, reds.find((card) => card.seatId === away.seatId));
+  const stoppage = rng(`${seed}|${fixtureId}|stoppage`);
+  const added: [number, number] = [1 + Math.floor(stoppage() * 3), 2 + Math.floor(stoppage() * 5)];
+  const hot = input.hot ?? new Set<string>();
+  const draw = rng(`${seed}|${fixtureId}`);
+  // Neutral venue: "home" is only the side listed first. One luck swing per
+  // fixture, cubed so most games stay close to form and a few are upsets.
+  const u = 2 * draw() - 1;
+  const swing = u * u * u * SIM.swing;
+  const { base, cap } = AUCTION2_MATCH_GOALS;
+  const homeGoals = naturalGoals(
+    expectedGoals(base, attackPower(homeLines) - defencePower(awayLines) + swing, cap),
+    draw()
+  );
+  const awayGoals = naturalGoals(
+    expectedGoals(base, attackPower(awayLines) - defencePower(homeLines) - swing, cap),
+    draw()
+  );
+
+  const minutes = new Set<number>();
+  const goals = [
+    ...goalsFor(home, homeGoals, `${seed}|${fixtureId}`, minutes, { added, hot, sentOff: reds.find((card) => card.seatId === home.seatId) ?? null }),
+    ...goalsFor(away, awayGoals, `${seed}|${fixtureId}`, minutes, { added, hot, sentOff: reds.find((card) => card.seatId === away.seatId) ?? null }),
+  ].sort(byMinute);
+
+  let shootoutList: Auction2Fixture['shootout'];
+  let penalties: Auction2Fixture['penalties'] = null;
+  let winnerSeatId: string | null = homeGoals === awayGoals
+    ? null
+    : homeGoals > awayGoals ? home.seatId : away.seatId;
+  if (stage === 'final' && winnerSeatId === null) {
+    const [homePens, awayPens] = shootout(homeLines.gk, awayLines.gk, `${seed}|${fixtureId}`);
+    penalties = { home: homePens, away: awayPens };
+    winnerSeatId = homePens > awayPens ? home.seatId : away.seatId;
+    shootoutList = shootoutKicks({
+      seed: `${seed}|${fixtureId}`, home, away, homeGk: homeLines.gk, awayGk: awayLines.gk, score: penalties,
+    });
+  }
+
+  const result = {
+    fixtureId, stage, matchday, homeSeatId: home.seatId, awaySeatId: away.seatId, homeGoals, awayGoals, goals, winnerSeatId,
+  };
+  // Told after the result, on its own random stream: it cannot change a score.
+  if (input.computeStory === false) {
+    return {
+      ...result,
+      penalties,
+      ...(odds === undefined ? {} : { odds }),
+      ...(shootoutList && shootoutList.length > 0 ? { shootout: shootoutList } : {}),
+    };
+  }
+  const story = tellMatch({ seed, fixture: result, home, away, homeLines, awayLines, reds, heat: input.grudge ? AUCTION2_DRAMA.grudgeHeat : 1 });
+  const squadIds = new Set([home, away].flatMap((seat) => POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => footballer.id))));
+
+  return {
+    ...result,
+    goals: story.goals,
+    penalties,
+    events: story.events,
+    stats: story.stats,
+    ...(odds === undefined ? {} : { odds }),
+    // Every review and every sending-off adds a minute at the end.
+    addedTime: [added[0], Math.min(9, added[1] + story.reviews + reds.length)],
+    inForm: [...hot].filter((id) => squadIds.has(id)),
+    players: story.players,
+    manOfTheMatchId: story.manOfTheMatchId,
+    ...(shootoutList && shootoutList.length > 0 ? { shootout: shootoutList } : {}),
+  };
+}
+
+/** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
+function roundRobin(seatIds: readonly string[]): [string, string][][] {
+  const ring: (string | null)[] = seatIds.length % 2 === 0 ? [...seatIds] : [...seatIds, null];
+  const count = ring.length;
+  const matchdays: [string, string][][] = [];
+  for (let round = 0; round < count - 1; round++) {
+    const at = (index: number) => (index === 0 ? ring[0] : ring[((index - 1 + round) % (count - 1)) + 1]);
+    const games: [string, string][] = [];
+    for (let index = 0; index < count / 2; index++) {
+      const a = at(index);
+      const b = at(count - 1 - index);
+      if (a === null || b === null) continue;
+      games.push(round % 2 === 0 ? [a, b] : [b, a]);
+    }
+    matchdays.push(games);
+  }
+  return matchdays;
+}
+
+function buildTable(
+  seats: readonly AuctionPlayer[],
+  league: readonly Auction2Fixture[],
+  seed: string
+): Auction2TableRow[] {
+  const rows = new Map<string, Auction2TableRow>(seats.map((seat) => [seat.seatId, {
+    seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: 0,
+  }]));
+  const record = (seatId: string, scored: number, conceded: number) => {
+    const row = rows.get(seatId)!;
+    row.played++;
+    row.goalsFor += scored;
+    row.goalsAgainst += conceded;
+    if (scored > conceded) { row.won++; row.points += AUCTION2_POINTS.win; }
+    else if (scored === conceded) { row.drawn++; row.points += AUCTION2_POINTS.draw; }
+    else row.lost++;
+  };
+  for (const fixture of league) {
+    record(fixture.homeSeatId, fixture.homeGoals, fixture.awayGoals);
+    record(fixture.awaySeatId, fixture.awayGoals, fixture.homeGoals);
+  }
+
+  const forfeited = new Set(seats.filter((seat) => seat.forfeited).map((seat) => seat.seatId));
+  const headToHead = (a: string, b: string): number => {
+    // Over both of their meetings: wins first, then the goals scored between them.
+    let wins = 0;
+    let goals = 0;
+    for (const fixture of league) {
+      const aHome = fixture.homeSeatId === a && fixture.awaySeatId === b;
+      const bHome = fixture.homeSeatId === b && fixture.awaySeatId === a;
+      if (!aHome && !bHome) continue;
+      if (fixture.winnerSeatId === a) wins++;
+      else if (fixture.winnerSeatId === b) wins--;
+      goals += (aHome ? 1 : -1) * (fixture.homeGoals - fixture.awayGoals);
+    }
+    return wins !== 0 ? (wins > 0 ? -1 : 1) : goals !== 0 ? (goals > 0 ? -1 : 1) : 0;
+  };
+  // Last resort only: a seeded lot, so two seats level on everything are still ordered the same for every client.
+  const lot = new Map(seats.map((seat) => [seat.seatId, rng(`${seed}|lots|${seat.seatId}`)()]));
+
+  const sorted = [...rows.values()].sort((a, b) => {
+    // A manager who quit can never take a final place from one who stayed.
+    const quitA = forfeited.has(a.seatId);
+    const quitB = forfeited.has(b.seatId);
+    if (quitA !== quitB) return quitA ? 1 : -1;
+    return b.points - a.points
+      || (b.goalsFor - b.goalsAgainst) - (a.goalsFor - a.goalsAgainst)
+      || b.goalsFor - a.goalsFor
+      || headToHead(a.seatId, b.seatId)
+      || lot.get(b.seatId)! - lot.get(a.seatId)!;
+  });
+  return sorted.map((row, index) => ({ ...row, position: index + 1 }));
+}
+
+/**
+ * `kept`: league fixtures already shown on screen (the matchdays before the change window). They stand as they
+ * were played; only the matchdays after them, and the final, are played with the squads as they are now.
+ */
+export function playTournament(
+  seats: readonly AuctionPlayer[],
+  seed: string,
+  kept: readonly Auction2Fixture[] = [],
+  /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
+  calendarSeed: string = seed,
+  options?: { computeOdds?: boolean; computeStory?: boolean }
+): Auction2Tournament {
+  if (seats.length < 2) throw new Error('A tournament needs at least two squads');
+  const teams = seats.map(teamStrengthOf);
+  const strengths = new Map(teams.map((team) => [team.seatId, team]));
+  const bySeat = new Map(seats.map((seat) => [seat.seatId, seat]));
+
+  // The fixture order is drawn from the seed, so seat 1 does not always open against seat 2.
+  const order = seats.map((seat) => seat.seatId);
+  const shuffle = rng(`${calendarSeed}|calendar`);
+  for (let index = order.length - 1; index > 0; index--) {
+    const swap = Math.floor(shuffle() * (index + 1));
+    [order[index], order[swap]] = [order[swap], order[index]];
+  }
+
+  // Home and away: every pair meets twice, the second half of the calendar mirroring the first.
+  const firstHalf = roundRobin(order);
+  const calendar = [...firstHalf, ...firstHalf.map((games) => games.map(([homeId, awayId]): [string, string] => [awayId, homeId]))];
+  // Played in order: who scored last time out, and who lost the first meeting, carry into the next match.
+  const hot = new Set<string>();
+  const league: Auction2Fixture[] = [];
+  calendar.forEach((games, round) => {
+    const stood = kept.filter((fixture) => fixture.stage === 'league' && fixture.matchday === round + 1);
+    const played = stood.length === games.length ? stood : games.map(([homeId, awayId], index) => {
+      const first = league.find((fixture) => fixture.homeSeatId === awayId && fixture.awaySeatId === homeId);
+      return playFixture({
+        seed,
+        fixtureId: `league-${round + 1}-${index + 1}`,
+        stage: 'league',
+        matchday: round + 1,
+        home: bySeat.get(homeId)!,
+        away: bySeat.get(awayId)!,
+        strengths,
+        hot,
+        grudge: Boolean(first && first.winnerSeatId !== null),
+        computeOdds: options?.computeOdds,
+        computeStory: options?.computeStory,
+      });
+    });
+    // Every side plays once a round, so the round's scorers are exactly "scored last time out".
+    hot.clear();
+    for (const fixture of played) for (const goal of fixture.goals) if (goal.footballerId && !goal.ownGoal) hot.add(goal.footballerId);
+    league.push(...played);
+  });
+
+  // The lot that separates two sides level on everything is drawn from the calendar's seed: a replay must not reorder a table already shown.
+  const table = buildTable(seats, league, calendarSeed);
+  const finalists = [table[0], table[1]];
+  // Only one manager is left: the squad of someone who quit fills the other place in the final and must not win it.
+  // His side plays the final as an academy eleven, and the final is replayed until the manager who stayed has won.
+  const stayed = finalists.filter((row) => !bySeat.get(row.seatId)?.forfeited);
+  const walkover = stayed.length === 1 ? stayed[0].seatId : null;
+  const finalStrengths = new Map(strengths);
+  if (walkover) {
+    for (const row of finalists) {
+      if (row.seatId === walkover) continue;
+      const lines = AUCTION2_ACADEMY_RATING;
+      finalStrengths.set(row.seatId, { ...strengths.get(row.seatId)!, gk: lines, def: lines, mid: lines, att: lines, overall: lines });
+    }
+  }
+  const playFinal = (finalSeed: string) => playFixture({
+    seed: finalSeed,
+    fixtureId: 'final',
+    stage: 'final',
+    matchday: 0,
+    home: bySeat.get(table[0].seatId)!,
+    away: bySeat.get(table[1].seatId)!,
+    strengths: finalStrengths,
+    hot,
+    computeOdds: options?.computeOdds,
+    computeStory: options?.computeStory,
+  });
+  let final = playFinal(seed);
+  for (let replay = 1; walkover && final.winnerSeatId !== walkover && replay <= 500; replay++) {
+    final = playFinal(`${seed}|replay-${replay}`);
+  }
+
+  return {
+    seed,
+    teams,
+    league,
+    table,
+    final,
+    championSeatId: final.winnerSeatId!,
+    ...(options?.computeStory === false ? {} : { awards: awardsOf([...league, final]) }),
+  };
+}
+
+/** Champion, beaten finalist, then the rest in league order. Managers who quit always rank below those who stayed. */
+export function rankTournament(
+  seats: readonly AuctionPlayer[],
+  tournament: Auction2Tournament
+): Auction2Ranking[] {
+  const finalists = [tournament.final.homeSeatId, tournament.final.awaySeatId];
+  const runnerUp = finalists.find((seatId) => seatId !== tournament.championSeatId)!;
+  const rest = tournament.table.map((row) => row.seatId).filter((seatId) => !finalists.includes(seatId));
+  const order = [tournament.championSeatId, runnerUp, ...rest];
+  const bySeat = new Map(seats.map((seat) => [seat.seatId, seat]));
+  const stayed = order.filter((seatId) => !bySeat.get(seatId)?.forfeited);
+  const quit = order.filter((seatId) => bySeat.get(seatId)?.forfeited);
+
+  return [...stayed, ...quit].map((seatId, index) => {
+    const seat = bySeat.get(seatId)!;
+    const row = tournament.table.find((entry) => entry.seatId === seatId)!;
+    const team = tournament.teams.find((entry) => entry.seatId === seatId)!;
+    return {
+      seatId,
+      userId: seat.userId,
+      isBot: seat.isBot,
+      displayName: seat.displayName,
+      rank: index + 1,
+      leaguePosition: row.position,
+      points: row.points,
+      teamOverall: team.overall,
+      budgetRemaining: seat.budget,
+      forfeited: Boolean(seat.forfeited),
+    };
+  });
+}

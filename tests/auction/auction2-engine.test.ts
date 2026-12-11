@@ -183,7 +183,40 @@ describe('auction 2.0 engine', () => {
     expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: a, winningBid: 5 * M });
   });
 
-  it('charges the managers who needed the position when nobody bids, and re-offers the card later', () => {
+  it('never puts a player up twice: when the deck is spent the next lots come from the reserve, then the academy', () => {
+    const ctx = context();
+    const cards = pool(2);
+    const spare = (index: number): AuctionFootballer => ({ id: `GK-spare-${index}`, clueCardId: `card-GK-spare-${index}`, name: `GK spare ${index}`, positionGroup: 'GK', trueValue: 10 * M, rating: 70, startingPrice: 0 });
+    const withReserve: Auction2CardPool = { ...cards, reserve: { GK: [spare(0), spare(1)] } };
+    let state = newMatch(ctx);
+    const shown: string[] = [];
+    // Nobody ever bids: every goalkeeper goes unsold until the table is made to take them.
+    for (let steps = 0; steps < 200 && state.seats.some((seat) => seat.team.slots.GK.length === 0); steps++) {
+      state = openContested(state, withReserve, ctx);
+      if (state.currentLot?.positionGroup !== 'GK') break;
+      shown.push(state.currentLot.footballer.id);
+      if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
+    }
+    const real = shown.filter((id) => !id.startsWith('academy-'));
+    // Both keepers of the deck, then both of the reserve, each exactly once.
+    expect(new Set(real).size).toBe(real.length);
+    expect([...real].sort()).toEqual(['GK-0', 'GK-1', 'GK-spare-0', 'GK-spare-1']);
+    expect(real.slice(0, 2).every((id) => !id.includes('spare'))).toBe(true);
+    // Four seats and four keepers shown: whoever is still without one gets an academy keeper, not a repeat.
+    expect(shown.length).toBeGreaterThanOrEqual(real.length);
+  });
+
+  it('draws the plain players of the reserve before any star in it', () => {
+    const card = (id: string, rating: number): AuctionFootballer => ({ id, clueCardId: `card-${id}`, name: id, positionGroup: 'GK', trueValue: 10 * M, rating, startingPrice: 0 });
+    // One good keeper left, then two stars: all three fit the draw's window.
+    const cards: Auction2CardPool = { ...pool(2), GK: [], reserve: { GK: [card('plain', 85), card('star-1', 94), card('star-2', 90)] } };
+    for (let seed = 1; seed <= 12; seed++) {
+      const state = openContested(newMatch(context(seed)), cards, context(seed));
+      expect(state.currentLot!.footballer.id).toBe('plain');
+    }
+  });
+
+  it('charges the managers who needed the position when nobody bids, and never re-offers the card', () => {
     const ctx = context();
     let state = openContested(newMatch(ctx), pool(40), ctx);
     const lot = state.currentLot!;

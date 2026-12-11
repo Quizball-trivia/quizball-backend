@@ -250,10 +250,13 @@ export function deckQuota(size: number): Record<Auction2DeckBand, number> {
  * Deals one match's deck from its pool. The same match always gets the same
  * deck, so the pool can be rebuilt between lots. A band the pack is short of
  * at a position is made up from the band below, and only when there is
- * nothing below from the cards above.
+ * nothing below from the cards above. The cards left over are the match's
+ * reserve: a player who went unsold never comes back, so a table that keeps
+ * passing is shown new ones from there.
  */
 export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction2CardPool {
   const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  const reserve: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   for (const position of POSITION_GROUPS) {
     // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
     const cards = [...(pool[position] ?? [])]
@@ -276,8 +279,13 @@ export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction
       dealt.add(card);
     }
     deck[position] = cards.filter((card) => dealt.has(card));
+    // The rest of the pack, for a table that passes on more players than the deck allows for. Good and squad
+    // players first, in the match's own order: passing on players must not be a way to more stars.
+    const rest = cards.filter((card) => !dealt.has(card));
+    const plain = (card: AuctionFootballer) => deckBandOf(card.rating) === 'good' || deckBandOf(card.rating) === 'squad';
+    reserve[position] = [...rest.filter(plain), ...rest.filter((card) => !plain(card))];
   }
-  return { ...pool, ...deck };
+  return { ...pool, ...deck, reserve };
 }
 
 /**

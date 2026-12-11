@@ -1,3 +1,4 @@
+import { deckBandOf } from './auction2.packs.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -165,9 +166,14 @@ function buyers(state: Auction2MatchState): AuctionPlayer[] {
   return state.seats.filter((seat) => !seat.forfeited && (!isTeamComplete(seat.team) || needsManager(seat)));
 }
 
+/** How many of the reserve's next cards the draw chooses between once a line's deck is spent. */
+const RESERVE_WINDOW = 3;
+
 /**
- * Cards that can be put up for a position: unseen ones first; once those are
- * gone, the ones that went unsold come back. Sold cards never return.
+ * Cards that can be put up for a position: the ones this match has not seen.
+ * A lot that has gone, sold or not, never comes back. When the table has
+ * passed on so many players that the deck is spent, the next ones come from
+ * the rest of the pack.
  */
 function availableCards(
   state: Auction2MatchState,
@@ -178,8 +184,10 @@ function availableCards(
   const pool = cards[position] ?? [];
   const unseen = pool.filter((card) => !used.has(cardKeyOf(card)));
   if (unseen.length > 0) return unseen;
-  const unsold = new Set(state.unsoldCardIds);
-  return pool.filter((card) => unsold.has(cardKeyOf(card)));
+  const left = (cards.reserve?.[position] ?? []).filter((card) => !used.has(cardKeyOf(card)));
+  // Good and squad players until there are none: the draw must not reach past them to a star.
+  const plain = left.filter((card) => deckBandOf(card.rating) === 'good' || deckBandOf(card.rating) === 'squad');
+  return (plain.length > 0 ? plain : left).slice(0, RESERVE_WINDOW);
 }
 
 /** Stand-in for a position the category has run dry of, so a squad can always be completed. */
@@ -274,10 +282,8 @@ function openManagerLot(
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
   const used = new Set(state.usedCardIds);
-  const unsold = new Set(state.unsoldCardIds);
-  const all = cards.managers ?? [];
-  const unseen = all.filter((manager) => !used.has(managerKeyOf(manager)));
-  const options = unseen.length > 0 ? unseen : all.filter((manager) => unsold.has(managerKeyOf(manager)));
+  // A manager nobody wanted does not come back either.
+  const options = (cards.managers ?? []).filter((manager) => !used.has(managerKeyOf(manager)));
   if (options.length === 0) {
     return startTactics({ ...state, seats: state.seats.map((seat) => (seat.needsManager ? { ...seat, needsManager: false } : seat)) }, context);
   }

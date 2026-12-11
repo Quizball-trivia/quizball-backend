@@ -314,4 +314,9 @@ export interface Auction2MatchState {
 export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {
   /** Managers for the last lots; a match auctions them only when there is one for every seat. */
   managers?: readonly Auction2ManagerCard[];
+  /**
+   * For a match dealt a deck: the rest of the pack, per position, in the order this match would draw it.
+   * When the table has passed on so many players that a line's deck is spent, the next lots come from here.
+   */
+  reserve?: Partial<Record<PositionGroup, readonly AuctionFootballer[]>>;
 };

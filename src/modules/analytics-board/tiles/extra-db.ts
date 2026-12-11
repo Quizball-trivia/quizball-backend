@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
-import { type Ctx, dayStart, eligible, realIdentity, signups } from '../analytics-board.sql.js';
+import { anonIdExpr, type Ctx, dayStart, eligible, realIdentity, signups } from '../analytics-board.sql.js';
 import { orshabatobaEpisode } from '../../weekend-league/orshabatoba-history.js';
 import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
 
@@ -61,13 +61,14 @@ function range(tx: Tx, col: string, from: string, to: string) {
 }
 
 /** (anon, user_id): each anonymous browser id and the account it signed in as (posthog-js $identify). */
-function identifyLinks(tx: Tx, from: string, to: string) {
+function identifyLinks(tx: Tx, ctx: Ctx, from: string, to: string) {
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
-    SELECT DISTINCT ON (i.anon_distinct_id) i.anon_distinct_id AS anon, i.user_id
+    SELECT DISTINCT ON (${anon}) ${anon} AS anon, i.user_id
       FROM analytics.events i
      WHERE i.event = '$identify' AND ${range(tx, 'i.ts', from, to)}
-       AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL
-     ORDER BY i.anon_distinct_id, i.ts`;
+       AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+     ORDER BY ${anon}, i.ts`;
 }
 
 /**
@@ -77,7 +78,7 @@ function identifyLinks(tx: Tx, from: string, to: string) {
  */
 function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: string, real: boolean) {
   return tx`
-    WITH idl AS (${identifyLinks(tx, from, to)})
+    WITH idl AS (${identifyLinks(tx, ctx, from, to)})
     SELECT e.event, e.ts, e.host, e.props, coalesce(l.user_id, e.user_id) AS uid,
            coalesce(l.user_id::text, e.distinct_id) AS person
       FROM analytics.events e
@@ -127,7 +128,7 @@ async function funnelBy(
  */
 function memberSessions(tx: Tx, ctx: Ctx, from: string, to: string) {
   return tx`
-    WITH idl AS (${identifyLinks(tx, from, to)}),
+    WITH idl AS (${identifyLinks(tx, ctx, from, to)}),
     ev AS (
       SELECT coalesce(l.user_id, e.user_id) AS uid, e.ts FROM analytics.events e LEFT JOIN idl l ON l.anon = e.distinct_id
        WHERE ${range(tx, 'e.ts', from, to)}),
@@ -267,7 +268,7 @@ export const extraDbTiles: TileDef[] = [
       const t = georgiaToday();
       const f = tracked31();
       return tx`
-        WITH idl AS (${identifyLinks(tx, f, t)}),
+        WITH idl AS (${identifyLinks(tx, ctx, f, t)}),
         a AS (SELECT s.id FROM (${signups(tx, ctx, f, t)}) s JOIN users u ON u.id = s.id WHERE u.onboarding_complete),
         ids AS (SELECT a.id, a.id::text AS did FROM a UNION SELECT l.user_id, l.anon FROM idl l JOIN a ON a.id = l.user_id),
         ft AS (

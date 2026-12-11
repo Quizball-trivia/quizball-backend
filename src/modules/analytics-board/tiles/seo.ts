@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday, weekStart } from '../analytics-board.days.js';
-import { type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
+import { anonIdExpr, type Ctx, dayStart, realIdentity } from '../analytics-board.sql.js';
 
 /**
  * PostHog dashboards "Football Quiz — SEO Campaign (Production)" (1915701) and "SEO Daily Command Center —
@@ -220,6 +220,7 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
   const range = tx`e.event = ANY(${events}::text[])
     AND e.ts >= ${dayStart(tx, from)} AND e.ts < ${dayStart(tx, to)} + interval '1 day'`;
   const mask = join(tx, ms.map((m, i) => tx`(CASE WHEN ${cond(tx, m)} THEN ${2 ** i}::int ELSE 0 END)`), ' + ');
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
     -- Scan analytics.events once per tile, then classify only the distinct user agents in that slice.
     WITH base AS MATERIALIZED (
@@ -243,11 +244,11 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
                 FROM base b LEFT JOIN c ON c.ua = b.ua) e
     ),
     l AS (
-      SELECT DISTINCT ON (i.anon_distinct_id) i.anon_distinct_id AS anon,
+      SELECT DISTINCT ON (${anon}) ${anon} AS anon,
              i.user_id::text AS person
         FROM analytics.events i
-       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL
-       ORDER BY i.anon_distinct_id, i.ts
+       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+       ORDER BY ${anon}, i.ts
     )
     SELECT m.ts, (m.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, p.person, m.mask, m.label, m.v
       FROM m

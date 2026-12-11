@@ -133,6 +133,23 @@ describe('analytics-board caching & batch endpoint', () => {
     expect(readOnlyMock).toHaveBeenCalledTimes(1);
   });
 
+  it('previews a recent SEO result across Tbilisi midnight and prefers the current day once available', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T20:01:00Z'));
+    const id = '11459126';
+    const computedAt = '2026-12-10T19:58:00Z';
+    const result = { id, columns: [], rows: [], note: null, computedAt };
+    const put = (day: string, timestamp: string) => redisStore.set(`analytics:board:tile:v1:${day}:${id}`, JSON.stringify({
+      at: Date.parse(timestamp), day, result: { ...result, computedAt: timestamp },
+    }));
+    put('2026-12-10', computedAt);
+    const preview = () => analyticsBoardService.tilesBatch([id], { cachedOnly: true });
+    expect((await preview()).tiles[id]).toMatchObject({ computedAt, note: 'Reporting through 2026-12-10 (Tbilisi).' });
+    put('2026-12-11', new Date().toISOString());
+    expect((await preview()).tiles[id].note).toBeNull();
+    expect(readOnlyMock).not.toHaveBeenCalled();
+  });
+
   it('tilesBatch uses one Redis mGet, partitions missing ids, and supports cachedOnly', async () => {
     const day = georgiaToday();
     redisStore.set(`analytics:board:tile:v1:${day}:11916540`, JSON.stringify({

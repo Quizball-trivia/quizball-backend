@@ -60,8 +60,9 @@ export function canRaise(seat: AuctionPlayer, lot: Auction2LotState): boolean {
 
 /**
  * What a seat loses when a lot it needed goes unsold: the minimum price, taken
- * only from credits ABOVE the reserve for all its empty slots — so the penalty
- * can shrink to zero but can never cost a seat a squad place.
+ * only from credits ABOVE the reserve for all its empty slots, so it can never
+ * cost a seat a squad place. A seat that cannot pay it in full cannot pass: the
+ * lot is assigned to it instead (see the engine).
  */
 export function noBidPenaltyFor(seat: AuctionPlayer): number {
   const spare = seat.budget - reserveFor(emptySlotsOf(seat));

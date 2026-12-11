@@ -33,6 +33,7 @@ import {
   beginTournament,
   markLeftReplay,
   reviseTournament,
+  nextChangeMatchday,
   applyClockExpiry,
   applyForfeit,
   applyOut,
@@ -162,11 +163,12 @@ function emitError(socket: QuizballSocket, error: unknown): void {
   socket.emit('auction2:error', { code: 'auction2_action_failed', message: 'Auction action failed' });
 }
 
-/** The league has more than the opening matchday and the change window has not been closed yet. */
-const revisionDue = (state: Auction2MatchState): boolean => (
-  !state.tournamentRevised && new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size > AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday
+/** A team talk is still to close: the matches after it have to be played again when it does. */
+const revisionDue = (state: Auction2MatchState): boolean => nextChangeMatchday(state) !== null;
+/** When the next talk closes, after the replay started. In the harness the talks close a few milliseconds apart, all inside the replay. */
+const changeWindowEndMs = (state: Auction2MatchState): number => (
+  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday).closesMs
 );
-const changeWindowEndMs = (): number => (FAST ? 60 : auction2ChangeWindowMs().closesMs);
 
 /** What the table should be told after a transition, read off the state it produced. */
 function eventAfter(
@@ -248,7 +250,7 @@ export async function scheduleAuction2Timers(
       return;
     case 'tournament':
       // First to the end of the change window, where the rest of the league is played; then to the end of the replay.
-      await advanceAt(Date.parse(state.tournamentStartedAt ?? state.updatedAt) + (revisionDue(state) ? changeWindowEndMs() : tournamentMs(state)));
+      await advanceAt(Date.parse(state.tournamentStartedAt ?? state.updatedAt) + (revisionDue(state) ? changeWindowEndMs(state) : tournamentMs(state)));
       return;
     case 'finished':
       return;
@@ -351,7 +353,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     if (current.phase === 'tournament') {
       const startedAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt);
       if (revisionDue(current)) {
-        if (nowMs + slack < startedAt + changeWindowEndMs()) return skipAuction2({ kind: 'early' as const, state: current });
+        if (nowMs + slack < startedAt + changeWindowEndMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
         return saveAuction2(reviseTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
       }
       const dueAt = startedAt + tournamentMs(current);

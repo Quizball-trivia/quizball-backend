@@ -139,6 +139,8 @@ export interface PublicAuction2MatchState {
   tournamentStartedAt: string | null;
   /** The mid-league change window has closed: what the tournament holds now is final. */
   tournamentRevised: boolean;
+  /** How many team talks have closed: after each one the matches still to come are new. */
+  tournamentRevisions: number;
   tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE;
   rankings: PublicAuction2Ranking[] | null;
   createdAt: string;
@@ -261,8 +263,10 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
 function publicTournament(state: Auction2MatchState): Auction2Tournament | null {
   const tournament = state.tournament;
   if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
-  const cut = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday;
-  if (!tournament.league.some((fixture) => fixture.matchday > cut)) return tournament;
+  // Every talk that has closed has let one more matchday be seen.
+  const cut = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday + (state.tournamentRevisions ?? 0);
+  // The whole league has been shown and only the talk before the final is open: the table is final and so is who plays it.
+  const leagueOver = !tournament.league.some((fixture) => fixture.matchday > cut);
   const blank = (fixture: Auction2Fixture): Auction2Fixture => ({
     fixtureId: fixture.fixtureId, stage: fixture.stage, matchday: fixture.matchday,
     homeSeatId: fixture.homeSeatId, awaySeatId: fixture.awaySeatId,
@@ -275,11 +279,11 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     teams: tournament.teams,
     league: tournament.league.map((fixture) => (fixture.matchday > cut ? blank(fixture) : fixture)),
     // The rows stay (the client builds its table on them), in seat order and empty: the final standings are a result too.
-    table: state.seats.map((seat, index) => ({
+    table: leagueOver ? tournament.table : state.seats.map((seat, index) => ({
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
-    // Who reaches the final is a result too.
-    final: { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    // Who reaches the final is a result too, until the league is over.
+    final: leagueOver ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }
@@ -314,6 +318,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     tournament: publicTournament(state),
     tournamentStartedAt: state.tournamentStartedAt ?? null,
     tournamentRevised: Boolean(state.tournamentRevised),
+    tournamentRevisions: state.tournamentRevisions ?? 0,
     tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({

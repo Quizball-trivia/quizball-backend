@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { ConflictError, NotFoundError } from '../../../core/errors.js';
+import sharp from 'sharp';
+import { config } from '../../../core/config.js';
+import { BadRequestError, ConflictError, ExternalServiceError, NotFoundError } from '../../../core/errors.js';
 import { sql } from '../../../db/index.js';
 import { paginationQuerySchema } from '../../../http/schemas/shared.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
@@ -100,6 +102,39 @@ export const updateAuction2PackPlayerSchema = z.object({
     licence_url: urlSchema.nullable().default(null),
   }).nullable(),
 }).partial().refine((body) => Object.keys(body).length > 0, { message: 'Nothing to change' });
+
+/**
+ * A footballer the database does not have yet, so a card can be made of him. He starts with nothing a card
+ * needs but his line: the rating, the exact position and the picture are given in the editor afterwards.
+ */
+export const createAuction2PackPlayerSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  position_group: lineEnum,
+  nationality: z.string().trim().min(2).max(60).nullable().default(null),
+  current_club: z.string().trim().min(1).max(80).nullable().default(null),
+  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => !Number.isNaN(Date.parse(value)), { message: 'Not a date' }).nullable().default(null),
+  /** Retired: only ever a prime card. */
+  retired: z.boolean().default(false),
+  /** Set after the editor has been shown the footballers of the same name and still wants a new one. */
+  allow_same_name: z.boolean().default(false),
+});
+
+/** A picture from the editor's own computer, as base64. The server frames it like every other card picture. */
+export const uploadAuction2PlayerPhotoSchema = z.object({
+  image_base64: z.string().min(100).max(950_000).regex(/^[A-Za-z0-9+/=]+$/),
+});
+
+/** Every card picture is one square of this many pixels. */
+export const AUCTION2_PHOTO_SIZE = 512;
+
+/** One framing for every card: a square from the top of the picture, where the face is, at one size. */
+export async function frameAuction2CardPhoto(source: Buffer): Promise<Buffer> {
+  return sharp(source, { limitInputPixels: 40_000_000 })
+    .rotate()
+    .resize(AUCTION2_PHOTO_SIZE, AUCTION2_PHOTO_SIZE, { fit: 'cover', position: 'top' })
+    .webp({ quality: 84 })
+    .toBuffer();
+}
 
 interface PlayerRow {
   id: string; name: string; nationality: string | null; current_club: string | null; date_of_birth: Date | string | null;
@@ -492,6 +527,70 @@ export const auction2PacksAdminController = {
         })),
       },
     });
+  },
+
+  /** A footballer who is not in the database yet. Nothing a match can see changes until he is given a card's details and put in a pack. */
+  async createPlayer(req: Request, res: Response): Promise<void> {
+    const body = req.validated.body as z.infer<typeof createAuction2PackPlayerSchema>;
+    if (!body.allow_same_name) {
+      const same = await sql<{ id: string; name: string; position_group: string | null; current_club: string | null; date_of_birth: Date | string | null }[]>`
+        SELECT id, name, position_group, current_club, date_of_birth FROM football_players
+        WHERE lower(name) = lower(${body.name}) ORDER BY id LIMIT 5
+      `;
+      if (same.length > 0) {
+        throw new ConflictError('A footballer with this name is already in the database', {
+          same_name: same.map((row) => ({
+            id: row.id, name: row.name, position_group: row.position_group, current_club: row.current_club,
+            birth_year: row.date_of_birth ? new Date(row.date_of_birth).getUTCFullYear() : null,
+          })),
+        });
+      }
+    }
+    const [created] = await sql<{ id: string }[]>`
+      INSERT INTO football_players (name, position_group, nationality, current_club, date_of_birth, active_status, data_quality_status, source_payload)
+      VALUES (
+        ${body.name}, ${body.position_group}, ${body.nationality}, ${body.retired ? null : body.current_club}, ${body.date_of_birth},
+        ${body.retired ? 'legend' : 'unknown'}, 'pending', ${sql.json({ source: 'hq-auction', created_by: req.user?.id ?? null })}
+      )
+      RETURNING id
+    `;
+    const [saved] = await sql<PlayerRow[]>`SELECT ${playerColumns} FROM football_players fp ${playerJoins} WHERE fp.id = ${created.id}`;
+    res.status(201).json({ ...playerJson(saved), packs: [] });
+  },
+
+  /**
+   * Stores a picture for a footballer and answers with its address. It becomes his card picture only when the
+   * editor saves it with its credit (who took it, under which licence), through the footballer's own update.
+   */
+  async uploadPlayerPhoto(req: Request, res: Response): Promise<void> {
+    const { id } = req.validated.params as { id: string };
+    const { image_base64: encoded } = req.validated.body as z.infer<typeof uploadAuction2PlayerPhotoSchema>;
+    const [player] = await sql<{ id: string }[]>`SELECT id FROM football_players WHERE id = ${id}`;
+    if (!player) throw new NotFoundError('Footballer not found');
+    if (!config.SUPABASE_URL || !config.SUPABASE_SERVICE_ROLE_KEY) throw new ExternalServiceError('Picture storage is not configured');
+
+    let picture: Buffer;
+    try {
+      picture = await frameAuction2CardPhoto(Buffer.from(encoded, 'base64'));
+    } catch {
+      throw new BadRequestError('This file is not a picture that can be read');
+    }
+
+    // A new address for every upload: the old picture may be cached for a year.
+    const path = `auction2/players/${id}-${randomUUID().slice(0, 8)}.webp`;
+    const base = config.SUPABASE_URL.replace(/\/$/, '');
+    const response = await fetch(`${base}/storage/v1/object/imgs/${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.SUPABASE_SERVICE_ROLE_KEY}`,
+        apikey: config.SUPABASE_SERVICE_ROLE_KEY,
+        'Content-Type': 'image/webp',
+        'cache-control': 'max-age=31536000',
+      },
+      body: new Uint8Array(picture),
+    });
+    if (!response.ok) throw new ExternalServiceError('The picture could not be stored', { status: response.status });
+    res.status(201).json({ image_url: `${base}/storage/v1/object/public/imgs/${path}` });
   },
 
   async updatePlayer(req: Request, res: Response): Promise<void> {

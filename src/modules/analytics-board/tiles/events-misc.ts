@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
-import { dayStart, eventAccount, realIdentity, type Ctx } from '../analytics-board.sql.js';
+import { anonIdExpr, dayStart, eventAccount, realIdentity, type Ctx } from '../analytics-board.sql.js';
 
 /**
  * PostHog tiles that read client/server events, ported onto our own analytics.events (first event 2026-11-30):
@@ -11,8 +11,8 @@ import { dayStart, eventAccount, realIdentity, type Ctx } from '../analytics-boa
  * Tiles whose PostHog version filtered test accounts leave out bots, staff, partner and team accounts.
  */
 
-const TRACKING_START = '2026-11-30';
-const OWN = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const OWN = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 
 /** First day of a range, never before our tracking started: earlier days would read as zero, not as unknown. */
 const since = (day: string) => (day < TRACKING_START ? TRACKING_START : day);
@@ -23,14 +23,15 @@ const last7 = () => since(addDays(georgiaToday(), -6));
  * CTE idl: each anonymous browser id and the account it was identified as (posthog-js $identify carries the
  * anonymous id). Web user_id is only "uuid-shaped", so callers join users to know it is an account.
  */
-function identifyLinks(tx: Tx, from: string, to: string) {
+function identifyLinks(tx: Tx, ctx: Ctx, from: string, to: string) {
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
     idl AS (
-      SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon, i.user_id
+      SELECT DISTINCT ON (${anon}) ${anon} AS anon, i.user_id
         FROM analytics.events i
        WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.ts < ${dayStart(tx, to)} + interval '1 day'
-         AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'
-       ORDER BY i.props->>'$anon_distinct_id', i.ts)`;
+         AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+       ORDER BY ${anon}, i.ts)`;
 }
 
 /**
@@ -56,7 +57,7 @@ function perDay(tx: Tx, ctx: Ctx, event: string, column: string, measure: 'event
   const t = georgiaToday();
   const f = last31();
   return tx`
-    WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, [event], f, t, real)},
+    WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, [event], f, t, real)},
     d AS (
       SELECT (pe.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day,
              ${measure === 'events' ? tx`count(*)` : tx`count(DISTINCT pe.person)`} AS n
@@ -71,7 +72,7 @@ function perHour(tx: Tx, ctx: Ctx, event: string, measure: 'events' | 'persons',
   const t = georgiaToday();
   const f = last7();
   return tx`
-    WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, [event], f, t, false)},
+    WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, [event], f, t, false)},
     h AS (
       SELECT date_trunc('hour', pe.ts AT TIME ZONE 'Asia/Tbilisi') AS hour,
              ${measure === 'events' ? tx`count(*)` : tx`count(DISTINCT pe.person)`} AS n
@@ -107,7 +108,7 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last31();
       const [r] = await tx<{ s1: number; s2: number; s3: number }[]>`
-        WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, true)},
+        WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, true)},
         acct AS (
           SELECT pe.person, pe.ts AS t1, u.id AS uid, u.created_at AS t2
             FROM pe
@@ -136,7 +137,7 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last31();
       return tx`
-        WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, true)}
+        WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, true)}
         SELECT coalesce(pe.props->>'method', 'unknown') AS method, count(DISTINCT pe.person)::int AS users
           FROM pe GROUP BY 1 ORDER BY 2 DESC, 1`;
     },
@@ -150,7 +151,7 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = addDays(t, -31);
       return tx`
-        WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, false)},
+        WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, ['auth_started'], f, t, false)},
         starters AS (
           SELECT DISTINCT ON (pe.person) pe.person, pe.browser, pe.ts FROM pe
            WHERE pe.ts >= now() - interval '30 days'
@@ -177,21 +178,19 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last31();
       const [r] = await tx<{ s1: number; s2: number; s3: number }[]>`
-        WITH ${identifyLinks(tx, f, t)},
+        WITH ${identifyLinks(tx, ctx, f, t)},
         ${personEvents(tx, ctx, ['store_viewed', 'purchase_modal_opened', 'item_purchased'], f, t, true)},
-        viewed AS (SELECT pe.person, pe.ts AS t1 FROM pe WHERE pe.event = 'store_viewed'),
-        modal AS (
-          SELECT v.person, v.t1, min(pe.ts) AS t2 FROM viewed v
-            JOIN pe ON pe.person = v.person AND pe.event = 'purchase_modal_opened'
-                   AND pe.ts >= v.t1 AND pe.ts <= v.t1 + interval '1 day'
-           GROUP BY 1, 2),
-        bought AS (
-          SELECT DISTINCT m.person FROM modal m
-            JOIN pe ON pe.person = m.person AND pe.event = 'item_purchased'
-                   AND pe.ts >= m.t2 AND pe.ts <= m.t1 + interval '1 day')
-        SELECT (SELECT count(DISTINCT person) FROM viewed)::int AS s1,
-               (SELECT count(DISTINCT person) FROM modal)::int AS s2,
-               (SELECT count(*) FROM bought)::int AS s3`;
+        step2 AS (
+          SELECT pe.person, pe.event, pe.ts,
+                 min(CASE WHEN pe.event = 'purchase_modal_opened' THEN pe.ts END)
+                   OVER (PARTITION BY pe.person ORDER BY pe.ts RANGE BETWEEN CURRENT ROW AND interval '1 day' FOLLOWING) AS t2,
+                 max(CASE WHEN pe.event = 'item_purchased' THEN pe.ts END)
+                   OVER (PARTITION BY pe.person ORDER BY pe.ts RANGE BETWEEN CURRENT ROW AND interval '1 day' FOLLOWING) AS t3
+            FROM pe)
+        SELECT count(DISTINCT person) FILTER (WHERE event = 'store_viewed')::int AS s1,
+               count(DISTINCT person) FILTER (WHERE event = 'store_viewed' AND t2 IS NOT NULL)::int AS s2,
+               count(DISTINCT person) FILTER (WHERE event = 'store_viewed' AND t2 IS NOT NULL AND t3 >= t2)::int AS s3
+          FROM step2`;
       return funnelRows(['Store viewed', 'Purchase modal opened', 'Item purchased'], [r?.s1 ?? 0, r?.s2 ?? 0, r?.s3 ?? 0]);
     },
   },
@@ -209,7 +208,7 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last31();
       return tx`
-        WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['api_error'], f, t, true)},
+        WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, ['api_error'], f, t, true)},
         b AS (
           SELECT coalesce(pe.props->>'endpoint', 'unknown') AS endpoint, count(*) AS n FROM pe GROUP BY 1),
         r AS (SELECT b.*, row_number() OVER (ORDER BY b.n DESC, b.endpoint) AS rk FROM b)
@@ -267,7 +266,7 @@ export const eventsMiscTiles: TileDef[] = [
       const t = georgiaToday();
       const f = last31();
       const rows = await tx<{ day: string; key: string; n: number }[]>`
-        WITH ${identifyLinks(tx, f, t)}, ${personEvents(tx, ctx, ['partner_request_refused'], f, t, false)}
+        WITH ${identifyLinks(tx, ctx, f, t)}, ${personEvents(tx, ctx, ['partner_request_refused'], f, t, false)}
         SELECT to_char((pe.ts AT TIME ZONE 'Asia/Tbilisi')::date, 'YYYY-MM-DD') AS day,
                coalesce(pe.props->>'reason', 'unknown') AS key, count(*)::int AS n
           FROM pe WHERE true ${FREECROCO(tx)}

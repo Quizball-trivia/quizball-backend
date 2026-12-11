@@ -1,7 +1,7 @@
 import type { Tx } from '../analytics-board.db.js';
 import type { TileDef, TileRow } from '../analytics-board.types.js';
 import { addDays, georgiaToday } from '../analytics-board.days.js';
-import { type Ctx, dayStart, eligible, eventAccount, realIdentity, signups } from '../analytics-board.sql.js';
+import { anonIdExpr, type Ctx, dayStart, eligible, eventAccount, realIdentity, signups } from '../analytics-board.sql.js';
 import { orshabatobaEpisode } from '../../weekend-league/orshabatoba-history.js';
 import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
 
@@ -15,8 +15,8 @@ import { SHOW_PACK_SLUGS } from '../../weekend-league/show-packs/show-pack.js';
  * tracked events by a month of database rows.
  */
 
-const TRACKING_START = '2026-11-30';
-const OWN = 'Counted from our own tracking, which started on 30 Nov 2026.';
+const TRACKING_START = '2026-02-07';
+const OWN = 'PostHog history backfilled from 7 Feb 2026 (gap 25–30 Nov) plus our own tracking from 30 Nov 2026.';
 const LAST_31 = 'Last 30 days = today and the 30 Georgia days before it.';
 
 const since = (day: string) => (day < TRACKING_START ? TRACKING_START : day);
@@ -61,13 +61,14 @@ function range(tx: Tx, col: string, from: string, to: string) {
 }
 
 /** (anon, user_id): each anonymous browser id and the account it signed in as (posthog-js $identify). */
-function identifyLinks(tx: Tx, from: string, to: string) {
+function identifyLinks(tx: Tx, ctx: Ctx, from: string, to: string) {
+  const anon = anonIdExpr(tx, 'i', ctx);
   return tx`
-    SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon, i.user_id
+    SELECT DISTINCT ON (${anon}) ${anon} AS anon, i.user_id
       FROM analytics.events i
      WHERE i.event = '$identify' AND ${range(tx, 'i.ts', from, to)}
-       AND i.user_id IS NOT NULL AND i.props ? '$anon_distinct_id'
-     ORDER BY i.props->>'$anon_distinct_id', i.ts`;
+       AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL
+     ORDER BY ${anon}, i.ts`;
 }
 
 /**
@@ -77,7 +78,7 @@ function identifyLinks(tx: Tx, from: string, to: string) {
  */
 function personEvents(tx: Tx, ctx: Ctx, events: string[], from: string, to: string, real: boolean) {
   return tx`
-    WITH idl AS (${identifyLinks(tx, from, to)})
+    WITH idl AS (${identifyLinks(tx, ctx, from, to)})
     SELECT e.event, e.ts, e.host, e.props, coalesce(l.user_id, e.user_id) AS uid,
            coalesce(l.user_id::text, e.distinct_id) AS person
       FROM analytics.events e
@@ -127,7 +128,7 @@ async function funnelBy(
  */
 function memberSessions(tx: Tx, ctx: Ctx, from: string, to: string) {
   return tx`
-    WITH idl AS (${identifyLinks(tx, from, to)}),
+    WITH idl AS (${identifyLinks(tx, ctx, from, to)}),
     ev AS (
       SELECT coalesce(l.user_id, e.user_id) AS uid, e.ts FROM analytics.events e LEFT JOIN idl l ON l.anon = e.distinct_id
        WHERE ${range(tx, 'e.ts', from, to)}),
@@ -193,16 +194,21 @@ export const extraDbTiles: TileDef[] = [
       const t = georgiaToday();
       const f = tracked31();
       const [r] = await tx<{ s1: number; s2: number }[]>`
-        WITH pe AS MATERIALIZED (${personEvents(tx, ctx, ['friend_lobby_invite_sent', 'friend_lobby_invite_accepted'], f, t, true)}),
-        sent AS (SELECT person, uid, ts FROM pe WHERE event = 'friend_lobby_invite_sent'),
+        WITH pe AS (${personEvents(tx, ctx, ['friend_lobby_invite_sent', 'friend_lobby_invite_accepted'], f, t, true)}),
+        sent AS (
+          SELECT person, uid, ts, event,
+                 bool_or(event = 'friend_lobby_invite_accepted')
+                   OVER (PARTITION BY person ORDER BY ts RANGE BETWEEN CURRENT ROW AND interval '7 days' FOLLOWING) AS ev_ok
+            FROM pe),
         ok AS (
           SELECT DISTINCT s.person FROM sent s
-           WHERE EXISTS (SELECT 1 FROM pe a WHERE a.person = s.person AND a.event = 'friend_lobby_invite_accepted'
-                            AND a.ts >= s.ts AND a.ts <= s.ts + interval '7 days')
-              OR EXISTS (SELECT 1 FROM lobby_members lm JOIN lobbies l ON l.id = lm.lobby_id
-                          WHERE lm.user_id = s.uid AND l.mode = 'friendly' AND l.host_user_id <> s.uid
-                            AND lm.joined_at >= s.ts AND lm.joined_at <= s.ts + interval '7 days'))
-        SELECT (SELECT count(DISTINCT person) FROM sent)::int AS s1, (SELECT count(*) FROM ok)::int AS s2`;
+           WHERE s.event = 'friend_lobby_invite_sent'
+             AND (s.ev_ok
+               OR EXISTS (SELECT 1 FROM lobby_members lm JOIN lobbies l ON l.id = lm.lobby_id
+                           WHERE lm.user_id = s.uid AND l.mode = 'friendly' AND l.host_user_id <> s.uid
+                             AND lm.joined_at >= s.ts AND lm.joined_at <= s.ts + interval '7 days')))
+        SELECT (SELECT count(DISTINCT person) FROM sent WHERE event = 'friend_lobby_invite_sent')::int AS s1,
+               (SELECT count(*) FROM ok)::int AS s2`;
       return funnelRows(['Invite sent', 'Invite accepted'], [r?.s1 ?? 0, r?.s2 ?? 0]);
     },
   },
@@ -215,24 +221,37 @@ export const extraDbTiles: TileDef[] = [
       const t = georgiaToday();
       const f = tracked31();
       const [r] = await tx<{ s1: number; s2: number; s3: number; s4: number }[]>`
-        WITH pe AS MATERIALIZED (${personEvents(tx, ctx, ['matchmaking_started', 'matchmaking_human_found'], f, t, true)}),
-        st AS (SELECT person, uid, ts FROM pe WHERE event = 'matchmaking_started'),
+        WITH pe AS (${personEvents(tx, ctx, ['matchmaking_started', 'matchmaking_human_found'], f, t, true)}),
+        st AS (
+          SELECT person, uid, ts, event,
+                 min(CASE WHEN event = 'matchmaking_human_found' THEN ts END)
+                   OVER (PARTITION BY person ORDER BY ts RANGE BETWEEN CURRENT ROW AND interval '1 hour' FOLLOWING) AS hf_ts
+            FROM pe),
+        st_only AS (SELECT person, uid, ts, hf_ts FROM st WHERE event = 'matchmaking_started'),
+        combined AS (
+          SELECT uid, ts, person, hf_ts, 0 AS kind, false AS is_completed, NULL::timestamptz AS ended_at FROM st_only
+          UNION ALL
+          SELECT mp.user_id AS uid, m.started_at AS ts, NULL::text AS person, NULL::timestamptz AS hf_ts,
+                 1 AS kind, (m.status = 'completed') AS is_completed, m.ended_at
+            FROM matches m JOIN match_players mp ON mp.match_id = m.id
+           WHERE NOT m.is_dev
+             AND m.started_at >= ${dayStart(tx, f)} - interval '5 minutes'
+             AND m.started_at < ${dayStart(tx, t)} + interval '1 day' + interval '1 hour'),
+        w AS (
+          SELECT person, hf_ts, ts, kind,
+                 bool_or(kind = 1)
+                   OVER (PARTITION BY uid ORDER BY ts RANGE BETWEEN interval '5 minutes' PRECEDING AND interval '1 hour' FOLLOWING) AS has_match,
+                 min(CASE WHEN kind = 1 AND is_completed THEN ended_at END)
+                   OVER (PARTITION BY uid ORDER BY ts RANGE BETWEEN interval '5 minutes' PRECEDING AND interval '1 hour' FOLLOWING) AS min_done_end
+            FROM combined),
         r AS (
-          SELECT st.person,
-                 max(CASE WHEN hf.ts IS NULL THEN 1 WHEN m.id IS NULL THEN 2 WHEN NOT m.done THEN 3 ELSE 4 END) AS reached
-            FROM st
-            LEFT JOIN LATERAL (
-              SELECT min(h.ts) AS ts FROM pe h
-               WHERE h.person = st.person AND h.event = 'matchmaking_human_found'
-                 AND h.ts >= st.ts AND h.ts <= st.ts + interval '1 hour') hf ON true
-            -- Browser clocks drift, so the match may be stamped a little before the browser's search started.
-            LEFT JOIN LATERAL (
-              SELECT m.id, (m.status = 'completed' AND m.ended_at <= st.ts + interval '1 hour') AS done
-                FROM match_players mp JOIN matches m ON m.id = mp.match_id AND NOT m.is_dev
-               WHERE hf.ts IS NOT NULL AND mp.user_id = st.uid
-                 AND m.started_at >= st.ts - interval '5 minutes' AND m.started_at <= st.ts + interval '1 hour'
-               ORDER BY done DESC, m.started_at LIMIT 1) m ON true
-           GROUP BY st.person)
+          SELECT person,
+                 max(CASE WHEN hf_ts IS NULL THEN 1
+                          WHEN NOT coalesce(has_match, false) THEN 2
+                          WHEN min_done_end IS NULL OR min_done_end > ts + interval '1 hour' THEN 3
+                          ELSE 4 END) AS reached
+            FROM w WHERE kind = 0
+           GROUP BY person)
         SELECT count(*)::int AS s1, count(*) FILTER (WHERE reached >= 2)::int AS s2,
                count(*) FILTER (WHERE reached >= 3)::int AS s3, count(*) FILTER (WHERE reached >= 4)::int AS s4
           FROM r`;
@@ -249,7 +268,7 @@ export const extraDbTiles: TileDef[] = [
       const t = georgiaToday();
       const f = tracked31();
       return tx`
-        WITH idl AS (${identifyLinks(tx, f, t)}),
+        WITH idl AS (${identifyLinks(tx, ctx, f, t)}),
         a AS (SELECT s.id FROM (${signups(tx, ctx, f, t)}) s JOIN users u ON u.id = s.id WHERE u.onboarding_complete),
         ids AS (SELECT a.id, a.id::text AS did FROM a UNION SELECT l.user_id, l.anon FROM idl l JOIN a ON a.id = l.user_id),
         ft AS (

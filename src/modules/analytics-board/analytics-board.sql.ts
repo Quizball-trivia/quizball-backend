@@ -2,7 +2,27 @@ import type { Tx } from './analytics-board.db.js';
 
 /** Shared building blocks. Days are Georgia (Asia/Tbilisi) calendar days; ranges are inclusive day ranges. */
 
-export interface Ctx { internal: string[] }
+export interface Ctx { internal: string[]; hasAnonCol?: boolean }
+
+/**
+ * Whether analytics.events already has the dedicated anon_distinct_id column (migration 20261210200000).
+ * Falls back cleanly to props->>'$anon_distinct_id' during rolling deploys or minimal test schemas.
+ */
+export async function hasAnonDistinctIdColumn(tx: Tx): Promise<boolean> {
+  const [row] = await tx<{ ok: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_attribute
+       WHERE attrelid = to_regclass('analytics.events')
+         AND attname = 'anon_distinct_id'
+         AND NOT attisdropped
+    ) AS ok`;
+  return Boolean(row?.ok);
+}
+
+/** SQL expression for $identify's anonymous browser id, using the indexed column when available. */
+export function anonIdExpr(tx: Tx, alias: string, ctx: Ctx) {
+  return ctx.hasAnonCol ? tx.unsafe(`${alias}.anon_distinct_id`) : tx.unsafe(`(${alias}.props->>'$anon_distinct_id')`);
+}
 
 export const TODAY = `(now() AT TIME ZONE 'Asia/Tbilisi')::date`;
 

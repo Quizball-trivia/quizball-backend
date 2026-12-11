@@ -178,17 +178,6 @@ describe('auction 2.0: whole auctions at a table of random managers', () => {
     }
   });
 
-  it('never signs a player to a manager who passed on him while another who needed him had not', () => {
-    for (const { settled, passed, seed } of results) {
-      for (const lot of settled) {
-        if (lot.resolution !== 'assigned' || !lot.winnerSeatId) continue;
-        const out = passed.get(lot.lotId) ?? new Set<string>();
-        if (!out.has(lot.winnerSeatId)) continue;
-        expect(lot.eligibleSeatIds.every((seatId) => out.has(seatId)), `table ${seed} ${lot.lotId}`).toBe(true);
-      }
-    }
-  });
-
   it('leaves a manager who never bids with all the money a silent manager can keep', () => {
     // Four managers who never touch the screen: eleven players each at the minimum, plus penalties that stop at the reserve.
     const silent = results.filter(({ temperaments }) => temperaments.every((entry) => entry === 'absent' || entry === 'passer'));

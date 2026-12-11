@@ -295,6 +295,11 @@ export interface Auction2MatchState {
   unsoldCardIds: string[];
   /** No-bid lots in a row; reset by any sale. */
   consecutiveUnsold: number;
+  /**
+   * Seats that can no longer pay the no-bid penalty, in the order they got there. A lot nobody bids for goes
+   * to the first of them who needs it.
+   */
+  cannotPassOrder?: string[];
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;

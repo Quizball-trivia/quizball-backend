@@ -5,7 +5,6 @@ import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction
 import type { AuctionEngineContext } from '../../src/modules/auction/auction-context.js';
 import {
   AUCTION2_BID_STEP,
-  AUCTION2_MAX_CONSECUTIVE_UNSOLD,
   AUCTION2_MIN_PLAYER_COST,
   AUCTION2_SEAT_COUNT,
   AUCTION2_SQUAD_SIZE,
@@ -239,82 +238,119 @@ describe('auction 2.0 engine', () => {
     expect(noBidPenaltyFor({ ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) })).toBe(0);
   });
 
-  it('does not hand a player to anyone because a few lots in a row went unbid', () => {
-    // Reported by the owner: players were being bought for managers who had not bid.
-    // Only a table that has stopped playing altogether is ever helped along.
-    expect(AUCTION2_MAX_CONSECUTIVE_UNSOLD).toBeGreaterThanOrEqual(12);
+  it('lets the table pass on players for as long as every manager who needs one can pay for it', () => {
+    // The owner's rule: two managers still short of a midfielder may skip bad players again and again.
+    // Nothing is bought for anyone; each pass costs each of them the penalty.
     const ctx = context();
-    const cards = pool(40);
+    const cards = pool(120);
     let state = newMatch(ctx);
-    for (let pass = 0; pass < 8; pass++) {
+    for (let pass = 0; pass < 40; pass++) {
+      const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
       state = applyClockExpiry(openContested(state, cards, ctx), ctx);
-      expect(state.currentLot!.resolution).toBe('unsold');
-      expect(state.currentLot!.winnerSeatId).toBeNull();
+      expect(state.currentLot).toMatchObject({ resolution: 'unsold', winnerSeatId: null });
+      for (const seat of state.seats) expect(before.get(seat.seatId)! - seat.budget).toBe(AUCTION2_MIN_PLAYER_COST);
     }
     for (const seat of state.seats) expect(getFilledCount(seat.team)).toBe(0);
   });
 
-  it('assigns a lot instead of passing it again once the table has gone silent too long', () => {
+  it('gives the player to the manager who can no longer pay to pass, and to nobody before that', () => {
     const ctx = context();
-    const cards = pool(40);
+    const cards = pool(120);
     let state = newMatch(ctx);
-    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) {
+    const [poor] = state.seats.map((seat) => seat.seatId);
+    // One manager has two passes left in him; the others have plenty.
+    const spare = 2 * AUCTION2_MIN_PLAYER_COST + M;
+    state = { ...state, seats: state.seats.map((seat) => (seat.seatId === poor ? { ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) + spare } : seat)) };
+    for (let pass = 0; pass < 2; pass++) {
       state = applyClockExpiry(openContested(state, cards, ctx), ctx);
       expect(state.currentLot!.resolution).toBe('unsold');
     }
+    // He has 1M above his reserve: not enough for a third pass.
+    const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
     state = applyClockExpiry(openContested(state, cards, ctx), ctx);
-    // Whoever he is: the minimum price, the money already set aside for that slot.
-    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST });
-    expect(state.currentLot!.winnerSeatId).not.toBeNull();
-    expect(state.consecutiveUnsold).toBe(0);
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winnerSeatId: poor, winningBid: AUCTION2_MIN_PLAYER_COST, penalties: [] });
+    // The minimum price for him, nothing for the others: nobody passed, so nobody pays a penalty.
+    for (const seat of state.seats) expect(before.get(seat.seatId)! - seat.budget).toBe(seat.seatId === poor ? AUCTION2_MIN_PLAYER_COST : 0);
+    expect(state.seats.find((seat) => seat.seatId === poor)!.team.slots.GK).toHaveLength(1);
+    // He has his keeper now; the other three go on passing.
+    state = applyClockExpiry(openContested(state, cards, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('unsold');
+    expect(state.currentLot!.eligibleSeatIds).not.toContain(poor);
+  });
+
+  it('gives him the player even when he pressed out: he has nothing left to pass with', () => {
+    const ctx = context();
+    const cards = pool(120);
+    let state = newMatch(ctx);
+    const [poor] = state.seats.map((seat) => seat.seatId);
+    state = { ...state, seats: state.seats.map((seat) => (seat.seatId === poor ? { ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) } : seat)) };
+    state = openContested(state, cards, ctx);
+    state = applyClockExpiry(applyOut(state, poor, ctx), ctx);
+    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winnerSeatId: poor, winningBid: AUCTION2_MIN_PLAYER_COST });
   });
 
   it('never charges a manager who did not bid more than the minimum, however good the player', () => {
-    // Reported by players: "I pressed nothing and it went all in for me." A silent table used to be
-    // signed a star at his list price, capped only by everything the manager had.
+    // Reported by players: "I pressed nothing and it went all in for me."
     const star = (position: PositionGroup, index: number): AuctionFootballer => ({
       id: `${position}-${index}`, clueCardId: `card-${position}-${index}`, name: `${position} ${index}`,
       positionGroup: position, trueValue: 0, rating: 97, startingPrice: 0,
     });
     const stars: Auction2CardPool = Object.fromEntries((['GK', 'DEF', 'MID', 'FWD'] as const).map((position) => (
-      [position, Array.from({ length: 40 }, (_, index) => star(position, index))]
+      [position, Array.from({ length: 200 }, (_, index) => star(position, index))]
     )));
     const ctx = context();
     let state = newMatch(ctx);
-    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, stars, ctx), ctx);
-    const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
-    state = applyClockExpiry(openContested(state, stars, ctx), ctx);
-    expect(state.currentLot!.resolution).toBe('assigned');
-    for (const seat of state.seats) {
-      expect(before.get(seat.seatId)! - seat.budget).toBe(seat.seatId === state.currentLot!.winnerSeatId ? AUCTION2_MIN_PLAYER_COST : 0);
+    // A table that never bids: it passes until the money above the reserve is gone, then every squad is filled at the minimum.
+    for (let steps = 0; steps < 2000 && state.phase !== 'tactics' && state.phase !== 'tournament'; steps++) {
+      const before = new Map(state.seats.map((seat) => [seat.seatId, seat.budget]));
+      state = openNextLotOrFinish(state, stars, ctx);
+      if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
+      for (const seat of state.seats) expect(before.get(seat.seatId)! - seat.budget).toBeLessThanOrEqual(AUCTION2_MIN_PLAYER_COST);
+      assertInvariants(state);
     }
+    expect(['tactics', 'tournament']).toContain(state.phase);
+    for (const seat of state.seats) expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
   });
 
-  it('does not sign a player to the manager who passed on him while another manager has not', () => {
-    // Reported by players: "I pressed Pass and it bid for me."
+  it('sends a manager served as the last one needing a position to the back of the queue too', () => {
     const ctx = context();
-    const cards = pool(40);
+    const cards = pool(120);
     let state = newMatch(ctx);
-    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
-    state = openContested(state, cards, ctx);
-    // Before anyone passes, the lot would go to the first seat (all level: fewest players, most money).
-    const wouldGet = applyClockExpiry(state, ctx).currentLot!.winnerSeatId!;
-    state = applyClockExpiry(applyOut(state, wouldGet, ctx), ctx);
-    expect(state.currentLot!.resolution).toBe('assigned');
-    expect(state.currentLot!.winnerSeatId).not.toBe(wouldGet);
-    expect(state.seats.find((seat) => seat.seatId === wouldGet)!.team.slots.GK).toHaveLength(0);
+    const ids = state.seats.map((seat) => seat.seatId);
+    // Nobody can pay to pass, and nobody bids: the keepers go round the table once.
+    state = { ...state, cannotPassOrder: [...ids], seats: state.seats.map((seat) => ({ ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) })) };
+    const winners: string[] = [];
+    for (let steps = 0; steps < 20 && winners.length < 5; steps++) {
+      state = openNextLotOrFinish(state, cards, ctx);
+      if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
+      if (state.currentLot?.winnerSeatId) winners.push(state.currentLot.winnerSeatId);
+    }
+    // Four keepers in queue order (the fourth as the last manager needing one), then the first defender to the first manager again.
+    expect(winners).toEqual([...ids, ids[0]]);
   });
 
-  it('signs a player nobody wanted to one of them for the minimum once every manager has passed', () => {
+  it('serves the managers who cannot pay to pass in the order they ran out of money', () => {
     const ctx = context();
-    const cards = pool(40);
+    const cards = pool(120);
     let state = newMatch(ctx);
-    for (let pass = 0; pass < AUCTION2_MAX_CONSECUTIVE_UNSOLD; pass++) state = applyClockExpiry(openContested(state, cards, ctx), ctx);
-    state = openContested(state, cards, ctx);
-    for (const seatId of state.currentLot!.eligibleSeatIds) {
-      if (state.phase === 'bidding') state = applyOut(state, seatId, ctx);
-    }
-    expect(state.currentLot).toMatchObject({ resolution: 'assigned', winningBid: AUCTION2_MIN_PLAYER_COST, bids: [] });
+    const [a, b, c] = state.seats.map((seat) => seat.seatId);
+    const budget = (passes: number) => reserveFor(AUCTION2_SQUAD_SIZE) + passes * AUCTION2_MIN_PLAYER_COST;
+    // c can pay for one pass, b for two, a for three: c runs out first, then b, then a.
+    state = { ...state, seats: state.seats.map((seat) => (seat.seatId === a ? { ...seat, budget: budget(3) } : seat.seatId === b ? { ...seat, budget: budget(2) } : seat.seatId === c ? { ...seat, budget: budget(1) } : seat)) };
+    const next = () => { state = applyClockExpiry(openContested(state, cards, ctx), ctx); return state.currentLot!; };
+    expect(next().resolution).toBe('unsold');
+    expect(state.cannotPassOrder).toEqual([c]);
+    // c has his keeper; nobody else is out of money yet.
+    expect(next()).toMatchObject({ resolution: 'assigned', winnerSeatId: c });
+    expect(next().resolution).toBe('unsold');
+    expect(state.cannotPassOrder).toEqual([c, b]);
+    expect(next()).toMatchObject({ resolution: 'assigned', winnerSeatId: b });
+    expect(next().resolution).toBe('unsold');
+    expect(state.cannotPassOrder).toEqual([c, b, a]);
+    expect(next()).toMatchObject({ resolution: 'assigned', winnerSeatId: a });
+    // The defenders: all three are out of money for a pass, and they are served in the same order, c first.
+    const defenders = [next(), next(), next()].filter((lot) => lot.positionGroup === 'DEF' && lot.resolution === 'assigned');
+    expect(defenders.map((lot) => lot.winnerSeatId).slice(0, 3)).toEqual([c, b, a].slice(0, defenders.length));
   });
 
   it('hands the player to the only manager who still needs the position, for the minimum price', () => {

@@ -77,6 +77,10 @@ const configSchema = z.object({
   // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
   ANALYTICS_EVENTS_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Background sweep that recomputes CMS/HQ Analytics caches every 8 min. Off unless 'true'/'1': on prod it kept
+  // heavy analytics.events scans running back to back and starved gameplay of CPU (2026-12-11).
+  ANALYTICS_BOARD_WARMER_ENABLED: z.string().optional()
+    .transform((value) => ['true', '1'].includes((value ?? '').trim().toLowerCase())),
   // Shared secret of the web relay (x-qb-relay-secret on POST /api/v1/e). Unset = the relay answers 404.
   ANALYTICS_RELAY_SECRET: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
   // Per-process budget. Aggregate this across all application replicas and

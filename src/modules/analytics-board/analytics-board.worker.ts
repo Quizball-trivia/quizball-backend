@@ -95,7 +95,8 @@ function tick(): void {
 }
 
 export function startAnalyticsBoardWarmer(): void {
-  if (timer || (config.NODE_ENV !== 'prod' && config.NODE_ENV !== 'staging')) return;
+  if (timer || !config.ANALYTICS_BOARD_WARMER_ENABLED) return;
+  if (config.NODE_ENV !== 'prod' && config.NODE_ENV !== 'staging') return;
   stopped = false;
   firstTick = setTimeout(tick, FIRST_TICK_MS);
   firstTick.unref();

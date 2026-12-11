@@ -238,11 +238,11 @@ function tracked(tx: Tx, ctx: Ctx, from: string, to: string, ms: readonly Match[
                WHERE ${range}) e
     ),
     l AS (
-      SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon,
-             coalesce(i.user_id::text, i.distinct_id) AS person
+      SELECT DISTINCT ON (i.anon_distinct_id) i.anon_distinct_id AS anon,
+             i.user_id::text AS person
         FROM analytics.events i
-       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.props->>'$anon_distinct_id' IS NOT NULL
-       ORDER BY i.props->>'$anon_distinct_id', i.ts
+       WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL
+       ORDER BY i.anon_distinct_id, i.ts
     )
     SELECT m.ts, (m.ts AT TIME ZONE 'Asia/Tbilisi')::date AS day, p.person, m.mask, m.label, m.v
       FROM m

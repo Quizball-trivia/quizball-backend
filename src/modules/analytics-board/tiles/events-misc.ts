@@ -26,11 +26,11 @@ const last7 = () => since(addDays(georgiaToday(), -6));
 function identifyLinks(tx: Tx, from: string, to: string) {
   return tx`
     idl AS (
-      SELECT DISTINCT ON (i.props->>'$anon_distinct_id') i.props->>'$anon_distinct_id' AS anon, i.user_id
+      SELECT DISTINCT ON (i.anon_distinct_id) i.anon_distinct_id AS anon, i.user_id
         FROM analytics.events i
        WHERE i.event = '$identify' AND i.ts >= ${dayStart(tx, from)} AND i.ts < ${dayStart(tx, to)} + interval '1 day'
-         AND i.user_id IS NOT NULL AND (i.props->>'$anon_distinct_id') IS NOT NULL
-       ORDER BY i.props->>'$anon_distinct_id', i.ts)`;
+         AND i.user_id IS NOT NULL AND i.anon_distinct_id IS NOT NULL
+       ORDER BY i.anon_distinct_id, i.ts)`;
 }
 
 /**
@@ -179,19 +179,17 @@ export const eventsMiscTiles: TileDef[] = [
       const [r] = await tx<{ s1: number; s2: number; s3: number }[]>`
         WITH ${identifyLinks(tx, f, t)},
         ${personEvents(tx, ctx, ['store_viewed', 'purchase_modal_opened', 'item_purchased'], f, t, true)},
-        viewed AS (SELECT pe.person, pe.ts AS t1 FROM pe WHERE pe.event = 'store_viewed'),
-        modal AS (
-          SELECT v.person, v.t1, min(pe.ts) AS t2 FROM viewed v
-            JOIN pe ON pe.person = v.person AND pe.event = 'purchase_modal_opened'
-                   AND pe.ts >= v.t1 AND pe.ts <= v.t1 + interval '1 day'
-           GROUP BY 1, 2),
-        bought AS (
-          SELECT DISTINCT m.person FROM modal m
-            JOIN pe ON pe.person = m.person AND pe.event = 'item_purchased'
-                   AND pe.ts >= m.t2 AND pe.ts <= m.t1 + interval '1 day')
-        SELECT (SELECT count(DISTINCT person) FROM viewed)::int AS s1,
-               (SELECT count(DISTINCT person) FROM modal)::int AS s2,
-               (SELECT count(*) FROM bought)::int AS s3`;
+        step2 AS (
+          SELECT pe.person, pe.event, pe.ts,
+                 min(CASE WHEN pe.event = 'purchase_modal_opened' THEN pe.ts END)
+                   OVER (PARTITION BY pe.person ORDER BY pe.ts RANGE BETWEEN CURRENT ROW AND interval '1 day' FOLLOWING) AS t2,
+                 max(CASE WHEN pe.event = 'item_purchased' THEN pe.ts END)
+                   OVER (PARTITION BY pe.person ORDER BY pe.ts RANGE BETWEEN CURRENT ROW AND interval '1 day' FOLLOWING) AS t3
+            FROM pe)
+        SELECT count(DISTINCT person) FILTER (WHERE event = 'store_viewed')::int AS s1,
+               count(DISTINCT person) FILTER (WHERE event = 'store_viewed' AND t2 IS NOT NULL)::int AS s2,
+               count(DISTINCT person) FILTER (WHERE event = 'store_viewed' AND t2 IS NOT NULL AND t3 >= t2)::int AS s3
+          FROM step2`;
       return funnelRows(['Store viewed', 'Purchase modal opened', 'Item purchased'], [r?.s1 ?? 0, r?.s2 ?? 0, r?.s3 ?? 0]);
     },
   },

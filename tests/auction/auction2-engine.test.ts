@@ -312,6 +312,23 @@ describe('auction 2.0 engine', () => {
     for (const seat of state.seats) expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
   });
 
+  it('sends a manager served as the last one needing a position to the back of the queue too', () => {
+    const ctx = context();
+    const cards = pool(120);
+    let state = newMatch(ctx);
+    const ids = state.seats.map((seat) => seat.seatId);
+    // Nobody can pay to pass, and nobody bids: the keepers go round the table once.
+    state = { ...state, cannotPassOrder: [...ids], seats: state.seats.map((seat) => ({ ...seat, budget: reserveFor(AUCTION2_SQUAD_SIZE) })) };
+    const winners: string[] = [];
+    for (let steps = 0; steps < 20 && winners.length < 5; steps++) {
+      state = openNextLotOrFinish(state, cards, ctx);
+      if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
+      if (state.currentLot?.winnerSeatId) winners.push(state.currentLot.winnerSeatId);
+    }
+    // Four keepers in queue order (the fourth as the last manager needing one), then the first defender to the first manager again.
+    expect(winners).toEqual([...ids, ids[0]]);
+  });
+
   it('serves the managers who cannot pay to pass in the order they ran out of money', () => {
     const ctx = context();
     const cards = pool(120);

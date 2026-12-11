@@ -631,11 +631,9 @@ function settleWithoutBid(
   if (cannotPass.length > 0) {
     const order = state.cannotPassOrder ?? [];
     const first = order.map((seatId) => cannotPass.find((seat) => seat.seatId === seatId)).find(Boolean);
-    const served = (first ?? neediest(cannotPass)).seatId;
-    const settled = settle(state, lot, { resolution: 'assigned', winnerSeatId: served, price: AUCTION2_MIN_PLAYER_COST }, context);
-    // Served, he goes to the back of the queue: the next player nobody bids for is the next manager's.
-    const queue = settled.cannotPassOrder ?? [];
-    return { ...settled, cannotPassOrder: [...queue.filter((seatId) => seatId !== served), served] };
+    return settle(state, lot, {
+      resolution: 'assigned', winnerSeatId: (first ?? neediest(cannotPass)).seatId, price: AUCTION2_MIN_PLAYER_COST,
+    }, context);
   }
   return settle(state, lot, { resolution: 'unsold', winnerSeatId: null, price: 0 }, context, needers);
 }
@@ -676,11 +674,17 @@ function settle(
     return penalty ? { ...seat, budget: seat.budget - penalty } : seat;
   });
 
-  // Whoever this lot left unable to pay for another pass joins the queue behind those already in it.
-  const queued = state.cannotPassOrder ?? [];
+  // The queue of managers who cannot pay for another pass. A manager given a player without a bid, by
+  // whichever rule, has been served and goes to the back. One who can pay again (an academy player cost
+  // him nothing and freed his reserve) leaves it, and would rejoin at the back. Whoever this lot left
+  // unable to pay joins behind those already waiting.
+  const broke = new Set(seats.filter((seat) => noBidPenaltyFor(seat) < AUCTION2_MIN_PLAYER_COST).map((seat) => seat.seatId));
+  const served = outcome.resolution === 'assigned' ? outcome.winnerSeatId : null;
+  const waiting = (state.cannotPassOrder ?? []).filter((seatId) => broke.has(seatId) && seatId !== served);
   const cannotPassOrder = [
-    ...queued,
-    ...seats.filter((seat) => !queued.includes(seat.seatId) && noBidPenaltyFor(seat) < AUCTION2_MIN_PLAYER_COST).map((seat) => seat.seatId),
+    ...waiting,
+    ...seats.filter((seat) => broke.has(seat.seatId) && !waiting.includes(seat.seatId) && seat.seatId !== served).map((seat) => seat.seatId),
+    ...(served && broke.has(served) ? [served] : []),
   ];
 
   return touch({

@@ -59,6 +59,8 @@ async function main() {
       await tx`SET LOCAL lock_timeout='200ms'`;
       data = await project(tx, ctx);
       if (verify) {
+        // Only the one-off comparison runs the old board SQL.
+        await tx`SET LOCAL jit=off`;
         expected = await reference(tx, ctx, snapshotIds);
       }
     });

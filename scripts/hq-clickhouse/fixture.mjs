@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
+import { snapshotIds } from '../../src/modules/analytics-board/analytics-board.snapshot-ids.ts';
 import { compute } from './compute.mjs';
 import { project, reference } from './source.mjs';
 import { addDays, georgiaToday } from '../../src/modules/analytics-board/analytics-board.days.ts';
 
+const SystemDate = globalThis.Date;
 const socket = process.env.HQ_FIXTURE_SOCKET;
 assert.match(socket, /^\/private\/tmp\/hq-test\.[a-zA-Z0-9]+$/);
 const db = postgres({ path: socket + '/.s.PGSQL.55765', username: 'postgres', database: 'postgres', max: 1 });
@@ -14,9 +16,15 @@ try {
     await tx.unsafe(`
       CREATE SCHEMA analytics;
       CREATE TABLE users(id uuid PRIMARY KEY, is_ai boolean DEFAULT false,is_seed boolean DEFAULT false,
-        partner_slug text,role text,email text);
+        partner_slug text,role text,email text, is_guest boolean DEFAULT false,
+        onboarding_complete boolean DEFAULT true, created_at timestamptz DEFAULT now());
+      CREATE TABLE store_purchases(user_id uuid,status text,currency text,created_at timestamptz);
+      CREATE TABLE lobby_members(user_id uuid,lobby_id int,joined_at timestamptz);
+      CREATE TABLE lobbies(id int,host_user_id uuid,mode text);
+      CREATE TABLE matches(id int, status text, is_dev boolean,started_at timestamptz,ended_at timestamptz);
+      CREATE TABLE match_players(user_id uuid, match_id int);
       CREATE TABLE analytics.events(ts timestamptz,event text,distinct_id text,user_id uuid,anon_distinct_id text,
-        props jsonb,host text,country text,path text,referring_domain text);
+        source text, session_id text,browser text,props jsonb,host text,country text,path text,referring_domain text);
       CREATE FUNCTION analytics.seo_traffic_category_v1(text) RETURNS text AS $$
         SELECT coalesce($1,'regular')
       $$ LANGUAGE sql;
@@ -27,13 +35,28 @@ try {
     const member = randomUUID(),
       staff = randomUUID();
     await tx`INSERT INTO users(id,email) VALUES (${member},'member@example.org'),(${staff},'staff@example.org')`;
-    const day = (n, h = '09:00:00') => addDays(georgiaToday(), n) + 'T' + h + '+04:00';
+    // PostgreSQL now() is constant for this transaction. Keep the reference
+    // tiles' implicit georgiaToday() calls on that day even across midnight.
+    const [{ now }] = await tx`SELECT now() AS now`;
+    const today = georgiaToday(now);
+    // Node 20.10 cannot mock Date with node:test. Pin only zero-argument
+    // construction in this standalone fixture, leaving elapsed-time clocks live.
+    globalThis.Date = new Proxy(SystemDate, {
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, args.length ? args : [now.getTime()], newTarget);
+      },
+    });
+    assert.equal(new Date().getTime(), now.getTime());
+    const day = (n, h = '09:00:00') => addDays(today, n) + 'T' + h + '+04:00';
     const rows = [];
     function add(event, ts, distinct_id = 'guest', properties = {}, extra = {}) {
       rows.push({
         ts,
         event,
         distinct_id,
+        source: 'web',
+        session_id: null,
+        browser: 'Safari',
         user_id: null,
         anon_distinct_id: null,
         host: 'quizball.io',
@@ -79,6 +102,7 @@ try {
     }
     add('account_created', day(-4), 'no-slug', { source: 'campaign_quiz', campaign_conversion_id: 'set' });
     const props = {
+      method: 'google',
       quiz_type: 'campaign',
       quiz_slug: 'quiz0',
       source: 'campaign_quiz',
@@ -106,18 +130,75 @@ try {
       });
     add('$web_vitals', day(0), 'v', { $web_vitals_LCP_value: 'invalid' }, { path: '/ka' });
     add('api_error', day(0), 'p', { status: '503', endpoint: '/example' });
+    await tx`INSERT INTO matches VALUES (1,'completed',false,now(),now()+interval '10 minutes')`;
+    await tx`INSERT INTO match_players VALUES (${member},1)`;
+    await tx`INSERT INTO store_purchases VALUES
+      (${member},'completed','coins',${day(-2, '11:00:00')}),
+      (${member},'completed','coins',${day(-2, '23:59:59')}),
+      (${member},'completed','coins',${day(-1, '00:00:01')})`;
+    await tx`INSERT INTO lobby_members VALUES (${member},1,now())`;
+    await tx`INSERT INTO lobbies VALUES (1,${staff},'friendly')`;
+    add('friend_lobby_invite_sent', day(-1), 'guest');
+    add('friend_lobby_invite_sent', day(-2), 'other');
+    add('friend_lobby_invite_accepted', day(-1), 'other');
+    add('purchase_cancelled', day(-1), 'guest');
+    add('matchmaking_started', now.toISOString(), 'guest');
+    add('matchmaking_human_found', now.toISOString(), 'guest');
+    const ai = randomUUID();
+    await tx`INSERT INTO users(id,is_ai) VALUES (${ai},true)`;
+    for (let i = 0; i < 7; i++) add('auth_started', day(-1), 'browser' + i);
+    for (const player of ['team', 'guest', ai, ai.toUpperCase()]) {
+      add('mobile_verification_failed', day(-1), player);
+      add('ranked_queue_join_ignored', day(-2), player, { reason: 'existing_session' });
+      add('socket_reconnected', day(-1), player);
+    }
+    for (const kind of ['store_viewed', 'purchase_modal_opened', 'item_purchased']) add(kind, day(-2), 'shop');
+    add('store_viewed', day(-2), 'timeout');
+    add('purchase_modal_opened', day(-1, '09:00:00.000001'), 'timeout');
+    for (let i = 0; i < 17; i++) add('api_error', day(-1), 'u', { endpoint: '/route' + i });
+    for (const reason of ['failed', 'busy', 'failed'])
+      add('partner_request_refused', day(-1), 'user', {
+        reason,
+        partner_slug: 'freecroco',
+        partner_environment: 'production',
+      });
+    // The full 17 minutes belong to the Tbilisi day on which this session started.
+    add('game_loaded', day(-2, '23:50:00'), member, {}, { session_id: 'overnight' });
+    add('game_loaded', day(-1, '00:07:00'), member, {}, { session_id: 'overnight' });
+    for (const [session_id, who, at] of [
+      ['a', 'anon', '00:00:00'],
+      ['a', member, '04:00:00'],
+      ['b', member, '05:00:00'],
+      ['b', member, '05:11:00'],
+      ['c', 'other', '00:03:00'],
+    ])
+      add('game_loaded', day(-1, at), who, {}, { session_id });
     await tx`INSERT INTO analytics.events ${tx(rows)}`;
     const ctx = { hasAnonCol: true, internal: ['staff@example.org'] };
     const data = await project(tx, ctx);
+    assert.equal(data.today, today);
     const actual = compute(data, process.env.HQ_SSH_HOST);
     const expected = await reference(tx, ctx, Object.keys(actual));
-    assert.equal(Object.keys(actual).length, 23);
+    assert.deepEqual(Object.keys(actual).sort(), [...snapshotIds].sort());
     for (const id of Object.keys(expected)) {
       assert.ok(expected[id].length, id + ' was empty');
       assert.deepEqual(actual[id], expected[id], id);
       assert.deepEqual(Object.keys(actual[id][0]), Object.keys(expected[id][0]), id);
     }
-    assert.equal(actual['10512461'].find((r) => r.day === addDays(georgiaToday(), -4)).None, 3);
+    const earlier = addDays(data.today, -2);
+    const later = addDays(data.today, -1);
+    assert.deepEqual(actual['12287525'], [
+      { d: earlier, users: 1, median_min: 17, avg_min: 17, p90_min: 17 },
+      { d: later, users: 2, median_min: 65.5, avg_min: 65.5, p90_min: 118 },
+    ]);
+    assert.deepEqual(
+      actual['8967888'].filter((r) => r.purchased || r.cancelled),
+      [
+        { day: earlier, purchased: 2, cancelled: 0 },
+        { day: later, purchased: 1, cancelled: 1 },
+      ],
+    );
+    assert.equal(actual['10512461'].find((r) => r.day === addDays(data.today, -4)).None, 3);
     assert.equal(
       actual['11456298'].reduce((n, r) => n + r.None, 0),
       1,
@@ -135,8 +216,13 @@ try {
     const empty = compute(await project(tx, ctx), process.env.HQ_SSH_HOST);
     const emptyExpected = await reference(tx, ctx, derbyIds);
     for (const id of derbyIds) assert.deepEqual(empty[id], emptyExpected[id], id);
-    console.log('All 23 charts match PostgreSQL including label collisions and optional Derby data');
+    console.log(
+      'All',
+      snapshotIds.length,
+      'charts match PostgreSQL including label collisions and optional Derby data',
+    );
   });
 } finally {
+  globalThis.Date = SystemDate;
   await db.end();
 }

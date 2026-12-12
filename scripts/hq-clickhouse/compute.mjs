@@ -1,10 +1,14 @@
+import { activityQueries } from './activity.mjs';
 // One SSH session, no exposed ClickHouse ports. Session tables disappear on
 // disconnect. Each run replaces the whole bounded staging window, so retries
 // and late commits cannot double count or leave a partially inserted batch.
 import { spawnSync } from 'node:child_process';
 import { addDays, weekStart } from '../../src/modules/analytics-board/analytics-board.days.ts';
 
-export function compute({ today, events, blocked, derby, derbyAvailable, dictionary }, host) {
+export function compute(
+  { today, events, blocked, derby, derbyAvailable, dictionary, accounts, games, sessions, micros, conversions },
+  host,
+) {
   if (!/^\d{4}-\d\d-\d\d$/.test(today) || !/^[\w.@-]+$/.test(host) || host.startsWith('-'))
     throw Error('Invalid inputs');
   const end = `toDate('${today}')`;
@@ -31,7 +35,7 @@ export function compute({ today, events, blocked, derby, derbyAvailable, diction
   }
   table(
     'events',
-    `ts Int64, kind String, browser UInt32, account UInt32, anon UInt32,
+    `ts Int64, kind String, browser UInt32, account UInt32, anon UInt32, owner UInt32, agent Nullable(String), refusal Nullable(String), existing Bool, method String, channel Nullable(String),
     site Bool, campaign Bool, cta Bool, prod Bool, converted Bool, google Bool,
     category String, lang String, route Nullable(String), country String, slug Nullable(String),
     domain Nullable(String), endpoint Nullable(String), server_error Bool,
@@ -222,6 +226,7 @@ export function compute({ today, events, blocked, derby, derbyAvailable, diction
       m,
     );
   }
+  activityQueries({ end, micros, conversions, accounts, games, sessions, table, sql, query, daily, days, decode });
   query('td-total-users', 'SELECT total_users, day AS as_of FROM derby ORDER BY day DESC LIMIT 1');
   for (const [id, fields] of [
     ['td-new-users', 'new_users'],

@@ -8,6 +8,7 @@ import { personsPageSchema, personsQuerySchema } from './analytics-board.persons
 import { personEventsQuerySchema, personParamsSchema } from './analytics-board.person.js';
 
 const tileResultSchema = z.object({
+  engine: z.literal('clickhouse').optional(),
   id: z.string(),
   columns: z.array(z.string()),
   rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))),

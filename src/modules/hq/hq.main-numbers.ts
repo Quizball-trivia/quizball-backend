@@ -1,3 +1,4 @@
+import { readOverview, usesOverview } from '../analytics-board/overview.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import type { ReadPriority } from '../analytics-board/analytics-board.db.js';
@@ -169,12 +170,34 @@ async function computeMainNumbersWithPriority(priority: ReadPriority, now: () =>
 export const hqMainNumbers = {
   /** 2-tier L1 + L2 Redis cache: fresh for 5 minutes, same-day SWR with Redis lock. */
   get(optsOrNow: (() => number) | { fresh?: boolean; now?: () => number } = {}): Promise<MainNumbers> {
+    if (usesOverview())
+      return readOverview().then(({ core, computedAt, tiles }) => {
+        const [today, week, month] = tiles['12142642'];
+        const row: MainNumbersRow = {
+          registered: Number(tiles['11916540'][0].registered_members),
+          played: core.totals.played + core.derby[0].total_users,
+          since: core.totals.since,
+          d30: Number(month.including_guests),
+          d7: Number(week.including_guests),
+          countries: core.countries,
+        };
+        return {
+          ...buildMainNumbers({
+            row,
+            last24Hours: Number(today.including_guests),
+            visitors: { ...core.visitors, source: 'own' },
+            now: new Date(computedAt),
+          }),
+          engine: 'clickhouse' as const,
+        };
+      });
     const opts = typeof optsOrNow === 'function' ? { now: optsOrNow } : optsOrNow;
     const now = opts.now ?? Date.now;
     return readThroughHqCache('main', () => computeMainNumbersWithPriority('interactive', now), opts);
   },
 
   warm(): Promise<'warmed' | 'skipped'> {
+    if (usesOverview()) return Promise.resolve('skipped');
     return warmHqCacheScope('main', () => computeMainNumbersWithPriority('background'));
   },
 

@@ -1,3 +1,4 @@
+import { readOverview, usesOverview, standardWindow, type WindowDays } from '../analytics-board/overview.js';
 import { tbilisiDay } from '../partner-stats/partner-days.js';
 import { readPartnerSnapshot, type PartnerSnapshot } from '../partner-stats/partner-totals.js';
 import { adminStatsRepo, type GamesPerDayRow } from '../admin-stats/admin-stats.repo.js';
@@ -179,6 +180,63 @@ async function computeAnalytics(days: number, priority: ReadPriority = 'interact
   return buildAnalytics({ days, snapshot, games, retention, partner });
 }
 
+async function loadPlayers(days: WindowDays): Promise<Analytics> {
+  const { core, computedAt } = await readOverview();
+  const { daily, derby, countries, totals, periods, retention, games } = core;
+  const [dau, wau, mau] = periods;
+  const breakdown = ({ members, guests, freecroco }: typeof dau) => ({
+    members,
+    guests,
+    freecroco,
+    quizball: members + guests,
+  });
+  const latest = derby[0];
+  const partner: PartnerSnapshot = {
+    day: latest.day,
+    updatedAt: new Date(latest.synced_at.replace(' ', 'T') + ':00+04:00').toISOString(),
+    totalUsers: latest.total_users,
+    newUsers: latest.new_users,
+    matches: latest.matches,
+    dau: latest.active_users,
+    wau: latest.active_7d,
+    mau: latest.active_30d,
+    days: derby
+      .map((x) => ({ day: x.day, newUsers: x.new_users, activeUsers: x.active_users, matches: x.matches }))
+      .reverse(),
+  };
+  const snapshot: AnalyticsSnapshotRow = {
+    generated_at: computedAt,
+    timezone: 'Asia/Tbilisi',
+    days,
+    total_registered_users: totals.qb,
+    freecroco_users: totals.fcUsers,
+    series: daily
+      .slice(-days)
+      .map((x) => ({
+        date: x.day,
+        new_users: x.signups + x.newfc,
+        active_players: x.members + x.partners,
+        active_all: x.total,
+        matches: 0,
+      })),
+    actives: {
+      dau: dau.members + dau.freecroco,
+      wau: wau.members + wau.freecroco,
+      mau: mau.members + mau.freecroco,
+    },
+    actives_all: { dau: dau.total, wau: wau.total, mau: mau.total },
+    actives_breakdown: { dau: breakdown(dau), wau: breakdown(wau), mau: breakdown(mau) },
+    countries: countries.map((x) => ({
+      country: x.country,
+      players: x[`active${days}` as const],
+      registered: x.registered,
+    })),
+    modes: [],
+    modes_by_day: [],
+  };
+  return { ...buildAnalytics({ days, snapshot, games, retention, partner }), engine: 'clickhouse' };
+}
+
 export const HQ_WARM_WINDOWS = [30, 7, 90] as const;
 
 export const hqAnalyticsService = {
@@ -186,20 +244,26 @@ export const hqAnalyticsService = {
    * 2-tier L1 + L2 Redis cache: fresh for 5 minutes, same-day SWR with Redis lock.
    */
   analytics(days: number, optsOrNow: (() => number) | { fresh?: boolean; now?: () => number } = {}): Promise<Analytics> {
+    if (usesOverview() && standardWindow(days)) return loadPlayers(days);
     const opts = typeof optsOrNow === 'function' ? { now: optsOrNow } : optsOrNow;
     return readThroughHqCache(`players:${days}`, () => computeAnalytics(days, 'interactive'), opts);
   },
 
   /** First-party website & acquisition analytics directly from `analytics.events`, cached in L1 + L2 Redis. */
   posthog(days: number, opts: { fresh?: boolean; now?: () => number } = {}): Promise<PosthogAnalytics> {
+    if (usesOverview() && standardWindow(days)) {
+      return readOverview().then(({website,computedAt})=>({...website[days],generatedAt:computedAt,engine:'clickhouse' as const}));
+    }
     return readThroughHqCache(`website:${days}`, () => unifiedWebsiteAnalytics(days, 'interactive'), opts);
   },
 
   async warmPlayers(days: number): Promise<'warmed' | 'skipped'> {
+    if (usesOverview() && standardWindow(days)) return 'skipped';
     return warmHqCacheScope(`players:${days}`, () => computeAnalytics(days, 'background'));
   },
 
   async warmWebsite(days: number): Promise<'warmed' | 'skipped'> {
+    if (usesOverview() && standardWindow(days)) return 'skipped';
     return warmHqCacheScope(`website:${days}`, () => unifiedWebsiteAnalytics(days, 'background'));
   },
 

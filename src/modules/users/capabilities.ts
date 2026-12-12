@@ -16,7 +16,7 @@ import { isRankedSettleEligible, type AiClassifiable } from './ai-classification
  *   lobby:create {mode:'friendly'} / lobby:join_by_code           → createFriendlyRoom / joinFriendlyRoom
  *   lobby:challenge_* / friends HTTP                              → social
  *   WL enter / checkin (HTTP, authMiddleware — guests never carry a Supabase JWT) → weekendLeague
- *   wallet / tickets / XP / streak / objectives writers           → progression, wallet
+ *   wallet / XP / streak / objectives writers                     → progression, wallet
  *   nickname + avatar-store endpoints                             → profileEdit
  *   user search, public projections                               → discoverable
  */

@@ -202,7 +202,7 @@ async function settleCashout(tx: TransactionSql, row: SquadSpinRoundRow, eventTy
     }
     throw error;
   }
-  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout, 0);
+  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout);
   if (!wallet) throw new AppError('Wallet credit failed', 500);
   await squadSpinRepo.insertEvent(tx, { roundId: updated.id, userId: updated.user_id, stateVersion: updated.state_version, eventType, potBefore: row.pot_milli, potAfter: payout * MILLI, serverSeed: row.server_seed, hmacInput: roundHmacInput(row.id, row.client_nonce) });
   return updated;
@@ -285,7 +285,7 @@ export const squadSpinService = {
         if (resolved.status === 'active') throw new ConflictError('An active round already exists');
       }
       const calibration = await ensureDailyCalibration(tx);
-      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -input.stakeCoins, 0);
+      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -input.stakeCoins);
       if (!wallet) throw new BadRequestError('Not enough coins');
       await assertRosterBotMayStartInTx(tx, userId);
       const roundId = randomUUID();

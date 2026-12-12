@@ -367,7 +367,7 @@ describe('auctionMatchmakingService', () => {
     vi.useRealTimers();
   });
 
-  it('starts a 3-human auction match immediately without ticket or ranked side effects', async () => {
+  it('starts a 3-human auction match immediately without ranked side effects', async () => {
     const { io, roomEmit } = createIo();
 
     await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });

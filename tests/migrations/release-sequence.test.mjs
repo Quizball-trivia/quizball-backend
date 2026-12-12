@@ -60,11 +60,14 @@ test('production schema migration sequence preserves old writers at every bounda
     assert.equal(result.applied.length,0,'Second run must apply nothing');
     const [invalid]=await sql`SELECT count(*)::int AS count FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT i.indisvalid`;
     assert.equal(invalid.count,0);
-    // Guest exclusion is a behavior check, not merely a function-text check.
-    await sql`INSERT INTO users(nickname,is_guest,tickets) VALUES('guest-refill-probe',true,0),('member-refill-probe',false,1)`;
-    await sql`SELECT refill_tickets_global()`;
-    const users=await sql`SELECT nickname,tickets FROM users WHERE nickname IN ('guest-refill-probe','member-refill-probe') ORDER BY nickname`;
-    assert.deepEqual(users.map(x=>x.tickets),[0,2]);
+    // Ranked tickets were removed: the refill job stops, while the function stays for a rolled-back backend.
+    const [refillFn]=await sql`SELECT to_regprocedure('public.refill_tickets_global()') IS NOT NULL AS present`;
+    assert.equal(refillFn.present,true,'refill_tickets_global() stays until the contract migration');
+    const [cronTable]=await sql`SELECT to_regclass('cron.job') IS NOT NULL AS present`;
+    if(cronTable.present){
+      const [refillJob]=await sql`SELECT count(*)::int AS count FROM cron.job WHERE jobname='refill-tickets-every-4h'`;
+      assert.equal(refillJob.count,0,'refill-tickets-every-4h cron job must be unscheduled');
+    }
     await sql.begin(async tx=>{
       await tx.unsafe('SET LOCAL ROLE service_role');
       await tx`SELECT count(*) FROM pass_chain_players`;

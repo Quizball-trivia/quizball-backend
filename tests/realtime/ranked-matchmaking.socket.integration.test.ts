@@ -405,7 +405,13 @@ class TestIo {
 }
 
 const mockStartDraft = vi.fn();
-const mockGetWallet = vi.fn(async () => ({ coins: 0, tickets: 1 }));
+const mockStoreCalls = vi.fn();
+const defaultUserRow = (userId: string) => ({
+  id: userId,
+  nickname: userId,
+  avatar_url: null,
+});
+const mockGetUserById = vi.fn(async (userId: string): Promise<ReturnType<typeof defaultUserRow> | null> => defaultUserRow(userId));
 const mockStartRankedAiForUser = vi.fn(async (io: QuizballServer, userId: string) => {
   io.to(`user:${userId}`).emit('ranked:match_found', {
     lobbyId: `ai-lobby-${userId}`,
@@ -492,26 +498,19 @@ vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
   },
 }));
 
-vi.mock('../../src/modules/users/users.repo.js', () => {
-  const getById = vi.fn(async (userId: string) => ({
-    id: userId,
-    nickname: userId,
-    avatar_url: null,
-  }));
-  return {
-    usersRepo: {
-      getById,
-      getByIds: vi.fn(async (ids: string[]) => {
-        const usersById = new Map<string, Awaited<ReturnType<typeof getById>>>();
-        for (const id of [...new Set(ids)]) {
-          const user = await getById(id);
-          if (user) usersById.set(id, user);
-        }
-        return usersById;
-      }),
-    },
-  };
-});
+vi.mock('../../src/modules/users/users.repo.js', () => ({
+  usersRepo: {
+    getById: (userId: string) => mockGetUserById(userId),
+    getByIds: vi.fn(async (ids: string[]) => {
+      const usersById = new Map<string, ReturnType<typeof defaultUserRow>>();
+      for (const id of [...new Set(ids)]) {
+        const user = await mockGetUserById(id);
+        if (user) usersById.set(id, user);
+      }
+      return usersById;
+    }),
+  },
+}));
 
 vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
   rankedService: {
@@ -526,10 +525,13 @@ vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
   },
 }));
 
+// Ranked tickets are gone: matchmaking must never read or write wallets.
 vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: {
-    getWallet: (...args: unknown[]) => mockGetWallet(...args),
-  },
+  storeService: new Proxy({}, {
+    get: (_target, prop) => (typeof prop === 'string' && prop !== 'then'
+      ? (...args: unknown[]) => mockStoreCalls(prop, ...args)
+      : undefined),
+  }),
 }));
 
 vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
@@ -637,8 +639,9 @@ describe('ranked matchmaking socket integration (in-process)', () => {
     lobbyCounter = 0;
     lobbyMembers.clear();
     mockStartDraft.mockReset();
-    mockGetWallet.mockReset();
-    mockGetWallet.mockResolvedValue({ coins: 0, tickets: 1 });
+    mockStoreCalls.mockReset();
+    mockGetUserById.mockReset();
+    mockGetUserById.mockImplementation(async (userId: string) => defaultUserRow(userId));
     mockStartRankedAiForUser.mockClear();
     vi.resetModules();
 
@@ -686,6 +689,7 @@ describe('ranked matchmaking socket integration (in-process)', () => {
     expect(aMatch.opponent.id).toBe('u2');
     expect(bMatch.opponent.id).toBe('u1');
     expect(mockStartRankedAiForUser).not.toHaveBeenCalled();
+    expect(mockStoreCalls).not.toHaveBeenCalled();
   });
 
   it('treats adapter lookup errors as inconclusive and keeps a healthy pairing', async () => {
@@ -723,20 +727,21 @@ describe('ranked matchmaking socket integration (in-process)', () => {
     expect(mockStartRankedAiForUser).not.toHaveBeenCalled();
   });
 
-  it('blocks ranked search before queueing when the user has no tickets', async () => {
-    mockGetWallet.mockResolvedValueOnce({ coins: 0, tickets: 0 });
-    const user = createSocket('no-ticket-user');
-    const errorEvent = waitForEvent<{ code: string; meta?: { tickets?: number } }>(user, 'error', 2000);
+  it('blocks ranked search before queueing when the user row is missing', async () => {
+    mockGetUserById.mockImplementation(async (userId: string) => (
+      userId === 'deleted-user' ? null : defaultUserRow(userId)
+    ));
+    const user = createSocket('deleted-user');
+    const errors: unknown[] = [];
+    user.onceOutbound('error', (payload) => errors.push(payload));
     const queueLeft = waitForEvent(user, 'ranked:queue_left', 2000);
 
     await user.trigger('ranked:queue_join', {});
-
-    const error = await errorEvent;
     await queueLeft;
 
-    expect(error.code).toBe('INSUFFICIENT_TICKETS');
-    expect(error.meta?.tickets).toBe(0);
-    expect(fakeRedis.getUserSearchId('no-ticket-user')).toBeNull();
+    expect(errors).toEqual([]);
+    expect(fakeRedis.getUserSearchId('deleted-user')).toBeNull();
     expect(mockStartRankedAiForUser).not.toHaveBeenCalled();
+    expect(mockStoreCalls).not.toHaveBeenCalled();
   });
 });

@@ -358,7 +358,6 @@ export const adminUserListItemSchema = z.object({
   tier: z.string().nullable(),
   placement_status: z.enum(['unplaced', 'in_progress', 'placed']).nullable(),
   coins: z.number().int().nonnegative(),
-  tickets: z.number().int().nonnegative(),
   created_at: z.string().datetime(),
   is_banned: z.boolean(),
 });

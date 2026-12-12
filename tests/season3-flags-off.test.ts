@@ -48,7 +48,6 @@ const { config } = await import('../src/core/config.js');
 const { guestService } = await import('../src/modules/guest/guest.service.js');
 const { storeService } = await import('../src/modules/store/store.service.js');
 const { storeRepo } = await import('../src/modules/store/store.repo.js');
-const { ticketRefillService } = await import('../src/modules/store/ticket-refill.service.js');
 const { RANKED_GAMES } = await import('../src/modules/rank/rank.games.js');
 const game = Object.keys(RANKED_GAMES)[0]!;
 
@@ -148,7 +147,6 @@ describe('every Season 3 flag at its default', () => {
       SEASON3_ITEMS_ENABLED: false,
       SEASON3_CRATES_ENABLED: false,
       SEASON3_ROAD_ENABLED: false,
-      SEASON3_TICKETS_OFF: false,
       SEASON3_UNLOCKS_ENABLED: false,
       SEASON3_PLAY_ENABLED: false,
       SEASON3_RANKED_GAMES: [],
@@ -207,7 +205,6 @@ describe('every Season 3 flag at its default', () => {
     const legacyRows = [
       row('coin_pack', 'coin_pack_100', { coins: 100 }),
       row('coin_pack', 'coin_pack_550', { coins: 550, bonusPercent: 10 }, 499),
-      row('ticket_pack', 'ticket_pack_5', { tickets: 5 }, 0),
       row('avatar', 'avatar_fox', { avatarKey: 'fox', assetUrl: '/a/fox.png' }, 0),
       row('chance_card', 'chance_fifty', { effect: 'fifty_fifty' }, 0),
     ];
@@ -228,12 +225,11 @@ describe('every Season 3 flag at its default', () => {
     });
 
     it('GET /api/v1/store/wallet: exactly { coins, tickets, ticketPurchaseCooldown } (no coinDebt, no ticketsEnabled)', async () => {
-      vi.spyOn(ticketRefillService, 'hydrateTickets').mockResolvedValue({ coins: 1200, coin_fraction_minor: null, coin_debt_minor: 0, tickets: 3 } as never);
-      vi.spyOn(storeRepo, 'getTicketPackPurchaseWindow').mockResolvedValue({ ticketCount: 0, oldest_purchased_at: null });
+      vi.spyOn(storeRepo, 'getWallet').mockResolvedValue({ coins: 1200, coin_fraction_minor: null, coin_debt_minor: 0 } as never);
       const res = await request(app).get('/api/v1/store/wallet').set(SIGNED_IN);
       expect(res.status).toBe(200);
       expect(Object.keys(res.body).sort()).toEqual(['coins', 'ticketPurchaseCooldown', 'tickets']);
-      expect(res.body).toMatchObject({ coins: 1200, tickets: 3, ticketPurchaseCooldown: { canBuy: true } });
+      expect(res.body).toMatchObject({ coins: 1200, tickets: 5, ticketPurchaseCooldown: { canBuy: false } });
       expect(db.calls).toEqual([]);
     });
 
@@ -246,10 +242,10 @@ describe('every Season 3 flag at its default', () => {
         expect(res.body.code).toBe('VALIDATION_ERROR');
       }
       expect(buy).not.toHaveBeenCalled();
-      expect((await request(app).post('/api/v1/store/purchase-coins').send({ productSlug: 'ticket_pack_5' })).status).toBe(401);
-      const res = await request(app).post('/api/v1/store/purchase-coins').set(SIGNED_IN).send({ productSlug: 'ticket_pack_5' });
+      expect((await request(app).post('/api/v1/store/purchase-coins').send({ productSlug: 'avatar_fox' })).status).toBe(401);
+      const res = await request(app).post('/api/v1/store/purchase-coins').set(SIGNED_IN).send({ productSlug: 'avatar_fox' });
       expect(res.status).toBe(200);
-      expect(buy).toHaveBeenCalledWith(MEMBER_ID, 'ticket_pack_5', { requestId: undefined, maxPrice: undefined });
+      expect(buy).toHaveBeenCalledWith(MEMBER_ID, 'avatar_fox', { requestId: undefined, maxPrice: undefined });
     });
 
     it('POST /api/v1/store/checkout: legacy validation errors; a legacy body reaches the checkout with no Season 3 pricing and no country lookup', async () => {

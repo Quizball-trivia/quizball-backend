@@ -29,7 +29,7 @@ import { userSessionGuardService } from './user-session-guard.service.js';
  * human; at a per-search random 10–20 s (a fixed delay reads as scripted) the durable fallback timer seats the
  * server practice bot instead. Both outcomes start an ordinary zone-match room: the queue mints a synthetic lobby
  * (ranked 1.0's reservation-anchor trick), so the room runtime, the web handoff and the reconnect pointer all work
- * unchanged. No RP, no tickets: the beta queue never touches live ranked.
+ * unchanged. No RP: the beta queue never touches live ranked.
  */
 
 const QUEUE_KEY = 'zone_match:mm:queue';

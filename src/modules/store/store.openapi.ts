@@ -11,8 +11,6 @@ import {
   listStoreTransactionsResponseSchema,
   manualAdjustmentBodySchema,
   manualAdjustmentResponseSchema,
-  resetTicketWindowBodySchema,
-  resetTicketWindowResponseSchema,
   purchaseWithCoinsBodySchema,
   purchaseWithCoinsResponseSchema,
   realMoneyOffersQuerySchema,
@@ -245,7 +243,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     method: 'post',
     path: '/api/v1/store/dev/grant-self',
     summary: 'Development-only self wallet grant',
-    description: 'Local development helper for quickly granting coins/tickets to the authenticated user.',
+    description: 'Local development helper for quickly granting coins to the authenticated user.',
     tags: ['Store'],
     security: [{ bearerAuth: [] }],
     body: devGrantSelfBodySchema,
@@ -284,25 +282,6 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
       200: { description: 'Paginated store transaction logs', schema: listStoreTransactionsResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       403: { description: 'Insufficient permissions', schema: errorResponseSchema },
-    },
-  });
-
-  const resetTicketWindowResponseOpenApi = resetTicketWindowResponseSchema.openapi('ResetTicketWindowResponse');
-  registry.register('ResetTicketWindowResponse', resetTicketWindowResponseOpenApi);
-
-  registerEndpoint(registry, {
-    method: 'post',
-    path: '/api/v1/store/admin/reset-ticket-window',
-    summary: 'Reset a user ticket-purchase window',
-    description: "Requires admin role. Voids the user's completed ticket-pack purchases inside the rolling 24h window so the per-day purchase cap no longer blocks them.",
-    tags: ['Store Admin'],
-    security: [{ bearerAuth: [] }],
-    body: resetTicketWindowBodySchema,
-    responses: {
-      200: { description: 'Reset result with refreshed wallet', schema: resetTicketWindowResponseOpenApi },
-      401: { description: 'Not authenticated', schema: errorResponseSchema },
-      403: { description: 'Insufficient permissions', schema: errorResponseSchema },
-      404: { description: 'User not found', schema: errorResponseSchema },
     },
   });
 }

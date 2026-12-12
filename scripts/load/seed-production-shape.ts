@@ -312,12 +312,12 @@ async function seed(sql: postgres.Sql, plan: Record<ShapeTable, TablePlan>): Pro
 
   await batches('users', users, 5_000, (start, end) => sql.unsafe(`
     INSERT INTO public.users
-      (id,email,nickname,country,onboarding_complete,is_ai,is_seed,coins,tickets,total_xp)
+      (id,email,nickname,country,onboarding_complete,is_ai,is_seed,coins,total_xp)
     SELECT ${seedUserId('g')},
            'load-seed-'||g||'@example.invalid',
            'LoadSeed'||g,
            CASE g % 5 WHEN 0 THEN 'GE' WHEN 1 THEN 'US' WHEN 2 THEN 'GB' WHEN 3 THEN 'DE' ELSE 'BR' END,
-           true,false,true,(g % 5000)::int,(g % 6)::int,(g * 17)::bigint
+           true,false,true,(g % 5000)::int,(g * 17)::bigint
     FROM generate_series(${start},${end}) g
     ON CONFLICT (id) DO NOTHING
   `));

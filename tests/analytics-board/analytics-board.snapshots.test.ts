@@ -49,7 +49,7 @@ describe('staging HQ snapshots', () => {
       board.tilesBatch(snapshotIds, { fresh: true }),
       board.tilesBatch([id], { cachedOnly: true }),
     ]);
-    expect(Object.keys(batch.tiles)).toHaveLength(23);
+    expect(Object.keys(batch.tiles)).toHaveLength(38);
     expect(preload.tiles[id]).toEqual(one);
     expect(one.columns).toEqual(['day', 'views']);
     expect(download).toHaveBeenCalledTimes(1);

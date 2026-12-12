@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
+import { snapshotIds } from '../../src/modules/analytics-board/analytics-board.snapshot-ids.ts';
 import { compute } from './compute.mjs';
 import { project, reference } from './source.mjs';
 import { addDays, georgiaToday } from '../../src/modules/analytics-board/analytics-board.days.ts';
@@ -14,9 +15,15 @@ try {
     await tx.unsafe(`
       CREATE SCHEMA analytics;
       CREATE TABLE users(id uuid PRIMARY KEY, is_ai boolean DEFAULT false,is_seed boolean DEFAULT false,
-        partner_slug text,role text,email text);
+        partner_slug text,role text,email text, is_guest boolean DEFAULT false,
+        onboarding_complete boolean DEFAULT true, created_at timestamptz DEFAULT now());
+      CREATE TABLE store_purchases(user_id uuid,status text,currency text,created_at timestamptz);
+      CREATE TABLE lobby_members(user_id uuid,lobby_id int,joined_at timestamptz);
+      CREATE TABLE lobbies(id int,host_user_id uuid,mode text);
+      CREATE TABLE matches(id int, status text, is_dev boolean,started_at timestamptz,ended_at timestamptz);
+      CREATE TABLE match_players(user_id uuid, match_id int);
       CREATE TABLE analytics.events(ts timestamptz,event text,distinct_id text,user_id uuid,anon_distinct_id text,
-        props jsonb,host text,country text,path text,referring_domain text);
+        source text, session_id text,browser text,props jsonb,host text,country text,path text,referring_domain text);
       CREATE FUNCTION analytics.seo_traffic_category_v1(text) RETURNS text AS $$
         SELECT coalesce($1,'regular')
       $$ LANGUAGE sql;
@@ -34,6 +41,9 @@ try {
         ts,
         event,
         distinct_id,
+        source: 'web',
+        session_id: null,
+        browser: 'Safari',
         user_id: null,
         anon_distinct_id: null,
         host: 'quizball.io',
@@ -63,6 +73,7 @@ try {
       add('campaign_quiz_page_view', day(-3), slug, { quiz_type: 'campaign', quiz_slug: slug });
     }
     const props = {
+      method: 'google',
       quiz_type: 'campaign',
       quiz_slug: 'quiz0',
       source: 'campaign_quiz',
@@ -90,18 +101,55 @@ try {
       });
     add('$web_vitals', day(0), 'v', { $web_vitals_LCP_value: 'invalid' }, { path: '/ka' });
     add('api_error', day(0), 'p', { status: '503', endpoint: '/example' });
+    await tx`INSERT INTO matches VALUES (1,'completed',false,now(),now()+interval '10 minutes')`;
+    await tx`INSERT INTO match_players VALUES (${member},1)`;
+    await tx`INSERT INTO store_purchases VALUES (${member},'completed','coins',now())`;
+    await tx`INSERT INTO lobby_members VALUES (${member},1,now())`;
+    await tx`INSERT INTO lobbies VALUES (1,${staff},'friendly')`;
+    add('friend_lobby_invite_sent', day(-1), 'guest');
+    add('friend_lobby_invite_sent', day(-2), 'other');
+    add('friend_lobby_invite_accepted', day(-1), 'other');
+    add('purchase_cancelled', day(-1), 'guest');
+    add('matchmaking_started', new Date().toISOString(), 'guest');
+    add('matchmaking_human_found', new Date().toISOString(), 'guest');
+    const ai = randomUUID();
+    await tx`INSERT INTO users(id,is_ai) VALUES (${ai},true)`;
+    for (let i = 0; i < 7; i++) add('auth_started', day(-1), 'browser' + i);
+    for (const player of ['team', 'guest', ai, ai.toUpperCase()]) {
+      add('mobile_verification_failed', day(-1), player);
+      add('ranked_queue_join_ignored', day(-2), player, { reason: 'existing_session' });
+      add('socket_reconnected', day(-1), player);
+    }
+    for (const kind of ['store_viewed', 'purchase_modal_opened', 'item_purchased']) add(kind, day(-2), 'shop');
+    add('store_viewed', day(-2), 'timeout');
+    add('purchase_modal_opened', day(-1, '09:00:00.000001'), 'timeout');
+    for (let i = 0; i < 17; i++) add('api_error', day(-1), 'u', { endpoint: '/route' + i });
+    for (const reason of ['failed', 'busy', 'failed'])
+      add('partner_request_refused', day(-1), 'user', {
+        reason,
+        partner_slug: 'freecroco',
+        partner_environment: 'production',
+      });
+    for (const [session_id, who, at] of [
+      ['a', 'anon', '00:00:00'],
+      ['a', member, '04:00:00'],
+      ['b', member, '05:00:00'],
+      ['b', member, '05:11:00'],
+      ['c', 'other', '00:03:00'],
+    ])
+      add('game_loaded', day(-1, at), who, {}, { session_id });
     await tx`INSERT INTO analytics.events ${tx(rows)}`;
     const ctx = { hasAnonCol: true, internal: ['staff@example.org'] };
     const data = await project(tx, ctx);
     const actual = compute(data, process.env.HQ_SSH_HOST);
     const expected = await reference(tx, ctx, Object.keys(actual));
-    assert.equal(Object.keys(actual).length, 23);
+    assert.deepEqual(Object.keys(actual).sort(), [...snapshotIds].sort());
     for (const id of Object.keys(expected)) {
       assert.ok(expected[id].length, id + ' was empty');
       assert.deepEqual(actual[id], expected[id], id);
       assert.deepEqual(Object.keys(actual[id][0]), Object.keys(expected[id][0]), id);
     }
-    console.log('All 23 nonempty charts match PostgreSQL');
+    console.log('All', snapshotIds.length, 'nonempty charts match PostgreSQL');
   });
 } finally {
   await db.end();

@@ -305,7 +305,7 @@ export async function completePossessionMatch(
           });
           logger.info(
             { matchId, roundsPlayed: cache?.currentQIndex ?? match.current_q_index },
-            'Ranked match cancelled as no-contest (zero human interaction) — RP unchanged, tickets refunded'
+            'Ranked match cancelled as no-contest (zero human interaction) — RP unchanged'
           );
           clearAiMaps(matchId);
           clearHalftimeTimer(matchId);

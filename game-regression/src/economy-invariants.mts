@@ -77,28 +77,22 @@ export async function checkEconomyInvariants(
     const penaltyRows = userRpRows.filter((row) => row.delta_rp === -100 && row.result === 'loss');
     const penalizedEarlyForfeit = match.status === 'abandoned' && cancelledNoContest && penaltyRows.length === 1;
 
-    if (baseline) {
-      const expectedTickets =
-        match.status === 'completed'
-          ? baseline.ticketsBeforeQueueJoin - 1
-          : match.status === 'abandoned'
-            ? baseline.ticketsBeforeQueueJoin - (penalizedEarlyForfeit ? 1 : 0)
-            : baseline.ticketsBeforeQueueJoin - 1;
-      if (player.tickets !== expectedTickets) {
-        violations.push({
-          invariant: 'ticketConservation',
-          message: `Tickets for ${player.user_id} ended at ${player.tickets}, expected ${expectedTickets}.`,
-          detail: {
-            matchId,
-            status: match.status,
-            cancelledNoContest,
-            userId: player.user_id,
-            ticketsBeforeQueueJoin: baseline.ticketsBeforeQueueJoin,
-            ticketsAfter: player.tickets,
-            penalizedEarlyForfeit,
-          },
-        });
-      }
+    // Ranked is free: tickets must end exactly where they started in every
+    // outcome (normal, early forfeit, penalized early forfeit, cancellation).
+    if (baseline && player.tickets !== baseline.ticketsBeforeQueueJoin) {
+      violations.push({
+        invariant: 'ticketsUntouched',
+        message: `Tickets for ${player.user_id} ended at ${player.tickets}, expected ${baseline.ticketsBeforeQueueJoin}.`,
+        detail: {
+          matchId,
+          status: match.status,
+          cancelledNoContest,
+          userId: player.user_id,
+          ticketsBeforeQueueJoin: baseline.ticketsBeforeQueueJoin,
+          ticketsAfter: player.tickets,
+          penalizedEarlyForfeit,
+        },
+      });
     }
 
     if (match.status === 'completed') {

@@ -72,6 +72,22 @@ try {
       add('$pageview', day(0), slug, google, { path: '/es/quiz-de-futbol/' + slug, country: 'C' + i });
       add('campaign_quiz_page_view', day(-3), slug, { quiz_type: 'campaign', quiz_slug: slug });
     }
+    // Null and literal None must rank and aggregate together, including
+    // unique visitors where summing separately would count a person twice.
+    for (const [i, slug] of [null, 'None', 'None'].entries()) {
+      add('campaign_quiz_page_view', day(-4), 'source' + i, { quiz_type: 'campaign', quiz_slug: slug });
+      add('$pageview', day(-4), 'shared-ai', { $raw_user_agent: 'ai_search' }, { referring_domain: slug });
+    }
+    for (const [i, slug] of [
+      null,
+      'Zebra',
+      'alpha',
+      'Žodis',
+      ...Array.from({ length: 24 }, (_, n) => 'tie' + n),
+    ].entries()) {
+      add('quiz_complete', day(-5), 'tie' + i, { quiz_type: 'campaign', quiz_slug: slug });
+    }
+    add('account_created', day(-4), 'no-slug', { source: 'campaign_quiz', campaign_conversion_id: 'set' });
     const props = {
       method: 'google',
       quiz_type: 'campaign',
@@ -149,7 +165,29 @@ try {
       assert.deepEqual(actual[id], expected[id], id);
       assert.deepEqual(Object.keys(actual[id][0]), Object.keys(expected[id][0]), id);
     }
-    console.log('All', snapshotIds.length, 'nonempty charts match PostgreSQL');
+    assert.equal(actual['10512461'].find((r) => r.day === addDays(georgiaToday(), -4)).None, 3);
+    assert.equal(
+      actual['11456298'].reduce((n, r) => n + r.None, 0),
+      1,
+    );
+
+    // These cases differ: a synced schema with no rows still has a
+    // calendar, but an installation without the table has no Derby tiles.
+    await tx`ALTER TABLE partner_daily_stats RENAME TO unavailable_stats`;
+    const missing = await project(tx, ctx);
+    const withoutDerby = compute(missing, process.env.HQ_SSH_HOST);
+    const derbyIds = Object.keys(actual).filter((id) => id.startsWith('td-'));
+    const absent = await reference(tx, ctx, derbyIds);
+    for (const id of Object.keys(actual)) assert.deepEqual(withoutDerby[id], absent[id] ?? actual[id], id);
+    await tx`CREATE TABLE partner_daily_stats (LIKE unavailable_stats)`;
+    const empty = compute(await project(tx, ctx), process.env.HQ_SSH_HOST);
+    const emptyExpected = await reference(tx, ctx, derbyIds);
+    for (const id of derbyIds) assert.deepEqual(empty[id], emptyExpected[id], id);
+    console.log(
+      'All',
+      snapshotIds.length,
+      'charts match PostgreSQL including label collisions and optional Derby data',
+    );
   });
 } finally {
   await db.end();

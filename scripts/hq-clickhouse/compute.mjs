@@ -5,16 +5,18 @@ import { activityQueries } from './activity.mjs';
 import { spawnSync } from 'node:child_process';
 import { addDays, weekStart } from '../../src/modules/analytics-board/analytics-board.days.ts';
 
-export function compute({ today, events, blocked, derby, accounts, games, sessions, micros, conversions }, host) {
+export function compute(
+  { today, events, blocked, derby, derbyAvailable, dictionary, accounts, games, sessions, micros, conversions },
+  host,
+) {
   if (!/^\d{4}-\d\d-\d\d$/.test(today) || !/^[\w.@-]+$/.test(host) || host.startsWith('-'))
     throw Error('Invalid inputs');
   const end = `toDate('${today}')`;
-  // Labels can include arbitrary client text. Use per-run, byte-ordered
-  // tokens so no paths, endpoints or referrers reach the remote client.
-  const labels = ['route', 'country', 'slug', 'domain', 'endpoint', 'agent', 'refusal', 'channel'];
-  const values = [...new Set(events.flatMap((e) => labels.map((key) => e[key])).filter((v) => v != null))];
-  values.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  // Per-run numeric tokens preserve the source database's label order.
+  const { labels, values } = dictionary;
   const tokens = new Map(values.map((v, i) => [v, '#' + String(i).padStart(6, '0')]));
+  const none = tokens.get('None');
+  const other = tokens.get('Other');
   const reverse = new Map([...tokens].map(([v, k]) => [k, v]));
   function decode(label) {
     return reverse.get(label) ?? label;
@@ -141,10 +143,10 @@ export function compute({ today, events, blocked, derby, accounts, games, sessio
     query(
       id,
       `WITH x AS (SELECT ${weekly ? 'toMonday(day)' : 'day'} AS bucket,
-      ifNull(${weekly ? 'domain' : 'slug'},'None') AS label, person FROM e${weekly ? 90 : 30} WHERE ${filter}),
+      ifNull(${weekly ? 'domain' : 'slug'},'${none}') AS label, person FROM e${weekly ? 90 : 30} WHERE ${filter}),
       ranks AS (SELECT label, row_number() OVER (ORDER BY ${agg} DESC, label) AS rk FROM x GROUP BY label)
-      SELECT bucket, if(rk <= ${limit}, x.label, 'Other') AS tag, least(rk,${limit + 1}) AS pos, ${agg} AS n
-      FROM x INNER JOIN ranks USING (label) GROUP BY bucket, tag, pos ORDER BY pos`,
+      SELECT bucket, if(rk <= ${limit}, x.label, '${other}') AS tag, min(rk) AS pos, ${agg} AS n
+      FROM x INNER JOIN ranks USING (label) GROUP BY bucket, tag ORDER BY pos`,
       (rows) => {
         if (!rows.length) return [];
         const labels = [...new Set(rows.map((r) => decode(r.tag)))];
@@ -172,12 +174,13 @@ export function compute({ today, events, blocked, derby, accounts, games, sessio
   breakdown('11456298', "kind='$pageview' AND site AND category IN ('ai_search','ai_assistant')", true);
 
   function top(id, range, label, filter, limit, agg, col, value, metric) {
+    const overflow = label === 'category' ? 'Other' : other;
     query(
       id,
       `WITH x AS (SELECT ${label} AS tag, person, ${metric ? 'toFloat64OrNull(' + metric + ')' : 'NULL'} AS v
          FROM e${range} WHERE ${filter}),
       ranks AS (SELECT tag, row_number() OVER (ORDER BY ${agg} DESC NULLS LAST, tag) AS rk FROM x GROUP BY tag)
-      SELECT if(rk <= ${limit}, x.tag, 'Other') AS label, ${agg} AS val, count(v) AS samples FROM x
+      SELECT if(rk <= ${limit}, x.tag, '${overflow}') AS label, ${agg} AS val, count(v) AS samples FROM x
       INNER JOIN ranks USING(tag) GROUP BY label ORDER BY min(rk) > ${limit}, val DESC NULLS LAST, label`,
       (rows) =>
         rows.map((r) => ({ [col]: decode(r.label), [value]: r.val, ...(metric ? { samples: r.samples } : {}) })),
@@ -198,7 +201,7 @@ export function compute({ today, events, blocked, derby, accounts, games, sessio
   top(
     '11459136',
     7,
-    "ifNull(endpoint,'None')",
+    `ifNull(endpoint,'${none}')`,
     "kind='api_error' AND site AND regular AND server_error",
     10,
     'count()',
@@ -232,7 +235,7 @@ export function compute({ today, events, blocked, derby, accounts, games, sessio
   ]) {
     query(
       id,
-      `SELECT d.day, ${fields} FROM (SELECT ${end}-toInt32(number) AS day FROM numbers(30)) d
+      `SELECT d.day, ${fields} FROM (SELECT ${end}-toInt32(number) AS day FROM numbers(${derbyAvailable ? 30 : 0})) d
       LEFT JOIN derby USING(day) ORDER BY d.day SETTINGS join_use_nulls=1`,
     );
   }

@@ -57,6 +57,22 @@ describe('staging HQ snapshots', () => {
     expect(readOnly).not.toHaveBeenCalled();
   });
 
+  it('looks up mixed-batch Redis keys for the new Georgia day after the download', async () => {
+    const board = await service();
+    const mGet = vi.fn(async (keys: string[]) => keys.map(() => null));
+    redis.mockReturnValueOnce({ isOpen: true, mGet });
+    const snapshot = payload();
+    download.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(2_000);
+      return Response.json(snapshot);
+    });
+
+    const result = await board.tilesBatch([id, '11916540'], { cachedOnly: true });
+    expect(result.tiles[id].computedAt).toBe(snapshot.computedAt);
+    expect(mGet).toHaveBeenCalledWith(['analytics:board:tile:v1:2026-12-13:11916540']);
+    expect(readOnly).not.toHaveBeenCalled();
+  });
+
   it('retains timestamped results through midnight on failures and rejects older snapshots', async () => {
     const board = await service();
     const first = payload();

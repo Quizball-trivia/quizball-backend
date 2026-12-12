@@ -705,7 +705,9 @@ export const lobbiesRepo = {
         OR COUNT(lm.user_id) < LEAST(
           COALESCE((${sql.json(lobbyCapacityByMode())}::jsonb ->> l.game_mode)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS}),
           -- A room game with its own seat cap (Football Horserace: 4).
-          COALESCE((${sql.json({ ...ROOM_GAME_MAX_SEATS })}::jsonb ->> l.room_game)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS})
+          -- Only a room-game room has one: any other room is as big as its mode (a ten-seat auction table).
+          CASE WHEN l.room_game IS NULL THEN 2147483647
+            ELSE COALESCE((${sql.json({ ...ROOM_GAME_MAX_SEATS })}::jsonb ->> l.room_game)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS}) END
         )
       )
       ORDER BY l.created_at DESC

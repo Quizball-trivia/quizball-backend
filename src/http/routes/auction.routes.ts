@@ -45,22 +45,10 @@ router.get('/photo-credits', async (_req, res, next) => {
   }
 });
 
-router.use(authMiddleware);
-
-/**
- * GET /api/v1/auction/leaderboard/me?scope=global|country
- * The authenticated user's auction rank; null when they have no AP yet.
- */
-router.get(
-  '/leaderboard/me',
-  validate({ query: auctionUserRankQuerySchema }),
-  auctionLeaderboardController.getUserRank
-);
-
 /**
  * GET /api/v1/auction/friendly-options
  * What the host of a friendly auction room can choose: the packs (each with the largest table it can seat) and
- * the settings on offer. `enabled: false` while the legacy auction is the one a room plays: it has nothing to set.
+ * the settings on offer. Public: a guest may host an auction room, and nothing here is private. `enabled: false` while the legacy auction is the one a room plays: it has nothing to set.
  */
 router.get('/friendly-options', async (_req, res, next) => {
   try {
@@ -86,5 +74,17 @@ router.get('/friendly-options', async (_req, res, next) => {
     next(error);
   }
 });
+
+router.use(authMiddleware);
+
+/**
+ * GET /api/v1/auction/leaderboard/me?scope=global|country
+ * The authenticated user's auction rank; null when they have no AP yet.
+ */
+router.get(
+  '/leaderboard/me',
+  validate({ query: auctionUserRankQuerySchema }),
+  auctionLeaderboardController.getUserRank
+);
 
 export const auctionRoutes = router;

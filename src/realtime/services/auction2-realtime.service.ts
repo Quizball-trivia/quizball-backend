@@ -804,6 +804,12 @@ export async function forfeitAuction2Seat(
       cancelRealtimeTimer('auction2_advance', matchId),
     ]).catch(() => undefined);
     await releaseAuctionReservations(matchId, 'forfeit_finish');
+    // A friendly table everyone has left: its room closes too, or it would hold its members for the stale window.
+    if (result.saved.origin === 'lobby' && result.saved.sourceLobbyId) {
+      await teardownFinishedLobbyAuction(io, { matchId, origin: 'lobby', sourceLobbyId: result.saved.sourceLobbyId, phase: 'finished' }).catch((error) => {
+        logger.warn({ error, matchId, lobbyId: result.saved.sourceLobbyId }, 'Failed to close the room of an abandoned friendly auction 2.0');
+      });
+    }
     return;
   }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'forfeit', seatId: result.seatId }));

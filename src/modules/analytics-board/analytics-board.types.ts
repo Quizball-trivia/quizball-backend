@@ -14,6 +14,7 @@ export interface TileDef {
 }
 
 export interface TileResult {
+  engine?: 'clickhouse';
   id: string;
   columns: string[];
   rows: TileRow[];

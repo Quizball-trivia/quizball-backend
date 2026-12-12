@@ -677,6 +677,7 @@ export interface AnalyticsPeriodBreakdown {
 }
 
 export interface Analytics {
+  engine?: 'clickhouse';
   generatedAt: string;
   days: number;
   series: AnalyticsDay[];
@@ -719,6 +720,7 @@ export interface Analytics {
 
 /** The main numbers at the top of the HQ home page (see hq.main-numbers.ts for where each comes from). */
 export interface MainNumbers {
+  engine?: 'clickhouse';
   generatedAt: string;
   /** Unique visitors ever. `since` is the first day counted; null when no source could be read. */
   visitors: { total: number; since: string | null; source: 'posthog' | 'own' } | null;
@@ -739,6 +741,8 @@ export type PosthogAnalytics =
   | { connected: true; error: string }
   | {
       connected: true;
+      engine?: 'clickhouse';
+      generatedAt?: string;
       source?: 'own' | 'posthog';
       visitorsByDay: { date: string; visitors: number; pageviews: number }[];
       topCountries: { country: string; visitors: number }[];

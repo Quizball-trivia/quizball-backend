@@ -90,6 +90,11 @@ const configSchema = z.object({
   DB_QUEUE_LIMIT: z.coerce.number().int().min(0).max(1_000).default(12),
   DB_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(1500),
   DB_MAX_LIFETIME_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
+  /**
+   * Prepared statements for operator scripts on a session connection (one round trip per query instead of two). Never
+   * for the API: Supavisor transaction mode (:6543) cannot keep them, and src/db refuses it there anyway.
+   */
+  DB_PREPARE: z.enum(["true", "false", ""]).default("false").transform((val) => val === "true"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
   DB_WATCHDOG_ENABLED: z

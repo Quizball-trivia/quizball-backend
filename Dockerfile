@@ -3,8 +3,9 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Copy package files
+# Copy package files and the dependency patches applied by postinstall
 COPY package*.json ./
+COPY patches ./patches/
 
 # Install dependencies
 RUN npm ci
@@ -23,6 +24,7 @@ WORKDIR /app
 
 # Copy package files and install production dependencies only
 COPY package*.json ./
+COPY patches ./patches/
 RUN npm ci --omit=dev
 
 # Copy built files from builder

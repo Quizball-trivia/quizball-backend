@@ -5,7 +5,7 @@
  *   npx tsx scripts/season-awards.ts preview --season 2 [--exclude ids.txt]   # who would get what + digest; writes nothing
  *   npx tsx scripts/season-awards.ts freeze  --season 2 [--exclude ids.txt]   # stores the result once; prints it + digest
  *   npx tsx scripts/season-awards.ts approve --season 2 --digest <hex>        # the owner's sign-off of that printed list
- *   npx tsx scripts/season-awards.ts grant   --season 2 [--limit 2000]        # badges, titles, frames; resumable
+ *   npx tsx scripts/season-awards.ts grant   --season 2 [--limit 2000] [--concurrency 4] [--rate 10]   # winners first; resumable; rate = members/s
  *   npx tsx scripts/season-awards.ts publish --season 2                       # the recap opens now, for 14 days
  *
  * --exclude: a file of member ids (one per line, # comments) left out of every individual award and the team — the
@@ -18,13 +18,13 @@ import {
   SeasonAwardsRefused, approveSeason, formatResult, freezeSeason, grantSeason, previewSeason, publishSeason,
 } from '../src/modules/season-awards/season-awards.service.js';
 
-const USAGE = 'Usage: season-awards.ts <preview|freeze|approve|grant|publish> --season <n> [--exclude <file>] [--digest <hex>] [--limit <n>]';
+const USAGE = 'Usage: season-awards.ts <preview|freeze|approve|grant|publish> --season <n> [--exclude <file>] [--digest <hex>] [--limit <n>] [--concurrency <n>] [--rate <members/s>]';
 
 function args(argv: string[]) {
   const [command, ...rest] = argv;
   const opts = new Map<string, string>();
   for (let i = 0; i < rest.length; i++) {
-    const m = /^--(season|exclude|digest|limit)$/.exec(rest[i]!);
+    const m = /^--(season|exclude|digest|limit|concurrency|rate)$/.exec(rest[i]!);
     const value = rest[i + 1];
     if (!m || value === undefined || value.startsWith('--')) throw new SeasonAwardsRefused('not_frozen', `Refused: bad argument "${rest[i]}". ${USAGE}`);
     if (opts.has(m[1]!)) throw new SeasonAwardsRefused('not_frozen', `Refused: --${m[1]} given twice`);
@@ -42,7 +42,11 @@ function args(argv: string[]) {
     : [];
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   if (excluded.some((id) => !UUID.test(id))) throw new SeasonAwardsRefused('not_frozen', 'Refused: --exclude must list member ids (uuid), one per line');
-  return { command: command!, season, digest: opts.get('digest'), limit, excluded };
+  const concurrency = opts.has('concurrency') ? Number(opts.get('concurrency')) : undefined;
+  if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)) throw new SeasonAwardsRefused('not_frozen', 'Refused: --concurrency needs a whole number from 1 to 8');
+  const rate = opts.has('rate') ? Number(opts.get('rate')) : undefined;
+  if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0 || rate > 200)) throw new SeasonAwardsRefused('not_frozen', 'Refused: --rate needs members per second, above 0 and at most 200');
+  return { command: command!, season, digest: opts.get('digest'), limit, concurrency, rate, excluded };
 }
 
 async function main(): Promise<void> {
@@ -57,7 +61,7 @@ async function main(): Promise<void> {
     await approveSeason(a.season, a.digest);
     console.log(`Season ${a.season} approved.`);
   } else if (a.command === 'grant') {
-    const r = await grantSeason(a.season, { ...(a.limit ? { limit: a.limit } : {}), log: (l) => console.log(l) });
+    const r = await grantSeason(a.season, { ...(a.limit ? { limit: a.limit } : {}), ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.rate ? { rate: a.rate } : {}), log: (l) => console.log(l) });
     console.log(`Granted ${r.granted}, skipped ${r.skipped} (became ineligible mid-run), left out ${r.ineligible} (no longer eligible), remaining ${r.remaining}.${r.completed ? ' Complete.' : ' Run again to continue.'}`);
   } else {
     const r = await publishSeason(a.season);

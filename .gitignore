@@ -28,6 +28,12 @@ supabase/.temp/
 scripts/*
 !scripts/generate-image-question-preview.ts
 !scripts/season-awards.ts
+# Season 3 cutover operator scripts (docs/season3/SEASON3-DEPLOYMENT-PLAYBOOK.md).
+!scripts/season-reset.ts
+!scripts/rank-season.ts
+!scripts/badges/
+scripts/badges/*
+!scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
 !scripts/wl-show-pack-load.ts
 !scripts/wl-show-pack-from-bank.ts

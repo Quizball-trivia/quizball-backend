@@ -26,7 +26,7 @@ const payload = () => ({
   tiles: Object.fromEntries(snapshotIds.map((key) => [key, [{ day: '2026-12-12', views: 2 }]])),
 });
 
-describe('staging HQ snapshots', () => {
+describe('HQ snapshots', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
@@ -118,7 +118,25 @@ describe('staging HQ snapshots', () => {
     expect(keys.some((key) => snapshotIds.includes(key.split(':').at(-1)!))).toBe(false);
   });
 
-  it('never enables this pilot on production or unflagged staging', async () => {
+  it('requires an explicit production flag, production provenance and complete history', async () => {
+    config.NODE_ENV = 'prod';
+    config.ANALYTICS_BOARD_SNAPSHOTS = 'clickhouse-prod';
+    const board = await service();
+    const good = { ...payload(), source: 'clickhouse-prod', fromDay: '2026-09-13' };
+    for (const invalid of [payload(), { ...good, source: 'staging' }, { ...good, fromDay: '2026-12-01' }]) {
+      download.mockResolvedValueOnce(Response.json(invalid));
+      await expect(board.tile(id, true)).rejects.toMatchObject({ statusCode: 503 });
+      vi.advanceTimersByTime(16_000);
+    }
+    download.mockResolvedValueOnce(Response.json(good));
+    const result = await board.tilesBatch(snapshotIds, { fresh: true });
+    expect(Object.keys(result.tiles)).toHaveLength(38);
+    expect(result.tiles[id].note).toContain('ClickHouse.');
+    expect(readOnly).not.toHaveBeenCalled();
+    expect(redis).not.toHaveBeenCalled();
+  });
+
+  it('never enables the staging flag on production or unflagged staging', async () => {
     const { usesSnapshot } = await import('../../src/modules/analytics-board/analytics-board.snapshots.js');
     expect(usesSnapshot('11916540')).toBe(false);
     config.NODE_ENV = 'prod';

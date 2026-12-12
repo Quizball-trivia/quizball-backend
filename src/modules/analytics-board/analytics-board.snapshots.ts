@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { AppError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { addDays, georgiaToday } from './analytics-board.days.js';
 import { snapshotIds } from './analytics-board.snapshot-ids.js';
 import type { TileDef, TileResult } from './analytics-board.types.js';
 
@@ -10,11 +11,16 @@ import type { TileDef, TileResult } from './analytics-board.types.js';
 const ids = new Set(snapshotIds);
 
 export function usesSnapshot(id: string): boolean {
-  return config.NODE_ENV === 'staging' && config.ANALYTICS_BOARD_SNAPSHOTS === 'true' && ids.has(id);
+  const enabled = config.NODE_ENV === 'prod'
+    ? config.ANALYTICS_BOARD_SNAPSHOTS === 'clickhouse-prod'
+    : config.NODE_ENV === 'staging' && config.ANALYTICS_BOARD_SNAPSHOTS === 'true';
+  return enabled && ids.has(id);
 }
 
 const snapshot = z.object({
   version: z.literal(1),
+  source: z.literal('clickhouse-prod').optional(),
+  fromDay: z.string().date().optional(),
   computedAt: z.string().datetime(),
   tiles: z.record(z.array(z.record(z.string().or(z.number().finite()).nullable())).max(500)),
 });
@@ -47,6 +53,10 @@ async function download(): Promise<void> {
     chunks.push(chunk);
   }
   const result = snapshot.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  if (config.NODE_ENV === 'prod' && (result.source !== 'clickhouse-prod'
+    || !result.fromDay || result.fromDay > addDays(georgiaToday(new Date(result.computedAt)), -90))) {
+    throw new Error('Expected full production history');
+  }
   if (Date.parse(result.computedAt) > Date.now() + 30_000
     || (last && Date.parse(result.computedAt) < Date.parse(last.computedAt))
     || [...ids].some((id) => !Object.hasOwn(result.tiles, id))) {
@@ -68,7 +78,7 @@ export async function snapshotTile(def: TileDef): Promise<TileResult> {
   if (!last) throw new AppError('Analytics snapshot unavailable', 503);
   const rows = last.tiles[def.id];
   const stale = Date.now() - Date.parse(last.computedAt) > 5 * 60_000;
-  const status = `${stale ? 'Delayed. ' : ''}Last updated ${last.computedAt}`;
+  const status = `${last.source ? 'ClickHouse. ' : ''}${stale ? 'Delayed. ' : ''}Last updated ${last.computedAt}`;
   return {
     id: def.id, rows, columns: Object.keys(rows[0] ?? {}), computedAt: last.computedAt,
     note: [def.note, status].filter(Boolean).join(' '),

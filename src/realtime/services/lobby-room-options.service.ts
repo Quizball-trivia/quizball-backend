@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { footballGridRoomOptionsSchema } from '../../modules/football-grid/football-grid.settings.js';
+import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { currentRoomEngine } from '../../modules/room/room.registry.js';
 import { isRoomGame } from '../../modules/room/room.types.js';
@@ -76,6 +77,23 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
         return;
       }
       logger.debug({ lobbyId, userId: socket.data.user.id }, 'Football Grid room options updated');
+      await emitLobbyState(io, lobbyId);
+      return;
+    }
+    if (lobby.game_mode === 'auction') {
+      // Only Auction 2.0 has a host's table; the legacy auction has nothing to set.
+      const parsed = !config.AUCTION_V2_ENABLED ? null : payload.options === null ? { success: true as const, data: null } : auction2FriendlyOptionsSchema.safeParse(payload.options);
+      if (!parsed || !parsed.success) {
+        socket.emit('error', { code: 'INVALID_SETTINGS', message: parsed ? 'These options are not offered for this game' : 'This room has no game options' });
+        return;
+      }
+      const next = parsed.data as Record<string, unknown> | null;
+      if (JSON.stringify(next) === JSON.stringify(lobby.room_options ?? null)) return;
+      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'auction'))) {
+        socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'Lobby settings are locked' });
+        return;
+      }
+      logger.debug({ lobbyId, userId: socket.data.user.id }, 'Auction room options updated');
       await emitLobbyState(io, lobbyId);
       return;
     }

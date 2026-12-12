@@ -7,7 +7,8 @@ import {
   type ResolvedAuctionEngineContext,
 } from '../../modules/auction/auction-context.js';
 import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
-import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
+import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
+import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
   auction2StateStore,
   saveAuction2,
@@ -71,6 +72,7 @@ import {
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
 import { persistFinishedAuction2Match } from './auction2-persistence.service.js';
+import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
 /**
  * Live Auction 2.0: turns socket events and timers into engine transitions,
@@ -282,6 +284,12 @@ async function onFinished(io: QuizballServer, state: Auction2MatchState): Promis
     });
   }
   await releaseAuctionReservations(state.matchId, 'finish');
+  // A friendly table: the room it started from closes with the match, as the legacy auction's does.
+  if (state.origin === 'lobby' && state.sourceLobbyId) {
+    await teardownFinishedLobbyAuction(io, state).catch((error) => {
+      logger.warn({ error, matchId: state.matchId, lobbyId: state.sourceLobbyId }, 'Failed to close the room of a finished friendly auction 2.0');
+    });
+  }
   await detachRoom(io, state.matchId);
 }
 
@@ -331,7 +339,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
-  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId);
+  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length);
 
   const result = await auction2StateStore.mutate<
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null
@@ -407,24 +415,44 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
 
 // ── Starting a match ─────────────────────────────────────────────────────────
 
+/** A friendly table: the people in the room and nobody else, on the pack and settings the host chose. */
+export interface Auction2FriendlyTable {
+  packSlug: string | null;
+  startingBudget: number;
+  bidClockMs: number;
+  managers: boolean;
+}
+
 export async function startAuction2MatchForHumans(
   io: QuizballServer,
-  input: StartAuctionMatchForHumansInput,
+  input: StartAuctionMatchForHumansInput & { friendly?: Auction2FriendlyTable },
   options: AuctionStartAiMatchOptions = {}
 ): Promise<Auction2MatchState> {
-  if (input.humanPlayers.length < 1 || input.humanPlayers.length > AUCTION2_SEAT_COUNT) {
-    throw new Error(`Auction match requires 1 to ${AUCTION2_SEAT_COUNT} human players`);
+  const friendly = input.friendly;
+  const seatCount = friendly ? input.humanPlayers.length : AUCTION2_SEAT_COUNT;
+  if (friendly && (seatCount < 2 || seatCount > AUCTION2_FRIENDLY_MAX_SEATS)) {
+    throw new Error(`A friendly auction needs 2 to ${AUCTION2_FRIENDLY_MAX_SEATS} players`);
+  }
+  if (input.humanPlayers.length < 1 || input.humanPlayers.length > seatCount) {
+    throw new Error(`Auction match requires 1 to ${seatCount} human players`);
   }
   const context = engineContext(options.context);
   // Throws when no category can fill four squads: the caller reports "content unavailable".
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
-  const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
-  const { category } = await auction2ContentService.pickRankedPool(context.random, context.now(), members);
+  let category: Auction2ResolvedPool['category'];
+  if (friendly) {
+    const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now());
+    if (!chosen) throw new Auction2NoPlayableCategoryError();
+    category = chosen.category;
+  } else {
+    const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
+    category = (await auction2ContentService.pickRankedPool(context.random, context.now(), members)).category;
+  }
   const matchId = context.createId('match');
-  const botCount = AUCTION2_SEAT_COUNT - input.humanPlayers.length;
+  const botCount = seatCount - input.humanPlayers.length;
 
   if (options.stillWanted && !options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
-  const persistentBots = await reserveAuctionPersistentBots({
+  const persistentBots = botCount === 0 ? [] : await reserveAuctionPersistentBots({
     matchId,
     count: botCount,
     humanUserIds: input.humanPlayers.map((player) => player.userId),
@@ -446,7 +474,10 @@ export async function startAuction2MatchForHumans(
       sourceLobbyId: input.sourceLobbyId,
       category: { id: category.id, slug: category.slug, title: category.title },
       // Managers are auctioned only when there is one for every seat.
-      managers: (await auction2ContentService.listManagers(context.now())).length >= AUCTION2_SEAT_COUNT,
+      managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(context.now())).length >= seatCount,
+      seatCount,
+      // The harness plays on its own fast clock; a host's clock would slow it to real time.
+      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : {}),
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();

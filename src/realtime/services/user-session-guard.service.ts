@@ -34,6 +34,7 @@ import { resolveMatchReplayEvidence } from './match-entry.service.js';
 import { footballGridRepo, footballGridService } from '../../modules/football-grid/index.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
 import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
@@ -367,10 +368,14 @@ async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
     .filter((member) => !member.is_ai)
     .map((member) => member.user_id);
   const matchIds = await Promise.all(
-    humanUserIds.map((memberUserId) => auctionStateStore.getActiveMatchIdForUser(memberUserId))
+    humanUserIds.flatMap((memberUserId) => [
+      auctionStateStore.getActiveMatchIdForUser(memberUserId),
+      // A friendly Auction 2.0 table lives in its own store.
+      auction2StateStore.getActiveMatchIdForUser(memberUserId).catch(() => null),
+    ])
   );
   for (const matchId of new Set(matchIds.filter((value): value is string => Boolean(value)))) {
-    const state = await auctionStateStore.load(matchId);
+    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId).catch(() => null));
     if (
       state
       && state.origin === 'lobby'

@@ -303,7 +303,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     rules: {
       minBid: AUCTION2_MIN_PLAYER_COST,
       bidStep: AUCTION2_BID_STEP,
-      bidClockMs: AUCTION2_BID_CLOCK_MS,
+      bidClockMs: state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
     },
     seats: state.seats.map((seat) => toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created')),
     currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,

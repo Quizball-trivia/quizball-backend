@@ -300,6 +300,8 @@ export interface Auction2MatchState {
    * to the first of them who needs it.
    */
   cannotPassOrder?: string[];
+  /** A friendly table's own bid clock (the host's setting). Absent: the default clock. */
+  bidClockMs?: number;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;

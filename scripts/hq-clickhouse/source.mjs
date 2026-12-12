@@ -1,4 +1,4 @@
-import { realIdentity } from '../../src/modules/analytics-board/analytics-board.sql.ts';
+import { hasTableDerby, realIdentity } from '../../src/modules/analytics-board/analytics-board.sql.ts';
 import { georgiaToday, addDays } from '../../src/modules/analytics-board/analytics-board.days.ts';
 import { seoTiles } from '../../src/modules/analytics-board/tiles/seo.ts';
 import { tableDerbyTiles } from '../../src/modules/analytics-board/tiles/table-derby.ts';
@@ -61,12 +61,23 @@ export async function project(tx, ctx) {
     AND (${realIdentity(tx, 'u', ctx)}) IS NOT TRUE`
     : [];
   const blocked = excluded.map((r) => ({ account: ordinal(r.id) }));
-  const derby =
-    await tx`SELECT to_char(day,'YYYY-MM-DD') AS day,total_users,new_users,active_users,active_7d,active_30d,matches,
+  // Sort the bounded dictionary once under the same collation as the board.
+  // Include the fallback before tokenizing, without converting absent slugs
+  // to non-null values in filters that require a real quiz_slug.
+  const labels = ['route', 'country', 'slug', 'domain', 'endpoint'];
+  const values = new Set(['None', 'Other']);
+  for (const e of events) for (const field of labels) if (e[field] != null) values.add(e[field]);
+  const ordered = await tx`SELECT label FROM unnest(${[...values]}::text[]) AS t(label) ORDER BY label`;
+  const dictionary = { labels, values: ordered.map((r) => r.label) };
+
+  const derbyAvailable = await hasTableDerby(tx);
+  const derby = derbyAvailable
+    ? await tx`SELECT to_char(day,'YYYY-MM-DD') AS day,total_users,new_users,active_users,active_7d,active_30d,matches,
       to_char(updated_at AT TIME ZONE 'Asia/Tbilisi','YYYY-MM-DD HH24:MI') AS synced_at
-    FROM partner_daily_stats WHERE partner='table-derby' ORDER BY day DESC LIMIT 31`;
+    FROM partner_daily_stats WHERE partner='table-derby' ORDER BY day DESC LIMIT 31`
+    : [];
   if (derby.length === 31 && derby.at(-1).day > addDays(today, -29)) throw Error('Unexpected future partner days');
-  return { today, computedAt: now.toISOString(), events, blocked, derby };
+  return { today, computedAt: now.toISOString(), events, blocked, derby, derbyAvailable, dictionary };
 }
 
 export async function reference(tx, ctx, ids) {

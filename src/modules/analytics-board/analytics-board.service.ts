@@ -303,8 +303,6 @@ export const analyticsBoardService = {
       else defs.push(def);
     }
 
-    const day = georgiaToday();
-    const now = Date.now();
     await Promise.all(snapshots.map(async (def) => {
       try {
         tiles[def.id] = await snapshotTile(def);
@@ -312,6 +310,9 @@ export const analyticsBoardService = {
         errors[def.id] = 'Analytics snapshot unavailable.';
       }
     }));
+    // A storage read can span Georgia midnight. Use the day at the cache lookup.
+    const now = Date.now();
+    const day = georgiaToday(new Date(now));
     const needRedis: TileDef[] = [];
     const needCompute: TileDef[] = [];
 

@@ -16,6 +16,8 @@ This pilot rereads a bounded staging window (up to 10,000 qualifying events and 
 
 ## Production reader
 
-The staging publisher cannot enable the production reader. Keep the production flag unset until an incremental producer has been verified against the source. A separate private bucket in the production project must contain the complete board. The version 1 object requires two extra fields in production. Set `source` to `clickhouse-prod` and `fromDay` to the earliest complete Tbilisi day in YYYY-MM-DD format. It must cover at least the Tbilisi day of `computedAt` minus 90 days, inclusive. Use the ingestion watermark for `computedAt` so a delayed import remains visible. Never advance the watermark on a failed run or publish a partial backfill.
+The staging publisher cannot enable the production reader. Keep the production flag unset until an incremental producer has been verified against the source. In the production Supabase project, create the private bucket `hq-analytics-snapshots` and publish the complete board at its root as `board-v1.json`. The reader uses the fixed path `hq-analytics-snapshots/board-v1.json`. Restrict access to the service role.
+
+The version 1 object requires two extra fields in production. Set `source` to `clickhouse-prod` and `fromDay` to the earliest complete Tbilisi day in YYYY-MM-DD format. It must cover at least the Tbilisi day of `computedAt` minus 90 days, inclusive. Use the ingestion watermark for `computedAt` so a delayed import remains visible. Never advance the watermark on a failed run or publish a partial backfill.
 
 Enable with `ANALYTICS_BOARD_SNAPSHOTS=clickhouse-prod` only after checking a cold read, event reconciliation and subsequent refreshes. A failed read keeps the last timestamped result in memory. Unsetting the flag and redeploying restores the existing database queries. This setting only affects the listed tiles. It leaves the event writer and person timelines unchanged.

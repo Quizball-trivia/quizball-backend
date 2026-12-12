@@ -40,7 +40,6 @@ export function isAuctionReservationHolder(holder: string | null | undefined): b
 
 export type ReservationReleasePath =
   | 'abort_before_match_creation'
-  | 'abort_start_for_tickets'
   | 'cleanup_superseded_lobby'
   | 'auto_leave_lobby'
   | 'close_pre_match_lobby'
@@ -149,7 +148,7 @@ export const reservationService = {
    * the lobby" variant.
    *
    * `draftTeardown`: pass true from a GENUINE draft-teardown path (draft abort,
-   * ticket failure, pre-match abandon) that is tearing down a draft which may have
+   * pre-match abandon) that is tearing down a draft which may have
    * been ACTIVATED (committed_at set). It clears committed_at first — under the
    * same lock — so the abort then reclaims the bot. Pre-activation callers (plain
    * lobby leave / cancel) leave it false: their reservation was never committed,

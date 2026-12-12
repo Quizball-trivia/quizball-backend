@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { NotFoundError } from '../../src/core/errors.js';
 import { logger } from '../../src/core/logger.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 import {
@@ -42,7 +41,7 @@ const startDraftMock = vi.fn();
 const startRankedAiForUserMock = vi.fn();
 const acquireLockMock = vi.fn();
 const releaseLockMock = vi.fn();
-const getWalletMock = vi.fn();
+const storeCallsMock = vi.fn();
 const trackRankedQueueLeftMock = vi.fn();
 
 let redisMock: FakeRedis;
@@ -153,10 +152,13 @@ vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
   },
 }));
 
+// Ranked tickets are gone: matchmaking must never read or write wallets.
 vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: {
-    getWallet: (...args: unknown[]) => getWalletMock(...args),
-  },
+  storeService: new Proxy({}, {
+    get: (_target, prop) => (typeof prop === 'string' && prop !== 'then'
+      ? (...args: unknown[]) => storeCallsMock(prop, ...args)
+      : undefined),
+  }),
 }));
 
 vi.mock('../../src/modules/stats/stats.service.js', () => ({
@@ -341,7 +343,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       placement_points_against_sum: 0,
       current_win_streak: 0,
     }));
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 1 });
     startDraftMock.mockResolvedValue(undefined);
     startRankedAiForUserMock.mockResolvedValue(true);
   });
@@ -361,28 +362,22 @@ describe('ranked-matchmaking.service queue behavior', () => {
     };
   }
 
-  it('ignores a queue join while the user is mid-draft instead of emitting INSUFFICIENT_TICKETS', async () => {
+  it('ignores a queue join while the user is mid-draft and re-emits session state', async () => {
     // Reload-mid-draft regression (staging 2026-06-10): the client restores
-    // into "searching" and re-emits queue_join, but the ticket was already
-    // consumed at draft completion. The ticket preflight ran FIRST and
-    // emitted a spurious "You need a ticket" error + ranked:queue_left on
-    // top of a match that was starting fine. The session block must win.
+    // into "searching" and re-emits queue_join on top of a match that is
+    // starting fine. The session block must win over any preflight.
     const service = await loadService();
     const io = createIoMock();
     const socket = createSocketMock('u1');
     listOpenLobbiesForUserMock.mockResolvedValue([makeOpenLobby('lobby-draft', 'active')]);
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
 
     await service.handleQueueJoin(io, socket as never);
 
     const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(userEmit).not.toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' })
-    );
+    expect(userEmit).not.toHaveBeenCalledWith('error', expect.anything());
     expect(userEmit).not.toHaveBeenCalledWith('ranked:queue_left');
-    // No wallet preflight, no enqueue — authoritative state re-emitted instead.
-    expect(getWalletMock).not.toHaveBeenCalled();
+    expect(getUserByIdMock).not.toHaveBeenCalledWith('u1');
+    expect(storeCallsMock).not.toHaveBeenCalled();
     expect(redisMock.multi).not.toHaveBeenCalled();
     expect(userEmit).toHaveBeenCalledWith(
       'session:state',
@@ -1457,20 +1452,43 @@ describe('ranked-matchmaking.service queue behavior', () => {
     prepareSpy.mockRestore();
   });
 
-  it('still rejects an idle user with no tickets via INSUFFICIENT_TICKETS', async () => {
+  it('queues an idle user without any wallet or ticket check', async () => {
     const service = await loadService();
     const io = createIoMock();
     const socket = createSocketMock('u1');
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
 
     await service.handleQueueJoin(io, socket as never);
 
     const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(userEmit).toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' })
-    );
+    expect(getUserByIdMock).toHaveBeenCalledWith('u1');
+    expect(redisMock.multi).toHaveBeenCalledTimes(1);
+    expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
+    expect(userEmit).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(userEmit).not.toHaveBeenCalledWith('ranked:queue_left');
+    expect(storeCallsMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels the queue join when the user row is missing', async () => {
+    const service = await loadService();
+    const io = createIoMock();
+    const socket = createSocketMock('u1');
+    getUserByIdMock.mockResolvedValue(null);
+
+    await service.handleQueueJoin(io, socket as never);
+
+    const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
     expect(redisMock.multi).not.toHaveBeenCalled();
+    expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
+    expect(userEmit).toHaveBeenCalledWith('ranked:queue_left');
+    expect(trackRankedQueueLeftMock).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u1',
+      source: 'server_abort',
+    }));
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      RANKED_MM_CANCEL_SEARCH_SCRIPT,
+      expect.objectContaining({ arguments: expect.arrayContaining(['u1']) })
+    );
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('debounces rapid queue joins so only one queued search is created', async () => {
@@ -1529,6 +1547,7 @@ describe('ranked-matchmaking.service queue behavior', () => {
 
     expect(createLobbyMock).toHaveBeenCalledTimes(1);
     expect(startRankedAiForUserMock).not.toHaveBeenCalled();
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('does not start a match when a paired player has no live socket (ghost search)', async () => {
@@ -1625,9 +1644,11 @@ describe('ranked-matchmaking.service queue behavior', () => {
       return [];
     });
     redisMock.eval.mockImplementation(async () => []);
-    getWalletMock.mockImplementation(async (userId: string) => {
+    // u2 drops between the first presence check and lobby creation.
+    const ensureProfileDefault = ensureProfileMock.getMockImplementation()!;
+    ensureProfileMock.mockImplementation(async (userId: string) => {
       if (userId === 'u1') absentUserIds.add('u2');
-      return { coins: 0, tickets: 1 };
+      return ensureProfileDefault(userId);
     });
 
     service.start(io);
@@ -1718,6 +1739,8 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(startRankedAiForUserMock).toHaveBeenCalledWith(io, 'u-fallback', {
       skipSearchEmit: true,
     });
+    expect(getUserByIdMock).toHaveBeenCalledWith('u-fallback');
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('does not reuse the human country for a persistent AI opponent', async () => {
@@ -1810,12 +1833,10 @@ describe('ranked-matchmaking.service queue behavior', () => {
       if (script === RANKED_MM_PAIR_TWO_RANDOM_SCRIPT) return [];
       return [];
     });
-    getWalletMock.mockImplementation(async (userId: string) => {
-      if (userId === 'ghost-user') {
-        throw new NotFoundError('User not found');
-      }
-      return { coins: 0, tickets: 1 };
-    });
+    const getUserByIdDefault = getUserByIdMock.getMockImplementation()!;
+    getUserByIdMock.mockImplementation(async (userId: string) => (
+      userId === 'ghost-user' ? null : getUserByIdDefault(userId)
+    ));
 
     service.start(io);
     await vi.advanceTimersByTimeAsync(120);
@@ -1831,6 +1852,11 @@ describe('ranked-matchmaking.service queue behavior', () => {
       })
     );
     expect(io.to).toHaveBeenCalledWith('user:ghost-user');
+    expect(trackRankedQueueLeftMock).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'ghost-user',
+      source: 'server_abort',
+    }));
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('continues fallback loop after one AI fallback fails', async () => {

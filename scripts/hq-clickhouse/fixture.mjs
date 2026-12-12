@@ -1,6 +1,7 @@
 // Run against a new disposable PostgreSQL cluster on a private Unix socket.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mock } from 'node:test';
 import postgres from 'postgres';
 import { snapshotIds } from '../../src/modules/analytics-board/analytics-board.snapshot-ids.ts';
 import { compute } from './compute.mjs';
@@ -34,7 +35,12 @@ try {
     const member = randomUUID(),
       staff = randomUUID();
     await tx`INSERT INTO users(id,email) VALUES (${member},'member@example.org'),(${staff},'staff@example.org')`;
-    const day = (n, h = '09:00:00') => addDays(georgiaToday(), n) + 'T' + h + '+04:00';
+    // PostgreSQL now() is constant for this transaction. Keep the reference
+    // tiles' implicit georgiaToday() calls on that day even across midnight.
+    const [{ now }] = await tx`SELECT now() AS now`;
+    const today = georgiaToday(now);
+    mock.timers.enable({ apis: ['Date'], now: now.getTime() });
+    const day = (n, h = '09:00:00') => addDays(today, n) + 'T' + h + '+04:00';
     const rows = [];
     function add(event, ts, distinct_id = 'guest', properties = {}, extra = {}) {
       rows.push({
@@ -129,8 +135,8 @@ try {
     add('friend_lobby_invite_sent', day(-2), 'other');
     add('friend_lobby_invite_accepted', day(-1), 'other');
     add('purchase_cancelled', day(-1), 'guest');
-    add('matchmaking_started', new Date().toISOString(), 'guest');
-    add('matchmaking_human_found', new Date().toISOString(), 'guest');
+    add('matchmaking_started', now.toISOString(), 'guest');
+    add('matchmaking_human_found', now.toISOString(), 'guest');
     const ai = randomUUID();
     await tx`INSERT INTO users(id,is_ai) VALUES (${ai},true)`;
     for (let i = 0; i < 7; i++) add('auth_started', day(-1), 'browser' + i);
@@ -163,6 +169,7 @@ try {
     await tx`INSERT INTO analytics.events ${tx(rows)}`;
     const ctx = { hasAnonCol: true, internal: ['staff@example.org'] };
     const data = await project(tx, ctx);
+    assert.equal(data.today, today);
     const actual = compute(data, process.env.HQ_SSH_HOST);
     const expected = await reference(tx, ctx, Object.keys(actual));
     assert.deepEqual(Object.keys(actual).sort(), [...snapshotIds].sort());
@@ -184,7 +191,7 @@ try {
         { day: later, purchased: 1, cancelled: 1 },
       ],
     );
-    assert.equal(actual['10512461'].find((r) => r.day === addDays(georgiaToday(), -4)).None, 3);
+    assert.equal(actual['10512461'].find((r) => r.day === addDays(data.today, -4)).None, 3);
     assert.equal(
       actual['11456298'].reduce((n, r) => n + r.None, 0),
       1,
@@ -209,5 +216,6 @@ try {
     );
   });
 } finally {
+  mock.timers.reset();
   await db.end();
 }

@@ -48,7 +48,7 @@ const schema = z.object({
             .refine((x) => Number.isFinite(Date.parse(x.replace(' ', 'T') + ':00+04:00'))),
         }),
       )
-      .min(1),
+      .min(90),
     countries: z.array(
       z.object({
         country: z.string(),
@@ -65,15 +65,24 @@ const schema = z.object({
 });
 export type Overview = z.infer<typeof schema>;
 
+// ClickHouse can serialize integer columns as decimal strings. Never coerce
+// missing cells, whitespace, exponents or fractional values into counts.
+function matchesCount(value: unknown, expected: number): boolean {
+  if (!Number.isSafeInteger(expected)) return false;
+  return value === expected || (typeof value === 'string' && /^\d+$/.test(value) && Number(value) === expected);
+}
+
+export class OverviewTimestampError extends Error {}
+
 // Never replace a complete result with a partial or out-of-order publication.
 export function parseOverview(value: unknown): Overview {
   const result = schema.parse(value);
   const today = georgiaToday(new Date(result.computedAt));
   const { core, tiles } = result;
   const earliest = addDays(today, -89);
+  if (Date.parse(result.computedAt) > Date.now() + 30_000) throw new OverviewTimestampError('Future HQ snapshot');
   if (
-    Date.parse(result.computedAt) > Date.now() + 30000 ||
-    result.fromDay > addDays(today, -89) ||
+    result.fromDay > earliest ||
     [...ids].some((id) => !Object.hasOwn(tiles, id)) ||
     core.derby.some((row, i) => row.day !== addDays(today, -i)) ||
     tiles['12142642'].length !== 3 ||
@@ -85,10 +94,12 @@ export function parseOverview(value: unknown): Overview {
     core.periods.some(
       (r, i) =>
         r.total !== r.members + r.guests + r.freecroco ||
-        tiles['12142642'][i]?.including_guests !==
+        !matchesCount(
+          tiles['12142642'][i]?.including_guests,
           r.total + [core.derby[0].active_users, core.derby[0].active_7d, core.derby[0].active_30d][i],
+        ),
     ) ||
-    tiles['11916540'][0]?.registered_members !== core.totals.qb + core.totals.fcUsers + core.derby[0].total_users ||
+    !matchesCount(tiles['11916540'][0]?.registered_members, core.totals.qb + core.totals.fcUsers + core.derby[0].total_users) ||
     core.daily[89].total !== core.periods[0].total
   )
     throw Error('Incomplete HQ snapshot');

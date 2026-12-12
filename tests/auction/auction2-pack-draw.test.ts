@@ -59,6 +59,15 @@ describe('auction 2.0: which pack a table draws', () => {
     expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['georgians']));
   });
 
+  it('an audience edited after the pool was cached counts at once', async () => {
+    repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('georgians')]);
+    expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars', 'georgians']));
+    // Same pack, pool still cached, now kept for Georgia.
+    repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('georgians', { audienceCountries: ['GE'] })]);
+    expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars']));
+    expect(await draws([{ country: 'GE', language: 'en' }])).toEqual(new Set(['all-stars', 'georgians']));
+  });
+
   it('a profile that cannot be read counts as unknown instead of failing the match', async () => {
     repo.listAudienceMembers.mockRejectedValue(new Error('db down'));
     expect(await auction2ContentService.listAudienceMembers(['u1', 'u2'])).toEqual([{ country: null, language: null }, { country: null, language: null }]);

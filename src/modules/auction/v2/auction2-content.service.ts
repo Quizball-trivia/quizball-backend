@@ -102,9 +102,11 @@ export const auction2ContentService = {
   ): Promise<Auction2ResolvedPool> {
     // Packs first. Categories are the pre-pack model, used only while no pack is live.
     const packs = await auction2ContentRepo.listRankedPacks();
-    const playablePacks = (await Promise.all(packs.map((pack) => getPackPool(pack, now)))).filter((entry) => isPackPlayable(entry.pool));
-    const open = playablePacks.filter((entry) => isPackOpenTo(entry.pack, members));
-    const packPools = open.length > 0 ? open : playablePacks;
+    // The audience is read from the pack as just loaded, not from the cached pool: an edit to who a pack is for must not wait out the cache.
+    const playablePacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
+      .filter(({ entry }) => isPackPlayable(entry.pool));
+    const open = playablePacks.filter(({ pack }) => isPackOpenTo(pack, members));
+    const packPools = (open.length > 0 ? open : playablePacks).map(({ entry }) => entry);
     if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];
     const categories = await auction2ContentRepo.listRankedCategories();
     const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));

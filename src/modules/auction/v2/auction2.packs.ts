@@ -62,9 +62,12 @@ export function isPackOpenTo(
   if (members.length === 0) return false;
   return members.every((member) => (
     (member.country !== null && pack.audienceCountries.includes(member.country.toUpperCase()))
-    || (member.language !== null && pack.audienceLanguages.includes(member.language.toLowerCase()))
+    || (member.language !== null && pack.audienceLanguages.includes(baseLanguageOf(member.language)))
   ));
 }
+
+/** A profile may hold a regional tag ("ka-GE", "pt_BR"); an audience is written in base languages ("ka", "pt"). */
+export const baseLanguageOf = (language: string): string => language.trim().toLowerCase().split(/[-_]/)[0];
 
 /** A code list as the database returns it (text[] or a jsonb array), tidied; anything else is "no audience". */
 export function audienceCodes(value: unknown, form: 'upper' | 'lower'): string[] {

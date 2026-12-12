@@ -252,6 +252,12 @@ describe('auction 2.0 pack audiences', () => {
     expect(isPackOpenTo(georgians, [{ country: 'ge', language: null }, { country: null, language: 'KA' }])).toBe(true);
   });
 
+  it('a regional language tag counts as its base language', () => {
+    expect(isPackOpenTo(georgians, [{ country: 'DE', language: 'ka-GE' }, { country: null, language: 'KA_ge' }])).toBe(true);
+    expect(isPackOpenTo({ audienceCountries: ['BR'], audienceLanguages: ['pt'] }, [{ country: 'PT', language: 'pt-BR' }])).toBe(true);
+    expect(isPackOpenTo(georgians, [{ country: 'DE', language: 'kab' }])).toBe(false);
+  });
+
   it('one outsider, or one person nothing is known of, keeps an audience pack out', () => {
     expect(isPackOpenTo(georgians, [outsider])).toBe(false);
     expect(isPackOpenTo(georgians, [fromGeorgia, outsider])).toBe(false);

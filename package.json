@@ -67,7 +67,8 @@
     "bot:burnin:rollback": "tsx scripts/bot-burnin/rollback.ts",
     "test:migrations": "node --test tests/migrations/runner.test.mjs",
     "test:release-sequence": "node --test tests/migrations/release-sequence.test.mjs",
-    "duel:seed": "tsx scripts/duel-seed-pool.ts"
+    "duel:seed": "tsx scripts/duel-seed-pool.ts",
+    "postinstall": "patch-package --error-on-fail"
   },
   "keywords": [],
   "author": "",
@@ -94,9 +95,10 @@
     "express-rate-limit": "^7.4.0",
     "helmet": "^7.1.0",
     "jose": "^5.9.0",
+    "patch-package": "8.0.0",
     "pino": "^9.4.0",
     "pino-http": "^10.3.0",
-    "postgres": "^3.4.8",
+    "postgres": "3.4.8",
     "posthog-node": "^5.24.11",
     "redis": "^4.6.12",
     "sharp": "^0.34.5",

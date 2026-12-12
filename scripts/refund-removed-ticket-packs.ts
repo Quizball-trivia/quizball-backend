@@ -62,7 +62,7 @@ const idempotencyKey = (userId: string) => `${REASON}:${userId}`;
 function databaseIdentity(): string {
   const url = new URL(config.DATABASE_URL ?? fail('DATABASE_URL is not set'));
   const user = decodeURIComponent(url.username);
-  if (user.startsWith('postgres.')) return user.slice('postgres.'.length);
+  if (user.startsWith('postgres.') && url.hostname.endsWith('.pooler.supabase.com')) return user.slice('postgres.'.length);
   const direct = /^db\.([a-z0-9]+)\.supabase\.co$/.exec(url.hostname);
   if (direct) return direct[1]!;
   return `${url.hostname}:${url.port || '5432'}${url.pathname}`;

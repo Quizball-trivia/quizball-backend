@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers, simulatePackDeal, dealOrder,
+  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, audienceCodes, buildMatchDeck, isPackForEveryone, isPackOpenTo, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers, simulatePackDeal, dealOrder,
   type Auction2PackCardRow,
 } from '../../src/modules/auction/v2/auction2.packs.js';
 
@@ -228,5 +228,48 @@ describe('auction 2.0 packs', () => {
       expect([...order].sort()).toEqual(cards.map((card) => card.id).sort());
       expect(dealOrder(cards, 'other').map((card) => card.id)).not.toEqual(order);
     });
+  });
+});
+
+describe('auction 2.0 pack audiences', () => {
+  const everyone = { audienceCountries: [], audienceLanguages: [] };
+  const georgians = { audienceCountries: ['GE'], audienceLanguages: ['ka'] };
+  const fromGeorgia = { country: 'GE', language: 'en' };
+  const georgianAbroad = { country: 'DE', language: 'ka' };
+  const outsider = { country: 'ES', language: 'es' };
+
+  it('a pack with no audience is for every table, known or not', () => {
+    expect(isPackForEveryone(everyone)).toBe(true);
+    expect(isPackOpenTo(everyone, [])).toBe(true);
+    expect(isPackOpenTo(everyone, [outsider, { country: null, language: null }])).toBe(true);
+  });
+
+  it('an audience pack takes a person by country or by language', () => {
+    expect(isPackForEveryone(georgians)).toBe(false);
+    expect(isPackOpenTo(georgians, [fromGeorgia])).toBe(true);
+    expect(isPackOpenTo(georgians, [georgianAbroad])).toBe(true);
+    expect(isPackOpenTo(georgians, [fromGeorgia, georgianAbroad])).toBe(true);
+    expect(isPackOpenTo(georgians, [{ country: 'ge', language: null }, { country: null, language: 'KA' }])).toBe(true);
+  });
+
+  it('one outsider, or one person nothing is known of, keeps an audience pack out', () => {
+    expect(isPackOpenTo(georgians, [outsider])).toBe(false);
+    expect(isPackOpenTo(georgians, [fromGeorgia, outsider])).toBe(false);
+    expect(isPackOpenTo(georgians, [fromGeorgia, { country: null, language: null }])).toBe(false);
+    expect(isPackOpenTo(georgians, [])).toBe(false);
+  });
+
+  it('a country-only audience ignores language', () => {
+    const argentinians = { audienceCountries: ['AR'], audienceLanguages: [] };
+    expect(isPackOpenTo(argentinians, [{ country: 'AR', language: 'es' }])).toBe(true);
+    expect(isPackOpenTo(argentinians, [{ country: 'ES', language: 'es' }])).toBe(false);
+  });
+
+  it('reads code lists from text[] or jsonb, and anything else as no audience', () => {
+    expect(audienceCodes(['ge', ' TR ', 'GE', '', 7], 'upper')).toEqual(['GE', 'TR']);
+    expect(audienceCodes(['KA', 'tr'], 'lower')).toEqual(['ka', 'tr']);
+    expect(audienceCodes(null, 'upper')).toEqual([]);
+    expect(audienceCodes(undefined, 'lower')).toEqual([]);
+    expect(audienceCodes('GE', 'upper')).toEqual([]);
   });
 });

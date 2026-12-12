@@ -417,7 +417,9 @@ export async function startAuction2MatchForHumans(
   }
   const context = engineContext(options.context);
   // Throws when no category can fill four squads: the caller reports "content unavailable".
-  const { category } = await auction2ContentService.pickRankedPool(context.random, context.now());
+  // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
+  const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
+  const { category } = await auction2ContentService.pickRankedPool(context.random, context.now(), members);
   const matchId = context.createId('match');
   const botCount = AUCTION2_SEAT_COUNT - input.humanPlayers.length;
 

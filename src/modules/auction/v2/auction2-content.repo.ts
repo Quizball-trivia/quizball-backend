@@ -8,7 +8,7 @@ import {
   type Auction2CategoryKind,
   type Auction2CategoryStatus,
 } from './auction2.categories.js';
-import type { Auction2Pack, Auction2PackCardRow, Auction2PackStatus, Auction2RatingBasis } from './auction2.packs.js';
+import { audienceCodes, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow, type Auction2PackStatus, type Auction2RatingBasis } from './auction2.packs.js';
 import { isAuction2Position, type Auction2Position } from './auction2.positions.js';
 
 interface CategoryDbRow {
@@ -129,6 +129,7 @@ const candidateColumns = sql`
 
 interface PackDbRow {
   id: string; slug: string; title: unknown; rating_basis: string; status: string; in_ranked_rotation: boolean; sort_order: number;
+  audience_countries: unknown; audience_languages: unknown;
 }
 
 function mapPack(row: PackDbRow): Auction2Pack {
@@ -146,10 +147,15 @@ function mapPack(row: PackDbRow): Auction2Pack {
     status: row.status as Auction2PackStatus,
     inRankedRotation: row.in_ranked_rotation,
     sortOrder: row.sort_order,
+    audienceCountries: audienceCodes(row.audience_countries, 'upper'),
+    audienceLanguages: audienceCodes(row.audience_languages, 'lower'),
   };
 }
 
-const packColumns = sql`id, slug, title, rating_basis, status, in_ranked_rotation, sort_order`;
+// The audience is read through to_jsonb so that a database without those columns yet answers "for everyone" instead of failing.
+const packColumns = sql`id, slug, title, rating_basis, status, in_ranked_rotation, sort_order,
+  to_jsonb(auction_packs) -> 'audience_countries' AS audience_countries,
+  to_jsonb(auction_packs) -> 'audience_languages' AS audience_languages`;
 
 /**
  * The pack tables arrive with their own migration; until it has run in an
@@ -247,6 +253,16 @@ export const auction2ContentRepo = {
       if ((error as { code?: string }).code === '42P01') return [];
       throw error;
     }
+  },
+
+  /** Country and language of the people at a table, as their profiles have them. Someone not found counts as unknown. */
+  async listAudienceMembers(userIds: readonly string[]): Promise<Auction2AudienceMember[]> {
+    if (userIds.length === 0) return [];
+    const rows = await sql<{ id: string; country: string | null; preferred_language: string | null }[]>`
+      SELECT id, country, preferred_language FROM users WHERE id = ANY(${[...userIds]}::uuid[])
+    `;
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return userIds.map((id) => ({ country: byId.get(id)?.country ?? null, language: byId.get(id)?.preferred_language ?? null }));
   },
 
   /** The managers on offer. An environment without the table simply has none, and matches run without that stage. */

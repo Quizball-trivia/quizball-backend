@@ -11,6 +11,7 @@
  *   npx tsx scripts/season-road-backcredit.ts
  *   npx tsx scripts/season-road-backcredit.ts --execute [--after <userId>] [--limit 5000]
  */
+import { rewardsReady } from '../src/modules/rewards/rewards.service.js';
 import { sql, type TransactionSql } from '../src/db/index.js';
 import { realMoneyService } from '../src/modules/store/real-money.service.js';
 import { backcreditCandidates, backcreditUserInTx } from '../src/modules/season-road/season-road.backcredit.js';
@@ -66,6 +67,7 @@ async function passes(): Promise<{ purchases: number; items: number }> {
 
 async function main(): Promise<void> {
   if (!(await roadReady())) throw new Error('Season Road tables are missing on this database');
+  await rewardsReady(); // isRoadEnabled() also needs the rewards tables checked in this process
   if (!isRoadEnabled()) {
     const waiting = await backcreditCandidates(START, Number.isFinite(LIMIT) ? LIMIT : 1_000_000);
     console.log(`The Season Road is off (SEASON3_ROAD_ENABLED and SEASON3_REWARDS_ENABLED must both be on): nothing credited. Members waiting: ${waiting.length}`);

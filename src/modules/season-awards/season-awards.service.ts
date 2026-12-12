@@ -10,7 +10,7 @@
  * The season's window comes from the legacy ladder's reset batches: [reset of season n−1, reset of season n). The
  * reset of season n must be complete (it archives the final standings this reads).
  */
-import { sql, type TransactionSql } from '../../db/index.js';
+import { dbPoolStats, sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { badgesMode } from '../badges/badges.definitions.js';
 import { badgesRepo } from '../badges/badges.repo.js';
@@ -202,6 +202,8 @@ export async function grantMemberInTx(tx: TransactionSql, season: number, userId
     }
   }
   // The recap reveals these rewards: the ordinary unlock notices they created are marked seen, so nothing plays twice.
+  // An item a badge grant hands over by itself (e.g. the tier frame) carries the source `grant:<grant id>`.
+  itemRefs.push(...grantIds.map((id) => `grant:${id}`));
   if (grantIds.length || itemRefs.length) {
     await q`
       UPDATE unlock_events SET seen_at = now()
@@ -211,7 +213,7 @@ export async function grantMemberInTx(tx: TransactionSql, season: number, userId
   return 'granted';
 }
 
-export async function grantSeason(season: number, opts: { limit?: number; log?: (line: string) => void } = {}): Promise<GrantReport> {
+export async function grantSeason(season: number, opts: { limit?: number; concurrency?: number; rate?: number; log?: (line: string) => void } = {}): Promise<GrantReport> {
   await migrated();
   if (badgesMode() === 'off') throw new SeasonAwardsRefused('flags_off', 'SEASON3_BADGES_ENABLED is off: the badges and titles would not be written');
   const { result, digest, run } = await storedResult(season);
@@ -239,18 +241,85 @@ export async function grantSeason(season: number, opts: { limit?: number; log?: 
     return { owed, ineligible: candidates.length - owed.length };
   };
   const { owed, ineligible } = await owedNow();
-  const batch = owed.slice(0, opts.limit ?? owed.length);
+  // Winners first: members with named awards (not the everyone tier), then by how many rewards they are owed (frames,
+  // Regular), then everyone else's participation badge. Stable, so a resumed run continues in the same order.
+  const named = (r: (typeof owed)[number]) => (byUser.get(r.userId) ?? []).filter((x) => AWARD_BY_KEY.get(x.award)?.group !== 'everyone').length;
+  const weight = (r: (typeof owed)[number]) => named(r) * 1000 + rewardsOf(season, r, byUser.get(r.userId) ?? []).length;
+  const ordered = [...owed].sort((a, b) => weight(b) - weight(a));
+  const batch = ordered.slice(0, opts.limit ?? ordered.length);
   let granted = 0;
   let skipped = 0;
-  for (const r of batch) {
-    const outcome = await sql.begin(async (tx) => {
-      await db(tx)`SET LOCAL lock_timeout = '10s'`;
-      return grantMemberInTx(tx, season, r.userId, r, byUser.get(r.userId) ?? [], products);
-    });
-    if (outcome === 'granted') granted += 1;
-    else skipped += 1;
-    if ((granted + skipped) % 500 === 0) opts.log?.(`… ${granted + skipped} of ${batch.length}`);
+  let deferredLeft = 0;
+
+  // One grant runner per season, across machines: a session advisory lock held for the whole run.
+  const lockConn = await sql.reserve();
+  try {
+    const [{ locked } = { locked: false }] = await lockConn<Array<{ locked: boolean }>>`SELECT pg_try_advisory_lock(hashtext(${`season_awards_grant:${season}`})) AS locked`;
+    if (!locked) throw new SeasonAwardsRefused('not_frozen', `Refused: another grant for Season ${season} is running`);
+
+    // Members are independent (own rows, a receipt per reward): several workers, each member in its own short
+    // transaction. A member whose rows are busy (live match settling) is not waited on: lock_timeout 2 s, then the
+    // member goes to the back of the queue (up to 3 passes; still busy = left for the next run). A failure stops every
+    // worker before its next transaction and is rethrown; the run is resumable. Deadlocks/serialization retry.
+    const workers = Math.max(1, Math.min(opts.concurrency ?? 1, 8, Math.max(1, dbPoolStats().limit - 2)));
+    // Speed cap: a shared pacer with no catch-up (a stall never turns into a burst); retries take a slot too.
+    const slotMs = opts.rate && opts.rate > 0 ? 1000 / opts.rate : 0;
+    let nextSlot = Date.now();
+    const pace = async () => {
+      if (slotMs <= 0) return;
+      const now = Date.now();
+      nextSlot = Math.max(nextSlot, now);
+      const wait = nextSlot - now;
+      nextSlot += slotMs;
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    };
+    let failure: unknown = null;
+    const code = (e: unknown) => (e as { code?: string })?.code ?? '';
+    let queue = batch;
+    for (let pass = 1; pass <= 3 && queue.length > 0 && failure === null; pass += 1) {
+      const busy: typeof batch = [];
+      let next = 0;
+      const worker = async () => {
+        while (failure === null && next < queue.length) {
+          const r = queue[next++]!;
+          for (let attempt = 1; ; attempt += 1) {
+            await pace();
+            if (failure !== null) return;
+            try {
+              const outcome = await sql.begin(async (tx) => {
+                await db(tx)`SET LOCAL lock_timeout = '2s'`;
+                return grantMemberInTx(tx, season, r.userId, r, byUser.get(r.userId) ?? [], products);
+              });
+              if (outcome === 'granted') granted += 1;
+              else skipped += 1;
+              break;
+            } catch (error) {
+              if (code(error) === '55P03') {
+                busy.push(r);
+                break;
+              }
+              if (attempt < 4 && (code(error) === '40P01' || code(error) === '40001')) {
+                await new Promise((resolve) => setTimeout(resolve, 250 * attempt + Math.floor(Math.random() * 250)));
+                continue;
+              }
+              failure ??= error;
+              return;
+            }
+          }
+          if ((granted + skipped) % 500 === 0) opts.log?.(`… ${granted + skipped} of ${batch.length}`);
+        }
+      };
+      await Promise.allSettled(Array.from({ length: workers }, worker));
+      if (busy.length) opts.log?.(`pass ${pass}: ${busy.length} members busy (live play), retried after the rest`);
+      queue = busy;
+    }
+    deferredLeft = failure === null ? queue.length : 0;
+    if (failure !== null) throw failure;
+  } finally {
+    await lockConn`SELECT pg_advisory_unlock(hashtext(${`season_awards_grant:${season}`}))`.catch(() => undefined);
+    lockConn.release();
   }
+  if (deferredLeft) opts.log?.(`${deferredLeft} members still busy: run again to finish them`);
   const remaining = (await owedNow()).owed.length;
   const completed = remaining === 0;
   if (completed) await sql`UPDATE season_award_runs SET granted_at = coalesce(granted_at, now()) WHERE season = ${season}`;

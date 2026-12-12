@@ -17,6 +17,15 @@ const admission = new DbAdmissionController(
 
 // Keep the physical pool and the application admission budget aligned. This is
 // a per-replica pool; aggregate it across every replica before choosing values.
+/** Supavisor transaction mode (port 6543) cannot keep prepared statements. */
+function usesTransactionPooler(url: string): boolean {
+  try {
+    return new URL(url).port === '6543';
+  } catch {
+    return true;
+  }
+}
+
 const rawSql = postgres(config.DATABASE_URL ?? '', {
   max: DB_POOL_MAX,
   idle_timeout: 20,
@@ -32,7 +41,7 @@ const rawSql = postgres(config.DATABASE_URL ?? '', {
     idle_in_transaction_session_timeout: 15_000,
   },
   onnotice: () => {},
-  prepare: false,
+  prepare: config.DB_PREPARE && !usesTransactionPooler(config.DATABASE_URL ?? ''),
   debug: false,
 });
 

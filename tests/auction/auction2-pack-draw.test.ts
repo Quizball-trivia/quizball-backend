@@ -1,0 +1,66 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
+import { AUCTION2_PACK_MINIMUM, type Auction2Pack, type Auction2PackCardRow } from '../../src/modules/auction/v2/auction2.packs.js';
+
+const repo = vi.hoisted(() => ({
+  listRankedPacks: vi.fn(),
+  listPackCards: vi.fn(),
+  listRankedCategories: vi.fn(async () => []),
+  listAudienceMembers: vi.fn(),
+}));
+vi.mock('../../src/modules/auction/v2/auction2-content.repo.js', () => ({ auction2ContentRepo: repo }));
+vi.mock('../../src/modules/auction/auction-content.service.js', () => ({ displayLeagueName: (name: string) => name }));
+
+import { auction2ContentService } from '../../src/modules/auction/v2/auction2-content.service.js';
+
+function pack(slug: string, audience: Partial<Pick<Auction2Pack, 'audienceCountries' | 'audienceLanguages'>> = {}): Auction2Pack {
+  return { id: slug, slug, title: { en: slug }, ratingBasis: 'prime', status: 'active', inRankedRotation: true, sortOrder: 0, audienceCountries: [], audienceLanguages: [], ...audience };
+}
+
+function fullRows(): Auction2PackCardRow[] {
+  const rows: Auction2PackCardRow[] = [];
+  for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const satisfies readonly PositionGroup[]) {
+    for (let i = 0; i < AUCTION2_PACK_MINIMUM[position]; i++) {
+      rows.push({
+        footballPlayerId: `${position}-${i}`, name: `Player ${position}-${i}`, imageUrl: `https://img/${position}-${i}.jpg`, nationality: 'Georgia', currentClub: 'Dinamo',
+        positionGroup: position, primeRating: 95 - i, todayRating: null, todayCard: true, position: ({ GK: 'GK', DEF: 'CB', MID: 'CM', FWD: 'ST' } as const)[position],
+      });
+    }
+  }
+  return rows;
+}
+
+const draws = async (members: { country: string | null; language: string | null }[]): Promise<Set<string>> => {
+  const seen = new Set<string>();
+  for (let step = 0; step < 20; step++) seen.add((await auction2ContentService.pickRankedPool(() => step / 20, new Date('2026-12-12T12:00:00Z'), members)).category.slug);
+  return seen;
+};
+
+describe('auction 2.0: which pack a table draws', () => {
+  beforeEach(() => {
+    auction2ContentService.clearCache();
+    repo.listPackCards.mockImplementation(async () => fullRows());
+  });
+
+  it('a table of Georgians draws the Georgian pack and the packs for everyone', async () => {
+    repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] }), pack('turks', { audienceCountries: ['TR'], audienceLanguages: ['tr'] })]);
+    expect(await draws([{ country: 'GE', language: 'en' }, { country: 'US', language: 'ka' }])).toEqual(new Set(['all-stars', 'georgians']));
+  });
+
+  it('a mixed table, an outsider, and an unknown table draw only the packs for everyone', async () => {
+    repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] })]);
+    expect(await draws([{ country: 'GE', language: 'ka' }, { country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars', 'premier-league']));
+    expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars', 'premier-league']));
+    expect(await draws([])).toEqual(new Set(['all-stars', 'premier-league']));
+  });
+
+  it('when only audience packs are live, a match still gets a pack', async () => {
+    repo.listRankedPacks.mockResolvedValue([pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] })]);
+    expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['georgians']));
+  });
+
+  it('a profile that cannot be read counts as unknown instead of failing the match', async () => {
+    repo.listAudienceMembers.mockRejectedValue(new Error('db down'));
+    expect(await auction2ContentService.listAudienceMembers(['u1', 'u2'])).toEqual([{ country: null, language: null }, { country: null, language: null }]);
+  });
+});

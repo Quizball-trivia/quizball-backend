@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { snapshotIds } from '../../src/modules/analytics-board/analytics-board.snapshot-ids.js';
+
+const { config, readOnly, redis } = vi.hoisted(() => ({
+  config: {
+    NODE_ENV: 'staging',
+    ANALYTICS_BOARD_SNAPSHOTS: 'true',
+    SUPABASE_URL: 'https://example.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'test',
+  },
+  readOnly: vi.fn(),
+  redis: vi.fn(),
+}));
+vi.mock('../../src/core/config.js', () => ({ config }));
+vi.mock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn() } }));
+vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: redis }));
+vi.mock('../../src/modules/analytics-board/analytics-board.db.js', () => ({ internalEmails: () => [], readOnly }));
+
+const download = vi.fn();
+const id = '11459126';
+const service = async () =>
+  (await import('../../src/modules/analytics-board/analytics-board.service.js')).analyticsBoardService;
+const payload = () => ({
+  version: 1,
+  computedAt: new Date().toISOString(),
+  tiles: Object.fromEntries(snapshotIds.map((key) => [key, [{ day: '2026-12-12', views: 2 }]])),
+});
+
+describe('staging HQ snapshots', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-12T19:59:59Z'));
+    vi.stubGlobal('fetch', download);
+    config.NODE_ENV = 'staging';
+    config.ANALYTICS_BOARD_SNAPSHOTS = 'true';
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('shares a single download across Refresh, preload and individual tiles with no database or Redis calls', async () => {
+    const board = await service();
+    download.mockResolvedValueOnce(Response.json(payload()));
+    const [one, batch, preload] = await Promise.all([
+      board.tile(id, true),
+      board.tilesBatch(snapshotIds, { fresh: true }),
+      board.tilesBatch([id], { cachedOnly: true }),
+    ]);
+    expect(Object.keys(batch.tiles)).toHaveLength(23);
+    expect(preload.tiles[id]).toEqual(one);
+    expect(one.columns).toEqual(['day', 'views']);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(redis).not.toHaveBeenCalled();
+    expect(readOnly).not.toHaveBeenCalled();
+  });
+
+  it('retains timestamped results through midnight on failures and rejects older snapshots', async () => {
+    const board = await service();
+    const first = payload();
+    download.mockResolvedValueOnce(Response.json(first));
+    await board.tile(id);
+    for (const response of [
+      new Response(null, { status: 503 }),
+      Response.json({ ...payload(), tiles: {} }),
+      Response.json({ ...payload(), computedAt: '2026-12-11T00:00:00Z' }),
+      new Response('x'.repeat(1024 * 1024 + 1)),
+    ]) {
+      vi.advanceTimersByTime(360_000);
+      download.mockResolvedValueOnce(response);
+      const hit = await board.tile(id, true);
+      expect(hit.computedAt).toBe(first.computedAt);
+      expect(hit.note).toContain('Delayed. Last updated ' + first.computedAt);
+    }
+    vi.advanceTimersByTime(16_000);
+    const restored = payload();
+    download.mockResolvedValueOnce(Response.json(restored));
+    expect((await board.tile(id)).computedAt).toBe(restored.computedAt);
+    expect(readOnly).not.toHaveBeenCalled();
+  });
+
+  it('reports missing snapshots on cold start without falling back to Postgres', async () => {
+    const board = await service();
+    download.mockRejectedValueOnce(new Error('storage offline'));
+    await expect(board.tile(id)).rejects.toMatchObject({ statusCode: 503 });
+    const batch = await board.tilesBatch([id, 'absent'], { fresh: true });
+    expect(batch.errors[id]).toBeTruthy();
+    expect(batch.missing).toEqual(['absent']);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(readOnly).not.toHaveBeenCalled();
+  });
+
+  it('excludes snapshot tiles from the background warmer', async () => {
+    const board = await service();
+    const mGet = vi.fn(async (keys: string[]) => keys.map(() => null));
+    redis.mockReturnValueOnce({ isOpen: true, mGet });
+    await board.warmStaleTiles(() => true);
+    const keys = mGet.mock.calls.flatMap(([values]) => values);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.some((key) => snapshotIds.includes(key.split(':').at(-1)!))).toBe(false);
+  });
+
+  it('never enables this pilot on production or unflagged staging', async () => {
+    const { usesSnapshot } = await import('../../src/modules/analytics-board/analytics-board.snapshots.js');
+    expect(usesSnapshot('11916540')).toBe(false);
+    config.NODE_ENV = 'prod';
+    expect(usesSnapshot(id)).toBe(false);
+    config.NODE_ENV = 'staging';
+    config.ANALYTICS_BOARD_SNAPSHOTS = 'false';
+    expect(usesSnapshot(id)).toBe(false);
+  });
+});

@@ -8,6 +8,7 @@ import { hasAnonDistinctIdColumn } from './analytics-board.sql.js';
 import { personsRepo, type PersonsQuery, type PersonsPage } from './analytics-board.persons.js';
 import { personRepo, type PersonDetail, type PersonEvent, type PersonEventsQuery, type PersonParams } from './analytics-board.person.js';
 import type { TileDef, TileResult, TileRow } from './analytics-board.types.js';
+import { snapshotTile, usesSnapshot } from './analytics-board.snapshots.js';
 import { activeUsersTiles } from './tiles/active-users.js';
 import { eventsMiscTiles } from './tiles/events-misc.js';
 import { extraDbTiles } from './tiles/extra-db.js';
@@ -247,6 +248,7 @@ export const analyticsBoardService = {
   async tile(id: string, fresh = false): Promise<TileResult> {
     const def = TILES.get(id);
     if (!def) throw new AppError('Tile not available yet', 404, ErrorCode.NOT_FOUND, { reason: 'not_ported' });
+    if (usesSnapshot(id)) return snapshotTile(def);
     // A result from before Georgia midnight answers "today" for the wrong day.
     const day = georgiaToday();
     const now = Date.now();
@@ -293,14 +295,23 @@ export const analyticsBoardService = {
     const errors: Record<string, string> = {};
     const defs: TileDef[] = [];
 
+    const snapshots: TileDef[] = [];
     for (const id of uniqueIds) {
       const def = TILES.get(id);
       if (!def) missing.push(id);
+      else if (usesSnapshot(id)) snapshots.push(def);
       else defs.push(def);
     }
 
     const day = georgiaToday();
     const now = Date.now();
+    await Promise.all(snapshots.map(async (def) => {
+      try {
+        tiles[def.id] = await snapshotTile(def);
+      } catch {
+        errors[def.id] = 'Analytics snapshot unavailable.';
+      }
+    }));
     const needRedis: TileDef[] = [];
     const needCompute: TileDef[] = [];
 
@@ -362,7 +373,7 @@ export const analyticsBoardService = {
   async warmStaleTiles(shouldStop: () => boolean = () => false): Promise<{ warmed: number; skipped: number; failed: number }> {
     const day = georgiaToday();
     const now = Date.now();
-    const allDefs = [...TILES.values()];
+    const allDefs = [...TILES.values()].filter((def) => !usesSnapshot(def.id));
     const redisHits = await readRedisTiles(allDefs.map((d) => d.id), day);
 
     let warmed = 0;

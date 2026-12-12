@@ -58,11 +58,14 @@ function fail(message: string): never {
 const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const idempotencyKey = (userId: string) => `${REASON}:${userId}`;
 
-/** Supabase project ref (pooler user `postgres.<ref>` or host `db.<ref>.supabase.co`), else the host. */
+/** Supabase project ref (pooler user `postgres.<ref>` or host `db.<ref>.supabase.co`), else host:port/database. */
 function databaseIdentity(): string {
   const url = new URL(config.DATABASE_URL ?? fail('DATABASE_URL is not set'));
   const user = decodeURIComponent(url.username);
-  return user.includes('.') ? user.split('.')[1]! : url.hostname.replace(/^db\./, '').split('.')[0]!;
+  if (user.startsWith('postgres.')) return user.slice('postgres.'.length);
+  const direct = /^db\.([a-z0-9]+)\.supabase\.co$/.exec(url.hostname);
+  if (direct) return direct[1]!;
+  return `${url.hostname}:${url.port || '5432'}${url.pathname}`;
 }
 
 function ledgerMatches(entry: StoreTransactionLogRow, row: RefundRow): boolean {

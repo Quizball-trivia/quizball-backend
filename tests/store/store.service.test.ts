@@ -255,4 +255,22 @@ describe('storeService', () => {
     expect(result).toMatchObject({ applied: false, wallet: { coins: 80.25, coinDebt: 125.5, tickets: 5 } });
     expect(storeRepo.setCoinsInTx).not.toHaveBeenCalled();
   });
+
+  it('applyManualAdjustment replay of a receipt without a recorded debt reports no debt rather than zero', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.findManualAdjustmentSuccessByIdempotencyKey as Mock).mockResolvedValue({
+      id: 'log-3',
+      metadata: { walletAfter: { coins: 60 }, inventoryApplied: [] },
+    });
+
+    const result = await storeService.applyManualAdjustment('admin-user', {
+      userId: '11111111-1111-1111-1111-111111111111',
+      reason: 'idempotent retry',
+      idempotencyKey: 'manual-adjustment-3',
+      coinsDelta: 10,
+    });
+
+    expect(result.wallet).toMatchObject({ coins: 60, tickets: 5 });
+    expect(result.wallet).not.toHaveProperty('coinDebt');
+  });
 });

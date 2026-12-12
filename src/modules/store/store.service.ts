@@ -57,10 +57,13 @@ const manualAdjustmentLogMetadataSchema = z.object({
 });
 
 function walletFromAdjustmentSnapshot(snapshot: { coins: number; coinDebt?: number }): StoreWalletResponse {
-  return buildWalletResponse({
+  const wallet = buildWalletResponse({
     coins: snapshot.coins,
     coin_debt_minor: Math.round((snapshot.coinDebt ?? 0) * COIN_MINOR_SCALE),
   });
+  // A receipt written with Season 3 items off never saw the debt; report it as unknown, not zero.
+  if (snapshot.coinDebt === undefined) delete wallet.coinDebt;
+  return wallet;
 }
 
 // Web bundles and phone tabs cached before tickets were removed still read these
@@ -1051,7 +1054,8 @@ export const storeService = {
           requestId: getRequestId(),
           idempotencyKey: input.idempotencyKey ?? null,
           metadata: {
-            walletAfter: { coins: walletAfter.coins, coinDebt: walletAfter.coinDebt },
+            // The full response, so a replica still running the previous parser can replay this receipt.
+            walletAfter,
             inventoryApplied: appliedInventory,
           } as unknown as Json,
         });

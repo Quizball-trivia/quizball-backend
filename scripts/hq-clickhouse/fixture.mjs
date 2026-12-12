@@ -119,7 +119,10 @@ try {
     add('api_error', day(0), 'p', { status: '503', endpoint: '/example' });
     await tx`INSERT INTO matches VALUES (1,'completed',false,now(),now()+interval '10 minutes')`;
     await tx`INSERT INTO match_players VALUES (${member},1)`;
-    await tx`INSERT INTO store_purchases VALUES (${member},'completed','coins',now())`;
+    await tx`INSERT INTO store_purchases VALUES
+      (${member},'completed','coins',${day(-2, '11:00:00')}),
+      (${member},'completed','coins',${day(-2, '23:59:59')}),
+      (${member},'completed','coins',${day(-1, '00:00:01')})`;
     await tx`INSERT INTO lobby_members VALUES (${member},1,now())`;
     await tx`INSERT INTO lobbies VALUES (1,${staff},'friendly')`;
     add('friend_lobby_invite_sent', day(-1), 'guest');
@@ -146,6 +149,9 @@ try {
         partner_slug: 'freecroco',
         partner_environment: 'production',
       });
+    // The full 17 minutes belong to the Tbilisi day on which this session started.
+    add('game_loaded', day(-2, '23:50:00'), member, {}, { session_id: 'overnight' });
+    add('game_loaded', day(-1, '00:07:00'), member, {}, { session_id: 'overnight' });
     for (const [session_id, who, at] of [
       ['a', 'anon', '00:00:00'],
       ['a', member, '04:00:00'],
@@ -165,6 +171,19 @@ try {
       assert.deepEqual(actual[id], expected[id], id);
       assert.deepEqual(Object.keys(actual[id][0]), Object.keys(expected[id][0]), id);
     }
+    const earlier = addDays(data.today, -2);
+    const later = addDays(data.today, -1);
+    assert.deepEqual(actual['12287525'], [
+      { d: earlier, users: 1, median_min: 17, avg_min: 17, p90_min: 17 },
+      { d: later, users: 2, median_min: 65.5, avg_min: 65.5, p90_min: 118 },
+    ]);
+    assert.deepEqual(
+      actual['8967888'].filter((r) => r.purchased || r.cancelled),
+      [
+        { day: earlier, purchased: 2, cancelled: 0 },
+        { day: later, purchased: 1, cancelled: 1 },
+      ],
+    );
     assert.equal(actual['10512461'].find((r) => r.day === addDays(georgiaToday(), -4)).None, 3);
     assert.equal(
       actual['11456298'].reduce((n, r) => n + r.None, 0),

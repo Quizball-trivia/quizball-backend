@@ -31,6 +31,49 @@ export interface Auction2Pack {
   status: Auction2PackStatus;
   inRankedRotation: boolean;
   sortOrder: number;
+  /** ISO country codes the pack is kept for. With `audienceLanguages` also empty, the pack is for everyone. */
+  audienceCountries: readonly string[];
+  /** Language codes the pack is kept for. */
+  audienceLanguages: readonly string[];
+}
+
+/** What is known of one person at the table when the pack is drawn. */
+export interface Auction2AudienceMember {
+  country: string | null;
+  language: string | null;
+}
+
+/** A pack with no audience is for everyone. */
+export const isPackForEveryone = (pack: Pick<Auction2Pack, 'audienceCountries' | 'audienceLanguages'>): boolean => (
+  pack.audienceCountries.length === 0 && pack.audienceLanguages.length === 0
+);
+
+/**
+ * May a table of these people draw the pack? A pack kept for an audience needs
+ * every one of them to belong to it, by country or by language: one outsider
+ * at the table and the pack stays out. A table nobody is known at (no people
+ * given) draws only the packs that are for everyone.
+ */
+export function isPackOpenTo(
+  pack: Pick<Auction2Pack, 'audienceCountries' | 'audienceLanguages'>,
+  members: readonly Auction2AudienceMember[]
+): boolean {
+  if (isPackForEveryone(pack)) return true;
+  if (members.length === 0) return false;
+  return members.every((member) => (
+    (member.country !== null && pack.audienceCountries.includes(member.country.toUpperCase()))
+    || (member.language !== null && pack.audienceLanguages.includes(baseLanguageOf(member.language)))
+  ));
+}
+
+/** A profile may hold a regional tag ("ka-GE", "pt_BR"); an audience is written in base languages ("ka", "pt"). */
+export const baseLanguageOf = (language: string): string => language.trim().toLowerCase().split(/[-_]/)[0];
+
+/** A code list as the database returns it (text[] or a jsonb array), tidied; anything else is "no audience". */
+export function audienceCodes(value: unknown, form: 'upper' | 'lower'): string[] {
+  if (!Array.isArray(value)) return [];
+  const codes = value.flatMap((entry) => (typeof entry === 'string' && entry.trim() ? [entry.trim()] : []));
+  return [...new Set(codes.map((code) => (form === 'upper' ? code.toUpperCase() : code.toLowerCase())))];
 }
 
 /** One footballer of a pack as the repo returns him. */

@@ -75,6 +75,7 @@ vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
     })),
     getPoolByCategoryId: vi.fn(async () => pool.value),
     listManagers: vi.fn(async () => pool.value.managers ?? []),
+    listAudienceMembers: vi.fn(async (ids: readonly string[]) => ids.map(() => ({ country: null, language: null }))),
   },
 }));
 vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({

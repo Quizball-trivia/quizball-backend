@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import sharp from 'sharp';
 import { config } from '../../../core/config.js';
+import { isSupportedIsoCountryCode } from '../../../core/country.js';
 import { BadRequestError, ConflictError, ExternalServiceError, NotFoundError } from '../../../core/errors.js';
 import { sql } from '../../../db/index.js';
 import { paginationQuerySchema } from '../../../http/schemas/shared.js';
@@ -14,6 +15,7 @@ import {
   AUCTION2_DECK_BANDS,
   AUCTION2_DECK_SIZE,
   AUCTION2_PACK_MINIMUM,
+  audienceCodes,
   buildPackPool,
   deckBandOf,
   deckQuota,
@@ -61,6 +63,9 @@ export const updateAuction2PackSchema = z.object({
   status: z.enum(['draft', 'active', 'archived']),
   in_ranked_rotation: z.boolean(),
   sort_order: z.number().int().min(-1000).max(1000),
+  /** Both empty = for everyone. Otherwise only tables whose people all belong, by country or by language, draw the pack. */
+  audience_countries: z.array(z.string().trim().toUpperCase().refine(isSupportedIsoCountryCode, { message: 'Unknown country code' })).max(50),
+  audience_languages: z.array(z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/)).max(20),
 }).partial().refine((body) => Object.keys(body).length > 0, { message: 'Nothing to change' });
 
 export const addAuction2PackCardsSchema = z.object({
@@ -216,6 +221,7 @@ function packJson(pack: Auction2Pack) {
   return {
     id: pack.id, slug: pack.slug, title: pack.title, rating_basis: pack.ratingBasis, status: pack.status,
     in_ranked_rotation: pack.inRankedRotation, sort_order: pack.sortOrder,
+    audience_countries: pack.audienceCountries, audience_languages: pack.audienceLanguages,
   };
 }
 
@@ -259,7 +265,9 @@ async function withPackLock<T>(packId: string, work: (tx: Db, pack: Auction2Pack
     // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
     const tx = handle as unknown as Db;
     const rows = await tx<PackRow[]>`
-      SELECT id, slug, title, rating_basis, status, in_ranked_rotation, sort_order
+      SELECT id, slug, title, rating_basis, status, in_ranked_rotation, sort_order,
+             to_jsonb(auction_packs) -> 'audience_countries' AS audience_countries,
+             to_jsonb(auction_packs) -> 'audience_languages' AS audience_languages
       FROM auction_packs WHERE id = ${packId} FOR UPDATE
     `;
     if (!rows[0]) throw new NotFoundError('Pack not found');
@@ -270,6 +278,7 @@ async function withPackLock<T>(packId: string, work: (tx: Db, pack: Auction2Pack
 
 interface PackRow {
   id: string; slug: string; title: unknown; rating_basis: string; status: string; in_ranked_rotation: boolean; sort_order: number;
+  audience_countries?: unknown; audience_languages?: unknown;
 }
 const toPack = (row: PackRow): Auction2Pack => ({
   id: row.id,
@@ -279,6 +288,8 @@ const toPack = (row: PackRow): Auction2Pack => ({
   status: row.status as Auction2Pack['status'],
   inRankedRotation: row.in_ranked_rotation,
   sortOrder: row.sort_order,
+  audienceCountries: audienceCodes(row.audience_countries, 'upper'),
+  audienceLanguages: audienceCodes(row.audience_languages, 'lower'),
 });
 
 /** What a pack can put up today, and what a match's deck would find in it. */
@@ -389,6 +400,8 @@ export const auction2PacksAdminController = {
         status: body.status ?? current.status,
         inRankedRotation: body.in_ranked_rotation ?? current.inRankedRotation,
         sortOrder: body.sort_order ?? current.sortOrder,
+        audienceCountries: body.audience_countries ? [...new Set(body.audience_countries)] : current.audienceCountries,
+        audienceLanguages: body.audience_languages ? [...new Set(body.audience_languages)] : current.audienceLanguages,
       };
       assertPlayableIfRanked(next, await loadCards(id, tx));
       await tx`
@@ -397,6 +410,14 @@ export const auction2PacksAdminController = {
             in_ranked_rotation = ${next.inRankedRotation}, sort_order = ${next.sortOrder}
         WHERE id = ${id}
       `;
+      // Written only when asked for: a database that does not have the audience columns yet still takes every other edit.
+      if (body.audience_countries || body.audience_languages) {
+        await tx`
+          UPDATE auction_packs
+          SET audience_countries = ${[...next.audienceCountries]}::text[], audience_languages = ${[...next.audienceLanguages]}::text[]
+          WHERE id = ${id}
+        `;
+      }
     });
     auction2ContentService.clearCache();
     res.json(await packResponse(await requirePack(id)));

@@ -9,7 +9,7 @@ import {
   type Auction2Category,
   type Auction2PoolCounts,
 } from './auction2.categories.js';
-import { buildMatchDeck, buildPackPool, isPackPlayable, primeCardPicker, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
+import { buildMatchDeck, buildPackPool, isPackOpenTo, isPackPlayable, primeCardPicker, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
 import type { Auction2CardPool } from './auction2.types.js';
 
 /**
@@ -88,11 +88,25 @@ export const auction2ContentService = {
   /**
    * The category a ranked match is played in: a random one of the active
    * ranked-rotation categories that can fill four squads.
+   *
+   * `members` are the people at the table. A pack kept for an audience (a
+   * country, a language) is drawn only when all of them belong to it; the
+   * packs for everyone are always in the draw. If the table can draw nothing
+   * that way (only audience packs are live), every playable pack is in:
+   * an audience never stops a match from starting.
    */
-  async pickRankedPool(random: () => number = Math.random, now: Date = new Date()): Promise<Auction2ResolvedPool> {
+  async pickRankedPool(
+    random: () => number = Math.random,
+    now: Date = new Date(),
+    members: readonly Auction2AudienceMember[] = []
+  ): Promise<Auction2ResolvedPool> {
     // Packs first. Categories are the pre-pack model, used only while no pack is live.
     const packs = await auction2ContentRepo.listRankedPacks();
-    const packPools = (await Promise.all(packs.map((pack) => getPackPool(pack, now)))).filter((entry) => isPackPlayable(entry.pool));
+    // The audience is read from the pack as just loaded, not from the cached pool: an edit to who a pack is for must not wait out the cache.
+    const playablePacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
+      .filter(({ entry }) => isPackPlayable(entry.pool));
+    const open = playablePacks.filter(({ pack }) => isPackOpenTo(pack, members));
+    const packPools = (open.length > 0 ? open : playablePacks).map(({ entry }) => entry);
     if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];
     const categories = await auction2ContentRepo.listRankedCategories();
     const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));
@@ -110,6 +124,15 @@ export const auction2ContentService = {
   async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
     const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(now)]);
     return { ...players, managers };
+  },
+
+  /** Who is at the table, for the packs kept for an audience. A failed read never fails a match: nobody is known, so only the packs for everyone are drawn. */
+  async listAudienceMembers(userIds: readonly string[]): Promise<Auction2AudienceMember[]> {
+    try {
+      return await auction2ContentRepo.listAudienceMembers(userIds);
+    } catch {
+      return userIds.map(() => ({ country: null, language: null }));
+    }
   },
 
   /** The managers on offer, cached like the pools. A failed read never fails a match: it serves the last good list (and retries next time), or none if there never was one. */

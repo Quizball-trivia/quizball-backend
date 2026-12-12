@@ -1,10 +1,9 @@
 import type { AvatarSlot } from '../users/avatar-customization.js';
 import type { Json } from '../../db/types.js';
 
-/** The four types every deployed backend parses strictly. */
+/** The legacy types every deployed backend parses strictly. */
 export const LEGACY_STORE_PRODUCT_TYPES = [
   'coin_pack',
-  'ticket_pack',
   'avatar',
   'chance_card',
 ] as const;
@@ -51,6 +50,7 @@ export const STORE_TX_EVENT_TYPES = [
   'objective_reward_succeeded',
   'admin_progression_adjustment',
   'leaderboard_reset',
+  /** Historical only: the admin ticket-window reset was removed with tickets. */
   'admin_ticket_window_reset',
   'admin_account_ban',
   'admin_account_unban',
@@ -137,6 +137,7 @@ export interface StoreTransactionLogRow {
   coins_delta: number;
   /** Nullable only for historic rows written before minor-unit support. */
   coins_delta_minor: string | null;
+  /** Historical only: tickets were removed; new rows keep the column default 0. */
   tickets_delta: number;
   inventory_delta: Json;
   reason: string | null;
@@ -154,21 +155,14 @@ export interface WalletRow {
   coin_fraction_minor?: number;
   /** Coins owed from a refund, in minor units (bigint, so a string from postgres.js). */
   coin_debt_minor?: number | string;
-  tickets: number;
 }
 
 export interface WalletStateRow extends WalletRow {
   coin_fraction_minor: number;
-  tickets_refill_started_at: string | null;
 }
 
 export interface CoinPackMetadata {
   coins: number;
-  bonusPercent?: number;
-}
-
-export interface TicketPackMetadata {
-  tickets: number;
   bonusPercent?: number;
 }
 
@@ -235,7 +229,6 @@ export type GameItemMetadata =
 
 export type ProductMetadata =
   | CoinPackMetadata
-  | TicketPackMetadata
   | AvatarMetadata
   | ChanceCardMetadata
   | GameItemMetadata;
@@ -267,15 +260,16 @@ export interface StoreWalletResponse {
   coins: number;
   /** Display coins still owed from a refund; the next coins gained repay it first. Absent on old replayed snapshots. */
   coinDebt?: number;
+  /** @deprecated Always 5: only for clients cached before tickets were removed. */
   tickets: number;
+  /** @deprecated Never buyable: only for clients cached before tickets were removed. */
   ticketPurchaseCooldown: {
     canBuy: boolean;
     nextAvailableAt: string | null;
     remainingSeconds: number;
-    /** Tickets still purchasable inside the rolling 24h window (cap 5). */
     ticketsRemainingInWindow: number;
   };
-  /** Present (false) only while SEASON3_TICKETS_OFF is on: the client hides every ticket surface. */
+  /** Season 3 only (always false, tickets were removed): Season 3 web bundles hide every ticket surface on it. */
   ticketsEnabled?: false;
 }
 
@@ -299,7 +293,6 @@ export interface ManualInventoryGrant {
 export interface ManualAdjustmentInput {
   userId: string;
   coinsDelta?: number;
-  ticketsDelta?: number;
   inventoryGrants?: ManualInventoryGrant[];
   reason: string;
   idempotencyKey?: string;

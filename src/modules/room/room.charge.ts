@@ -27,7 +27,7 @@ export async function chargeSeat(tx: TransactionSql, input: ChargeInput, wallet:
   const price = engine.charge?.(input.before as never, input.after as never, seat.seat!, input.command);
   if (!price || price.coins <= 0 || seat.is_ai) return true;
   // One conditional UPDATE: null when the balance would go below zero (nothing is debited then).
-  const debited = await wallet.adjustWalletInTx(tx, seat.user_id, -price.coins, 0);
+  const debited = await wallet.adjustWalletInTx(tx, seat.user_id, -price.coins);
   if (!debited) return false;
   await wallet.insertTransactionLogInTx(tx, {
     eventType: 'fulfillment_succeeded',

@@ -7,7 +7,6 @@ export default defineConfig({
       'tests/football-grid/football-grid.runtime.integration.test.ts',
       'tests/road-to-goal/*.integration.test.ts',
       'tests/users/guest-users.repo.integration.test.ts',
-      'tests/store/ranked-ticket-concurrency.integration.test.ts',
       'tests/store/store-ledger-minor.integration.test.ts',
     ],
     setupFiles: ['tests/release/network-guard.ts', 'tests/setup.ts'],

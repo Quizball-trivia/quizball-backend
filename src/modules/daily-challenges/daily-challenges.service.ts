@@ -2092,7 +2092,6 @@ export const dailyChallengesService = {
               coins: wallet.coin_fraction_minor == null
                 ? wallet.coins
                 : coinPartsToDisplay(wallet.coins, wallet.coin_fraction_minor),
-              tickets: wallet.tickets,
             }
           : undefined,
       };

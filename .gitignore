@@ -26,6 +26,7 @@ coverage/
 supabase/.temp/
 # Secrets/scripts
 scripts/*
+!scripts/hq-clickhouse/
 !scripts/generate-image-question-preview.ts
 !scripts/season-awards.ts
 !scripts/moderate-nicknames.ts

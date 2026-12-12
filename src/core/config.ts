@@ -74,6 +74,8 @@ const configSchema = z.object({
   ANALYTICS_READ_DATABASE_URL: z.string().optional(),
   // Comma-separated emails of team/test accounts left out of CMS Analytics ("filter out internal users").
   ANALYTICS_INTERNAL_EMAILS: z.string().optional(),
+  // Opt in only on staging after validating a complete ClickHouse snapshot.
+  ANALYTICS_BOARD_SNAPSHOTS: z.string().optional(),
   // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
   ANALYTICS_EVENTS_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),

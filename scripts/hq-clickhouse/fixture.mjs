@@ -1,0 +1,142 @@
+// Run against a new disposable PostgreSQL cluster on a private Unix socket.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { compute } from './compute.mjs';
+import { project, reference } from './source.mjs';
+import { addDays, georgiaToday } from '../../src/modules/analytics-board/analytics-board.days.ts';
+
+const socket = process.env.HQ_FIXTURE_SOCKET;
+assert.match(socket, /^\/private\/tmp\/hq-test\.[a-zA-Z0-9]+$/);
+const db = postgres({ path: socket + '/.s.PGSQL.55765', username: 'postgres', database: 'postgres', max: 1 });
+try {
+  await db.begin(async (tx) => {
+    await tx.unsafe(`
+      CREATE SCHEMA analytics;
+      CREATE TABLE users(id uuid PRIMARY KEY, is_ai boolean DEFAULT false,is_seed boolean DEFAULT false,
+        partner_slug text,role text,email text);
+      CREATE TABLE analytics.events(ts timestamptz,event text,distinct_id text,user_id uuid,anon_distinct_id text,
+        props jsonb,host text,country text,path text,referring_domain text);
+      CREATE FUNCTION analytics.seo_traffic_category_v1(text) RETURNS text AS $$
+        SELECT coalesce($1,'regular')
+      $$ LANGUAGE sql;
+      CREATE TABLE partner_daily_stats(day date,partner text,total_users int,new_users int,active_users int,
+        active_7d int,active_30d int,matches int,updated_at timestamptz);
+      INSERT INTO partner_daily_stats VALUES
+        ((now() AT TIME ZONE 'Asia/Tbilisi')::date-2,'table-derby',7,1,3,4,6,8,now());`);
+    const member = randomUUID(),
+      staff = randomUUID();
+    await tx`INSERT INTO users(id,email) VALUES (${member},'member@example.org'),(${staff},'staff@example.org')`;
+    const day = (n, h = '09:00:00') => addDays(georgiaToday(), n) + 'T' + h + '+04:00';
+    const rows = [];
+    function add(event, ts, distinct_id = 'guest', properties = {}, extra = {}) {
+      rows.push({
+        ts,
+        event,
+        distinct_id,
+        user_id: null,
+        anon_distinct_id: null,
+        host: 'quizball.io',
+        country: 'GE',
+        path: '/en/football-quiz',
+        referring_domain: 'test.example',
+        props: tx.json(properties),
+        ...extra,
+      });
+    }
+    const google = { $search_engine: 'google' };
+    for (const [d, h] of [
+      [-31, '23:59:59'],
+      [-30, '00:00:00'],
+      [-2, '23:59:59'],
+      [-1, '00:00:00'],
+    ])
+      add('$pageview', day(d, h), 'guest', google);
+    add('$identify', day(0), member, {}, { user_id: member, anon_distinct_id: 'guest' });
+    add('$identify', day(-2), staff, {}, { user_id: staff, anon_distinct_id: 'team' });
+    add('$pageview', day(-1), 'team', google);
+    add('$pageview', day(-1), 'bot', { ...google, $raw_user_agent: 'crawler' });
+    add('$pageview', day(-1), 'ai', { $raw_user_agent: 'ai_search' });
+    for (let i = 0; i < 28; i++) {
+      const slug = 'quiz' + i;
+      add('$pageview', day(0), slug, google, { path: '/es/quiz-de-futbol/' + slug, country: 'C' + i });
+      add('campaign_quiz_page_view', day(-3), slug, { quiz_type: 'campaign', quiz_slug: slug });
+    }
+    // Null and literal None must rank and aggregate together, including
+    // unique visitors where summing separately would count a person twice.
+    for (const [i, slug] of [null, 'None', 'None'].entries()) {
+      add('campaign_quiz_page_view', day(-4), 'source' + i, { quiz_type: 'campaign', quiz_slug: slug });
+      add('$pageview', day(-4), 'shared-ai', { $raw_user_agent: 'ai_search' }, { referring_domain: slug });
+    }
+    for (const [i, slug] of [
+      null,
+      'Zebra',
+      'alpha',
+      'Žodis',
+      ...Array.from({ length: 24 }, (_, n) => 'tie' + n),
+    ].entries()) {
+      add('quiz_complete', day(-5), 'tie' + i, { quiz_type: 'campaign', quiz_slug: slug });
+    }
+    add('account_created', day(-4), 'no-slug', { source: 'campaign_quiz', campaign_conversion_id: 'set' });
+    const props = {
+      quiz_type: 'campaign',
+      quiz_slug: 'quiz0',
+      source: 'campaign_quiz',
+      environment: 'prod',
+      campaign_conversion_id: 'set',
+    };
+    const sequence = [
+      'campaign_quiz_hub_view',
+      'campaign_quiz_hub_click',
+      'campaign_quiz_page_view',
+      'quiz_start',
+      'quiz_complete',
+      'signup_click',
+      'auth_started',
+      'account_created',
+      'onboarding_completed',
+      'match_started',
+    ];
+    sequence.forEach((kind, i) => add(kind, day(-1, '10:00:0' + i), i >= 7 ? member : 'guest', props));
+    for (const v of [1, 2, 3, 5, 'invalid'])
+      add('$web_vitals', day(0), 'v', {
+        $web_vitals_LCP_value: v,
+        $web_vitals_CLS_value: v === 'invalid' ? v : v / 100,
+        $web_vitals_INP_value: v,
+      });
+    add('$web_vitals', day(0), 'v', { $web_vitals_LCP_value: 'invalid' }, { path: '/ka' });
+    add('api_error', day(0), 'p', { status: '503', endpoint: '/example' });
+    await tx`INSERT INTO analytics.events ${tx(rows)}`;
+    const ctx = { hasAnonCol: true, internal: ['staff@example.org'] };
+    const data = await project(tx, ctx);
+    const actual = compute(data, process.env.HQ_SSH_HOST);
+    const expected = await reference(tx, ctx, Object.keys(actual));
+    assert.equal(Object.keys(actual).length, 23);
+    for (const id of Object.keys(expected)) {
+      assert.ok(expected[id].length, id + ' was empty');
+      assert.deepEqual(actual[id], expected[id], id);
+      assert.deepEqual(Object.keys(actual[id][0]), Object.keys(expected[id][0]), id);
+    }
+    assert.equal(actual['10512461'].find((r) => r.day === addDays(georgiaToday(), -4)).None, 3);
+    assert.equal(
+      actual['11456298'].reduce((n, r) => n + r.None, 0),
+      1,
+    );
+
+    // These cases differ: a synced schema with no rows still has a
+    // calendar, but an installation without the table has no Derby tiles.
+    await tx`ALTER TABLE partner_daily_stats RENAME TO unavailable_stats`;
+    const missing = await project(tx, ctx);
+    const withoutDerby = compute(missing, process.env.HQ_SSH_HOST);
+    const derbyIds = Object.keys(actual).filter((id) => id.startsWith('td-'));
+    const absent = await reference(tx, ctx, derbyIds);
+    for (const id of Object.keys(actual)) assert.deepEqual(withoutDerby[id], absent[id] ?? actual[id], id);
+    await tx`CREATE TABLE partner_daily_stats (LIKE unavailable_stats)`;
+    const empty = compute(await project(tx, ctx), process.env.HQ_SSH_HOST);
+    const emptyExpected = await reference(tx, ctx, derbyIds);
+    for (const id of derbyIds) assert.deepEqual(empty[id], emptyExpected[id], id);
+    console.log('All 23 charts match PostgreSQL including label collisions and optional Derby data');
+  });
+} finally {
+  await db.end();
+}

@@ -16455,6 +16455,12 @@
                       "additionalProperties": {
                         "type": "object",
                         "properties": {
+                          "engine": {
+                            "type": "string",
+                            "enum": [
+                              "clickhouse"
+                            ]
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -16599,6 +16605,12 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "engine": {
+                      "type": "string",
+                      "enum": [
+                        "clickhouse"
+                      ]
+                    },
                     "id": {
                       "type": "string"
                     },

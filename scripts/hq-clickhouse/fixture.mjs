@@ -1,13 +1,13 @@
 // Run against a new disposable PostgreSQL cluster on a private Unix socket.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mock } from 'node:test';
 import postgres from 'postgres';
 import { snapshotIds } from '../../src/modules/analytics-board/analytics-board.snapshot-ids.ts';
 import { compute } from './compute.mjs';
 import { project, reference } from './source.mjs';
 import { addDays, georgiaToday } from '../../src/modules/analytics-board/analytics-board.days.ts';
 
+const SystemDate = globalThis.Date;
 const socket = process.env.HQ_FIXTURE_SOCKET;
 assert.match(socket, /^\/private\/tmp\/hq-test\.[a-zA-Z0-9]+$/);
 const db = postgres({ path: socket + '/.s.PGSQL.55765', username: 'postgres', database: 'postgres', max: 1 });
@@ -39,7 +39,14 @@ try {
     // tiles' implicit georgiaToday() calls on that day even across midnight.
     const [{ now }] = await tx`SELECT now() AS now`;
     const today = georgiaToday(now);
-    mock.timers.enable({ apis: ['Date'], now: now.getTime() });
+    // Node 20.10 cannot mock Date with node:test. Pin only zero-argument
+    // construction in this standalone fixture, leaving elapsed-time clocks live.
+    globalThis.Date = new Proxy(SystemDate, {
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, args.length ? args : [now.getTime()], newTarget);
+      },
+    });
+    assert.equal(new Date().getTime(), now.getTime());
     const day = (n, h = '09:00:00') => addDays(today, n) + 'T' + h + '+04:00';
     const rows = [];
     function add(event, ts, distinct_id = 'guest', properties = {}, extra = {}) {
@@ -216,6 +223,6 @@ try {
     );
   });
 } finally {
-  mock.timers.reset();
+  globalThis.Date = SystemDate;
   await db.end();
 }

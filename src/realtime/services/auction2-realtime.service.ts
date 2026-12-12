@@ -417,7 +417,8 @@ export async function startAuction2MatchForHumans(
   }
   const context = engineContext(options.context);
   // Throws when no category can fill four squads: the caller reports "content unavailable".
-  // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
+  // A pack kept for one country or language is drawn only when everyone at the table belongs to it.
+  // A guest counts by the country and language his guest row holds (the detected country); someone with neither is unknown.
   const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
   const { category } = await auction2ContentService.pickRankedPool(context.random, context.now(), members);
   const matchId = context.createId('match');

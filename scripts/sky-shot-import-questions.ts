@@ -13,6 +13,7 @@ import postgres from 'postgres';
 import { z } from 'zod';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.questions.js';
+import { lockContent } from '../src/modules/sky-shot/sky-shot.seed.js';
 
 const fileSchema = z.array(z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/), status: z.enum(['draft', 'ready']).default('draft'),
@@ -46,6 +47,8 @@ async function main(): Promise<void> {
   let inUse = 0;
   try {
     await sql.begin(async (tx) => {
+      // The same lock as HQ edits and day building: a day cannot take a question while it is being replaced here.
+      await lockContent(tx as never);
       for (const entry of entries) {
         const content = questionContentSchema.safeParse(entry.content);
         const problems = content.success ? (entry.status === 'ready' ? problemsOf(entry.id, content.data) : []) : content.error.issues.slice(0, 4).map((issue) => issue.path.join('.') || 'shape');

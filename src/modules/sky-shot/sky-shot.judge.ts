@@ -105,6 +105,18 @@ function verdictOf(prompt: SkyShotPrompt, matcher: Matcher, stored: StoredJudgem
 export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: string, deps: { ask: AskJudge; store: JudgementStore } = { ask: askModel, store: judgementStore }): Promise<Verdict | null> {
   const key = answerKey(typed);
   if (!key) return null;
+  // Players typing the same new answer at the same moment share one question to the model (in this process).
+  const flight = `${prompt.id}|${key}`;
+  const running = inFlight.get(flight);
+  if (running) return running;
+  const work = judgeOnce(prompt, matcher, typed, key, deps).finally(() => inFlight.delete(flight));
+  inFlight.set(flight, work);
+  return work;
+}
+
+const inFlight = new Map<string, Promise<Verdict | null>>();
+
+async function judgeOnce(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, deps: { ask: AskJudge; store: JudgementStore }): Promise<Verdict | null> {
   const known = await deps.store.get(prompt.id, key);
   if (known) return verdictOf(prompt, matcher, known);
   const said = await deps.ask(prompt, typed);

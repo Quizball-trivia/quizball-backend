@@ -75,7 +75,9 @@ export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used'; text: stri
 /**
  * sky_shot_runs.state: r = question index; open = its clock is running; dl = the deadline (epoch ms) while open;
  * lock = no answer is judged before this instant; att = answers judged on this question; end = why the kick settled;
- * res = every settled kick (the current one included); lc = the language the run was started in.
+ * res = every settled kick (the current one included); lc = the language the run was started in; jg = an answer is
+ * with the judge until this instant at the latest: the clock decides nothing before it; ja = answers of this kick
+ * sent to the judge.
  */
 export interface RunState {
   v: 2;
@@ -89,6 +91,8 @@ export interface RunState {
   res: KickResult[];
   done: boolean;
   lc?: string;
+  jg?: number;
+  ja?: number;
 }
 
 export type AnswerResult = 'ok' | 'wrong' | 'locked' | 'late';
@@ -103,13 +107,22 @@ export function newState(context?: DailyStartContext): RunState {
   return { v: 2, r: 0, open: false, dl: null, lock: 0, att: 0, last: null, end: null, res: [], done: false, ...(context?.locale ? { lc: context.locale } : {}) };
 }
 
+const withoutHold = (s: RunState): RunState => {
+  const { jg: _held, ...rest } = s;
+  return rest;
+};
+
 function settle(s: RunState, kick: KickResult): RunState {
   const res = [...s.res, kick];
-  return { ...s, open: false, dl: null, lock: 0, end: kick.aid ? 'found' : 'time', res, done: res.length >= KICKS_PER_DAY };
+  return { ...withoutHold(s), open: false, dl: null, lock: 0, end: kick.aid ? 'found' : 'time', res, done: res.length >= KICKS_PER_DAY };
 }
 
-/** The run as of `now`: an open clock that ran out (past the network grace) is a kick that never left the ground. */
+/**
+ * The run as of `now`: an open clock that ran out (past the network grace) is a kick that never left the ground. While
+ * an answer is with the judge the clock decides nothing: the answer arrived in time and its verdict settles the kick.
+ */
 export function project(s: RunState, now: number): RunState {
+  if (s.jg !== undefined && now <= s.jg) return s;
   return s.open && s.dl !== null && now > s.dl + ANSWER_GRACE_MS ? settle(s, { aid: null, tier: null, pts: 0, left: 0 }) : s;
 }
 
@@ -118,7 +131,14 @@ export function next(s: RunState, now: number): RunState {
   if (s.done) throw rejected('run_done');
   if (s.open) throw rejected('kick_open');
   const started = s.end !== null;
-  return { ...s, r: started ? s.r + 1 : s.r, open: true, dl: now + KICK_MS, lock: 0, att: 0, last: null, end: null };
+  return { ...withoutHold(s), r: started ? s.r + 1 : s.r, open: true, dl: now + KICK_MS, lock: 0, att: 0, ja: 0, last: null, end: null };
+}
+
+/** An answer of the open kick goes to the judge: until `until` the clock waits for the verdict. */
+export function hold(s: RunState, until: number): RunState {
+  if (s.done) throw rejected('run_done');
+  if (!s.open || s.dl === null) throw rejected('kick_closed');
+  return { ...s, jg: until, ja: (s.ja ?? 0) + 1 };
 }
 
 /**
@@ -137,7 +157,7 @@ export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typ
     else judged = { name: verdict.name.trim().slice(0, 120), tier: Math.max(0, Math.min(TIERS - 1, Math.trunc(verdict.tier))) };
   }
   if (index === null && !judged) {
-    return { state: { ...s, att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
+    return { state: { ...withoutHold(s), att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
   }
   const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
   const stored = index !== null ? prompt.answers[index] : null;

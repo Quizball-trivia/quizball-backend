@@ -1,9 +1,10 @@
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
-import { contentChanged } from '../daily/daily.errors.js';
+import { contentChanged, rejected } from '../daily/daily.errors.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { ANSWER_GRACE_MS, CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -64,8 +65,8 @@ export interface SkyShotDeps {
   contentStale: () => void;
   now: () => Date;
   finishedDays: (userId: string, from: string) => Promise<string[]>;
-  /** The open kick of a run, read without a lock (the move itself re-reads it under one); null when there is none. */
-  openKick: (runId: string) => Promise<{ day: string; contentVersion: number; state: rules.RunState } | null>;
+  /** The longest a verdict takes, with room for the writes around it: the kick's clock is held this long at most. */
+  judgeBudgetMs: () => number;
   /** The verdict on an answer the stored list does not know; null when nobody could judge it. */
   judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string) => Promise<rules.Verdict | null>;
 }
@@ -88,20 +89,6 @@ export function createSkyShotService(deps: SkyShotDeps) {
     { calendar: skyShotCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
-  /** Reads the open kick and, when the stored list does not know the answer, asks the judge. Null: nothing to add to the move. */
-  async function prejudge(runId: string, text: string): Promise<{ promptId: string; verdict: rules.Verdict; receivedAt: number } | null> {
-    const receivedAt = await deps.repo.clock();
-    const run = await deps.openKick(runId);
-    if (!run || !run.state.open || run.state.att >= JUDGED_PER_KICK || receivedAt < run.state.lock) return null;
-    const day = (await deps.content()).get(run.day);
-    if (!day || day.contentVersion !== run.contentVersion) return null;
-    const prompt = day.prompts[run.state.r];
-    const matcher = day.matchers[run.state.r];
-    if (!prompt || !matcher || matcher.find(text) !== null) return null;
-    const verdict = await deps.judge(prompt, matcher, text);
-    return verdict ? { promptId: prompt.id, verdict, receivedAt } : null;
-  }
-
   return {
     async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
       return core.start(dayId, player, clientContentVersion, { locale });
@@ -115,25 +102,44 @@ export function createSkyShotService(deps: SkyShotDeps) {
     },
 
     /**
-     * An answer the stored list knows is settled at once. One it does not know is judged first, outside the run's
-     * transaction (a model call must never hold a row lock); the answer then counts as of the moment it arrived, so
-     * the time the judge took is not the player's.
+     * An answer the stored list knows is settled at once. One it does not know goes to the judge: a first write (owner,
+     * version and clock checked under the run's lock) holds the kick's clock, the model is asked outside any
+     * transaction, and a second write settles the answer as of the moment it arrived, so the time the judge took is
+     * not the player's.
      */
     async answer(player: DailyPlayer, runId: string, version: number, text: string): Promise<RunResponse & { result?: rules.AnswerResult }> {
-      const judged = await prejudge(runId, text).catch((error: unknown) => {
-        logger.warn({ err: error, runId }, 'Sky Shot judge step failed');
-        return null;
+      type Extra = { result?: rules.AnswerResult; held?: { index: number; at: number } };
+      const first = await core.mutate<Extra>(player, runId, version, (s, day, now, stored) => {
+        // The clock ran out before this answer arrived: the kick is over (written now) and the answer does not count.
+        if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
+        const prompt = day.prompts[s.r];
+        const matcher = day.matchers[s.r];
+        if (!prompt || !matcher) throw contentChanged();
+        // One answer at a time: while a verdict is awaited nothing else may settle the kick or lengthen the wait.
+        if (s.jg !== undefined && now <= s.jg) throw rejected('answer_pending');
+        // Also without a model: a verdict stored earlier (a spelling accepted once, one HQ set) still answers.
+        const judged = s.open && now >= s.lock && (s.ja ?? 0) < JUDGED_PER_KICK && matcher.find(text) === null;
+        if (judged) return { state: rules.hold(s, now + deps.judgeBudgetMs()), extra: { held: { index: s.r, at: now } } };
+        const out = rules.answer(s, prompt, matcher, text, now);
+        return { state: out.state, extra: { result: out.result } };
       });
-      return core.mutate<{ result: rules.AnswerResult }>(player, runId, version, (s, day, now, stored) => {
-        const prompt = day.prompts[stored.r];
-        const verdict = judged && prompt?.id === judged.promptId ? judged.verdict : undefined;
-        // The clock ran out before this answer was settled. It still counts when it arrived in time and only the judge kept it waiting.
-        const inTime = verdict !== undefined && stored.open && stored.dl !== null && judged!.receivedAt <= stored.dl + ANSWER_GRACE_MS;
-        if (stored.open && !s.open && !inTime) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
-        if (!prompt) throw contentChanged();
-        const state = stored.open && !s.open ? stored : s;
-        const at = verdict !== undefined ? Math.min(now, judged!.receivedAt) : now;
-        const out = rules.answer(state, prompt, day.matchers[stored.r], text, at, verdict);
+      const held = first.held;
+      if (!held) return first;
+      const day = (await deps.content()).get(first.state.day);
+      const prompt = day?.prompts[held.index];
+      const matcher = day?.matchers[held.index];
+      const verdict = prompt && matcher
+        ? await deps.judge(prompt, matcher, text).catch((error: unknown) => {
+          logger.warn({ err: error, runId }, 'Sky Shot judge failed');
+          return null;
+        })
+        : null;
+      return core.mutate<{ result: rules.AnswerResult }>(player, runId, first.run.version, (s, served, now, stored) => {
+        // The hold ran out before the verdict came: the clock has decided.
+        if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
+        const current = served.prompts[s.r];
+        if (!current || s.r !== held.index) throw contentChanged();
+        const out = rules.answer(s, current, served.matchers[s.r], text, Math.min(now, held.at), verdict ?? undefined);
         return { state: out.state, extra: { result: out.result } };
       });
     },
@@ -169,11 +175,7 @@ export const skyShotService = createSkyShotService({
   contentStale: () => skyShotContent.invalidate(),
   now: () => new Date(),
   finishedDays,
-  async openKick(runId) {
-    const [row] = await sql<Array<{ day: string; content_version: string; state: rules.RunState }>>`
-      SELECT day::text AS day, content_version, state FROM sky_shot_runs WHERE id = ${runId} AND NOT done`;
-    return row ? { day: row.day, contentVersion: Number(row.content_version), state: row.state } : null;
-  },
+  judgeBudgetMs: () => config.SKY_SHOT_JUDGE_TIMEOUT_MS + 2_000,
   judge: (prompt, matcher, typed) => judge(prompt, matcher, typed),
 });
 

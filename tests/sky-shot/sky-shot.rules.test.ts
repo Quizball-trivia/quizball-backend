@@ -81,6 +81,19 @@ describe('sky shot rules', () => {
     expect(rules.answer(open(), prompts[0], matcher, 'Brenmoor', 3_000, { fits: false }).result).toBe('wrong');
   });
 
+  it('the clock waits while an answer is with the judge, and no longer', () => {
+    const deadline = 1_000 + rules.KICK_MS;
+    const held = rules.hold(open(), deadline + 6_000);
+    expect(held).toMatchObject({ jg: deadline + 6_000, ja: 1 });
+    expect(rules.project(held, deadline + 5_000).open).toBe(true);
+    expect(rules.project(held, deadline + 6_001)).toMatchObject({ open: false, end: 'time' });
+    const settled = rules.answer(held, prompt(0, true), matcher, 'Brenmoor', deadline - 500, { fits: true, answer: null, name: 'Brenmoor FC', tier: 3 });
+    expect(settled.state.jg).toBeUndefined();
+    expect(settled.state.res[0]).toMatchObject({ pts: 85, left: 5 });
+    expect(rules.answer(held, prompts[0], matcher, 'Brenmoor', deadline - 500).state.jg).toBeUndefined();
+    expect(rules.next(settled.state, 90_000)).toMatchObject({ ja: 0 });
+  });
+
   it('settles a kick whose clock ran out, past the network grace', () => {
     const s = open();
     const deadline = 1_000 + rules.KICK_MS;

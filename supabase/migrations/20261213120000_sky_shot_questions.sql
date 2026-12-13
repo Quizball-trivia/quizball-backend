@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS public.sky_shot_judgements (
 );
 CREATE INDEX IF NOT EXISTS idx_sky_shot_judgements_review ON public.sky_shot_judgements (review, created_at DESC);
 
+-- Days stored before this change hold fact-set prompts the game no longer reads, and their runs name footballer ids.
+-- The game was never released (ranked play had not begun): those days and every run of them go; days are built anew
+-- from the question library.
+DELETE FROM public.sky_shot_runs r USING public.sky_shot_days d WHERE d.day = r.day AND NOT (d.prompts->'prompts'->0 ? 'answers');
+DELETE FROM public.sky_shot_days WHERE NOT (prompts->'prompts'->0 ? 'answers');
+
 -- Server-only (RLS without policies, no client grants): answers must never be readable through the Data API.
 ALTER TABLE public.sky_shot_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sky_shot_judgements ENABLE ROW LEVEL SECURITY;

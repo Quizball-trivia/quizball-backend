@@ -257,7 +257,7 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
           days = (await saveQuestion(tx, row.question_id, question!.version, { content: mergeAnswer(row.question_id, content, { typed: row.typed, name: name!, tier }) }, userId)).days;
         }
         await tx`
-          UPDATE sky_shot_judgements SET fits = ${fits}, name = ${name}, tier = ${fits ? tier : null}, refused = false,
+          UPDATE sky_shot_judgements SET fits = ${fits}, name = ${name}, tier = ${fits ? tier : null}, refused = false, answer_id = NULL,
             review = ${body.action === 'merge' ? 'merged' : 'changed'}, reviewed_by = ${userId}, reviewed_at = now()
           WHERE id = ${id}`;
         return days;

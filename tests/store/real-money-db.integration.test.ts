@@ -416,21 +416,24 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await expect(realMoneyService.listOffers(me.id, US)).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(realMoneyService.createCheckout(me, 's3_coins_18000', hash, { ...US })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(storeService.createCheckoutSession(me.id, 's3_coins_18000', { user: me, quoteHash: hash })).rejects.toMatchObject({ statusCode: 403 });
-      // Ticket packs were removed: never listed, whatever the switches say.
-      expect(listed.filter((p) => p.slug.startsWith('ticket_pack'))).toEqual([]);
+      // With Season 3 on, the switch also covers the legacy Stripe path (its coin packs are not sold then anyway).
+      await expect(storeService.createCheckoutSession(me.id, 'ticket_pack_1', { user: me })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
+      // Coin-priced ticket packs stay listed: the switch hides cash products only.
+      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual(['ticket_pack_1', 'ticket_pack_3', 'ticket_pack_5']);
       expect(stripe.client.checkout.sessions.create).toHaveBeenCalledTimes(1);
       await fulfil(stripe.paid(pending.sessionId));
       expect(await coins(me.id)).toBe(8500);
     });
 
-    it('Season 3 and cash both off (prod today): the catalogue is exactly the legacy one, without ticket packs', async () => {
+    it('Season 3 and cash both off (prod today): the catalogue is exactly the legacy one, ticket packs included', async () => {
       config.SEASON3_ITEMS_ENABLED = false;
       config.REAL_MONEY_ENABLED = false;
       const listed = (await storeService.listProducts()).items;
       const legacy = await db.sql<Array<{ slug: string }>>`
-        SELECT slug FROM store_products WHERE is_active AND type IN ('coin_pack', 'avatar', 'chance_card')
+        SELECT slug FROM store_products WHERE is_active AND type IN ('coin_pack', 'ticket_pack', 'avatar', 'chance_card')
           AND NOT (type = 'coin_pack' AND metadata->>'season' IS NOT DISTINCT FROM '3') ORDER BY sort_order, created_at`;
       expect(listed.map((p) => p.slug).sort()).toEqual(legacy.map((r) => r.slug).sort());
+      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual(['ticket_pack_1', 'ticket_pack_3', 'ticket_pack_5']);
       expect(listed.some((p) => p.slug.startsWith('coin_pack_'))).toBe(true);
       // The legacy Stripe path is not refused by the cash switch (it fails here only because Stripe is a stub).
       await expect(storeService.createCheckoutSession((await user()).id, 'coin_pack_100')).rejects.not.toMatchObject({ code: 'feature_disabled' });

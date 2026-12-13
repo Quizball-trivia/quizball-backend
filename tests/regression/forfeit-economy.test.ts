@@ -1,13 +1,15 @@
 /**
- * Ranked forfeit ECONOMY scenarios — the RP + wallet side of leaving a match.
+ * Ranked forfeit ECONOMY scenarios — the RP + ticket side of leaving a match.
  * These drive a REAL ranked-AI match through the production forfeit path and
  * assert the economy outcome the rules promise:
  *
  *   - EARLY forfeit (before RANKED_EARLY_FORFEIT_MIN_ROUNDS rounds): the match
- *     is a NO-CONTEST → abandoned, NO RP change for the leaver, and the wallet
- *     is untouched (ranked is free).
+ *     is a NO-CONTEST → abandoned, NO RP change for the leaver, and the leaver's
+ *     consumed ranked ticket is REFUNDED. (Guards the ghost-id refund fix in
+ *     match-forfeit.service.ts: a missing roster user must not blow up the refund
+ *     transaction and silently strip the real player's refund.)
  *   - LATE forfeit (>= the threshold): a real forfeit → match completed, the
- *     leaver LOSES RP (-50).
+ *     leaver LOSES RP (-50), and the ticket is NOT refunded.
  *
  * Local-only: REGRESSION_DB_URL must point at the native regression DB.
  */
@@ -29,7 +31,7 @@ process.env.LOG_LEVEL = process.env.REGRESSION_LOG_LEVEL ?? 'silent';
 
 const describeLocal = isLocal ? describe : describe.skip;
 
-describeLocal('regression: ranked forfeit economy (RP + wallet)', () => {
+describeLocal('regression: ranked forfeit economy (RP + tickets)', () => {
   afterEach(async () => {
     const { teardownRun } = await import('../../game-regression/src/runner.mjs');
     await teardownRun();

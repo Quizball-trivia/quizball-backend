@@ -51,15 +51,17 @@ const FORFEIT_PENDING_TTL_SEC = 60;
 
 // Ranked early-forfeit grace: if a ranked match is forfeited/abandoned before
 // at least this many rounds have been played, it's treated as a no-contest —
-// the match is cancelled and NO RP changes for either player (+0). At or beyond
-// this many rounds the normal forfeit penalty (-50 / +50) stands.
+// the match is cancelled, NO RP changes for either player (+0), and both human
+// players get their consumed ranked ticket refunded. At or beyond this many
+// rounds the normal forfeit penalty (-50 / +50) and ticket consumption stand.
 // current_q_index is the 0-based round counter, so "< 2 rounds played" means
 // the index has not yet reached 2.
 const RANKED_EARLY_FORFEIT_MIN_ROUNDS = 2;
 
 // Early-forfeit abuse penalty: the first N early-forfeits in a 24h window are
-// treated leniently (no-contest, no RP change). Beyond that, the user is
-// penalized — 100 RP deducted — to prevent infinite reload-and-dodge farming.
+// treated leniently (no-contest, ticket refunded, no RP change). Beyond that,
+// the user is penalized — 100 RP deducted and the ticket is NOT refunded — to
+// prevent infinite reload-and-dodge farming.
 const EARLY_FORFEIT_FREE_LIMIT = 3;
 const EARLY_FORFEIT_PENALTY_RP = 100;
 
@@ -216,7 +218,7 @@ export interface FinalizeMatchAsForfeitResult {
   resultVersion: number;
   completed: boolean;
   /** True when a ranked match was cancelled as a no-contest early forfeit
-   *  (no RP change). */
+   *  (no RP change, tickets refunded). */
   cancelledNoContest?: boolean;
 }
 
@@ -267,8 +269,9 @@ export async function finalizeMatchAsForfeit(
     ) as Record<string, unknown>;
 
     // Ranked early forfeit / disconnect: if too few rounds have been played,
-    // cancel the match as a no-contest — abandon it (no winner, no RP). This
-    // prevents a network drop in the first round or two from costing RP.
+    // cancel the match as a no-contest — abandon it (no winner, no RP), and
+    // refund both human players' consumed ranked tickets. This prevents a
+    // network drop in the first round or two from costing RP + a ticket.
     const roundsPlayed = params.cacheSnapshot?.currentQIndex ?? activeMatch.current_q_index;
     const isRankedEarlyForfeit = isRankedEarlyForfeitMatch(
       activeMatch,
@@ -296,7 +299,11 @@ export async function finalizeMatchAsForfeit(
 
     if (isRankedEarlyForfeit) {
       // Bump the forfeiter's rolling 24h early-forfeit counter. Beyond the
-      // free limit, the forfeiter is penalized with a direct 100 RP deduction.
+      // free limit, the forfeiter is penalized: no ticket refund and a direct
+      // 100 RP deduction. The opponent (victim) always gets their ticket back.
+      // The refund suppression only takes effect if the RP deduction actually
+      // committed — if the penalty call throws or the user has no ranked
+      // profile, the forfeiter still gets their ticket refunded (safe default).
       let penaltyApplied = false;
       let earlyForfeitCount = 0;
       try {
@@ -318,7 +325,8 @@ export async function finalizeMatchAsForfeit(
             params.matchId,
             EARLY_FORFEIT_PENALTY_RP
           );
-          // rpResult is null when the user has no ranked profile: nothing to deduct.
+          // rpResult is null when the user has no ranked profile — in that case
+          // there's nothing to deduct, so don't suppress the ticket refund.
           penaltyApplied = rpResult != null;
           if (penaltyApplied) {
             logger.info(
@@ -335,23 +343,26 @@ export async function finalizeMatchAsForfeit(
           } else {
             logger.warn(
               { matchId: params.matchId, forfeitingUserId: params.forfeitingUserId, earlyForfeitCount },
-              'Early-forfeit penalty skipped (no ranked profile)'
+              'Early-forfeit penalty skipped (no ranked profile) — ticket still refunded'
             );
           }
         } catch (error) {
           logger.warn(
             { error, matchId: params.matchId, forfeitingUserId: params.forfeitingUserId },
-            'Failed to apply early-forfeit RP penalty'
+            'Failed to apply early-forfeit RP penalty — ticket still refunded'
           );
         }
       }
 
+      // Refund the ranked ticket to every human participant EXCEPT the
+      // penalized forfeiter (best-effort). The opponent always gets refunded.
       const resultVersion = await finalizeRankedNoContest({
         matchId: params.matchId,
         roster,
         statePayload: currentPayload,
         roundsPlayed,
         cleanupRedisKeys: params.cleanupRedisKeys,
+        suppressRefundUserIds: penaltyApplied ? [params.forfeitingUserId] : [],
       });
 
       logger.info(
@@ -363,8 +374,8 @@ export async function finalizeMatchAsForfeit(
           earlyForfeitCount,
         },
         penaltyApplied
-          ? 'Ranked match cancelled as no-contest (early forfeit) — forfeiter penalized'
-          : 'Ranked match cancelled as no-contest (early forfeit) — RP unchanged'
+          ? 'Ranked match cancelled as no-contest (early forfeit) — forfeiter penalized, opponent ticket refunded'
+          : 'Ranked match cancelled as no-contest (early forfeit) — RP unchanged, tickets refunded'
       );
 
       return {

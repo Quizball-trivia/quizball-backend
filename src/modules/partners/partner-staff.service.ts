@@ -208,7 +208,7 @@ export async function addStaff(config: PartnerConfig, actorUserId: string, body:
         SELECT user_id FROM user_identities WHERE provider = 'supabase' AND subject = ${authUserId}`;
       let id = linked?.user_id;
       if (!id) {
-        // Staff hold no wallet: no coins, and tickets stay 0 until the column is dropped.
+        // Staff hold no wallet: no coins, no tickets (the global refill skips partner_staff).
         const [created] = await tx<{ id: string }[]>`
           INSERT INTO users (id, email, role, coins, tickets, onboarding_complete, is_ai)
           VALUES (gen_random_uuid(), ${email}, 'partner_staff', 0, 0, false, false)

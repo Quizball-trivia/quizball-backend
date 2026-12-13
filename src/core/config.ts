@@ -362,6 +362,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /** Season 3 has no ranked tickets: on = no ticket is consumed, refunded, refilled or sold. Off = today's tickets. */
+  SEASON3_TICKETS_OFF: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   /** Season 3 unlock feed (new items / badges / titles announced once). Off by default. */
   SEASON3_UNLOCKS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -374,7 +379,7 @@ const configSchema = z.object({
     .transform((val) => val === "true" || val === "1"),
   /**
    * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
-   * coin pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
+   * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
    */
   REAL_MONEY_ENABLED: z
     .enum(["true", "false", "1", "0", ""])

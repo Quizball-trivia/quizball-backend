@@ -80,6 +80,25 @@ describe('guest isolation against the real schema', () => {
     expect(row.country).toBe(results[0] ? 'GE' : 'BR');
   });
 
+  it('refill_tickets_global() skips guests (live and tombstoned) but still pays members', async () => {
+    if (!dbAvailable) return;
+    const s = subject();
+    const guest = await usersRepo.createGuestWithIdentity({ nicknameCandidates: [`Cron Guest ${s}`] }, { provider: 'guest', subject: s });
+    cleanupUserIds.push(guest.user.id);
+    const [member] = await sql<{ id: string }[]>`INSERT INTO users (nickname, is_ai, onboarding_complete, tickets) VALUES (${`Cron Member ${s}`}, false, true, 3) RETURNING id`;
+    cleanupUserIds.push(member.id);
+    const [tombstone] = await sql<{ id: string }[]>`INSERT INTO users (nickname, is_ai, is_guest, onboarding_complete, tickets) VALUES (NULL, false, true, true, 0) RETURNING id`;
+    cleanupUserIds.push(tombstone.id);
+
+    await sql`SELECT refill_tickets_global()`;
+
+    const rows = await sql<{ id: string; tickets: number }[]>`SELECT id, tickets FROM users WHERE id = ANY(${[guest.user.id, member.id, tombstone.id]})`;
+    const tickets = Object.fromEntries(rows.map((r) => [r.id, r.tickets]));
+    expect(tickets[guest.user.id]).toBe(0);
+    expect(tickets[tombstone.id]).toBe(0);
+    expect(tickets[member.id]).toBe(4);
+  });
+
   it('keeps country, clears profile data and revokes the identity and session atomically', async () => {
     if (!dbAvailable) return;
     const { guestRepo } = await import('../../src/modules/guest/guest.repo.js');

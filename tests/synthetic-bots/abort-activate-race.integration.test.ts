@@ -173,7 +173,7 @@ describe('abort vs activate advisory-lock serialization (P1-2)', () => {
 
   it('(A3) draft-teardown after activation reclaims the bot (uncommitFirst)', async () => {
     if (!dbAvailable) return;
-    // A genuine draft-teardown (draft abort / pre-match abandon)
+    // A genuine draft-teardown (draft abort / ticket failure / pre-match abandon)
     // runs after activation and must reclaim the bot via uncommitFirst.
     const bot = await newBot(`race-a3-${Date.now()}`);
     const lobby = await newWaitingLobby(bot);

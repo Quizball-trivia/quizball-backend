@@ -11,7 +11,7 @@ import { isRewardsEnabled } from '../rewards/rewards.service.js';
 import { seasonOf } from '../season-road/season-road.service.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { crateCountryCheck, type CrateCountryCheck } from '../store/crates.js';
-import { applyWalletAdjustmentInTx, buildWalletResponse } from '../store/store.service.js';
+import { applyWalletAdjustmentInTx, lockedWalletResponseInTx } from '../store/store.service.js';
 import { storeRepo } from '../store/store.repo.js';
 import { COIN_MINOR_SCALE } from '../store/coin-amount.js';
 import type { StoreWalletResponse } from '../store/store.types.js';
@@ -291,7 +291,7 @@ export const stickersService = {
         WHERE user_id = ${userId} AND source = 'buy' AND source_ref LIKE ${`${requestId}:%`} ORDER BY source_ref`;
       if (prior.length > 0) {
         if (prior.length !== offer.packs) throw new AppError('This requestId was used for another offer', 409, ErrorCode.REQUEST_ID_REUSED, { offer: offerId });
-        return { wallet: buildWalletResponse(locked), packs: prior.map(grantView), replayed: true };
+        return { wallet: await lockedWalletResponseInTx(tx, userId, locked), packs: prior.map(grantView), replayed: true };
       }
       // Read under the wallet lock, so a profile change can't race the verdict.
       const [account] = await db(tx)<Array<{ country: string | null }>>`SELECT country FROM users WHERE id = ${userId}`;
@@ -302,7 +302,7 @@ export const stickersService = {
       // Never take coins for a pack that can't hold its 5 cards.
       if (splitDefs(await loadDefs(tx)).album.length < PACK_SIZE) throw new AppError('The album is not ready yet', 409, ErrorCode.ITEM_UNAVAILABLE);
       if (locked.coins < offer.coins) throw new AppError('Not enough coins for these packs', 400, ErrorCode.NOT_ENOUGH_COINS, { offer: offerId, price: offer.coins });
-      await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -offer.coins, insufficientCoinsMessage: 'Not enough coins for these packs' });
+      await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -offer.coins, ticketsDelta: 0, insufficientCoinsMessage: 'Not enough coins for these packs' });
       const ids: string[] = [];
       for (let i = 1; i <= offer.packs; i++) {
         const id = await grant(tx, userId, 'pack', 'buy', `${requestId}:${i}`);
@@ -322,7 +322,7 @@ export const stickersService = {
       const after = (await storeRepo.getWalletForUpdateInTx(tx, userId))!;
       const packs = await db(tx)<GrantRow[]>`
         SELECT id, kind, source, source_ref, contents, created_at, opened_at FROM sticker_grants WHERE id = ANY(${ids}::uuid[]) ORDER BY source_ref`;
-      return { wallet: buildWalletResponse(after), packs: packs.map(grantView), replayed: false };
+      return { wallet: await lockedWalletResponseInTx(tx, userId, after), packs: packs.map(grantView), replayed: false };
     });
   },
 

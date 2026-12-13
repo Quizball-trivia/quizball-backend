@@ -14,6 +14,7 @@ import {
   devGrantSelfBodySchema,
   listStoreTransactionsQuerySchema,
   manualAdjustmentBodySchema,
+  resetTicketWindowBodySchema,
   storeController,
 } from '../../modules/store/index.js';
 import { crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/store/store.schemas.js';
@@ -63,7 +64,7 @@ router.get(
 
 /**
  * POST /api/v1/store/purchase-coins
- * Purchase avatar/chance-card products using coin balance.
+ * Purchase ticket/avatar/chance-card products using coin balance.
  */
 router.post(
   '/purchase-coins',
@@ -135,6 +136,18 @@ router.get(
   requireRole('admin'),
   validate({ query: listStoreTransactionsQuerySchema }),
   storeController.listTransactions
+);
+
+/**
+ * POST /api/v1/store/admin/reset-ticket-window
+ * Clear a user's rolling 24h ticket-pack purchases so they can buy again.
+ */
+router.post(
+  '/admin/reset-ticket-window',
+  authMiddleware,
+  requireRole('admin'),
+  validate({ body: resetTicketWindowBodySchema }),
+  storeController.resetTicketWindow
 );
 
 export const storeRoutes = router;

@@ -10,7 +10,7 @@ import { resolveTrustedClientIp } from '../../http/client-ip.js';
 import { NotFoundError, RateLimitError } from '../../core/errors.js';
 import { allowGuestOperation } from './guest-rate-limit.js';
 import { bucketIp } from '../../core/ip-bucket.js';
-import { detectCountryFromHeaders } from '../../core/geo.js';
+import { guestCountry } from './guest-country.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import type { CompleteDailyChallengeBody, DailyChallengeParam } from '../daily-challenges/daily-challenges.schemas.js';
 
@@ -75,7 +75,7 @@ export const guestController = {
       throw new RateLimitError('Too many guest sessions from this address');
     }
     // Country is detected once here (socket auth skips geo for a known country).
-    const country = await detectCountryFromHeaders(req.headers, clientIp).catch(() => null);
+    const country = guestCountry(clientIp ?? undefined);
     const { user, created } = await usersService.getOrCreateGuest(
       { provider: GUEST_IDENTITY_PROVIDER, subject: req.guest!.id, claims: {} },
       country,

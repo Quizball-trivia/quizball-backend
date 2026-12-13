@@ -249,6 +249,18 @@ export const usersRepo = {
     return user;
   },
 
+  /** A concurrent visit or a retired identity must never replace the first country. */
+  async fillGuestCountry(userId: string, subject: string, country: string): Promise<boolean> {
+    const rows = await sql`
+      UPDATE users u SET country = ${country}, updated_at = now()
+       WHERE u.id = ${userId} AND u.is_guest AND u.country IS NULL
+         AND NOT u.is_deleted AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
+         AND EXISTS (SELECT 1 FROM user_identities i
+                      WHERE i.user_id = u.id AND i.provider = 'guest' AND i.subject = ${subject})
+       RETURNING u.id`;
+    return rows.length === 1;
+  },
+
   /**
    * Guest (account-less friend-room player): ONE insert with is_guest=true and
    * ZERO coins/tickets — the column defaults would hand out the 500-coin / 5-ticket

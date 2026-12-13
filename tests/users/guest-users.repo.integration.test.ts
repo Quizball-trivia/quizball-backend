@@ -80,18 +80,30 @@ describe('usersRepo.createGuestWithIdentity', () => {
 });
 
 describe('guest isolation against the real schema', () => {
-  it('retireSession tombstones the row, revokes the identity and deletes the session in one transaction', async () => {
+  it('fills an empty country once, even under concurrent guest reconnects', async () => {
+    if (!dbAvailable) return;
+    const s = subject();
+    const { user } = await usersRepo.createGuestWithIdentity({ nicknameCandidates: ['Retry ' + s] }, { provider: 'guest', subject: s });
+    cleanupUserIds.push(user.id);
+    expect(await usersRepo.fillGuestCountry(user.id, 'different', 'FR')).toBe(false);
+    const results = await Promise.all(['GE', 'BR'].map(code => usersRepo.fillGuestCountry(user.id, s, code)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const [row] = await sql`SELECT country FROM users WHERE id = ${user.id}`;
+    expect(row.country).toBe(results[0] ? 'GE' : 'BR');
+  });
+
+  it('keeps country, clears profile data and revokes the identity and session atomically', async () => {
     if (!dbAvailable) return;
     const { guestRepo } = await import('../../src/modules/guest/guest.repo.js');
     const session = await guestRepo.insert({ tokenHash: `h-${Date.now()}-${Math.random()}`.slice(0, 64), locale: 'en', ipHash: null, deviceHash: null });
     cleanupSubjects.push(session.id);
-    const guest = await usersRepo.createGuestWithIdentity({ nicknameCandidates: [`Retire Guest ${session.id.slice(0, 8)}`], avatarCustomization: { jersey: 'jersey_blue' } }, { provider: 'guest', subject: session.id });
+    const guest = await usersRepo.createGuestWithIdentity({ country: 'GE', nicknameCandidates: [`Retire Guest ${session.id.slice(0, 8)}`], avatarCustomization: { jersey: 'jersey_blue' } }, { provider: 'guest', subject: session.id });
     cleanupUserIds.push(guest.user.id);
 
     expect(await guestRepo.retireSession(session.id, 'guest')).toEqual({ userId: guest.user.id });
 
-    const [row] = await sql<{ nickname: string | null; avatar_customization: unknown; is_guest: boolean }[]>`SELECT nickname, avatar_customization, is_guest FROM users WHERE id = ${guest.user.id}`;
-    expect(row).toMatchObject({ nickname: null, avatar_customization: null, is_guest: true });
+    const [row] = await sql<{ nickname: string | null; country: string | null; avatar_customization: unknown; is_guest: boolean }[]>`SELECT nickname, country, avatar_customization, is_guest FROM users WHERE id = ${guest.user.id}`;
+    expect(row).toMatchObject({ nickname: null, country: 'GE', avatar_customization: null, is_guest: true });
     expect(await sql`SELECT 1 FROM user_identities WHERE provider = 'guest' AND subject = ${session.id}`).toHaveLength(0);
     expect(await sql`SELECT 1 FROM guest_sessions WHERE id = ${session.id}`).toHaveLength(0);
     // Daily-only session (no users row): just deleted.

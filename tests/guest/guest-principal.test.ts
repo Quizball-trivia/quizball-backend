@@ -7,7 +7,7 @@ vi.mock('../../src/modules/guest/guest.service.js', () => ({ guestService: {}, G
 vi.mock('../../src/modules/guest/guest-rate-limit.js', () => ({ allowGuestOperation: (...a: unknown[]) => allowGuestOperation(...a) }));
 vi.mock('../../src/modules/daily-challenges/daily-challenges.service.js', () => ({ dailyChallengesService: {} }));
 vi.mock('../../src/http/client-ip.js', () => ({ resolveTrustedClientIp: () => '1.2.3.4' }));
-vi.mock('../../src/core/geo.js', () => ({ detectCountryFromHeaders: vi.fn().mockResolvedValue('GE') }));
+vi.mock('../../src/modules/guest/guest-country.js', () => ({ guestCountry: vi.fn().mockReturnValue('GE') }));
 
 const { config } = await import('../../src/core/config.js');
 const flags = config as unknown as { GUEST_LOBBIES_PROVISIONING_ENABLED: boolean; GUEST_LOBBIES_RECONNECT_ENABLED: boolean };

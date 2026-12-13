@@ -1,5 +1,6 @@
 import { declaredGames } from './client-games.js';
 import type { Socket } from 'socket.io';
+import { guestCountry } from '../modules/guest/guest-country.js';
 import { detectCountryFromHeaders } from '../core/geo.js';
 import { getAuthProvider } from '../modules/auth/index.js';
 import { GuestAuthProvider, getGuestAuthProvider } from '../modules/auth/guest-auth-provider.js';
@@ -60,10 +61,14 @@ function safeDecode(value: string): string {
  * limiter (http/client-ip.ts): only Railway's X-Real-IP outside local, never
  * X-Forwarded-For (caller-controlled, would let one host rotate the key).
  */
-export function socketIpBucket(socket: Pick<Socket, 'handshake'>): string {
-  if (config.NODE_ENV === 'local') return bucketIp(normalizeClientIp(socket.handshake.address));
+function socketClientIp(socket: Pick<Socket, 'handshake'>): string | undefined {
+  if (config.NODE_ENV === 'local') return normalizeClientIp(socket.handshake.address);
   const realIp = socket.handshake.headers?.['x-real-ip'];
-  return bucketIp(normalizeClientIp(Array.isArray(realIp) ? realIp[0] : realIp));
+  return normalizeClientIp(Array.isArray(realIp) ? realIp[0] : realIp);
+}
+
+export function socketIpBucket(socket: Pick<Socket, 'handshake'>): string {
+  return bucketIp(socketClientIp(socket));
 }
 
 function extractToken(socket: Socket): string | null {
@@ -160,7 +165,9 @@ export async function socketAuthMiddleware(
       // still instant; this just skips the network fallback when redundant.
       const detectedCountry = cached?.country
         ? null
-        : await detectCountryFromHeaders(socket.handshake.headers, socket.handshake.address);
+        : isGuestToken
+          ? guestCountry(socketClientIp(socket))
+          : await detectCountryFromHeaders(socket.handshake.headers, socket.handshake.address);
       let user: DbUser;
       if (isGuestToken) {
         const guest = await usersService.getOrCreateGuest(identity, detectedCountry, {

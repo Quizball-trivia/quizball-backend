@@ -346,3 +346,9 @@ For issues and questions:
 ## License
 
 ISC
+
+### Guest country attribution
+
+Guest activity, friend-room admission and guest socket authentication use the trusted client address to look up a country locally. A missing result stays unknown until a later successful lookup. The first country on each guest profile or journey is retained when the session expires. The login identity and session are still revoked. Guest expiry is separate from an explicit account deletion.
+
+This product includes GeoLite2 data created by MaxMind, available from [MaxMind](https://www.maxmind.com/). Update the pinned `geoip-country` data package regularly with both lockfiles and rerun the guest country tests. IP geolocation estimates a network location and can reflect a VPN exit.

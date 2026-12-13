@@ -89,6 +89,8 @@ describe('auction 2.0 exact positions', () => {
     expect(slotPenalty(card('st', 'FWD', 'ST'), 'CAM', 'MID')).toBe(3);
     expect(slotPenalty(card('st', 'FWD', 'ST'), 'CB', 'DEF')).toBe(6);
     expect(slotPenalty(card('cb', 'DEF', 'CB'), 'CDM', 'MID')).toBe(3);
+    // An alternate position in another line is still his position.
+    expect(slotPenalty(card('cb', 'DEF', 'CB', ['CDM']), 'CDM', 'MID')).toBe(0);
     // A winger is at home in wide midfield on his side, whichever line the slot is in.
     expect(slotPenalty(card('lw', 'FWD', 'LW'), 'LM', 'MID')).toBe(0);
     expect(slotPenalty(card('lw', 'FWD', 'LW'), 'RM', 'MID')).toBe(3);

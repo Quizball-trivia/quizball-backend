@@ -6,7 +6,9 @@ import { roomGameSeats } from '../room/room.types.js';
 import type { LobbyGameMode } from '../../realtime/socket.types.js';
 
 export const FRIENDLY_LOBBY_MAX_MEMBERS = 6;
-export const FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS = 3;
+/** Legacy auction: three seats, bots fill the empty ones. Auction 2.0 (AUCTION_V2_ENABLED): the room is the table, 2 to 10 people and no bots. */
+export const FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS = config.AUCTION_V2_ENABLED ? 10 : 3;
+const FRIENDLY_AUCTION_MIN_START = config.AUCTION_V2_ENABLED ? 2 : 1;
 export const FOOTBALL_GRID_LOBBY_MAX_MEMBERS = 2;
 export const DUEL_LOBBY_MAX_MEMBERS = 2;
 export const ROOM_GAME_LOBBY_MAX_MEMBERS = 8;
@@ -62,12 +64,12 @@ export const LOBBY_MODES: Readonly<Record<LobbyGameMode, LobbyModeCapabilities>>
       ? null
       : { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe lobbies are temporarily unavailable' }),
   },
-  // Empty seats are backfilled with bots, so one human may start.
+  // Legacy: empty seats are backfilled with bots, so one human may start. Auction 2.0: everyone at the table is in the room.
   auction: {
     capacity: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS,
     playable: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS,
     guestAllowed: true,
-    hostStart: { min: 1, max: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS },
+    hostStart: { min: FRIENDLY_AUCTION_MIN_START, max: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS },
     needsCategories: false,
     promotesToPartyQuiz: false,
     unavailable: alwaysAvailable,

@@ -317,6 +317,9 @@ function playFixture(input: {
   };
 }
 
+/** Up to this many squads play everyone home and away; more play everyone once. */
+export const AUCTION2_DOUBLE_LEAGUE_MAX_SEATS = 4;
+
 /** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
 function roundRobin(seatIds: readonly string[]): [string, string][][] {
   const ring: (string | null)[] = seatIds.length % 2 === 0 ? [...seatIds] : [...seatIds, null];
@@ -415,9 +418,12 @@ export function playTournament(
     [order[index], order[swap]] = [order[swap], order[index]];
   }
 
-  // Home and away: every pair meets twice, the second half of the calendar mirroring the first.
+  // Home and away: every pair meets twice, the second half of the calendar mirroring the first (tables of up to four).
   const firstHalf = roundRobin(order);
-  const calendar = [...firstHalf, ...firstHalf.map((games) => games.map(([homeId, awayId]): [string, string] => [awayId, homeId]))];
+  // A bigger (friendly) table meets once: nine matchdays for ten squads is a league already.
+  const calendar = seats.length > AUCTION2_DOUBLE_LEAGUE_MAX_SEATS
+    ? firstHalf
+    : [...firstHalf, ...firstHalf.map((games) => games.map(([homeId, awayId]): [string, string] => [awayId, homeId]))];
   // Played in order: who scored last time out, and who lost the first meeting, carry into the next match.
   const hot = new Set<string>();
   const league: Auction2Fixture[] = [];

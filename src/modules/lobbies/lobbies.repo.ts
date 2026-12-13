@@ -592,13 +592,13 @@ export const lobbiesRepo = {
   },
 
   /** The same for a Tic Tac Toe room, whose options are its rules (rounds, turn time, answers, difficulty). */
-  async setFootballGridOptions(lobbyId: string, options: Record<string, unknown> | null): Promise<boolean> {
+  async setFootballGridOptions(lobbyId: string, options: Record<string, unknown> | null, gameMode: 'football_grid' | 'auction' = 'football_grid'): Promise<boolean> {
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql;
       await tx`SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY user_id FOR UPDATE`;
       const changed = await tx<Array<{ id: string }>>`
         UPDATE lobbies SET room_options = ${options === null ? null : tx.json(options as never)}, updated_at = NOW()
-        WHERE id = ${lobbyId} AND status = 'waiting' AND game_mode = 'football_grid'
+        WHERE id = ${lobbyId} AND status = 'waiting' AND game_mode = ${gameMode}
         RETURNING id
       `;
       if (changed.length !== 1) return false;
@@ -705,7 +705,9 @@ export const lobbiesRepo = {
         OR COUNT(lm.user_id) < LEAST(
           COALESCE((${sql.json(lobbyCapacityByMode())}::jsonb ->> l.game_mode)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS}),
           -- A room game with its own seat cap (Football Horserace: 4).
-          COALESCE((${sql.json({ ...ROOM_GAME_MAX_SEATS })}::jsonb ->> l.room_game)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS})
+          -- Only a room-game room has one: any other room is as big as its mode (a ten-seat auction table).
+          CASE WHEN l.room_game IS NULL THEN 2147483647
+            ELSE COALESCE((${sql.json({ ...ROOM_GAME_MAX_SEATS })}::jsonb ->> l.room_game)::int, ${FRIENDLY_LOBBY_MAX_MEMBERS}) END
         )
       )
       ORDER BY l.created_at DESC

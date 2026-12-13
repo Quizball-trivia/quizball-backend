@@ -92,20 +92,27 @@ export interface CreateAuction2MatchInput {
   category?: Auction2MatchCategory | null;
   /** There is a manager for every seat: after the forwards, the table bids for managers. */
   managers?: boolean;
+  /** How many managers sit at the table; bots fill what the humans leave. Default: the ranked four. A friendly table is its humans, 2 to 10. */
+  seatCount?: number;
+  /** A friendly table's settings (the host's): what every manager starts with, and the bid clock. */
+  startingBudget?: number;
+  bidClockMs?: number;
   context?: AuctionEngineContext;
 }
 
 export function createAuction2Match(input: CreateAuction2MatchInput): Auction2MatchState {
   const context = resolveAuctionContext(input.context);
   if (input.humans.length < 1) throw new AuctionEngineError('Auction match needs at least one human');
-  if (input.humans.length > AUCTION2_SEAT_COUNT) {
+  const seatCount = input.seatCount ?? AUCTION2_SEAT_COUNT;
+  if (!Number.isInteger(seatCount) || seatCount < 2 || input.humans.length > seatCount) {
     throw new AuctionEngineError('Auction match cannot exceed seat count');
   }
+  const startingBudget = input.startingBudget ?? AUCTION2_STARTING_BUDGET;
   const now = context.nowIso();
   const matchId = input.matchId ?? context.createId('match');
   const base = () => ({
-    budget: AUCTION2_STARTING_BUDGET,
-    startingBudget: AUCTION2_STARTING_BUDGET,
+    budget: startingBudget,
+    startingBudget,
     team: createEmptyTeam(AUCTION2_FORMATION),
     isEliminated: false,
     ...(input.managers ? { needsManager: true } : {}),
@@ -122,7 +129,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       ...(human.isGuest ? { isGuest: true } : {}),
       ...base(),
     })),
-    ...Array.from({ length: AUCTION2_SEAT_COUNT - input.humans.length }, (_, index) => ({
+    ...Array.from({ length: seatCount - input.humans.length }, (_, index) => ({
       seatId: context.createId('bot-seat') || `seat-bot-${index + 1}`,
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
@@ -145,6 +152,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     origin: input.origin ?? 'queue',
     ...(input.sourceLobbyId ? { sourceLobbyId: input.sourceLobbyId } : {}),
     category: input.category ?? null,
+    ...(input.bidClockMs ? { bidClockMs: input.bidClockMs } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -269,7 +277,7 @@ export function openNextLotOrFinish(
   return touch({
     ...opened,
     phase: 'bidding',
-    currentLot: { ...lot, clockEndsAt: addMs(context.now(), context.bidClockMs) },
+    currentLot: { ...lot, clockEndsAt: addMs(context.now(), opened.bidClockMs ?? context.bidClockMs) },
   }, context);
 }
 
@@ -297,7 +305,7 @@ function openManagerLot(
   if (needers.length === 1) {
     return settle(opened, lot, { resolution: 'assigned', winnerSeatId: needers[0].seatId, price: AUCTION2_MIN_PLAYER_COST }, context);
   }
-  return touch({ ...opened, phase: 'bidding', currentLot: { ...lot, clockEndsAt: addMs(context.now(), context.bidClockMs) } }, context);
+  return touch({ ...opened, phase: 'bidding', currentLot: { ...lot, clockEndsAt: addMs(context.now(), opened.bidClockMs ?? context.bidClockMs) } }, context);
 }
 
 /** A manager lot keeps the shape of every other lot: his name and picture ride in the footballer field. */
@@ -378,7 +386,7 @@ export function applyBid(
   // Open clock: every accepted bid buys the table a fresh ten seconds.
   return touch({
     ...state,
-    currentLot: { ...priced, clockEndsAt: addMs(context.now(), context.bidClockMs) },
+    currentLot: { ...priced, clockEndsAt: addMs(context.now(), state.bidClockMs ?? context.bidClockMs) },
   }, context);
 }
 

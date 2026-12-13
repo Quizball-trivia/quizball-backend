@@ -14,12 +14,17 @@ import {
   type AuctionMatchHumanPlayer,
 } from './auction-realtime.service.js';
 import { toAuctionErrorPayload } from './auction-action-errors.js';
-import { activeAuctionMatchIdForUser, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
+import { activeAuctionMatchIdForUser, isAuction2Enabled, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
+import { startAuction2MatchForHumans } from './auction2-realtime.service.js';
+import { auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
+import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 
 export interface StartAuctionMatchFromLobbyInput {
   lobbyId: string;
   hostUserId: string;
   locale?: AuctionContentLocale;
+  /** The room's stored options (`lobbies.room_options`): Auction 2.0's pack and settings. */
+  roomOptions?: unknown;
 }
 
 /**
@@ -46,11 +51,15 @@ export async function startAuctionMatchFromLobby(
     return;
   }
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
+  // Auction 2.0: the room is the table (2 to 10 people, no bots), on the pack and settings its host chose.
+  const v2 = isAuction2Enabled();
+  const minPlayers = v2 ? 2 : 1;
+  const maxPlayers = v2 ? AUCTION2_FRIENDLY_MAX_SEATS : AUCTION_SEAT_COUNT;
 
-  if (members.length < 1 || members.length > AUCTION_SEAT_COUNT) {
+  if (members.length < minPlayers || members.length > maxPlayers) {
     socket.emit('error', {
       code: 'LOBBY_NOT_READY',
-      message: `Auction supports 1 to ${AUCTION_SEAT_COUNT} players`,
+      message: `Auction supports ${minPlayers} to ${maxPlayers} players`,
     });
     return;
   }
@@ -88,6 +97,23 @@ export async function startAuctionMatchFromLobby(
 
   let matchId: string;
   try {
+    if (v2) {
+      // Announces itself (`auction2:state`, match_started) to every member's sockets.
+      const started = await startAuction2MatchForHumans(io, {
+        humanPlayers,
+        locale: input.locale ?? 'en',
+        origin: 'lobby',
+        sourceLobbyId: lobbyId,
+        sourceSocket: socket,
+        friendly: auction2FriendlyTableOf(input.roomOptions),
+      });
+      matchId = started.matchId;
+      await lobbiesRepo.setLobbyStatus(lobbyId, 'active');
+      await emitLobbyState(io, lobbyId);
+      await warmupRealtimeService.cleanupLobby(lobbyId);
+      logger.info({ lobbyId, matchId, humanUserIds: humanPlayers.map((player) => player.userId), pack: started.category?.slug }, 'Friendly auction 2.0 match created from lobby');
+      return;
+    }
     const saved = await startAuctionMatchForHumans(io, {
       humanPlayers,
       locale: input.locale ?? 'en',

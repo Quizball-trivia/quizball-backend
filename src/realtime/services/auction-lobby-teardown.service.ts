@@ -1,10 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { acquireLock, releaseLock } from '../locks.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
-import {
-  auctionMatchOrigin,
-  type AuctionMatchState,
-} from '../../modules/auction/auction-match-state.js';
+import type { AuctionMatchState } from '../../modules/auction/auction-match-state.js';
 import type { QuizballServer } from '../socket-server.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
@@ -12,9 +9,10 @@ const LOBBY_LOCK_TTL_MS = 3000;
 
 export async function teardownFinishedLobbyAuction(
   io: QuizballServer,
-  state: AuctionMatchState,
+  /** A legacy match or an Auction 2.0 one: only these four fields are read. */
+  state: Pick<AuctionMatchState, 'matchId' | 'origin' | 'sourceLobbyId'> & { phase: string },
 ): Promise<void> {
-  if (state.phase !== 'finished' || auctionMatchOrigin(state) !== 'lobby' || !state.sourceLobbyId) {
+  if (state.phase !== 'finished' || (state.origin ?? 'queue') !== 'lobby' || !state.sourceLobbyId) {
     return;
   }
 

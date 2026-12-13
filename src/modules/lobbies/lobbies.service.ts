@@ -173,7 +173,7 @@ export const lobbiesService = {
         gameMode: lobby.game_mode ?? (lobby.mode === 'ranked' ? 'ranked_sim' : 'friendly_possession'),
         duelGame: lobby.game_mode === 'duel' ? lobby.duel_game ?? null : null,
         roomGame: lobby.game_mode === 'room_game' ? lobby.room_game ?? null : null,
-        roomOptions: lobby.game_mode === 'room_game' || (lobby.game_mode === 'football_grid' && config.FOOTBALL_GRID_RULES_ENABLED)
+        roomOptions: lobby.game_mode === 'room_game' || (lobby.game_mode === 'football_grid' && config.FOOTBALL_GRID_RULES_ENABLED) || (lobby.game_mode === 'auction' && config.AUCTION_V2_ENABLED)
           ? lobby.room_options ?? null
           : null,
         gridRules: config.FOOTBALL_GRID_RULES_ENABLED,

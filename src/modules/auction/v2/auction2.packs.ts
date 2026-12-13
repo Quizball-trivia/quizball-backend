@@ -272,6 +272,18 @@ export type Auction2DeckBand = (typeof AUCTION2_DECK_BANDS)[number]['band'];
  */
 export const AUCTION2_DECK_SIZE: Record<PositionGroup, number> = { GK: 6, DEF: 20, MID: 24, FWD: 15 };
 
+/** The table size `AUCTION2_DECK_SIZE` and `AUCTION2_PACK_MINIMUM` are written for. */
+export const AUCTION2_DECK_SEATS = 4;
+/** The largest friendly table. */
+export const AUCTION2_FRIENDLY_MAX_SEATS = 10;
+
+/** How many managers this pack can seat: the pack minimum is for four, and a bigger table needs it in proportion. */
+export function packSeatLimit(pool: Auction2CardPool): number {
+  const counts = packCounts(pool);
+  const seats = Math.min(...POSITION_GROUPS.map((position) => Math.floor(counts[position] * AUCTION2_DECK_SEATS / AUCTION2_PACK_MINIMUM[position])));
+  return Math.max(0, Math.min(AUCTION2_FRIENDLY_MAX_SEATS, seats));
+}
+
 export function deckBandOf(rating: number | null | undefined): Auction2DeckBand {
   return AUCTION2_DECK_BANDS.find((entry) => (rating ?? 0) >= entry.from)!.band;
 }
@@ -297,7 +309,7 @@ export function deckQuota(size: number): Record<Auction2DeckBand, number> {
  * reserve: a player who went unsold never comes back, so a table that keeps
  * passing is shown new ones from there.
  */
-export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction2CardPool {
+export function buildMatchDeck(pool: Auction2CardPool, matchId: string, seatCount: number = AUCTION2_DECK_SEATS): Auction2CardPool {
   const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   const reserve: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   for (const position of POSITION_GROUPS) {
@@ -306,7 +318,8 @@ export function buildMatchDeck(pool: Auction2CardPool, matchId: string): Auction
       .map((card) => ({ card, draw: seededHash(`${matchId}|deck|${card.id}`) }))
       .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
       .map((entry) => entry.card);
-    const size = Math.min(AUCTION2_DECK_SIZE[position], cards.length);
+    // A friendly table of another size is dealt in proportion: the same room to pass per manager.
+    const size = Math.min(Math.ceil(AUCTION2_DECK_SIZE[position] * seatCount / AUCTION2_DECK_SEATS), cards.length);
     const quota = deckQuota(size);
     const dealt = new Set<AuctionFootballer>();
     let owed = 0;

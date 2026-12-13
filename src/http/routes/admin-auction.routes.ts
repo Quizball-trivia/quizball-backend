@@ -29,6 +29,7 @@ import {
   auction2PacksAdminController,
   createAuction2PackSchema,
   listAuction2PackPlayersQuerySchema,
+  setAuction2PackManagersSchema,
   simulateAuction2PackSchema,
   updateAuction2PackCardSchema,
   updateAuction2PackPlayerSchema,
@@ -107,6 +108,11 @@ router.patch(
   '/v2/packs/:id',
   validate({ params: auction2PackIdParamSchema, body: updateAuction2PackSchema }),
   auction2PacksAdminController.updatePack
+);
+router.put(
+  '/v2/packs/:id/managers',
+  validate({ params: auction2PackIdParamSchema, body: setAuction2PackManagersSchema }),
+  auction2PacksAdminController.setManagers
 );
 router.post(
   '/v2/packs/:id/cards',

@@ -7,6 +7,9 @@ const repo = vi.hoisted(() => ({
   listPackCards: vi.fn(),
   listRankedCategories: vi.fn(async () => []),
   listAudienceMembers: vi.fn(),
+  listManagers: vi.fn(),
+  getPack: vi.fn(async () => null),
+  getCategory: vi.fn(async () => null),
 }));
 vi.mock('../../src/modules/auction/v2/auction2-content.repo.js', () => ({ auction2ContentRepo: repo }));
 vi.mock('../../src/modules/auction/auction-content.service.js', () => ({ displayLeagueName: (name: string) => name }));
@@ -71,5 +74,39 @@ describe('auction 2.0: which pack a table draws', () => {
   it('a profile that cannot be read counts as unknown instead of failing the match', async () => {
     repo.listAudienceMembers.mockRejectedValue(new Error('db down'));
     expect(await auction2ContentService.listAudienceMembers(['u1', 'u2'])).toEqual([{ country: null, language: null }, { country: null, language: null }]);
+  });
+});
+
+describe('auction 2.0: a match puts up the managers of its pack', () => {
+  const manager = (id: string) => ({ id, name: id, style: 'tiki_taka' as const });
+  const now = new Date('2026-12-13T12:00:00Z');
+
+  beforeEach(() => {
+    auction2ContentService.clearCache();
+    repo.listManagers.mockReset();
+  });
+
+  it('reads each pack\'s own managers, once per pack while the list is fresh', async () => {
+    repo.listManagers.mockImplementation(async (packId: string) => (packId === 'georgians' ? [manager('kipiani'), manager('ketsbaia')] : [manager('guardiola')]));
+    expect((await auction2ContentService.listManagers('georgians', now)).map((entry) => entry.id)).toEqual(['kipiani', 'ketsbaia']);
+    expect((await auction2ContentService.listManagers('la-liga', now)).map((entry) => entry.id)).toEqual(['guardiola']);
+    await auction2ContentService.listManagers('georgians', now);
+    expect(repo.listManagers.mock.calls.map(([packId]) => packId)).toEqual(['georgians', 'la-liga']);
+    // The pool a running match asks for carries the managers of that match's pack, not everyone's.
+    expect((await auction2ContentService.getPoolByCategoryId('la-liga', now)).managers?.map((entry) => entry.id)).toEqual(['guardiola']);
+  });
+
+  it('a match with no pack has no managers', async () => {
+    expect(await auction2ContentService.listManagers(null, now)).toEqual([]);
+    expect(repo.listManagers).not.toHaveBeenCalled();
+  });
+
+  it('a read that fails serves the last good list, and none when there never was one', async () => {
+    repo.listManagers.mockResolvedValueOnce([manager('kipiani')]);
+    await auction2ContentService.listManagers('georgians', now);
+    repo.listManagers.mockRejectedValue(new Error('db down'));
+    const later = new Date(now.getTime() + 60 * 60_000);
+    expect((await auction2ContentService.listManagers('georgians', later)).map((entry) => entry.id)).toEqual(['kipiani']);
+    expect(await auction2ContentService.listManagers('serie-a', later)).toEqual([]);
   });
 });

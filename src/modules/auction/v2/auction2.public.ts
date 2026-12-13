@@ -52,6 +52,8 @@ export interface PublicAuction2Footballer {
   slotIndex?: number;
   slot?: Auction2Position;
   outOfPosition?: boolean;
+  /** In a lineup the manager set himself: the rating points this slot costs the player. */
+  penalty?: number;
 }
 
 export interface PublicAuction2Seat {
@@ -191,7 +193,10 @@ function publicLine(seat: AuctionPlayer, line: PositionGroup): PublicAuction2Foo
   const placements = arrangeLine(footballers, slotsOf(seat.team.formation.name, line, seat.team.formation.required[line]));
   return footballers.map((footballer, at) => ({
     ...toPublicAuction2Footballer(footballer, { revealRating: true }),
-    ...(placements ? placements[at] : {}),
+    // A lineup the manager set himself is shown as he set it, with what each slot costs the player in it.
+    ...(footballer.placed
+      ? { slotIndex: footballer.placed.slotIndex, slot: footballer.placed.slot, outOfPosition: footballer.placed.penalty > 0, penalty: footballer.placed.penalty }
+      : placements ? placements[at] : {}),
   }));
 }
 

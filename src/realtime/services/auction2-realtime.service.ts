@@ -475,8 +475,8 @@ export async function startAuction2MatchForHumans(
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
       category: { id: category.id, slug: category.slug, title: category.title },
-      // Managers are auctioned only when there is one for every seat.
-      managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(context.now())).length >= seatCount,
+      // Managers are auctioned only when the pack has one for every seat.
+      managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
       seatCount,
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : {}),

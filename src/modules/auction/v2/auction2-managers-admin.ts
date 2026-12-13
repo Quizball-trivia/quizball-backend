@@ -1,14 +1,16 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { ConflictError, NotFoundError } from '../../../core/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../../core/errors.js';
 import { sql } from '../../../db/index.js';
+import { auction2ContentRepo } from './auction2-content.repo.js';
 import { auction2ContentService } from './auction2-content.service.js';
 import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle, type Auction2ManagerStyle } from './auction2.managers.js';
 
 /**
- * HQ side of the managers: who they are, which style each brings, and which of
- * them the matches put up. The styles themselves (what each does to the lines)
+ * HQ side of the managers: who they are, which style each brings, which packs
+ * each is in (a match puts up the managers of its pack), and which of them are
+ * rested. The styles themselves (what each does to the lines)
  * are rules and are only shown here. Every write drops the cache, so the next
  * match sees it.
  */
@@ -18,64 +20,121 @@ const nameSchema = z.string().trim().min(2).max(80);
 const imageSchema = z.string().trim().url().max(2000).refine((url) => /^https:\/\//i.test(url), { message: 'An https address is required' });
 
 export const auction2ManagerIdParamSchema = z.object({ id: z.string().uuid() });
+/** The packs he is in, as a whole list: what is not named is taken away. */
+const packIdsSchema = z.array(z.string().uuid()).max(200);
 export const createAuction2ManagerSchema = z.object({
   name: nameSchema,
   style: z.enum(STYLES),
   image_url: imageSchema.nullable().default(null),
+  pack_ids: packIdsSchema.default([]),
 });
 export const updateAuction2ManagerSchema = z.object({
   name: nameSchema,
   style: z.enum(STYLES),
   image_url: imageSchema.nullable(),
   active: z.boolean(),
+  pack_ids: packIdsSchema,
 }).partial().refine((body) => Object.keys(body).length > 0, { message: 'Nothing to change' });
 
 interface ManagerRow { id: string; name: string; style: string; image_url: string | null; active: boolean }
+type Db = typeof sql;
 
-const managerJson = (row: ManagerRow) => ({
+const managerJson = (row: ManagerRow, packIds: readonly string[]) => ({
   id: row.id,
   name: row.name,
   /** A style the rules no longer know cannot be played: such a manager is never put up. */
   style: isAuction2ManagerStyle(row.style) ? row.style : null,
   image_url: row.image_url,
   active: row.active,
+  pack_ids: [...packIds],
 });
 
-const isUniqueViolation = (error: unknown): boolean => (error as { code?: string }).code === '23505';
+const codeOf = (error: unknown): string | undefined => (error as { code?: string }).code;
+const isUniqueViolation = (error: unknown): boolean => codeOf(error) === '23505';
 
 async function listRows(): Promise<ManagerRow[]> {
   try {
     return await sql<ManagerRow[]>`SELECT id, name, style, image_url, active FROM auction2_managers ORDER BY active DESC, name`;
   } catch (error) {
     // An environment the managers migration has not reached has none.
-    if ((error as { code?: string }).code === '42P01') return [];
+    if (codeOf(error) === '42P01') return [];
     throw error;
+  }
+}
+
+/** Which packs each manager is in. An environment the pack-managers migration has not reached has no such links. */
+async function listPackLinks(db: Db = sql, managerId?: string): Promise<Map<string, string[]>> {
+  const byManager = new Map<string, string[]>();
+  try {
+    const rows = await db<{ manager_id: string; pack_id: string }[]>`
+      SELECT pm.manager_id, pm.pack_id
+      FROM auction_pack_managers pm
+      JOIN auction_packs p ON p.id = pm.pack_id
+      ${managerId ? db`WHERE pm.manager_id = ${managerId}` : db``}
+      ORDER BY p.sort_order, p.slug
+    `;
+    for (const row of rows) {
+      const list = byManager.get(row.manager_id);
+      if (list) list.push(row.pack_id); else byManager.set(row.manager_id, [row.pack_id]);
+    }
+  } catch (error) {
+    if (codeOf(error) !== '42P01') throw error;
+  }
+  return byManager;
+}
+
+/** Makes `packIds` the whole list of packs this manager is in. */
+async function setPacks(tx: Db, managerId: string, packIds: readonly string[]): Promise<void> {
+  const ids = [...new Set(packIds)];
+  if (ids.length > 0) {
+    const found = await tx<{ id: string }[]>`SELECT id FROM auction_packs WHERE id = ANY(${ids}::uuid[])`;
+    if (found.length !== ids.length) throw new BadRequestError('One of these packs does not exist');
+  }
+  await tx`DELETE FROM auction_pack_managers WHERE manager_id = ${managerId} AND NOT (pack_id = ANY(${ids}::uuid[]))`;
+  if (ids.length > 0) {
+    await tx`
+      INSERT INTO auction_pack_managers (pack_id, manager_id)
+      SELECT pack_id, ${managerId}::uuid FROM unnest(${ids}::uuid[]) AS pack_id
+      ON CONFLICT DO NOTHING
+    `;
   }
 }
 
 export const auction2ManagersAdminController = {
   async list(_req: Request, res: Response): Promise<void> {
-    const rows = await listRows();
-    const inPlay = rows.filter((row) => row.active && isAuction2ManagerStyle(row.style)).length;
+    const [rows, links, packs] = await Promise.all([listRows(), listPackLinks(), auction2ContentRepo.listPacks()]);
+    const playable = new Set(rows.filter((row) => row.active && isAuction2ManagerStyle(row.style)).map((row) => row.id));
+    const inPack = new Map<string, number>();
+    for (const [managerId, packIds] of links) {
+      if (!playable.has(managerId)) continue;
+      for (const packId of packIds) inPack.set(packId, (inPack.get(packId) ?? 0) + 1);
+    }
     res.json({
-      data: rows.map(managerJson),
+      data: rows.map((row) => managerJson(row, links.get(row.id) ?? [])),
       styles: STYLES.map((style) => ({ style, ...AUCTION2_MANAGER_STYLES[style] })),
-      /** A match puts managers up only when there is one for every seat. */
+      /** A match puts managers up only when its pack has one for every seat. */
       needed: AUCTION2_SEAT_COUNT,
-      in_play: inPlay,
+      /** Every pack, with how many of its managers a match can put up. */
+      packs: packs.map((pack) => ({ id: pack.id, slug: pack.slug, title: pack.title, status: pack.status, managers: inPack.get(pack.id) ?? 0 })),
     });
   },
 
   async create(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as z.infer<typeof createAuction2ManagerSchema>;
     try {
-      const [row] = await sql<ManagerRow[]>`
-        INSERT INTO auction2_managers (name, style, image_url, active)
-        VALUES (${body.name}, ${body.style}, ${body.image_url}, true)
-        RETURNING id, name, style, image_url, active
-      `;
+      const created = await sql.begin(async (handle) => {
+        // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
+        const tx = handle as unknown as Db;
+        const [row] = await tx<ManagerRow[]>`
+          INSERT INTO auction2_managers (name, style, image_url, active)
+          VALUES (${body.name}, ${body.style}, ${body.image_url}, true)
+          RETURNING id, name, style, image_url, active
+        `;
+        await setPacks(tx, row.id, body.pack_ids);
+        return managerJson(row, (await listPackLinks(tx, row.id)).get(row.id) ?? []);
+      });
       auction2ContentService.clearCache();
-      res.status(201).json(managerJson(row));
+      res.status(201).json(created);
     } catch (error) {
       if (isUniqueViolation(error)) throw new ConflictError('A manager with this name already exists');
       throw error;
@@ -92,13 +151,20 @@ export const auction2ManagersAdminController = {
     if (body.image_url !== undefined) changes.image_url = body.image_url;
     if (body.active !== undefined) changes.active = body.active;
     try {
-      const [row] = await sql<ManagerRow[]>`
-        UPDATE auction2_managers SET ${sql(changes)} WHERE id = ${id}
-        RETURNING id, name, style, image_url, active
-      `;
-      if (!row) throw new NotFoundError('Manager not found');
+      const updated = await sql.begin(async (handle) => {
+        const tx = handle as unknown as Db;
+        const [row] = Object.keys(changes).length > 0
+          ? await tx<ManagerRow[]>`
+              UPDATE auction2_managers SET ${tx(changes)} WHERE id = ${id}
+              RETURNING id, name, style, image_url, active
+            `
+          : await tx<ManagerRow[]>`SELECT id, name, style, image_url, active FROM auction2_managers WHERE id = ${id} FOR UPDATE`;
+        if (!row) throw new NotFoundError('Manager not found');
+        if (body.pack_ids !== undefined) await setPacks(tx, id, body.pack_ids);
+        return managerJson(row, (await listPackLinks(tx, id)).get(id) ?? []);
+      });
       auction2ContentService.clearCache();
-      res.json(managerJson(row));
+      res.json(updated);
     } catch (error) {
       if (isUniqueViolation(error)) throw new ConflictError('A manager with this name already exists');
       throw error;

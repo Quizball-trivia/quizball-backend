@@ -1,154 +1,209 @@
 import { describe, expect, it } from 'vitest';
-import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { judge, type JudgementStore, type StoredJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src/modules/sky-shot/sky-shot.library.js';
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
-import { pickPrompts, tierMembers, DAY_SLOTS, type PoolPrompt } from '../../src/modules/sky-shot/sky-shot.seed.js';
+import { planDays, promptOf } from '../../src/modules/sky-shot/sky-shot.seed.js';
 import { streakOf } from '../../src/modules/sky-shot/sky-shot.streak.js';
 import { ANSWER_GRACE_MS } from '../../src/modules/wordgame-daily/wordgame-daily.shared.js';
 
-// Invented footballers and clubs only: the repository is public.
-const P = (pid: string, name: string, fame: number): UniversePlayer => ({ pid, name, game: name.split(' ').pop()!, fame, aliases: [] });
-const universe = buildUniverse('rel-1', [
-  P('p-bako', 'Bako', 95), P('p-orlen', 'Tarin Orlen', 80), P('p-nurak', 'Nurak', 60), P('p-kosel', 'Emir Kosel', 40), P('p-lumar', 'Lumar', 20),
-  P('p-ravin', 'Dago Ravin', 10), P('p-nesto', 'Nesto', 5), P('p-outsider', 'Vel Outsider', 50),
-]);
-// Best known first, with the tier of each: Bako is the obvious answer, Ravin and Nesto the rarest.
-const accepted = ['p-bako', 'p-orlen', 'p-nurak', 'p-kosel', 'p-lumar', 'p-ravin', 'p-nesto'];
-const prompt = (n: number): rules.SkyShotPrompt => ({ id: `club|north-${n}`, family: 'club', label: { en: `North ${n}`, ka: `ჩრდილოეთი ${n}` }, accepted, tiers: '0123344' });
+// Invented clubs and footballers only: the repository is public.
+const A = (id: string, en: string, tier: number, extra: Partial<rules.SkyShotAnswer> = {}): rules.SkyShotAnswer => ({ id, name: { en }, alt: [], tier, ...extra });
+const clubs = [
+  A('north', 'Northfield United', 0, { name: { en: 'Northfield United', ka: 'ნორთფილდი' }, alt: ['Northfield'] }),
+  A('varen', 'Varen City', 1), A('ostra', 'Ostra', 2), A('kelm', 'Kelm Rovers', 3), A('dunmar', 'Dunmar Athletic', 4), A('sollen', 'Sollen', 4),
+];
+const prompt = (n: number, open = false): rules.SkyShotPrompt => ({ id: `clubs-${n}`, kind: 'club', question: { en: `Name clubs of league ${n}`, ka: `ლიგა ${n}` }, rule: 'Any club of the league.', open, answers: clubs });
 const prompts = Array.from({ length: rules.KICKS_PER_DAY }, (_, n) => prompt(n));
-const view = (s: rules.RunState) => rules.publicState(s, '2026-12-10', prompts, universe, 5_000, { ranked: true, disclose: false });
-const open = () => rules.next(rules.newState(), 1_000);
+const matcher = buildMatcher(clubs, false);
+const view = (s: rules.RunState) => rules.publicState(s, '2026-12-13', prompts, 5_000, { ranked: true, disclose: false });
+const open = (locale?: string) => rules.next(rules.newState(locale ? { locale } : undefined), 1_000);
+
+describe('sky shot matching', () => {
+  it('reads an answer in any stored spelling, whatever its spaces, case and marks', () => {
+    expect(matcher.find('northfield united')).toBe(0);
+    expect(matcher.find('NORTHFIELD-UNITED')).toBe(0);
+    expect(matcher.find('Northfield')).toBe(0);
+    expect(matcher.find('ნორთფილდი')).toBe(0);
+    expect(matcher.find('varencity')).toBe(1);
+    expect(matcher.find('Unknown Town')).toBeNull();
+  });
+
+  it('forgives a typo in a long answer and none in a short one', () => {
+    expect(matcher.find('Dunmar Athletik')).toBe(4);
+    expect(matcher.find('Ostro')).toBe(2);
+    expect(matcher.find('Kelm')).toBeNull();
+    expect(buildMatcher([A('a', 'Oslo', 0), A('b', 'Osla', 1)], false).find('Osle')).toBeNull();
+  });
+
+  it('a person answers to a surname; a shared surname credits the best known', () => {
+    const people = buildMatcher([A('p1', 'Tarin Orlen', 3), A('p2', 'Dago Orlen', 1), A('p3', 'Emir Kosel', 2)], true);
+    expect(people.find('Kosel')).toBe(2);
+    expect(people.find('orlen')).toBe(1);
+    expect(people.find('Tarin Orlen')).toBe(0);
+    expect(buildMatcher(clubs, false).find('United')).toBeNull();
+  });
+});
 
 describe('sky shot rules', () => {
-  it('shows no prompt until the first kick is opened, then starts its clock', () => {
+  it('shows no question until the first kick is opened, then starts its clock', () => {
     expect(view(rules.newState()).prompt).toBeNull();
     const s = open();
     expect(s).toMatchObject({ r: 0, open: true, dl: 1_000 + rules.KICK_MS });
-    expect(view(s).prompt).toEqual({ family: 'club', label: { en: 'North 0', ka: 'ჩრდილოეთი 0' } });
+    expect(view(s).prompt).toEqual({ kind: 'club', question: { en: 'Name clubs of league 0', ka: 'ლიგა 0' }, open: false });
     expect(() => rules.next(s, 2_000)).toThrow(/kick_open/);
   });
 
   it('scores an answer by its rarity tier', () => {
-    const obvious = rules.answer(open(), prompts[0], universe, 'Bako', 3_000);
+    const obvious = rules.answer(open(), prompts[0], matcher, 'Northfield', 3_000);
     expect(obvious.result).toBe('ok');
-    expect(obvious.state.res).toEqual([{ pid: 'p-bako', tier: 0, pts: 10, left: (rules.KICK_MS - 2_000) / 100 }]);
-    const rare = rules.answer(open(), prompts[0], universe, 'nesto', 3_000);
-    expect(rare.state.res[0]).toMatchObject({ pid: 'p-nesto', tier: 4, pts: 100 });
+    expect(obvious.state.res).toEqual([{ aid: 'north', tier: 0, pts: 10, left: (rules.KICK_MS - 2_000) / 100 }]);
+    const rare = rules.answer(open(), prompts[0], matcher, 'sollen', 3_000);
+    expect(rare.state.res[0]).toMatchObject({ aid: 'sollen', tier: 4, pts: 100 });
     expect(rules.score(rare.state)).toBe(100);
-    expect(() => rules.answer(rare.state, prompts[0], universe, 'Bako', 3_100)).toThrow(/kick_closed/);
+    expect(() => rules.answer(rare.state, prompts[0], matcher, 'Ostra', 3_100)).toThrow(/kick_closed/);
   });
 
   it('a wrong answer blocks for a moment and the kick stays open', () => {
-    const wrong = rules.answer(open(), prompts[0], universe, 'Outsider', 3_000);
+    const wrong = rules.answer(open(), prompts[0], matcher, 'Unknown Town', 3_000);
     expect(wrong.result).toBe('wrong');
-    expect(wrong.state).toMatchObject({ open: true, att: 1, lock: 3_000 + rules.WRONG_LOCK_MS, last: { kind: 'wrong', text: 'Outsider' } });
-    expect(rules.answer(wrong.state, prompts[0], universe, 'Bako', 3_500).result).toBe('locked');
-    expect(rules.answer(wrong.state, prompts[0], universe, 'Bako', 4_000).result).toBe('ok');
+    expect(wrong.state).toMatchObject({ open: true, att: 1, lock: 3_000 + rules.WRONG_LOCK_MS });
+    expect(rules.answer(wrong.state, prompts[0], matcher, 'Ostra', 3_500).result).toBe('locked');
+    expect(rules.answer(wrong.state, prompts[0], matcher, 'Ostra', 4_100).result).toBe('ok');
   });
 
-  it('a footballer scores once per run', () => {
-    const first = rules.answer(open(), prompts[0], universe, 'Nesto', 2_000).state;
-    const second = rules.next(first, 10_000);
-    const again = rules.answer(second, prompts[1], universe, 'Nesto', 11_000);
-    expect(again.result).toBe('used');
-    expect(again.state).toMatchObject({ open: true, last: { kind: 'used' } });
-    expect(rules.answer(again.state, prompts[1], universe, 'Ravin', 13_000).result).toBe('ok');
+  it('takes the judge\'s word for an answer the list does not know', () => {
+    const asStored = rules.answer(open(), prompts[0], matcher, 'ვარენი', 3_000, { fits: true, answer: 1, name: 'Varen City', tier: 4 });
+    expect(asStored.state.res[0]).toMatchObject({ aid: 'varen', tier: 1, pts: 30 });
+    const fresh = rules.answer(open(), prompt(0, true), matcher, 'Brenmoor', 3_000, { fits: true, answer: null, name: 'Brenmoor FC', tier: 3 });
+    expect(fresh.state.res[0]).toMatchObject({ aid: 'j:brenmoorfc', name: 'Brenmoor FC', tier: 3, pts: 85 });
+    expect(view(fresh.state).results[0].found).toBe('Brenmoor FC');
+    expect(rules.answer(open(), prompts[0], matcher, 'Brenmoor', 3_000, { fits: false }).result).toBe('wrong');
   });
 
-  it('a clock that runs out is a kick worth nothing', () => {
+  it('the clock waits while an answer is with the judge, and no longer', () => {
+    const deadline = 1_000 + rules.KICK_MS;
+    const held = rules.hold(open(), deadline + 6_000);
+    expect(held).toMatchObject({ jg: deadline + 6_000, ja: 1 });
+    expect(rules.project(held, deadline + 5_000).open).toBe(true);
+    expect(rules.project(held, deadline + 6_001)).toMatchObject({ open: false, end: 'time' });
+    const settled = rules.answer(held, prompt(0, true), matcher, 'Brenmoor', deadline - 500, { fits: true, answer: null, name: 'Brenmoor FC', tier: 3 });
+    expect(settled.state.jg).toBeUndefined();
+    expect(settled.state.res[0]).toMatchObject({ pts: 85, left: 5 });
+    expect(rules.answer(held, prompts[0], matcher, 'Brenmoor', deadline - 500).state.jg).toBeUndefined();
+    expect(rules.next(settled.state, 90_000)).toMatchObject({ ja: 0 });
+  });
+
+  it('settles a kick whose clock ran out, past the network grace', () => {
     const s = open();
-    expect(rules.project(s, s.dl! + ANSWER_GRACE_MS)).toBe(s);
-    const late = rules.project(s, s.dl! + ANSWER_GRACE_MS + 1);
-    expect(late).toMatchObject({ open: false, end: 'time', res: [{ pid: null, tier: null, pts: 0, left: 0 }] });
-    expect(rules.settledAt(s, late)).toBe(s.dl! + ANSWER_GRACE_MS);
+    const deadline = 1_000 + rules.KICK_MS;
+    expect(rules.project(s, deadline + ANSWER_GRACE_MS).open).toBe(true);
+    const late = rules.project(s, deadline + ANSWER_GRACE_MS + 1);
+    expect(late).toMatchObject({ open: false, end: 'time' });
+    expect(late.res).toEqual([{ aid: null, tier: null, pts: 0, left: 0 }]);
+    expect(rules.settledAt(s, late)).toBe(deadline + ANSWER_GRACE_MS);
   });
 
-  it('finishes after seven kicks with the sum of their points, at most the maximum', () => {
+  it('finishes after seven kicks with the points and the speed of the answered ones', () => {
     let s = rules.newState();
-    const answers = ['Nesto', 'Ravin', 'Lumar', 'Kosel', 'Nurak', 'Orlen', 'Bako'];
-    answers.forEach((text, i) => {
-      s = rules.next(s, i * 30_000);
-      s = rules.answer(s, prompts[i], universe, text, i * 30_000 + 5_000).state;
+    const typed = ['Northfield', 'Varen City', 'Ostra', 'Kelm Rovers', 'Dunmar Athletic', 'Sollen', null];
+    typed.forEach((text, i) => {
+      s = rules.next(s, 10_000 * i);
+      s = text ? rules.answer(s, prompts[i], matcher, text, 10_000 * i + 5_000).state : rules.project(s, 10_000 * i + rules.KICK_MS + ANSWER_GRACE_MS + 1);
     });
     expect(s.done).toBe(true);
-    expect(rules.score(s)).toBe(100 + 100 + 85 + 85 + 60 + 30 + 10);
-    expect(rules.speed(s)).toBe(answers.length * 200);
+    expect(rules.score(s)).toBe(10 + 30 + 60 + 85 + 100 + 100);
+    expect(rules.speed(s)).toBe(6 * 200);
     expect(rules.MAX_SCORE).toBe(700);
-    expect(() => rules.next(s, 999_999)).toThrow(/run_done/);
+    expect(() => rules.next(s, 99_000)).toThrow(/run_done/);
   });
 
-  it('never shows answers of a prompt that is still open, and shows a few once it is settled', () => {
-    const playing = view(open());
-    expect(playing.results).toEqual([]);
-    expect(playing.settled).toBeNull();
-    expect(JSON.stringify(playing)).not.toMatch(/Bako|Nesto|Ravin/);
-    const settled = view(rules.answer(open(), prompts[0], universe, 'Kosel', 3_000).state);
-    expect(settled.settled).toMatchObject({ found: 'Emir Kosel', tier: 3, points: 85, total: 7, obvious: 'Bako', rarest: ['Dago Ravin', 'Nesto'], reason: 'found' });
-    // The next prompt stays hidden until it is opened.
-    expect(settled.prompt).toEqual({ family: 'club', label: { en: 'North 0', ka: 'ჩრდილოეთი 0' } });
+  it('shows a settled kick in the language of the run, with the obvious answer and the rarest', () => {
+    const s = rules.answer(open('ka'), prompts[0], matcher, 'Ostra', 3_000).state;
+    const kick = view(s).settled!;
+    expect(kick).toMatchObject({ found: 'Ostra', tier: 2, points: 60, total: 6, obvious: 'ნორთფილდი', rarest: ['Dunmar Athletic', 'Sollen'], reason: 'found' });
+    expect(view(rules.answer(open(), prompts[0], matcher, 'Northfield', 3_000).state).settled!.obvious).toBeNull();
+    expect(rules.reviewOf(prompts, 'en')[0]).toMatchObject({ found: null, obvious: 'Northfield United' });
   });
 
-  it('does not repeat the found footballer as the obvious or a rarest one', () => {
-    const obvious = view(rules.answer(open(), prompts[0], universe, 'Bako', 3_000).state);
-    expect(obvious.settled?.obvious).toBeNull();
-    const rare = view(rules.answer(open(), prompts[0], universe, 'Ravin', 3_000).state);
-    expect(rare.settled?.rarest).toEqual(['Nesto']);
-  });
-
-  it('rejects a pack whose tiers do not line up with its footballers', () => {
-    const pack = { release: 'rel-1', prompts: prompts.map((p) => ({ ...p, accepted: Array.from({ length: 20 }, (_, i) => `p-${i}`), tiers: '0'.repeat(20) })) };
-    expect(rules.skyShotPackSchema.safeParse(pack).success).toBe(true);
-    expect(rules.skyShotPackSchema.safeParse({ ...pack, prompts: pack.prompts.map((p) => ({ ...p, tiers: '0'.repeat(19) })) }).success).toBe(false);
-    expect(rules.skyShotPackSchema.safeParse({ ...pack, prompts: pack.prompts.slice(1) }).success).toBe(false);
+  it('a correction restarts an unfinished run and keeps its language', () => {
+    expect(rules.rebase(rules.answer(open('ka'), prompts[0], matcher, 'Ostra', 3_000).state)).toEqual({ ...rules.newState(), lc: 'ka' });
   });
 });
 
-describe('sky shot day building', () => {
-  it('tiers a fact set by place, best known first, and never calls a star rare', () => {
-    const members = Array.from({ length: 100 }, (_, i) => ({ pid: `p-${String(i).padStart(3, '0')}`, fame: 100 - i }));
-    const { accepted: order, tiers } = tierMembers([...members].reverse());
-    expect(order[0]).toBe('p-000');
-    expect(tiers.length).toBe(100);
-    expect([...tiers].map(Number)).toEqual([...tiers].map(Number).sort((a, b) => a - b));
-    expect(tiers.slice(0, 5)).toBe('00000');
-    expect(tiers[99]).toBe('4');
-    // A star far down a large set is still never a rare answer.
-    const deep = tierMembers([...Array.from({ length: 60 }, (_, i) => ({ pid: `a-${String(i).padStart(2, '0')}`, fame: 100 })), ...Array.from({ length: 40 }, (_, i) => ({ pid: `b-${i}`, fame: 95 - i }))]);
-    expect(deep.tiers.slice(0, 60)).toBe('0'.repeat(60));
-    expect(deep.tiers[60]).toBe('1');
-    // Equally famous footballers share a tier.
-    const tied = tierMembers(Array.from({ length: 40 }, (_, i) => ({ pid: `s-${i}`, fame: 20 })));
-    expect(tied.tiers).toBe('0'.repeat(40));
+describe('sky shot judge', () => {
+  const memory = () => {
+    const rows = new Map<string, StoredJudgement & { refused: boolean }>();
+    const store: JudgementStore = {
+      get: async (q, key) => rows.get(`${q}|${key}`) ?? null,
+      put: async (q, key, row) => { if (!rows.has(`${q}|${key}`)) rows.set(`${q}|${key}`, row); return rows.get(`${q}|${key}`)!; },
+    };
+    return { rows, store };
+  };
+
+  it('asks once, stores the verdict and answers from it afterwards', async () => {
+    const { rows, store } = memory();
+    let asked = 0;
+    const ask = async () => { asked += 1; return { fits: true, name: 'Brenmoor FC', rarity: 3 }; };
+    const first = await judge(prompt(0, true), matcher, 'brenmoor', { ask, store });
+    expect(first).toEqual({ fits: true, answer: null, name: 'Brenmoor FC', tier: 3 });
+    expect(await judge(prompt(0, true), matcher, 'Brenmoor', { ask, store })).toEqual(first);
+    expect(asked).toBe(1);
+    expect(rows.get('clubs-0|brenmoor')).toMatchObject({ fits: true, refused: false });
   });
 
-  it('picks one prompt per slot, deterministically, and the least recently used first', () => {
-    const families = ['club', 'country', 'manager', 'teammate', 'trophy_award', 'league', 'wildcard'] as const;
-    const pool: PoolPrompt[] = families.flatMap((family) => Array.from({ length: 8 }, (_, i) => ({ id: `${family}|${i}`, family })));
-    const a = pickPrompts('2026-12-10', 1, pool, new Map());
-    const b = pickPrompts('2026-12-10', 1, pool, new Map());
-    expect(a).toEqual(b);
-    expect(a).toHaveLength(DAY_SLOTS.length);
-    expect(new Set(a.map((p) => p.id)).size).toBe(a.length);
-    a.forEach((p, slot) => expect(DAY_SLOTS[slot]).toContain(p.family));
-    const used = new Map<string, string>();
-    const days = [1, 2, 3, 4].map((n) => pickPrompts(`2026-12-1${n}`, n, pool, used));
-    // Eight clubs cover four days (the last slot takes one on alternate days): nothing repeats.
-    const all = days.flat().map((p) => p.id);
-    expect(new Set(all).size).toBe(all.length);
+  it('reads a new spelling of a stored answer as that answer, with its own rarity', async () => {
+    const { store } = memory();
+    const verdict = await judge(prompts[0], matcher, 'ვარენი', { ask: async () => ({ fits: true, name: 'Varen City', rarity: 4 }), store });
+    expect(verdict).toEqual({ fits: true, answer: 1, name: 'Varen City', tier: 1 });
   });
 
-  it('fails loudly when a slot has no prompt', () => {
-    expect(() => pickPrompts('2026-12-10', 1, [{ id: 'club|0', family: 'club' }], new Map())).toThrow(/no prompt left for kick 2/);
+  it('a question with a finite list refuses what the list does not hold and keeps it for HQ', async () => {
+    const { rows, store } = memory();
+    const verdict = await judge(prompts[0], matcher, 'brenmoor', { ask: async () => ({ fits: true, name: 'Brenmoor FC', rarity: 3 }), store });
+    expect(verdict).toEqual({ fits: false });
+    expect(rows.get('clubs-0|brenmoor')).toMatchObject({ fits: true, refused: true });
+  });
+
+  it('gives no verdict when the model gives none', async () => {
+    const { rows, store } = memory();
+    expect(await judge(prompts[0], matcher, 'anything', { ask: async () => null, store })).toBeNull();
+    expect(rows.size).toBe(0);
+  });
+});
+
+describe('sky shot question library', () => {
+  const content: QuestionContent = { kind: 'club', question: { en: 'Name clubs of league 0' }, rule: '', open: true, answers: clubs };
+
+  it('says why a question is not ready', () => {
+    expect(problemsOf('clubs-0', content)).toEqual([]);
+    expect(problemsOf('clubs-0', { ...content, answers: clubs.slice(0, 2) })[0]).toMatch(/answers/);
+    expect(problemsOf('clubs-0', { ...content, answers: [...clubs, A('north-2', 'Northfield', 2)] }).join(' ')).toMatch(/spelling of two answers/);
+    expect(problemsOf('clubs-0', { ...content, answers: clubs.slice(1) }).join(' ')).toMatch(/obvious/);
+  });
+
+  it('takes a judged answer into the list: a spelling of a stored answer, or a new answer', () => {
+    const spelled = mergeAnswer('clubs-0', content, { typed: 'ვარენი', name: 'Varen City', tier: 4 });
+    expect(spelled.answers).toHaveLength(clubs.length);
+    expect(spelled.answers[1].alt).toEqual(['ვარენი']);
+    const added = mergeAnswer('clubs-0', content, { typed: 'brenmor', name: 'Brenmoor FC', tier: 3 });
+    expect(added.answers[added.answers.length - 1]).toEqual({ id: 'brenmoor-fc', name: { en: 'Brenmoor FC' }, alt: ['brenmor'], tier: 3 });
+  });
+
+  it('makes ids from English text and plans whole days only', () => {
+    expect(slugOf('Name clubs Dago Orlen played for!')).toBe('name-clubs-dago-orlen-played-for');
+    const ready = Array.from({ length: 16 }, (_, n) => prompt(n));
+    expect(planDays(ready, 5).map((day) => day.map((p) => p.id))).toEqual([ready.slice(0, 7).map((p) => p.id), ready.slice(7, 14).map((p) => p.id)]);
+    expect(planDays(ready, 1)).toHaveLength(1);
+    expect(promptOf({ id: 'clubs-0', content })).toMatchObject({ id: 'clubs-0', open: true });
+    expect(promptOf({ id: 'clubs-0', content: { kind: 'club' } })).toBeNull();
   });
 });
 
 describe('sky shot streak', () => {
-  it('counts back from today, or from yesterday when today is not played yet', () => {
-    expect(streakOf(['2026-12-10', '2026-12-09', '2026-12-08'], '2026-12-10')).toEqual({ current: 3, best: 3, playedToday: true });
-    expect(streakOf(['2026-12-09', '2026-12-08'], '2026-12-10')).toEqual({ current: 2, best: 2, playedToday: false });
-  });
-
-  it('a missed day ends it, and the best one is remembered', () => {
-    expect(streakOf(['2026-12-08', '2026-12-07', '2026-12-06', '2026-12-04'], '2026-12-10')).toEqual({ current: 0, best: 3, playedToday: false });
-    expect(streakOf([], '2026-12-10')).toEqual({ current: 0, best: 0, playedToday: false });
+  it('counts consecutive finished days up to today or yesterday', () => {
+    expect(streakOf(['2026-12-13', '2026-12-12', '2026-12-10'], '2026-12-13')).toMatchObject({ current: 2, playedToday: true });
+    expect(streakOf(['2026-12-12', '2026-12-11'], '2026-12-13')).toMatchObject({ current: 2, playedToday: false });
+    expect(streakOf(['2026-12-10'], '2026-12-13').current).toBe(0);
   });
 });

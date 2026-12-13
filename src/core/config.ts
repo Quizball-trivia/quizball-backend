@@ -658,6 +658,14 @@ const configSchema = z.object({
   OPENAI_IMAGE_MODEL: z.string().min(1).default('gpt-image-2'),
   OPENAI_IMAGE_QUALITY: z.enum(['low', 'medium', 'high']).default('high'),
 
+  // Anthropic (the Sky Shot judge: reads a typed answer the stored list does not know). Without a key the judge is off.
+  ANTHROPIC_API_KEY: z.preprocess(
+    (value) => value === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
+  SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+
   // Stripe (Store payments)
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),

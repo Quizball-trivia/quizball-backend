@@ -21,7 +21,7 @@ const imageSchema = z.string().trim().url().max(2000).refine((url) => /^https:\/
 
 export const auction2ManagerIdParamSchema = z.object({ id: z.string().uuid() });
 /** The packs he is in, as a whole list: what is not named is taken away. */
-const packIdsSchema = z.array(z.string().uuid()).max(200);
+const packIdsSchema = z.array(z.string().uuid().toLowerCase()).max(200);
 export const createAuction2ManagerSchema = z.object({
   name: nameSchema,
   style: z.enum(STYLES),
@@ -83,22 +83,37 @@ async function listPackLinks(db: Db = sql, managerId?: string): Promise<Map<stri
   return byManager;
 }
 
-/** Makes `packIds` the whole list of packs this manager is in. */
+/**
+ * Locks every pack whose list of managers this write changes: the ones he is in and the ones named. The pack page
+ * locks its pack before it writes a link too, and both take the packs before anything of the manager's, so the two
+ * editors wait for each other instead of deadlocking.
+ */
+async function lockPacks(tx: Db, managerId: string | null, packIds: readonly string[]): Promise<void> {
+  const found = await tx<{ id: string }[]>`
+    SELECT id FROM auction_packs
+    WHERE id = ANY(${[...packIds]}::uuid[])
+       OR id IN (SELECT pack_id FROM auction_pack_managers WHERE manager_id = ${managerId})
+    ORDER BY id
+    FOR UPDATE
+  `;
+  const known = new Set(found.map((row) => row.id));
+  if (packIds.some((id) => !known.has(id))) throw new BadRequestError('One of these packs does not exist');
+}
+
+/** Makes `packIds` the whole list of packs this manager is in. The packs are locked by the caller. */
 async function setPacks(tx: Db, managerId: string, packIds: readonly string[]): Promise<void> {
-  const ids = [...new Set(packIds)];
-  if (ids.length > 0) {
-    const found = await tx<{ id: string }[]>`SELECT id FROM auction_packs WHERE id = ANY(${ids}::uuid[])`;
-    if (found.length !== ids.length) throw new BadRequestError('One of these packs does not exist');
-  }
-  await tx`DELETE FROM auction_pack_managers WHERE manager_id = ${managerId} AND NOT (pack_id = ANY(${ids}::uuid[]))`;
-  if (ids.length > 0) {
+  await tx`DELETE FROM auction_pack_managers WHERE manager_id = ${managerId} AND NOT (pack_id = ANY(${[...packIds]}::uuid[]))`;
+  if (packIds.length > 0) {
     await tx`
       INSERT INTO auction_pack_managers (pack_id, manager_id)
-      SELECT pack_id, ${managerId}::uuid FROM unnest(${ids}::uuid[]) AS pack_id
+      SELECT pack_id, ${managerId}::uuid FROM unnest(${[...packIds]}::uuid[]) AS pack_id
       ON CONFLICT DO NOTHING
     `;
   }
 }
+
+/** The packs he is in, read once the write is done: a database without the links yet must not undo an ordinary edit. */
+const packIdsOf = async (managerId: string): Promise<string[]> => (await listPackLinks(sql, managerId)).get(managerId) ?? [];
 
 export const auction2ManagersAdminController = {
   async list(_req: Request, res: Response): Promise<void> {
@@ -121,20 +136,23 @@ export const auction2ManagersAdminController = {
 
   async create(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as z.infer<typeof createAuction2ManagerSchema>;
+    const packIds = [...new Set(body.pack_ids)];
     try {
-      const created = await sql.begin(async (handle) => {
+      const row = await sql.begin(async (handle) => {
         // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
         const tx = handle as unknown as Db;
-        const [row] = await tx<ManagerRow[]>`
+        // Nothing is asked of the links when he is put in no pack: a database without them yet still takes a new manager.
+        if (packIds.length > 0) await lockPacks(tx, null, packIds);
+        const [created] = await tx<ManagerRow[]>`
           INSERT INTO auction2_managers (name, style, image_url, active)
           VALUES (${body.name}, ${body.style}, ${body.image_url}, true)
           RETURNING id, name, style, image_url, active
         `;
-        await setPacks(tx, row.id, body.pack_ids);
-        return managerJson(row, (await listPackLinks(tx, row.id)).get(row.id) ?? []);
+        if (packIds.length > 0) await setPacks(tx, created.id, packIds);
+        return created;
       });
       auction2ContentService.clearCache();
-      res.status(201).json(created);
+      res.status(201).json(managerJson(row, await packIdsOf(row.id)));
     } catch (error) {
       if (isUniqueViolation(error)) throw new ConflictError('A manager with this name already exists');
       throw error;
@@ -150,21 +168,24 @@ export const auction2ManagersAdminController = {
     if (body.style !== undefined) changes.style = body.style;
     if (body.image_url !== undefined) changes.image_url = body.image_url;
     if (body.active !== undefined) changes.active = body.active;
+    const packIds = body.pack_ids === undefined ? null : [...new Set(body.pack_ids)];
     try {
-      const updated = await sql.begin(async (handle) => {
+      const row = await sql.begin(async (handle) => {
         const tx = handle as unknown as Db;
-        const [row] = Object.keys(changes).length > 0
+        if (packIds) await lockPacks(tx, id, packIds);
+        const [found] = Object.keys(changes).length > 0
           ? await tx<ManagerRow[]>`
               UPDATE auction2_managers SET ${tx(changes)} WHERE id = ${id}
               RETURNING id, name, style, image_url, active
             `
-          : await tx<ManagerRow[]>`SELECT id, name, style, image_url, active FROM auction2_managers WHERE id = ${id} FOR UPDATE`;
-        if (!row) throw new NotFoundError('Manager not found');
-        if (body.pack_ids !== undefined) await setPacks(tx, id, body.pack_ids);
-        return managerJson(row, (await listPackLinks(tx, id)).get(id) ?? []);
+          // Two writes of his packs must not interleave. This lock lets the pack page's link to him through; FOR UPDATE would not.
+          : await tx<ManagerRow[]>`SELECT id, name, style, image_url, active FROM auction2_managers WHERE id = ${id} FOR NO KEY UPDATE`;
+        if (!found) throw new NotFoundError('Manager not found');
+        if (packIds) await setPacks(tx, id, packIds);
+        return found;
       });
       auction2ContentService.clearCache();
-      res.json(updated);
+      res.json(managerJson(row, await packIdsOf(id)));
     } catch (error) {
       if (isUniqueViolation(error)) throw new ConflictError('A manager with this name already exists');
       throw error;

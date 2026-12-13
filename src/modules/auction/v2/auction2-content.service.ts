@@ -72,7 +72,8 @@ export class Auction2NoPlayableCategoryError extends Error {
   }
 }
 
-let managerCache: { at: number; value: Promise<readonly Auction2ManagerCard[]> } | null = null;
+/** Each pack's managers, cached like its pool. */
+const managerCache = new Map<string, { at: number; value: Promise<readonly Auction2ManagerCard[]> }>();
 
 export const auction2ContentService = {
   async getPool(category: Auction2Category, now: Date = new Date()): Promise<Auction2ResolvedPool> {
@@ -122,7 +123,7 @@ export const auction2ContentService = {
    * (the engine then fills squads with academy players).
    */
   async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
-    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(now)]);
+    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(categoryId, now)]);
     return { ...players, managers };
   },
 
@@ -135,19 +136,27 @@ export const auction2ContentService = {
     }
   },
 
-  /** The managers on offer, cached like the pools. A failed read never fails a match: it serves the last good list (and retries next time), or none if there never was one. */
-  async listManagers(now: Date = new Date()): Promise<readonly Auction2ManagerCard[]> {
-    if (managerCache && now.getTime() - managerCache.at < POOL_TTL_MS) return managerCache.value;
+  /**
+   * The managers of the pack a match is played with, cached like the pools. A failed read never fails a match: it
+   * serves the last good list (and retries next time), or none if there never was one.
+   */
+  async listManagers(packId: string | null | undefined, now: Date = new Date()): Promise<readonly Auction2ManagerCard[]> {
+    if (!packId) return [];
+    const hit = managerCache.get(packId);
+    if (hit && now.getTime() - hit.at < POOL_TTL_MS) return hit.value;
     // A refresh that fails keeps the list it had: a match in the middle of its manager lots must not find the pool empty.
-    const previous = managerCache?.value;
-    const value = auction2ContentRepo.listManagers().then(
+    const previous = hit?.value;
+    const value = auction2ContentRepo.listManagers(packId).then(
       (rows) => rows,
       async () => {
-        if (managerCache?.value === value) managerCache = previous ? { at: 0, value: previous } : null;
+        if (managerCache.get(packId)?.value === value) {
+          if (previous) managerCache.set(packId, { at: 0, value: previous });
+          else managerCache.delete(packId);
+        }
         return previous ? await previous : [];
       }
     );
-    managerCache = { at: now.getTime(), value };
+    managerCache.set(packId, { at: now.getTime(), value });
     return value;
   },
 
@@ -176,6 +185,6 @@ export const auction2ContentService = {
   clearCache(): void {
     cache.clear();
     packCache.clear();
-    managerCache = null;
+    managerCache.clear();
   },
 };

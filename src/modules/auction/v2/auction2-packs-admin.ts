@@ -32,6 +32,7 @@ import {
 } from './auction2.packs.js';
 import { AUCTION2_LINE_POSITIONS, AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
 import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
+import { isAuction2ManagerStyle } from './auction2.managers.js';
 import { AUCTION2_RATING_MAX, AUCTION2_RATING_MIN } from './auction2.ratings.js';
 
 /**
@@ -86,6 +87,11 @@ export const listAuction2PackPlayersQuerySchema = paginationQuerySchema.extend({
   ready: z.enum(['true', 'false']).optional(),
   /** Also footballers nobody has rated yet: a rating given in HQ makes one a card. Without a search they would bury everyone else. */
   unrated: z.enum(['true']).optional(),
+});
+
+/** The managers of the pack, as a whole list: who is not named is taken out of it. */
+export const setAuction2PackManagersSchema = z.object({
+  manager_ids: z.array(z.string().uuid()).max(200),
 });
 
 /** `seed` replays a deal already looked at; without one a new match is dealt. */
@@ -339,9 +345,47 @@ async function requirePack(id: string): Promise<Auction2Pack> {
   return pack;
 }
 
+interface PackManagerRow { pack_id: string; id: string; name: string; style: string; image_url: string | null; active: boolean }
+
+/** The managers each pack holds, rested ones included. An environment the pack-managers migration has not reached has none. */
+async function loadPackManagers(packId?: string): Promise<Map<string, PackManagerRow[]>> {
+  const byPack = new Map<string, PackManagerRow[]>();
+  try {
+    const rows = await sql<PackManagerRow[]>`
+      SELECT pm.pack_id, m.id, m.name, m.style, m.image_url, m.active
+      FROM auction_pack_managers pm
+      JOIN auction2_managers m ON m.id = pm.manager_id
+      ${packId ? sql`WHERE pm.pack_id = ${packId}` : sql``}
+      ORDER BY m.name
+    `;
+    for (const row of rows) {
+      const list = byPack.get(row.pack_id);
+      if (list) list.push(row); else byPack.set(row.pack_id, [row]);
+    }
+  } catch (error) {
+    if ((error as { code?: string }).code !== '42P01') throw error;
+  }
+  return byPack;
+}
+
+/** A match puts managers up only when its pack has one for every seat; a rested one, or one whose style the rules no longer know, does not count. */
+function managerStats(rows: readonly PackManagerRow[]) {
+  const ready = rows.filter((row) => row.active && isAuction2ManagerStyle(row.style)).length;
+  return { total: rows.length, ready, needed: AUCTION2_SEAT_COUNT, in_play: ready >= AUCTION2_SEAT_COUNT };
+}
+
 async function packResponse(pack: Auction2Pack) {
-  const rows = await loadCards(pack.id);
-  return { ...packJson(pack), stats: packStats(pack, rows), cards: rows.map((row) => cardJson(row, pack)) };
+  const [rows, managers] = await Promise.all([loadCards(pack.id), loadPackManagers(pack.id)]);
+  const own = managers.get(pack.id) ?? [];
+  return {
+    ...packJson(pack),
+    stats: packStats(pack, rows),
+    manager_stats: managerStats(own),
+    cards: rows.map((row) => cardJson(row, pack)),
+    managers: own.map((row) => ({
+      id: row.id, name: row.name, style: isAuction2ManagerStyle(row.style) ? row.style : null, image_url: row.image_url, active: row.active,
+    })),
+  };
 }
 
 /** In SQL, what `packCardProblems` checks on the footballer himself: a rating, a picture, and an exact position of his own line. */
@@ -362,9 +406,15 @@ export const auction2PacksAdminController = {
   async listPacks(_req: Request, res: Response): Promise<void> {
     // An environment the pack migrations have not reached has no packs (the repo answers with none) and no table to read cards from.
     const packs = await auction2ContentRepo.listPacks();
-    const cards = packs.length > 0 ? await loadAllCards() : new Map<string, CardRow[]>();
+    const [cards, managers] = packs.length > 0
+      ? await Promise.all([loadAllCards(), loadPackManagers()])
+      : [new Map<string, CardRow[]>(), new Map<string, PackManagerRow[]>()];
     res.json({
-      data: packs.map((pack) => ({ ...packJson(pack), stats: packStats(pack, cards.get(pack.id) ?? []) })),
+      data: packs.map((pack) => ({
+        ...packJson(pack),
+        stats: packStats(pack, cards.get(pack.id) ?? []),
+        manager_stats: managerStats(managers.get(pack.id) ?? []),
+      })),
       bands: AUCTION2_DECK_BANDS.map((entry) => ({ band: entry.band, from: entry.from })),
       positions: AUCTION2_POSITIONS,
       rating: { min: AUCTION2_RATING_MIN, max: AUCTION2_RATING_MAX },
@@ -416,6 +466,29 @@ export const auction2PacksAdminController = {
           UPDATE auction_packs
           SET audience_countries = ${[...next.audienceCountries]}::text[], audience_languages = ${[...next.audienceLanguages]}::text[]
           WHERE id = ${id}
+        `;
+      }
+    });
+    auction2ContentService.clearCache();
+    res.json(await packResponse(await requirePack(id)));
+  },
+
+  /** Sets who the pack's managers are. A manager is made, styled and rested on the managers page; here he is only put in or taken out. */
+  async setManagers(req: Request, res: Response): Promise<void> {
+    const { id } = req.validated.params as { id: string };
+    const body = req.validated.body as z.infer<typeof setAuction2PackManagersSchema>;
+    const ids = [...new Set(body.manager_ids)];
+    await withPackLock(id, async (tx) => {
+      if (ids.length > 0) {
+        const found = await tx<{ id: string }[]>`SELECT id FROM auction2_managers WHERE id = ANY(${ids}::uuid[])`;
+        if (found.length !== ids.length) throw new BadRequestError('One of these managers does not exist');
+      }
+      await tx`DELETE FROM auction_pack_managers WHERE pack_id = ${id} AND NOT (manager_id = ANY(${ids}::uuid[]))`;
+      if (ids.length > 0) {
+        await tx`
+          INSERT INTO auction_pack_managers (pack_id, manager_id)
+          SELECT ${id}::uuid, manager_id FROM unnest(${ids}::uuid[]) AS manager_id
+          ON CONFLICT DO NOTHING
         `;
       }
     });
@@ -520,8 +593,8 @@ export const auction2PacksAdminController = {
       pack.ratingBasis,
       seed
     );
-    // The managers come up last, in an order of the match's own; a table with fewer than one a seat plays without them.
-    const managers = await auction2ContentRepo.listManagers();
+    // The pack's managers come up last, in an order of the match's own; a pack with fewer than one a seat plays without them.
+    const managers = await auction2ContentRepo.listManagers(id);
     res.json({
       seed,
       pack: packJson(pack),

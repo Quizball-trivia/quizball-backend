@@ -265,17 +265,26 @@ export const auction2ContentRepo = {
     return userIds.map((id) => ({ country: byId.get(id)?.country ?? null, language: byId.get(id)?.preferred_language ?? null }));
   },
 
-  /** The managers on offer. An environment without the table simply has none, and matches run without that stage. */
-  async listManagers(): Promise<Auction2ManagerCard[]> {
+  /**
+   * The managers of a pack: the ones a match played with it puts up. An environment without the tables simply has
+   * none, and matches run without that stage.
+   */
+  async listManagers(packId: string): Promise<Auction2ManagerCard[]> {
     try {
       const rows = await sql<{ id: string; name: string; image_url: string | null; style: string }[]>`
-        SELECT id, name, image_url, style FROM auction2_managers WHERE active ORDER BY name
+        SELECT m.id, m.name, m.image_url, m.style
+        FROM auction_pack_managers pm
+        JOIN auction2_managers m ON m.id = pm.manager_id
+        WHERE pm.pack_id = ${packId} AND m.active
+        ORDER BY m.name
       `;
       return rows.flatMap((row) => (isAuction2ManagerStyle(row.style)
         ? [{ id: row.id, name: row.name, imageUrl: row.image_url, style: row.style }]
         : []));
     } catch (error) {
-      if ((error as { code?: string }).code === '42P01') return [];
+      const code = (error as { code?: string }).code;
+      // 22P02: a match of the pre-pack model carries a category id, which is not a pack's.
+      if (code === '42P01' || code === '22P02') return [];
       throw error;
     }
   },

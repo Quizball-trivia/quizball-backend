@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { z } from 'zod';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
-import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.questions.js';
+import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.library.js';
 import { lockContent } from '../src/modules/sky-shot/sky-shot.seed.js';
 
 const fileSchema = z.array(z.object({

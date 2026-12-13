@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { judge, type JudgementStore, type StoredJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
-import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src/modules/sky-shot/sky-shot.questions.js';
+import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src/modules/sky-shot/sky-shot.library.js';
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { planDays, promptOf } from '../../src/modules/sky-shot/sky-shot.seed.js';
 import { streakOf } from '../../src/modules/sky-shot/sky-shot.streak.js';

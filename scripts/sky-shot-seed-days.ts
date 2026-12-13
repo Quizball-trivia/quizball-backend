@@ -3,8 +3,8 @@
  *
  *   npx tsx scripts/sky-shot-seed-days.ts --target local|staging|production [--days 30] [--write]
  *
- * Prompts come from the active football-grid judge's fact sets, answers from the newest footballer release (both must
- * already be in the target database). Stored days are never changed. Prints counts only, never a name.
+ * A day is seven ready questions of the question library (sky_shot_questions) that no day has used. Stored days are
+ * never changed. Prints counts only, never a question or an answer.
  */
 import 'dotenv/config';
 import postgres from 'postgres';
@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   });
   try {
     const outcome = await buildDays(sql, { count: args.days, dryRun: !args.write });
-    console.log(`Sky Shot -> ${target.label}: release ${outcome.release}, ${outcome.pool} prompts in the pool, ${outcome.stored} days already stored.`);
+    console.log(`Sky Shot -> ${target.label}: ${outcome.ready} ready questions not yet in a day, ${outcome.stored} days already stored.`);
     console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${outcome.built} days (${outcome.from} to ${outcome.through}).`);
   } finally {
     await sql.end({ timeout: 5 });

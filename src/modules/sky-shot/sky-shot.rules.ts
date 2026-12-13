@@ -1,15 +1,15 @@
 import { z } from 'zod';
 import { rejected } from '../daily/daily.errors.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
-import type { ChainAlphabet } from '../footballers/footballers.overlay.js';
-import type { Universe } from '../footballers/footballers.universe.js';
 import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
+import { answerKey, type Matcher } from './sky-shot.match.js';
 
 /**
- * Sky Shot: seven prompts a day ("name a footballer who played for …"), twenty-five seconds each, one answer per
- * prompt. Every accepted footballer of a prompt has a rarity tier, set when the day was built; the rarer the answer,
- * the more points the kick is worth, and the points are how high the ball flies. A wrong answer blocks the input for
- * a moment; a footballer scores once per run. Pure: time comes in as `now` (the database clock).
+ * Sky Shot: seven questions a day ("name clubs Roberto Carlos played for"), twenty-five seconds each, one answer per
+ * question. Every stored answer of a question has a rarity tier, set when the question was written; the rarer the
+ * answer, the more points the kick is worth, and the points are how high the ball flies. A right answer the list does
+ * not hold is accepted by the judge (sky-shot.judge.ts) with the tier it gives. A wrong answer blocks the input for a
+ * moment. Pure: time comes in as `now` (the database clock).
  */
 export const KICKS_PER_DAY = 7;
 export const KICK_MS = 25_000;
@@ -18,47 +18,67 @@ export const WRONG_LOCK_MS = 1_000;
 export const TIER_POINTS = [10, 30, 60, 85, 100] as const;
 export const TIERS = TIER_POINTS.length;
 export const MAX_SCORE = KICKS_PER_DAY * TIER_POINTS[TIERS - 1];
-/** Rarer footballers shown once a kick is over: answers the player can use another day. */
+/** Rarer answers shown once a kick is over: answers the player can use another day. */
 export const RARER_SHOWN = 3;
 
-export const PROMPT_FAMILIES = ['club', 'country', 'league', 'manager', 'teammate', 'trophy_award', 'wildcard'] as const;
-export type PromptFamily = (typeof PROMPT_FAMILIES)[number];
+export const LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+export type Locale = (typeof LOCALES)[number];
+/** What an answer of the question is: it decides how a typed answer is read (a person answers to a surname). */
+export const ANSWER_KINDS = ['footballer', 'person', 'club', 'national_team', 'place', 'brand', 'term', 'other'] as const;
+export type AnswerKind = (typeof ANSWER_KINDS)[number];
+export const isPeople = (kind: AnswerKind): boolean => kind === 'footballer' || kind === 'person';
 
-const labelSchema = z.object({
-  en: z.string().min(1).max(120),
-  ka: z.string().min(1).max(120).optional(), es: z.string().min(1).max(120).optional(), tr: z.string().min(1).max(120).optional(),
-  ru: z.string().min(1).max(120).optional(), pt: z.string().min(1).max(120).optional(), de: z.string().min(1).max(120).optional(),
-  fr: z.string().min(1).max(120).optional(), el: z.string().min(1).max(120).optional(),
+/** A text in English and, where it is written, in the other languages (English is shown where one is missing). */
+const text = (max: number) => {
+  const one = z.string().trim().min(1).max(max);
+  return z.object({ en: one, ka: one.optional(), es: one.optional(), tr: one.optional(), ru: one.optional(), pt: one.optional(), de: one.optional(), fr: one.optional(), el: one.optional() }).strict();
+};
+export type LocalText = z.infer<ReturnType<typeof text>>;
+export const textIn = (value: LocalText, locale: string | undefined): string => (locale ? (value as Record<string, string | undefined>)[locale] : undefined) ?? value.en;
+
+export const skyShotAnswerSchema = z.object({
+  id: z.string().min(1).max(80),
+  /** The answer as it is shown, per language. */
+  name: text(120),
+  /** Any other spelling a player may type, in any language or script. */
+  alt: z.array(z.string().trim().min(1).max(120)).max(80).default([]),
+  /** Rarity, 0 (the answer everyone gives) to 4 (the rarest). */
+  tier: z.number().int().min(0).max(TIERS - 1),
 }).strict();
+export type SkyShotAnswer = z.infer<typeof skyShotAnswerSchema>;
 
 export const skyShotPromptSchema = z.object({
-  /** The fact set the prompt asks for (a football-grid criterion definition key). */
-  id: z.string().min(1).max(160),
-  family: z.enum(PROMPT_FAMILIES),
-  /** What the fact set is called (a club, a country, "Premier League winner"); the web builds the question around it. */
-  label: labelSchema,
-  /** Footballer ids of the day's release, best known first. */
-  accepted: z.array(z.string().min(1).max(64)).min(20).max(1_000),
-  /** One digit per accepted footballer: their rarity tier, 0 (obvious) to 4 (rarest). */
-  tiers: z.string().regex(/^[0-4]+$/),
-}).strict().refine((p) => p.tiers.length === p.accepted.length, 'tiers must match accepted');
+  /** The question's id in the question library (sky_shot_questions). */
+  id: z.string().min(1).max(80),
+  kind: z.enum(ANSWER_KINDS),
+  question: text(240),
+  /** In English: exactly what counts as an answer and what does not. The judge and the people checking it read this. */
+  rule: z.string().trim().max(1_000).default(''),
+  /** The stored answers cannot be every right answer (no finite list exists): the judge decides the ones not stored. */
+  open: z.boolean(),
+  /** Best known first. */
+  answers: z.array(skyShotAnswerSchema).min(3).max(4_000),
+}).strict().refine((p) => new Set(p.answers.map((a) => a.id)).size === p.answers.length, 'answer ids must be unique');
 export type SkyShotPrompt = z.infer<typeof skyShotPromptSchema>;
 
-export const skyShotPackSchema = z.object({ release: z.string().min(3).max(40), prompts: z.array(skyShotPromptSchema).length(KICKS_PER_DAY) }).strict();
+export const skyShotPackSchema = z.object({ prompts: z.array(skyShotPromptSchema).length(KICKS_PER_DAY) }).strict();
 export type SkyShotPack = z.infer<typeof skyShotPackSchema>;
 
 export type KickEnd = 'found' | 'time';
-/** A settled kick: the footballer named (null: the clock ran out), their tier, the points and the tenths of a second left. */
-export interface KickResult { pid: string | null; tier: number | null; pts: number; left: number }
+/**
+ * A settled kick: the answer named (null: the clock ran out), its tier, the points and the tenths of a second left.
+ * `aid` is the stored answer's id, or "j:<key>" for an answer the judge accepted; `name` is kept only for the latter.
+ */
+export interface KickResult { aid: string | null; name?: string; tier: number | null; pts: number; left: number }
 export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used'; text: string }
 
 /**
- * sky_shot_runs.state: r = prompt index; open = its clock is running; dl = the deadline (epoch ms) while open;
- * lock = no answer is judged before this instant; att = answers judged on this prompt; end = why the kick settled;
- * res = every settled kick (the current one included).
+ * sky_shot_runs.state: r = question index; open = its clock is running; dl = the deadline (epoch ms) while open;
+ * lock = no answer is judged before this instant; att = answers judged on this question; end = why the kick settled;
+ * res = every settled kick (the current one included); lc = the language the run was started in.
  */
 export interface RunState {
-  v: 1;
+  v: 2;
   r: number;
   open: boolean;
   dl: number | null;
@@ -68,41 +88,32 @@ export interface RunState {
   end: KickEnd | null;
   res: KickResult[];
   done: boolean;
-  /** The Russian names version frozen at start: a name typed in Cyrillic is read with it. */
-  ov?: string;
-  /** Started in Russian: footballers are shown under their Russian names. */
-  ru?: true;
-  /** The Greek names version frozen at start: a name typed in Greek is read with it. */
-  oe?: string;
-  /** Started in Greek: footballers are shown under their Greek names. */
-  gr?: true;
+  lc?: string;
 }
 
-export const alphabetOf = (s: Pick<RunState, 'ru' | 'gr'>): ChainAlphabet => (s.ru ? 'cyrillic' : s.gr ? 'greek' : 'latin');
+export type AnswerResult = 'ok' | 'wrong' | 'locked' | 'late';
 
-export type AnswerResult = 'ok' | 'wrong' | 'used' | 'locked' | 'late';
+/** What the judge said of a typed answer the stored list did not know. */
+export type Verdict =
+  | { fits: false }
+  /** `answer`: the stored answer it turned out to be (typed in a spelling the list lacks); else a new one, with its name and tier. */
+  | { fits: true; answer: number | null; name: string; tier: number };
 
 export function newState(context?: DailyStartContext): RunState {
-  const ov = context?.russianVersion ?? undefined;
-  const oe = context?.greekVersion ?? undefined;
-  return {
-    v: 1, r: 0, open: false, dl: null, lock: 0, att: 0, last: null, end: null, res: [], done: false,
-    ...(ov ? { ov } : {}), ...(ov && context?.locale === 'ru' ? { ru: true as const } : {}),
-    ...(oe ? { oe } : {}), ...(oe && context?.locale === 'el' ? { gr: true as const } : {}),
-  };
+  return { v: 2, r: 0, open: false, dl: null, lock: 0, att: 0, last: null, end: null, res: [], done: false, ...(context?.locale ? { lc: context.locale } : {}) };
 }
 
 function settle(s: RunState, kick: KickResult): RunState {
   const res = [...s.res, kick];
-  return { ...s, open: false, dl: null, lock: 0, end: kick.pid ? 'found' : 'time', res, done: res.length >= KICKS_PER_DAY };
+  return { ...s, open: false, dl: null, lock: 0, end: kick.aid ? 'found' : 'time', res, done: res.length >= KICKS_PER_DAY };
 }
 
 /** The run as of `now`: an open clock that ran out (past the network grace) is a kick that never left the ground. */
 export function project(s: RunState, now: number): RunState {
-  return s.open && s.dl !== null && now > s.dl + ANSWER_GRACE_MS ? settle(s, { pid: null, tier: null, pts: 0, left: 0 }) : s;
+  return s.open && s.dl !== null && now > s.dl + ANSWER_GRACE_MS ? settle(s, { aid: null, tier: null, pts: 0, left: 0 }) : s;
 }
 
-/** Opens the next prompt: the first one, or the one after a settled kick. Its text is shown from here. */
+/** Opens the next question: the first one, or the one after a settled kick. Its text is shown from here. */
 export function next(s: RunState, now: number): RunState {
   if (s.done) throw rejected('run_done');
   if (s.open) throw rejected('kick_open');
@@ -110,34 +121,34 @@ export function next(s: RunState, now: number): RunState {
   return { ...s, r: started ? s.r + 1 : s.r, open: true, dl: now + KICK_MS, lock: 0, att: 0, last: null, end: null };
 }
 
-/** The tier of an accepted footballer of the prompt; null when the prompt does not accept them. */
-export function tierOf(prompt: SkyShotPrompt, pid: string): number | null {
-  const at = prompt.accepted.indexOf(pid);
-  return at === -1 ? null : Number(prompt.tiers[at]);
-}
-
-/** One typed answer against the (already projected) run. */
-export function answer(s: RunState, prompt: SkyShotPrompt, universe: Universe, text: string, now: number): { state: RunState; result: AnswerResult } {
+/**
+ * One typed answer against the (already projected) run. The stored list is read first; `verdict` is what the judge
+ * said when the list did not know the answer (absent: nobody judged it, so an unknown answer is wrong).
+ */
+export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict): { state: RunState; result: AnswerResult } {
   if (s.done) throw rejected('run_done');
   if (!s.open || s.dl === null) throw rejected('kick_closed');
   if (now < s.lock) return { state: s, result: 'locked' };
-  const shown = text.trim().slice(0, 60);
-  const miss = (kind: 'wrong' | 'used'): { state: RunState; result: AnswerResult } =>
-    ({ state: { ...s, att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind, text: shown } }, result: kind });
-  const pid = universe.pickAmong(text, prompt.accepted);
-  const tier = pid === null ? null : tierOf(prompt, pid);
-  if (pid === null || tier === null) return miss('wrong');
-  // One footballer, one kick: a star who fits two of the day's prompts is not a free second answer.
-  if (s.res.some((kick) => kick.pid === pid)) return miss('used');
+  const shown = typed.trim().slice(0, 60);
+  let index = matcher.find(typed);
+  let judged: { name: string; tier: number } | null = null;
+  if (index === null && verdict?.fits) {
+    if (verdict.answer !== null && prompt.answers[verdict.answer]) index = verdict.answer;
+    else judged = { name: verdict.name.trim().slice(0, 120), tier: Math.max(0, Math.min(TIERS - 1, Math.trunc(verdict.tier))) };
+  }
+  if (index === null && !judged) {
+    return { state: { ...s, att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
+  }
   const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
-  const kick: KickResult = { pid, tier, pts: TIER_POINTS[tier], left };
-  return { state: { ...settle(s, kick), att: s.att + 1, last: { n: s.att, kind: 'ok', text: universe.player(pid)?.name ?? shown } }, result: 'ok' };
+  const stored = index !== null ? prompt.answers[index] : null;
+  const tier = stored ? stored.tier : judged!.tier;
+  const kick: KickResult = stored ? { aid: stored.id, tier, pts: TIER_POINTS[tier], left } : { aid: `j:${answerKey(judged!.name)}`, name: judged!.name, tier, pts: TIER_POINTS[tier], left };
+  const name = stored ? textIn(stored.name, s.lc) : judged!.name;
+  return { state: { ...settle(s, kick), att: s.att + 1, last: { n: s.att, kind: 'ok', text: name } }, result: 'ok' };
 }
 
 /** A correction moves an unfinished run onto new content from scratch (the kit also unranks it). */
-export const rebase = (s: RunState): RunState => ({
-  ...newState(), ...(s.ov ? { ov: s.ov } : {}), ...(s.ru ? { ru: s.ru } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.gr ? { gr: s.gr } : {}),
-});
+export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.lc ? { lc: s.lc } : {}) });
 
 /** When `project` settled the kick by time: the instant its clock (with the grace) ran out. */
 export const settledAt = (stored: RunState, projected: RunState): number | null =>
@@ -145,34 +156,33 @@ export const settledAt = (stored: RunState, projected: RunState): number | null 
 
 export const score = (s: RunState): number => s.res.reduce((sum, kick) => sum + kick.pts, 0);
 /** Tenths of a second left over the kicks that scored: the board's tie-break (faster ranks higher). */
-export const speed = (s: RunState): number => s.res.reduce((sum, kick) => sum + (kick.pid !== null ? kick.left : 0), 0);
+export const speed = (s: RunState): number => s.res.reduce((sum, kick) => sum + (kick.aid !== null ? kick.left : 0), 0);
 
-export interface PromptView { family: PromptFamily; label: SkyShotPrompt['label'] }
-const promptView = (prompt: SkyShotPrompt): PromptView => ({ family: prompt.family, label: prompt.label });
+export interface PromptView { kind: AnswerKind; question: LocalText; open: boolean }
+const promptView = (prompt: SkyShotPrompt): PromptView => ({ kind: prompt.kind, question: prompt.question, open: prompt.open });
 
 export interface PublicKick {
   prompt: PromptView | null;
   found: string | null;
   tier: number | null;
   points: number;
-  /** Valid answers the prompt has. */
+  /** Stored answers the question has (an open question has more than are stored). */
   total: number | null;
   /** The answer most players would give (the best known one), unless it is the one found. */
   obvious: string | null;
-  /** Up to RARER_SHOWN footballers of the rarest tier, best known first: what a 100-point kick looks like. */
+  /** Up to RARER_SHOWN answers of the rarest tier, best known first: what a 100-point kick looks like. */
   rarest: string[] | null;
 }
 
-/** The best-known footballers of the prompt's rarest tier that the release can name (never the one found). */
-export function rarestOf(prompt: SkyShotPrompt, found: string | null, universe: Universe, limit: number = RARER_SHOWN): string[] {
-  const top = String(TIERS - 1);
-  const picked: string[] = [];
-  // `accepted` is best known first, so the first hits are the most recognisable rare answers.
-  for (let i = 0; i < prompt.accepted.length && picked.length < limit; i += 1) {
-    const pid = prompt.accepted[i];
-    if (prompt.tiers[i] === top && pid !== found && universe.player(pid)) picked.push(pid);
-  }
-  return picked;
+/** The first stored answers of the question's rarest tier (never the one found). */
+export function rarestOf(prompt: SkyShotPrompt, found: string | null, limit: number = RARER_SHOWN): SkyShotAnswer[] {
+  const top = prompt.answers.reduce((max, a) => Math.max(max, a.tier), 0);
+  return top === 0 ? [] : prompt.answers.filter((a) => a.tier === top && a.id !== found).slice(0, limit);
+}
+
+/** The best known stored answer: the first of the lowest tier. */
+export function obviousOf(prompt: SkyShotPrompt): SkyShotAnswer {
+  return prompt.answers.reduce((best, a) => (a.tier < best.tier ? a : best), prompt.answers[0]);
 }
 
 export interface PublicRunState {
@@ -182,7 +192,7 @@ export interface PublicRunState {
   kickMs: number;
   tierPoints: readonly number[];
   maxScore: number;
-  /** The prompt on screen: only once it was opened. */
+  /** The question on screen: only once it was opened. */
   prompt: PromptView | null;
   open: boolean;
   /** ISO; the web counts down against `serverNow`. */
@@ -201,22 +211,21 @@ export interface PublicRunState {
 
 /** What the player sees; `s` must already be projected to `now`. `prompts` is null on other content (a corrected day). */
 export function publicState(
-  s: RunState, day: string, prompts: readonly SkyShotPrompt[] | null, universe: Universe | null, now: number, extra: { ranked: boolean; disclose: boolean; rank?: number },
+  s: RunState, day: string, prompts: readonly SkyShotPrompt[] | null, now: number, extra: { ranked: boolean; disclose: boolean; rank?: number }, locale: string | undefined = s.lc,
 ): PublicRunState {
-  const nameOf = (pid: string | null) => (pid && universe ? universe.player(pid)?.name ?? null : null);
-  const names = (pids: string[]) => pids.map(nameOf).filter((name): name is string => name !== null);
-  // `kick` is a settled kick (res only ever holds those), so its prompt's answers may be shown to this run.
+  // `kick` is a settled kick (res only ever holds those), so its question's answers may be shown to this run.
   const kickView = (kick: KickResult, index: number): PublicKick => {
     const prompt = prompts?.[index] ?? null;
-    const first = prompt?.accepted[0] ?? null;
+    const stored = kick.aid && prompt ? prompt.answers.find((a) => a.id === kick.aid) ?? null : null;
+    const obvious = prompt ? obviousOf(prompt) : null;
     return {
       prompt: prompt ? promptView(prompt) : null,
-      found: nameOf(kick.pid),
+      found: stored ? textIn(stored.name, locale) : kick.name ?? null,
       tier: kick.tier,
       points: kick.pts,
-      total: prompt ? prompt.accepted.length : null,
-      obvious: first !== kick.pid ? nameOf(first) : null,
-      rarest: prompt && universe ? names(rarestOf(prompt, kick.pid, universe)) : null,
+      total: prompt ? prompt.answers.length : null,
+      obvious: obvious && obvious.id !== kick.aid ? textIn(obvious.name, locale) : null,
+      rarest: prompt ? rarestOf(prompt, kick.aid).map((a) => textIn(a.name, locale)) : null,
     };
   };
   const current = prompts?.[s.r] ?? null;
@@ -244,8 +253,8 @@ export function publicState(
   };
 }
 
-/** A closed day for review: every prompt with its obvious answer and a few of its rarest. */
-export function reviewOf(prompts: readonly SkyShotPrompt[], universe: Universe): PublicKick[] {
-  const blank: RunState = { ...newState(), res: prompts.map(() => ({ pid: null, tier: null, pts: 0, left: 0 })), done: true };
-  return publicState(blank, '', prompts, universe, 0, { ranked: false, disclose: true }).results;
+/** A closed day for review: every question with its obvious answer and a few of its rarest. */
+export function reviewOf(prompts: readonly SkyShotPrompt[], locale?: string): PublicKick[] {
+  const blank: RunState = { ...newState(), res: prompts.map(() => ({ aid: null, tier: null, pts: 0, left: 0 })), done: true };
+  return publicState(blank, '', prompts, 0, { ranked: false, disclose: true }, locale).results;
 }

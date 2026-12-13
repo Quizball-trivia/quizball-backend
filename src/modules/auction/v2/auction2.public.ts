@@ -121,6 +121,8 @@ export interface PublicAuction2MatchState {
   formation: FormationName;
   required: Record<PositionGroup, number>;
   category: Auction2MatchCategory | null;
+  /** A table started from a friendly room: no points at stake, and "play again" means a new room, not the ranked queue. */
+  friendly?: true;
   rules: {
     minBid: number;
     bidStep: number;
@@ -300,6 +302,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     formation: state.formation,
     required: { ...required },
     category: state.category ?? null,
+    ...(state.origin === 'lobby' ? { friendly: true as const } : {}),
     rules: {
       minBid: AUCTION2_MIN_PLAYER_COST,
       bidStep: AUCTION2_BID_STEP,

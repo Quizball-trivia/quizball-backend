@@ -105,7 +105,7 @@ describe('ranked ticket CAS integration', () => {
     const userId = await seedWallet({ tickets: 3, anchor: null });
     // A literal, so the driver cannot round the value to milliseconds on the way in (prod rows look like this).
     await sql.unsafe(
-      `UPDATE users SET tickets_refill_started_at = '2026-06-11 16:07:34.746234+00' WHERE id = $1`,
+      `UPDATE users SET tickets_refill_started_at = '2026-06-11 16:07:34.746999+00' WHERE id = $1`,
       [userId]
     );
 

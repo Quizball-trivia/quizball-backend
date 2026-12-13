@@ -447,7 +447,7 @@ async function sameClub(a: string, b: string): Promise<boolean> {
 export const usersService = {
   /**
    * Guest provisioning (friend lobbies). Unlike getOrCreateFromIdentity it never
-   * emits account_created, never backfills profile fields, and inserts the row
+   * emits account_created, only fills a missing guest country, and inserts the row
    * with zero balances. `created` tells socket auth whether admission was a
    * first-time provision (gated by GUEST_LOBBIES_PROVISIONING_ENABLED) or a
    * returning guest (gated by GUEST_LOBBIES_RECONNECT_ENABLED).
@@ -457,39 +457,56 @@ export const usersService = {
     detectedCountry?: string | null,
     opts?: { allowCreate?: boolean },
   ): Promise<{ user: User; created: boolean }> {
-    const cached = await getCachedUser(identity.provider, identity.subject);
-    if (cached) {
-      assertUserAccountActive(cached);
-      return { user: cached, created: false };
-    }
-    const existingIdentity = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
-    const existing = existingIdentity?.user ?? null;
-    if (existing) {
-      assertUserAccountActive(existing);
-      try {
-        await setCachedUser(identity.provider, identity.subject, existing);
-      } catch (err) {
-        logger.warn({ err, userId: existing.id }, 'Cache population failed (non-fatal)');
+    const country = normalizeSupportedCountryCode(detectedCountry);
+    const returningGuest = async (user: User, fromCache: boolean) => {
+      assertUserAccountActive(user);
+      let result = user;
+      if (country && user.is_guest && !user.country) {
+        let filled: boolean | undefined;
+        try {
+          filled = await usersRepo.fillGuestCountry(user.id, identity.subject, country);
+        } catch {
+          logger.warn('Could not save guest country, will retry on a later visit');
+        }
+        if (filled) {
+          result = { ...user, country };
+        } else if (filled === false) {
+          // Another request may have filled the country or the identity may have expired.
+          const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
+          if (current?.user?.id !== user.id || !current.user.is_guest) {
+            throw new AuthenticationError('Guest identity is no longer active');
+          }
+          assertUserAccountActive(current.user);
+          result = current.user;
+        }
       }
-      return { user: existing, created: false };
-    }
+      if (!fromCache || result !== user) {
+        try {
+          if (fromCache) await updateCachedUser(user.id, result);
+          else await setCachedUser(identity.provider, identity.subject, result);
+        } catch (err) {
+          logger.warn({ err, userId: user.id }, 'Cache population failed (non-fatal)');
+        }
+      }
+      return { user: result, created: false };
+    };
+    const cached = await getCachedUser(identity.provider, identity.subject);
+    if (cached) return returningGuest(cached, true);
+    const existingIdentity = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
+    if (existingIdentity?.user) return returningGuest(existingIdentity.user, false);
     if (opts?.allowCreate === false) {
       throw new AuthenticationError('Guest provisioning is disabled');
     }
     const creation = await usersRepo.createGuestWithIdentity(
       {
         nicknameCandidates: guestNameCandidates(identity.subject),
-        country: normalizeSupportedCountryCode(detectedCountry) ?? undefined,
+        country: country ?? undefined,
         avatarCustomization: guestKitFor(identity.subject),
       },
       { provider: identity.provider, subject: identity.subject },
     );
-    if (creation.created) {
-      logger.info({ userId: creation.user.id, provider: identity.provider }, 'Created guest user');
-    } else {
-      // Lost the insert race to a concurrent handshake: same active-account rule as above.
-      assertUserAccountActive(creation.user);
-    }
+    if (!creation.created) return returningGuest(creation.user, false);
+    logger.info({ userId: creation.user.id, provider: identity.provider }, 'Created guest user');
     try {
       await setCachedUser(identity.provider, identity.subject, creation.user);
     } catch (err) {

@@ -81,18 +81,20 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
   }
   return linked;
 }
+
+async function fillJourneyCountry(tx: TransactionSql, guestId: string, country: string): Promise<Journey | undefined> {
+  const [j] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET country = $2
+    WHERE guest_id = $1 AND country IS NULL RETURNING *`, [guestId, country]);
+  // The sender already has its own copy. Update the queued payload for retries
+  // without releasing its lease or changing acknowledged events.
+  if (j) await tx.unsafe(`UPDATE guest_journey_events SET properties = jsonb_set(properties, '{guest_country}', to_jsonb($2::text))
+    WHERE guest_id = $1 AND delivered_at IS NULL`, [guestId, country]);
+  return j;
+}
+
 export const guestJourneyRepo = {
   async setCountry(guestId: string, country: string): Promise<void> {
-    await sql.begin(async tx => {
-      const [j] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET country = $2
-        WHERE guest_id = $1 AND country IS NULL RETURNING *`, [guestId, country]);
-      if (j) await tx.unsafe(`UPDATE guest_journey_events SET properties = jsonb_set(properties, '{guest_country}', to_jsonb($2::text))
-        WHERE guest_id = $1 AND delivered_at IS NULL AND lease_until IS NULL`, [guestId, country]);
-    });
-  },
-  async hasCountry(guestId: string): Promise<boolean> {
-    const [row] = await sql`SELECT country FROM guest_journeys WHERE guest_id = ${guestId}`;
-    return Boolean(row?.country);
+    await sql.begin(async tx => { await fillJourneyCountry(tx, guestId, country); });
   },
   async link(tokenHash: string, userId: string): Promise<Journey | null> {
     return sql.begin(tx => linkGuestInTx(tx, tokenHash, userId, false));
@@ -104,9 +106,12 @@ export const guestJourneyRepo = {
       if (!session) return;
       let j = await ensureJourney(tx, guestId, country);
       if (!j || j.linked_at) return; // Shared browsers cannot add guest activity to an already claimed journey.
+      if (!j.country && country) {
+        j = await fillJourneyCountry(tx, guestId, country) ?? j;
+      }
       if (step === 'play_started' && !j.first_play_at) {
         [j] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET first_play_at = now(), first_mode = $2,
-          country = coalesce(country, $3), first_play_platform = $4 WHERE guest_id = $1 RETURNING *`, [guestId, mode, country, parseClientPlatform(clientPlatform)]);
+          first_play_platform = $3 WHERE guest_id = $1 RETURNING *`, [guestId, mode, parseClientPlatform(clientPlatform)]);
       }
       await enqueueJourneyEvent(tx, j, eventId, `guest_${step}`, { mode, access_type: 'guest', client_platform: parseClientPlatform(clientPlatform) });
     });

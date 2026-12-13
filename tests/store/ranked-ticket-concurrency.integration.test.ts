@@ -99,6 +99,20 @@ describe('ranked ticket CAS integration', () => {
     expect(await getTickets(userId)).toBe(0);
   });
 
+  it('consumes from a wallet whose refill anchor has microsecond precision', async ({ skip }) => {
+    if (!dbAvailable) skip();
+
+    const userId = await seedWallet({ tickets: 3, anchor: null });
+    // A literal, so the driver cannot round the value to milliseconds on the way in (prod rows look like this).
+    await sql.unsafe(
+      `UPDATE users SET tickets_refill_started_at = '2026-06-11 16:07:34.746234+00' WHERE id = $1`,
+      [userId]
+    );
+
+    expect(await storeService.consumeRankedTickets([userId])).not.toBeNull();
+    expect(await getTickets(userId)).toBe(2);
+  });
+
   it('does not decrement either user when a two-player preflight finds one insufficient', async ({ skip }) => {
     if (!dbAvailable) skip();
 

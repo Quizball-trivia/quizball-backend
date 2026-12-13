@@ -351,7 +351,8 @@ export const storeRepo = {
         updated_at = NOW()
       WHERE id = $1
         AND tickets = $2
-        AND tickets_refill_started_at IS NOT DISTINCT FROM $3::timestamptz
+        -- The observed value went through a JS Date (milliseconds); older rows carry microseconds.
+        AND date_trunc('milliseconds', tickets_refill_started_at) IS NOT DISTINCT FROM $3::timestamptz
       RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
       `,
       [

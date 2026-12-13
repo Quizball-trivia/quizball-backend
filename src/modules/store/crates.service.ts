@@ -11,7 +11,7 @@ import { resolveTrustedClientIp } from '../../http/client-ip.js';
 import { storeRepo } from './store.repo.js';
 import { isSeason3ItemsEnabled } from './game-items.js';
 import { CRATES, CRATE_BY_ID, CRATE_RARITIES, crateAvailable, crateContents, crateContentsHash, crateCountryCheck, drawPrize, itemChance, loadCrateProducts, toCrateProduct, type CrateCountryCheck, type CrateDef, type CrateProduct, type CratePool, type CrateRarity } from './crates.js';
-import { applyWalletAdjustmentInTx, buildWalletResponse } from './store.service.js';
+import { applyWalletAdjustmentInTx, lockedWalletResponseInTx } from './store.service.js';
 import type { StoreWalletResponse } from './store.types.js';
 
 // ---- Store crates (owner 12-04; Season 3 + SEASON3_CRATES_ENABLED) ----
@@ -291,7 +291,7 @@ export const cratesService = {
         const toDebt = Number(prior.coins_to_debt_minor);
         return {
           opened: {
-            wallet: buildWalletResponse(locked),
+            wallet: await lockedWalletResponseInTx(tx, userId, locked),
             receipt: { requestId, crateId, version: prior.crate_version, prize, duplicate: prior.duplicate, coinsSpent: prior.coins_spent, coinsBack: netBack(prior.coins_back, toDebt), coinsToDebt: toDebt / COIN_MINOR, replayed: true },
           },
         };
@@ -326,18 +326,18 @@ export const cratesService = {
       if (!crateAvailable(crate, pool)) return refuse(unavailable(crateId));
       if (locked.coins < crate.price) return refuse({ status: 400, code: ErrorCode.NOT_ENOUGH_COINS, message: 'Not enough coins for this crate', details: { crateId, price: crate.price } });
 
-      await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -crate.price, insufficientCoinsMessage: 'Not enough coins for this crate' });
+      await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -crate.price, ticketsDelta: 0, insufficientCoinsMessage: 'Not enough coins for this crate' });
       const { prize, roll } = drawPrize(crate, pool);
       const duplicate = (await storeRepo.getInventoryQuantitiesInTx(tx, userId, [prize.id])).has(prize.id);
       if (duplicate) {
-        await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: crate.duplicateCoins });
+        await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: crate.duplicateCoins, ticketsDelta: 0 });
       } else {
         await storeRepo.upsertInventoryInTx(tx, userId, prize.id, 1);
       }
       const after = (await storeRepo.getWalletForUpdateInTx(tx, userId))!;
       // The debt trigger takes its share of any coins gained, so the duplicate payout may not all reach the wallet.
       const toDebtMinor = duplicate ? Math.max(0, Number(locked.coin_debt_minor ?? 0) - Number(after.coin_debt_minor ?? 0)) : 0;
-      const wallet = buildWalletResponse(after);
+      const wallet = await lockedWalletResponseInTx(tx, userId, after);
       const coinsBackGross = duplicate ? crate.duplicateCoins : 0;
       const prizeView = crateItem(prize, true, 0);
       const crateHash = crateContentsHash(crate);

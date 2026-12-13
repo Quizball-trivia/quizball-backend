@@ -651,6 +651,18 @@ describe.skipIf(!isolated && !adminTarget)('partner core on real Postgres', { ti
   });
 
   describe('isolation from Quizball members', () => {
+    it('the ticket refill tops up members only, never partner players or partner staff', async () => {
+      const [member] = await db.sql`INSERT INTO users (nickname, tickets) VALUES (${id('m')}, 0) RETURNING id`;
+      const [staffer] = await db.sql`INSERT INTO users (nickname, tickets, role) VALUES (${id('s')}, 0, 'partner_staff') RETURNING id`;
+      const playerId = id('p');
+      await init(initBody(playerId));
+      const [{ user_id: partnerUser }] = await db.sql`SELECT user_id FROM partner_players WHERE external_player_id = ${playerId}`;
+      await db.sql`SELECT refill_tickets_global()`;
+      const rows = await db.sql`SELECT id, tickets FROM users WHERE id IN (${member.id}, ${staffer.id}, ${partnerUser})`;
+      const tickets = Object.fromEntries(rows.map((r) => [r.id, r.tickets]));
+      expect(tickets).toEqual({ [member.id]: 1, [staffer.id]: 0, [partnerUser]: 0 });
+    });
+
     it('friend search and open-by-nickname never find partner players or partner staff', async () => {
       const { usersRepo } = await import('../../src/modules/users/users.repo.js');
       const stem = id('zz');

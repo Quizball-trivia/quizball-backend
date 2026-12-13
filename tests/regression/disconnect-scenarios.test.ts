@@ -51,7 +51,7 @@ describeLocal('regression: disconnect lifecycle scenarios', () => {
     expect(result.ok).toBe(true);
   }, 120_000);
 
-  it('ranked AI lead + human disconnect before 2 rounds → no-contest, wallet untouched', async () => {
+  it('ranked AI lead + human disconnect before 2 rounds → no-contest refund', async () => {
     const { bootMatch, botDisconnect } =
       await import('../../game-regression/src/runner.mjs');
     const { sql } = await import('../../src/db/index.js');
@@ -141,7 +141,9 @@ describeLocal('regression: disconnect lifecycle scenarios', () => {
     const rpChanges = await rankedRepo.getRpChangesForMatch(run.matchId!);
     expect(rpChanges, 'no-contest must not settle RP').toHaveLength(0);
     const walletAfter = await storeRepo.getWallet(run.botUserId);
-    expect(walletAfter, 'no-contest must not touch the wallet').toEqual(walletAfterQueueJoin);
+    expect(walletAfter!.tickets, 'consumed ranked ticket is refunded').toBe(
+      walletAfterQueueJoin!.tickets + 1
+    );
   }, 120_000);
 
   it('explicit forfeit → match reaches a terminal state', async () => {

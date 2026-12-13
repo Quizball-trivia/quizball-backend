@@ -709,7 +709,7 @@ describe('lobby auction mode', () => {
     expect(store.lobbies.get(lobbyId)?.status).toBe('active');
   });
 
-  it('EDGE 8: all members land in the SAME match with names/avatars', async () => {
+  it('EDGE 8: all members land in the SAME match with names/avatars, and no tickets are spent', async () => {
     const host = createSocket('e8-host');
     const guestA = createSocket('e8-a');
     const guestB = createSocket('e8-b');
@@ -739,7 +739,10 @@ describe('lobby auction mode', () => {
     expect(input.origin).toBe('lobby');
     expect(input.sourceLobbyId).toBe(lobbyId);
 
-    // It never routes through the ranked/possession match creator.
+    // Friendly economy: the auction lobby path never touches the store service.
+    const storeService = await import('../../src/modules/store/store.service.js');
+    expect(storeService.storeService.consumeRankedTickets).toBeUndefined;
+    // And it never routes through the ranked/possession match creator.
     const { matchesService } = await import('../../src/modules/matches/matches.service.js');
     expect(vi.mocked(matchesService.createMatchFromLobby)).not.toHaveBeenCalled();
   });

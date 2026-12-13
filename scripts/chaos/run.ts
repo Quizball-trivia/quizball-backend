@@ -13,7 +13,7 @@
 //   --rps           target requests/sec PER route (default 100)
 //   --duration      seconds (default 30)
 //   --users         size of the test-user fleet to provision (default 25)
-//   --include-spend also hit coin-draining routes (daily/complete)
+//   --include-spend also hit ticket/coin-draining routes (daily/complete)
 //   --only          comma list of route names to restrict to
 //   --no-db-stats   skip the pg_stat_statements capture
 //   --api           override API base URL

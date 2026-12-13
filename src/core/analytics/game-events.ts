@@ -187,6 +187,7 @@ export function trackRankedQueueJoinIgnored(params: RankedQueueClientContext & {
   reason:
     | 'existing_session'
     | 'recent_queue_leave'
+    | 'insufficient_tickets'
     | 'transition_lock_busy';
   sessionState?: string | null;
   activeMatchId?: string | null;

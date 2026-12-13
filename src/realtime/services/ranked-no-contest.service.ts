@@ -3,6 +3,8 @@ import { reservationService } from '../../modules/synthetic-bots/reservation.ser
 import { matchPlayersRepo } from '../../modules/matches/match-players.repo.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { matchesService } from '../../modules/matches/matches.service.js';
+import { usersRepo } from '../../modules/users/users.repo.js';
+import { storeService } from '../../modules/store/store.service.js';
 import { deleteMatchCache, type MatchCache } from '../match-cache.js';
 import { getRedisClient } from '../redis.js';
 import { lastMatchKey } from '../match-keys.js';
@@ -24,13 +26,16 @@ interface RankedNoContestParams {
   roundsPlayed: number;
   reason?: 'zero_human_interaction' | 'question_pool_exhausted';
   cleanupRedisKeys?: string[];
+  /** Users the refund must SKIP (e.g. a penalized serial forfeiter). */
+  suppressRefundUserIds?: string[];
   /** How a partner ranked match ended (settled with the abandon); default: a server-side end. */
   partnerCause?: PartnerRankedCause;
 }
 
 /**
- * Cancel a ranked match as a no-contest: abandon it (no winner, no RP change)
- * and stamp the replay markers so a reconnecting client sees "no contest" instead of a loss.
+ * Cancel a ranked match as a no-contest: abandon it (no winner, no RP change),
+ * refund every human participant's consumed ranked ticket, and stamp the
+ * replay markers so a reconnecting client sees "no contest" instead of a loss.
  *
  * Shared by the early-forfeit path (a drop before RANKED_EARLY_FORFEIT_MIN_ROUNDS)
  * and the zero-interaction safety net (a ghost match where no human ever
@@ -57,6 +62,24 @@ export async function finalizeRankedNoContest(
   if (params.partnerCause) await matchesService.abandonMatch(params.matchId, params.partnerCause);
   else await matchesService.abandonMatch(params.matchId);
   await deleteMatchCache(params.matchId);
+
+  const suppressed = new Set(params.suppressRefundUserIds ?? []);
+  const rosterUsers = await usersRepo.getByIds(params.roster.map((player) => player.user_id));
+  const humanUserIds = params.roster
+    .map((player) => rosterUsers.get(player.user_id))
+    .filter((user): user is NonNullable<typeof user> => user != null && user.is_ai === false && user.partner_slug == null)
+    .filter((user) => !suppressed.has(user.id))
+    .map((user) => user.id);
+  if (humanUserIds.length > 0) {
+    try {
+      await storeService.refundRankedTickets(humanUserIds);
+    } catch (error) {
+      logger.warn(
+        { error, matchId: params.matchId, humanUserIds },
+        'Failed to refund ranked tickets on no-contest cancel'
+      );
+    }
+  }
 
   // Terminal release of any persistent-bot reservation for this match
   // (no-contest / early-forfeit choke point — covers self-forfeit, disconnect
@@ -94,7 +117,7 @@ export interface FinalizeRankedNoContestResult {
 
 /**
  * Void a ranked match with no forfeiter: either no human interacted, or the
- * server exhausted all eligible questions. Abandon it and stamp replay
+ * server exhausted all eligible questions. Abandon it, refund all humans, and stamp replay
  * markers — the same terminal state as an early forfeit, minus the per-player
  * forfeit penalty since nobody chose to leave.
  */
@@ -132,7 +155,7 @@ export async function finalizeRankedMatchAsNoContest(params: {
     });
     logger.info(
       { matchId: params.matchId, roundsPlayed: params.roundsPlayed, reason: params.reason ?? 'zero_human_interaction' },
-      'Ranked match cancelled as no-contest — RP unchanged'
+      'Ranked match cancelled as no-contest — RP unchanged, tickets refunded'
     );
     return { matchId: params.matchId, resultVersion, completed: true };
   } finally {

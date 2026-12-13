@@ -23,13 +23,13 @@ describeLocal('regression: early-forfeit economy boundary', () => {
     await teardownRun();
   });
 
-  it('no-contests the first three early forfeits, then penalizes the fourth exactly once', async () => {
-    const { seedTestUser } = await import('../../game-regression/src/fixtures.mjs');
+  it('refunds the first three early forfeits, then penalizes the fourth', async () => {
+    const { seedTestUserWithTicket } = await import('../../game-regression/src/fixtures.mjs');
     const { bootMatch, botForfeit, teardownRun } = await import('../../game-regression/src/runner.mjs');
     const { rankedService } = await import('../../src/modules/ranked/ranked.service.js');
     const { sql } = await import('../../src/db/index.js');
 
-    await seedTestUser({ userId: BOT_USER_ID });
+    await seedTestUserWithTicket({ userId: BOT_USER_ID, tickets: 1 });
     await sql`
       UPDATE users
       SET early_forfeit_count = 0,
@@ -62,11 +62,11 @@ describeLocal('regression: early-forfeit economy boundary', () => {
       expect(match?.status, `attempt ${attempt} should no-contest abandon`).toBe('abandoned');
       expect(user?.early_forfeit_count, `attempt ${attempt} counter`).toBe(attempt);
       expect(user?.early_forfeit_window_started_at, `attempt ${attempt} window`).toBeTruthy();
-      // Legacy column, seeded at 0: ranked is free, so no path may write it.
-      expect(user?.tickets, `attempt ${attempt} tickets untouched`).toBe(0);
       if (attempt < 4) {
+        expect(user?.tickets, `attempt ${attempt} ticket refunded`).toBe(1);
         expect(rpRows.length, `attempt ${attempt} no RP row`).toBe(0);
       } else {
+        expect(user?.tickets, 'fourth early forfeit is not refunded').toBe(0);
         expect(rpRows).toHaveLength(1);
         expect(rpRows[0]).toMatchObject({ delta_rp: -100, result: 'loss' });
       }

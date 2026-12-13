@@ -29,6 +29,7 @@ import {
 import {
   applyBid,
   applyFormation,
+  applyLineup,
   everyoneFormationReady,
   applyTactic,
   beginTournament,
@@ -57,6 +58,7 @@ import type {
   Auction2BidPayload,
   Auction2FormationPayload,
   Auction2LotActionPayload,
+  Auction2LineupPayload,
   Auction2TacticPayload,
   Auction2StateEvent,
 } from '../socket.types.js';
@@ -610,6 +612,27 @@ export async function handleAuction2Formation(
   }
 }
 
+export async function handleAuction2Lineup(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2LineupPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      return saveAuction2(applyLineup(current, seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
 export async function handleAuction2Tactic(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -678,7 +701,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
+    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null },
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {

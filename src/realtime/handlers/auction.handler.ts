@@ -12,6 +12,7 @@ import {
   auctionUiReadySchema,
   auction2BidSchema,
   auction2FormationSchema,
+  auction2LineupSchema,
   auction2TacticSchema,
   auction2LotActionSchema,
   auction2MatchRefSchema,
@@ -24,6 +25,7 @@ import {
   handleAuction2Sync,
   syncAuction2Socket,
   handleAuction2Formation,
+  handleAuction2Lineup,
   handleAuction2Tactic,
 } from '../services/auction2-realtime.service.js';
 import { handleAuctionForfeit, handleAuctionRejoin } from '../services/auction-disconnect.service.js';
@@ -69,6 +71,11 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     const parsed = auction2FormationSchema.safeParse(payload);
     if (!parsed.success) return invalid('auction2:formation', parsed.error);
     await handleAuction2Formation(io, socket, parsed.data);
+  });
+  socket.on('auction2:lineup', async (payload) => {
+    const parsed = auction2LineupSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:lineup', parsed.error);
+    await handleAuction2Lineup(io, socket, parsed.data);
   });
   socket.on('auction2:tactic', async (payload) => {
     const parsed = auction2TacticSchema.safeParse(payload);

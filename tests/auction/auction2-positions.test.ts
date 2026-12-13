@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AuctionFootballer } from '../../src/modules/auction/auction.types.js';
 import {
   arrangeLine,
+  fieldLineup,
+  slotPenalty,
   lineRatings,
   playsSlot,
   slotsOf,
@@ -79,5 +81,45 @@ describe('auction 2.0 exact positions', () => {
     const placed = arrangeLine([card('rb', 'DEF', 'RB')], slotsOf('4-3-3', 'DEF', 4))!;
     expect(placed).toEqual([{ slotIndex: 3, slot: 'RB', outOfPosition: false }]);
     expect(arrangeLine([card('a', 'DEF', 'CB')], slotsOf('2-2-2', 'DEF', 2))).toBeNull();
+  });
+
+  it('charges a hand-placed player by how far the slot is from what he plays', () => {
+    expect(slotPenalty(card('st', 'FWD', 'ST'), 'ST', 'FWD')).toBe(0);
+    expect(slotPenalty(card('st', 'FWD', 'ST'), 'LW', 'FWD')).toBe(1);
+    expect(slotPenalty(card('st', 'FWD', 'ST'), 'CAM', 'MID')).toBe(3);
+    expect(slotPenalty(card('st', 'FWD', 'ST'), 'CB', 'DEF')).toBe(6);
+    expect(slotPenalty(card('cb', 'DEF', 'CB'), 'CDM', 'MID')).toBe(3);
+    // An alternate position in another line is still his position.
+    expect(slotPenalty(card('cb', 'DEF', 'CB', ['CDM']), 'CDM', 'MID')).toBe(0);
+    // A winger is at home in wide midfield on his side, whichever line the slot is in.
+    expect(slotPenalty(card('lw', 'FWD', 'LW'), 'LM', 'MID')).toBe(0);
+    expect(slotPenalty(card('lw', 'FWD', 'LW'), 'RM', 'MID')).toBe(3);
+    expect(slotPenalty(card('gk', 'GK', 'GK'), 'ST', 'FWD')).toBe(15);
+    expect(slotPenalty(card('cm', 'MID', 'CM'), 'GK', 'GK')).toBe(15);
+    // No position on file: at home anywhere in his own line, not outside it.
+    expect(slotPenalty(card('mid', 'MID', null), 'LM', 'MID')).toBe(0);
+    expect(slotPenalty(card('mid', 'MID', null), 'ST', 'FWD')).toBe(3);
+  });
+
+  it('fields a lineup as the manager set it and counts it that way', () => {
+    const shape = (name: '4-3-3' | '5-4-1', def: number, mid: number, fwd: number) => ({ name, required: { GK: 1, DEF: def, MID: mid, FWD: fwd }, rows: [] });
+    const team = {
+      formation: shape('4-3-3', 4, 3, 3),
+      slots: {
+        GK: [card('gk', 'GK', 'GK')],
+        DEF: [card('lb', 'DEF', 'LB'), card('cb1', 'DEF', 'CB'), card('cb2', 'DEF', 'CB'), card('rb', 'DEF', 'RB')],
+        MID: [card('cdm', 'MID', 'CDM'), card('cm', 'MID', 'CM'), card('cam', 'MID', 'CAM')],
+        FWD: [card('lw', 'FWD', 'LW'), card('st', 'FWD', 'ST', [], 90), card('rw', 'FWD', 'RW')],
+      },
+    };
+    // 5-4-1: the holding midfielder drops between the centre-backs, the wingers play wide midfield.
+    const order = ['gk', 'lb', 'cb1', 'cdm', 'cb2', 'rb', 'lw', 'cm', 'cam', 'rw', 'st'];
+    const fielded = fieldLineup(team, shape('5-4-1', 5, 4, 1), order)!;
+    expect(fielded.slots.DEF.map((footballer) => [footballer.id, footballer.placed?.penalty])).toEqual([['lb', 0], ['cb1', 0], ['cdm', 3], ['cb2', 0], ['rb', 0]]);
+    expect(fielded.slots.MID.map((footballer) => [footballer.id, footballer.placed?.slot, footballer.placed?.penalty])).toEqual([['lw', 'LM', 0], ['cm', 'CM', 0], ['cam', 'CM', 0], ['rw', 'RM', 0]]);
+    expect(lineRatings(fielded.slots.DEF, '5-4-1', 'DEF', 5, (footballer) => footballer.rating ?? 0)).toEqual([85, 85, 82, 85, 85]);
+    expect(lineRatings(fielded.slots.FWD, '5-4-1', 'FWD', 1, (footballer) => footballer.rating ?? 0)).toEqual([90]);
+    expect(fieldLineup(team, shape('5-4-1', 5, 4, 1), order.slice(1))).toBeNull();
+    expect(fieldLineup(team, shape('5-4-1', 5, 4, 1), [...order.slice(0, 10), 'gk'])).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ export type { AuctionBotProfile };
 
 export type PositionGroup = 'GK' | 'DEF' | 'MID' | 'FWD';
 // '4-3-3' is the Auction 2.0 shape (11-a-side); '2-2-2' is the legacy 7-a-side one.
-export type FormationName = '2-2-2' | '4-3-3' | '4-4-2' | '3-5-2';
+export type FormationName = '2-2-2' | '4-3-3' | '4-4-2' | '3-5-2' | '4-2-3-1' | '4-5-1' | '3-4-3' | '5-3-2' | '4-1-2-1-2' | '5-4-1';
 /** Auction 2.0: how a manager sets his side up for the league. */
 /** 'manager': Auction 2.0 only, the style of the manager the seat bought. */
 export type AuctionTactic = 'balanced' | 'counter' | 'aggressive' | 'manager';
@@ -82,6 +82,11 @@ export interface AuctionFootballer {
   /** Auction 2.0: the exact position he is known for, and others he also plays. Unset: at home anywhere in his line. */
   position?: import('./v2/auction2.positions.js').Auction2Position | null;
   altPositions?: readonly import('./v2/auction2.positions.js').Auction2Position[];
+  /**
+   * Auction 2.0: where the manager stood him in his own lineup, and what that costs him in rating points.
+   * Unset: his line is laid out for him, as many players at home as possible.
+   */
+  placed?: { slotIndex: number; slot: import('./v2/auction2.positions.js').Auction2Position; penalty: number };
   /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
   version?: 'prime' | 'today' | null;
   /**
@@ -129,6 +134,12 @@ export interface AuctionPlayer {
   manager?: { id: string; name: string; imageUrl?: string | null; style: string } | null;
   /** Auction 2.0: the tactic picked in the mid-league change window; it takes effect when the window closes. */
   nextTactic?: AuctionTactic;
+  /**
+   * Auction 2.0: the lineup this manager set after the auction (any shape, any player in any slot), kept aside
+   * and unseen by the others until the league starts. `order` is one footballer id per slot of the shape:
+   * the goalkeeper's, then each line left to right, defence first.
+   */
+  lineup?: { formation: FormationName; order: string[] };
   /** Auction 2.0: the formation is locked in; the first lot opens early once every manager's is. */
   formationReady?: boolean;
   /** Account-less friend-room guest: no coins / AP, never a ranked identity. */

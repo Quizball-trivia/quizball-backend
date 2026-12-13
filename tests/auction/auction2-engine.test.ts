@@ -22,6 +22,7 @@ import {
   finishAuction2Match,
   applyFormation,
   everyoneFormationReady,
+  applyLineup,
   applyTactic,
   beginTournament,
   changeWindowOpen,
@@ -543,6 +544,40 @@ describe('auction 2.0 engine', () => {
       expect(state.phase).toBe('tournament');
       expect(state.seats.map((seat) => seat.tactic)).toEqual(['counter', 'aggressive', 'balanced', 'balanced']);
       expect(state.tournament!.league).toHaveLength(12);
+    });
+
+    it('lets a manager line his squad up in any shape, unseen until the league starts', () => {
+      const ctx = context(17);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      const [a, b] = state.seats.map((seat) => seat.seatId);
+      const bought = state.seats[0].team.slots;
+      // 4-3-3 bought; 3-4-3 played: the last defender steps into midfield.
+      const order = [...bought.GK, ...bought.DEF.slice(0, 3), bought.DEF[3], ...bought.MID, ...bought.FWD].map((footballer) => footballer.id);
+      expect(() => applyLineup(state, a, '3-4-3', order.slice(1), ctx)).toThrow();
+      expect(() => applyLineup(state, a, '3-4-3', [...order.slice(0, 10), order[0]], ctx)).toThrow();
+      state = applyLineup(state, a, '3-4-3', order, ctx);
+      // Nothing of it shows on the table while the others are still choosing.
+      expect(state.seats[0].team.formation.name).toBe('4-3-3');
+      expect(state.seats[0].lineup).toEqual({ formation: '3-4-3', order });
+
+      state = applyTactic(state, b, 'balanced', true, ctx);
+      expect(() => applyLineup(state, b, '4-4-2', order, ctx)).toThrow();
+      state = beginTournament(state, ctx);
+      const fielded = state.seats[0].team;
+      expect(fielded.formation.name).toBe('3-4-3');
+      expect(fielded.slots.DEF).toHaveLength(3);
+      expect(fielded.slots.MID).toHaveLength(4);
+      expect(fielded.slots.MID[0].id).toBe(bought.DEF[3].id);
+      expect(fielded.slots.MID[0].placed?.penalty).toBe(3);
+      expect(state.seats[0].lineup).toBeUndefined();
+      expect(state.seats[1].team.formation.name).toBe('4-3-3');
+      expect(() => applyLineup(state, a, '4-3-3', order, ctx)).toThrow();
     });
 
     it('starts the league on the clock with whatever each manager had selected', () => {

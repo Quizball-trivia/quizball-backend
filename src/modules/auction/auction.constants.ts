@@ -65,11 +65,37 @@ export const AUCTION2_FORMATIONS = [
   },
 ] as const satisfies readonly AuctionFormation[];
 
+const lineupShape = (name: FormationName, def: number, mid: number, fwd: number): AuctionFormation => ({
+  name,
+  required: { GK: 1, DEF: def, MID: mid, FWD: fwd },
+  rows: [{ pos: 'FWD', count: fwd }, { pos: 'MID', count: mid }, { pos: 'DEF', count: def }, { pos: 'GK', count: 1 }],
+});
+
+/**
+ * The shapes a manager can line his squad up in once the auction is over. The first three are the ones he
+ * can buy for; the rest only rearrange the eleven he has, so some of them play away from their own line.
+ */
+export const AUCTION2_LINEUP_FORMATIONS: readonly AuctionFormation[] = [
+  ...AUCTION2_FORMATIONS,
+  lineupShape('4-2-3-1', 4, 5, 1),
+  lineupShape('4-5-1', 4, 5, 1),
+  lineupShape('3-4-3', 3, 4, 3),
+  lineupShape('5-3-2', 5, 3, 2),
+  lineupShape('4-1-2-1-2', 4, 4, 2),
+  lineupShape('5-4-1', 5, 4, 1),
+];
+
 export const FORMATION_BY_NAME: Record<FormationName, AuctionFormation> = {
   '2-2-2': FORMATIONS[0],
   '4-3-3': AUCTION2_FORMATION,
   '4-4-2': AUCTION2_FORMATIONS[1],
   '3-5-2': AUCTION2_FORMATIONS[2],
+  '4-2-3-1': AUCTION2_LINEUP_FORMATIONS[3],
+  '4-5-1': AUCTION2_LINEUP_FORMATIONS[4],
+  '3-4-3': AUCTION2_LINEUP_FORMATIONS[5],
+  '5-3-2': AUCTION2_LINEUP_FORMATIONS[6],
+  '4-1-2-1-2': AUCTION2_LINEUP_FORMATIONS[7],
+  '5-4-1': AUCTION2_LINEUP_FORMATIONS[8],
 };
 
 export const EMPTY_POSITION_NEEDS: PositionNeeds = { GK: 0, DEF: 0, MID: 0, FWD: 0 };

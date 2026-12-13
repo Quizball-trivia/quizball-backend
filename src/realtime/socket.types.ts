@@ -1201,7 +1201,7 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null };
 }
 
 export interface Auction2FinishedPayload {
@@ -1232,6 +1232,12 @@ export interface Auction2FormationPayload {
   matchId: string;
   formation: '4-3-3' | '4-4-2' | '3-5-2';
   ready?: boolean;
+}
+
+export interface Auction2LineupPayload {
+  matchId: string;
+  formation: import('../modules/auction/auction.types.js').FormationName;
+  order: string[];
 }
 
 export interface Auction2TacticPayload {
@@ -1565,6 +1571,7 @@ export interface ClientToServerEvents {
   'auction2:out': (data: Auction2LotActionPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;
+  'auction2:lineup': (data: Auction2LineupPayload) => void;
   'auction2:sync': (data?: { matchId?: string }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;

@@ -1,5 +1,5 @@
 import { deckBandOf } from './auction2.packs.js';
-import { POSITION_GROUPS } from '../auction.constants.js';
+import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
   type AuctionEngineContext,
@@ -44,6 +44,7 @@ import {
   seatNeeds,
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
+import { fieldLineup } from './auction2.positions.js';
 import { playTournament, rankTournament } from './auction2.tournament.js';
 import type {
   Auction2CardPool,
@@ -493,6 +494,43 @@ export const everyoneFormationReady = (state: Auction2MatchState): boolean => (
   state.phase === 'created' && state.seats.every((seat) => seat.isBot || seat.forfeited || seat.formationReady)
 );
 
+/**
+ * Between the auction and the league: a manager lines his squad up as he likes, in any shape and with any
+ * player in any slot. The lineup is kept aside, unseen by the others, and takes the pitch when the league
+ * starts; until he locks his tactic in he may change it as often as he wants.
+ */
+export function applyLineup(
+  state: Auction2MatchState,
+  seatId: string,
+  formation: FormationName,
+  order: readonly string[],
+  contextInput?: AuctionEngineContext
+): Auction2MatchState {
+  const context = resolveAuctionContext(contextInput);
+  if (state.phase !== 'tactics') throw new AuctionInvalidActionError('The lineup can only be set before the league starts');
+  const seat = state.seats.find((entry) => entry.seatId === seatId);
+  if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
+  if (seat.tacticReady) throw new AuctionInvalidActionError('Your lineup is already locked in');
+  const shape = AUCTION2_LINEUP_FORMATIONS.find((entry) => entry.name === formation);
+  if (!shape) throw new AuctionInvalidActionError('Unknown formation');
+  if (!fieldLineup(seat.team, shape, order)) throw new AuctionInvalidActionError('A lineup needs every player of the squad, one per slot');
+  return touch({
+    ...state,
+    seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, lineup: { formation, order: [...order] } } : entry)),
+  }, context);
+}
+
+/** The squads as they take the pitch: a manager who set his own lineup plays it, the rest play as they bought. */
+function fieldLineups(seats: readonly AuctionPlayer[]): AuctionPlayer[] {
+  return seats.map((seat) => {
+    if (!seat.lineup) return seat;
+    const { lineup, ...rest } = seat;
+    const shape = AUCTION2_LINEUP_FORMATIONS.find((entry) => entry.name === lineup.formation);
+    const team = shape ? fieldLineup(seat.team, shape, lineup.order) : null;
+    return team ? { ...rest, team } : rest;
+  });
+}
+
 /** Between the auction and the league: a manager sets his tactic. The league starts once every manager is ready. */
 export function applyTactic(
   state: Auction2MatchState,
@@ -757,11 +795,13 @@ function startTournament(
   state: Auction2MatchState,
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
+  const seats = fieldLineups(state.seats);
   return touch({
     ...state,
+    seats,
     phase: 'tournament',
     currentLot: null,
-    tournament: playTournament(state.seats, state.matchId),
+    tournament: playTournament(seats, state.matchId),
     tournamentStartedAt: context.nowIso(),
   }, context);
 }

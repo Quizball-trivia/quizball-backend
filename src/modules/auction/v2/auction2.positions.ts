@@ -1,4 +1,4 @@
-import type { AuctionFootballer, FormationName, PositionGroup } from '../auction.types.js';
+import type { AuctionFootballer, AuctionFormation, AuctionTeam, FormationName, PositionGroup } from '../auction.types.js';
 
 /**
  * Exact positions for Auction 2.0. A card carries the position the footballer
@@ -21,6 +21,13 @@ export const AUCTION2_FORMATION_SLOTS: Record<Auction2FormationName, Record<Posi
   '4-3-3': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'RB'], MID: ['CM', 'CM', 'CM'], FWD: ['LW', 'ST', 'RW'] },
   '4-4-2': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'RB'], MID: ['LM', 'CM', 'CM', 'RM'], FWD: ['ST', 'ST'] },
   '3-5-2': { GK: ['GK'], DEF: ['CB', 'CB', 'CB'], MID: ['LM', 'CM', 'CM', 'CM', 'RM'], FWD: ['ST', 'ST'] },
+  // Lineup-only shapes (see AUCTION2_LINEUP_FORMATIONS).
+  '4-2-3-1': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'RB'], MID: ['LM', 'CDM', 'CAM', 'CDM', 'RM'], FWD: ['ST'] },
+  '4-5-1': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'RB'], MID: ['LM', 'CM', 'CM', 'CM', 'RM'], FWD: ['ST'] },
+  '3-4-3': { GK: ['GK'], DEF: ['CB', 'CB', 'CB'], MID: ['LM', 'CM', 'CM', 'RM'], FWD: ['LW', 'ST', 'RW'] },
+  '5-3-2': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'CB', 'RB'], MID: ['CM', 'CM', 'CM'], FWD: ['ST', 'ST'] },
+  '4-1-2-1-2': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'RB'], MID: ['CM', 'CDM', 'CAM', 'CM'], FWD: ['ST', 'ST'] },
+  '5-4-1': { GK: ['GK'], DEF: ['LB', 'CB', 'CB', 'CB', 'RB'], MID: ['LM', 'CM', 'CM', 'RM'], FWD: ['ST'] },
 };
 
 /** The positions at home in each slot: a holding or attacking midfielder is a central midfielder, a winger plays wide midfield on his side. */
@@ -134,6 +141,63 @@ export function lineRatings(
   ratingOf: (footballer: AuctionFootballer) => number
 ): number[] {
   const fielded = footballers.slice(0, required);
+  // A lineup the manager set himself is taken as he set it.
+  if (fielded.length > 0 && fielded.every((footballer) => footballer.placed)) {
+    return fielded.map((footballer) => ratingOf(footballer) - (footballer.placed?.penalty ?? 0));
+  }
   const placements = arrangeLine(fielded, slotsOf(formation, line, required));
   return fielded.map((footballer, at) => ratingOf(footballer) - (placements?.[at].outOfPosition ? AUCTION2_OUT_OF_POSITION_PENALTY : 0));
+}
+
+/** What a player gives up in a line next to his own (a forward in midfield), and two lines away (a forward in defence). */
+export const AUCTION2_NEXT_LINE_PENALTY = 3;
+export const AUCTION2_FAR_LINE_PENALTY = 6;
+/** An outfield player in goal, or a goalkeeper out of it. */
+export const AUCTION2_GOALKEEPER_SWAP_PENALTY = 15;
+
+const LINE_ORDER: readonly PositionGroup[] = ['GK', 'DEF', 'MID', 'FWD'];
+
+/**
+ * The rating points a player loses in a slot of a lineup the manager set by hand. Nothing in a slot he plays
+ * (a winger is at home in wide midfield, whichever line that slot is in); a point for another slot of his own
+ * line; more the further the slot's line is from his own.
+ */
+export function slotPenalty(
+  footballer: Pick<AuctionFootballer, 'position' | 'altPositions' | 'positionGroup'>,
+  slot: Auction2Position,
+  line: PositionGroup
+): number {
+  const own = footballer.positionGroup;
+  if (own === line) return playsSlot(footballer, slot) ? 0 : AUCTION2_OUT_OF_POSITION_PENALTY;
+  if (own === 'GK' || line === 'GK') return AUCTION2_GOALKEEPER_SWAP_PENALTY;
+  // Outside his line every position on his card counts, alternates in other lines included (a defender who also plays holding midfield).
+  const declared = [footballer.position, ...(footballer.altPositions ?? [])].filter(isAuction2Position);
+  if (declared.some((position) => SLOT_FITS[slot].includes(position))) return 0;
+  return Math.abs(LINE_ORDER.indexOf(own) - LINE_ORDER.indexOf(line)) === 1 ? AUCTION2_NEXT_LINE_PENALTY : AUCTION2_FAR_LINE_PENALTY;
+}
+
+/** The slots of a shape in lineup order: the goalkeeper, then each line left to right, defence first. */
+export function lineupSlots(formation: FormationName): { line: PositionGroup; slotIndex: number; slot: Auction2Position }[] | null {
+  const slots = (AUCTION2_FORMATION_SLOTS as Partial<Record<FormationName, Record<PositionGroup, readonly Auction2Position[]>>>)[formation];
+  if (!slots) return null;
+  return LINE_ORDER.flatMap((line) => slots[line].map((slot, slotIndex) => ({ line, slotIndex, slot })));
+}
+
+/**
+ * The team a manager's own lineup puts on the pitch: the shape he chose, each player in the line of the slot
+ * he was given (whatever line his card belongs to) and marked with what that slot costs him.
+ * Null when the order is not exactly the squad, one player per slot.
+ */
+export function fieldLineup(team: AuctionTeam, shape: AuctionFormation, order: readonly string[]): AuctionTeam | null {
+  const slots = lineupSlots(shape.name);
+  const squad = LINE_ORDER.flatMap((line) => team.slots[line]);
+  if (!slots || order.length !== slots.length || squad.length !== slots.length) return null;
+  const byId = new Map(squad.map((footballer) => [footballer.id, footballer]));
+  if (byId.size !== squad.length || new Set(order).size !== order.length || order.some((id) => !byId.has(id))) return null;
+  const fielded: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  slots.forEach(({ line, slotIndex, slot }, at) => {
+    const footballer = byId.get(order[at]) as AuctionFootballer;
+    fielded[line].push({ ...footballer, placed: { slotIndex, slot, penalty: slotPenalty(footballer, slot, line) } });
+  });
+  return { formation: shape, slots: fielded };
 }

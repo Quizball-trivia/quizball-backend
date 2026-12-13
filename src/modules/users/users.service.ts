@@ -16,7 +16,7 @@ import { logger } from '../../core/logger.js';
 import { tbilisiDay } from '../partner-stats/partner-days.js';
 import { readPartnerSnapshot } from '../partner-stats/partner-totals.js';
 import { getRequestId } from '../../core/request-context.js';
-import { getCachedUser, invalidateByUserId, setCachedUser, updateCachedUser } from './user-cache.js';
+import { getCachedUser, invalidateByUserId, invalidateUser, setCachedUser, updateCachedUser } from './user-cache.js';
 import { disconnectUserSockets } from '../../realtime/services/auth-realtime.service.js';
 import { rankedRepo } from '../ranked/ranked.repo.js';
 import { tierFromRp } from '../ranked/ranked.service.js';
@@ -452,35 +452,35 @@ export const usersService = {
     const country = normalizeSupportedCountryCode(detectedCountry);
     const returningGuest = async (user: User, fromCache: boolean) => {
       assertUserAccountActive(user);
-      let result = user;
       if (country && user.is_guest && !user.country) {
-        let filled: boolean | undefined;
+        let filled: boolean;
         try {
           filled = await usersRepo.fillGuestCountry(user.id, identity.subject, country);
         } catch {
           logger.warn('Could not save guest country, will retry on a later visit');
+          return { user, created: false };
         }
-        if (filled) {
-          result = { ...user, country };
-        } else if (filled === false) {
-          // Another request may have filled the country or the identity may have expired.
-          const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
-          if (current?.user?.id !== user.id || !current.user.is_guest) {
-            throw new AuthenticationError('Guest identity is no longer active');
-          }
-          assertUserAccountActive(current.user);
-          result = current.user;
+        // A concurrent profile edit may have refreshed Redis during the fill,
+        // even on an initial cache miss. Never write our earlier snapshot back.
+        await invalidateUser(identity.provider, identity.subject, user.id);
+        if (filled) return { user: { ...user, country }, created: false };
+
+        // Another request may have filled the country or the identity may have expired.
+        const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
+        if (current?.user?.id !== user.id || !current.user.is_guest) {
+          throw new AuthenticationError('Guest identity is no longer active');
         }
+        assertUserAccountActive(current.user);
+        return { user: current.user, created: false };
       }
-      if (!fromCache || result !== user) {
+      if (!fromCache) {
         try {
-          if (fromCache) await updateCachedUser(user.id, result);
-          else await setCachedUser(identity.provider, identity.subject, result);
+          await setCachedUser(identity.provider, identity.subject, user);
         } catch (err) {
           logger.warn({ err, userId: user.id }, 'Cache population failed (non-fatal)');
         }
       }
-      return { user: result, created: false };
+      return { user, created: false };
     };
     const cached = await getCachedUser(identity.provider, identity.subject);
     if (cached) return returningGuest(cached, true);

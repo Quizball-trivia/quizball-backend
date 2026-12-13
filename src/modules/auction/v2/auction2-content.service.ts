@@ -1,3 +1,4 @@
+import { logger } from '../../../core/logger.js';
 import type { Auction2ManagerCard } from './auction2.managers.js';
 import { displayLeagueName } from '../auction-content.service.js';
 import { auction2ContentRepo } from './auction2-content.repo.js';
@@ -148,7 +149,8 @@ export const auction2ContentService = {
     const previous = hit?.value;
     const value = auction2ContentRepo.listManagers(packId).then(
       (rows) => rows,
-      async () => {
+      async (error) => {
+        logger.warn({ err: error, packId }, 'Auction 2.0: could not read the managers of a pack');
         if (managerCache.get(packId)?.value === value) {
           if (previous) managerCache.set(packId, { at: 0, value: previous });
           else managerCache.delete(packId);

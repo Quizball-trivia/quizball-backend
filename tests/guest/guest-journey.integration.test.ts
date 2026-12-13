@@ -28,6 +28,14 @@ describe.skipIf(!url)('guest journey durable attribution (real Postgres)', () =>
     expect((await db.sql`SELECT linked_user_id FROM guest_journeys`)[0].linked_user_id).toBe(first.user.id);
     expect(await db.sql`SELECT * FROM guest_journey_events WHERE event = 'guest_converted'`).toHaveLength(1);
   });
+  it('recovers missing country on a later activity and preserves the first successful observation', async () => {
+    const x = await fixture();
+    await guestJourneyRepo.activity(x.guest, null, randomUUID(), 'play_started', 'ranked');
+    await guestJourneyRepo.activity(x.guest, 'BR', randomUUID(), 'play_completed', 'ranked');
+    await guestJourneyRepo.activity(x.guest, 'GE', randomUUID(), 'play_started', 'auction');
+    expect((await db.sql`SELECT country, first_mode FROM guest_journeys`)[0]).toEqual({ country: 'BR', first_mode: 'ranked' });
+    expect((await db.sql`SELECT properties FROM guest_journey_events`).map(e => e.properties.guest_country)).toEqual(['BR', 'BR', 'BR']);
+  });
   it('fills country on queued play and conversion without changing the identity', async () => {
     const x = await fixture();
     await guestJourneyRepo.activity(x.guest, null, randomUUID(), 'play_started', 'ranked');

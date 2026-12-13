@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../setup.js';
 
+const fillGuestCountryMock = vi.fn();
 const getByIdMock = vi.fn();
 const updateMock = vi.fn();
 const getActiveByPhoneNumberMock = vi.fn();
@@ -42,6 +43,7 @@ vi.mock('../../src/core/analytics.js', () => ({
 
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: {
+    fillGuestCountry: (...args: unknown[]) => fillGuestCountryMock(...args),
     getById: (...args: unknown[]) => getByIdMock(...args),
     update: (...args: unknown[]) => updateMock(...args),
     isNicknameTaken: (...args: unknown[]) => isNicknameTakenMock(...args),
@@ -649,4 +651,36 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     expect(result).toMatchObject({ id: 'user-target-id' });
   });
 
+});
+
+describe('usersService.getOrCreateGuest country recovery', () => {
+  const identity = { provider: 'guest', subject: 'guest-session', claims: {} };
+  const guest = { ...MOCK_USER, is_guest: true, country: null };
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('fills a cached guest once and refreshes the cached user', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(guest);
+    fillGuestCountryMock.mockResolvedValueOnce(true);
+    const result = await usersService.getOrCreateGuest(identity, 'ge', { allowCreate: false });
+    expect(fillGuestCountryMock).toHaveBeenCalledWith(guest.id, identity.subject, 'GE');
+    expect(result).toEqual({ created: false, user: { ...guest, country: 'GE' } });
+    expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, result.user);
+  });
+
+  it('does not overwrite a country on travel or a VPN reconnect', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce({ user: { ...guest, country: 'GE' } });
+    expect((await usersService.getOrCreateGuest(identity, 'BR')).user.country).toBe('GE');
+    expect(fillGuestCountryMock).not.toHaveBeenCalled();
+  });
+
+  it('still admits a returning guest if country persistence fails', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(guest);
+    fillGuestCountryMock.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: guest, created: false });
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+  });
 });

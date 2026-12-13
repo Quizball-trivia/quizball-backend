@@ -92,6 +92,7 @@ export type RankedProbeOutcome =
   | 'blocked_active_match'
   | 'blocked_queue'
   | 'blocked_unknown'
+  | 'insufficient_tickets'
   | 'paired'
   | 'leave_unconfirmed'
   | 'no_response'
@@ -724,7 +725,7 @@ async function waitLobbyState(
 }
 
 const RANKED_TERMINAL_ERROR_CODES = new Set([
-  'RANKED_QUEUE_JOIN_ERROR', 'MATCH_PREPARATION_FAILED',
+  'INSUFFICIENT_TICKETS', 'RANKED_QUEUE_JOIN_ERROR', 'MATCH_PREPARATION_FAILED',
   'DB_WRITE_OUTAGE', 'TRANSITION_IN_PROGRESS', 'QUEUE_UNAVAILABLE',
 ]);
 
@@ -820,7 +821,7 @@ async function judgeProbe(
     const latencyMs = Date.now() - sentAt;
     client.socket.emit('ranked:queue_leave');
     // "Started" is only a pass once the search is provably gone again —
-    // otherwise a probe could strand a draft.
+    // otherwise a probe could consume a ticket and strand a draft.
     const left = await client.waitFor(
       () => client.count('ranked:queue_left') > 0
         || client.count('ranked:match_found') > 0
@@ -836,6 +837,9 @@ async function judgeProbe(
     return { userId: user.userId, outcome: 'started', ok: true, detail: '', latencyMs };
   }
   const error = terminalError();
+  if (error?.code === 'INSUFFICIENT_TICKETS') {
+    return { userId: user.userId, outcome: 'insufficient_tickets', ok: false, detail: 'ticket preflight failed (fixture problem)', latencyMs: null };
+  }
   const session = blockingSnapshot(client) ?? client.latest<SessionStateLike>('session:state');
   if (!started) {
     return { userId: user.userId, outcome: 'no_response', ok: false, detail: 'no search_started / blocker within timeout', latencyMs: null };

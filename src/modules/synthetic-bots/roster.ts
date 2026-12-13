@@ -51,7 +51,7 @@ async function pickIdle(activeRoundsTable: string, limit: number, gameIndex: num
 /** House-side top-up through the wallet primitive with an audited ledger row. */
 export async function topUpRosterBotWallet(userId: string, amount: number, reason: string): Promise<void> {
   await sql.begin(async (tx) => {
-    const wallet = await storeRepo.adjustWalletInTx(tx, userId, amount);
+    const wallet = await storeRepo.adjustWalletInTx(tx, userId, amount, 0);
     if (!wallet) throw new Error('Bot wallet top-up failed');
     await storeRepo.insertTransactionLogInTx(tx, { eventType: 'manual_adjustment_succeeded', outcome: 'success', userId, coinsDelta: amount, reason });
   });

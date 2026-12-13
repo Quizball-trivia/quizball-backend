@@ -20,7 +20,11 @@ vi.mock('../../src/modules/store/store.repo.js', () => ({
     getWalletForUpdateInTx: vi.fn(),
     adjustWalletInTx: vi.fn(),
     addCoinsInTx: vi.fn(),
-    setCoinsInTx: vi.fn(),
+    addTicketsInTx: vi.fn(),
+    setTicketsStateInTx: vi.fn(),
+    setWalletStateInTx: vi.fn(),
+    getLatestCompletedTicketPackPurchase: vi.fn(),
+    getLatestCompletedTicketPackPurchaseInTx: vi.fn(),
     upsertInventoryInTx: vi.fn(),
     listInventoryWithProducts: vi.fn(),
     insertTransactionLog: vi.fn(),
@@ -124,53 +128,83 @@ describe('storeService', () => {
     );
   });
 
-  it('createCheckoutSession refuses ticket packs: they are no longer sold', async () => {
+  it('createCheckoutSession allows ticket packs through Stripe checkout when user has space', async () => {
     (storeRepo.getProductBySlug as Mock).mockResolvedValue({
       id: 'prod-ticket-1',
       slug: 'ticket_pack_1',
       type: 'ticket_pack',
-      name: { en: 'Pack' },
-      description: { en: 'Pack' },
+      name: { en: '1 Arena Ticket' },
+      description: { en: 'Tickets' },
       price_cents: 199,
       currency: 'usd',
-      metadata: {},
+      metadata: { tickets: 1 },
       is_active: true,
       sort_order: 1,
       created_at: '2026-01-01T00:00:00.000Z',
     });
+    (storeRepo.getWallet as Mock).mockResolvedValue({
+      coins: 100,
+      tickets: 2,
+      tickets_refill_started_at: null,
+    });
+    (storeRepo.createPurchase as Mock).mockResolvedValue({
+      id: 'purchase-ticket-1',
+      user_id: 'user-1',
+      product_id: 'prod-ticket-1',
+    });
+    (stripe!.checkout.sessions.create as Mock).mockResolvedValue({
+      id: 'cs_test_ticket',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_ticket',
+    });
+    (storeRepo.insertTransactionLog as Mock).mockResolvedValue({ id: 'log-1' });
 
-    await expect(storeService.createCheckoutSession('user-1', 'ticket_pack_1'))
-      .rejects.toMatchObject<AppError>({ statusCode: 400 });
+    const result = await storeService.createCheckoutSession('user-1', 'ticket_pack_1');
+
+    expect(result.url).toContain('checkout.stripe.com');
+    expect(storeRepo.createPurchase).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        productId: 'prod-ticket-1',
+      })
+    );
+  });
+
+  it('createCheckoutSession rejects ticket packs that would overflow the ticket cap', async () => {
+    (storeRepo.getProductBySlug as Mock).mockResolvedValue({
+      id: 'prod-ticket-1',
+      slug: 'ticket_pack_1',
+      type: 'ticket_pack',
+      name: { en: '1 Arena Ticket' },
+      description: { en: 'Tickets' },
+      price_cents: 199,
+      currency: 'usd',
+      metadata: { tickets: 1 },
+      is_active: true,
+      sort_order: 1,
+      created_at: '2026-01-01T00:00:00.000Z',
+    });
+    (storeRepo.getWallet as Mock).mockResolvedValue({
+      coins: 100,
+      tickets: 5,
+      tickets_refill_started_at: null,
+    });
+    (storeRepo.insertTransactionLog as Mock).mockResolvedValue({ id: 'log-1' });
+
+    await expect(
+      storeService.createCheckoutSession('user-1', 'ticket_pack_1')
+    ).rejects.toMatchObject<AppError>({
+      code: 'TICKETS_FULL',
+    });
 
     expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
     expect(storeRepo.createPurchase).not.toHaveBeenCalled();
-  });
-
-  it('getWallet reports the fixed legacy ticket fields so old clients never block ranked', async () => {
-    (storeRepo.getWallet as Mock).mockResolvedValue({ coins: 40, coin_fraction_minor: 50 });
-
-    await expect(storeService.getWallet('user-1')).resolves.toEqual({
-      coins: 40.5,
-      tickets: 5,
-      ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 },
-    });
-  });
-
-  it('getWallet throws NotFound for a missing user', async () => {
-    (storeRepo.getWallet as Mock).mockResolvedValue(null);
-
-    await expect(storeService.getWallet('ghost')).rejects.toMatchObject<AppError>({ statusCode: 404 });
   });
 
   it('applyManualAdjustment returns existing successful idempotent result', async () => {
     (storeRepo.findManualAdjustmentSuccessByIdempotencyKey as Mock).mockResolvedValue({
       id: 'log-1',
       metadata: {
-        walletAfter: {
-          coins: 120,
-          tickets: 0,
-          ticketPurchaseCooldown: { canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 5 },
-        },
+        walletAfter: { coins: 120, tickets: 8 },
         inventoryApplied: [{ productSlug: 'chance_card_5050', quantity: 1 }],
       },
     });
@@ -183,17 +217,7 @@ describe('storeService', () => {
     });
 
     expect(result.applied).toBe(false);
-    // A replay of a pre-removal adjustment must not hand old clients its stored 0-ticket balance.
-    expect(result.wallet).toMatchObject({ coins: 120, tickets: 5 });
-    for (const write of [
-      storeRepo.getWalletForUpdateInTx,
-      storeRepo.setCoinsInTx,
-      storeRepo.adjustWalletInTx,
-      storeRepo.upsertInventoryInTx,
-      storeRepo.insertTransactionLog,
-      storeRepo.insertTransactionLogInTx,
-    ]) {
-      expect(write).not.toHaveBeenCalled();
-    }
+    expect(result.wallet).toMatchObject({ coins: 120, tickets: 8 });
+    expect(storeRepo.adjustWalletInTx).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import { FakeIo, createTrace, type EventTrace, type FakeSocket, type TraceEvent } from './adapter.mjs';
 import {
   seedAuctionFixtures,
-  seedTestUser,
+  seedTestUserWithTicket,
   type SeededAuctionFixtures,
 } from './fixtures.mjs';
 
@@ -129,9 +129,10 @@ export async function bootAuctionMatch(options: RunAuctionOptions = {}): Promise
 
   const fixtures = await seedAuctionFixtures();
   await Promise.all(humanPlayers.map((player, index) => (
-    seedTestUser({
+    seedTestUserWithTicket({
       userId: player.userId,
       nickname: player.displayName || `AuctionHarnessHuman${index + 1}`,
+      tickets: 0,
     })
   )));
 

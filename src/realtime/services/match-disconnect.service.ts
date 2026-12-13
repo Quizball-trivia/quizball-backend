@@ -10,6 +10,7 @@ import { resolveMatchVariant, type PossessionStatePayload } from '../../modules/
 import type { MatchPlayerRow, MatchRow } from '../../modules/matches/matches.types.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
+import { storeService } from '../../modules/store/store.service.js';
 import { rankedAiMatchKey } from '../ai-ranked.constants.js';
 import { reservationService } from '../../modules/synthetic-bots/reservation.service.js';
 import { getMatchCache, getMatchCacheOrRebuild, type MatchCache } from '../match-cache.js';
@@ -230,9 +231,9 @@ async function emitForfeitFinalResults(
   }
 }
 
-// Exported for direct unit testing (the full undecidable→abandon path is
-// impractical to drive end-to-end through the cache/lock plumbing in an
-// integration mock).
+// Exported for direct unit testing of the no-contest ticket-refund behavior
+// (the full undecidable→abandon path is impractical to drive end-to-end through
+// the cache/lock plumbing in an integration mock).
 export async function abandonPossessionTerminalMatch(
   io: QuizballServer,
   match: MatchRow,
@@ -246,6 +247,33 @@ export async function abandonPossessionTerminalMatch(
 
   cancelPossessionHalftimeTimer(match.id);
   await cleanupPossessionTerminalRedisKeys(match.id, roster);
+
+  // A ranked match that abandons as a no-contest (e.g. both players dropped and
+  // progress is undecidable) must refund every human's consumed ranked ticket —
+  // the same courtesy the single-forfeiter early-forfeit cancel already gives
+  // (match-forfeit.service.ts). Without this a round-1 double-drop silently
+  // costs both players a ticket. Best-effort; party-quiz uses its own flow.
+  const variant = resolveMatchVariant(match.state_payload, match.mode, match.game_variant);
+  if (match.mode === 'ranked' && variant !== 'friendly_party_quiz') {
+    const rosterUsers = await usersRepo.getByIds(roster.map((player) => player.user_id));
+    // Only refund players whose row resolved AND is explicitly human. An
+    // unresolved id (deleted/missing user) is excluded, not assumed human, so a
+    // ghost id is never passed to refundRankedTickets.
+    const humanUserIds = roster
+      .map((player) => rosterUsers.get(player.user_id))
+      .filter((user): user is NonNullable<typeof user> => user != null && user.is_ai === false && user.partner_slug == null)
+      .map((user) => user.id);
+    if (humanUserIds.length > 0) {
+      try {
+        await storeService.refundRankedTickets(humanUserIds);
+      } catch (error) {
+        logger.warn(
+          { error, matchId: match.id, humanUserIds },
+          'Failed to refund ranked tickets on no-contest abandon'
+        );
+      }
+    }
+  }
 
   io.to(`match:${match.id}`).emit('error', {
     code: 'MATCH_ABANDONED',
@@ -290,7 +318,7 @@ export async function resolvePossessionTerminalAfterDisconnect(params: {
   // a human's drop (the AI is synthetically present and cannot disconnect).
   // During the ranked <2-round window, however, the absent human must still go
   // through finalizeMatchAsForfeit so the match becomes a no-contest and the
-  // RP rule is applied. Outside that window we preserve the existing
+  // ticket/RP rule is applied. Outside that window we preserve the existing
   // score-based fallback so a leading human is not gifted as a loss to the AI.
   // Freecroco: the opponent who left during this player's grace (an excused exit) dropped out too: both dropped
   // (contract §7.1: decided by the score at that moment). Quizball's excused-exit policy is unchanged.

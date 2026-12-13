@@ -362,7 +362,8 @@ describe('roadToGoalService', () => {
     expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
       dbMocks.tx,
       USER_ID,
-      -2_500
+      -2_500,
+      0
     );
     expect(storeRepo.insertTransactionLogInTx).toHaveBeenCalledWith(
       dbMocks.tx,
@@ -747,7 +748,8 @@ describe('roadToGoalService', () => {
     expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
       dbMocks.tx,
       USER_ID,
-      2_575
+      2_575,
+      0
     );
     expect(storeRepo.insertTransactionLogInTx).toHaveBeenCalledWith(
       dbMocks.tx,
@@ -784,7 +786,8 @@ describe('roadToGoalService', () => {
     expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
       dbMocks.tx,
       USER_ID,
-      10_000
+      10_000,
+      0
     );
   });
 
@@ -805,7 +808,8 @@ describe('roadToGoalService', () => {
     expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
       dbMocks.tx,
       USER_ID,
-      2_700
+      2_700,
+      0
     );
     expect(roadToGoalRepo.insertEvent).toHaveBeenCalledWith(
       dbMocks.tx,
@@ -844,7 +848,8 @@ describe('roadToGoalService', () => {
     expect(storeRepo.adjustWalletMinorInTx).toHaveBeenCalledWith(
       dbMocks.tx,
       USER_ID,
-      2_700
+      2_700,
+      0
     );
   });
 

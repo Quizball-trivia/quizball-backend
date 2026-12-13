@@ -153,7 +153,7 @@ export const CHAOS_ROUTES: ChaosRoute[] = [
 ];
 
 // Mutating routes that are SAFE to fire repeatedly (idempotent-ish / reversible)
-// vs. ones that drain limited resources (coins) and should be sampled
+// vs. ones that drain limited resources (tickets/coins) and should be sampled
 // at low rate. purchase-coins and daily/complete are deliberately omitted from
 // the default catalog to avoid bankrupting test wallets in seconds; they can be
 // enabled explicitly with --include-spend.

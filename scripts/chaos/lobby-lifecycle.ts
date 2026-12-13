@@ -4,7 +4,7 @@ import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { ChaosLoginError, ensureChaosUsers, loginChaosUser, type ChaosUser } from './auth.js';
+import { ChaosLoginError, ensureChaosUsers, ensureTickets, loginChaosUser, type ChaosUser } from './auth.js';
 import { startAppStatsCollector, type AppStatsSummary } from './app-stats.js';
 import {
   runLobbyLifecycleFleet,
@@ -477,6 +477,14 @@ async function main(): Promise<void> {
     const users = await provisionWithTokenCache(args, target);
     console.log(`provisioned ${users.length} users`);
     const userIds = users.map((user) => user.userId);
+    await ensureTickets({
+      target: args.target,
+      apiBase: target.apiBase,
+      supabaseUrl: target.supabaseUrl,
+      databaseUrl: target.databaseUrl,
+      userIds,
+      tickets: 5,
+    });
     const reset = await resetLobbyFixtures(target.databaseUrl, userIds);
     console.log(`fixture-reset abandoned-matches=${reset.abandonedMatches} closed-lobbies=${reset.closedLobbies} removed-member-rows=${reset.removedMemberRows}`);
 

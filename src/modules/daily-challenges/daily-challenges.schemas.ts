@@ -628,6 +628,7 @@ export const completeDailyChallengeResponseSchema = z.object({
   xpAwarded: z.number().int().nonnegative(),
   wallet: z.object({
     coins: z.number().int().nonnegative(),
+    tickets: z.number().int().nonnegative(),
   }).optional(),
 });
 

@@ -28,7 +28,7 @@ export interface StartAuctionMatchFromLobbyInput {
  * bot-backfill fills the rest, so clients receive the same
  * `auction:match_started` / `auction:round_started` stream the queue emits.
  *
- * Friendly: no RP is settled — this path never
+ * Friendly: no tickets are consumed and no RP is settled — this path never
  * touches the store or ranked services, exactly like friendly possession. The
  * match is stamped `origin: 'lobby'` so it also awards no Auction Points.
  *

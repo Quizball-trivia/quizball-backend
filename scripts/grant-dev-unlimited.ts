@@ -1,7 +1,7 @@
 #!/usr/bin/env npx tsx
 
 /**
- * One-time grant: top up the dev-team accounts to a huge coin balance so
+ * One-time grant: top up the dev-team accounts to a huge coin/ticket balance so
  * they can exercise every paid flow on staging without grinding. Pairs with the
  * DEV_UNLIMITED_EMAILS allowlist that bypasses the store economy limits.
  *
@@ -21,6 +21,7 @@ loadEnv({ path: '.env.local' });
 loadEnv();
 
 const DEV_COINS = 1_000_000;
+const DEV_TICKETS = 100_000;
 
 const databaseUrl = process.env.DATABASE_URL;
 const shouldApply = process.argv.includes('--apply');
@@ -44,13 +45,14 @@ type UserRow = {
   id: string;
   email: string | null;
   coins: number;
+  tickets: number;
 };
 
 const sql = postgres(databaseUrl, { max: 1 });
 
 try {
   const users = await sql<UserRow[]>`
-    SELECT id, email, coins
+    SELECT id, email, coins, tickets
     FROM users
     WHERE LOWER(email) = ANY(${emails})
   `;
@@ -62,7 +64,7 @@ try {
   console.log(`Matched accounts: ${users.length}`);
   for (const user of users) {
     console.log(
-      `  ${user.email} (${user.id}): coins ${user.coins} -> ${DEV_COINS}`
+      `  ${user.email} (${user.id}): coins ${user.coins} -> ${DEV_COINS}, tickets ${user.tickets} -> ${DEV_TICKETS}`
     );
   }
   if (missing.length > 0) {
@@ -83,14 +85,16 @@ try {
   const updated = await sql<UserRow[]>`
     UPDATE users
     SET coins = ${DEV_COINS},
+        tickets = ${DEV_TICKETS},
+        tickets_refill_started_at = NULL,
         updated_at = NOW()
     WHERE id = ANY(${targetIds})
-    RETURNING id, email, coins
+    RETURNING id, email, coins, tickets
   `;
 
   console.log(`\nApplied. Updated ${updated.length} account(s):`);
   for (const user of updated) {
-    console.log(`  ${user.email}: coins=${user.coins}`);
+    console.log(`  ${user.email}: coins=${user.coins}, tickets=${user.tickets}`);
   }
 } catch (error) {
   console.error('Grant failed:', error);

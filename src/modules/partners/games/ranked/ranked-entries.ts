@@ -259,8 +259,8 @@ export async function releasePartnerRankedSearch(
 export type PartnerAdmission = { ok: true } | { ok: false; userId: string; reason: 'no_play' | 'blocked' | 'session_ended' };
 
 /**
- * Before a partner match is created: every partner player still holds a
- * started play, is active, and has a live session. A failure aborts the draft.
+ * Before a partner match is created (where Quizball ranked consumes tickets): every partner player still holds a
+ * started play, is active, and has a live session. A failure aborts the draft like missing tickets.
  */
 export async function checkPartnerRankedAdmission(userIds: string[]): Promise<PartnerAdmission> {
   for (const userId of userIds) {

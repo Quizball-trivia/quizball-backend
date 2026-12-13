@@ -91,7 +91,7 @@ export const listAuction2PackPlayersQuerySchema = paginationQuerySchema.extend({
 
 /** The managers of the pack, as a whole list: who is not named is taken out of it. */
 export const setAuction2PackManagersSchema = z.object({
-  manager_ids: z.array(z.string().uuid()).max(200),
+  manager_ids: z.array(z.string().uuid().toLowerCase()).max(200),
 });
 
 /** `seed` replays a deal already looked at; without one a new match is dealt. */

@@ -2,6 +2,7 @@ import type { Json } from '../../db/types.js';
 
 export const STORE_PRODUCT_TYPES = [
   'coin_pack',
+  'ticket_pack',
   'avatar',
   'chance_card',
 ] as const;
@@ -20,7 +21,6 @@ export const STORE_TX_EVENT_TYPES = [
   'objective_reward_succeeded',
   'admin_progression_adjustment',
   'leaderboard_reset',
-  /** Historical only: the admin ticket-window reset was removed with tickets. */
   'admin_ticket_window_reset',
   'admin_account_ban',
   'admin_account_unban',
@@ -104,7 +104,6 @@ export interface StoreTransactionLogRow {
   coins_delta: number;
   /** Nullable only for historic rows written before minor-unit support. */
   coins_delta_minor: string | null;
-  /** Historical only: tickets were removed; new rows keep the column default 0. */
   tickets_delta: number;
   inventory_delta: Json;
   reason: string | null;
@@ -120,14 +119,21 @@ export interface WalletRow {
   coins: number;
   /** Present on persisted wallet rows; optional for legacy lightweight wallet DTOs. */
   coin_fraction_minor?: number;
+  tickets: number;
 }
 
 export interface WalletStateRow extends WalletRow {
   coin_fraction_minor: number;
+  tickets_refill_started_at: string | null;
 }
 
 export interface CoinPackMetadata {
   coins: number;
+  bonusPercent?: number;
+}
+
+export interface TicketPackMetadata {
+  tickets: number;
   bonusPercent?: number;
 }
 
@@ -144,6 +150,7 @@ export interface ChanceCardMetadata {
 
 export type ProductMetadata =
   | CoinPackMetadata
+  | TicketPackMetadata
   | AvatarMetadata
   | ChanceCardMetadata;
 
@@ -160,13 +167,12 @@ export interface StoreProductResponse {
 
 export interface StoreWalletResponse {
   coins: number;
-  /** @deprecated Always 5: only for clients cached before tickets were removed. */
   tickets: number;
-  /** @deprecated Never buyable: only for clients cached before tickets were removed. */
   ticketPurchaseCooldown: {
     canBuy: boolean;
     nextAvailableAt: string | null;
     remainingSeconds: number;
+    /** Tickets still purchasable inside the rolling 24h window (cap 5). */
     ticketsRemainingInWindow: number;
   };
 }
@@ -191,6 +197,7 @@ export interface ManualInventoryGrant {
 export interface ManualAdjustmentInput {
   userId: string;
   coinsDelta?: number;
+  ticketsDelta?: number;
   inventoryGrants?: ManualInventoryGrant[];
   reason: string;
   idempotencyKey?: string;

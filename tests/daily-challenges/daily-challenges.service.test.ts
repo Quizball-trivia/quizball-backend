@@ -1263,7 +1263,7 @@ describe('dailyChallengesService', () => {
       });
       getCompletionForUserOnDayMock.mockResolvedValue(null);
       createCompletionMock.mockResolvedValue({ id: 'completion-1' });
-      addCoinsMock.mockResolvedValue({ coins: 1 });
+      addCoinsMock.mockResolvedValue({ coins: 1, tickets: 1 });
       grantXpMock.mockResolvedValue({ awarded: true, totalXp: 215 });
 
       const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
@@ -1288,6 +1288,7 @@ describe('dailyChallengesService', () => {
     });
     addCoinsMock.mockResolvedValue({
       coins: 1080,
+      tickets: 10,
     });
     grantXpMock.mockResolvedValue({
       awarded: true,
@@ -1328,6 +1329,7 @@ describe('dailyChallengesService', () => {
       xpAwarded: 15,
       wallet: {
         coins: 1080,
+        tickets: 10,
       },
     });
   });
@@ -1346,6 +1348,7 @@ describe('dailyChallengesService', () => {
     });
     addCoinsMock.mockResolvedValue({
       coins: 1080,
+      tickets: 10,
     });
     grantXpMock.mockResolvedValue({
       awarded: true,
@@ -1399,6 +1402,7 @@ describe('dailyChallengesService', () => {
     });
     addCoinsMock.mockResolvedValue({
       coins: 2500,
+      tickets: 10,
     });
     grantXpMock.mockResolvedValue({
       awarded: true,
@@ -1572,7 +1576,7 @@ describe('dailyChallengesService completion score cap', () => {
     getCompletionForUserOnDayMock.mockResolvedValue(null);
     listDistinctCompletionDaysMock.mockResolvedValue([]);
     createCompletionMock.mockResolvedValue({ id: 'completion-1' });
-    addCoinsMock.mockResolvedValue({ coins: 1 });
+    addCoinsMock.mockResolvedValue({ coins: 1, tickets: 1 });
     grantXpMock.mockResolvedValue({ awarded: true, totalXp: 215 });
   });
 
@@ -1642,7 +1646,7 @@ describe('dailyChallengesService fifaCards', () => {
     getCompletionForUserOnDayMock.mockResolvedValue(null);
     listDistinctCompletionDaysMock.mockResolvedValue([]);
     createCompletionMock.mockResolvedValue({ id: 'completion-1' });
-    addCoinsMock.mockResolvedValue({ coins: 1 });
+    addCoinsMock.mockResolvedValue({ coins: 1, tickets: 1 });
     grantXpMock.mockResolvedValue({ awarded: true, totalXp: 215 });
     createCardOutcomesMock.mockResolvedValue(undefined);
     runInTransactionMock.mockImplementation(async (callback: (txRepo: unknown) => Promise<unknown>) =>
@@ -1775,7 +1779,7 @@ describe('dailyChallengesService cardDetective', () => {
     getCompletionForUserOnDayMock.mockResolvedValue(null);
     listDistinctCompletionDaysMock.mockResolvedValue([]);
     createCompletionMock.mockResolvedValue({ id: 'completion-1' });
-    addCoinsMock.mockResolvedValue({ coins: 1 });
+    addCoinsMock.mockResolvedValue({ coins: 1, tickets: 1 });
     grantXpMock.mockResolvedValue({ awarded: true, totalXp: 215 });
     createCardOutcomesMock.mockResolvedValue(undefined);
     runInTransactionMock.mockImplementation(async (callback: (txRepo: unknown) => Promise<unknown>) =>

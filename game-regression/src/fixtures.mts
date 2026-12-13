@@ -8,7 +8,7 @@
  *     all `published`, with payloads shaped exactly as matches.service.ts expects.
  *     Countdown questions are still seeded for daily/special regression coverage,
  *     but possession matches no longer require them.
- *   - A test user with 0 tickets (ranked is free, so a ticketless player must still be able to play).
+ *   - A test user with a ranked ticket (tickets/coins are columns on `users`).
  *
  * Fixed fixtures also PIN the engine's ORDER BY RANDOM() selection: with a known
  * small set, question/category choice is effectively deterministic for Slice 1.
@@ -255,16 +255,17 @@ export async function seedFixtures(options: SeedOptions = {}): Promise<SeededFix
 }
 
 /**
- * Seed (or RESET) a test user to a known baseline. Always seeds `tickets = 0`:
- * ranked is free, so a 0-ticket player must be able to queue, and the
- * `ticketsUntouched` invariant proves nothing mutates the legacy column. The
- * per-scenario reset also clears the refill anchor and soft-delete state so no
- * leftover from a prior scenario leaks in. Returns the user id.
+ * Seed (or RESET) a test user to a known wallet/user baseline. Critical: the
+ * ranked ticket preflight goes through storeService.getWallet, which hydrates
+ * tickets from `tickets_refill_started_at`. So a per-scenario reset must clear
+ * that anchor (and other state) — not just bump `tickets` — or refill logic can
+ * mutate the ticket count between scenarios. Returns the user id.
  */
-export async function seedTestUser(
-  opts: { userId: string; nickname?: string; coins?: number },
+export async function seedTestUserWithTicket(
+  opts: { userId: string; nickname?: string; tickets?: number; coins?: number },
 ): Promise<string> {
   await assertRegressionDatabase(); // never write a test user into a non-regression DB
+  const tickets = opts.tickets ?? 1;
   const coins = opts.coins ?? 100;
   await sql`
     INSERT INTO users (
@@ -272,14 +273,14 @@ export async function seedTestUser(
       tickets_refill_started_at, is_deleted, deleted_at, pending_deletion_at
     )
     VALUES (
-      ${opts.userId}, ${opts.nickname ?? 'RegressionBot'}, true, false, 0, ${coins},
+      ${opts.userId}, ${opts.nickname ?? 'RegressionBot'}, true, false, ${tickets}, ${coins},
       NULL, false, NULL, NULL
     )
     ON CONFLICT (id) DO UPDATE SET
       nickname = EXCLUDED.nickname,
       onboarding_complete = true,
       is_ai = false,
-      tickets = 0,
+      tickets = EXCLUDED.tickets,
       coins = EXCLUDED.coins,
       tickets_refill_started_at = NULL,
       is_deleted = false,

@@ -25,7 +25,7 @@ const selectRandomCategoriesMock = vi.fn();
 const selectRandomRankedCategoriesMock = vi.fn();
 const selectRankedCategoriesForDraftMock = vi.fn();
 const cleanupLobbyMock = vi.fn();
-const storeCallsMock = vi.fn();
+const consumeRankedTicketsMock = vi.fn();
 const emitStateMock = vi.fn();
 const redisGetMock = vi.fn();
 const redisSetMock = vi.fn();
@@ -101,11 +101,9 @@ vi.mock('../../src/modules/lobbies/lobbies.service.js', () => ({
 }));
 
 vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: new Proxy({}, {
-    get: (_target, prop) => (typeof prop === 'string' && prop !== 'then'
-      ? (...args: unknown[]) => storeCallsMock(prop, ...args)
-      : undefined),
-  }),
+  storeService: {
+    consumeRankedTickets: (...args: unknown[]) => consumeRankedTicketsMock(...args),
+  },
 }));
 
 vi.mock('../../src/realtime/services/warmup-realtime.service.js', () => ({
@@ -184,7 +182,7 @@ function createIo() {
   };
 }
 
-describe('lobbyRealtimeService.startDraft ranked', () => {
+describe('lobbyRealtimeService.startDraft ranked tickets', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     acquireLockMock.mockResolvedValue({ acquired: true, token: 'lock-token' });
@@ -235,7 +233,7 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
     socketDbTaskRunMock.mockImplementation(async (operation: () => Promise<unknown>) => operation());
   });
 
-  it('starts a human ranked draft without any store calls', async () => {
+  it('starts a human ranked draft without consuming tickets before match creation', async () => {
     const { io, roomEmit } = createIo();
     const { startDraft } = await import('../../src/realtime/services/lobby-realtime.service.js');
 
@@ -258,7 +256,7 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
       userIds: ['u1', 'u2'],
     });
     expect(selectRandomCategoriesMock).not.toHaveBeenCalled();
-    expect(storeCallsMock).not.toHaveBeenCalled();
+    expect(consumeRankedTicketsMock).not.toHaveBeenCalled();
     // Activation now goes through the advisory-lock-guarded repo method.
     expect(activateLobbyForDraftLockedMock).toHaveBeenCalledWith('lobby-1', { requireWaiting: false });
     expect(roomEmit).toHaveBeenCalledWith('draft:start', expect.objectContaining({
@@ -268,7 +266,7 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
     }));
   });
 
-  it('starts a ranked-vs-AI draft without any store calls', async () => {
+  it('starts a ranked-vs-AI draft without consuming the human ticket before match creation', async () => {
     const { io } = createIo();
     const { startDraft } = await import('../../src/realtime/services/lobby-realtime.service.js');
 
@@ -295,7 +293,7 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
       userIds: ['u1'],
     });
     expect(selectRandomCategoriesMock).not.toHaveBeenCalled();
-    expect(storeCallsMock).not.toHaveBeenCalled();
+    expect(consumeRankedTicketsMock).not.toHaveBeenCalled();
   });
 
   it('pauses an active draft on disconnect even when the socket lost its lobby id', async () => {

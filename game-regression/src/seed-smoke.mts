@@ -10,7 +10,7 @@
 import { sql } from '../../src/db/index.js';
 import { config } from '../../src/core/config.js';
 import { RANKED_ELIGIBILITY_HAVING } from '../../src/db/sql-fragments.js';
-import { seedFixtures, seedTestUser } from './fixtures.mjs';
+import { seedFixtures, seedTestUserWithTicket } from './fixtures.mjs';
 
 async function main() {
   const dbUrl = config.DATABASE_URL ?? '';
@@ -23,8 +23,8 @@ async function main() {
   console.log(`  seeded ${seeded.categoryIds.length} categories`);
 
   const userId = '00000000-0000-0000-0000-0000000000b0';
-  await seedTestUser({ userId, nickname: 'RegressionBot' });
-  console.log(`  seeded test user ${userId}`);
+  await seedTestUserWithTicket({ userId, nickname: 'RegressionBot', tickets: 1 });
+  console.log(`  seeded test user ${userId} with 1 ticket`);
 
   // The proof: the engine's own ranked-eligibility query must return our categories.
   const eligible = await sql<{ id: string }[]>`
@@ -45,9 +45,10 @@ async function main() {
   }
   console.log('✅ Fixtures are valid: the engine accepts them as ranked-eligible.');
 
-  const [u] = await sql<{ id: string }[]>`SELECT id FROM users WHERE id = ${userId}`;
-  if (!u) throw new Error('FAIL: test user was not created.');
-  console.log('✅ Test user exists.');
+  const [u] = await sql<{ tickets: number }[]>`SELECT tickets FROM users WHERE id = ${userId}`;
+  console.log(`  test user tickets: ${u?.tickets}`);
+  if (!u || u.tickets < 1) throw new Error('FAIL: test user has no ticket.');
+  console.log('✅ Test user has a ranked ticket.');
 }
 
 main()

@@ -638,6 +638,7 @@ export const usersRepo = {
       avatar_url: string | null;
       total_xp: number;
       coins: number;
+      tickets: number;
       created_at: string;
       is_banned: boolean;
       ranked_rp: number | null;
@@ -700,6 +701,7 @@ export const usersRepo = {
       avatar_url: string | null;
       total_xp: number;
       coins: number;
+      tickets: number;
       created_at: string;
       is_banned: boolean;
       ranked_rp: number | null;
@@ -715,6 +717,7 @@ export const usersRepo = {
         u.avatar_url,
         u.total_xp,
         u.coins,
+        u.tickets,
         u.created_at,
         u.is_banned,
         rp.rp AS ranked_rp,
@@ -930,7 +933,7 @@ export const usersRepo = {
    * counter to 1 and opens a fresh window.
    *
    * Used by the ranked early-forfeit penalty: 4+ early-forfeits in the
-   * window trigger a 100 RP deduction.
+   * window trigger a 100 RP deduction and skip the ticket refund.
    */
   async bumpEarlyForfeitCount(userId: string, matchId: string): Promise<number> {
     return sql.begin(async (tx) => {

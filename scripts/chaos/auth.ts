@@ -43,6 +43,15 @@ export class ChaosLoginError extends Error {
   }
 }
 
+export interface TicketTopUpConfig {
+  target: 'staging' | 'local';
+  apiBase: string;
+  supabaseUrl: string;
+  databaseUrl: string;
+  userIds: string[];
+  tickets: number;
+}
+
 export interface CoinPurchaseFixtureConfig {
   target: 'staging' | 'local';
   apiBase: string;
@@ -252,6 +261,22 @@ function createLoginPacer(intervalMs: number): () => Promise<void> {
   };
 }
 
+function assertTicketTopUpTarget(cfg: TicketTopUpConfig): void {
+  const PROD_PROJECT = 'lfbwhxvwubzeqkztghok';
+  const blob = `${cfg.apiBase} ${cfg.supabaseUrl} ${cfg.databaseUrl}`;
+  if (blob.includes(PROD_PROJECT) || blob.includes('api.quizball.io')) {
+    throw new Error('PROD GUARD: refusing direct ticket top-up against production.');
+  }
+  if (cfg.target === 'staging' && !cfg.supabaseUrl.includes('nsdfiprfmhdqhbfxfwpv')) {
+    throw new Error(
+      `PROD GUARD: staging ticket top-up expected staging Supabase, got "${cfg.supabaseUrl}".`
+    );
+  }
+  if (cfg.target === 'local' && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/.test(cfg.apiBase)) {
+    throw new Error(`PROD GUARD: local socket target must be localhost, got "${cfg.apiBase}".`);
+  }
+}
+
 function assertDirectFixtureTarget(
   cfg: Pick<CoinPurchaseFixtureConfig, 'target' | 'apiBase' | 'supabaseUrl' | 'databaseUrl'>
 ): void {
@@ -274,6 +299,29 @@ function assertDirectFixtureTarget(
     if (!localApi || !localDb) {
       throw new Error('PROD GUARD: local economy setup requires localhost API and database URLs.');
     }
+  }
+}
+
+export async function ensureTickets(cfg: TicketTopUpConfig): Promise<void> {
+  assertTicketTopUpTarget(cfg);
+  const userIds = cfg.userIds.filter(Boolean);
+  if (userIds.length === 0) return;
+  if (!cfg.databaseUrl) throw new Error('DATABASE_URL missing — cannot top up ranked tickets.');
+  const tickets = Math.max(0, Math.min(5, Math.floor(cfg.tickets)));
+  const sql = postgres(cfg.databaseUrl, { max: 1 });
+  try {
+    await sql`
+      UPDATE users
+      SET tickets = GREATEST(tickets, ${tickets}),
+          tickets_refill_started_at = CASE
+            WHEN GREATEST(tickets, ${tickets}) >= 5 THEN NULL
+            ELSE tickets_refill_started_at
+          END,
+          updated_at = NOW()
+      WHERE id IN ${sql(userIds)}
+    `;
+  } finally {
+    await sql.end({ timeout: 5 });
   }
 }
 

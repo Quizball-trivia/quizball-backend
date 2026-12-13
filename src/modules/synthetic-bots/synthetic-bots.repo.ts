@@ -249,7 +249,7 @@ export const syntheticBotsRepo = {
    *   1. If an ACTIVE match exists for the lobby → the bot is committed to a LIVE
    *      match → NO-OP entirely (never clear committed_at, never release, never
    *      teardown). This overrides any teardown-intent: a stale draft_start_error
-   *      / sweeper that lost the race cannot clobber the fresh
+   *      / ticket-failure / sweeper that lost the race cannot clobber the fresh
    *      commit a reconnect just created.
    *   2. Else (no active match): if the caller has teardown-intent (uncommitFirst)
    *      clear committed_at — safe now, because there is no live match. Then free

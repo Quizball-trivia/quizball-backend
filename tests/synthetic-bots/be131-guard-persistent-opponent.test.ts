@@ -60,6 +60,9 @@ vi.mock('../../src/realtime/match-cache.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/realtime/match-cache.js')>();
   return { ...actual, getMatchCache: vi.fn(async () => null) };
 });
+vi.mock('../../src/modules/store/store.service.js', () => ({
+  storeService: { refundRankedTickets: vi.fn().mockResolvedValue(undefined) },
+}));
 // The persistent bot is is_ai=true; the human is not.
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: {

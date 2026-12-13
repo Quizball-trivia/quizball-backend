@@ -462,12 +462,22 @@ export const usersService = {
       assertUserAccountActive(user);
       let result = user;
       if (country && user.is_guest && !user.country) {
+        let filled: boolean | undefined;
         try {
-          if (await usersRepo.fillGuestCountry(user.id, identity.subject, country)) {
-            result = { ...user, country };
-          }
+          filled = await usersRepo.fillGuestCountry(user.id, identity.subject, country);
         } catch {
           logger.warn('Could not save guest country, will retry on a later visit');
+        }
+        if (filled) {
+          result = { ...user, country };
+        } else if (filled === false) {
+          // Another request may have filled the country or the identity may have expired.
+          const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
+          if (current?.user?.id !== user.id || !current.user.is_guest) {
+            throw new AuthenticationError('Guest identity is no longer active');
+          }
+          assertUserAccountActive(current.user);
+          result = current.user;
         }
       }
       if (!fromCache || result !== user) {

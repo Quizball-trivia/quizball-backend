@@ -656,7 +656,12 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
 describe('usersService.getOrCreateGuest country recovery', () => {
   const identity = { provider: 'guest', subject: 'guest-session', claims: {} };
   const guest = { ...MOCK_USER, is_guest: true, country: null };
-  beforeEach(() => { vi.clearAllMocks(); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getByProviderSubjectMock.mockReset();
+    fillGuestCountryMock.mockReset();
+    getCachedUserMock.mockReset();
+  });
 
   it('fills a cached guest once and refreshes the cached user', async () => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
@@ -666,6 +671,34 @@ describe('usersService.getOrCreateGuest country recovery', () => {
     expect(fillGuestCountryMock).toHaveBeenCalledWith(guest.id, identity.subject, 'GE');
     expect(result).toEqual({ created: false, user: { ...guest, country: 'GE' } });
     expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, result.user);
+  });
+
+  it.each([true, false])('returns and caches the winning country after a concurrent fill (cache hit: %s)', async (cached) => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const winner = { ...guest, country: 'GE', nickname: 'Updated' };
+    getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
+    if (!cached) getByProviderSubjectMock.mockResolvedValueOnce({ user: guest });
+    fillGuestCountryMock.mockResolvedValueOnce(false);
+    getByProviderSubjectMock.mockResolvedValueOnce({ user: winner });
+
+    expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: winner, created: false });
+    expect(getByProviderSubjectMock).toHaveBeenLastCalledWith(identity.provider, identity.subject);
+    if (cached) expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, winner);
+    else expect(setCachedUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, winner);
+  });
+
+  it.each([
+    [null, 'Guest identity is no longer active'],
+    [{ user: { ...guest, id: 'another-guest' } }, 'Guest identity is no longer active'],
+    [{ user: { ...guest, is_banned: true } }, 'Account is banned'],
+  ] as const)('rejects an invalid identity after a lost fill race (%s)', async (current, message) => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(guest);
+    fillGuestCountryMock.mockResolvedValueOnce(false);
+    getByProviderSubjectMock.mockResolvedValueOnce(current);
+    await expect(usersService.getOrCreateGuest(identity, 'BR')).rejects.toThrow(message);
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
   });
 
   it('does not overwrite a country on travel or a VPN reconnect', async () => {

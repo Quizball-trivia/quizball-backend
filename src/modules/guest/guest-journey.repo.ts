@@ -85,8 +85,10 @@ export async function linkGuestInTx(tx: TransactionSql, tokenHash: string, userI
 async function fillJourneyCountry(tx: TransactionSql, guestId: string, country: string): Promise<Journey | undefined> {
   const [j] = await tx.unsafe<Journey[]>(`UPDATE guest_journeys SET country = $2
     WHERE guest_id = $1 AND country IS NULL RETURNING *`, [guestId, country]);
+  // The sender already has its own copy. Update the queued payload for retries
+  // without releasing its lease or changing acknowledged events.
   if (j) await tx.unsafe(`UPDATE guest_journey_events SET properties = jsonb_set(properties, '{guest_country}', to_jsonb($2::text))
-    WHERE guest_id = $1 AND delivered_at IS NULL AND lease_until IS NULL`, [guestId, country]);
+    WHERE guest_id = $1 AND delivered_at IS NULL`, [guestId, country]);
   return j;
 }
 

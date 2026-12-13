@@ -36,6 +36,33 @@ describe.skipIf(!url)('guest journey durable attribution (real Postgres)', () =>
     expect((await db.sql`SELECT country, first_mode FROM guest_journeys`)[0]).toEqual({ country: 'BR', first_mode: 'ranked' });
     expect((await db.sql`SELECT properties FROM guest_journey_events`).map(e => e.properties.guest_country)).toEqual(['BR', 'BR', 'BR']);
   });
+  it('retries a leased event with the country recovered during the failed send', async () => {
+    const x = await fixture();
+    await guestJourneyRepo.activity(x.guest, null, randomUUID(), 'play_started', 'ranked');
+    await db.sql`UPDATE guest_journey_events SET delivered_at = now()`;
+    await guestJourneyRepo.activity(x.guest, null, randomUUID(), 'play_completed', 'ranked');
+    const [pending] = await db.sql`UPDATE guest_journey_events SET next_attempt_at = now() WHERE delivered_at IS NULL RETURNING id`;
+    const captureImmediate = vi.fn().mockImplementationOnce(async () => {
+      await guestJourneyRepo.setCountry(x.guest, 'GE');
+      throw new Error('temporary delivery failure');
+    });
+    vi.doMock('../../src/core/analytics.js', () => ({ getPostHogClient: () => ({ captureImmediate }) }));
+    vi.doMock('../../src/core/config.js', () => ({ config: { NODE_ENV: 'prod' } }));
+    onTestFinished(() => {
+      vi.doUnmock('../../src/core/analytics.js');
+      vi.doUnmock('../../src/core/config.js');
+    });
+    const { deliverGuestJourneyEvents } = await import('../../src/modules/guest/guest-journey.worker.js');
+    await deliverGuestJourneyEvents();
+    await db.sql`UPDATE guest_journey_events SET next_attempt_at = now() WHERE id = ${pending.id}`;
+    await deliverGuestJourneyEvents();
+
+    expect(captureImmediate).toHaveBeenCalledTimes(2);
+    expect(captureImmediate.mock.calls.map(([event]) => [event.uuid, event.properties.guest_country]))
+      .toEqual([[pending.id, 'Unknown'], [pending.id, 'GE']]);
+    const [delivered] = await db.sql`SELECT properties FROM guest_journey_events WHERE id <> ${pending.id}`;
+    expect(delivered.properties.guest_country).toBe('Unknown');
+  });
   it('fills country on queued play and conversion without changing the identity', async () => {
     const x = await fixture();
     await guestJourneyRepo.activity(x.guest, null, randomUUID(), 'play_started', 'ranked');

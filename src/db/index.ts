@@ -17,10 +17,15 @@ const admission = new DbAdmissionController(
 
 // Keep the physical pool and the application admission budget aligned. This is
 // a per-replica pool; aggregate it across every replica before choosing values.
-/** Supavisor transaction mode (port 6543) cannot keep prepared statements. */
-function usesTransactionPooler(url: string): boolean {
+/**
+ * Whether a connection string reaches Supavisor transaction mode (port 6543), which cannot keep prepared statements or
+ * session state. The effective port: the URL's (any spelling, e.g. 06543), else PGPORT, as postgres.js resolves it.
+ * Unparseable URLs count as the pooler (fail closed).
+ */
+export function usesTransactionPooler(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
   try {
-    return new URL(url).port === '6543';
+    const port = new URL(url).port || env.PGPORT || '';
+    return Number(port) === 6543;
   } catch {
     return true;
   }

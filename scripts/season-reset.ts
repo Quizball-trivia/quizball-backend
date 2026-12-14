@@ -10,7 +10,7 @@
  * audit log — must never lead to a second reset), when the previous season's batch is missing or unfinished, or when
  * the actor is not an admin. Reads DATABASE_URL (never a :6543 transaction pooler).
  */
-import { sql } from '../src/db/index.js';
+import { sql, usesTransactionPooler } from '../src/db/index.js';
 import { rankedService } from '../src/modules/ranked/ranked.service.js';
 
 // Strict arguments: --season <n> --actor <uuid> [--apply]; anything else (e.g. "--apply false") is refused.
@@ -26,7 +26,7 @@ for (let i = 0; i < argv.length; i += 1) {
 const arg = (name: string) => values.get(name);
 
 async function main(): Promise<void> {
-  if (/:6543\//.test(process.env.DATABASE_URL ?? '')) throw new Error('Use a direct or session connection, not the :6543 transaction pooler');
+  if (usesTransactionPooler(process.env.DATABASE_URL ?? '')) throw new Error('Use a direct or session connection, not the :6543 transaction pooler');
   const season = Number(arg('--season'));
   const actor = arg('--actor') ?? '';
   if (!Number.isInteger(season) || season < 1) throw new Error('--season <n> is required');

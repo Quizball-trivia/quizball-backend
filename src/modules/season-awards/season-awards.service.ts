@@ -251,7 +251,9 @@ export async function grantSeason(season: number, opts: { limit?: number; concur
   let skipped = 0;
   let deferredLeft = 0;
 
-  // One grant runner per season, across machines: a session advisory lock held for the whole run.
+  // One grant runner per season, across machines: a session advisory lock held for the whole run. It takes one pooled
+  // connection for the run, so the workers need at least one more.
+  if (dbPoolStats().max < 2) throw new SeasonAwardsRefused('not_frozen', 'Refused: the grant needs DB_POOL_MAX of at least 2 (one connection holds the run lock)');
   const lockConn = await sql.reserve();
   try {
     const [{ locked } = { locked: false }] = await lockConn<Array<{ locked: boolean }>>`SELECT pg_try_advisory_lock(hashtext(${`season_awards_grant:${season}`})) AS locked`;
@@ -261,7 +263,7 @@ export async function grantSeason(season: number, opts: { limit?: number; concur
     // transaction. A member whose rows are busy (live match settling) is not waited on: lock_timeout 2 s, then the
     // member goes to the back of the queue (up to 3 passes; still busy = left for the next run). A failure stops every
     // worker before its next transaction and is rethrown; the run is resumable. Deadlocks/serialization retry.
-    const workers = Math.max(1, Math.min(opts.concurrency ?? 1, 8, Math.max(1, dbPoolStats().limit - 2)));
+    const workers = Math.max(1, Math.min(opts.concurrency ?? 1, 8, dbPoolStats().max - 1, Math.max(1, dbPoolStats().limit - 2)));
     // Speed cap: a shared pacer with no catch-up (a stall never turns into a burst); retries take a slot too.
     const slotMs = opts.rate && opts.rate > 0 ? 1000 / opts.rate : 0;
     let nextSlot = Date.now();

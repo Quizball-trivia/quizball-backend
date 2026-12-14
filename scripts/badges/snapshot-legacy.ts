@@ -16,7 +16,7 @@
  *   npx tsx scripts/badges/snapshot-legacy.ts --verify 300             # compare with listForUser for 300 random members
  * Reads DATABASE_URL (never a :6543 transaction pooler).
  */
-import { sql } from '../../src/db/index.js';
+import { sql, usesTransactionPooler } from '../../src/db/index.js';
 import { ACHIEVEMENT_DEFINITIONS } from '../../src/modules/achievements/achievements.definitions.js';
 import { achievementsService } from '../../src/modules/achievements/achievements.service.js';
 import { CLASSIC_IDS } from '../../src/modules/badges/badges.definitions.js';
@@ -28,8 +28,16 @@ const arg = (name: string) => {
 const KNOWN = new Set(['--commit', '--verify', '--batch']);
 for (const a of process.argv.slice(2)) if (a.startsWith('--') && !KNOWN.has(a)) throw new Error(`Unknown flag ${a}`);
 const COMMIT = process.argv.includes('--commit');
-const VERIFY = arg('--verify') !== undefined ? Number(arg('--verify')) : 0;
-const BATCH = arg('--batch') !== undefined ? Number(arg('--batch')) : 2000;
+const wholeArg = (name: string, fallback: number): number => {
+  if (!process.argv.includes(name)) return fallback;
+  const raw = arg(name);
+  const n = Number(raw);
+  if (raw === undefined || raw.startsWith('--') || !Number.isInteger(n) || n < 1) throw new Error(`${name} needs a whole number of at least 1`);
+  return n;
+};
+const VERIFY = wholeArg('--verify', 0);
+const BATCH = wholeArg('--batch', 2000);
+if (COMMIT && VERIFY > 0) throw new Error('--verify only reads; run it without --commit');
 
 const TARGET: Record<string, number> = Object.fromEntries(
   ACHIEVEMENT_DEFINITIONS.filter((d) => (CLASSIC_IDS as readonly string[]).includes(d.id)).map((d) => [d.id, d.target]),
@@ -129,7 +137,7 @@ async function verify(n: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  if (/:6543\//.test(process.env.DATABASE_URL ?? '')) throw new Error('Use a direct or session connection, not the :6543 transaction pooler');
+  if (usesTransactionPooler(process.env.DATABASE_URL ?? '')) throw new Error('Use a direct or session connection, not the :6543 transaction pooler');
   if (VERIFY > 0) {
     await verify(VERIFY);
     return;

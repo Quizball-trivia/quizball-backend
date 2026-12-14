@@ -387,7 +387,7 @@ async function filterTestTournamentIds(ids: string[], hostRunOnly: boolean): Pro
  * tops them up to candidate exhaustion. Crash anywhere ⇒ healed next pass.
  */
 async function reconcileWaves(t: WlOrchestratorTournament): Promise<void> {
-  // Host-run events (podcast night) send nothing: their "kickoff" is a 60s
+  // Host-run events (podcast night) send nothing: their "kickoff" is a 30s
   // countdown the hosts start live, so time-to-kickoff reminders would all
   // fire at once, and Weekend League copy doesn't fit them anyway.
   if (wlIsHostRun(t.config)) return;

@@ -63,7 +63,7 @@ const question = z.object({
   sky: z.object({
     people: z.boolean().default(false),
     answers: z.array(z.object({
-      n: z.record(z.string().trim().min(1).max(120)),
+      n: z.record(z.string().trim().min(1).max(120)).refine((n) => Boolean(n['ka'] ?? n['en']), 'an answer needs a ka or en name'),
       a: z.array(z.string().trim().min(1).max(120)).max(80).default([]),
       t: z.number().int().min(0).max(4),
     })).min(3).max(4_000),

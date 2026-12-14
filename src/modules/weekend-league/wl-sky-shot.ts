@@ -5,7 +5,7 @@
  * evaluation: { people: boolean, answers: [{ n: { ka, en, ... }, a: [other spellings], t: tier 0..4 }] }
  */
 
-import { withinEdits } from '../footballers/footballers.text.js';
+import { surnameOf, withinEdits } from '../footballers/footballers.text.js';
 import { normalizeAnswer, typoToleranceFor } from '../pistas/pistas.normalize.js';
 
 export const WL_SKY_TIER_POINTS = [10, 30, 60, 85, 100] as const;
@@ -38,23 +38,31 @@ function buildMatcher(answers: readonly WlSkyAnswer[], people: boolean): Matcher
       add(answerKey(spelling), index, exact);
       if (!people) continue;
       const words = normalizeAnswer(spelling).split(' ').filter(Boolean);
-      if (words.length > 1) add(words[words.length - 1]!, index, surnames);
+      // "Junior" / "Filho" never name anybody on their own.
+      if (words.length > 1) add(answerKey(surnameOf(spelling)), index, surnames);
     }
   });
   // A full spelling wins over a surname ("Ronaldo" typed in full is that answer, not another one's surname).
   for (const [key, index] of surnames) if (!exact.has(key) && key.length >= 4) exact.set(key, index);
-  const keys = [...exact.keys()].filter((key) => key.length >= TYPO_MIN_KEY);
+  // One typo forgiven on keys of five letters or more, looked up by length only: a miss stays cheap however long.
+  const byLength = new Map<number, string[]>();
+  for (const key of exact.keys()) {
+    if (key.length < TYPO_MIN_KEY) continue;
+    const list = byLength.get(key.length) ?? [];
+    list.push(key);
+    byLength.set(key.length, list);
+  }
   return {
     find(typed: string): number | null {
       const key = answerKey(typed);
       if (!key) return null;
       const hit = exact.get(key);
       if (hit !== undefined) return hit;
-      const budget = typoToleranceFor(key.length);
-      if (budget === 0) return null;
+      if (typoToleranceFor(key.length) === 0) return null;
       let found: number | null = null;
-      for (const candidate of keys) {
-        if (Math.abs(candidate.length - key.length) > budget || !withinEdits(candidate, key, budget)) continue;
+      const candidates = [...(byLength.get(key.length - 1) ?? []), ...(byLength.get(key.length) ?? []), ...(byLength.get(key.length + 1) ?? [])];
+      for (const candidate of candidates) {
+        if (!withinEdits(candidate, key, 1)) continue;
         const index = exact.get(candidate)!;
         // A typo that could be two different answers is nobody's.
         if (found !== null && found !== index) return null;
@@ -76,6 +84,9 @@ function matcherFor(evaluation: Record<string, unknown>): Matcher {
   }
   return m;
 }
+
+/** Normalized form of a typed guess, to tell a resent wrong guess from a new one. */
+export const wlSkyGuessKey = (typed: string): string => answerKey(typed).slice(0, 120);
 
 export function wlSkyScore(evaluation: Record<string, unknown>, answer: unknown): { correct: boolean; points: number; index: number | null } {
   if (typeof answer !== 'string' || answer.trim() === '' || answer.length > 120) return { correct: false, points: 0, index: null };
@@ -121,8 +132,8 @@ export function wlSkyRevealEvaluation(evaluation: Record<string, unknown>, distr
 export function wlSkyBotAnswer(evaluation: Record<string, unknown>, correct: boolean, seed: number): string | null {
   if (!correct) return null;
   const answers = answersOf(evaluation);
-  const easy = answers.filter((a) => a.t <= 1);
-  const pool = easy.length > 0 ? easy : answers;
-  const pick = pool[Math.abs(seed) % Math.max(1, pool.length)];
+  const pool = answers.filter((a) => a.t <= 1);
+  if (pool.length === 0) return null;
+  const pick = pool[Math.abs(seed) % pool.length];
   return pick?.n?.['en'] ?? pick?.n?.['ka'] ?? null;
 }

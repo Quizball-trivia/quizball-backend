@@ -43,7 +43,7 @@ export const WL_GAMES_PER_QUALIFIER = 3;
 
 /** who_am_i is retired from the round order (replaced by money_drop) but stays
  *  in the type: historic tournaments hold wl_questions rows of that kind. */
-export type WlRoundKind = 'true_false' | 'higher_lower' | 'mcq' | 'career_path' | 'who_am_i' | 'money_drop' | 'put_in_order';
+export type WlRoundKind = 'true_false' | 'higher_lower' | 'mcq' | 'career_path' | 'who_am_i' | 'money_drop' | 'put_in_order' | 'sky_shot';
 
 /** Owner's Aug-8 lineup (2026-08-07): put-in-order replaces higher/lower,
  *  who-am-i returns as the finale (curated puzzles). money_drop and
@@ -65,6 +65,7 @@ export const WL_QUESTIONS_PER_ROUND: Record<WlRoundKind, number> = {
   who_am_i: 1,
   money_drop: 5,
   put_in_order: 5,
+  sky_shot: 10,
 };
 
 /** Per-step maximum for the timed kinds; who_am_i scores by clue instead. */
@@ -82,6 +83,7 @@ export const WL_STEP_MAX_POINTS: Record<Exclude<WlRoundKind, 'who_am_i' | 'money
   mcq: 100,
   career_path: 100,
   put_in_order: 100,
+  sky_shot: 100,
 };
 
 /** One question's worth, paid by how few clues were needed — a finale, not a
@@ -171,7 +173,7 @@ export function wlStepPoints(
   // hostile UX, so a correct answer inside the window earns the full step —
   // no speed decay (owner call 2026-08-25). who_am_i, the other typed kind,
   // already scores by clue depth rather than speed.
-  if (kind === 'career_path') return isCorrect ? WL_STEP_MAX_POINTS.career_path : 0;
+  if (kind === 'career_path' || kind === 'sky_shot') return isCorrect ? WL_STEP_MAX_POINTS[kind] : 0;
   const base = calculatePoints(isCorrect, elapsedMs, Math.max(1_000, windowMs));
   return Math.floor((base * WL_STEP_MAX_POINTS[kind]) / 100);
 }

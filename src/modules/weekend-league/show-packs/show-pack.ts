@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { z, type ZodIssue } from 'zod';
 import type { SlotInsert } from '../wl-seeder.js';
 
-export const SHOW_KINDS = ['true_false', 'mcq', 'zoom_out', 'evolution', 'odd_one_out', 'fake_fact', 'put_in_order', 'career_path', 'who_am_i'] as const;
+export const SHOW_KINDS = ['true_false', 'mcq', 'zoom_out', 'evolution', 'odd_one_out', 'fake_fact', 'put_in_order', 'career_path', 'who_am_i', 'sky_shot'] as const;
 /** Weekend League kinds a show can play: the question is a Weekend League question copied as the engine plays it
  *  (payload + evaluation), not a hand-written one-tap question. */
 export const SHOW_WL_KINDS = new Set<string>(['put_in_order', 'career_path', 'who_am_i']);
@@ -59,6 +59,15 @@ const question = z.object({
     evaluation: z.record(z.unknown()),
     source_question_id: z.string().uuid().nullable().optional(),
   }).optional(),
+  /** sky_shot: every right answer, typed; the rarer (tier 0..4), the more points. */
+  sky: z.object({
+    people: z.boolean().default(false),
+    answers: z.array(z.object({
+      n: z.record(z.string().trim().min(1).max(120)).refine((n) => Boolean(n['ka'] ?? n['en']), 'an answer needs a ka or en name'),
+      a: z.array(z.string().trim().min(1).max(120)).max(80).default([]),
+      t: z.number().int().min(0).max(4),
+    })).min(3).max(4_000),
+  }).optional(),
 });
 
 const round = z.object({
@@ -83,6 +92,10 @@ export const showPackSchema = z.object({
 }).superRefine((pack, ctx) => {
   pack.rounds.forEach((r, ri) => r.questions.forEach((q, qi) => {
     const at = (msg: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message: `round ${ri + 1} q${qi + 1}: ${msg}`, path: ['rounds', ri, 'questions', qi] });
+    if (r.kind === 'sky_shot') {
+      if (!q.sky) at('sky_shot needs sky.answers');
+      return;
+    }
     if (SHOW_WL_KINDS.has(r.kind)) {
       if (!q.wl) { at(`${r.kind} needs the wl question (payload + evaluation)`); return; }
       const { payload: pl, evaluation: ev } = q.wl;
@@ -151,6 +164,16 @@ export function showPackSlots(pack: ShowPack): SlotInsert[] {
     r.questions.forEach((q, questionIndex) => {
       const show: Record<string, unknown> = { kind: r.kind };
       if (r.title) show['round_title'] = i18n(r.title);
+      if (r.kind === 'sky_shot' && q.sky) {
+        slots.push({
+          gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
+          kind: 'sky_shot',
+          payload: { prompt: i18n(q.prompt), image: img(q.image), show },
+          evaluation: { people: q.sky.people, answers: q.sky.answers },
+          sourceQuestionId: null,
+        });
+        return;
+      }
       if (SHOW_WL_KINDS.has(r.kind) && q.wl) {
         slots.push({
           gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,

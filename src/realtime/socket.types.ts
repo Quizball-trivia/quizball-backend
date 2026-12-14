@@ -1452,7 +1452,7 @@ export interface ClientToServerEvents {
     ack?: (result:
       /** carry: money-drop only — the amount that survived this question. */
       | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number }
-      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' }
+      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
   'lobby:create': (

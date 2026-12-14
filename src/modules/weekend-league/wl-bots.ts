@@ -10,6 +10,7 @@
  * per-bot accuracy is hash-derived so a bot's skill is stable across games.
  */
 
+import { wlSkyBotAnswer } from './wl-sky-shot.js';
 import { createHash } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
@@ -38,10 +39,17 @@ function weakBotAnswerFraction(userId: string, attemptId: string): number {
   return 0.45 + (h.readUInt16BE(0) / 0xffff) * 0.4;
 }
 
+function botSeed(userId: string, attemptId: string): number {
+  let h = 0;
+  for (const ch of `${userId}:${attemptId}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return h;
+}
+
 function botAnswerFor(
   kind: WlRoundKind,
   evaluation: Record<string, unknown>,
-  correct: boolean
+  correct: boolean,
+  seed = 0
 ): unknown {
   switch (kind) {
     case 'mcq':
@@ -68,6 +76,8 @@ function botAnswerFor(
         ? accepted[0] : 'unknown';
       return { guess: correct ? answer : 'nobody in particular' };
     }
+    case 'sky_shot':
+      return wlSkyBotAnswer(evaluation, correct, seed);
     case 'put_in_order': {
       const order = Array.isArray(evaluation['order'])
         ? (evaluation['order'] as unknown[]).map(String) : [];
@@ -219,7 +229,8 @@ export async function wlBotAnswerTick(tournamentId: string): Promise<number> {
     if (weak && Number.isFinite(windowMs) && now < playable + windowMs * weakBotAnswerFraction(bot.user_id, run.attempt_id)) continue;
     if (Math.random() > 0.7) continue; // spread across ticks
     const correct = botAnswersCorrectly(bot.user_id, run.attempt_id, weak);
-    const answer = botAnswerFor(content.kind, content.evaluation, correct);
+    const answer = botAnswerFor(content.kind, content.evaluation, correct, botSeed(bot.user_id, run.attempt_id));
+    if (answer == null) continue;
     const result = await wlAcceptAnswer({
       tournamentId,
       attemptId: run.attempt_id,

@@ -33,6 +33,7 @@ export const KIND_TO_SOURCE: Record<WlRoundKind, string> = {
   higher_lower: 'high_low',
   mcq: 'mcq_single',
   career_path: 'career_path',
+  sky_shot: 'sky_shot',
   who_am_i: 'clue_chain',
   // Money drop bets on regular MCQs — same bank as the mcq round (the two
   // draws are deduped in-pass so one tournament never repeats a question).
@@ -264,6 +265,9 @@ export function splitSource(kind: WlRoundKind, source: SourceRow, matchupIndex?:
         evaluation: { correct_id: options.find((o) => o['is_correct'] === true)?.['id'] ?? null },
       };
     }
+    case 'sky_shot':
+      // Show packs only: never drawn from the bank.
+      return { payload: { prompt: source.prompt }, evaluation: {} };
   }
 }
 

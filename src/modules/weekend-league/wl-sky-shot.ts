@@ -100,13 +100,14 @@ export function wlSkyAnswerName(evaluation: Record<string, unknown>, index: numb
 export function wlSkyRevealEvaluation(evaluation: Record<string, unknown>, distribution: Record<string, number>): Record<string, unknown> {
   const answers = answersOf(evaluation);
   const row = (i: number, count: number) => ({ id: String(i), name: answers[i]!.n, tier: answers[i]!.t, points: WL_SKY_TIER_POINTS[answers[i]!.t] ?? 0, count });
+  const indexOf = (k: string): number => Number(k.replace(/"/g, ''));
   const found = Object.entries(distribution)
-    .map(([k, count]) => ({ i: Number(JSON.parse(k)), count }))
+    .map(([k, count]) => ({ i: indexOf(k), count }))
     .filter((f) => Number.isInteger(f.i) && answers[f.i])
     .sort((x, y) => y.count - x.count || answers[y.i]!.t - answers[x.i]!.t)
     .slice(0, 5)
     .map((f) => row(f.i, f.count));
-  const foundIds = new Set(Object.keys(distribution).map((k) => String(JSON.parse(k))));
+  const foundIds = new Set(Object.keys(distribution).map((k) => String(indexOf(k))));
   const missed = answers
     .map((a, i) => ({ a, i }))
     .filter(({ i }) => !foundIds.has(String(i)))

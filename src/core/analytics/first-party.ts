@@ -27,6 +27,8 @@ export const FIRST_PARTY_EVENTS: ReadonlySet<string> = new Set([
   'partner_score_delivered', 'partner_score_delivery_failed', 'partner_session_started',
   'purchase_cancelled', 'purchase_modal_opened',
   'quiz_complete', 'quiz_start', 'ranked_queue_join_ignored',
+  'season3_trailer_impression', 'season3_trailer_click', 'season3_trailer_started', 'season3_trailer_progress',
+  'season3_trailer_completed', 'season3_trailer_skip', 'season3_trailer_close', 'season3_trailer_error',
   'signup_click', 'signup_page_view', 'signup_started',
   'socket_connection_failed', 'socket_reconnected', 'store_viewed',
   'account_created', 'wl_checkin_completed', 'wl_entry_completed', 'lobby_invite_copied',

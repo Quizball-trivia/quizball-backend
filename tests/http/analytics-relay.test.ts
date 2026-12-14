@@ -93,6 +93,19 @@ describe('POST /api/v1/e', () => {
     expect(__test.queueLength()).toBe(0);
   });
 
+  it('accepts the trailer funnel and keeps its placement and watch percentage', async () => {
+    const actions = ['impression', 'click', 'started', 'progress', 'completed', 'skip', 'close', 'error'];
+    const events = actions.map(action => event({
+      event: 'season3_trailer_' + action,
+      props: { placement: 'banner', percent: 75 },
+    }));
+    const res = await post({ events: [...events, event({ event: 'season3_trailer_unknown' })] });
+    expect(res.body).toEqual({ accepted: 8, dropped: 1 });
+    expect(__test.peek()[3]).toMatchObject({
+      event: 'season3_trailer_progress', props: { placement: 'banner', percent: 75 },
+    });
+  });
+
   it('accepts allowlisted events and drops the rest', async () => {
     const res = await post(
       {

@@ -51,6 +51,7 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
+import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyRevealEvaluation, wlSkyScore } from './wl-sky-shot.js';
 
 export const WL_MIN_REMAINING_LEAD_MS = 400;
 const REDIS_TTL_SECONDS = 48 * 3600;
@@ -560,6 +561,7 @@ export const wlLiveEngineInternals = {
       SELECT evaluation FROM wl_questions WHERE question_id = ${run.question_id}
     `;
 
+    const revealKind = await this.kindOf(run.question_id);
     await sql.begin(async (tx) => {
       const txSql = tx as unknown as typeof sql;
       const revealed = await txSql`
@@ -577,8 +579,10 @@ export const wlLiveEngineInternals = {
           game_index: run.game_index,
           round_index: run.round_index,
           question_index: run.question_index,
-          kind: await this.kindOf(run.question_id),
-          evaluation: content?.evaluation ?? null,
+          kind: revealKind,
+          evaluation: revealKind === 'sky_shot' && content?.evaluation
+            ? wlSkyRevealEvaluation(content.evaluation as Record<string, unknown>, distribution)
+            : content?.evaluation ?? null,
           answered: persisted.length,
           distribution,
           board,
@@ -751,6 +755,10 @@ export const wlLiveEngineInternals = {
       case 'career_path': {
         const correct = matchesAccepted(answer, evaluation);
         return { correct, points: wlStepPoints(kind, correct, elapsedMs, clueWindowMs) };
+      }
+      case 'sky_shot': {
+        const sky = wlSkyScore(evaluation, answer);
+        return { correct: sky.correct, points: sky.points };
       }
       case 'who_am_i': {
         // The clue index is SERVER-derived from elapsed time (the clue the
@@ -992,8 +1000,8 @@ export async function wlAcceptAnswer(input: {
   userId: string;
   answer: unknown;
 }): Promise<
-  | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string }
-  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' }
+  | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
+  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'locked'; lock_ms?: number }
 > {
   const runKey = `${input.tournamentId}:${input.attemptId}`;
   // Cache only the live shape: window stamps are immutable, and closure is
@@ -1108,6 +1116,11 @@ export async function wlAcceptAnswer(input: {
   const answerOfRecord = content.kind === 'money_drop'
     ? { bets: bets ?? {}, carry: carry ?? 0 }
     : input.answer;
+  const skyIndexOf = (a: unknown): Record<string, unknown> => {
+    if (content.kind !== 'sky_shot' || typeof a !== 'string') return {};
+    const named = wlSkyAnswerName(content.evaluation, Number(a));
+    return named ? { sky: named } : {};
+  };
   // An EMPTY money-drop sheet is a miss that happened to hit the wire: charge
   // the full window, or a modified client could bank a fast tie-break time on
   // rounds it has already written off (honest clients never send one).
@@ -1116,6 +1129,21 @@ export async function wlAcceptAnswer(input: {
     : elapsedMs;
 
   const redis = wlRedis();
+  let skyOfRecord: unknown = null;
+  if (content.kind === 'sky_shot') {
+    // Typed again and again: a wrong answer is never stored, only a short lock; the first right one is the answer.
+    const lockKey = `wl:${input.tournamentId}:a:${input.attemptId}:skylock:${input.userId}`;
+    if (await redis.exists(lockKey)) return { accepted: false, reason: 'locked', lock_ms: WL_SKY_WRONG_LOCK_MS };
+    if (!correct) {
+      const prior = await redis.hGet(answersKey(input.tournamentId, input.attemptId), input.userId);
+      if (!prior) {
+        await redis.set(lockKey, '1', { PX: WL_SKY_WRONG_LOCK_MS });
+        return { accepted: false, reason: 'wrong', lock_ms: WL_SKY_WRONG_LOCK_MS };
+      }
+    } else {
+      skyOfRecord = String(wlSkyScore(content.evaluation, input.answer).index);
+    }
+  }
   const stored = await redis.eval(ACCEPT_SCRIPT, {
     keys: [
       answersKey(input.tournamentId, input.attemptId),
@@ -1123,7 +1151,7 @@ export async function wlAcceptAnswer(input: {
     ],
     arguments: [
       input.userId,
-      JSON.stringify({ answer: answerOfRecord, correct, points, elapsedMs: storedElapsedMs }),
+      JSON.stringify({ answer: content.kind === 'sky_shot' ? skyOfRecord : answerOfRecord, correct, points, elapsedMs: storedElapsedMs }),
       String(deadline),
       String(REDIS_TTL_SECONDS),
     ],
@@ -1144,7 +1172,7 @@ export async function wlAcceptAnswer(input: {
         const c = Number(p.answer?.carry);
         return {
           accepted: true, correct: p.correct, points: p.points, elapsedMs: p.elapsedMs,
-          ...(Number.isFinite(c) ? { carry: c } : {}), ...answerIdOf(p.answer),
+          ...(Number.isFinite(c) ? { carry: c } : {}), ...answerIdOf(p.answer), ...skyIndexOf(p.answer),
         };
       } catch { /* unreadable → closed */ }
     }
@@ -1160,7 +1188,7 @@ export async function wlAcceptAnswer(input: {
       const c = Number(p.answer?.carry);
       return {
         accepted: true, correct: p.correct, points: p.points, elapsedMs: p.elapsedMs,
-        ...(Number.isFinite(c) ? { carry: c } : {}), ...answerIdOf(p.answer),
+        ...(Number.isFinite(c) ? { carry: c } : {}), ...answerIdOf(p.answer), ...skyIndexOf(p.answer),
       };
     }
     return { accepted: false, reason: 'duplicate' };
@@ -1173,7 +1201,9 @@ export async function wlAcceptAnswer(input: {
     : {};
   return carry != null
     ? { accepted: true, correct, points, elapsedMs, carry, ...answerIdOf(answerOfRecord), ...correctId }
-    : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
+    : content.kind === 'sky_shot'
+      ? { accepted: true, correct, points, elapsedMs, ...answerIdOf(skyOfRecord), ...skyIndexOf(skyOfRecord) }
+      : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
 }
 
 /** The option a one-tap answer accepted (the client colours THAT option, even if a retry or second tab tapped

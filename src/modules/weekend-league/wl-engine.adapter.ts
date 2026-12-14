@@ -7,6 +7,7 @@
  * orchestrator only ever talks to this interface.
  */
 
+import { WL_SKY_REVEAL_HOLD_MS } from './wl-sky-shot.js';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import { wlEventsRepo } from './wl-events.repo.js';
@@ -486,7 +487,9 @@ export const wlEngineLive: WlEngine = {
             ? WL_MONEY_DROP_REVEAL_HOLD_MS
             : kind === 'put_in_order'
               ? WL_PUT_IN_ORDER_REVEAL_HOLD_MS
-              : WL_STEP_REVEAL_HOLD_MS;
+              : kind === 'sky_shot'
+                ? WL_SKY_REVEAL_HOLD_MS
+                : WL_STEP_REVEAL_HOLD_MS;
           const cappedKindHoldMs = Math.min(kindHoldMs, wlConfigFrom(t.config).question_time_ms);
           // A round boundary takes the LONGER of the breather and the kind's
           // own hold — put-in-order's comparison must not get cut to the

@@ -266,14 +266,20 @@ export async function grantSeason(season: number, opts: { limit?: number; concur
     const workers = Math.max(1, Math.min(opts.concurrency ?? 1, 8, dbPoolStats().max - 1, Math.max(1, dbPoolStats().limit - 2)));
     // Speed cap: a shared pacer with no catch-up (a stall never turns into a burst); retries take a slot too.
     const slotMs = opts.rate && opts.rate > 0 ? 1000 / opts.rate : 0;
-    let nextSlot = Date.now();
+    // The start time is taken when a worker is actually free to start (re-checked after every sleep), so a delayed event
+    // loop never releases several overdue starts at once.
+    let lastStart = 0;
     const pace = async () => {
       if (slotMs <= 0) return;
-      const now = Date.now();
-      nextSlot = Math.max(nextSlot, now);
-      const wait = nextSlot - now;
-      nextSlot += slotMs;
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      for (;;) {
+        const now = Date.now();
+        const due = lastStart + slotMs;
+        if (now >= due) {
+          lastStart = now;
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, due - now));
+      }
     };
     let failure: unknown = null;
     const code = (e: unknown) => (e as { code?: string })?.code ?? '';

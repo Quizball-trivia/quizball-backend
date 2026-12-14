@@ -10,6 +10,7 @@ describe('usesTransactionPooler (prepared statements only off the :6543 pooler)'
 
   it('falls back to PGPORT when the URL has no port, and fails closed on a bad URL', () => {
     expect(usesTransactionPooler('postgresql://u:p@pooler.example.com/postgres', { PGPORT: '6543' })).toBe(true);
+    expect(usesTransactionPooler('postgresql://u:p@pooler.example.com/postgres', { PGPORT: '6543abc' })).toBe(true);
     expect(usesTransactionPooler('postgresql://u:p@pooler.example.com/postgres', {})).toBe(false);
     expect(usesTransactionPooler('not a url', {})).toBe(true);
   });

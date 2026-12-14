@@ -24,8 +24,9 @@ const admission = new DbAdmissionController(
  */
 export function usesTransactionPooler(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
   try {
+    // As postgres.js resolves it: the URL's port, else parseInt(PGPORT) ("6543abc" connects to 6543).
     const port = new URL(url).port || env.PGPORT || '';
-    return Number(port) === 6543;
+    return Number.parseInt(port, 10) === 6543;
   } catch {
     return true;
   }

@@ -51,6 +51,7 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
+import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyRevealEvaluation, wlSkyScore } from './wl-sky-shot.js';
 
 export const WL_MIN_REMAINING_LEAD_MS = 400;
 const REDIS_TTL_SECONDS = 48 * 3600;
@@ -560,6 +561,7 @@ export const wlLiveEngineInternals = {
       SELECT evaluation FROM wl_questions WHERE question_id = ${run.question_id}
     `;
 
+    const revealKind = await this.kindOf(run.question_id);
     await sql.begin(async (tx) => {
       const txSql = tx as unknown as typeof sql;
       const revealed = await txSql`
@@ -577,8 +579,10 @@ export const wlLiveEngineInternals = {
           game_index: run.game_index,
           round_index: run.round_index,
           question_index: run.question_index,
-          kind: await this.kindOf(run.question_id),
-          evaluation: content?.evaluation ?? null,
+          kind: revealKind,
+          evaluation: revealKind === 'sky_shot' && content?.evaluation
+            ? wlSkyRevealEvaluation(content.evaluation as Record<string, unknown>, distribution)
+            : content?.evaluation ?? null,
           answered: persisted.length,
           distribution,
           board,
@@ -751,6 +755,10 @@ export const wlLiveEngineInternals = {
       case 'career_path': {
         const correct = matchesAccepted(answer, evaluation);
         return { correct, points: wlStepPoints(kind, correct, elapsedMs, clueWindowMs) };
+      }
+      case 'sky_shot': {
+        const sky = wlSkyScore(evaluation, answer);
+        return { correct: sky.correct, points: sky.points };
       }
       case 'who_am_i': {
         // The clue index is SERVER-derived from elapsed time (the clue the
@@ -992,8 +1000,8 @@ export async function wlAcceptAnswer(input: {
   userId: string;
   answer: unknown;
 }): Promise<
-  | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string }
-  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' }
+  | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
+  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'locked'; lock_ms?: number }
 > {
   const runKey = `${input.tournamentId}:${input.attemptId}`;
   // Cache only the live shape: window stamps are immutable, and closure is
@@ -1090,6 +1098,9 @@ export async function wlAcceptAnswer(input: {
   if (!content) return { accepted: false, reason: 'unknown_attempt' };
 
   const elapsedMs = Math.max(0, redisNow - playable);
+  if (content.kind === 'sky_shot') {
+    return acceptSkyShot(input, content.evaluation, elapsedMs, deadline);
+  }
   // Money drop is stateful across the round: the budget entering this question
   // is server-derived from the prior frozen answer, never client-claimed.
   const moneyDrop = content.kind === 'money_drop'
@@ -1176,6 +1187,85 @@ export async function wlAcceptAnswer(input: {
     : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
 }
 
+/**
+ * Sky Shot admission, atomic: closure, deadline, an answer already stored, the wrong-answer lock and the lock itself
+ * are all decided in one script, so a wrong guess and a right one racing each other can never disagree.
+ * KEYS: [answersKey, closedKey, lockKey, lastWrongKey]; ARGV: [userId, packed ('' = wrong), deadlineMs, ttl, lockMs, guessKey]
+ * Returns {1} stored | {0} already answered | {-1} closed | {-2, pttl} locked | {-3, lockMs} wrong (0: the same wrong
+ * guess resent — no new lock, so a retried send never doubles the penalty).
+ */
+export const SKY_ADMIT_SCRIPT = `
+  if redis.call('EXISTS', KEYS[2]) == 1 then return {-1} end
+  local t = redis.call('TIME')
+  local nowMs = t[1] * 1000 + math.floor(t[2] / 1000)
+  if nowMs >= tonumber(ARGV[3]) then return {-1} end
+  if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then return {0} end
+  local pttl = redis.call('PTTL', KEYS[3])
+  if pttl > 0 then return {-2, pttl} end
+  if ARGV[2] == '' then
+    if redis.call('GET', KEYS[4]) == ARGV[6] then return {-3, 0} end
+    redis.call('SET', KEYS[3], '1', 'PX', tonumber(ARGV[5]))
+    redis.call('SET', KEYS[4], ARGV[6], 'EX', tonumber(ARGV[4]))
+    return {-3, tonumber(ARGV[5])}
+  end
+  redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])
+  redis.call('EXPIRE', KEYS[1], ARGV[4])
+  return {1}
+`;
+
+type AcceptResult = Awaited<ReturnType<typeof wlAcceptAnswer>>;
+
+async function acceptSkyShot(
+  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown },
+  evaluation: Record<string, unknown>,
+  elapsedMs: number,
+  deadline: number,
+): Promise<AcceptResult> {
+  const redis = wlRedis();
+  const aKey = answersKey(input.tournamentId, input.attemptId);
+  const lockKey = `wl:${input.tournamentId}:a:${input.attemptId}:skylock:${input.userId}`;
+  const lastKey = `wl:${input.tournamentId}:a:${input.attemptId}:skylast:${input.userId}`;
+  const priorResult = (packed: string | null | undefined): AcceptResult | null => {
+    if (!packed) return null;
+    try {
+      const p = JSON.parse(packed) as { correct: boolean; points: number; elapsedMs: number; answer?: unknown };
+      return { accepted: true, correct: p.correct, points: p.points, elapsedMs: p.elapsedMs, ...answerIdOf(p.answer), ...skyNameOf(evaluation, p.answer) };
+    } catch {
+      return null;
+    }
+  };
+  // Cheap reads first: an answered or locked player costs no matching.
+  const [held, pttl] = await Promise.all([redis.hGet(aKey, input.userId), redis.pTTL(lockKey)]);
+  const already = priorResult(held);
+  if (already) return already;
+  if (pttl > 0) return { accepted: false, reason: 'locked', lock_ms: pttl };
+
+  const typed = typeof input.answer === 'string' ? input.answer : '';
+  const sky = wlSkyScore(evaluation, typed);
+  const packed = sky.correct && sky.index != null
+    ? JSON.stringify({ answer: String(sky.index), correct: true, points: sky.points, elapsedMs })
+    : '';
+  const out = await redis.eval(SKY_ADMIT_SCRIPT, {
+    keys: [aKey, closedKey(input.tournamentId, input.attemptId), lockKey, lastKey],
+    arguments: [input.userId, packed, String(deadline), String(REDIS_TTL_SECONDS), String(WL_SKY_WRONG_LOCK_MS), wlSkyGuessKey(typed) || '-'],
+  }) as number[];
+  const code = Number(out[0]);
+  if (code === 1) return priorResult(packed)!;
+  if (code === 0 || code === -1) {
+    const stored = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
+    if (stored) return stored;
+    return { accepted: false, reason: code === 0 ? 'duplicate' : 'closed' };
+  }
+  if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
+  return { accepted: false, reason: 'wrong', lock_ms: Number(out[1]) || 0 };
+}
+
+function skyNameOf(evaluation: Record<string, unknown>, answer: unknown): Record<string, unknown> {
+  if (typeof answer !== 'string') return {};
+  const named = wlSkyAnswerName(evaluation, Number(answer));
+  return named ? { sky: named } : {};
+}
+
 /** The option a one-tap answer accepted (the client colours THAT option, even if a retry or second tab tapped
  *  another); the player's own answer, so nothing is revealed. */
 function answerIdOf(answer: unknown): { answer_id?: string } {
@@ -1190,7 +1280,7 @@ export interface WlSubscribeSnapshot {
   /** Dispatch-shaped payload for the in-flight question (players only). */
   attempt: Record<string, unknown> | null;
   /** The caller's already-accepted answer on that attempt, if any. */
-  your_answer: { correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string } | null;
+  your_answer: { correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; sky?: unknown } | null;
   /** money_drop in-flight attempt only: the budget the caller carries INTO it
       (server-derived) — a reload mid-round must not reset the client chain. */
   money_budget?: number;
@@ -1308,6 +1398,7 @@ export async function wlSubscribeSnapshot(
             elapsedMs: Number(p.elapsedMs) || 0,
             ...(Number.isFinite(storedCarry) ? { carry: storedCarry } : {}),
             ...answerIdOf((p as { answer?: unknown }).answer),
+            ...(content.kind === 'sky_shot' ? skyNameOf(content.evaluation as Record<string, unknown>, (p as { answer?: unknown }).answer) : {}),
           };
           inFlightPoints = yourAnswer.points;
         } catch {

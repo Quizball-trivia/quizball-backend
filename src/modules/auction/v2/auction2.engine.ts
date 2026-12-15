@@ -81,6 +81,7 @@ export interface CreateAuction2MatchInput {
   }[];
   /** Profiles for the seats no human fills (see the legacy engine for the roster-bot contract). */
   bots?: readonly {
+    ballId?: string;
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
@@ -137,6 +138,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
+      ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,
       rp: input.bots?.[index]?.rp ?? null,

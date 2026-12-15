@@ -1,3 +1,4 @@
+import { dressAuctionBots } from './auction-card-balls.js';
 import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
@@ -368,13 +369,16 @@ export async function startAuctionMatchForHumans(
   try {
     // Resolve each human's real avatar so opponents render their actual avatar
     // (best-effort: a failed lookup just leaves it null → client falls back).
-    const humanPlayers = await resolveHumanAvatars(input.humanPlayers);
+    const [humanPlayers, dressedBots] = await Promise.all([
+      resolveHumanAvatars(input.humanPlayers),
+      dressAuctionBots(bots, Boolean(options.anonymousBots)),
+    ]);
     const initial = createInitialAuctionMatch({
       matchId,
       humanUserId: primary.userId,
       humanDisplayName: primary.displayName,
       humanPlayers,
-      bots,
+      bots: dressedBots,
       // Formation is chosen by the SERVER (random, same for all seats) — ignore any
       // client-supplied formation so every player in the match gets the same one.
       formation: undefined,

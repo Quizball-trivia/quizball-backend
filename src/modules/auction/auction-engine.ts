@@ -59,6 +59,7 @@ export interface CreateInitialAuctionMatchInput {
   // lands in that bot's public history) and its `botProfile` (bidding
   // personality). Ephemeral bots leave both unset and keep `userId: null`.
   bots?: readonly {
+    ballId?: string;
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
@@ -116,6 +117,7 @@ export function createInitialAuctionMatch(input: CreateInitialAuctionMatchInput)
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
+      ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,
       rp: input.bots?.[index]?.rp ?? null,

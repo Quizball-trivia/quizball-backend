@@ -5,7 +5,8 @@ UPDATE harness.agents SET status = 'paused' WHERE slug IN ('investor-outreach', 
 DO $$
 BEGIN
   IF to_regclass('harness.investors') IS NOT NULL THEN
-    LOCK TABLE harness.investors, harness.outreach_messages IN EXCLUSIVE MODE;
+    -- Same order as harness.outreach_done (messages, then investors): never a deadlock with a send being recorded.
+    LOCK TABLE harness.outreach_messages, harness.investors IN EXCLUSIVE MODE;
   END IF;
   -- Kept whole (replaced on each rollback: the live tables already hold everything kept before, restored on apply).
   IF to_regclass('harness.investors') IS NOT NULL THEN

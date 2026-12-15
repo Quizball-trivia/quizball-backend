@@ -5,7 +5,7 @@ const { outreachSettingsSchema, setInvestorBodySchema, blockers } = await import
 
 const ready = {
   enabled: true, dailyNew: 15, followUpDays: 5, maxFollowUps: 2, forms: true,
-  raise: 'Pre-seed', revenue: 'Ads', deckUrl: 'https://deck.example/q', founder: '',
+  raise: 'Pre-seed', revenue: 'Ads', deckUrl: 'https://deck.example/q', founder: '', highlights: '',
   factsUpdatedAt: new Date(), hasFacts: true,
   gmail: { connected: true, address: 'owner@example.com', checkedAt: null, error: null },
 };
@@ -13,6 +13,7 @@ const ready = {
 describe('investor outreach settings', () => {
   it('takes a partial change and refuses unknown fields', () => {
     expect(outreachSettingsSchema.parse({ enabled: false })).toEqual({ enabled: false });
+    expect(outreachSettingsSchema.parse({ highlights: ' 1,000 players ' })).toEqual({ highlights: '1,000 players' });
     expect(outreachSettingsSchema.safeParse({ sendAll: true }).success).toBe(false);
   });
   it('caps the daily limit and the follow-ups', () => {

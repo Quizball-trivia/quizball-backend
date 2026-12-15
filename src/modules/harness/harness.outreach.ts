@@ -19,6 +19,7 @@ const SETTINGS_KEYS = [
   'investors.revenue',
   'investors.deck_url',
   'investors.founder',
+  'investors.highlights',
 ] as const;
 
 export const outreachSettingsSchema = z
@@ -32,6 +33,7 @@ export const outreachSettingsSchema = z
     revenue: z.string().trim().min(3).max(1500),
     deckUrl: z.union([z.literal(''), z.string().trim().url().max(500).refine((u) => u.startsWith('https://'), 'The deck link must start with https://')]),
     founder: z.string().trim().max(3000),
+    highlights: z.string().trim().max(3000),
   })
   .partial()
   .strict();
@@ -57,6 +59,7 @@ const FIELD: Record<keyof Required<OutreachSettings>, (typeof SETTINGS_KEYS)[num
   revenue: 'investors.revenue',
   deckUrl: 'investors.deck_url',
   founder: 'investors.founder',
+  highlights: 'investors.highlights',
 };
 
 const tbilisiDay = (at: Date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(at);
@@ -80,6 +83,7 @@ async function settings() {
     revenue: str('investors.revenue'),
     deckUrl: str('investors.deck_url'),
     founder: str('investors.founder'),
+    highlights: str('investors.highlights'),
     factsUpdatedAt: rows.find((r) => r.key === 'investors.facts')?.updated_at ?? null,
     hasFacts: !!facts && typeof facts === 'object' && Object.keys(facts).length > 0,
     gmail: { connected: gmail?.connected === true, address: gmail?.address ?? null, checkedAt: gmail?.checkedAt ?? null, error: gmail?.error ?? null },

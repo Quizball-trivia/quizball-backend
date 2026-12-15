@@ -237,6 +237,8 @@ INSERT INTO harness.policies (key, value) VALUES
   -- What a form may ask that is not in the company description (founder name, phone, LinkedIn, legal entity, country
   -- of incorporation, ...). Empty = forms wait. A form that needs anything not written here is not submitted.
   ('investors.founder', to_jsonb(''::text)),
+  -- The numbers in the deck, word for word: emails quote these first so they never contradict the deck.
+  ('investors.highlights', to_jsonb('From the deck (December 2026): 110,472 accounts and played guest profiles as of December 15, 2026 (35,374 Quizball accounts, 70,000 unlinked guest profiles with recorded play, 5,098 FreeCroco partner accounts), up from 67,612 on November 25, 2026. Launched in June 2026. In the week of December 8-14, 8,027 registered members played at least one match, 8.3 matches each on average, about three times the 2,561 in the week of November 16-22 on the same measure. As of November 25: 60% of new registrations played at least one match; day 7 match retention was 5%. GEL 33,000 in customer receipts (Betsson Sport GEL 27,000, Crocobet GEL 6,000) as of November 25, 2026. GEL 200,000 in grants through the Plug and Play accelerator program. Nine languages.'::text)),
   -- The numbers an email may quote, refreshed daily by the backend from HQ analytics.
   ('investors.facts', '{}'::jsonb)
 ON CONFLICT (key) DO NOTHING;

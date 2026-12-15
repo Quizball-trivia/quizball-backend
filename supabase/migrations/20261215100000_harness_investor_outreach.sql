@@ -217,8 +217,8 @@ BEGIN
          first_contacted_at = coalesce(first_contacted_at, now()),
          last_contacted_at = now(),
          follow_ups = follow_ups + CASE WHEN m.kind = 'follow_up' THEN 1 ELSE 0 END,
-         -- A form gets no follow-up: there is no thread to write in.
-         next_follow_up_at = CASE WHEN m.channel = 'email' THEN now() + make_interval(days => gap) ELSE NULL END,
+         -- A form gets no follow-up: there is no thread to write in. Nor does anyone an owner stopped meanwhile.
+         next_follow_up_at = CASE WHEN m.channel = 'email' AND status IN ('new', 'contacted') THEN now() + make_interval(days => gap) ELSE NULL END,
          updated_at = now()
    WHERE id = m.investor_id;
 END;

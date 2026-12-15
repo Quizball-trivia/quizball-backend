@@ -1,7 +1,12 @@
 -- Rolls back investor outreach. The sent emails stay in the owner's Gmail; the record of who was contacted here is
 -- kept in harness.investors_kept / harness.outreach_messages_kept so nobody is written to twice if it comes back.
+-- Stopped first, and the tables locked against writes until the end: nothing written after the copy is lost.
+UPDATE harness.agents SET status = 'paused' WHERE slug IN ('investor-outreach', 'investor-reply-reader');
 DO $$
 BEGIN
+  IF to_regclass('harness.investors') IS NOT NULL THEN
+    LOCK TABLE harness.investors, harness.outreach_messages IN EXCLUSIVE MODE;
+  END IF;
   -- Kept whole (replaced on each rollback: the live tables already hold everything kept before, restored on apply).
   IF to_regclass('harness.investors') IS NOT NULL THEN
     DROP TABLE IF EXISTS harness.investors_kept;
@@ -28,5 +33,4 @@ DROP FUNCTION IF EXISTS harness.outreach_firsts_on(date);
 DROP TABLE IF EXISTS harness.outreach_messages;
 DROP TABLE IF EXISTS harness.investors;
 DELETE FROM harness.policies WHERE key LIKE 'investors.%';
-UPDATE harness.agents SET status = 'paused' WHERE slug IN ('investor-outreach', 'investor-reply-reader');
 NOTIFY pgrst, 'reload schema';

@@ -238,7 +238,7 @@ INSERT INTO harness.policies (key, value) VALUES
   ('investors.raise', to_jsonb('Raising a US$500K pre-seed round. Use of funds: user acquisition and localization for Türkiye, better onboarding and repeat play, and more sales of branded games to sports partners.'::text)),
   ('investors.revenue', to_jsonb('Paying today: sports partners license QuizBall games and branded experiences. Customer receipts to date: GEL 33,000 (Betsson Sport GEL 27,000, including a six-month licence for Online Table Derby; Crocobet GEL 6,000), as of 25 November 2026, excluding grants. The consumer game is free to play; consumer revenue is being introduced: ads, a subscription (QuizBall Club) and an in-game store.'::text)),
   -- Empty = nothing is sent yet: every email links the deck.
-  ('investors.deck_url', to_jsonb(''::text)),
+  ('investors.deck_url', to_jsonb('https://deck.quizball.io/quizball-investor-deck.pdf'::text)),
   -- What a form may ask that is not in the company description (founder name, phone, LinkedIn, legal entity, country
   -- of incorporation, ...). Empty = forms wait. A form that needs anything not written here is not submitted.
   ('investors.founder', to_jsonb(''::text)),

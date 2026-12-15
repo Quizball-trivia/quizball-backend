@@ -108,11 +108,15 @@ export const harnessRepo = {
     return sql<Array<{ id: string; type: string; level: string; message: string; item_id: string | null; created_at: Date; category_id: string | null; prompt: string | null }>>`
       SELECT e.id, e.type, e.level, e.message, e.item_id, e.created_at, i.category_id, left(i.payload #>> '{prompt,en}', 140) AS prompt
         FROM harness.events e LEFT JOIN harness.items i ON i.id = e.item_id
+       -- Investor outreach names investors and their answers: founders only, never in the general feed.
+       WHERE e.type <> 'outreach'
        ORDER BY e.id DESC LIMIT ${limit}`;
   },
 
   async policies() {
-    return sql<Array<{ key: string; value: unknown; note: string; updated_at: Date }>>`SELECT key, value, note, updated_at FROM harness.policies ORDER BY key`;
+    // Investor outreach settings (founder contact details, the owner's mailbox state) are founders-only: they are read
+    // through /admin/harness/outreach, never in this overview every admin sees.
+    return sql<Array<{ key: string; value: unknown; note: string; updated_at: Date }>>`SELECT key, value, note, updated_at FROM harness.policies WHERE key NOT LIKE 'investors.%' ORDER BY key`;
   },
 
   async setPolicy(key: string, value: unknown): Promise<boolean> {

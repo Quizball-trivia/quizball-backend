@@ -10,8 +10,9 @@ import { gamesHub } from './harness.games.js';
 // Reports (table harness.reports): written work by a desk agent for a
 // department. The backend gathers the numbers the agent needs and queues a
 // job (kind report); the harness worker writes; a person reads it in HQ.
-// An agent never sends anything outside the company: a report is a draft or
-// a list for a person to act on.
+// A report agent never sends anything outside the company: a report is a draft
+// or a list for a person to act on. (Investor outreach, harness.outreach.ts, is
+// the one exception, by owner decision.)
 
 type Db = typeof sql;
 
@@ -384,6 +385,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.js')).dayBuilder.runDue().catch((err: unknown) => logger.warn({ err }, 'Day Builder round not started'));
     // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
+    // The numbers investor emails may quote, once a day.
+    await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
     // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
     const { feedbackInbox } = await import('./harness.feedback.js');
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.

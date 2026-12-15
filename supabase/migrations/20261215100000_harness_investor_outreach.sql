@@ -84,12 +84,17 @@ BEGIN
     INSERT INTO harness.investors SELECT * FROM harness.investors_kept ON CONFLICT DO NOTHING;
   END IF;
   IF to_regclass('harness.outreach_messages_kept') IS NOT NULL THEN
-    INSERT INTO harness.outreach_messages (id, investor_id, direction, channel, kind, status, to_address, subject, body, gmail_message_id, gmail_thread_id, error, job_id, read_at, created_at, sent_at)
-    SELECT k.id, k.investor_id, k.direction, k.channel, k.kind, k.status, k.to_address, k.subject, k.body, k.gmail_message_id, k.gmail_thread_id, k.error, k.job_id,
-           CASE WHEN k.direction = 'in' THEN now() END, k.created_at, k.sent_at
-      FROM harness.outreach_messages_kept k
-     WHERE EXISTS (SELECT 1 FROM harness.investors i WHERE i.id = k.investor_id)
-    ON CONFLICT DO NOTHING;
+    -- An answer that was not read yet stays unread (it is sorted again); an archive from before read_at existed
+    -- counts its answers as read.
+    EXECUTE format($q$
+      INSERT INTO harness.outreach_messages (id, investor_id, direction, channel, kind, status, to_address, subject, body, gmail_message_id, gmail_thread_id, error, job_id, read_at, created_at, sent_at)
+      SELECT k.id, k.investor_id, k.direction, k.channel, k.kind, k.status, k.to_address, k.subject, k.body, k.gmail_message_id, k.gmail_thread_id, k.error, k.job_id,
+             %s, k.created_at, k.sent_at
+        FROM harness.outreach_messages_kept k
+       WHERE EXISTS (SELECT 1 FROM harness.investors i WHERE i.id = k.investor_id)
+      ON CONFLICT DO NOTHING$q$,
+      CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'harness' AND table_name = 'outreach_messages_kept' AND column_name = 'read_at')
+           THEN 'k.read_at' ELSE 'CASE WHEN k.direction = ''in'' THEN now() END' END);
   END IF;
 END $$;
 

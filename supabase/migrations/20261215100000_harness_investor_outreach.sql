@@ -65,14 +65,33 @@ CREATE TABLE harness.outreach_messages (
   gmail_thread_id   text,
   error             text,
   job_id            uuid,
+  -- An answer (direction 'in') the Reply Reader has sorted. NULL = still to be read: every unread answer is read.
+  read_at           timestamptz,
   created_at        timestamptz NOT NULL DEFAULT now(),
   sent_at           timestamptz
 );
+CREATE INDEX harness_outreach_unread ON harness.outreach_messages (investor_id) WHERE direction = 'in' AND read_at IS NULL;
 ALTER TABLE harness.outreach_messages ENABLE ROW LEVEL SECURITY;
 CREATE INDEX harness_outreach_messages_investor ON harness.outreach_messages (investor_id, created_at);
 CREATE INDEX harness_outreach_messages_day ON harness.outreach_messages (created_at) WHERE direction = 'out' AND kind = 'first';
 -- One message on its way to an investor at a time.
 CREATE UNIQUE INDEX harness_outreach_one_sending ON harness.outreach_messages (investor_id) WHERE status = 'sending';
+
+-- Rolled back and applied again: who was already contacted comes back first (nobody is written to twice).
+DO $$
+BEGIN
+  IF to_regclass('harness.investors_kept') IS NOT NULL THEN
+    INSERT INTO harness.investors SELECT * FROM harness.investors_kept ON CONFLICT DO NOTHING;
+  END IF;
+  IF to_regclass('harness.outreach_messages_kept') IS NOT NULL THEN
+    INSERT INTO harness.outreach_messages (id, investor_id, direction, channel, kind, status, to_address, subject, body, gmail_message_id, gmail_thread_id, error, job_id, read_at, created_at, sent_at)
+    SELECT k.id, k.investor_id, k.direction, k.channel, k.kind, k.status, k.to_address, k.subject, k.body, k.gmail_message_id, k.gmail_thread_id, k.error, k.job_id,
+           CASE WHEN k.direction = 'in' THEN now() END, k.created_at, k.sent_at
+      FROM harness.outreach_messages_kept k
+     WHERE EXISTS (SELECT 1 FROM harness.investors i WHERE i.id = k.investor_id)
+    ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
 
 -- Jobs can now be about an investor.
 ALTER TABLE harness.jobs ADD COLUMN investor_id uuid REFERENCES harness.investors(id) ON DELETE CASCADE;
@@ -211,8 +230,8 @@ INSERT INTO harness.policies (key, value) VALUES
   ('investors.outreach.follow_up_days', '5'::jsonb),
   ('investors.outreach.max_follow_ups', '2'::jsonb),
   ('investors.outreach.forms', 'true'::jsonb),
-  ('investors.raise', to_jsonb('Pre-seed round of about $500k.'::text)),
-  ('investors.revenue', to_jsonb('Four revenue lines: B2B partner deals (operators such as Betsson.sport run QuizBall games for their own players), ads in the game, a subscription (QuizBall Club), and an in-game store (coins, tickets and cosmetics).'::text)),
+  ('investors.raise', to_jsonb('Raising a US$500K pre-seed round. Use of funds: user acquisition and localization for Türkiye, better onboarding and repeat play, and more sales of branded games to sports partners.'::text)),
+  ('investors.revenue', to_jsonb('Paying today: sports partners license QuizBall games and branded experiences. Customer receipts to date: GEL 33,000 (Betsson Sport GEL 27,000, including a six-month licence for Online Table Derby; Crocobet GEL 6,000), as of 25 November 2026, excluding grants. The consumer game is free to play; consumer revenue is being introduced: ads, a subscription (QuizBall Club) and an in-game store.'::text)),
   -- Empty = nothing is sent yet: every email links the deck.
   ('investors.deck_url', to_jsonb(''::text)),
   -- What a form may ask that is not in the company description (founder name, phone, LinkedIn, legal entity, country

@@ -178,16 +178,19 @@ export const outreach = {
     return row;
   },
 
-  /** The numbers an email may quote, from HQ analytics. Once a day, by the reports loop. */
+  /** The numbers an email may quote, from HQ analytics. Once a day, by the reports loop: only a snapshot made today
+   * counts as today's (a retained one from yesterday is not stored as fresh, so the next round tries again). */
   async refreshFacts(now: Date = new Date()): Promise<boolean> {
-    const [row] = await sql<Array<{ updated_at: Date; empty: boolean }>>`
-      SELECT updated_at, value = '{}'::jsonb AS empty FROM harness.policies WHERE key = 'investors.facts'`;
-    if (row && !row.empty && tbilisiDay(row.updated_at) === tbilisiDay(now)) return false;
+    const today = tbilisiDay(now);
+    const [row] = await sql<Array<{ as_of: string | null }>>`SELECT value->>'asOf' AS as_of FROM harness.policies WHERE key = 'investors.facts'`;
+    if (row?.as_of === today) return false;
     const a = await hqAnalyticsService.analytics(90);
+    const madeOn = tbilisiDay(new Date(a.generatedAt));
+    if (madeOn !== today) return false;
     const facts = {
-      asOf: tbilisiDay(now),
+      asOf: madeOn,
       ...traction(a),
-      last30DaysAgainstThe30Before: windows(a.series, 30, tbilisiDay(now)),
+      last30DaysAgainstThe30Before: windows(a.series, 30, today),
     };
     await sql`INSERT INTO harness.policies (key, value, updated_at) VALUES ('investors.facts', ${sql.json(facts as never)}, now())
               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;

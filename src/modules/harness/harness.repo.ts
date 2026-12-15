@@ -112,7 +112,9 @@ export const harnessRepo = {
   },
 
   async policies() {
-    return sql<Array<{ key: string; value: unknown; note: string; updated_at: Date }>>`SELECT key, value, note, updated_at FROM harness.policies ORDER BY key`;
+    // Investor outreach settings (founder contact details, the owner's mailbox state) are founders-only: they are read
+    // through /admin/harness/outreach, never in this overview every admin sees.
+    return sql<Array<{ key: string; value: unknown; note: string; updated_at: Date }>>`SELECT key, value, note, updated_at FROM harness.policies WHERE key NOT LIKE 'investors.%' ORDER BY key`;
   },
 
   async setPolicy(key: string, value: unknown): Promise<boolean> {

@@ -2,11 +2,14 @@
 -- kept in harness.investors_kept / harness.outreach_messages_kept so nobody is written to twice if it comes back.
 DO $$
 BEGIN
-  IF to_regclass('harness.investors') IS NOT NULL AND to_regclass('harness.investors_kept') IS NULL THEN
+  -- Kept whole (replaced on each rollback: the live tables already hold everything kept before, restored on apply).
+  IF to_regclass('harness.investors') IS NOT NULL THEN
+    DROP TABLE IF EXISTS harness.investors_kept;
     CREATE TABLE harness.investors_kept AS SELECT * FROM harness.investors;
     ALTER TABLE harness.investors_kept ENABLE ROW LEVEL SECURITY;
   END IF;
-  IF to_regclass('harness.outreach_messages') IS NOT NULL AND to_regclass('harness.outreach_messages_kept') IS NULL THEN
+  IF to_regclass('harness.outreach_messages') IS NOT NULL THEN
+    DROP TABLE IF EXISTS harness.outreach_messages_kept;
     CREATE TABLE harness.outreach_messages_kept AS SELECT * FROM harness.outreach_messages;
     ALTER TABLE harness.outreach_messages_kept ENABLE ROW LEVEL SECURITY;
   END IF;

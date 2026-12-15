@@ -1147,10 +1147,13 @@ export const usersService = {
       rows.map((row) => row.id)
     );
 
+    const { portraitBalls } = await import('../badges/badges.flair.js');
+    const balls = await portraitBalls(rows.map((row) => row.id));
     return rows.map((row) => ({
       id: row.id,
       nickname: row.nickname,
       avatarUrl: row.avatar_url,
+      ballId: balls.get(row.id),
       avatarCustomization: parseStoredAvatarCustomization(row.avatar_customization),
       level: progressionService.getProgression(row.total_xp).level,
       // Always false here — searchByNickname already filters deleted/pending rows.

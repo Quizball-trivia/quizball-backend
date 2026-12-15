@@ -113,6 +113,7 @@ export interface AuctionPlayer {
    * Real user's layered avatar (passed through to the client as-is for opponent
    * rendering). Null for bots — the client generates a random avatar for those.
    */
+  ballId?: string;
   avatarCustomization?: unknown | null;
   /**
    * Ranked identity for the showdown/lineup cards: humans get their real

@@ -61,6 +61,7 @@ export interface PublicAuction2Seat {
   userId: string | null;
   displayName: string;
   avatarUrl: string | null;
+  ballId?: string;
   avatarCustomization: unknown | null;
   tier: string | null;
   rp: number | null;
@@ -215,6 +216,7 @@ function toPublicSeat(
     displayName: seat.displayName,
     avatarUrl: seat.avatarUrl ?? null,
     avatarCustomization: seat.avatarCustomization ?? null,
+    ballId: seat.ballId,
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
     budget: seat.budget,

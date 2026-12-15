@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
+import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { BADGE_BY_KEY, CLASSIC_IDS, badgesVisible, eventKindOf, type BadgeFamily } from './badges.definitions.js';
 import { isUuid } from './badges.repo.js';
@@ -32,6 +33,8 @@ export interface Flair {
   pins: BadgeSummary[];
   /** The equipped home stadium's itemId, only while owned and items are on; absent = the free default. */
   stadium?: string | null;
+  /** Equipped and owned ball. Omitted for the free Classic ball. */
+  ball?: string;
 }
 
 export const EMPTY_FLAIR: Flair = { frame: null, title: null, pins: [] };
@@ -85,6 +88,7 @@ interface LoadoutRow {
   frame_item: string | null;
   frame_stamp_ref: string | null;
   stadium_item: string | null;
+  ball_item: string | null;
 }
 
 interface RecordRow {
@@ -182,8 +186,15 @@ export const profileFlairService = {
       SELECT u.id, u.is_ai, u.avatar_customization->>'frame' AS frame,
              NOT (u.is_guest OR u.partner_slug IS NOT NULL OR u.role = 'partner_staff' OR u.is_banned
                   OR u.is_deleted OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL) AS eligible,
-             l.title_id, l.title_ref, l.pinned_badges, l.frame_item, l.frame_stamp_ref, l.stadium_item
+             l.title_id, l.title_ref, l.pinned_badges, l.frame_item, l.frame_stamp_ref, l.stadium_item,
+             CASE WHEN g.ball IS NOT NULL AND g.ball <> 'classic' AND EXISTS (
+               SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+               WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
+                 AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'ball'
+                 AND p.metadata->>'itemId' = g.ball
+             ) THEN g.ball END AS ball_item
       FROM users u LEFT JOIN user_profile_loadouts l ON l.user_id = u.id
+      LEFT JOIN user_game_loadouts g ON ${itemsOn} AND g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
       WHERE u.id = ANY(${ids}::uuid[])`;
 
     const want = { grant: [] as Array<[string, string]>, event: [] as Array<[string, string]>, legacy: [] as Array<[string, string]>, wl: [] as Array<[string, string]>, own: [] as Array<[string, string]>, stadium: [] as Array<[string, string]> };
@@ -268,7 +279,7 @@ export const profileFlairService = {
         }
       }
       const stadium = l.stadium_item && byKey.has(`${l.id}|stadium|${l.stadium_item}`) ? l.stadium_item : null;
-      out.set(l.id, stadium ? { frame, title, pins, stadium } : { frame, title, pins });
+      out.set(l.id, { frame, title, pins, ...(stadium && { stadium }), ...(itemsOn && l.ball_item && { ball: l.ball_item }) });
     }
     return out;
   },
@@ -334,6 +345,13 @@ export async function withFlair<T extends { userId: string }>(rows: T[]): Promis
     logger.warn({ err: error }, 'Board flair not loaded');
     return rows;
   }
+}
+
+// Compact surfaces only need the ball, never the rest of the player's loadout.
+export async function portraitBalls(ids: string[]): Promise<Map<string, string>> {
+  if (!isSeason3ItemsEnabled() || !ids.length) return new Map();
+  const rows = await withFlair(ids.map((userId) => ({ userId })));
+  return new Map(rows.flatMap(({ userId, flair }) => flair?.ball ? [[userId, flair.ball] as const] : []));
 }
 
 /** One player's flair for a "/me" row (null when switched off or on an error). */

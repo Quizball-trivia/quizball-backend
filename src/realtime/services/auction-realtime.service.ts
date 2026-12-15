@@ -1,3 +1,4 @@
+import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { guestNameCandidates } from '../../modules/guest/guest-identity.js';
@@ -104,6 +105,7 @@ export interface AuctionStartAiMatchOptions {
 }
 
 export interface AuctionMatchHumanPlayer {
+  ballId?: string;
   userId: string;
   displayName: string;
   avatarCustomization?: unknown | null;
@@ -542,6 +544,7 @@ export async function generateAuctionBotProfiles(
 export async function resolveHumanAvatars(
   players: readonly AuctionMatchHumanPlayer[]
 ): Promise<AuctionMatchHumanPlayer[]> {
+  const balls = portraitBalls(players.filter((player) => !player.isGuest).map((player) => player.userId));
   return Promise.all(
     players.map(async (player) => {
       let resolved = player;
@@ -566,7 +569,7 @@ export async function resolveHumanAvatars(
       } catch (error) {
         logger.warn({ error, userId: player.userId }, 'Auction: failed to load ranked identity');
       }
-      return resolved;
+      return { ...resolved, ballId: (await balls).get(player.userId) };
     })
   );
 }

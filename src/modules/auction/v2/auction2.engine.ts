@@ -73,6 +73,7 @@ export interface CreateAuction2MatchInput {
   humans: readonly {
     userId: string;
     displayName: string;
+    ballId?: string;
     avatarCustomization?: unknown | null;
     tier?: string | null;
     rp?: number | null;
@@ -124,6 +125,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: human.userId,
       displayName: human.displayName,
       avatarCustomization: human.avatarCustomization ?? null,
+      ballId: human.ballId,
       tier: human.tier ?? null,
       rp: human.rp ?? null,
       isBot: false,

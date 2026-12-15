@@ -45,6 +45,7 @@ export interface CreateInitialAuctionMatchInput {
   humanPlayers?: readonly {
     userId: string;
     displayName: string;
+    ballId?: string;
     avatarCustomization?: unknown | null;
     tier?: string | null;
     rp?: number | null;
@@ -97,6 +98,7 @@ export function createInitialAuctionMatch(input: CreateInitialAuctionMatchInput)
       userId: player.userId,
       displayName: player.displayName,
       avatarCustomization: player.avatarCustomization ?? null,
+      ballId: player.ballId,
       tier: player.tier ?? null,
       rp: player.rp ?? null,
       isBot: false,

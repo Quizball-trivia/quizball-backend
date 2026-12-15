@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+
+const { outreachSettingsSchema, setInvestorBodySchema, blockers } = await import('../../src/modules/harness/harness.outreach.js');
+
+const ready = {
+  enabled: true, dailyNew: 15, followUpDays: 5, maxFollowUps: 2, forms: true,
+  raise: 'Pre-seed', revenue: 'Ads', deckUrl: 'https://deck.example/q', founder: '',
+  factsUpdatedAt: new Date(), hasFacts: true,
+  gmail: { connected: true, address: 'owner@example.com', checkedAt: null, error: null },
+};
+
+describe('investor outreach settings', () => {
+  it('takes a partial change and refuses unknown fields', () => {
+    expect(outreachSettingsSchema.parse({ enabled: false })).toEqual({ enabled: false });
+    expect(outreachSettingsSchema.safeParse({ sendAll: true }).success).toBe(false);
+  });
+  it('caps the daily limit and the follow-ups', () => {
+    expect(outreachSettingsSchema.safeParse({ dailyNew: 41 }).success).toBe(false);
+    expect(outreachSettingsSchema.safeParse({ maxFollowUps: 4 }).success).toBe(false);
+  });
+  it('wants an https deck link, or none', () => {
+    expect(outreachSettingsSchema.safeParse({ deckUrl: '' }).success).toBe(true);
+    expect(outreachSettingsSchema.safeParse({ deckUrl: 'http://deck.example' }).success).toBe(false);
+    expect(outreachSettingsSchema.safeParse({ deckUrl: 'https://deck.example/q' }).success).toBe(true);
+  });
+  it('an investor change needs something to change', () => {
+    expect(setInvestorBodySchema.safeParse({}).success).toBe(false);
+    expect(setInvestorBodySchema.safeParse({ status: 'contacted' }).success).toBe(false);
+    expect(setInvestorBodySchema.safeParse({ status: 'do_not_contact' }).success).toBe(true);
+  });
+});
+
+describe('what stops sending', () => {
+  it('nothing when everything is set', () => {
+    expect(blockers(ready, true)).toEqual([]);
+  });
+  it('names each missing piece', () => {
+    const b = blockers({ ...ready, enabled: false, deckUrl: '', hasFacts: false, gmail: { ...ready.gmail, connected: false, error: 'token revoked' } }, false);
+    expect(b).toHaveLength(5);
+    expect(b.join(' ')).toMatch(/switched off.*paused.*token revoked.*deck.*numbers/s);
+  });
+});

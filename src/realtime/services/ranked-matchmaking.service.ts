@@ -1,3 +1,4 @@
+import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
@@ -809,9 +810,10 @@ export async function startHumanRankedMatch(
         userSessionGuardService.emitState(io, userBId),
       ]);
 
-      const [formA, formB] = await Promise.all([
+      const [formA, formB, balls] = await Promise.all([
         statsService.getRecentFormForUser(userAId, 3).catch(() => [] as Array<'W' | 'L' | 'D'>),
         statsService.getRecentFormForUser(userBId, 3).catch(() => [] as Array<'W' | 'L' | 'D'>),
+        portraitBalls([userAId, userBId]),
       ]);
 
       const shownNames = partnerPool ? await partnerDisplayNames([userAId, userBId]) : new Map<string, string>();
@@ -823,6 +825,7 @@ export async function startHumanRankedMatch(
           username: shownNames.get(userB.id) ?? userB.nickname ?? 'Player',
           avatarUrl: userB.avatar_url,
           avatarCustomization: parseStoredAvatarCustomization(userB.avatar_customization),
+          ballId: balls.get(userB.id),
           favoriteClub: userB.favorite_club ?? null,
           recentForm: formB,
           rp: profileB.rp,
@@ -837,6 +840,7 @@ export async function startHumanRankedMatch(
           username: shownNames.get(userA.id) ?? userA.nickname ?? 'Player',
           avatarUrl: userA.avatar_url,
           avatarCustomization: parseStoredAvatarCustomization(userA.avatar_customization),
+          ballId: balls.get(userA.id),
           favoriteClub: userA.favorite_club ?? null,
           recentForm: formA,
           rp: profileA.rp,

@@ -77,6 +77,16 @@ export const frameKindOf = (item: string): FrameKind =>
 
 const placeGrade = (place: number) => (place === 1 ? 3 : place === 2 ? 2 : 1);
 
+// Both queries use u for the player and g for their Zone Match loadout.
+const publicPlayer = () => sql`NOT (u.is_guest OR u.partner_slug IS NOT NULL OR u.role = 'partner_staff' OR u.is_banned
+                  OR u.is_deleted OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL)`;
+const ownedBall = () => sql`CASE WHEN g.ball IS NOT NULL AND g.ball <> 'classic' AND EXISTS (
+               SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+               WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
+                 AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'ball'
+                 AND p.metadata->>'itemId' = g.ball
+             ) THEN g.ball END`;
+
 interface LoadoutRow {
   id: string;
   eligible: boolean;
@@ -184,15 +194,9 @@ export const profileFlairService = {
 
     const loadouts = await sql<LoadoutRow[]>`
       SELECT u.id, u.is_ai, u.avatar_customization->>'frame' AS frame,
-             NOT (u.is_guest OR u.partner_slug IS NOT NULL OR u.role = 'partner_staff' OR u.is_banned
-                  OR u.is_deleted OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL) AS eligible,
+             ${publicPlayer()} AS eligible,
              l.title_id, l.title_ref, l.pinned_badges, l.frame_item, l.frame_stamp_ref, l.stadium_item,
-             CASE WHEN g.ball IS NOT NULL AND g.ball <> 'classic' AND EXISTS (
-               SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
-               WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
-                 AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'ball'
-                 AND p.metadata->>'itemId' = g.ball
-             ) THEN g.ball END AS ball_item
+             ${ownedBall()} AS ball_item
       FROM users u LEFT JOIN user_profile_loadouts l ON l.user_id = u.id
       LEFT JOIN user_game_loadouts g ON ${itemsOn} AND g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
       WHERE u.id = ANY(${ids}::uuid[])`;
@@ -350,8 +354,18 @@ export async function withFlair<T extends { userId: string }>(rows: T[]): Promis
 // Compact surfaces only need the ball, never the rest of the player's loadout.
 export async function portraitBalls(ids: string[]): Promise<Map<string, string>> {
   if (!isSeason3ItemsEnabled() || !ids.length) return new Map();
-  const rows = await withFlair(ids.map((userId) => ({ userId })));
-  return new Map(rows.flatMap(({ userId, flair }) => flair?.ball ? [[userId, flair.ball] as const] : []));
+  const players = [...new Set(ids.filter(isUuid))];
+  if (!players.length) return new Map();
+  try {
+    const rows = await sql<Array<{ id: string; ball: string | null }>>`
+      SELECT u.id, ${ownedBall()} AS ball
+      FROM users u JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
+      WHERE u.id = ANY(${players}::uuid[]) AND NOT u.is_ai AND ${publicPlayer()}`;
+    return new Map(rows.flatMap(({ id, ball }) => ball ? [[id, ball] as const] : []));
+  } catch (error) {
+    logger.warn({ err: error }, 'Player balls not loaded');
+    return new Map();
+  }
 }
 
 /** One player's flair for a "/me" row (null when switched off or on an error). */

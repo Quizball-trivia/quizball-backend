@@ -357,7 +357,7 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
     });
 
     it('only displays a selected ball while that player owns it', async () => {
-      const { profileFlairService } = await import('../../src/modules/badges/badges.flair.js');
+      const { profileFlairService, portraitBalls } = await import('../../src/modules/badges/badges.flair.js');
       const me = await user();
       const other = await user();
       await grant(me, 'zm_ball_leather');
@@ -366,8 +366,10 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
       const players = await profileFlairService.forUsers([me, other]);
       expect(players.get(me)?.ball).toBe('leather');
       expect(players.get(other)?.ball).toBeUndefined();
+      expect(await portraitBalls([me, other, 'guest'])).toEqual(new Map([[me, 'leather']]));
       await db.sql`DELETE FROM user_inventory WHERE user_id = ${me}`;
       expect((await profileFlairService.forUser(me)).ball).toBeUndefined();
+      expect(await portraitBalls([me])).toEqual(new Map());
     });
 
     it('equips owned items and free defaults only; untouched slots keep their item', async () => {

@@ -13,6 +13,7 @@ import type { AuctionBotProfile } from './auction-bot-profile.js';
  * bots; ephemeral bots keep the historical `userId: null` shape.
  */
 export interface AuctionBotSeatProfile {
+  ballId?: string;
   userId?: string | null;
   displayName: string;
   avatarUrl: string | null;

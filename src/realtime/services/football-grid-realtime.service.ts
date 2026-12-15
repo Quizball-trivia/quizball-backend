@@ -1,3 +1,4 @@
+import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -517,6 +518,7 @@ export function opponentIdentity(input: {
   opponentUser: { nickname: string | null; avatar_url: string | null; avatar_customization: unknown } | undefined;
   viewerUserId: string;
   viewerIsGuest: boolean;
+  ballId?: string;
   rp: number | undefined;
 }): OpponentInfo {
   const { opponent, opponentUser, viewerUserId, viewerIsGuest, rp } = input;
@@ -534,6 +536,7 @@ export function opponentIdentity(input: {
     username: opponentUser?.nickname ?? 'Player',
     avatarUrl: opponentUser?.avatar_url ?? null,
     avatarCustomization: (opponentUser?.avatar_customization as OpponentInfo['avatarCustomization']) ?? null,
+    ...(input.ballId ? { ballId: input.ballId } : {}),
     ...(rp !== undefined ? { rp } : {}),
   };
 }
@@ -688,7 +691,8 @@ export const footballGridRealtimeService = {
     const current = await footballGridRepo.loadState(state.matchId);
     if (!current || current.phase === 'terminal') return false;
     state = current;
-    const users = await usersRepo.getByIds(state.players.map((player) => player.userId));
+    const ids = state.players.map((player) => player.userId);
+    const [users, balls] = await Promise.all([usersRepo.getByIds(ids), portraitBalls(ids)]);
     const series = await footballGridRepo.getSeriesInfoForMatch(state.matchId).catch(() => null);
     // Ranked points feed the tier frames on the HUD and kickoff gate, same as
     // ranked/auction; a profile miss must never block the match handoff.
@@ -735,6 +739,7 @@ export const footballGridRealtimeService = {
         state,
         series,
         opponent: opponentIdentity({
+          ballId: balls.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: player.userId,
@@ -977,7 +982,7 @@ export const footballGridRealtimeService = {
       // example, the next BO3 game started while it was offline). Rejoin must
       // explicitly establish this match before ordinary snapshots are applied.
       const opponent = state.players.find((player) => player.userId !== socket.data.user.id)!;
-      const users = await usersRepo.getByIds([opponent.userId]);
+      const [users, balls] = await Promise.all([usersRepo.getByIds([opponent.userId]), portraitBalls([opponent.userId])]);
       const opponentUser = users.get(opponent.userId);
       const profile = await rankedService.ensureProfile(opponent.userId).catch(() => null);
       // Commit the binding only after bootstrap data is available, so a
@@ -987,6 +992,7 @@ export const footballGridRealtimeService = {
       socket.emit('grid:match_found', {
         matchId, state, series, serverNow: new Date().toISOString(),
         opponent: opponentIdentity({
+          ballId: balls.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: socket.data.user.id,

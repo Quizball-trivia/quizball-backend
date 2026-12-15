@@ -4152,6 +4152,9 @@
           "stadium": {
             "type": "string",
             "nullable": true
+          },
+          "ball": {
+            "type": "string"
           }
         },
         "required": [
@@ -7226,6 +7229,9 @@
               "stadium": {
                 "type": "string",
                 "nullable": true
+              },
+              "ball": {
+                "type": "string"
               }
             },
             "required": [
@@ -7616,6 +7622,9 @@
                   },
                   "additionalProperties": false
                 },
+                "ballId": {
+                  "type": "string"
+                },
                 "level": {
                   "type": "integer",
                   "minimum": 0,
@@ -7829,6 +7838,9 @@
                       },
                       "additionalProperties": false
                     },
+                    "ballId": {
+                      "type": "string"
+                    },
                     "level": {
                       "type": "integer",
                       "minimum": 0,
@@ -8041,6 +8053,9 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "ballId": {
+                      "type": "string"
                     },
                     "level": {
                       "type": "integer",
@@ -21527,6 +21542,9 @@
                                   "stadium": {
                                     "type": "string",
                                     "nullable": true
+                                  },
+                                  "ball": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -21910,6 +21928,9 @@
                               "stadium": {
                                 "type": "string",
                                 "nullable": true
+                              },
+                              "ball": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -22221,6 +22242,9 @@
                         "stadium": {
                           "type": "string",
                           "nullable": true
+                        },
+                        "ball": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -32946,6 +32970,9 @@
                               "pending_received",
                               "friends"
                             ]
+                          },
+                          "ballId": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -33147,6 +33174,9 @@
                               }
                             },
                             "additionalProperties": false
+                          },
+                          "ballId": {
+                            "type": "string"
                           },
                           "level": {
                             "type": "integer",
@@ -33393,6 +33423,9 @@
                                 },
                                 "additionalProperties": false
                               },
+                              "ballId": {
+                                "type": "string"
+                              },
                               "level": {
                                 "type": "integer",
                                 "minimum": 0,
@@ -33605,6 +33638,9 @@
                                   }
                                 },
                                 "additionalProperties": false
+                              },
+                              "ballId": {
+                                "type": "string"
                               },
                               "level": {
                                 "type": "integer",
@@ -38472,6 +38508,9 @@
                           },
                           "avatarCustomization": {
                             "nullable": true
+                          },
+                          "ballId": {
+                            "type": "string"
                           },
                           "country": {
                             "type": "string",
@@ -47188,6 +47227,9 @@
                               "stadium": {
                                 "type": "string",
                                 "nullable": true
+                              },
+                              "ball": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -47464,6 +47506,9 @@
                         "stadium": {
                           "type": "string",
                           "nullable": true
+                        },
+                        "ball": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -48667,6 +48712,9 @@
                               "stadium": {
                                 "type": "string",
                                 "nullable": true
+                              },
+                              "ball": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -48943,6 +48991,9 @@
                         "stadium": {
                           "type": "string",
                           "nullable": true
+                        },
+                        "ball": {
+                          "type": "string"
                         }
                       },
                       "required": [

@@ -21,4 +21,5 @@ export const flairSchema = z.object({
   pins: z.array(badgeSummarySchema),
   /** The equipped home stadium's itemId; absent when none (the free default). */
   stadium: z.string().nullable().optional(),
+  ball: z.string().optional(),
 });

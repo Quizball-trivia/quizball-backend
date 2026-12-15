@@ -1,3 +1,4 @@
+import { portraitBalls } from '../badges/badges.flair.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { parseStoredAvatarCustomization } from '../users/avatar-customization.js';
@@ -33,6 +34,7 @@ export interface DailyRunRowBase<State> {
 }
 
 export interface DailyBoardEntryBase {
+  ballId?: string;
   rank: number;
   userId: string;
   username: string;
@@ -299,7 +301,11 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
         AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_deleted = false
         AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
     `;
-      return row ? toEntry(row) : null;
+      if (!row) return null;
+      const entry = toEntry(row);
+      // A completion transaction only reads the rank.
+      if (!tx) entry.ballId = (await portraitBalls([entry.userId])).get(entry.userId);
+      return entry;
     },
 
     /**
@@ -349,7 +355,12 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       LEFT JOIN ranked_profiles rp ON rp.user_id = u.id
       ORDER BY r.rank
     `, LEADERBOARD_STATEMENT_MS);
-      return { players: rows[0]?.players ?? 0, top: rows.map(({ players: _players, ...row }) => toEntry(row as unknown as RawEntry)) };
+      const balls = await portraitBalls(rows.map((row) => row.userId));
+      const top = rows.map(({ players: _players, ...row }) => ({
+        ...toEntry(row as unknown as RawEntry),
+        ballId: balls.get(row.userId),
+      }));
+      return { players: rows[0]?.players ?? 0, top };
     },
 
     /** Changes on every seed that writes (updated_at is touched by trigger), and on any insert or delete. */

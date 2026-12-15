@@ -305,6 +305,7 @@ export const userSearchResultSchema = z.object({
   pendingDeletion: z.boolean(),
   ranked: rankedProfileResponseSchema.nullable(),
   friendStatus: friendStatusSchema,
+  ballId: z.string().optional(),
 });
 
 export const userSearchResponseSchema = z.object({

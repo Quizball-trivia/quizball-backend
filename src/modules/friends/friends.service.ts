@@ -1,3 +1,4 @@
+import { portraitBalls } from '../badges/badges.flair.js';
 import { assertCapability } from '../users/capabilities.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { isUserAccountInactive, usersRepo } from '../users/users.repo.js';
@@ -53,8 +54,9 @@ function toPlayerSummary(row: {
 export const friendsService = {
   async listFriends(userId: string) {
     const rows = await friendsRepo.listFriends(userId);
+    const balls = await portraitBalls(rows.map((row) => row.id));
     return {
-      friends: rows.map((row) => toPlayerSummary(row, 'friends')),
+      friends: rows.map((row) => ({ ...toPlayerSummary(row, 'friends'), ballId: balls.get(row.id) })),
     };
   },
 
@@ -64,16 +66,17 @@ export const friendsService = {
       friendsRepo.listOutgoingRequests(userId),
     ]);
 
+    const balls = await portraitBalls([...incomingRows, ...outgoingRows].map((row) => row.id));
     return {
       incoming: incomingRows.map((row) => ({
         requestId: row.request_id,
         createdAt: row.created_at,
-        user: toPlayerSummary(row, 'pending_received'),
+        user: { ...toPlayerSummary(row, 'pending_received'), ballId: balls.get(row.id) },
       })),
       outgoing: outgoingRows.map((row) => ({
         requestId: row.request_id,
         createdAt: row.created_at,
-        user: toPlayerSummary(row, 'pending_sent'),
+        user: { ...toPlayerSummary(row, 'pending_sent'), ballId: balls.get(row.id) },
       })),
       incomingCount: incomingRows.length,
     };

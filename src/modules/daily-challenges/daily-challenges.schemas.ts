@@ -426,6 +426,7 @@ export const statSniperLeaderboardEntrySchema = z.object({
   rank: z.number().int().positive(),
   username: z.string(),
   avatarCustomization: z.unknown().nullable(),
+  ballId: z.string().optional(),
   country: z.string().nullable(),
   /** Accuracy 0–100: average proximity points over the day's questions. */
   score: z.number().int(),

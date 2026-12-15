@@ -1,3 +1,4 @@
+import { portraitBalls } from '../badges/badges.flair.js';
 import { createHash } from 'node:crypto';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
@@ -1296,6 +1297,7 @@ export const dailyChallengesService = {
       dailyChallengesRepo.listTopCompletionsForDay('statSniper', day, limit),
       userId ? dailyChallengesRepo.getCompletionRankForDay(userId, 'statSniper', day) : Promise.resolve(null),
     ]);
+    const balls = await portraitBalls(rows.map((row) => row.user_id));
     return {
       challengeDay: day,
       entries: rows.map((row, index) => ({
@@ -1303,6 +1305,7 @@ export const dailyChallengesService = {
         rank: index + 1,
         username: row.nickname,
         avatarCustomization: row.avatar_customization,
+        ballId: balls.get(row.user_id),
         country: row.country,
         score: row.score,
       })),

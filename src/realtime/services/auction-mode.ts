@@ -57,8 +57,8 @@ export async function startAuctionMatchInCurrentMode(
 /** True once a match with this id has been saved, in either mode (the queue's "did the start commit?" check). */
 export async function auctionMatchExists(matchId: string): Promise<boolean> {
   const [legacy, v2] = await Promise.all([
-    auctionStateStore.load(matchId).catch(() => null),
-    auction2StateStore.load(matchId).catch(() => null),
+    auctionStateStore.load(matchId),
+    auction2StateStore.load(matchId),
   ]);
   return Boolean(legacy || v2);
 }

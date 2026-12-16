@@ -12,7 +12,7 @@ mid-session.
 ## Fix
 Refill on a **global, predictable cadence for everyone at the same wall-clock
 times**: a ticket is granted at **00:00, 04:00, 08:00, 12:00, 16:00, 20:00
-Georgia time (Asia/Tbilisi, UTC+4)** to every real user who has room (< 5). Full
+Georgia time (Asia/Tbilisi, UTC+4)** to every real user who has room (< 3). Full
 users skip the tick (no overflow). No per-user clock, nothing resets on play.
 
 Georgia has no DST (fixed UTC+4), so the grid maps to fixed UTC. pg_cron runs in
@@ -34,7 +34,7 @@ Georgia, i.e. the 0/4/8/12/16/20 Georgia grid. ✔
 - **Migration** `…_global_ticket_refill_cron.sql`: pg_cron job
   `refill-tickets-every-4h` →
   `UPDATE public.users SET tickets = tickets + 1, updated_at = NOW()
-   WHERE tickets < 5 AND is_ai = false AND is_deleted = false
+   WHERE tickets < 3 AND is_ai = false AND is_deleted = false
      AND deleted_at IS NULL AND pending_deletion_at IS NULL;`
 - **`ticket-refill.service.ts`**: remove the time-based refill math. The cron is
   now the only refill source. `resolveHydratedTicketState` becomes a pure clamp

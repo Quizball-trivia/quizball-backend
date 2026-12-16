@@ -898,6 +898,17 @@ describe('user-session-guard.service — friend duel rooms', () => {
     expect(snapshot).toMatchObject({ state: 'IDLE', activeDuel: null });
   });
 
+  it('does not evict someone from a waiting room when accepting a different challenge', async () => {
+    listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('already-waiting', 'waiting')]);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const result = await userSessionGuardService.prepareForLobbyEntry(ioWithRoomSocket(), 'u1', {
+      requireIdle: true, keepWaitingLobbyId: 'invited-room',
+    });
+    expect(result.ok).toBe(false);
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    expect(deleteLobbyMock).not.toHaveBeenCalled();
+  });
+
   it('blocks entering another room while the duel is live', async () => {
     listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('duel-room')]);
     listLiveDuelsForLobbiesMock.mockResolvedValue([{ lobby_id: 'duel-room', match_id: 'duel-1', game: 'pistas' }]);

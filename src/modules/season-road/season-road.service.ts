@@ -1,3 +1,4 @@
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
@@ -501,6 +502,7 @@ export interface RoadView {
   nextLevelXp: number | null;
   complete: boolean;
   passOwned: boolean;
+  coinPass?: { slug: string; price: number };
   levels: Array<{ level: number; xp: number; rewards: RoadRewardView[] }>;
 }
 
@@ -611,6 +613,19 @@ async function readRoadInTx(tx: TransactionSql, userId: string, now: Date): Prom
         WHERE user_id = ${userId} AND badge_key IN (${ROAD_TITLE_BADGE}, ${ROAD_BADGE}) AND scope_key = ${`S${season.number}`} AND revoked_at IS NULL`
     : [];
   view.passOwned = await passOwnedBy(tx, userId, road.season);
+  if (!view.passOwned && config.SEASON_PASS_PRICE_COINS && isSeason3ItemsEnabled()) {
+    const [pass] = await q<Array<{ slug: string }>>`
+      SELECT slug FROM store_products WHERE type = 'chest' AND is_active
+        AND metadata @> ${q.json({ pass: true, season: road.season })}
+        AND NOT EXISTS (SELECT 1 FROM store_chest_claims c WHERE c.user_id = ${userId}
+          AND c.chest_id = (metadata->>'chestId') || '_s' || (metadata->>'season'))
+        AND EXISTS (SELECT 1 FROM store_products skin WHERE skin.type = 'cosmetic'
+          AND skin.metadata->'earn'->>'source' = 'road' AND skin.metadata->'earn'->>'season' = ${String(road.season)}
+          AND skin.metadata->>'acquire' = 'earn' AND skin.metadata->>'buyVia' IS NULL
+          AND NOT EXISTS (SELECT 1 FROM user_inventory ui WHERE ui.user_id = ${userId} AND ui.product_id = skin.id))
+      LIMIT 1`;
+    if (pass) view.coinPass = { slug: pass.slug, price: config.SEASON_PASS_PRICE_COINS };
+  }
   const receiptOf = new Map(receipts.map((r) => [`${r.level}|${r.reward_key}`, r]));
   const heldSlugs = new Set(held.map((h) => h.slug));
   const grantOf = (key: string) => grants.find((g) => g.badge_key === key) ?? null;

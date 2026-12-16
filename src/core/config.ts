@@ -395,6 +395,8 @@ const configSchema = z.object({
    * reduced tier; the Season Set's numbers until the owner sets the real ones. The pass's quote reads these, not its
    * store_products row.
    */
+  // New passes cost coins. Historical Stripe purchases retain their recorded USD quote.
+  SEASON_PASS_PRICE_COINS: z.coerce.number().int().positive().max(100000000).default(10000),
   SEASON_PASS_PRICE_CENTS: z.coerce.number().int().min(99).default(799),
   SEASON_PASS_REDUCED_PRICE_CENTS: z.coerce.number().int().min(99).default(449),
   /**
@@ -413,11 +415,6 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
-  /**
-   * Season 3 daily streak rule (owner's switch, docs/season3/STREAKS.md): 'win' = a day counts with one online win
-   * (bots included), 'play' = with one online game really played. Each day keeps the rule it was opened under.
-   */
-  SEASON3_STREAK_RULE: z.enum(['win', 'play', '']).default('win').transform((val) => (val === '' ? 'win' : val)),
   /**
    * Season 3 badges, earned titles and stamped-frame stamps: 'off' = nothing is projected and nothing shows; 'shadow' =
    * grants are written, nothing is shown; 'on' = everything. Legacy achievements and event awards are untouched in every state.
@@ -676,6 +673,8 @@ const configSchema = z.object({
   SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
   SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
 
+  PREMIUM_TEST_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015"),
   // Stripe (Store payments)
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),

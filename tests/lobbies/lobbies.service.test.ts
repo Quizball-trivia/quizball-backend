@@ -137,6 +137,7 @@ describe('lobbiesService public/friendly helpers', () => {
         host_nickname: 'Captain',
         host_avatar_url: null,
         member_count: 4,
+        participant_avatars: [{ jersey: 'jersey_red' }, null, { invalid: true }],
       },
     ]);
 
@@ -153,6 +154,7 @@ describe('lobbiesService public/friendly helpers', () => {
         isPublic: true,
         createdAt: expect.any(String),
         memberCount: 4,
+        participantAvatars: [{ jersey: 'jersey_red' }, null, null],
         maxMembers: 6,
         host: {
           id: 'host-2',

@@ -387,6 +387,28 @@ export const lobbiesRepo = {
   },
 
   /** True only when this call deleted the membership row (false: it was already gone). */
+  // Remove the host and release pending invite pairs in the same statement,
+  // before closing the room (which cascades the invites) or transferring it.
+  async leaveWaitingHost(lobbyId: string, userId: string) {
+    const rows = await sql<Array<{ id: string | null; to_user_id: string | null }>>`
+      WITH departed AS (
+        DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${userId}
+        RETURNING lobby_id, user_id
+      ), canceled AS (
+        UPDATE lobby_challenge_invitations i SET status = 'canceled', updated_at = NOW()
+        FROM departed d WHERE i.lobby_id = d.lobby_id AND i.from_user_id = d.user_id AND i.status = 'pending'
+          -- Acceptance writes membership under the lobby lock, then settles the invitation.
+          AND NOT EXISTS (
+            SELECT 1 FROM lobby_members m WHERE m.lobby_id = i.lobby_id AND m.user_id = i.to_user_id
+          )
+        RETURNING i.id, i.to_user_id
+      )
+      SELECT c.id, c.to_user_id FROM departed LEFT JOIN canceled c ON TRUE
+    `;
+    if (rows.length) recordRoomLifecycle('member_left', { id: lobbyId }, { userId, reason: 'explicit_leave' });
+    return rows.flatMap(row => row.id && row.to_user_id ? [{ id: row.id, toUserId: row.to_user_id }] : []);
+  },
+
   async removeMember(lobbyId: string, userId: string, reason = 'member_removed'): Promise<boolean> {
     const rows = await sql<Array<{ user_id: string }>>`
       DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${userId} RETURNING user_id
@@ -658,6 +680,7 @@ export const lobbiesRepo = {
     host_nickname: string | null;
     host_avatar_url: string | null;
     host_avatar_customization: unknown;
+    participant_avatars: unknown[];
     member_count: number;
   }>> {
     return sql<Array<{
@@ -673,6 +696,7 @@ export const lobbiesRepo = {
       host_nickname: string | null;
       host_avatar_url: string | null;
       host_avatar_customization: unknown;
+      participant_avatars: unknown[];
       member_count: number;
     }>>`
       SELECT
@@ -688,6 +712,17 @@ export const lobbiesRepo = {
         u.nickname as host_nickname,
         u.avatar_url as host_avatar_url,
         u.avatar_customization as host_avatar_customization,
+        -- The host already has a dedicated portrait. Read the remaining seats
+        -- in join order, without exposing other players' IDs or account data.
+        to_jsonb(ARRAY(
+          SELECT CASE WHEN p.is_deleted OR p.deleted_at IS NOT NULL OR p.pending_deletion_at IS NOT NULL
+                      THEN NULL ELSE p.avatar_customization END
+          FROM lobby_members seat
+          JOIN users p ON p.id = seat.user_id
+          WHERE seat.lobby_id = l.id AND seat.user_id <> l.host_user_id
+          ORDER BY seat.joined_at, seat.user_id
+          LIMIT 9
+        )) AS participant_avatars,
         COUNT(lm.user_id)::int as member_count
       FROM lobbies l
       JOIN users u ON u.id = l.host_user_id

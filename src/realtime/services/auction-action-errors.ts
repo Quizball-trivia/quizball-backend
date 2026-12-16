@@ -1,3 +1,4 @@
+import { TicketShortage, ticketError } from '../../modules/store/ranked-entry.js';
 import { ErrorCode } from '../../core/errors.js';
 import { AuctionContentError } from '../../modules/auction/index.js';
 import { AuctionInvalidActionError } from '../../modules/auction/auction-engine.js';
@@ -28,6 +29,7 @@ export function toAuctionErrorPayload(
   error: unknown,
   options: AuctionErrorPayloadOptions = {}
 ): AuctionErrorPayload {
+  if (error instanceof TicketShortage) return ticketError;
   if (error instanceof AuctionActionError) {
     return {
       code: error.code,

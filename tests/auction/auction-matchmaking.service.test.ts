@@ -367,6 +367,15 @@ describe('auctionMatchmakingService', () => {
     vi.useRealTimers();
   });
 
+  it('rejects a disconnected Redis queue without starting an unclaimed bot match', async () => {
+    const { io } = createIo();
+    const player = socket('u1', 'One');
+    redisMock.client = null;
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_queue_unavailable' }));
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+  });
+
   it('starts a 3-human auction match immediately without ticket or ranked side effects', async () => {
     const { io, roomEmit } = createIo();
 
@@ -386,7 +395,7 @@ describe('auctionMatchmakingService', () => {
           { userId: 'u3', displayName: 'Three' },
         ],
       }),
-      expect.objectContaining({ beforeStartEvents: expect.any(Function) }),
+      expect.objectContaining({ claimKey: expect.stringMatching(/^auction:mm:claim:/), beforeStartEvents: expect.any(Function) }),
     );
     expect(roomEmit).toHaveBeenCalledWith(
       'user:u1',
@@ -670,6 +679,30 @@ describe('auctionMatchmakingService', () => {
     }
   });
 
+  it('leaves the original worker in control if its lease renews before recovery takes the lock', async () => {
+    const { io } = createIo();
+    const redis = redisMock.client!;
+    const key = 'auction:mm:claim:renewed';
+    const expired = Date.now() - 1;
+    const row = {
+      claimToken: 'renewed', matchId: 'renewed', status: 'claimed',
+      claimedAt: String(expired - 60_000), leaseUntil: String(expired),
+      snapshot: JSON.stringify([{ searchId: 's1', userId: 'u1', queuedAt: expired }]),
+    };
+    redis.hashes.set(key, row);
+    redis.zsets.set('auction:mm:claims', new Map([['renewed', expired]]));
+    lockMock.acquireLock.mockImplementationOnce(async () => {
+      row.leaseUntil = String(Date.now() + 60_000);
+      return { acquired: true, token: 'lock-token' };
+    });
+    auctionMatchmakingService.start(io);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(lockMock.acquireLock).toHaveBeenCalled();
+    expect(redis.hashes.get(key)).not.toHaveProperty('recoveryToken');
+    expect(redis.hashes.get(key)?.status).toBe('claimed');
+    expect(redis.zsets.get('auction:mm:queue')).toBeUndefined();
+  });
+
   it('recovers an expired abandoned claim and preserves its queuedAt', async () => {
     const { io } = createIo();
     const search = {
@@ -702,7 +735,7 @@ describe('auctionMatchmakingService', () => {
       expect.objectContaining({ status: 'queued', startFailures: '1' }),
     );
     expect(redisMock.client!.hashes.get('auction:mm:claim:abandoned-claim')).toEqual(
-      expect.objectContaining({ status: 'requeued' }),
+      expect.objectContaining({ status: 'requeued', recoveryToken: expect.any(String) }),
     );
   });
 

@@ -61,6 +61,18 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     streaks.setStreakRuleForTests('win');
   });
 
+  it('Sky Shot uses the release day for daily completion, freezes and milestone rewards', async () => {
+    streaks.setStreakRuleForTests(null);
+    const u = await newUser('Asia/Tbilisi');
+    const finish = (at: string) => win(u, at, { source: 'sky_shot', game: 'sky_shot', kind: 'daily', online: undefined, good: false });
+    expect((await win(u, '2026-12-02T01:00:00Z'))?.streak).toBeNull();
+    expect((await finish('2026-12-02T02:50:00Z'))?.streak).toMatchObject({ day: '2026-12-01', days: 1 });
+    expect((await finish('2026-12-02T03:10:00Z'))?.streak).toMatchObject({ day: '2026-12-02', days: 2 });
+    expect((await finish('2026-12-02T12:00:00Z'))?.streak?.extended).toBe(false);
+    expect((await finish('2026-12-04T12:00:00Z'))?.streak).toMatchObject({ days: 3, milestone: 3 });
+    expect(await state(u, '2026-12-04T21:00:00Z')).toMatchObject({ days: 3, countedToday: true, freezes: 2 });
+  });
+
   it('win rule: an online win opens the day; a loss, a draw, a solo finish and a repeat-pair win do not', async () => {
     const u = await newUser();
     expect((await win(u, '2026-12-01T10:00:00Z', { online: { win: false }, good: false }))?.streak).toBeNull();

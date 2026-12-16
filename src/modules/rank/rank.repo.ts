@@ -15,7 +15,42 @@ export interface BoardRow {
 
 const RATING_COLUMNS = 'subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played, games, wins, draws, losses, peak_rp, last_played_at';
 
+// Same eligibility rule for the signup preview and the locked claim.
+function guestRecordSql(subject: ReturnType<typeof sql>) {
+  return sql`EXISTS (SELECT 1 FROM game_ratings WHERE subject_id = ${subject})
+          OR EXISTS (SELECT 1 FROM rating_changes WHERE seat_user_id = ${subject})
+          -- A rated match of theirs that is still running or still to be settled (a finished no-contest is nothing to move).
+          OR EXISTS (
+            SELECT 1 FROM rated_admissions a WHERE a.seat_user_ids @> ARRAY[${subject}]::uuid[]
+              -- (not a seat admitted as unrated: nothing of it is kept)
+              AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.seats) s WHERE s->>'userId' = ${subject}::text AND s->>'unrated' = 'true')
+              AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id AND (o.settled_at IS NOT NULL OR o.outcome->>'kind' = 'no_contest'))
+          )`;
+}
+
 export const rankRepo = {
+  /** A single snapshot, including pending matches, so signup needn't wait on sequential reads. */
+  async guestPreview(sessionId: string) {
+    type Preview = {
+      rows: Pick<GameRatingRow, 'game_key' | 'subject_kind' | 'placement_played' | 'rp'>[];
+      coins: number;
+    };
+    const [preview] = await sql<Preview[]>`
+      SELECT COALESCE((
+        SELECT json_agg(r) FROM (
+          SELECT game_key, subject_kind, placement_played, rp FROM game_ratings
+          WHERE subject_id = i.user_id AND season_id = s.id
+        ) r
+      ), '[]'::json) AS rows,
+      (SELECT LEAST(${GUEST_COINS_CAP}, COALESCE(sum(held_coins), 0))::int
+       FROM rating_changes WHERE seat_user_id = i.user_id AND held_coins > 0) AS coins
+      FROM user_identities i CROSS JOIN seasons s
+      WHERE i.provider = 'guest' AND i.subject = ${sessionId} AND s.status = 'open'
+        AND NOT EXISTS (SELECT 1 FROM rank_claims WHERE guest_user_id = i.user_id)
+        AND (${guestRecordSql(sql`i.user_id`)})`;
+    return preview ?? null;
+  },
+
   async openSeason(q?: Q): Promise<SeasonRow | null> {
     const [row] = await db(q)<SeasonRow[]>`SELECT id, number, status, starts_at, ends_at FROM seasons WHERE status = 'open'`;
     return row ?? null;
@@ -98,15 +133,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   /** Whether a guest has anything a claim would move: a rank, a receipt, or a rated match still to be settled. */
   async hasGuestRecord(tx: TransactionSql, guestUserId: string): Promise<boolean> {
     const [row] = await db(tx)<Array<{ any: boolean }>>`
-      SELECT EXISTS (SELECT 1 FROM game_ratings WHERE subject_id = ${guestUserId})
-          OR EXISTS (SELECT 1 FROM rating_changes WHERE seat_user_id = ${guestUserId})
-          -- A rated match of theirs that is still running or still to be settled (a finished no-contest is nothing to move).
-          OR EXISTS (
-            SELECT 1 FROM rated_admissions a WHERE a.seat_user_ids @> ARRAY[${guestUserId}]::uuid[]
-              -- (not a seat admitted as unrated: nothing of it is kept)
-              AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.seats) s WHERE s->>'userId' = ${guestUserId}::text AND s->>'unrated' = 'true')
-              AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id AND (o.settled_at IS NOT NULL OR o.outcome->>'kind' = 'no_contest'))
-          ) AS any`;
+      SELECT ${guestRecordSql(sql`${guestUserId}::uuid`)} AS any`;
     return row?.any === true;
   },
 

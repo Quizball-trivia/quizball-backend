@@ -5,7 +5,6 @@ import { RANKED_GAMES, rankedGamesOn } from './rank.games.js';
 import { usersRepo } from '../users/users.repo.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { isRoomGame } from '../room/room.types.js';
-import { sql } from '../../db/index.js';
 import { rankLayerReady } from './rank.db.js';
 import { rankRepo } from './rank.repo.js';
 import type { GameRatingRow, RatedSource } from './rank.types.js';
@@ -86,18 +85,15 @@ export const rankService = {
    */
   async guestProgress(guestSessionId: string) {
     if (!(await rankLayerReady())) return null;
-    const guestUserId = await rankRepo.guestUserOf(guestSessionId);
-    const season = guestUserId ? await rankRepo.openSeason() : null;
-    if (!guestUserId || !season || (await rankRepo.claimState(undefined, guestUserId))) return null;
-    const rows = await rankRepo.ratingsOf(guestUserId, season.id);
-    const coins = await rankRepo.heldCoins(undefined, guestUserId);
+    const preview = await rankRepo.guestPreview(guestSessionId);
+    if (!preview) return null;
+    const { rows, coins } = preview;
     const games = rows.filter((r) => r.subject_kind === 'guest' && RANKED_GAMES[r.game_key]).map((r) => {
       const placed = r.placement_played >= PLACEMENT_GAMES;
       return { game: r.game_key, placed, placement: { played: Math.min(r.placement_played, PLACEMENT_GAMES), needed: PLACEMENT_GAMES }, ...(placed ? { rp: r.rp, tier: tierOf(r.game_key, r.rp) } : {}) };
     }).sort((a, b) => Number(b.placed) - Number(a.placed) || (b.rp ?? 0) - (a.rp ?? 0) || b.placement.played - a.placement.played);
-    if (games.length > 0 || coins > 0) return { games, coins };
-    // A rated match still running or still to be settled: the sign-up would take it, so the screen must offer the way out.
-    return (await sql.begin((tx) => rankRepo.hasGuestRecord(tx, guestUserId))) ? { games, coins } : null;
+    // Even a pending match with no settled rewards needs the skip option.
+    return { games, coins };
   },
 
   /** "Not mine — skip" at a sign-up: this browser's guest record is closed and can never be added to an account. */

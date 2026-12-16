@@ -4,6 +4,7 @@ import {
   lobbyCreateSchema,
   lobbyChallengeDecisionSchema,
   lobbyChallengeSchema,
+  existingLobbyInviteSchema,
   lobbyJoinByCodeSchema,
   lobbyLeaveSchema,
   lobbyReadySchema,
@@ -63,20 +64,26 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     }
   });
 
-  socket.on('lobby:challenge', async (payload) => {
-    const parsed = lobbyChallengeSchema.safeParse(payload);
+  // A separate event keeps older servers from silently creating a replacement lobby.
+  socket.on('lobby:invite_friend', payload => sendChallenge(existingLobbyInviteSchema.safeParse(payload)));
+  socket.on('lobby:challenge', payload => sendChallenge(lobbyChallengeSchema.safeParse(payload)));
+  async function sendChallenge(parsed: ReturnType<typeof lobbyChallengeSchema.safeParse> | ReturnType<typeof existingLobbyInviteSchema.safeParse>) {
     if (!parsed.success) {
       logger.warn({ errors: parsed.error.flatten() }, 'Invalid lobby:challenge payload');
       return;
     }
 
     try {
+      if (!await allowDuelOperation(socket.data.user.id + ':invite', 'sync', 'friends')) {
+        socket.emit('error', { code: 'LOBBY_CHALLENGE_LIMITED', message: 'Please wait before inviting again' });
+        return;
+      }
       await lobbyRealtimeService.challengeFriend(io, socket, parsed.data);
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:challenge');
       socket.emit('error', { code: 'LOBBY_CHALLENGE_ERROR', message: 'Failed to create challenge' });
     }
-  });
+  }
 
   socket.on('lobby:challenge_accept', async (payload) => {
     const parsed = lobbyChallengeDecisionSchema.safeParse(payload);

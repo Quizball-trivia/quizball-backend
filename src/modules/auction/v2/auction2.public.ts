@@ -1,3 +1,4 @@
+import { auctionFriendAction } from '../auction-match-state.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import { getEmptySlots } from '../auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, FormationName, PositionGroup } from '../auction.types.js';
@@ -57,6 +58,7 @@ export interface PublicAuction2Footballer {
 }
 
 export interface PublicAuction2Seat {
+  canAddFriend?: true;
   seatId: string;
   userId: string | null;
   displayName: string;
@@ -315,7 +317,10 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       bidStep: AUCTION2_BID_STEP,
       bidClockMs: state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
     },
-    seats: state.seats.map((seat) => toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created')),
+    seats: state.seats.map((seat) => ({
+      ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
+      ...auctionFriendAction(state, seat),
+    })),
     currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
     lotsRemaining: state.seats

@@ -162,6 +162,13 @@ export const storeProductsResponseSchema = z.object({
 });
 
 export const storeWalletResponseSchema = z.object({
+  premium: z.object({
+    active: z.boolean(),
+    plan: z.enum(['month', 'year']).nullable(),
+    state: z.string(),
+    paidUntil: z.string().nullable(),
+    cancelAtEnd: z.boolean(),
+  }).optional(),
   coins: z.number().finite().nonnegative(),
   // Optional: wallet snapshots stored in old manual-adjustment logs are replayed through this schema.
   coinDebt: z.number().finite().nonnegative().optional(),
@@ -203,7 +210,7 @@ const realMoneyQuoteItemResponseSchema = z.object({
 
 export const realMoneyQuoteResponseSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest', 'season_pass']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -264,6 +271,8 @@ export const realMoneyPurchaseStatusResponseSchema = z.object({
   productType: z.enum(STORE_PRODUCT_TYPES),
   quote: realMoneyQuoteResponseSchema,
   result: z.object({
+    freezes: z.number().int().positive().optional(),
+    nothingLeft: z.boolean().optional(),
     coins: z.number().int().nonnegative(),
     items: z.array(realMoneyQuoteItemResponseSchema.omit({ from: true, value: true })),
     converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive(), late: z.boolean() })),

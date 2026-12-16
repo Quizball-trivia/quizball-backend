@@ -1391,7 +1391,7 @@ export interface LobbyChallengeInvitePayload {
   inviteCode: string;
   fromUser: LobbyChallengeUser;
   expiresAt: string;
-  gameMode: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid';
+  gameMode: LobbyGameMode;
 }
 
 export interface LobbyChallengeCreatedPayload {
@@ -1399,7 +1399,7 @@ export interface LobbyChallengeCreatedPayload {
   lobbyId: string;
   inviteCode: string;
   toUserId: string;
-  gameMode: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid';
+  gameMode: LobbyGameMode;
 }
 
 export interface LobbyChallengeStatusPayload {
@@ -1503,6 +1503,7 @@ export interface DuelCommandResultPayload {
 }
 
 export interface ClientToServerEvents {
+  'friends:command': (command: import('./friend-chat.types.js').FriendsCommand, ack: (result: import('./friend-chat.types.js').FriendsResult) => void) => void;
   'wl:subscribe': (
     data: { tournament_id: string; role: 'player' | 'spectator'; last_seq?: number },
     ack?: (result: {
@@ -1536,7 +1537,8 @@ export interface ClientToServerEvents {
     },
     ack?: (result: LobbyCreateResult) => void
   ) => void;
-  'lobby:challenge': (data: { toUserId: string; gameMode?: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid' }) => void;
+  'lobby:invite_friend': (data: { toUserId: string; existingLobbyId: string }) => void;
+  'lobby:challenge': (data: { toUserId: string; requireIdle?: boolean; gameMode?: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid' }) => void;
   'lobby:challenge_accept': (data: { invitationId: string }) => void;
   'lobby:challenge_decline': (data: { invitationId: string }) => void;
   'lobby:join_by_code': (
@@ -1768,6 +1770,7 @@ export type WlEventPayload =
   | WlFinalResultEventPayload | WlCancellationEventPayload;
 
 export interface ServerToClientEvents {
+  'friends:changed': (event: { friendId: string; read?: boolean }) => void;
   'error': (data: ErrorPayload) => void;
   /** A Freecroco socket's partner session ended (blocked, replaced, expired); the socket closes right after. */
   'partner:session_ended': (data: { reason: string }) => void;

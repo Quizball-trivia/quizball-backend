@@ -1,3 +1,4 @@
+import { premiumTestOn } from '../../modules/store/premium.js';
 import type { QuizballServer } from '../socket-server.js';
 import { logger } from '../../core/logger.js';
 import type { MatchRow } from '../../modules/matches/matches.types.js';
@@ -206,7 +207,8 @@ export async function resolveOrphanPossessionMatchTerminal(params: {
         .filter((user): user is NonNullable<typeof user> => user != null && user.is_ai === false && user.partner_slug == null)
         .map((user) => user.id);
       if (humanUserIds.length > 0) {
-        await storeService.refundRankedTickets(humanUserIds);
+        if (premiumTestOn()) await storeService.refundRankedTickets(humanUserIds, { matchId: match.id });
+        else await storeService.refundRankedTickets(humanUserIds);
       }
     } catch (error) {
       logger.warn(

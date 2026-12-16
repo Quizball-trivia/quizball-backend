@@ -152,6 +152,18 @@ function matchState(overrides: Partial<AuctionMatchState> = {}): AuctionMatchSta
   };
 }
 
+it('offers every account the same friend action after a queue match', async () => {
+  const { toPublicAuctionMatchState } = await import('../../src/modules/auction/auction-match-state.js');
+  const seats = [seat('me', 'a'), seat('rival', 'b'), seat('bot', 'persistent-id', true), seat('anon', null, true)];
+  const flags = (overrides: Partial<AuctionMatchState>) =>
+    toPublicAuctionMatchState(matchState({ seats, ...overrides })).seats.map((s) => s.canAddFriend);
+  expect(flags({ phase: 'finished', origin: 'queue' })).toEqual([true, true, true, undefined]);
+  for (const origin of ['lobby', 'practice'] as const) {
+    expect(flags({ phase: 'finished', origin })).not.toContain(true);
+  }
+  expect(flags({ phase: 'bidding' })).not.toContain(true);
+});
+
 describe('auction state store', () => {
   beforeEach(() => {
     redis = new FakeRedis();

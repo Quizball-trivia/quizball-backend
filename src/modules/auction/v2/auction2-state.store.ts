@@ -6,6 +6,8 @@ import {
   AuctionMatchStateNotFoundError,
   AuctionMatchStateStaleError,
   AuctionStateUnavailableError,
+  saveAuctionBlob,
+  type SaveAuctionMatchStateOptions,
 } from '../auction-state.store.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
@@ -98,9 +100,8 @@ async function clearUserMatchIndex(userId: string, expectedMatchId?: string): Pr
 
 async function save(
   state: Auction2MatchState,
-  options: { expectedVersion?: number; now?: Date } = {}
+  options: SaveAuctionMatchStateOptions = {}
 ): Promise<Auction2MatchState> {
-  const redis = requireRedis();
   if (options.expectedVersion !== undefined) {
     const actual = (await load(state.matchId))?.version ?? null;
     if (actual !== options.expectedVersion) {
@@ -108,7 +109,7 @@ async function save(
     }
   }
   const saved: Auction2MatchState = { ...state, updatedAt: (options.now ?? new Date()).toISOString() };
-  await redis.set(auction2MatchStateKey(saved.matchId), JSON.stringify(saved), { EX: AUCTION2_MATCH_STATE_TTL_SECONDS });
+  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, AUCTION2_MATCH_STATE_TTL_SECONDS, options.claimKey);
   if (saved.phase === 'finished') await clearIndexes(saved);
   else await index(saved);
   return saved;

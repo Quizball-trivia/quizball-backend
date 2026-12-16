@@ -106,6 +106,7 @@ export type PublicAuctionTeam = Omit<AuctionTeam, 'slots'> & {
 
 export type PublicAuctionPlayer = Omit<AuctionPlayer, 'team' | 'botProfile' | 'isBot'> & {
   team: PublicAuctionTeam;
+  canAddFriend?: true;
 };
 
 export type PublicAuctionRoundState = Omit<AuctionRoundState, 'footballer'> & {
@@ -184,12 +185,22 @@ export function findAuctionSeatByUserId(
   return state.seats.find((seat) => seat.userId === userId) ?? null;
 }
 
+/** Released roster accounts support friend requests. Never expose bot status via this affordance. */
+export function auctionFriendAction(
+  state: { phase: string; origin?: AuctionMatchOrigin },
+  seat: Pick<AuctionPlayer, 'userId'>,
+): { canAddFriend?: true } {
+  return state.phase === 'finished' && (state.origin ?? 'queue') === 'queue' && seat.userId
+    ? { canAddFriend: true }
+    : {};
+}
+
 export function toPublicAuctionMatchState(state: AuctionMatchState): PublicAuctionMatchState {
   const { sourceLobbyId: _sourceLobbyId, ...publicState } = state;
   const projection: PublicProjectionOptions = { hideBotIds: state.origin === 'practice' };
   return {
     ...publicState,
-    seats: state.seats.map((seat) => toPublicAuctionPlayer(seat, projection)),
+    seats: state.seats.map((seat) => ({ ...toPublicAuctionPlayer(seat, projection), ...auctionFriendAction(state, seat) })),
     rankings: toPublicAuctionRankings(state.rankings, projection),
     currentRound: state.currentRound ? toPublicAuctionRound(state.currentRound) : null,
     completedRounds: state.completedRounds.map((round) => toPublicAuctionRound({

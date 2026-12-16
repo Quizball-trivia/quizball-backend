@@ -582,6 +582,7 @@ export const footballGridService = {
     botRngSeed?: number | null;
     /** Rules for a series this match starts (ignored for a game of an existing series). */
     settings?: FootballGridSettings;
+    practice?: boolean;
     afterCreateInTx?: (tx: TransactionSql, matchId: string) => Promise<void>;
   }): Promise<{ state: FootballGridState; created: boolean }> {
     try {

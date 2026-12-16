@@ -368,6 +368,7 @@ export const lobbiesService = {
       isPublic: row.is_public,
       createdAt: row.created_at,
       memberCount: row.member_count,
+      participantAvatars: row.participant_avatars.map(parseStoredAvatarCustomization),
       maxMembers: lobbyCapacityForGameMode(row.game_mode ?? 'friendly_possession', row.room_game),
       host: {
         id: row.host_user_id,

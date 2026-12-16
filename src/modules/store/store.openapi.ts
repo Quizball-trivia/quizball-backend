@@ -117,7 +117,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     method: 'post',
     path: '/api/v1/store/purchase-coins',
     summary: 'Purchase non-coin-pack products with coin balance',
-    description: 'Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. Legacy types ignore requestId.',
+    description: 'Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.',
     tags: ['Store'],
     security: [{ bearerAuth: [] }],
     body: purchaseWithCoinsBodySchema,
@@ -126,7 +126,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
       400: { description: 'Insufficient coins or invalid product type', schema: errorResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       404: { description: 'Product not found', schema: errorResponseSchema },
-      409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)', schema: errorResponseSchema },
+      409: { description: 'Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts and Season Pass: already_owned, price_changed (above maxPrice). Season Pass: already_claimed', schema: errorResponseSchema },
     },
   });
 

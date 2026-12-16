@@ -4,7 +4,7 @@
  */
 import { addDays, daysBetween } from './rewards.rules.js';
 
-export type StreakRule = 'win' | 'play';
+export type StreakRule = 'win' | 'play' | 'sky_shot';
 
 export const STREAK_STARTER_FREEZES = 3;
 export const STREAK_FREEZE_CAP = 3;
@@ -30,8 +30,9 @@ export function nextCelebration(days: number): number {
 /** `win`: a rank receipt 'win' (no repeat-pair discount), a sole Auction 1st place, a Tic Tac Toe queue win. */
 export type OnlineResult = { win: boolean };
 
-/** Whether an online result really played (the caller already dropped unplayed ones) opens a streak day. */
-export function qualifies(rule: StreakRule, online: OnlineResult | undefined): boolean {
+/** Only the server's daily finish path can emit the sky_shot source. */
+export function qualifies(rule: StreakRule, online: OnlineResult | undefined, source?: string): boolean {
+  if (rule === 'sky_shot') return source === 'sky_shot';
   if (!online) return false;
   return rule === 'play' || online.win;
 }

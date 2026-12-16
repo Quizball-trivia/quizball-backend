@@ -1,3 +1,5 @@
+import { sql } from '../../db/index.js';
+import { rankedAdmission, ticketError, TicketShortage, refundEntry, sharedRankedTickets, recoverDirectAuctionEntries } from '../../modules/store/ranked-entry.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
 import { trackAuctionMatchFound } from '../../core/analytics/game-events.js';
@@ -95,6 +97,7 @@ const AUCTION_PREMATCH_COUNTDOWN_MS = 3_000;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
 
 interface QueuedAuctionSearch {
+  priority?: boolean;
   searchId: string;
   userId: string;
   displayName: string;
@@ -112,6 +115,7 @@ interface QueuedAuctionSearch {
 }
 
 interface ClaimedAuctionGroup {
+  recoveryToken?: string;
   claimToken: string;
   matchId: string;
   claimedAt: number;
@@ -242,6 +246,11 @@ export const auctionMatchmakingService = {
       await clearAuctionUserMatchIndexAnyMode(user.id, activeMatchId).catch(() => {});
     }
 
+    const admission = await rankedAdmission(user.id);
+    if (!admission.allowed) {
+      socket.emit('auction:error', ticketError);
+      return;
+    }
     try {
       // Resolved only once the guards pass: a refused request reads nothing, and a failure answers as a content error.
       input.locale = await auctionContentService.resolveContentLocale(rawInput.locale);
@@ -268,34 +277,10 @@ export const auctionMatchmakingService = {
 
     const redis = getRedisClient();
     if (!redis?.isOpen) {
-      try {
-        const humans = [{
-          userId: user.id,
-          displayName: user.nickname ?? 'Player',
-        }];
-        await startAuctionMatchInCurrentMode(io, {
-          humanPlayers: [{ userId: user.id, displayName: user.nickname ?? 'Player' }],
-          formation: input.formation,
-          locale: input.locale,
-          sourceSocket: socket,
-        }, {
-          beforeStartEvents: (prepared) => {
-            return emitMatchFound(
-              io,
-              prepared.matchId,
-              humans,
-              botPlayerSummaries(prepared.seats),
-              input.locale,
-              prepared.formation,
-            );
-          },
-        });
-      } catch (error) {
-        emitAuctionError(socket, toAuctionErrorPayload(error, {
-          fallbackCode: ErrorCode.AUCTION_CONTENT_UNAVAILABLE,
-          fallbackMessage: 'Auction matchmaking failed',
-        }));
-      }
+      emitAuctionError(socket, {
+        code: 'auction_queue_unavailable',
+        message: 'Matchmaking is temporarily unavailable',
+      });
       return;
     }
 
@@ -364,6 +349,7 @@ export const auctionMatchmakingService = {
 
           const now = Date.now();
           const search: QueuedAuctionSearch = {
+            priority: admission.priority,
             searchId: randomUUID(),
             userId: user.id,
             displayName: user.nickname ?? 'Player',
@@ -741,6 +727,7 @@ async function startClaimedGroup(
       formation: oldest.formation,
       locale,
     }, {
+      claimKey: claimKey(claim.claimToken),
       context: {
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
@@ -791,6 +778,18 @@ async function startClaimedGroup(
       return;
     }
 
+    if (error instanceof TicketShortage) {
+      const excluded = new Set(error.empty);
+      const { dropped } = await requeueFailedClaim(claim, null, excluded);
+      for (const search of dropped) {
+        io.to(`user:${search.userId}`).emit('auction:error', excluded.has(search.userId)
+          ? ticketError
+          : { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'Please search again.' });
+      }
+      return;
+    }
+    // Settle the confirmed absence before retiring this claim for a retry.
+    if (sharedRankedTickets()) await sql.begin(tx => refundEntry(tx, 'auction', claim.matchId));
     // Transient start failures (DB admission shed under a burst, content
     // retries exhausted) must NOT eject users from the queue — the searches
     // were already claimed, so REQUEUE them with a fresh fill timer and only
@@ -896,21 +895,40 @@ async function recoverAbandonedClaims(): Promise<void> {
   if (!io || !redis?.isOpen) return;
   recoveryRunning = true;
   try {
+    await recoverDirectAuctionEntries(auctionMatchExists).catch((error) => {
+      logger.warn({ error }, 'Auction direct start recovery deferred');
+    });
     const dueTokens = await redis.zRangeByScore(AUCTION_MM_CLAIMS_KEY, 0, Date.now(), {
       LIMIT: { offset: 0, count: 50 },
     });
     for (const claimToken of dueTokens) {
-      const claim = await readClaim(redis, claimToken);
-      if (!claim) {
-        await redis.zRem(AUCTION_MM_CLAIMS_KEY, claimToken);
-        continue;
-      }
-      if (claim.leaseUntil > Date.now()) continue;
+      // Re-read under the same lock as renewal. Assign ownership before the
+      // probe so a delayed starter can no longer publish a match in either store.
+      // If this worker dies, a later sweep can take over after the new lease.
+      const claim = await withAuctionMatchmakingLock(async () => {
+        const current = await readClaim(redis, claimToken);
+        if (!current) {
+          await redis.zRem(AUCTION_MM_CLAIMS_KEY, claimToken);
+          return null;
+        }
+        if (current.leaseUntil > Date.now()) return null;
+        const recoveryToken = randomUUID();
+        const leaseUntil = Date.now() + AUCTION_MM_CLAIM_LEASE_MS;
+        await redis.multi()
+          .hSet(claimKey(claimToken), { recoveryToken, leaseUntil: String(leaseUntil) })
+          .expire(claimKey(claimToken), AUCTION_MM_CLAIM_TTL_SEC)
+          .zAdd(AUCTION_MM_CLAIMS_KEY, { score: leaseUntil, value: claimToken })
+          .exec();
+        return { ...current, recoveryToken, leaseUntil };
+      });
+      if (!claim) continue;
       const committed = await auctionMatchExists(claim.matchId);
       if (committed) {
         await completeClaim(claim, 'recovered_committed');
         continue;
       }
+      // Recover a process exit between PostgreSQL debit and Redis match creation.
+      if (sharedRankedTickets()) await sql.begin(tx => refundEntry(tx,'auction',claim.matchId));
       if (!config.AUCTION_ENABLED) {
         await cancelClaimForDisabledMode(io, claim);
         continue;
@@ -1034,7 +1052,7 @@ async function renewClaimLease(claim: ClaimedAuctionGroup): Promise<ClaimLeaseRe
   if (!redis?.isOpen) return 'lost';
   const renewed = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed' || row.matchId !== claim.matchId) return false;
+    if (row.status !== 'claimed' || row.recoveryToken || row.matchId !== claim.matchId) return false;
     for (const search of claim.searches) {
       const [claimOwner, pairingOwner] = await Promise.all([
         redis.hGet(AUCTION_MM_CLAIM_USER_MAP_KEY, search.userId),
@@ -1071,7 +1089,7 @@ async function completeClaim(
   if (!redis?.isOpen) return;
   const completed = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return false;
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return false;
     await redis
       .multi()
       .hSet(claimKey(claim.claimToken), {
@@ -1103,7 +1121,7 @@ async function cancelClaimForDisabledMode(
   if (!redis?.isOpen) return;
   const cancelled = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return false;
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return false;
     const transaction = redis
       .multi()
       .hSet(claimKey(claim.claimToken), {
@@ -1139,12 +1157,13 @@ async function cancelClaimForDisabledMode(
 async function requeueFailedClaim(
   claim: ClaimedAuctionGroup,
   io: QuizballServer | null = matchmakingIo,
+  excluded = new Set<string>(),
 ): Promise<{ requeued: QueuedAuctionSearch[]; dropped: QueuedAuctionSearch[] }> {
   const redis = getRedisClient();
   if (!redis?.isOpen) return { requeued: [], dropped: [...claim.searches] };
   const result = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return { requeued: [], dropped: [] };
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return null;
 
     const fencesOwned = await ensureClaimFences(redis, claim);
     const states = fencesOwned
@@ -1154,14 +1173,14 @@ async function requeueFailedClaim(
     const requeued: QueuedAuctionSearch[] = [];
     const dropped: QueuedAuctionSearch[] = [];
     for (const search of claim.searches) {
-      const startFailures = (search.startFailures ?? 0) + 1;
+      const startFailures = (search.startFailures ?? 0) + (excluded.size ? 0 : 1);
       const state = states.get(search.userId);
       const hasConflictingSession = !fencesOwned
         || !state
         || Boolean(state.activeMatchId)
         || Boolean(state.queueSearchId)
         || state.openLobbyIds.length > 0;
-      if (hasConflictingSession || startFailures >= AUCTION_MM_MAX_START_FAILURES) {
+      if (excluded.has(search.userId) || hasConflictingSession || startFailures >= AUCTION_MM_MAX_START_FAILURES) {
         dropped.push(search);
       } else {
         requeued.push({
@@ -1199,11 +1218,11 @@ async function requeueFailedClaim(
     return { requeued, dropped };
   });
 
+  if (!result) return { requeued: [], dropped: [] };
   await userSessionGuardService.releaseActivityFences(
     claim.searches.map((search) => search.userId),
     claim.claimToken,
   );
-  if (!result) return { requeued: [], dropped: [] };
 
   const scheduled: QueuedAuctionSearch[] = [];
   const scheduleDropped = [...result.dropped];
@@ -1484,6 +1503,7 @@ async function readSearch(
   return {
     searchId,
     userId: row.userId,
+    priority: row.priority === '1',
     displayName: row.displayName,
     avatarCustomization: parseQueuedAvatarCustomization(row.avatarCustomization),
     locale: row.locale,
@@ -1502,6 +1522,7 @@ function searchHashFields(
   return {
     searchId: search.searchId,
     userId: search.userId,
+    priority: search.priority ? '1' : '0',
     displayName: search.displayName,
     avatarCustomization: search.avatarCustomization
       ? JSON.stringify(search.avatarCustomization)
@@ -1539,7 +1560,7 @@ async function listQueuedSearches(
   }
   const queued = searches
     .filter((search): search is QueuedAuctionSearch => search !== null)
-    .sort((a, b) => a.queuedAt - b.queuedAt);
+    .sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || a.queuedAt - b.queuedAt);
   setAuctionMatchmakingQueueDepth(queued.length);
   return queued;
 }

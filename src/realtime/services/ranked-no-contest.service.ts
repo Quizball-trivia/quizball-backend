@@ -1,3 +1,4 @@
+import { premiumTestOn } from '../../modules/store/premium.js';
 import { logger } from '../../core/logger.js';
 import { reservationService } from '../../modules/synthetic-bots/reservation.service.js';
 import { matchPlayersRepo } from '../../modules/matches/match-players.repo.js';
@@ -72,7 +73,8 @@ export async function finalizeRankedNoContest(
     .map((user) => user.id);
   if (humanUserIds.length > 0) {
     try {
-      await storeService.refundRankedTickets(humanUserIds);
+      if (premiumTestOn()) await storeService.refundRankedTickets(humanUserIds, { matchId: params.matchId });
+      else await storeService.refundRankedTickets(humanUserIds);
     } catch (error) {
       logger.warn(
         { error, matchId: params.matchId, humanUserIds },

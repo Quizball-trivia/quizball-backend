@@ -41,6 +41,7 @@ export const seasonRoadResponseSchema = z.union([
     nextLevelXp: z.number().int().nullable(),
     complete: z.boolean(),
     passOwned: z.boolean(),
+    coinPass: z.object({ slug: z.string(), price: z.number().int().positive() }).optional(),
     levels: z.array(z.object({ level: z.number().int(), xp: z.number().int(), rewards: z.array(roadRewardSchema) })),
   }),
 ]);

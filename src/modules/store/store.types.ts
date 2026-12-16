@@ -264,6 +264,7 @@ export interface StorePurchaseReceipt {
 }
 
 export interface StoreWalletResponse {
+  premium?: import('./premium.js').Membership;
   coins: number;
   /** Display coins still owed from a refund; the next coins gained repay it first. Absent on old replayed snapshots. */
   coinDebt?: number;

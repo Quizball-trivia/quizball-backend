@@ -1,4 +1,5 @@
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
+import { lobbyCapacityForGameMode } from '../../modules/lobbies/lobby-capacity.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { lobbyChallengeInvitationsRepo } from '../../modules/lobbies/lobby-challenge-invitations.repo.js';
 import { isUserAccountInactive, usersRepo } from '../../modules/users/users.repo.js';
@@ -6,6 +7,7 @@ import { isPartnerOrStaff } from '../../modules/users/account-kind.js';
 import { isPersistentBot } from '../../modules/users/ai-classification.js';
 import { config } from '../../core/config.js';
 import { friendsRepo } from '../../modules/friends/friends.repo.js';
+import { acquireLock, releaseLock } from '../locks.js';
 import { logger } from '../../core/logger.js';
 import {
   attachUserSocketsToLobby,
@@ -29,7 +31,7 @@ function mapChallengeInvitePayload(invite: {
   from_nickname: string | null;
   from_avatar_url: string | null;
   from_avatar_customization: unknown;
-  lobby_game_mode: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid';
+  lobby_game_mode: LobbyChallengeInvitePayload['gameMode'];
 }): LobbyChallengeInvitePayload | null {
   if (!invite.lobby_invite_code) return null;
   return {
@@ -72,7 +74,7 @@ export async function emitPendingChallengeInvitesOnConnect(socket: QuizballSocke
 export async function challengeFriend(
   io: QuizballServer,
   socket: QuizballSocket,
-  payload: { toUserId: string; gameMode?: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid' }
+  payload: { toUserId: string; requireIdle?: boolean; existingLobbyId?: string; gameMode?: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid' }
 ): Promise<void> {
   const userId = socket.data.user.id;
   const toUserId = payload.toUserId;
@@ -95,7 +97,7 @@ export async function challengeFriend(
   }
 
   const targetUser = await usersRepo.getById(toUserId);
-  if (!targetUser || isUserAccountInactive(targetUser) || targetUser.is_guest || isPartnerOrStaff(targetUser)) {
+  if (!targetUser || isUserAccountInactive(targetUser) || targetUser.is_banned || targetUser.is_guest || isPartnerOrStaff(targetUser)) {
     socket.emit('error', {
       code: 'LOBBY_CHALLENGE_INVALID',
       message: 'This player is unavailable',
@@ -155,7 +157,6 @@ export async function challengeFriend(
     socket.emit('error', {
       code: 'LOBBY_CHALLENGE_TARGET_BUSY',
       message: 'This player is already in another session',
-      meta: { stateSnapshot: targetSnapshot },
     });
     return;
   }
@@ -170,11 +171,65 @@ export async function challengeFriend(
     return;
   }
 
+  function notify(lobbyId: string, inviteCode: string, gameMode: LobbyChallengeInvitePayload['gameMode'], invite: { id: string; expires_at: string }) {
+    socket.emit('lobby:challenge_created', {
+      invitationId: invite.id,
+      lobbyId,
+      inviteCode,
+      toUserId,
+      gameMode,
+    });
+
+    io.to(`user:${toUserId}`).emit('lobby:challenge_received', {
+      invitationId: invite.id,
+      lobbyId,
+      inviteCode,
+      fromUser: {
+        id: userId,
+        username: socket.data.user.nickname ?? 'Player',
+        avatarUrl: socket.data.user.avatar_url,
+        avatarCustomization: (socket.data.user.avatar_customization ?? null) as AvatarCustomization | null,
+      },
+      expiresAt: invite.expires_at,
+      gameMode,
+    });
+  }
+
+  if (payload.existingLobbyId) {
+    // Serialize the host check and delivery with leave/host transfer.
+    const key = `lock:lobby:${payload.existingLobbyId}`;
+    const lock = socket.data.lobbyId === payload.existingLobbyId ? await acquireLock(key, 3000) : null;
+    if (!lock?.acquired || !lock.token) {
+      socket.emit('error', { code: 'LOBBY_CHALLENGE_BUSY', message: 'This lobby is not available' });
+      return;
+    }
+    try {
+      const lobby = await lobbiesRepo.getById(payload.existingLobbyId);
+      if (!lobby || lobby.host_user_id !== userId || lobby.mode !== 'friendly' ||
+          lobby.status !== 'waiting' || !lobby.invite_code ||
+          await lobbiesRepo.countMembers(lobby.id) >= lobbyCapacityForGameMode(lobby.game_mode ?? 'friendly_possession', lobby.room_game)) {
+        socket.emit('error', { code: 'LOBBY_CHALLENGE_BUSY', message: 'This lobby is not available' });
+        return;
+      }
+      if (lobby.game_mode === 'football_grid' && !config.FOOTBALL_GRID_LOBBY_ENABLED) {
+        socket.emit('error', { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe challenges are temporarily unavailable' });
+        return;
+      }
+      const invite = await lobbyChallengeInvitationsRepo.create({
+        lobbyId: lobby.id, fromUserId: userId, toUserId, expiresAt: new Date(Date.now() + CHALLENGE_INVITE_TTL_MS),
+      });
+      notify(lobby.id, lobby.invite_code, lobby.game_mode ?? 'friendly_possession', invite);
+    } finally {
+      await releaseLock(key, lock.token);
+    }
+    return;
+  }
+
   const completed = await userSessionGuardService.runWithUserTransitionLock(
     io,
     socket,
     async () => {
-      const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId);
+      const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, { requireIdle: payload.requireIdle });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
           reason: prepared.reason ?? 'ACTIVE_MATCH',
@@ -219,28 +274,7 @@ export async function challengeFriend(
 
       await attachUserSocketsToLobby(io, userId, lobby.id);
       await emitLobbyState(io, lobby.id);
-      socket.emit('lobby:challenge_created', {
-        invitationId: invite.id,
-        lobbyId: lobby.id,
-        inviteCode,
-        toUserId,
-        gameMode,
-      });
-
-      io.to(`user:${toUserId}`).emit('lobby:challenge_received', {
-        invitationId: invite.id,
-        lobbyId: lobby.id,
-        inviteCode,
-        fromUser: {
-          id: userId,
-          username: socket.data.user.nickname ?? 'Player',
-          avatarUrl: socket.data.user.avatar_url,
-          avatarCustomization: (socket.data.user.avatar_customization ?? null) as AvatarCustomization | null,
-        },
-        expiresAt: invite.expires_at,
-        gameMode,
-      });
-
+      notify(lobby.id, inviteCode, gameMode, invite);
       logger.info({ lobbyId: lobby.id, fromUserId: userId, toUserId }, 'Friend challenge lobby created');
     },
     {
@@ -279,7 +313,7 @@ export async function acceptChallenge(
   // admin tool, a test seam). It is asserted on the TARGET of the invite, not
   // on the caller, so it holds no matter who initiates the accept.
   const inviteTarget = await usersRepo.getById(invite.to_user_id);
-  if (!inviteTarget || inviteTarget.is_ai || isPartnerOrStaff(inviteTarget)) {
+  if (!inviteTarget || inviteTarget.is_ai || inviteTarget.is_guest || inviteTarget.is_banned || isUserAccountInactive(inviteTarget) || isPartnerOrStaff(inviteTarget)) {
     logger.warn(
       { invitationId: invite.id, toUserId: invite.to_user_id },
       'Blocked challenge accept for a bot target'
@@ -300,7 +334,7 @@ export async function acceptChallenge(
   }
 
   const lobby = await lobbiesRepo.getById(invite.lobby_id);
-  if (!lobby || !lobby.invite_code || lobby.status !== 'waiting') {
+  if (!lobby || !lobby.invite_code || lobby.status !== 'waiting' || lobby.host_user_id !== invite.from_user_id) {
     await lobbyChallengeInvitationsRepo.updateStatus(invite.id, 'canceled');
     emitChallengeStatus(io, {
       invitationId: invite.id,
@@ -331,8 +365,14 @@ export async function acceptChallenge(
     return;
   }
 
-  await joinByCode(io, socket, lobby.invite_code);
-  if (socket.data.lobbyId !== invite.lobby_id) {
+  const joined = await joinByCode(io, socket, lobby.invite_code, invite.id, { lobbyId: invite.lobby_id, hostId: invite.from_user_id });
+  if (!joined.ok || socket.data.lobbyId !== invite.lobby_id) {
+    // The last seat may disappear between notification and acceptance. Both invite
+    // surfaces wait for a challenge-specific result before releasing the overlay.
+    socket.emit('error', {
+      code: 'LOBBY_CHALLENGE_JOIN_FAILED',
+      message: joined.ok ? 'Could not join this lobby' : joined.message,
+    });
     return;
   }
 

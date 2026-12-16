@@ -269,8 +269,15 @@ export const statsService = {
 
     const ranked = emptyModeStats();
     const friendly = emptyModeStats();
+    const overall = emptyModeStats();
 
     for (const row of rows) {
+      // Auction contributes to lifetime totals but has its own competition.
+      overall.gamesPlayed += row.games_played;
+      overall.wins += row.wins;
+      overall.losses += row.losses;
+      overall.draws += row.draws;
+      if (row.mode === 'auction') continue;
       const target = row.mode === 'ranked' ? ranked : friendly;
       target.gamesPlayed = row.games_played;
       target.wins = row.wins;
@@ -278,23 +285,13 @@ export const statsService = {
       target.draws = row.draws;
       target.winRate = toWinRate(row.wins, row.games_played);
     }
-
-    const overallGames = ranked.gamesPlayed + friendly.gamesPlayed;
-    const overallWins = ranked.wins + friendly.wins;
-    const overallLosses = ranked.losses + friendly.losses;
-    const overallDraws = ranked.draws + friendly.draws;
+    overall.winRate = toWinRate(overall.wins, overall.gamesPlayed);
 
     const currentGames = split.current_wins + split.current_losses + split.current_draws;
     const previousGames = split.previous_wins + split.previous_losses + split.previous_draws;
 
     return {
-      overall: {
-        gamesPlayed: overallGames,
-        wins: overallWins,
-        losses: overallLosses,
-        draws: overallDraws,
-        winRate: toWinRate(overallWins, overallGames),
-      },
+      overall,
       ranked,
       friendly,
       rankedSeasons: {

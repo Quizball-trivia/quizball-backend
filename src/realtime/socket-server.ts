@@ -32,6 +32,7 @@ import {
   startPartnerRankedReconciler,
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
+import { registerFriendsHandlers } from './handlers/friends.handler.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -827,6 +828,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
 
     // Register handlers immediately so early buffered client events are not dropped.
     registerLobbyHandlers(io, socket);
+    registerFriendsHandlers(io, socket);
     registerRankedHandlers(io, socket);
     registerDraftHandlers(io, socket);
     registerMatchHandlers(io, socket);

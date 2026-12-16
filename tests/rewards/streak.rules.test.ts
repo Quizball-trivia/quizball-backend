@@ -3,6 +3,9 @@ import { canRepair, isCelebration, nextCelebration, qualifies, repairUntilDay, s
 
 describe('streak rules', () => {
   it('qualifies: win needs a win, play any online result, nothing without one', () => {
+    expect(qualifies('sky_shot', undefined, 'sky_shot')).toBe(true);
+    expect(qualifies('sky_shot', { win: true }, 'rank:zone_match')).toBe(false);
+    expect(qualifies('sky_shot', undefined, 'minuto')).toBe(false);
     expect(qualifies('win', { win: true })).toBe(true);
     expect(qualifies('win', { win: false })).toBe(false);
     expect(qualifies('play', { win: false })).toBe(true);

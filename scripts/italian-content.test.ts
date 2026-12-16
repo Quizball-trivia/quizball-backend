@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertItalianReady, italianTextProblem } from './italian-content-rules.js';
+import { assertItalianReady, italianChoiceCollisions, italianTextProblem } from './italian-content-rules.js';
 import { criterionLabelIt } from './italian-criterion-labels.js';
 
 test('flags untranslated prompts, changed results, years, currencies, placeholders and markup', () => {
@@ -39,4 +39,16 @@ test('preflight rejects an incomplete cache or dropped year before any write', (
   assert.doesNotThrow(() => assertItalianReady([en], new Map([[en, 'Il torneo del 2010']])));
   assert.equal(italianTextProblem('£16.5 million', '16,5 milioni di sterline'), null);
   assert.equal(italianTextProblem('27 million euros', '27 milioni di euro'), null);
+});
+
+test('different choices cannot collapse to the same Italian answer', () => {
+  const first = { en: 'Holland', it: 'Paesi Bassi' }, second = { en: 'Netherlands' };
+  const cache = new Map([[second.en, 'PAESI  BASSI']]);
+  const expected = [['Holland', 'Netherlands']];
+  assert.deepEqual(italianChoiceCollisions({ options: [{ text: first }, { text: second }] }, cache), expected);
+  assert.deepEqual(italianChoiceCollisions({ items: [{ label: first }, { label: second }] }, cache), expected);
+  assert.deepEqual(italianChoiceCollisions({ answer_groups: [{ display: first }, { display: second }] }, cache), expected);
+  assert.deepEqual(italianChoiceCollisions({ matchups: [{ left_name: first, right_name: second }] }, cache), expected);
+  assert.deepEqual(italianChoiceCollisions({ matchups: [{ left_name: first }, { right_name: second }] }, cache), []);
+  assert.deepEqual(italianChoiceCollisions({ options: [{ text: first }, { text: first }] }, cache), []);
 });

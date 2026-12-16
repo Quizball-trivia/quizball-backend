@@ -8,13 +8,14 @@
  *   npx tsx scripts/translate-missing-locales.ts count  [--locales=tr,es,ka,ru] [--types=a,b]
  *   npx tsx scripts/translate-missing-locales.ts sample --locales=tr [--types=…] [--limit=8]   # live call, no writes
  *   npx tsx scripts/translate-missing-locales.ts translate --locales=pt [--types=…]   # fills the translation cache only, no writes
+ *   npx tsx scripts/translate-missing-locales.ts apply --locales=it --provider=codex --dry-run  # validate cache and choice collisions
  *   npx tsx scripts/translate-missing-locales.ts apply  --locales=tr [--types=…] [--limit=N]   # writes staging
  * Model: --provider=openrouter (default; --model overrides OPENROUTER_MODEL) or --provider=codex (default model
  * gpt-6-luna, runs on the Codex subscription); --effort=low|medium|high; --batch=N texts per call; --concurrency=N.
  * Each distinct English text is translated once and kept in scripts/.snapshots/translation-cache-<locale>-<model>.json,
  * so repeats and re-runs cost nothing.
  */
-import { ITALIAN_CONTENT_RULES, assertItalianReady, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
+import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -30,6 +31,10 @@ if (!(MODES as readonly string[]).includes(modeArg)) { console.error(`ABORT: mod
 const mode = modeArg as (typeof MODES)[number];
 const opt = (name: string, def: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? def;
 const LOCALES = opt('locales', 'tr,es,ka').split(',');
+const DRY_RUN = process.argv.includes('--dry-run');
+if (DRY_RUN && (mode !== 'apply' || LOCALES.join(',') !== 'it' || process.argv.includes('--write'))) {
+  throw new Error('--dry-run is a cache-only preflight for apply --locales=it without --write');
+}
 const TYPES = opt('types', '').split(',').filter(Boolean);
 const LIMIT = Number(opt('limit', '0'));
 /** Only rows updated in the last N hours (e.g. recheck-copies after a fill run). */
@@ -63,7 +68,7 @@ if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
   if (LOCALES.length !== 1 || mode === 'recheck-copies') { console.error('ABORT: --production takes exactly one --locales value and no recheck-copies'); process.exit(1); }
-  if (mode === 'apply' && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use count --production for a dry run)'); process.exit(1); }
+  if (mode === 'apply' && !DRY_RUN && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use count --production for a dry run)'); process.exit(1); }
 } else {
   // The shared guard also refuses connection-parameter overrides (?user=, ?host=) that could point a staging URL elsewhere.
   requireStagingTarget(dbUrl);
@@ -243,7 +248,7 @@ async function main() {
   console.log(`${mode === 'recheck-copies' ? 'slots to re-check' : 'empty locale slots'}: ${items.length} across ${new Set(items.map((i) => i.row.id)).size} rows`);
   for (const [k, c] of [...byTypeLocale.entries()].sort((a, b) => b[1] - a[1])) console.log(`  ${k}: ${c}`);
   if (mode === 'count') return;
-  if (PROVIDER === 'openrouter' && !API_KEY) { console.error('ABORT: OPENROUTER_API_KEY missing in .env'); process.exit(1); }
+  if (!DRY_RUN && PROVIDER === 'openrouter' && !API_KEY) { console.error('ABORT: OPENROUTER_API_KEY missing in .env'); process.exit(1); }
   const work = LIMIT > 0 ? items.slice(0, LIMIT) : items;
   let filled = 0, failed = 0, updated = 0, skipped = 0;
   if (mode !== 'sample') mkdirSync('scripts/.snapshots', { recursive: true });
@@ -253,7 +258,17 @@ async function main() {
   const italian = cache.get('it');
   if (italian) {
     reviewedItalian(italian);
-    if (mode === 'apply') assertItalianReady(work.filter((w) => w.locale === 'it').map((w) => w.en), italian);
+    if (mode === 'apply') {
+      const planned = work.filter((w) => w.locale === 'it');
+      assertItalianReady(planned.map((w) => w.en), italian);
+      const affected = new Set(planned.map((w) => w.row));
+      const clashes = [...affected].flatMap((row) => italianChoiceCollisions(row.payload, italian).map((choices) => ({ id: row.id, choices })));
+      if (clashes.length) throw new Error(`${clashes.length} Italian choice collisions, e.g. ${JSON.stringify(clashes.slice(0, 10))}. No rows written.`);
+      if (DRY_RUN) {
+        console.log(`Italian dry run: ${planned.length} slots across ${affected.size} rows ready. No rows written.`);
+        return;
+      }
+    }
   }
   const jobs: Array<{ locale: string; texts: string[] }> = [];
   for (const locale of LOCALES) {

@@ -475,7 +475,7 @@ async function advanceSeries(
   return { info, nextState };
 }
 
-const SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS = 3_000;
+const SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS = 7_000;
 
 /**
  * Announces the next game of a series once the finished game's result has

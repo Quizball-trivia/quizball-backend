@@ -45,6 +45,10 @@ export const RANKED_GAMES: Readonly<Record<string, RankedGame>> = {
   // What Minute?: ten goals; a ranked match ends sooner only by a walk-out or idling out, whose opponent is paid once
   // half the goals were settled (same principle as Closest Wins).
   minuto: { key: 'minuto', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  // Countdown: three lists; a walk-out win pays once two of them were played.
+  countdown: { key: 'countdown', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 2 },
+  // Career Path: ten careers; a walk-out win pays once half of them were settled.
+  career_path: { key: 'career_path', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
   // First to two legs; a ranked match ends sooner only when a seat quits, and a quitter cannot deny the leg-up winner's
   // coins: one finished leg in which somebody scored (orchestrator's call 2026-11-30, same principle as Draft's 6 of 11).
   darts501: { key: 'darts501', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 1 },

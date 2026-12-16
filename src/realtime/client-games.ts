@@ -11,7 +11,7 @@ import { isOnlineOnlyRoomGame, type RoomGameId } from '../modules/room/room.type
  * are not listed. A tab that does not declare a gated game sits in its `caps:no-<game>` room, and every lobby or match
  * broadcast of that game skips that room: one adapter broadcast, the same on every replica.
  */
-export const GATED_ROOM_GAMES: readonly RoomGameId[] = ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'];
+export const GATED_ROOM_GAMES: readonly RoomGameId[] = ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'];
 
 /**
  * How many declarations of a tab are kept. Season 3's web already sends 16 (11 games + 5 version tokens) and every new

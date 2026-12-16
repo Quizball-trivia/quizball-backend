@@ -27,11 +27,11 @@ describe('client games', () => {
 
   it('an old tab joins the legacy room of every gated game it did not declare', () => {
     const old = { data: {}, join: vi.fn() };
-    const fresh = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
-    const picturesOnly = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
-    const noTimer = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    const fresh = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'] }, join: vi.fn() };
+    const picturesOnly = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'] }, join: vi.fn() };
+    const noTimer = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'] }, join: vi.fn() };
     // A tab from before paid helplines draws free zone matches only.
-    const freeZone = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo'] }, join: vi.fn() };
+    const freeZone = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'] }, join: vi.fn() };
     joinLegacyRooms(freeZone);
     expect(freeZone.join.mock.calls).toEqual([[legacyRoom('zone_match@2')], [legacyRoom('zone_match@4')], [legacyRoom('zone_match@5')]]);
     joinLegacyRooms(picturesOnly);

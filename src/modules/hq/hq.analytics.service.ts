@@ -38,6 +38,8 @@ export const MODE_LABELS: Record<string, string> = {
   room_conexiones: 'Conexiones (room)',
   room_darts501: 'Darts 501 (room)',
   room_draft: 'Football Draft (room)',
+  room_countdown: 'Countdown (room)',
+  room_career_path: 'Career Path (room)',
   other: 'Other',
 };
 

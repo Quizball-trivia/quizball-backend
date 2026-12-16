@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
-import type { OutreachSettings, SetInvestorBody } from './harness.outreach.js';
+import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
 import { harnessService } from './harness.service.js';
 import type {
@@ -113,6 +113,9 @@ export const harnessController = {
   },
   async setInvestor(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.setInvestor((req.validated.params as IdParam).id, req.validated.body as SetInvestorBody, userId(req)));
+  },
+  async decideInvestorReply(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.decideInvestorReply((req.validated.params as IdParam).id, req.validated.body as DecideReplyBody, userId(req)));
   },
   /** What players wrote to us, with the Feedback Reader's recap. */
   async feedback(_req: Request, res: Response): Promise<void> {

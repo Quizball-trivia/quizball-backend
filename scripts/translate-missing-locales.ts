@@ -14,6 +14,7 @@
  * Each distinct English text is translated once and kept in scripts/.snapshots/translation-cache-<locale>-<model>.json,
  * so repeats and re-runs cost nothing.
  */
+import { ITALIAN_CONTENT_RULES, assertItalianReady, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -73,7 +74,7 @@ const MODEL = opt('model', '') || (PROVIDER === 'codex' ? 'gpt-6-luna' : envVar(
 // Model calls can run for an hour with no queries: drop the idle connection ourselves rather than write to one the pooler closed.
 const sql = postgres(dbUrl, { prepare: false, ssl: 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
-const LANG: Record<string, string> = { tr: 'Turkish', es: 'Spanish', ka: 'Georgian', ru: 'Russian', pt: 'Brazilian Portuguese', de: 'German', fr: 'French', el: 'Greek' };
+const LANG: Record<string, string> = { tr: 'Turkish', es: 'Spanish', ka: 'Georgian', ru: 'Russian', pt: 'Brazilian Portuguese', de: 'German', fr: 'French', el: 'Greek', it: 'Italian' };
 for (const l of LOCALES) if (!LANG[l]) { console.error(`ABORT: unsupported locale ${l}`); process.exit(1); }
 type Json = unknown;
 type Node = Record<string, unknown>;
@@ -95,6 +96,8 @@ const plausible = (en: string, t: string) => t.trim().length <= en.length * 3 + 
 const systemPrompts = (locale: string): string[] => locale === 'el'
   ? [`You translate football (soccer) trivia UI strings from English to Greek for football fans in Greece and Cyprus. Rules: modern standard Greek, monotonic accents; address the player informally (εσύ). Write player, coach and person names in Greek letters the way Greek sports media (Gazzetta, SDNA, Sport24) do (Messi → Μέσι, Cristiano Ronaldo → Κριστιάνο Ρονάλντο, Haaland → Χάαλαντ, Mbappé → Εμπαπέ, Pep Guardiola → Πεπ Γκουαρδιόλα); Greek players keep their Greek names (Karagounis → Καραγκούνης). Clubs in Greek letters as Greek media write them (Real Madrid → Ρεάλ Μαδρίτης, Barcelona → Μπαρτσελόνα, Bayern Munich → Μπάγερν Μονάχου, Manchester United → Μάντσεστερ Γιουνάιτεντ, Liverpool → Λίβερπουλ, Juventus → Γιουβέντους, Olympiacos → Ολυμπιακός, Panathinaikos → Παναθηναϊκός, PAOK → ΠΑΟΚ, AEK Athens → ΑΕΚ); stadiums in Greek letters (Camp Nou → Καμπ Νου, Old Trafford → Ολντ Τράφορντ). Countries and national teams in Greek (Germany → Γερμανία, England → Αγγλία, Spain → Ισπανία, Netherlands → Ολλανδία, Brazil → Βραζιλία, USA → ΗΠΑ, Ivory Coast → Ακτή Ελεφαντοστού, Wales → Ουαλία, Scotland → Σκωτία). Competitions the way Greek media write them: Champions League, Europa League, Conference League, Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Super League, FA Cup, Copa América and Euro stay in Latin letters; World Cup → Μουντιάλ; European Cup → Κύπελλο Πρωταθλητριών; Ballon d'Or → Χρυσή Μπάλα; Golden Boot → Χρυσό Παπούτσι. Keep abbreviations like UEFA, FIFA, PSG, MLS, VAR in Latin. Football terms keep their meaning (clean sheet → μηδέν παθητικό, hat-trick → χατ-τρικ, extra time → παράταση, stoppage time → καθυστερήσεις, free kick → φάουλ, penalty → πέναλτι, goalkeeper → τερματοφύλακας, top scorer → πρώτος σκόρερ, assist → ασίστ, loan → δανεισμός, cap → συμμετοχή με την εθνική, manager → προπονητής, transfer → μεταγραφή). These are quiz questions, clues and true/false statements, so keep every fact exactly as stated: do not add, drop or reinterpret anything. Keep numbers, seasons like 18/19, arrows (→), currency symbols and placeholders; Greek typography: a question ends with ";" (the Greek question mark), quotes are « », decimal comma, and 1.000 for thousands only when the English number has a thousands separator; words written in all capitals carry no accent marks. Keep each translation about as short as the English; no explanations. Return ONLY a JSON object mapping each input key to its translation.`,
     'Some inputs are just proper nouns (players, clubs, stadiums): write those in Greek letters as Greek sports media do, except the competitions and abbreviations listed above, which stay in Latin letters. Translate everything else, including short labels such as positions, body parts, outcomes and units.']
+  : locale === 'it'
+  ? [ITALIAN_CONTENT_RULES, 'Preserve proper names except conventional Italian club, country and competition names.']
   : locale === 'fr'
   ? [`You translate football (soccer) trivia UI strings from English to French for football fans in France, Belgium, Switzerland, Canada and francophone Africa, in standard French. Address the player as "tu". Rules: keep player, coach and stadium names exactly as written; write countries and national teams in French, including inside sentences (Germany → Allemagne, England → Angleterre, Spain → Espagne, Netherlands → Pays-Bas, Brazil → Brésil, USA → États-Unis, Ivory Coast → Côte d'Ivoire, Wales → pays de Galles, Scotland → Écosse); write competitions and awards the way French media do, always (World Cup → Coupe du monde, FIFA World Cup → Coupe du monde de la FIFA, Euro → Euro, European Cup → Coupe d'Europe des clubs champions, Champions League → Ligue des champions, Europa League → Ligue Europa, Conference League → Ligue Conférence, Copa América, Premier League, La Liga, Serie A, Bundesliga, Ligue 1 and FA Cup stay, Ballon d'Or stays, Golden Boot → Soulier d'or); keep club names as written except the forms French media always use (Red Star Belgrade → Étoile rouge de Belgrade, Atlético Madrid → Atlético de Madrid, Sporting CP → Sporting Portugal, Seville → FC Séville, Naples → Naples, Rome → AS Rome); football terms keep their meaning (clean sheet → clean sheet or cage inviolée, hat-trick → triplé, extra time → prolongation, stoppage time → temps additionnel, free kick → coup franc, penalty → penalty, goalkeeper → gardien, top scorer → meilleur buteur, assist → passe décisive, loan → prêt, cap → sélection); these are quiz questions and statements, so keep every fact exactly as stated: do not add, drop or reinterpret anything; keep numbers, seasons like 18/19, arrows (→), currency symbols and punctuation; use French typography (non-breaking space not required, « » for quotes, 1 000 for thousands only when the English number has a thousands separator); keep each translation about as short as the English; no explanations. Return ONLY a JSON object mapping each input key to its translation.`,
     'Some inputs are just proper nouns (players, clubs, stadiums) that must stay exactly as written, except countries/national teams, competitions and the club forms listed above, which follow the French rules. Translate everything else, including short labels such as positions, body parts, outcomes and units.']
@@ -181,7 +184,7 @@ async function translateBatch(locale: string, texts: string[]): Promise<Map<stri
 }
 
 /** pt and de carry a prompt version: a cache built under one set of naming rules is never mixed with another. */
-const CACHE_TAG: Record<string, string> = { pt: '-v1', de: '-v1', es: '-v2', tr: '-v2', fr: '-v1', el: '-v1' };
+const CACHE_TAG: Record<string, string> = { pt: '-v1', de: '-v1', es: '-v2', tr: '-v2', fr: '-v1', el: '-v1', it: '-v1' };
 const cacheFile = (locale: string) => `scripts/.snapshots/translation-cache-${locale}${CACHE_TAG[locale] ?? ''}-${MODEL.replace(/[^a-z0-9.-]+/gi, '_')}.json`;
 const loadCache = (locale: string) => new Map<string, string>(existsSync(cacheFile(locale)) ? Object.entries(JSON.parse(readFileSync(cacheFile(locale), 'utf8')) as Record<string, string>) : []);
 
@@ -194,6 +197,10 @@ async function main() {
   const rows: QuestionRow[] = [];
   // translate --texts-file: the distinct English texts are read from the database once and kept in the file, so later
   // cache runs (hours of model calls) need no long read over a slow link. One locale only; nothing is written to the DB.
+  const extractOnly = process.argv.includes('--extract-only');
+  if (extractOnly && (!opt('texts-file', '') || process.argv.includes('--write') || existsSync(opt('texts-file', '')))) {
+    throw new Error('--extract-only needs a new --texts-file and does not allow --write');
+  }
   const textsFile = opt('texts-file', '');
   if (textsFile && (mode !== 'translate' || LOCALES.length !== 1)) { console.error('ABORT: --texts-file is for translate with one locale'); process.exit(1); }
   const fromFile: string[] | null = textsFile && existsSync(textsFile) ? JSON.parse(readFileSync(textsFile, 'utf8')) as string[] : null;
@@ -220,6 +227,7 @@ async function main() {
   }
   if (fromFile) for (const en of fromFile) items.push({ key: en, row: { id: 'file', type: 'texts-file' } as QuestionRow, node: {} as Node, locale: LOCALES[0], en });
   else if (textsFile) writeFileSync(textsFile, JSON.stringify([...new Set(items.map((item) => item.en))]));
+  if (extractOnly) { console.log(`Extracted ${new Set(items.map((item) => item.en)).size} texts; no model calls or database writes`); return; }
   // recheck-copies: slots that equal their English (copied earlier, or never localised) go to the model, which returns
   // proper nouns unchanged and translates everything else. Existing values stay intact until a translation succeeds.
   if (mode === 'recheck-copies') {
@@ -242,6 +250,11 @@ async function main() {
 
   // Translate first, with no database work in between: every distinct English text once per locale.
   const cache = new Map(LOCALES.map((l) => [l, loadCache(l)]));
+  const italian = cache.get('it');
+  if (italian) {
+    reviewedItalian(italian);
+    if (mode === 'apply') assertItalianReady(work.filter((w) => w.locale === 'it').map((w) => w.en), italian);
+  }
   const jobs: Array<{ locale: string; texts: string[] }> = [];
   for (const locale of LOCALES) {
     const wanted = [...new Set(work.filter((w) => w.locale === locale).map((w) => w.en))];
@@ -320,7 +333,7 @@ async function main() {
         const snapshot: Array<{ id: string; prompt: Json; payload: Json; explanation: Json }> = [];
         for (const b of chunk) {
           const t = cache.get(b.locale)!.get(b.en);
-          if (!t) { chunkFailed += 1; continue; }
+          if (!t || (b.locale === 'it' && italianTextProblem(b.en, t))) { chunkFailed += 1; continue; }
           if (!touched.has(b.row.id)) { touched.set(b.row.id, b.row); snapshot.push({ id: b.row.id, prompt: JSON.parse(JSON.stringify(b.row.prompt)), payload: JSON.parse(JSON.stringify(b.row.payload)), explanation: JSON.parse(JSON.stringify(b.row.explanation ?? null)) }); }
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }
@@ -329,7 +342,8 @@ async function main() {
         attempted = new Map([...touched.values()].map((r) => [r.id, r.updated_at]));
         snapFile = `scripts/.snapshots/translate-${LOCALES.join('-')}-${Date.now()}.json`;
         writeFileSync(snapFile, JSON.stringify(snapshot));
-        await sql.begin(async (tx) => {
+        await sql.begin(async (transaction) => {
+          const tx = transaction as unknown as typeof sql;
           await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;
           // Production: the release limits (its role also ends a transaction idle for 15 s).
           await tx`SELECT set_config('lock_timeout', ${PRODUCTION ? '2s' : '10s'}, true), set_config('statement_timeout', ${PRODUCTION ? '15s' : '60s'}, true)`;

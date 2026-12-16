@@ -317,7 +317,7 @@ async function main(): Promise<void> {
       if (current && target === player.player_id) players.set(player.player_id, { ...current, nameEn: player.name_en || current.nameEn, nameKa: player.name_ka || current.nameKa });
       for (const alias of player.aliases ?? []) {
         const normalized = normalizeFootballGridAnswer(alias.alias);
-        if (!normalized || !['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el'].includes(alias.locale)) continue;
+        if (!normalized || !['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'].includes(alias.locale)) continue;
         const list = sharedAliases.get(target) ?? [];
         const policy = (alias.policy === 'safe_typo' || alias.policy === 'unique_only' ? alias.policy : 'exact') as FootballGridAliasRecord['acceptancePolicy'];
         if (list.some((a) => a.normalizedAlias === normalized && a.locale === alias.locale && a.acceptancePolicy === policy)) continue;

@@ -18,7 +18,7 @@
  *       Needs migration 20261106120100 on the target.
  *
  * A pooler URL on the session port is moved to the transaction pooler (:6543). count and cache also accept a localhost
- * database. Production is refused.
+ * database. --production-read-only is limited to count/cache and uses a separate snapshot.
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
-import { POOLER_SAFE, requireStagingTarget, STAGING_REF } from './staging-target.js';
+import { POOLER_SAFE, PROD_REF, requireStagingTarget, STAGING_REF } from './staging-target.js';
 import { EDITION_TEXT_FIELDS, hasEdition, missingEditionCopy, type EditionLocale, type EditionTextField } from '../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { missingLocaleSlots, questionLocaleProblem, questionsHaveLocale } from '../src/modules/campaign-quizzes/campaign-quizzes.questions.js';
 import type { CampaignQuizQuestionRow } from '../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
@@ -129,16 +129,20 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   const DRY_RUN = flag('dry-run');
   if (DRY_RUN && mode !== 'apply') { console.error('ABORT: --dry-run only applies to the apply mode'); process.exit(1); }
 
-  const PAGE_SNAPSHOT = join(SNAPSHOTS, `campaign-quizzes-${locale}.json`);
+  const productionRead = flag('production-read-only');
+  if (productionRead && (mode === 'apply' || flag('write'))) throw new Error('--production-read-only only accepts count or cache');
+  const PAGE_SNAPSHOT = join(SNAPSHOTS, `campaign-quizzes-${locale}${productionRead ? '-production' : ''}.json`);
   const COLUMNS = [...EDITION_TEXT_FIELDS.map((f) => `${locale}_${f}`), `${locale}_about_blocks`];
   const SOURCE_COLUMNS = ['slug', 'page_category', 'question_set_slug', 'locale_mode', ...EDITION_TEXT_FIELDS, 'about_blocks'];
 
   const rawUrl = readFileSync(opt('env-file', '.env'), 'utf8').match(/^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m)?.[1] ?? '';
   // Writes go to staging only; reading a local copy is fine for count and cache.
-  const local = requireStagingTarget(rawUrl, { allowLocal: mode !== 'apply' }) === 'local';
+  const local = !productionRead && requireStagingTarget(rawUrl, { allowLocal: mode !== 'apply' }) === 'local';
   const url = new URL(rawUrl);
+  if (productionRead && (decodeURIComponent(url.username) !== `postgres.${PROD_REF}` || !url.hostname.endsWith('.pooler.supabase.com')
+    || [...url.searchParams.keys()].some((key) => key !== 'sslmode'))) throw new Error('Expected the production pooler with no connection overrides');
   if (url.hostname.endsWith('.pooler.supabase.com')) url.port = '6543';
-  const target = local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
+  const target = productionRead ? 'PRODUCTION (read only)' : local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
   // Model calls can run for a long time with no queries: drop the idle connection ourselves.
   const sql = postgres(url.href, { ...POOLER_SAFE, ssl: local ? false : 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 

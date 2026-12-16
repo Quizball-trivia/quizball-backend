@@ -329,8 +329,8 @@ async function copyTable(spec: Spec) {
 }
 
 async function main() {
-  // Turkish and French names stay as written, so Pass Chain merges slots and leaves the alias lists alone.
-  if (LOCALE === 'tr' || LOCALE === 'fr') for (const spec of specs) if (spec.table === 'pass_chain_players') Object.assign(spec, { columns: ['name', 'clubs', 'managers'], lists: undefined, slotMerge: true });
+  // Turkish, French and Italian names stay as written, so Pass Chain merges slots and leaves the alias lists alone.
+  if (LOCALE === 'tr' || LOCALE === 'fr' || LOCALE === 'it') for (const spec of specs) if (spec.table === 'pass_chain_players') Object.assign(spec, { columns: ['name', 'clubs', 'managers'], lists: undefined, slotMerge: true });
   banner(`game content · tables ${specs.map((s) => s.table).join(',')}`, LOCALE);
   for (const spec of specs) await copyTable(spec);
 }

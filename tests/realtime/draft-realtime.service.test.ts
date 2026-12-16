@@ -308,7 +308,7 @@ describe('draftRealtimeService', () => {
 
     await draftRealtimeService.handleBan(io, createSocketMock('u2', 'l1'), 'cat-b');
 
-    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
+    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2'], 'l1');
     expect(emit).toHaveBeenCalledWith('draft:complete', { halfOneCategoryId: 'cat-c' });
     expect(createMatchFromLobbyMock).toHaveBeenCalledWith({
       lobbyId: 'l1',
@@ -365,7 +365,7 @@ describe('draftRealtimeService', () => {
     await draftRealtimeService.handleBan(io, createSocketMock('u1', 'l1'), 'cat-a');
     await draftRealtimeService.handleBan(io, createSocketMock('u2', 'l1'), 'cat-b');
 
-    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
+    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2'], 'l1');
     expect(emit).not.toHaveBeenCalledWith('draft:complete', expect.anything());
     expect(createMatchFromLobbyMock).not.toHaveBeenCalled();
     expect(beginMatchForLobbyMock).not.toHaveBeenCalled();
@@ -386,8 +386,8 @@ describe('draftRealtimeService', () => {
     await draftRealtimeService.handleBan(io, createSocketMock('u1', 'l1'), 'cat-a');
     await draftRealtimeService.handleBan(io, createSocketMock('u2', 'l1'), 'cat-b');
 
-    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
+    expect(consumeRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2'], 'l1');
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2'], { lobbyId: 'l1', restartDraft: true });
     expect(beginMatchForLobbyMock).not.toHaveBeenCalled();
   });
 

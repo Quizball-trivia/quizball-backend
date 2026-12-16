@@ -1,3 +1,4 @@
+import { checkoutConfigured, verifyStripeAccount } from './stripe-mode.js';
 import { isRewardsEnabled } from '../rewards/rewards.service.js';
 import { STREAK_FREEZE_CAP } from '../rewards/streak.rules.js';
 import type Stripe from 'stripe';
@@ -53,7 +54,7 @@ const SESSION_TTL_SECONDS = 60 * 60;
  */
 export const UNATTACHED_HOLD_MS = (SESSION_TTL_SECONDS + 5 * 60) * 1000;
 
-type StripeClient = Pick<Stripe, 'checkout' | 'paymentIntents' | 'disputes' | 'refunds'>;
+type StripeClient = Pick<Stripe, 'accounts' | 'checkout' | 'paymentIntents' | 'disputes' | 'refunds'>;
 let stripeClient: StripeClient | null = defaultStripe;
 
 /** Tests swap the Stripe client. */
@@ -63,7 +64,7 @@ export function setRealMoneyStripeClientForTests(client: StripeClient | null): v
 
 /** The one cash switch (REAL_MONEY_ENABLED): off, nothing is listed or sold for money. Webhooks still apply. */
 export function isRealMoneyEnabled(): boolean {
-  return config.REAL_MONEY_ENABLED;
+  return config.REAL_MONEY_ENABLED && checkoutConfigured();
 }
 
 export function assertRealMoneyEnabled(): void {
@@ -607,6 +608,7 @@ export const realMoneyService = {
     if (!config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) throw new ExternalServiceError('Stripe is not configured');
     const client = requireStripe();
     assertCapability(user, 'wallet');
+    await verifyStripeAccount(client);
     if (!expectedQuoteHash) throw new BadRequestError('quoteHash is required for this product');
     const locale: CheckoutLocale = input.locale ?? 'en';
     const tier = pricingTier(input);

@@ -175,7 +175,7 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
     expect(abandonMatchMock).toHaveBeenCalledWith(MATCH_ID);
     expect(completeMatchMock).not.toHaveBeenCalled();
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B], { matchId: MATCH_ID });
     expect(setMatchStatePayloadMock).toHaveBeenCalledWith(
       MATCH_ID,
       expect.objectContaining({ cancelledNoContest: true })
@@ -195,7 +195,7 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
 
     await finalizeRankedMatchAsNoContest({ matchId: MATCH_ID, roundsPlayed: 12 });
 
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A], { matchId: MATCH_ID });
   });
 
   it('does not commit cancellation if its durable delivery timer cannot be written', async () => {
@@ -272,7 +272,7 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
     expect(acquireLockMock).toHaveBeenCalledTimes(1);
     expect(abandonMatchMock).toHaveBeenCalledWith(MATCH_ID);
     expect(completeMatchMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B], { matchId: MATCH_ID });
     expect(clearAiMapsMock).toHaveBeenCalledWith(MATCH_ID);
     expect(clearHalftimeTimerMock).toHaveBeenCalledWith(MATCH_ID);
     expect(buildFinalResultsPayloadMock).toHaveBeenCalledWith(MATCH_ID, result.resultVersion);

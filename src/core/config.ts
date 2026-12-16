@@ -687,13 +687,16 @@ const configSchema = z.object({
   SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
   SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
 
+  PREMIUM_LIVE_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   PREMIUM_TEST_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015"),
+  PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015").catch(""),
   // Stripe (Store payments)
+  STRIPE_ACCOUNT_ID: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
-  STRIPE_SUCCESS_URL: z.string().url().optional(),
-  STRIPE_CANCEL_URL: z.string().url().optional(),
+  // Incomplete checkout settings disable sales without preventing subscription management or API startup.
+  STRIPE_SUCCESS_URL: z.string().url().optional().catch(undefined),
+  STRIPE_CANCEL_URL: z.string().url().optional().catch(undefined),
 
   // Grafana Loki log shipping
   GRAFANA_LOKI_URL: z.string().url().optional(),
@@ -889,34 +892,6 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
           nodeEnv: result.data.NODE_ENV,
           hasSecretKey: Boolean(secretKey),
         },
-      );
-    }
-  }
-
-  const hasAnyStripeConfig = Boolean(
-    result.data.STRIPE_SECRET_KEY ||
-    result.data.STRIPE_WEBHOOK_SECRET ||
-    result.data.STRIPE_SUCCESS_URL ||
-    result.data.STRIPE_CANCEL_URL,
-  );
-
-  if (hasAnyStripeConfig) {
-    const requiredStripeVars = [
-      "STRIPE_SECRET_KEY",
-      "STRIPE_WEBHOOK_SECRET",
-      "STRIPE_SUCCESS_URL",
-      "STRIPE_CANCEL_URL",
-    ] as const;
-
-    const missing = requiredStripeVars.filter((name) => {
-      const value = result.data[name];
-      return typeof value !== "string" || value.trim() === "";
-    });
-
-    if (missing.length > 0) {
-      throw new ConfigError(
-        `Invalid configuration: missing required Stripe vars: ${missing.join(", ")}`,
-        { missing },
       );
     }
   }

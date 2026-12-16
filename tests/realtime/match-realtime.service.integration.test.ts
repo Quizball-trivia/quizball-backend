@@ -2181,7 +2181,7 @@ describe('match-realtime.service high-risk integration behavior', () => {
     expect(abandonMatchMock).toHaveBeenCalledWith('m1');
     expect(completeMatchMock).not.toHaveBeenCalled();
     // TEST-E2: the early-forfeit no-contest refunds both humans' tickets.
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith(expect.arrayContaining(['u1', 'u2']));
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith(expect.arrayContaining(['u1', 'u2']), { matchId: 'm1' });
   });
 
   it('S15c: rejoin resumes the active possession question instead of force-resolving it', async () => {

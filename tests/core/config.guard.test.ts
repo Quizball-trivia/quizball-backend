@@ -16,6 +16,16 @@ function baseEnv(overrides: Record<string, string | undefined> = {}): NodeJS.Pro
   } as NodeJS.ProcessEnv;
 }
 
+it('keeps billing management available when checkout URLs or webhook settings are incomplete', () => {
+  const parsed = parseConfig(baseEnv({
+    NODE_ENV: 'prod', SUPABASE_SMS_HOOK_SECRET: 'x'.repeat(32),
+    STRIPE_SECRET_KEY: 'sk_live_fixture', STRIPE_CANCEL_URL: 'not a URL',
+  }));
+  expect(parsed.STRIPE_SECRET_KEY).toBe('sk_live_fixture');
+  expect(parsed.STRIPE_CANCEL_URL).toBeUndefined();
+  expect(parsed.STRIPE_WEBHOOK_SECRET).toBeUndefined();
+});
+
 describe('config guard: REGRESSION_* flags are local-only', () => {
   it('allows REGRESSION_DETERMINISTIC=1 in local', () => {
     expect(() => parseConfig(baseEnv({ NODE_ENV: 'local', REGRESSION_DETERMINISTIC: '1' }))).not.toThrow();

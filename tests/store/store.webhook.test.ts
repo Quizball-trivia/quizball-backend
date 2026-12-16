@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import request from 'supertest';
 import express from 'express';
 import type Stripe from 'stripe';
+import { logger } from '../../src/core/logger.js';
 import { createStoreWebhookRouter } from '../../src/modules/store/store.webhook.js';
 import { storeService } from '../../src/modules/store/store.service.js';
 import '../setup.js';
@@ -43,6 +44,19 @@ describe('Store Webhook', () => {
     vi.clearAllMocks();
   });
 
+  it('rejects signed live events in a test environment before fulfillment', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const client = { webhooks: { constructEvent: () => ({ id: 'evt_mode', livemode: true, type: 'checkout.session.completed' }) } };
+    await request(createTestApp(client as unknown as Stripe))
+      .post('/api/v1/store/webhook').set('stripe-signature', 'signed').send({}).expect(400);
+    expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      { eventId: 'evt_mode', eventType: 'checkout.session.completed', livemode: true },
+      'Rejected Stripe webhook for another mode'
+    );
+    warn.mockRestore();
+  });
+
   it('returns 400 when signature is missing', async () => {
     const stripeClient = {
       webhooks: { constructEvent: vi.fn() },
@@ -61,6 +75,7 @@ describe('Store Webhook', () => {
 
   it('returns 200 and fulfills checkout session.completed', async () => {
     const constructEvent = vi.fn(() => ({
+      livemode: false,
       id: 'evt_123',
       type: 'checkout.session.completed',
       data: {
@@ -94,6 +109,7 @@ describe('Store Webhook', () => {
     const stripeClient = {
       webhooks: {
         constructEvent: vi.fn(() => ({
+          livemode: false,
           id: 'evt_456',
           type: 'checkout.session.completed',
           data: { object: { id: 'cs_test_fail', payment_intent: 'pi_fail' } },
@@ -115,8 +131,8 @@ describe('Store Webhook', () => {
   });
 
   describe('Season 3 events', () => {
-    const send = async (event: unknown, extra: Record<string, unknown> = {}) => {
-      const app = createTestApp({ webhooks: { constructEvent: vi.fn(() => event) }, ...extra } as unknown as Stripe);
+    const send = async (event: object, extra: Record<string, unknown> = {}) => {
+      const app = createTestApp({ webhooks: { constructEvent: vi.fn(() => ({ livemode: false, ...event })) }, ...extra } as unknown as Stripe);
       return request(app).post('/api/v1/store/webhook').set('Stripe-Signature', 'sig').set('Content-Type', 'application/json').send({});
     };
 

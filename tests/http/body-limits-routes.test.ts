@@ -286,7 +286,7 @@ describe('Raw body for signed webhooks', () => {
 
   it('still hands the Stripe webhook its raw bytes', async () => {
     const payload = '{ "id": "evt_synthetic", "type": "synthetic.event" }';
-    mocks.constructEvent.mockReturnValue({ id: 'evt_synthetic', type: 'synthetic.event', data: { object: {} } });
+    mocks.constructEvent.mockReturnValue({ id: 'evt_synthetic', livemode: false, type: 'synthetic.event', data: { object: {} } });
     const res = await request(app)
       .post('/api/v1/store/webhook')
       .set('Content-Type', 'application/json')

@@ -10,6 +10,7 @@ import { io as connect, type Socket } from 'socket.io-client';
 import { createClient } from 'redis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../../src/db/index.js';
+import { lobbyChallengeInvitationsRepo as invites } from '../../src/modules/lobbies/lobby-challenge-invitations.repo.js';
 import { registerFriendsHandlers } from '../../src/realtime/handlers/friends.handler.js';
 import type { FriendsCommand, FriendsResult } from '../../src/realtime/friend-chat.types.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
@@ -87,11 +88,21 @@ describe.skipIf(!enabled)('local friends socket', () => {
     lobby = room.id;
     await sql`INSERT INTO lobby_members (lobby_id,user_id) VALUES (${lobby},${b})`;
     expect(JSON.stringify(await call(0, { op: 'list' }))).not.toContain('inviteCode');
+    expect(await call(0, { op: 'list' })).toMatchObject({ friends: [{ status: 'online', canInvite: false }] });
     await sql`UPDATE lobbies SET is_public=true WHERE id=${lobby}`;
     expect(await call(0, { op: 'list' })).toMatchObject({
       friends: [{ status: 'hosting', inviteCode: b.slice(0, 6) }],
     });
     await sql`INSERT INTO lobby_members (lobby_id,user_id) VALUES (${lobby},${c})`;
+    const input = { lobbyId: room.id, fromUserId: b, toUserId: a, expiresAt: new Date(Date.now() + 60000) };
+    const original = await invites.create(input);
+    await invites.expireStalePendingBetween(a, b);
+    expect((await invites.findPendingBetween(a, b))?.id).toBe(original.id);
+    await sql`UPDATE lobbies SET host_user_id=${c} WHERE id=${lobby}`;
+    await invites.expireStalePendingBetween(a, b);
+    expect(await invites.findPendingBetween(a, b)).toBeNull();
+    await sql`UPDATE lobbies SET host_user_id=${b} WHERE id=${lobby}`;
+    expect((await invites.create(input)).id).not.toBe(original.id);
     expect(JSON.stringify(await call(0, { op: 'list' }))).not.toContain('inviteCode');
   });
   it('loads a large mixed roster in one round trip', async () => {

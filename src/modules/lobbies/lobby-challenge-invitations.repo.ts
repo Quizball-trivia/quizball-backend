@@ -138,14 +138,18 @@ export const lobbyChallengeInvitationsRepo = {
 
   async expireStalePendingBetween(fromUserId: string, toUserId: string): Promise<void> {
     await sql`
-      UPDATE lobby_challenge_invitations
-      SET status = 'expired', updated_at = NOW()
+      -- Release the partial unique index for hidden invites as well as expired ones.
+      UPDATE lobby_challenge_invitations i
+      SET status = CASE WHEN expires_at <= NOW() THEN 'expired' ELSE 'canceled' END, updated_at = NOW()
       WHERE (
         (from_user_id = ${fromUserId} AND to_user_id = ${toUserId})
         OR (from_user_id = ${toUserId} AND to_user_id = ${fromUserId})
       )
         AND status = 'pending'
-        AND expires_at <= NOW()
+        AND (expires_at <= NOW() OR NOT EXISTS (
+          SELECT 1 FROM lobbies l
+          WHERE l.id = i.lobby_id AND l.status = 'waiting' AND l.host_user_id = i.from_user_id
+        ))
     `;
   },
 

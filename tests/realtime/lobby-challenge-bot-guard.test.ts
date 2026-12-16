@@ -318,6 +318,24 @@ describe('waiting room invites', () => {
     expect(emit).toHaveBeenCalledWith('lobby:challenge_received',expect.objectContaining({inviteCode:'PUBLIC',gameMode:'auction'}));
     expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
   });
+  it.each([false, true])('uses the stored Grid mode when the flag is %s', async (enabled) => {
+    const { challengeFriend } = await import('../../src/realtime/services/lobby-challenge.service.js');
+    const { socket, emit } = makeSocket('host');
+    Object.assign(socket.data, { lobbyId: 'room' });
+    getLobbyByIdMock.mockResolvedValue({
+      id: 'room', mode: 'friendly', game_mode: 'football_grid', status: 'waiting', host_user_id: 'host', invite_code: 'GRID12',
+    });
+    const flags = config as { FOOTBALL_GRID_LOBBY_ENABLED: boolean };
+    const original = flags.FOOTBALL_GRID_LOBBY_ENABLED;
+    try {
+      flags.FOOTBALL_GRID_LOBBY_ENABLED = enabled;
+      await challengeFriend(makeIo().io, socket, { toUserId: 'peer', existingLobbyId: 'room' });
+      expect(createInviteMock).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      if (!enabled) expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'GRID_UNAVAILABLE' }));
+    } finally {
+      flags.FOOTBALL_GRID_LOBBY_ENABLED = original;
+    }
+  });
   it.each(['wrong room','full','non-host','busy'])('rejects %s and keeps private session data private',async reason=>{
     const {challengeFriend}=await import('../../src/realtime/services/lobby-challenge.service.js');
     const {socket,emit}=makeSocket(reason==='non-host'?'visitor':'host');

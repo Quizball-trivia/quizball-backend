@@ -115,6 +115,7 @@ interface QueuedAuctionSearch {
 }
 
 interface ClaimedAuctionGroup {
+  recoveryToken?: string;
   claimToken: string;
   matchId: string;
   claimedAt: number;
@@ -726,7 +727,7 @@ async function startClaimedGroup(
       formation: oldest.formation,
       locale,
     }, {
-      hasRecoveryClaim: true,
+      claimKey: claimKey(claim.claimToken),
       context: {
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
@@ -901,12 +902,26 @@ async function recoverAbandonedClaims(): Promise<void> {
       LIMIT: { offset: 0, count: 50 },
     });
     for (const claimToken of dueTokens) {
-      const claim = await readClaim(redis, claimToken);
-      if (!claim) {
-        await redis.zRem(AUCTION_MM_CLAIMS_KEY, claimToken);
-        continue;
-      }
-      if (claim.leaseUntil > Date.now()) continue;
+      // Re-read under the same lock as renewal. Assign ownership before the
+      // probe so a delayed starter can no longer publish a match in either store.
+      // If this worker dies, a later sweep can take over after the new lease.
+      const claim = await withAuctionMatchmakingLock(async () => {
+        const current = await readClaim(redis, claimToken);
+        if (!current) {
+          await redis.zRem(AUCTION_MM_CLAIMS_KEY, claimToken);
+          return null;
+        }
+        if (current.leaseUntil > Date.now()) return null;
+        const recoveryToken = randomUUID();
+        const leaseUntil = Date.now() + AUCTION_MM_CLAIM_LEASE_MS;
+        await redis.multi()
+          .hSet(claimKey(claimToken), { recoveryToken, leaseUntil: String(leaseUntil) })
+          .expire(claimKey(claimToken), AUCTION_MM_CLAIM_TTL_SEC)
+          .zAdd(AUCTION_MM_CLAIMS_KEY, { score: leaseUntil, value: claimToken })
+          .exec();
+        return { ...current, recoveryToken, leaseUntil };
+      });
+      if (!claim) continue;
       const committed = await auctionMatchExists(claim.matchId);
       if (committed) {
         await completeClaim(claim, 'recovered_committed');
@@ -1037,7 +1052,7 @@ async function renewClaimLease(claim: ClaimedAuctionGroup): Promise<ClaimLeaseRe
   if (!redis?.isOpen) return 'lost';
   const renewed = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed' || row.matchId !== claim.matchId) return false;
+    if (row.status !== 'claimed' || row.recoveryToken || row.matchId !== claim.matchId) return false;
     for (const search of claim.searches) {
       const [claimOwner, pairingOwner] = await Promise.all([
         redis.hGet(AUCTION_MM_CLAIM_USER_MAP_KEY, search.userId),
@@ -1074,7 +1089,7 @@ async function completeClaim(
   if (!redis?.isOpen) return;
   const completed = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return false;
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return false;
     await redis
       .multi()
       .hSet(claimKey(claim.claimToken), {
@@ -1106,7 +1121,7 @@ async function cancelClaimForDisabledMode(
   if (!redis?.isOpen) return;
   const cancelled = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return false;
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return false;
     const transaction = redis
       .multi()
       .hSet(claimKey(claim.claimToken), {
@@ -1148,7 +1163,7 @@ async function requeueFailedClaim(
   if (!redis?.isOpen) return { requeued: [], dropped: [...claim.searches] };
   const result = await withAuctionMatchmakingLock(async () => {
     const row = await redis.hGetAll(claimKey(claim.claimToken));
-    if (row.status !== 'claimed') return { requeued: [], dropped: [] };
+    if (row.status !== 'claimed' || row.recoveryToken !== claim.recoveryToken) return null;
 
     const fencesOwned = await ensureClaimFences(redis, claim);
     const states = fencesOwned
@@ -1203,11 +1218,11 @@ async function requeueFailedClaim(
     return { requeued, dropped };
   });
 
+  if (!result) return { requeued: [], dropped: [] };
   await userSessionGuardService.releaseActivityFences(
     claim.searches.map((search) => search.userId),
     claim.claimToken,
   );
-  if (!result) return { requeued: [], dropped: [] };
 
   const scheduled: QueuedAuctionSearch[] = [];
   const scheduleDropped = [...result.dropped];

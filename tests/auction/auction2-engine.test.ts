@@ -109,7 +109,7 @@ describe('auction 2.0 engine', () => {
     const seats = state.seats.map((s) => s.isBot ? { ...s, userId: 'roster-' + s.seatId } : s);
     const result = toPublicAuction2MatchState({ ...state, seats, phase: 'finished' });
     expect(result.seats.filter((s) => s.canAddFriend).map((s) => s.userId)).toEqual(
-      seats.filter((s) => !s.isBot).map((s) => s.userId),
+      seats.map((s) => s.userId),
     );
     for (const seat of result.seats) expect(seat).not.toHaveProperty('isBot');
     expect(toPublicAuction2MatchState(state).seats.some((s) => s.canAddFriend)).toBe(false);

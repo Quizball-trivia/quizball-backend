@@ -830,6 +830,7 @@ export const realMoneyService = {
 
     if (quote.kind === 'freeze_pack') {
       const added = await changeFreezes(tx, userId, PACK_SIZE, `freeze-pack:${purchase.id}`, true);
+      if (added) await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
       // A coin purchase or milestone during checkout can fill a slot. Refund rather than partially grant.
       const result: RealMoneyGrantResult = { coins: 0, totalCoins: 0, items: [], converted: [], ...(added ? { freezes: added } : { nothingLeft: true }) };
       await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, result as unknown as Json);

@@ -162,6 +162,13 @@ export const storeProductsResponseSchema = z.object({
 });
 
 export const storeWalletResponseSchema = z.object({
+  premium: z.object({
+    active: z.boolean(),
+    plan: z.enum(['month', 'year']).nullable(),
+    state: z.string(),
+    paidUntil: z.string().nullable(),
+    cancelAtEnd: z.boolean(),
+  }).optional(),
   coins: z.number().finite().nonnegative(),
   // Optional: wallet snapshots stored in old manual-adjustment logs are replayed through this schema.
   coinDebt: z.number().finite().nonnegative().optional(),

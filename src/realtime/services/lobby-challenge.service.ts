@@ -211,6 +211,10 @@ export async function challengeFriend(
         socket.emit('error', { code: 'LOBBY_CHALLENGE_BUSY', message: 'This lobby is not available' });
         return;
       }
+      if (lobby.game_mode === 'football_grid' && !config.FOOTBALL_GRID_LOBBY_ENABLED) {
+        socket.emit('error', { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe challenges are temporarily unavailable' });
+        return;
+      }
       const invite = await lobbyChallengeInvitationsRepo.create({
         lobbyId: lobby.id, fromUserId: userId, toUserId, expiresAt: new Date(Date.now() + CHALLENGE_INVITE_TTL_MS),
       });

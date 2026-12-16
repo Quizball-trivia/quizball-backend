@@ -185,12 +185,12 @@ export function findAuctionSeatByUserId(
   return state.seats.find((seat) => seat.userId === userId) ?? null;
 }
 
-/** Only the final queue result carries the social action. A roster bot can have a real user ID. */
+/** Released roster accounts support friend requests. Never expose bot status via this affordance. */
 export function auctionFriendAction(
   state: { phase: string; origin?: AuctionMatchOrigin },
-  seat: Pick<AuctionPlayer, 'isBot' | 'userId'>,
+  seat: Pick<AuctionPlayer, 'userId'>,
 ): { canAddFriend?: true } {
-  return state.phase === 'finished' && (state.origin ?? 'queue') === 'queue' && seat.isBot === false && seat.userId
+  return state.phase === 'finished' && (state.origin ?? 'queue') === 'queue' && seat.userId
     ? { canAddFriend: true }
     : {};
 }

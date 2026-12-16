@@ -152,12 +152,12 @@ function matchState(overrides: Partial<AuctionMatchState> = {}): AuctionMatchSta
   };
 }
 
-it('only enables friend actions for account-backed humans after a queue match', async () => {
+it('offers every account the same friend action after a queue match', async () => {
   const { toPublicAuctionMatchState } = await import('../../src/modules/auction/auction-match-state.js');
-  const seats = [seat('me', 'a'), seat('rival', 'b'), seat('bot', 'persistent-id', true)];
+  const seats = [seat('me', 'a'), seat('rival', 'b'), seat('bot', 'persistent-id', true), seat('anon', null, true)];
   const flags = (overrides: Partial<AuctionMatchState>) =>
     toPublicAuctionMatchState(matchState({ seats, ...overrides })).seats.map((s) => s.canAddFriend);
-  expect(flags({ phase: 'finished', origin: 'queue' })).toEqual([true, true, undefined]);
+  expect(flags({ phase: 'finished', origin: 'queue' })).toEqual([true, true, true, undefined]);
   for (const origin of ['lobby', 'practice'] as const) {
     expect(flags({ phase: 'finished', origin })).not.toContain(true);
   }

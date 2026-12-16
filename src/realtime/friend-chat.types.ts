@@ -6,6 +6,7 @@ export type FriendActivity = {
   status: 'offline' | 'online' | 'hosting' | 'playing';
   game?: string;
   inviteCode?: string;
+  canInvite?: false;
   unread?: { count: number; last: FriendPreset };
 };
 export type FriendsCommand =

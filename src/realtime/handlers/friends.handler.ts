@@ -77,7 +77,10 @@ async function activities(ids: string[], socket: QuizballSocket) {
         inviteCode: full ? undefined : row.invite_code,
       });
     } else {
-      result.set(row.user_id, { friendId: row.user_id, status: 'playing', game: row.playing ? game : undefined });
+      // A waiting seat is online, but cannot accept another room invitation.
+      result.set(row.user_id, row.playing
+        ? { friendId: row.user_id, status: 'playing', game }
+        : { friendId: row.user_id, status: 'online', canInvite: false });
     }
   }
   return result;

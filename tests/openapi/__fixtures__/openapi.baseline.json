@@ -1431,6 +1431,39 @@
       "StoreWalletResponse": {
         "type": "object",
         "properties": {
+          "premium": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "plan": {
+                "type": "string",
+                "nullable": true,
+                "enum": [
+                  "month",
+                  "year"
+                ]
+              },
+              "state": {
+                "type": "string"
+              },
+              "paidUntil": {
+                "type": "string",
+                "nullable": true
+              },
+              "cancelAtEnd": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "active",
+              "plan",
+              "state",
+              "paidUntil",
+              "cancelAtEnd"
+            ]
+          },
           "coins": {
             "type": "number",
             "minimum": 0
@@ -1718,6 +1751,39 @@
           "wallet": {
             "type": "object",
             "properties": {
+              "premium": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "plan": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "paidUntil": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "cancelAtEnd": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "active",
+                  "plan",
+                  "state",
+                  "paidUntil",
+                  "cancelAtEnd"
+                ]
+              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -1836,6 +1902,39 @@
           "wallet": {
             "type": "object",
             "properties": {
+              "premium": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "plan": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "paidUntil": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "cancelAtEnd": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "active",
+                  "plan",
+                  "state",
+                  "paidUntil",
+                  "cancelAtEnd"
+                ]
+              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -2443,6 +2542,39 @@
           "wallet": {
             "type": "object",
             "properties": {
+              "premium": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "plan": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "paidUntil": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "cancelAtEnd": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "active",
+                  "plan",
+                  "state",
+                  "paidUntil",
+                  "cancelAtEnd"
+                ]
+              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -2839,6 +2971,39 @@
           "wallet": {
             "type": "object",
             "properties": {
+              "premium": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "plan": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "paidUntil": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "cancelAtEnd": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "active",
+                  "plan",
+                  "state",
+                  "paidUntil",
+                  "cancelAtEnd"
+                ]
+              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -24480,6 +24645,39 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
+                        "premium": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "paidUntil": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "cancelAtEnd": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "plan",
+                            "state",
+                            "paidUntil",
+                            "cancelAtEnd"
+                          ]
+                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -24621,6 +24819,39 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
+                        "premium": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "paidUntil": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "cancelAtEnd": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "plan",
+                            "state",
+                            "paidUntil",
+                            "cancelAtEnd"
+                          ]
+                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -25472,6 +25703,39 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
+                        "premium": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "paidUntil": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "cancelAtEnd": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "plan",
+                            "state",
+                            "paidUntil",
+                            "cancelAtEnd"
+                          ]
+                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -25731,6 +25995,39 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "premium": {
+                      "type": "object",
+                      "properties": {
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "plan": {
+                          "type": "string",
+                          "nullable": true,
+                          "enum": [
+                            "month",
+                            "year"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "paidUntil": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "cancelAtEnd": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "active",
+                        "plan",
+                        "state",
+                        "paidUntil",
+                        "cancelAtEnd"
+                      ]
+                    },
                     "coins": {
                       "type": "number",
                       "minimum": 0
@@ -25956,6 +26253,39 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
+                        "premium": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "paidUntil": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "cancelAtEnd": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "plan",
+                            "state",
+                            "paidUntil",
+                            "cancelAtEnd"
+                          ]
+                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -26128,6 +26458,39 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
+                        "premium": {
+                          "type": "object",
+                          "properties": {
+                            "active": {
+                              "type": "boolean"
+                            },
+                            "plan": {
+                              "type": "string",
+                              "nullable": true,
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "paidUntil": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "cancelAtEnd": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "active",
+                            "plan",
+                            "state",
+                            "paidUntil",
+                            "cancelAtEnd"
+                          ]
+                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0

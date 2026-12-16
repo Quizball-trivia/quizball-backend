@@ -323,6 +323,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await balance()).toBe(3);
       expect(await coins(me.id)).toBe(0);
       expect((await purchase(sessionId)).grant_result).toMatchObject({ freezes: 3 });
+      expect((await purchase(sessionId)).withdrawal_waiver_at).toBeInstanceOf(Date);
       await expect(checkout(me, slug)).rejects.toMatchObject({ statusCode: 409 });
       await db.sql`UPDATE streak_profiles SET freezes = 2 WHERE user_id = ${me.id}`;
       const pi = session.payment_intent as string;
@@ -333,6 +334,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await db.sql`UPDATE streak_profiles SET freezes = 1 WHERE user_id = ${me.id}`;
       await fulfil(stripe.paid(race.sessionId));
       expect((await purchase(race.sessionId)).grant_result).toMatchObject({ nothingLeft: true });
+      expect((await purchase(race.sessionId)).withdrawal_waiver_at).toBeNull();
       expect(await balance()).toBe(1);
     } finally {
       setRewardsEnabledForTests(null);

@@ -24,7 +24,9 @@ function fixture() {
   };
   const service = createSkyShotService({
     repo: repo as unknown as SkyShotDeps['repo'],
-    content: async () => new Map([[day, { day, number: 10, contentVersion: 1, prompts, matchers: prompts.map(p => buildMatcher(p.answers, false)) }]]),
+    content: async () => new Map([day, '2026-12-23'].map((date, index) => [
+      date, { day: date, number: 10 + index, contentVersion: 1, prompts, matchers: prompts.map(p => buildMatcher(p.answers, false)) },
+    ])),
     contentStale: vi.fn(), now: () => new Date(day + 'T12:00:00Z'), finishedDays: vi.fn(), judgeBudgetMs: () => 0, judge: vi.fn(),
   });
   return { service, repo };
@@ -46,5 +48,5 @@ it('allows all seven kicks today without ranking guest finishes', async () => {
 it('keeps the live member attempt ranked and future dates unavailable', async () => {
   const { service } = fixture();
   expect((await service.start(day, { kind: 'member', userId: 'member' })).state.ranked).toBe(true);
-  await expect(service.start('2026-12-23', { kind: 'guest', guestId: 'guest' })).rejects.toThrow();
+  await expect(service.start('2026-12-23', { kind: 'guest', guestId: 'guest' })).rejects.toMatchObject({ statusCode: 404 });
 });

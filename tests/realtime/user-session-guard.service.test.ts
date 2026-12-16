@@ -899,7 +899,7 @@ describe('user-session-guard.service — friend duel rooms', () => {
   });
 
   it('does not evict someone from a waiting room when accepting a different challenge', async () => {
-    listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('already-waiting')]);
+    listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('already-waiting', 'waiting')]);
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const result = await userSessionGuardService.prepareForLobbyEntry(ioWithRoomSocket(), 'u1', {
       requireIdle: true, keepWaitingLobbyId: 'invited-room',

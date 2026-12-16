@@ -488,9 +488,9 @@ export async function startAuction2MatchForHumans(
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    const save = () => auction2StateStore.save(initial, { now: context.now() });
+    const save = () => auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey });
     saved = (input.origin ?? 'queue') === 'queue'
-      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), options.hasRecoveryClaim)
+      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), Boolean(options.claimKey))
       : await save();
   } catch (error) {
     // Reservations held with no match state would strand those bots until the sweeper.

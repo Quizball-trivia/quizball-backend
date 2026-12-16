@@ -52,7 +52,7 @@ export const setInvestorBodySchema = z
 export type SetInvestorBody = z.infer<typeof setInvestorBodySchema>;
 
 /** Text in square brackets is a gap the agent left for the founder; it never goes out. */
-const GAP = /\[[^\][]{1,200}\]/;
+const GAP = /\[[^\][]*\]/;
 
 export const decideReplyBodySchema = z.discriminatedUnion('decision', [
   // The text as it stood on the founder's screen, edited or not: that is what goes out.
@@ -148,7 +148,12 @@ export const outreach = {
     // The latest suggested reply to each investor, with the answer it replies to.
     const drafts = await sql<Array<Record<string, unknown> & { investor_id: string }>>`
       SELECT DISTINCT ON (d.investor_id) d.investor_id, d.id, d.to_address, d.cc, d.subject, d.body, d.needs, d.status, d.decided_by,
-             d.decided_at, d.error, d.created_at, m.body AS their_text, m.to_address AS their_from, coalesce(m.sent_at, m.created_at) AS their_at
+             d.decided_at, d.error, d.created_at, m.body AS their_text, m.to_address AS their_from, coalesce(m.sent_at, m.created_at) AS their_at,
+             -- They wrote again since: what was decided here no longer settles the conversation.
+             EXISTS (SELECT 1 FROM harness.outreach_messages n
+                      WHERE n.investor_id = d.investor_id AND n.direction = 'in' AND n.id <> m.id
+                        AND coalesce(n.sent_at, n.created_at) > coalesce(m.sent_at, m.created_at)
+                        AND coalesce(n.reply_kind, 'other') NOT IN ('auto_reply', 'bounce')) AS outdated
         FROM harness.outreach_drafts d JOIN harness.outreach_messages m ON m.id = d.answers
        ORDER BY d.investor_id, d.created_at DESC`;
     const writing = await sql<Array<{ investor_id: string }>>`

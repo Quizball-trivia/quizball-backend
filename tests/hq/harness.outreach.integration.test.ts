@@ -35,7 +35,7 @@ describe.skipIf(!local)('suggested replies in the database', () => {
     (await sql<Array<{ r: { ok: boolean; id: string; body: string; cc: string[] } }>>`SELECT harness.outreach_answer_begin(${j.id}, ${j.lease_token}, ${draft}) AS r`)[0]!.r;
   const due = async () => (await sql`SELECT * FROM harness.outreach_drafts_due()`).length;
   const done = () => sql`UPDATE harness.jobs SET status = 'done'`;
-  const one = async () => (await outreach.overview()).investors[0] as Record<string, unknown> & { draft: { id: string; status: string; error: string | null; their_text: string } };
+  const one = async () => (await outreach.overview()).investors[0] as Record<string, unknown> & { draft: { id: string; status: string; error: string | null; their_text: string; outdated: boolean } };
 
   beforeAll(async () => {
     await sql.unsafe(`DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness;
@@ -96,6 +96,7 @@ describe.skipIf(!local)('suggested replies in the database', () => {
 
   it('a newer message stops an old suggestion, and "never contact" refuses it', async () => {
     const second = await received('g2', '1 minute', 'question');
+    expect((await one()).draft).toMatchObject({ status: 'sent', outdated: true });
     expect(await due()).toBe(1);
     expect(await save(await running('outreach_draft'), second)).toBe(true);
     const d = (await one()).draft.id;

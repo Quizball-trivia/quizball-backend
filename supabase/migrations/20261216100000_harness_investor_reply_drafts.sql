@@ -8,12 +8,14 @@ ALTER TABLE harness.outreach_messages
 -- answer: our reply to something they wrote, approved by a founder.
 ALTER TABLE harness.outreach_messages DROP CONSTRAINT IF EXISTS outreach_messages_kind_check;
 ALTER TABLE harness.outreach_messages ADD CONSTRAINT outreach_messages_kind_check CHECK (kind IN ('first', 'follow_up', 'reply', 'answer'));
--- Answers read before this existed: a person wrote them when the investor is marked so.
+-- Answers read before this existed: a person wrote it when the investor is marked so and it is their only one (with
+-- several, one may be an out-of-office: those stay unmarked and get no suggestion).
 UPDATE harness.outreach_messages m
    SET reply_kind = CASE i.status WHEN 'interested' THEN 'interested' WHEN 'declined' THEN 'declined' ELSE 'other' END
   FROM harness.investors i
  WHERE i.id = m.investor_id AND m.direction = 'in' AND m.read_at IS NOT NULL AND i.last_reply_at IS NOT NULL
-   AND i.status IN ('interested', 'declined', 'replied');
+   AND i.status IN ('interested', 'declined', 'replied')
+   AND NOT EXISTS (SELECT 1 FROM harness.outreach_messages o WHERE o.investor_id = m.investor_id AND o.direction = 'in' AND o.id <> m.id);
 
 CREATE TABLE harness.outreach_drafts (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

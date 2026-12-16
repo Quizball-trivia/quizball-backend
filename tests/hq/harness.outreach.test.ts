@@ -52,5 +52,7 @@ describe('deciding on a suggested reply', () => {
   });
   it('never sends a gap the agent left for the founder', () => {
     expect(decideReplyBodySchema.safeParse({ decision: 'send', body: 'Our burn is [monthly burn].' }).success).toBe(false);
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: 'Our burn is [].' }).success).toBe(false);
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: `Our burn is [${'x'.repeat(300)}].` }).success).toBe(false);
   });
 });

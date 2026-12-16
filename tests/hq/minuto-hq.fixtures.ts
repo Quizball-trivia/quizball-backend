@@ -64,7 +64,7 @@ export const candidateItem = (goal: InventedGoal, fame = 20) => ({
   official: { minute: { ...goal.minute }, source: `https://www.uefa.com/match/${keyOf(goal).slice(-6)}`, method: 'invented' },
 });
 
-export const MORE = ['ru', 'pt', 'de', 'fr', 'el'] as const;
+export const MORE = ['ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 /** An invented match-record address on the competition organiser's site. */
 export const officialPageFor = (comp: string) =>
   ['CL', 'EL', 'EURO', 'USC'].includes(comp) ? 'https://www.uefa.com/uefachampionsleague/match/2000001--club-a-vs-club-b/'

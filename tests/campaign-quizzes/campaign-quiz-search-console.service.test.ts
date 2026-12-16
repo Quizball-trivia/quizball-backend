@@ -15,6 +15,15 @@ describe('campaignQuizSearchConsoleService', () => {
     });
   });
 
+  it('attributes Italian search URLs to source quizzes, prioritizing the live registry', () => {
+    const origin = 'https://quizball.io';
+    const url = origin + '/it/quiz-calcio/quiz-inter/';
+    expect(campaignQuizSlugFromPageUrl(url, origin)).toBe('inter-milan');
+    expect(campaignQuizSlugFromPageUrl(url, origin, new Map([['it:quiz-inter', 'custom']]))).toBe('custom');
+    expect(campaignQuizSlugFromPageUrl(origin + '/it/quiz-calcio/indovina-lo-stemma', origin)).toBe('club-badges');
+    expect(campaignQuizSlugFromPageUrl(origin + '/fr/quiz-calcio/quiz-inter', origin)).toBeNull();
+  });
+
   it('maps English and localized Spanish campaign URLs to the CMS slug', () => {
     const origin = 'https://quizball.io';
 

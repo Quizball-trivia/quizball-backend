@@ -1,26 +1,27 @@
 #!/usr/bin/env npx tsx
 /**
- * Spanish, Turkish, French and Greek reel labels for Squad Spin on STAGING: squad_spin_criteria.label_es / label_tr / label_fr / label_el. Only empty slots are
+ * Spanish, Turkish, French, Greek and Italian reel labels for Squad Spin on STAGING: squad_spin_criteria.label_es / label_tr / label_fr / label_el / label_it. Only empty slots are
  * written, every touched row is snapshotted first, and a label whose English changed since the read is skipped. The columns
  * come from migrations 20261106120000, 20261107120300 and 20261115120300 and must exist before apply. Player names (squad_spin_players.name_*) are not handled here. Never runs against prod.
- *   npx tsx scripts/squad-spin-labels.ts count --locale=es|tr|fr|el
- *   npx tsx scripts/squad-spin-labels.ts cache --locale=es|tr|fr|el [--effort=xhigh] [--batch=60]   # model calls, cache only
- *   npx tsx scripts/squad-spin-labels.ts apply --locale=es|tr|fr|el [--dry-run]                     # from the cache, no model calls
+ *   npx tsx scripts/squad-spin-labels.ts count --locale=es|tr|fr|el|it
+ *   npx tsx scripts/squad-spin-labels.ts cache --locale=es|tr|fr|el|it [--effort=xhigh] [--batch=60]   # model calls, cache only
+ *   npx tsx scripts/squad-spin-labels.ts apply --locale=es|tr|fr|el|it [--dry-run]                     # from the cache, no model calls
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import postgres from 'postgres';
+import { criterionLabelIt } from './italian-criterion-labels.js';
 import { POOLER_SAFE, requireStagingTarget } from './staging-target.js';
 
 const MODEL = 'gpt-6-luna';
 const [mode = 'count'] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const opt = (name: string, def: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? def;
 const LOCALE = opt('locale', '');
-const COLUMNS: Record<string, string> = { es: 'label_es', tr: 'label_tr', fr: 'label_fr', el: 'label_el' };
+const COLUMNS: Record<string, string> = { es: 'label_es', tr: 'label_tr', fr: 'label_fr', el: 'label_el', it: 'label_it' };
 const COLUMN = COLUMNS[LOCALE];
-if (!COLUMN) { console.error('ABORT: --locale must be es, tr, fr or el'); process.exit(1); }
+if (!COLUMN) { console.error('ABORT: --locale must be es, tr, fr, el or it'); process.exit(1); }
 const EFFORT = opt('effort', 'xhigh');
 const BATCH = Number(opt('batch', '60'));
 if (!Number.isInteger(BATCH) || BATCH < 1) { console.error('ABORT: --batch must be a positive integer'); process.exit(1); }
@@ -68,7 +69,13 @@ async function main(): Promise<void> {
     : await sql<Array<{ id: string; family: string; label_en: string; current: string | null }>>`SELECT id::text, family, label_en, NULL::text AS current FROM squad_spin_criteria ORDER BY label_en`;
   // Greek writes people's names in Greek letters in a later pass: a manager label stays empty (the English shows) instead of being copied from English.
   const empty = rows.filter((r) => !r.current?.trim() && !(LOCALE === 'el' && r.family === 'manager'));
-  const cache = readCache();
+  const cache = LOCALE === 'it'
+    ? Object.fromEntries(rows.map((r) => [r.label_en, criterionLabelIt(r.family, r.label_en)]))
+    : readCache();
+  if (LOCALE === 'it' && mode === 'cache') {
+    mkdirSync(path.dirname(cacheFile), { recursive: true });
+    writeFileSync(cacheFile, JSON.stringify(cache));
+  }
   const todo = [...new Set(empty.map((r) => r.label_en))].filter((en) => !cache[en]);
   console.log(`${LOCALE}: ${rows.length} criteria, ${empty.length} empty, ${todo.length} not cached${present ? '' : `; column ${COLUMN} is not deployed yet`}`);
   if (mode === 'count') return;
@@ -84,7 +91,7 @@ async function main(): Promise<void> {
     return;
   }
   if (mode !== 'apply') throw new Error('mode must be count, cache or apply');
-  if (!present) throw new Error(`Column ${COLUMN} is not deployed yet`);
+  if (!present && !DRY_RUN) throw new Error(`Column ${COLUMN} is not deployed yet`);
   const ready = empty.filter((r) => cache[r.label_en]);
   if (DRY_RUN) { console.log(`Dry run: would fill ${ready.length}`); return; }
   writeFileSync(`scripts/.snapshots/squad-spin-${LOCALE}-${Date.now()}.json`, JSON.stringify(ready.map((r) => r.id)));

@@ -19,6 +19,8 @@ const EXACT: readonly string[] = [
   'сука', 'суки', 'мудак', 'пидор', 'пидар', 'гандон', 'шлюха', 'дебил', 'чмо',
   // ka (Georgian script and the usual Latin spellings)
   'ტრაკი', 'ყლე', 'ყლეო', 'მუტელი', 'ბოზი', 'ბოზო', 'პიდარასტი', 'ნაბოზარი', 'შენი დედა', 'yle', 'traki', 'bozi', 'muteli', 'nabozari',
+  // it — exact words only, so football surnames remain playable.
+  'cazzo', 'cazzi', 'cazzata', 'cazzate', 'vaffanculo', 'fanculo', 'stronzo', 'stronza', 'stronzi', 'stronze', 'coglione', 'coglioni', 'puttana', 'puttane', 'troia', 'troie', 'bastardo', 'bastarda', 'frocio', 'froci',
   // fr
   'merde', 'merdes', 'merdeux', 'merdique', 'putain', 'pute', 'putes', 'salope', 'salopes', 'salopard', 'salopards', 'salaud', 'salauds', 'connard', 'connards', 'connasse', 'connasses', 'conne', 'connes', 'enculé', 'enculés', 'enculer', 'nique', 'niquer', 'niqué', 'ntm', 'fdp', 'couille', 'couilles', 'chatte', 'chattes', 'bâtard', 'bâtards', 'branleur', 'branleuse', 'trouduc', 'ta gueule', 'ton cul', 'nègre', 'négresse', 'bougnoule', 'bougnoules', 'youpin', 'youpine', 'youpins', 'bicot', 'bicots', 'bamboula', 'tapette', 'tapettes', 'gouine', 'gouines', 'sale arabe', 'sale juif', 'sale noir', 'sale nègre',
   // pt

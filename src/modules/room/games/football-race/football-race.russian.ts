@@ -2,6 +2,7 @@ import type { L10n } from './football-race.rules.js';
 import { RACE_RUSSIAN } from './football-race.ru.js';
 import { RACE_PORTUGUESE } from './football-race.pt.js';
 import { RACE_GERMAN } from './football-race.de.js';
+import { RACE_ITALIAN } from './football-race.it.js';
 import { RACE_FRENCH } from './football-race.fr.js';
 
 const RACE_GREEK: { text: Readonly<Record<string, string>>; keywords: Readonly<Record<string, string>> } = {
@@ -394,11 +395,12 @@ const RACE_GREEK: { text: Readonly<Record<string, string>>; keywords: Readonly<R
 const MATCH_LINE = /^(-?\d+–-?\d+) vs (.+) · (\d{4})$/;
 const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 
-type DictionaryLocale = 'ru' | 'pt' | 'de' | 'fr' | 'el';
+type DictionaryLocale = 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
 const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, string>>; keywords: Readonly<Record<string, string>>; versus: string }> = {
   ru: { ...RACE_RUSSIAN, versus: '—' },
   pt: { ...RACE_PORTUGUESE, versus: 'x' },
   de: { ...RACE_GERMAN, versus: 'gegen' },
+  it: { ...RACE_ITALIAN, versus: 'contro' },
   fr: { ...RACE_FRENCH, versus: 'contre' },
   el: { ...RACE_GREEK, versus: 'με' },
 };
@@ -429,6 +431,14 @@ export function withRussian<T extends L10n>(text: T): T {
 export function withRussianKeywords(label: L10n, keywords: string, locale: DictionaryLocale = 'ru'): string {
   const extra = own(DICTIONARIES[locale].keywords, label.en);
   return extra ? `${keywords} ${extra}` : keywords;
+}
+
+/** Daily games send a single search index shared by all language editions. */
+export function withAllDictionaryKeywords(label: L10n, keywords: string): string {
+  for (const locale of Object.keys(DICTIONARIES) as DictionaryLocale[]) {
+    keywords = withRussianKeywords(label, keywords, locale);
+  }
+  return keywords;
 }
 
 export const isDictionaryLocale = (locale: string): locale is DictionaryLocale => Object.hasOwn(DICTIONARIES, locale);

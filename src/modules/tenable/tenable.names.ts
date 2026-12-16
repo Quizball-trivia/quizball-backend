@@ -6,7 +6,7 @@ import { displayName, type Directory } from './tenable.identify.js';
 import { isGreekText } from '../footballers/footballers.text.js';
 
 /** Languages whose club and nation names live in tenable_display_names (Russian has its own directory). */
-export const NAME_LOCALES = ['pt', 'de', 'fr', 'el', 'es'] as const;
+export const NAME_LOCALES = ['pt', 'de', 'fr', 'el', 'it', 'es'] as const;
 export type NameLocale = (typeof NAME_LOCALES)[number];
 export const isNameLocale = (locale: string | undefined): locale is NameLocale => (NAME_LOCALES as readonly string[]).includes(locale ?? '');
 
@@ -55,7 +55,7 @@ export function shows(directory: Directory, eid: string, name: string): boolean 
 
 /**
  * The name to show for an entity in a language, from memory only (callers may hold a transaction or a match lock):
- * Russian from the release's Russian names, Greek from its Greek names when it has them, pt/de/fr/el/es club and nation
+ * Russian from the release's Russian names, Greek from its Greek names when it has them, pt/de/fr/el/it/es club and nation
  * names from tenable_display_names when the release accepts them (see `shows`); anything else is the release's own name.
  * `greekNames: false` is a Greek daily run started before Greek names existed: it keeps the names it started with.
  */

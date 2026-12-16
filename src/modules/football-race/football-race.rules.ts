@@ -1,6 +1,6 @@
 import { rejected } from '../daily/daily.errors.js';
 import { compare } from '../room/games/football-race/football-race.rules.js';
-import { withRussian, withRussianKeywords } from '../room/games/football-race/football-race.russian.js';
+import { withRussian, withAllDictionaryKeywords } from '../room/games/football-race/football-race.russian.js';
 import { MAX_PICKS, RIVAL_HEAD_START, SOLO_TARGET } from './football-race.constants.js';
 import type { DayRace, PickResult, PublicRunState, RunState } from './football-race.types.js';
 
@@ -90,7 +90,7 @@ export function publicState(s: RunState, dayId: string, day: DayRace | null, ext
     positions: positions(s),
     eras: (d?.scopes ?? []).map((x) => ({ id: x.id, label: withRussian(x.label) })),
     families: (d?.families ?? []).map((f) => ({ id: f.id, label: withRussian(f.label) })),
-    metrics: (d?.metrics ?? []).map((m) => ({ id: m.id, family: m.family, unwanted: m.unwanted, dir: m.dir, decimals: m.decimals, kind: m.kind, label: withRussian(m.label), keywords: withRussianKeywords(m.label, withRussianKeywords(m.label, withRussianKeywords(m.label, withRussianKeywords(m.label, withRussianKeywords(m.label, m.keywords), 'pt'), 'de'), 'fr'), 'el') })),
+    metrics: (d?.metrics ?? []).map((m) => ({ id: m.id, family: m.family, unwanted: m.unwanted, dir: m.dir, decimals: m.decimals, kind: m.kind, label: withRussian(m.label), keywords: withAllDictionaryKeywords(m.label, m.keywords) })),
     stats: (d?.stats ?? []).map((x) => ({ id: x.id, scope: x.scope, metric: x.metric, family: metricOf.get(x.metric)?.family ?? '', unwanted: metricOf.get(x.metric)?.unwanted ?? false })),
     results: s.res.map((r) => ({ ...r, details: racers.map((id) => { const line = statOf.get(r.stat)?.details?.[id]; return line ? withRussian(line) : null; }) })),
     done: s.done,

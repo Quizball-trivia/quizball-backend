@@ -27,9 +27,9 @@ type Db = typeof sql;
 export type DayGame = 'pistas' | 'ultimo' | 'minuto';
 type RoundStatus = 'planned' | 'written' | 'checked' | 'localized' | 'ready' | 'used' | 'dropped';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 type Locale = (typeof LOCALES)[number];
-type AllText = Record<Locale, string>;
+type AllText = Record<Exclude<Locale, 'it'>, string> & { it?: string };
 
 /** The difficulty of each of a day's ten rounds, in order: every stored day follows it. */
 export const PISTAS_PATTERN: readonly PistasDifficulty[] = ['easy', 'medium', 'hard', 'medium', 'easy', 'medium', 'hard', 'medium', 'easy', 'hard'];
@@ -78,6 +78,8 @@ const allText = (value: unknown): AllText | null => {
   const v = (value ?? {}) as Record<string, unknown>;
   const out = {} as AllText;
   for (const locale of LOCALES) {
+    // A ready round from the previous worker must not be dropped during rollout.
+    if (locale === 'it' && v.it === undefined) continue;
     const text = typeof v[locale] === 'string' ? (v[locale] as string).trim() : '';
     if (!text) return null;
     out[locale] = text;
@@ -206,7 +208,7 @@ async function chipTexts(db: Db): Promise<ChipTexts> {
   const rows = await db<Array<{ kind: string; icon: string; text: unknown }>>`
     SELECT kind, icon, text FROM (
       SELECT c->>'kind' AS kind, c->>'icon' AS icon, c->'text' AS text,
-             row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY count(*) DESC) AS rn
+             row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY (c->'text' ? 'it') DESC, count(*) DESC) AS rn
         FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r, jsonb_array_elements(r->'clues') AS c
        WHERE c->>'kind' <> 'fact' AND c->>'icon' IS NOT NULL
          AND c->'text' ?& ARRAY['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el']

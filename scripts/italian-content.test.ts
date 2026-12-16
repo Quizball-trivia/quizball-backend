@@ -37,6 +37,7 @@ test('preflight rejects an incomplete cache or dropped year before any write', (
   assert.throws(() => assertItalianReady([en], new Map()), /1 missing/);
   assert.throws(() => assertItalianReady([en], new Map([[en, 'Il torneo']])), /1 require review/);
   assert.doesNotThrow(() => assertItalianReady([en], new Map([[en, 'Il torneo del 2010']])));
+  assert.equal(italianTextProblem('£1m', '1 milione di sterline'), null);
   assert.equal(italianTextProblem('£16.5 million', '16,5 milioni di sterline'), null);
   assert.equal(italianTextProblem('27 million euros', '27 milioni di euro'), null);
 });

@@ -24,7 +24,7 @@ export function italianTextProblem(en: string, it: string): string | null {
   if (opponentQuestion.test(en) && ambiguousWinner.test(it)) return 'ambiguous winner';
   if (it.trim().length > en.length * 3 + 40) return 'length';
   const tokens = (s: string) => (s.match(/\{[^{}]+\}|<\/?[a-zA-Z][^>]*>|%\d*\$?[sdif]|[€£$]/g) ?? []).sort().join('|');
-  const currency = (s: string) => s.replace(/(\d[\d.,]*)(?:(?: milioni?| miliardi?) di)? (sterline|euro|dollari)\b/gi, (_, amount, unit: string) =>
+  const currency = (s: string) => s.replace(/(\d[\d.,]*)(?:(?: milion[ei]| miliard[oi]) di)? (sterline|euro|dollari)\b/gi, (_, amount, unit: string) =>
     amount + ({ euro: '€', sterline: '£', dollari: '$' }[unit.toLowerCase()] ?? unit));
   const englishMoney = en.replace(/(\d[\d.,]*)(?: (?:million|billion))? (euros?|pounds?|dollars?)\b/g, (_, amount, unit: string) =>
     amount + ({ euro: '€', pound: '£', dollar: '$' }[unit.replace(/s$/, '')] ?? unit));
@@ -43,6 +43,7 @@ export function italianTextProblem(en: string, it: string): string | null {
     .replace(/\b(?:round[- ]of[- ]|last[- ])32\b/gi, 'sedicesimi')
     .replace(/\b(14|15|16|17|18)00s\b/g, (_, c: string) => String(Number(c) + 1))
     .replace(/\b(19|20)(\d0)s\b/g, '$2')
+    .replace(/\banni (?:duemila|2000)\b/gi, 'anni 00')
     .replace(/\banni (?:19|20)(\d0)\b/gi, 'anni $1')
     .match(/\d+/g) ?? []).sort().join('|');
   if (/\b(?:round[- ]of[- ]|last[- ])16\b/i.test(en) && !/\b(?:ottavi|16)\b/i.test(it)) return 'round';

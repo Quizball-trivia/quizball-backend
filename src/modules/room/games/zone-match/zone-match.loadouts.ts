@@ -10,8 +10,9 @@ import type { ZoneSeatLoadout } from './zone-match.engine.js';
 /**
  * Season 3 (engine v5): what each seat brings into a match, read when it is dealt. A signed-in player's picks are kept
  * only while they still own at least one of each (a pick used up or refunded elsewhere since the search is dropped — it
- * never fails the match), with a celebration and a tifo picked at random from the ones they bought (the free defaults
- * when none). Guests bring no helplines; a bot a believable random set.
+ * never fails the match), with the celebration and tifo they equipped in the avatar editor (owner 12-16: one pick,
+ * no shuffle; the free defaults when none is equipped or it is no longer owned). Guests bring no helplines; a bot a
+ * believable random set.
  */
 
 export const ZONE_PICKS_MAX = 3;
@@ -58,22 +59,23 @@ export async function ownedPicks(userId: string, picks: readonly ZoneMatchHelpli
   return picks.filter((id) => (owned.helplines[id] ?? 0) > 0);
 }
 
-/** One of the bought items, at random (none bought: the free default, which the screens play as the free set). */
-export function pickBought(bought: ReadonlySet<string>, free: string, random: () => number): string {
-  const ids = [...bought].filter((id) => id !== free);
-  return ids.length ? ids[Math.min(ids.length - 1, Math.floor(random() * ids.length))] : free;
+/** The equipped item while it is still owned, else the free default. */
+export function equippedOrFree(stored: string | null | undefined, owned: ReadonlySet<string>, free: string): string {
+  return stored && owned.has(stored) ? stored : free;
 }
 
-/**
- * A signed-in player's loadout: owned picks only, and (owner 12-08) a celebration and a tifo picked at random from the
- * ones they bought, once per match, so both screens show the same; the free defaults when they bought none.
- */
-export async function memberLoadout(userId: string, picks: readonly ZoneMatchHelplineId[], random: () => number = () => randomInt(0, 1_000_000) / 1_000_000): Promise<ZoneSeatLoadout> {
-  const owned = await readOwned(userId);
+/** A signed-in player's loadout: owned picks only, and the celebration and tifo they equipped. */
+export async function memberLoadout(userId: string, picks: readonly ZoneMatchHelplineId[]): Promise<ZoneSeatLoadout> {
+  // The equipped items are cosmetic: a failed read plays the free defaults but keeps the seat's helplines.
+  const equippedRead = zoneItemsRepo.getLoadout(userId, ZONE_MATCH_GAME).catch((error: unknown) => {
+    logger.warn({ err: error, userId }, 'Zone match equipped cosmetics unavailable: playing the free defaults');
+    return null;
+  });
+  const [owned, equipped] = await Promise.all([readOwned(userId), equippedRead]);
   return {
     helplines: picks.filter((id) => (owned.helplines[id] ?? 0) > 0),
-    celebration: pickBought(owned.celebrations, ZONE_MATCH_FREE_DEFAULTS.celebration, random),
-    tifo: pickBought(owned.tifos, ZONE_MATCH_FREE_DEFAULTS.tifo, random),
+    celebration: equippedOrFree(equipped?.celebration, owned.celebrations, ZONE_MATCH_FREE_DEFAULTS.celebration),
+    tifo: equippedOrFree(equipped?.tifo, owned.tifos, ZONE_MATCH_FREE_DEFAULTS.tifo),
   };
 }
 

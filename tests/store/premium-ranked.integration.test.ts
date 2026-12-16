@@ -21,7 +21,7 @@ const redis = vi.hoisted(() => ({
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 const sessions = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }));
 const subscriptions = vi.hoisted(() => ({ retrieve: vi.fn(), update: vi.fn() }));
-vi.mock('../../src/modules/store/stripe.js', () => ({ stripe: { checkout: { sessions }, subscriptions } }));
+vi.mock('../../src/modules/store/stripe.js', () => ({ stripe: { accounts: { retrieve: async () => ({ id: 'acct_fixture' }) }, checkout: { sessions }, subscriptions } }));
 vi.mock('../../src/http/middleware/auth.js', () => ({
   authMiddleware: vi.fn((req, _res, next) => {
     req.user = { id: b };
@@ -36,7 +36,7 @@ const { config } = await import('../../src/core/config.js');
 const { chargeEntry, refundEntry, rankedAdmission, recoverDirectAuctionEntries, saveRankedAuction, TicketShortage } =
   await import('../../src/modules/store/ranked-entry.js');
 const { storeService } = await import('../../src/modules/store/store.service.js');
-const { premiumTestOn } = await import('../../src/modules/store/premium.js');
+const { premiumEnabled } = await import('../../src/modules/store/premium.js');
 const { premiumRouter } = await import('../../src/modules/store/premium-billing.js');
 const app = express().use(express.json()).use('/premium', premiumRouter);
 app.use(((err, _req, res, _next) => res.sendStatus(err.statusCode || 500)) as express.ErrorRequestHandler);
@@ -53,6 +53,13 @@ const flags = {
   SEASON3_REWARDS_ENABLED: true,
   SEASON_PASS_PRICE_COINS: 10000,
   STRIPE_SECRET_KEY: 'sk_test_fixture',
+  STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+  STRIPE_ACCOUNT_ID: 'acct_fixture',
+  STRIPE_SUCCESS_URL: 'https://staging.quizball.io/profile?purchase=success',
+  STRIPE_CANCEL_URL: 'https://staging.quizball.io/store?purchase=cancelled',
+  PREMIUM_TEST_RETURN_ORIGIN: 'http://127.0.0.1:3015',
+  PREMIUM_LIVE_ENABLED: false,
+  REAL_MONEY_ENABLED: true,
 };
 const prior = Object.fromEntries(Object.keys(flags).map((k) => [k, config[k as keyof typeof config]]));
 const balance = async (id: string) => (await sql`select tickets from users where id=${id}`)[0].tickets;
@@ -71,8 +78,40 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
     await sql`delete from users where id in (${a},${b})`;
     await sql.end();
   });
+  it('sends staging Checkout back to staging and keeps cancellation available with sales off', async () => {
+    Object.assign(config, { NODE_ENV: 'staging', PREMIUM_TEST_RETURN_ORIGIN: 'https://staging.quizball.io' });
+    const checkout = () => request(app).post('/premium/checkout').send({ plan: 'year' });
+    sessions.create.mockResolvedValueOnce({ id: 'cs_test_qa', url: 'https://checkout.stripe.com/c/pay/cs_test_qa', livemode: false });
+    await checkout().expect(200);
+    expect(sessions.create.mock.calls.at(-1)![0]).toMatchObject({
+      success_url: 'https://staging.quizball.io/store?premium=success',
+      cancel_url: 'https://staging.quizball.io/store?premium=cancelled',
+      metadata: { product: 'quizball_premium_test' },
+    });
+    config.REAL_MONEY_ENABLED = false;
+    await checkout().expect(404);
+    expect((await storeService.getWallet(b)).premium).toMatchObject({ mode: 'test', checkoutEnabled: false });
+  });
+  it('never honors a sandbox purchase in production and requires explicit live enrollment', async () => {
+    await sql`insert into premium_test_subscriptions(user_id,plan,state,paid_until) values (${b},'month','active',now()+interval '1 day')`;
+    Object.assign(config, {
+      NODE_ENV: 'prod', STRIPE_SUCCESS_URL: 'https://quizball.io/profile', STRIPE_CANCEL_URL: 'https://quizball.io/store',
+      STRIPE_SECRET_KEY: 'sk_live_fixture',
+    });
+    expect(premiumEnabled()).toBe(false);
+    config.PREMIUM_LIVE_ENABLED = true;
+    expect((await storeService.getWallet(b)).premium).toMatchObject({ mode: 'live', active: false });
+    expect((await rankedAdmission(b)).priority).toBe(false);
+    sessions.create.mockResolvedValueOnce({ id: 'cs_live_qa', url: 'https://checkout.stripe.com/c/pay/cs_live_qa', livemode: true });
+    await request(app).post('/premium/checkout').send({plan:'month'}).expect(200);
+    expect(sessions.create.mock.calls.at(-1)![0]).toMatchObject({
+      success_url: 'https://quizball.io/store?premium=success', metadata: { product: 'quizball_premium' },
+    });
+    await sql`update premium_subscriptions set state='active',paid_until=now()+interval '1 day' where user_id=${b}`;
+    expect((await rankedAdmission(b)).priority).toBe(true);
+  });
   it('requires all test gates', () => {
-    expect(premiumTestOn()).toBe(true);
+    expect(premiumEnabled()).toBe(true);
     for (const disabled of [
       { DATABASE_URL: 'postgresql://remote.invalid/db' },
       { NODE_ENV: 'production' },
@@ -80,7 +119,7 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
       { STRIPE_SECRET_KEY: 'invalid' },
     ]) {
       Object.assign(config, flags, disabled);
-      expect(premiumTestOn()).toBe(false);
+      expect(premiumEnabled()).toBe(false);
     }
   });
   for (const game of ['kickoff', 'auction', 'grid'] as const) {

@@ -1,4 +1,4 @@
-import { premiumTestOn } from '../../modules/store/premium.js';
+import { premiumEnabled } from '../../modules/store/premium.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { countryPayload } from '../../core/country.js';
 import { logger } from '../../core/logger.js';
@@ -266,7 +266,7 @@ export async function abandonPossessionTerminalMatch(
       .map((user) => user.id);
     if (humanUserIds.length > 0) {
       try {
-        if (premiumTestOn()) await storeService.refundRankedTickets(humanUserIds, { matchId: match.id });
+        if (premiumEnabled()) await storeService.refundRankedTickets(humanUserIds, { matchId: match.id });
         else await storeService.refundRankedTickets(humanUserIds);
       } catch (error) {
         logger.warn(

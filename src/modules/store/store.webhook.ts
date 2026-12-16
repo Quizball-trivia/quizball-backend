@@ -44,6 +44,11 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
         return;
       }
 
+      if (event.livemode !== (config.NODE_ENV === 'prod')) {
+        res.status(400).send('Unexpected Stripe mode');
+        return;
+      }
+
       const checkoutId = event.type.startsWith('checkout.session.')
         ? (event.data.object as Stripe.Checkout.Session).id
         : null;

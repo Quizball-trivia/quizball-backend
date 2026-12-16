@@ -1,5 +1,6 @@
+import { checkoutConfigured, verifyStripeAccount } from './stripe-mode.js';
 import { chargeEntry, refundEntry, TicketShortage } from './ranked-entry.js';
-import { membership, premiumTestOn } from './premium.js';
+import { membership, premiumEnabled } from './premium.js';
 import { z } from 'zod';
 import type Stripe from 'stripe';
 import { sql, type TransactionSql } from '../../db/index.js';
@@ -645,7 +646,7 @@ export const storeService = {
       replaces?: readonly string[];
     } = {}
   ): Promise<{ url: string; quote?: unknown; quoteHash?: string; sessionId?: string }> {
-    if (!stripe || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
+    if (!stripe || !checkoutConfigured() || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
       throw new ExternalServiceError('Stripe is not configured');
     }
 
@@ -707,6 +708,7 @@ export const storeService = {
     let purchase: StorePurchaseRow | null = null;
 
     try {
+      await verifyStripeAccount(stripe);
       purchase = await storeRepo.createPurchase({
         userId,
         productId: product.id,
@@ -1170,7 +1172,7 @@ export const storeService = {
   async consumeRankedTickets(
     userIds: string[], lobbyId?: string
   ): Promise<{ wallets: Record<string, StoreWalletResponse>; charged?: string[] } | null> {
-    if (!isTicketsOff() && premiumTestOn() && lobbyId) {
+    if (!isTicketsOff() && premiumEnabled() && lobbyId) {
       try {
         const charged = await sql.begin(tx => chargeEntry(tx, 'kickoff', lobbyId, userIds));
         return { wallets: {}, charged };
@@ -1245,7 +1247,7 @@ export const storeService = {
   async refundRankedTickets(
     userIds: string[], receipt?: { matchId: string } | { lobbyId: string; restartDraft?: boolean }
   ): Promise<{ wallets: Record<string, StoreWalletResponse> }> {
-    if (premiumTestOn() && receipt) {
+    if (premiumEnabled() && receipt) {
       const key = 'lobbyId' in receipt ? receipt.lobbyId :
         (await sql`SELECT lobby_id FROM matches WHERE id=${receipt.matchId}`)[0]?.lobby_id;
       if (key) {

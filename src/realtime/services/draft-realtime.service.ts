@@ -1,4 +1,4 @@
-import { premiumTestOn } from '../../modules/store/premium.js';
+import { premiumEnabled } from '../../modules/store/premium.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { getRandom } from '../../core/rng.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
@@ -171,7 +171,7 @@ async function refundRankedTicketsWithRetry(
 ): Promise<boolean> {
   for (let attempt = 1; attempt <= TICKET_REFUND_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const refund = await (premiumTestOn() ? storeService.refundRankedTickets(ticketUserIds, { lobbyId: context.lobbyId, restartDraft: context.reason === 'match_creation_failure' }) : storeService.refundRankedTickets(ticketUserIds));
+      const refund = await (premiumEnabled() ? storeService.refundRankedTickets(ticketUserIds, { lobbyId: context.lobbyId, restartDraft: context.reason === 'match_creation_failure' }) : storeService.refundRankedTickets(ticketUserIds));
       logger.info(
         { ...context, ticketUserIds, attempt, wallets: refund.wallets },
         'Refunded ranked tickets'
@@ -310,7 +310,7 @@ async function consumeRankedTicketsWithConflictRetry(
 ): Promise<Awaited<ReturnType<typeof storeService.consumeRankedTickets>>> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await (premiumTestOn() ? storeService.consumeRankedTickets(ticketUserIds, lobbyId) : storeService.consumeRankedTickets(ticketUserIds));
+      return await (premiumEnabled() ? storeService.consumeRankedTickets(ticketUserIds, lobbyId) : storeService.consumeRankedTickets(ticketUserIds));
     } catch (error) {
       if (!isTicketCasConflict(error) || attempt >= CONSUME_CONFLICT_MAX_RETRIES) {
         throw error;

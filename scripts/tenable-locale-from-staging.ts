@@ -1,5 +1,5 @@
 /**
- * Football Tenable in one locale (pt, de, fr, es, el) for PRODUCTION, from staging. Each step is a dry run unless --write.
+ * Football Tenable in one locale (pt, de, fr, es, el, it) for PRODUCTION, from staging. Each step is a dry run unless --write.
  * Greek (el) has a name set and release pins instead of an alias set: its aliases / pin / recheck are the steps in
  * tenable-el-copy.ts (pin needs --players=<word-game el version>); titles and names are as below.
  *
@@ -36,9 +36,9 @@ import { greekNameSet, greekPins, greekRecheck } from './tenable-el-copy.js';
 
 const [mode] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 if (!['titles', 'aliases', 'pin', 'names', 'recheck'].includes(mode)) { console.error('ABORT: mode must be titles | aliases | pin | names | recheck'); process.exit(1); }
-// The tables' locale CHECKs allow pt, de, fr and es (tenable_list_text: pt, de, fr and el only; Spanish titles are part of every list).
+// The tables' locale CHECKs allow pt, de, fr, it and es (tenable_list_text: pt, de, fr, it and el only; Spanish titles are part of every list).
 // Greek (el) names are a Greek-script name set with release pins, like Russian (tenable-el-copy.ts), not an alias set.
-const LOCALE = requireLocale(['pt', 'de', 'fr', 'es', 'el']);
+const LOCALE = requireLocale(['pt', 'de', 'fr', 'es', 'el', 'it']);
 if (mode === 'titles' && LOCALE === 'es') { console.error('ABORT: Spanish titles and notes are part of every list; there is nothing to copy'); process.exit(1); }
 const KINDS = ['club', 'nation'] as const;
 const { prod, staging } = connect();
@@ -83,7 +83,7 @@ async function titles() {
   for (let i = 0; i < rows.length; i += 200) {
     const chunk = rows.slice(i, i + 200).map((r) => ({ locale: LOCALE, list_id: r.list_id, src: r.src, title: r.title, note: r.note }));
     const done = await writeTx(prod, async (tx) => {
-      return tx<Array<{ list_id: string; src: string }>>`INSERT INTO tenable_list_text ${tx(chunk, 'locale', 'list_id', 'src', 'title', 'note')} ON CONFLICT (locale, list_id, src) DO NOTHING RETURNING list_id, src`;
+      return tx<Array<{ list_id: string; src: string }>>`INSERT INTO tenable_list_text ${tx(chunk, 'locale', 'list_id', 'src', 'title', 'note') as never} ON CONFLICT (locale, list_id, src) DO NOTHING RETURNING list_id, src`;
     });
     inserted += done.length;
     written.push(...done.map((d) => ({ list_id: d.list_id, src: d.src })));
@@ -247,7 +247,7 @@ async function names() {
   const written: Array<{ kind: string; eid: string }> = [];
   for (let i = 0; i < rows.length; i += 200) {
     const chunk = rows.slice(i, i + 200).map((r) => ({ locale: LOCALE, kind: r.kind, eid: r.eid, name: r.name }));
-    const done = await writeTx(prod, (tx) => tx<Array<{ kind: string; eid: string }>>`INSERT INTO tenable_display_names ${tx(chunk, 'locale', 'kind', 'eid', 'name')} ON CONFLICT (locale, kind, eid) DO NOTHING RETURNING kind, eid`);
+    const done = await writeTx(prod, (tx) => tx<Array<{ kind: string; eid: string }>>`INSERT INTO tenable_display_names ${tx(chunk, 'locale', 'kind', 'eid', 'name') as never} ON CONFLICT (locale, kind, eid) DO NOTHING RETURNING kind, eid`);
     written.push(...done);
   }
   // Only the keys this run inserted: a rollback deletes exactly these.

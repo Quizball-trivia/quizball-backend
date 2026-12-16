@@ -14,7 +14,7 @@ const name = z.string().trim().min(1).max(60);
 export const d501CardSchema = z.object({
   kind: z.enum(D501_CARD_KINDS),
   competition: z.string().trim().min(1).max(40),
-  subject: z.object({ en: short, es: short.optional(), ka: short.optional(), tr: short.optional(), ru: short.optional(), pt: short.optional(), de: short.optional(), fr: short.optional(), el: short.optional() }).strict(),
+  subject: z.object({ en: short, es: short.optional(), ka: short.optional(), tr: short.optional(), ru: short.optional(), pt: short.optional(), de: short.optional(), it: short.optional(), fr: short.optional(), el: short.optional() }).strict(),
   crest: name.optional(),
   crests: z.array(name).min(2).max(4).optional(),
   flag: z.string().regex(/^[a-z]{2}(-[a-z]{3})?$/).optional(),

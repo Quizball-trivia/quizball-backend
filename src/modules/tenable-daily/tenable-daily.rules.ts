@@ -19,7 +19,7 @@ export type LastKind = Verdict['kind'] | 'repeatWrong';
  * tenable_runs.state: f = entity ids found, in the order found; w = wrong entity ids, in order; l = lives left;
  * end = why the run finished; last = the latest answer's verdict; k = answers judged (any kind); ru = started in
  * Russian, el = started in Greek (shown the release's Greek names when it has them; a Greek run from before has lc = 'el'
- * and keeps the names it started with), lc = started in Portuguese, German or French (names are shown in that language;
+ * and keeps the names it started with), lc = started in a locale with translated display names (names are shown in that language;
  * what is accepted does not depend on it).
  */
 export interface RunState {
@@ -93,7 +93,7 @@ export function practiceDays(days: Iterable<{ day: string; list: Pick<TenableLis
     .map((d) => d.day);
 }
 
-type Localized = { es: string; en: string; ka: string; tr: string; ru?: string; pt?: string; de?: string; fr?: string; el?: string };
+type Localized = { es: string; en: string; ka: string; tr: string; ru?: string; pt?: string; de?: string; it?: string; fr?: string; el?: string };
 export interface PublicSlot { rank: number; name: string | null; figure: TenableList['slots'][number]['figure'] | null; found: boolean }
 export interface PublicRunState {
   day: string;

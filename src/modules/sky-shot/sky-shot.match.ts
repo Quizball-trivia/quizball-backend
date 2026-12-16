@@ -3,7 +3,7 @@ import { normalizeAnswer, typoToleranceFor } from '../pistas/pistas.normalize.js
 
 /**
  * How a typed Sky Shot answer is read against a question's stored answers. An answer can be anything (a footballer, a
- * club, a brand, a kind of shot) and is typed in any of the nine languages, so every stored answer carries its names
+ * club, a brand, a kind of shot) and is typed in any supported language, so every stored answer carries its names
  * in those languages and any other spelling worth knowing. The stored list answers first and at once; what it does
  * not know goes to the judge (sky-shot.judge.ts).
  */

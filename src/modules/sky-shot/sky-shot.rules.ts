@@ -21,7 +21,7 @@ export const MAX_SCORE = KICKS_PER_DAY * TIER_POINTS[TIERS - 1];
 /** Rarer answers shown once a kick is over: answers the player can use another day. */
 export const RARER_SHOWN = 3;
 
-export const LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+export const LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 export type Locale = (typeof LOCALES)[number];
 /** What an answer of the question is: it decides how a typed answer is read (a person answers to a surname). */
 export const ANSWER_KINDS = ['footballer', 'person', 'club', 'national_team', 'place', 'brand', 'term', 'other'] as const;
@@ -31,7 +31,7 @@ export const isPeople = (kind: AnswerKind): boolean => kind === 'footballer' || 
 /** A text in English and, where it is written, in the other languages (English is shown where one is missing). */
 const text = (max: number) => {
   const one = z.string().trim().min(1).max(max);
-  return z.object({ en: one, ka: one.optional(), es: one.optional(), tr: one.optional(), ru: one.optional(), pt: one.optional(), de: one.optional(), fr: one.optional(), el: one.optional() }).strict();
+  return z.object({ en: one, ka: one.optional(), es: one.optional(), tr: one.optional(), ru: one.optional(), pt: one.optional(), de: one.optional(), it: one.optional(), fr: one.optional(), el: one.optional() }).strict();
 };
 export type LocalText = z.infer<ReturnType<typeof text>>;
 export const textIn = (value: LocalText, locale: string | undefined): string => (locale ? (value as Record<string, string | undefined>)[locale] : undefined) ?? value.en;

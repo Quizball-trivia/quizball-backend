@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editionReady, missingPageTexts, pageProblem } from '../../scripts/campaign-quiz-edition.js';
+import { cachedPageProblems, editionReady, missingPageTexts, pageProblem } from '../../scripts/campaign-quiz-edition.js';
 
 const rules = {
   locale: 'tr' as const,
@@ -30,6 +30,27 @@ describe('page copy checks', () => {
     expect(missingPageTexts(page, { ...full, h1: null })).toBe(1);
     expect(missingPageTexts(page, { ...full, about_blocks: [] })).toBe(1);
     expect(missingPageTexts(page, { ...full, about_blocks: [{ id: 'a', type: 'paragraph', text: ' ' }] })).toBe(1);
+  });
+
+  it('rechecks Italian cached text, fixed labels and ordered block identities after manual edits', () => {
+    const italian = { locale: 'it' as const, leads: { milan: 'Quiz Milan' }, fixed: { 'Play Ranked': 'Gioca in classificata' }, questionCount: /\d+ domande/ };
+    const page = {
+      slug: 'milan', title: 'Milan Quiz', h1: null, seo_title: null, meta_description: null, breadcrumb_label: null,
+      lede: null, about_heading: null, hero_image_alt: null, og_image_alt: null, score_cta: 'You scored {score}',
+      footer_banner_text: null, footer_button_label: 'Play Ranked',
+      about_blocks: [{ id: 'one', type: 'paragraph' as const, text: 'History' }, { id: 'two', type: 'bullet' as const, text: '{count} questions' }],
+    };
+    const valid = {
+      ...page, title: 'Quiz Milan', score_cta: 'Hai fatto {score}', footer_button_label: 'Gioca in classificata',
+      about_blocks: [{ ...page.about_blocks[0]!, text: 'Storia' }, { ...page.about_blocks[1]!, text: '{count} domande' }],
+    };
+    expect(cachedPageProblems(italian, page, valid)).toEqual([]);
+    expect(cachedPageProblems(italian, page, {
+      ...valid, title: 'Quiz Inter', score_cta: 'Hai fatto {total}', footer_button_label: 'Play Ranked',
+      about_blocks: [...valid.about_blocks].reverse(),
+    })).toEqual(['title', 'score_cta', 'footer_button_label', 'about_blocks.0', 'about_blocks.1']);
+    expect(cachedPageProblems(italian, page, { ...valid, about_blocks: [valid.about_blocks[0]!, { ...valid.about_blocks[1]!, text: 'domande' }] }))
+      .toEqual(['about_blocks.1']);
   });
 
   it('switches a page on only by the service rule: blank body text, missing fields or open questions keep it off', () => {

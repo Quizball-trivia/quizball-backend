@@ -93,7 +93,7 @@ interface PlayerRecord {
 }
 interface IdentityRecord { stub_player_id: string; identified_player_id: string }
 
-const ALIAS_LOCALES = new Set(['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el']);
+const ALIAS_LOCALES = new Set(['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it']);
 const GEORGIAN = /[Ⴀ-ჿ]/;
 
 function report(dir: string | undefined, name: string, header: string[], rows: Array<Array<string | number | null>>): void {

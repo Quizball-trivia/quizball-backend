@@ -20,7 +20,7 @@ import { normalizeName } from '../src/modules/footballers/footballers.text.js';
 import { POOLER_SAFE, requireStagingTarget } from './staging-target.js';
 
 export interface TenableAliasRules {
-  locale: 'de' | 'fr' | 'es';
+  locale: 'de' | 'fr' | 'es' | 'it';
   /** The language's name in an error message. */
   language: string;
   /** What the model is told, up to the JSON of items. */
@@ -110,7 +110,8 @@ export async function runTenableAliases(rules: TenableAliasRules): Promise<void>
     const version = `${rules.locale}-${new Date().toISOString().slice(0, 10)}-${fingerprint.slice(0, 8)}`;
     console.log(`set ${version}: ${rows.length} entities, ${rows.reduce((n, r) => n + r.aliases.length, 0)} spellings`);
     if (!write) { console.log('Dry run: nothing written (add --write).'); return; }
-    await sql.begin(async (tx) => {
+    await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
       const [exists] = await tx`SELECT 1 FROM tenable_alias_sets WHERE version = ${version}`;
       if (exists) { console.log('Already written.'); return; }
       await tx`INSERT INTO tenable_alias_sets (version, locale, fingerprint, entities) VALUES (${version}, ${rules.locale}, ${fingerprint}, ${rows.length})`;
@@ -148,7 +149,8 @@ export async function runTenableAliases(rules: TenableAliasRules): Promise<void>
       }
     }
     if (!write) { console.log(`Dry run: ${ready.length} pins would be written (add --write).`); return; }
-    await sql.begin(async (tx) => {
+    await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
       await tx`SET LOCAL lock_timeout = '5s'`;
       // No other pin may land between the check above and these rows: block pin writes, then confirm nothing moved.
       await tx`LOCK TABLE tenable_alias_releases IN SHARE ROW EXCLUSIVE MODE`;

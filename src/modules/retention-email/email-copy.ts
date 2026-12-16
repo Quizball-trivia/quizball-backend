@@ -3,7 +3,7 @@
  * Georgian and English readers of the Weekend League and daily reminder emails keep the owner-approved two-language
  * layout (Georgian first, English in grey): see `singleLanguageEmail`.
  */
-export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 export type EmailLanguage = (typeof EMAIL_LANGUAGES)[number];
 export type JourneyMilestone = 3 | 7 | 14 | 30 | 60;
 interface EmailBlock { subject: string; title: string; body: string; cta: string }
@@ -439,6 +439,66 @@ export const EMAIL_COPY: Record<EmailLanguage, EmailCopy> = {
     },
     wlEmailCta: 'Spielen',
   },
+  it: {
+    greetingNamed: 'Ciao {name}',
+    greeting: 'Ciao',
+    unsubscribe: 'Annulla l’iscrizione',
+    journey: {
+      3: {
+        subject: 'La sfida di oggi ti aspetta su Quizball',
+        title: 'Ti va una sfida al volo?',
+        body: 'Torna per la sfida di oggi e scopri quanti punti riesci a fare.',
+        cta: 'Gioca la sfida del giorno',
+      },
+      7: {
+        subject: 'La Weekend League è su Quizball',
+        title: 'La tua prossima competizione ti aspetta',
+        body: 'Dai un’occhiata alla Weekend League in corso, gioca in modalità Classificata e guadagna i QP che ti servono.',
+        cta: 'Vai alla Weekend League',
+      },
+      14: {
+        subject: 'La modalità Asta è arrivata su Quizball',
+        title: 'Prova una partita in modalità Asta',
+        body: 'Costruisci la tua squadra all’asta e sfida gli altri giocatori in una nuova modalità.',
+        cta: 'Gioca all’Asta',
+      },
+      30: {
+        subject: 'Ci sono tante novità su Quizball',
+        title: 'Scopri cosa ti aspetta',
+        body: 'Weekend League, Asta, Sfida del giorno e nuove partite. Scegli una modalità e gioca.',
+        cta: 'Torna su Quizball',
+      },
+      60: {
+        subject: 'Ti va una partita?',
+        title: 'Ci farebbe piacere rivederti su Quizball',
+        body: 'Il tuo account è pronto. Torna, scegli una modalità e gioca una partita.',
+        cta: 'Gioca ora',
+      },
+    },
+    comeback: {
+      subject: 'Una nuova partita ti aspetta su Quizball',
+      title: 'Torna in campo',
+      body: 'È passato un po’ di tempo dalla tua ultima partita. Torna su Quizball e giocane una oggi.',
+      cta: 'Gioca ora',
+    },
+    wl: {
+      subject: 'Le iscrizioni alla Weekend League chiudono tra {timeLeft}',
+      title: 'La Weekend League ti aspetta',
+      bodyQualified: 'Hai già abbastanza QP. Iscriviti alla Weekend League prima che le iscrizioni chiudano.',
+      bodyNeeds: 'Ti mancano solo {qp} QP. Gioca in modalità Classificata e qualificati prima che si chiudano le iscrizioni.',
+      ctaEnter: 'Iscriviti alla Weekend League',
+      ctaRanked: 'Gioca in Classificata',
+      days: '{n} g',
+      hours: '{n} h',
+    },
+    daily: {
+      subject: 'La tua sfida del giorno è pronta',
+      title: 'La tua sfida del giorno è pronta',
+      body: 'Continua la tua serie con la sfida di oggi.',
+      cta: 'Gioca ora',
+    },
+    wlEmailCta: 'Gioca',
+  },
   fr: {
     greetingNamed: 'Salut {name}',
     greeting: 'Salut',
@@ -567,5 +627,5 @@ export const fillCopy = (text: string, values: Record<string, string | number>):
 /** A language that reads the email alone, in its own language. Georgian, English and unknown languages stay on the two-language layout. */
 export function singleLanguageEmail(preferred: string | null | undefined): Exclude<EmailLanguage, 'en' | 'ka'> | null {
   const lang = preferred?.trim().toLowerCase().slice(0, 2);
-  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'fr' || lang === 'el' ? lang : null;
+  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'it' || lang === 'fr' || lang === 'el' ? lang : null;
 }

@@ -15,7 +15,7 @@ import { NOTE_MAX_LENGTH, russianTextSource, tenableListSchema, TITLE_MAX_LENGTH
 import { POOLER_SAFE, requireStagingTarget } from './staging-target.js';
 
 export interface TenableTitleRules {
-  locale: 'de' | 'fr' | 'el';
+  locale: 'de' | 'fr' | 'el' | 'it';
   /** The language's name in a log line. */
   language: string;
   /** What the model is told, given the longest title and note it may return. */
@@ -66,7 +66,7 @@ export async function runTenableTitles(rules: TenableTitleRules): Promise<void> 
   }
 
   async function lists(): Promise<TenableList[]> {
-    const raw = await sql.begin('read only', (tx) => tx<Array<{ list: unknown }>>`SELECT list FROM tenable_days UNION ALL SELECT payload FROM room_pool WHERE game = 'tenable'`);
+    const raw = await sql.begin('read only', (tx) => (tx as unknown as typeof sql)<Array<{ list: unknown }>>`SELECT list FROM tenable_days UNION ALL SELECT payload FROM room_pool WHERE game = 'tenable'`);
     return [...new Map(raw.flatMap((r) => { const p = tenableListSchema.safeParse(r.list); return p.success ? [[p.data.id, p.data] as const] : []; })).values()];
   }
 
@@ -103,7 +103,8 @@ export async function runTenableTitles(rules: TenableTitleRules): Promise<void> 
     console.log(`${rows.length} lists with a ${rules.language} title for their current English`);
     if (!write) { console.log('Dry run: nothing written (add --write).'); return; }
     let inserted = 0, replaced = 0;
-    await sql.begin(async (tx) => {
+    await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
       await tx`SET LOCAL lock_timeout = '5s'`;
       await tx`SET LOCAL statement_timeout = '60s'`;
       if (overwrite) {

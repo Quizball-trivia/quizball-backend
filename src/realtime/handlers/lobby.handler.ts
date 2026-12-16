@@ -228,7 +228,9 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
       return;
     }
     try {
-      reply?.({ result: await askHostForAuctionPack(io, socket, parsed.data) });
+      // Run whether or not the caller waits for an answer (older pages send no callback).
+      const result = await askHostForAuctionPack(io, socket, parsed.data);
+      reply?.({ result });
     } catch (error) {
       logger.warn({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:auction_pack_ask');
       reply?.({ result: 'refused' });

@@ -61,7 +61,8 @@ router.get('/friendly-options', async (_req, res, next) => {
     }
     const [packs, catalogue] = await Promise.all([auction2ContentService.listFriendlyPacks(), auctionPackCatalogue()]);
     const listed = new Set(packs.map(({ pack }) => pack.slug));
-    const bundlePacks = catalogue.bundle?.packs.filter((slug) => listed.has(slug)) ?? [];
+    // The bundle is offered only while every pack it promises can be played (checkout sells it on the same rule).
+    const bundleWhole = catalogue.bundle !== null && catalogue.bundle.packs.length > 1 && catalogue.bundle.packs.every((slug) => listed.has(slug));
     res.json({
       enabled: true,
       packs: packs.map(({ pack, counts, maxSeats, cover }) => {
@@ -78,8 +79,8 @@ router.get('/friendly-options', async (_req, res, next) => {
           cover,
         };
       }),
-      bundle: catalogue.bundle && bundlePacks.length > 1
-        ? { productSlug: catalogue.bundle.productSlug, priceCents: catalogue.bundle.priceCents, packs: bundlePacks }
+      bundle: catalogue.bundle && bundleWhole
+        ? { productSlug: catalogue.bundle.productSlug, priceCents: catalogue.bundle.priceCents, packs: catalogue.bundle.packs }
         : null,
       budgets: AUCTION2_FRIENDLY_BUDGETS_M,
       clocks: AUCTION2_FRIENDLY_CLOCKS_S,

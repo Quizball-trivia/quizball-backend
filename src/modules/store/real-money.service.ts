@@ -125,6 +125,8 @@ interface ReversalState {
   convertedOnRestore?: Array<{ slug: string; productId: string; coinsMinor: number }>;
   /** Some counted refund is still pending or a counted dispute still open: the reversal may yet be undone. */
   provisional?: boolean;
+  /** Auction packs restored here that other purchases (bought during the reversal) also hold: for support to refund. */
+  paidTwiceWith?: string[];
   /** A duplicate once-only charge: the last refund issued for it. */
   freezesTaken?: number;
   duplicateRefundId?: string;
@@ -1318,6 +1320,18 @@ export const realMoneyService = {
             : [];
         for (const [slug, change] of moved) inventoryDelta[`auction_pack:${slug}`] = change;
         if (moved.length > 0) packsMovedFor = userId;
+        // A reversal undone after the buyer paid again for the same packs (a dispute won late): flagged for a refund.
+        if (moved.some(([, change]) => change > 0)) {
+          const again = await tx.unsafe<{ purchase_id: string; pack_slug: string }[]>(
+            `SELECT purchase_id, pack_slug FROM auction_pack_entitlements
+             WHERE user_id = $1 AND purchase_id <> $2 AND revoked_at IS NULL AND pack_slug = ANY($3::text[])`,
+            [userId, purchase.id, moved.map(([slug]) => slug)]
+          );
+          if (again.length > 0) {
+            state.paidTwiceWith = [...new Set(again.map((row) => row.purchase_id))];
+            logger.error({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith, packs: again.map((row) => row.pack_slug) }, 'Auction packs restored that the buyer bought again meanwhile; refund the later purchase');
+          }
+        }
       }
       state.coinsTaken = (state.owedMinor - state.debtMinor) / COIN_MINOR_SCALE;
 

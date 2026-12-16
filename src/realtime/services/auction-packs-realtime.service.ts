@@ -35,14 +35,23 @@ export async function askHostForAuctionPack(io: QuizballServer, socket: Quizball
   if (!lobbyId || !auctionPacksPaidOn() || isFreeAuctionPack(payload.pack)) return 'refused';
   const userId = socket.data.user.id;
   const now = Date.now();
-  if (now - (lastAsk.get(userId) ?? 0) < ASK_GAP_MS) return 'wait';
-
-  const lobby = await lobbiesRepo.getById(lobbyId);
-  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction' || lobby.host_user_id === userId) return 'refused';
-  const member = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((row) => row.user_id === userId);
-  if (!member) return 'refused';
+  const previous = lastAsk.get(userId);
+  if (now - (previous ?? 0) < ASK_GAP_MS) return 'wait';
+  // Reserved before the reads, so two asks at once send one; given back if this one is refused.
   lastAsk.set(userId, now);
   if (lastAsk.size > 5_000) for (const [id, at] of lastAsk) if (now - at >= ASK_GAP_MS) lastAsk.delete(id);
+  const refuse = (): AuctionPackAskResult => {
+    if (lastAsk.get(userId) === now) {
+      if (previous === undefined) lastAsk.delete(userId);
+      else lastAsk.set(userId, previous);
+    }
+    return 'refused';
+  };
+
+  const lobby = await lobbiesRepo.getById(lobbyId);
+  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction' || lobby.host_user_id === userId) return refuse();
+  const member = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((row) => row.user_id === userId);
+  if (!member) return refuse();
   io.to(`lobby:${lobbyId}`).emit('lobby:auction_pack_asked', { lobbyId, pack: payload.pack, userId, username: member.nickname ?? 'Player' });
   return 'sent';
 }

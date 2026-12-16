@@ -286,6 +286,21 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     expect((await realMoneyService.listAuctionPackOffers(other.id)).offers.map((o) => o.slug)).toContain('auction_pack_germans');
   });
 
+  it('a dispute lost, the pack bought again, then the dispute won late: both hold it and the later purchase is flagged', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_british');
+    const dispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi, 'charge.dispute.closed');
+    expect(await held(me.id)).toEqual([]);
+    const second = await buy(me, 'auction_pack_british');
+    dispute.status = 'won';
+    expect(await reconcile(first.pi, 'charge.dispute.updated')).toBe('applied');
+    expect(await held(me.id)).toEqual(['british']);
+    const [row] = await db.sql<Array<{ clawback: { paidTwiceWith?: string[] } }>>`SELECT clawback FROM store_purchases WHERE stripe_checkout_id = ${first.sessionId}`;
+    const [later] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_purchases WHERE stripe_checkout_id = ${second.sessionId}`;
+    expect(row.clawback.paidTwiceWith).toEqual([later.id]);
+  });
+
   it('a partial refund keeps the packs', async () => {
     const me = await user();
     const { pi } = await buy(me, 'auction_pack_all');

@@ -8,6 +8,7 @@ import type {
 import { registerLobbyHandlers } from '../../src/realtime/handlers/lobby.handler.js';
 import { removeUserFromLobbySockets } from '../../src/realtime/services/lobby-membership.helpers.js';
 import '../setup.js';
+import { config } from '../../src/core/config.js';
 
 type LobbyMode = 'friendly' | 'ranked';
 type LobbyStatus = 'waiting' | 'active' | 'closed';
@@ -656,6 +657,8 @@ describe('lobby realtime socket integration', () => {
     store.idCounter = 0;
     store.inviteCounter = 0;
     io = new TestIo();
+    // These cases cover the rooms opened without a game while Auction is off; the Auction default has its own case.
+    config.AUCTION_ENABLED = false;
   });
 
   afterEach(() => {
@@ -829,6 +832,21 @@ describe('lobby realtime socket integration', () => {
     expect(lobby.game_mode).toBe('friendly_possession');
     expect(lobby.is_public).toBe(false);
     expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual([CHALLENGER_ID]);
+  });
+
+  it('with Auction on, a challenge or a room opened without a game starts on Auction', async () => {
+    config.AUCTION_ENABLED = true;
+    const challenger = createSocket(CHALLENGER_ID);
+    createSocket(CHALLENGED_ID);
+    const created = waitForEvent<{ toUserId: string }>(challenger, 'lobby:challenge_created');
+    await challenger.trigger('lobby:challenge', { toUserId: CHALLENGED_ID });
+    await created;
+    expect([...store.lobbies.values()][0].game_mode).toBe('auction');
+    store.lobbies.clear();
+    store.members.clear();
+    const host = createSocket(FRIEND_ID);
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    expect([...store.lobbies.values()][0].game_mode).toBe('auction');
   });
 
   it('cancels outstanding invitations when leaving and can invite the same friend again', async () => {

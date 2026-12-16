@@ -38,12 +38,24 @@ describe('lobby:transfer_host', () => {
     lobbiesRepo.setFootballGridOptions.mockResolvedValue(true);
   });
 
-  it('hands the room over, tells the room who hosts now, and releases the lock', async () => {
+  it('hands the room over, answers at once, then tells the room who hosts now; releases the lock', async () => {
+    let finishBroadcast = () => undefined as void;
+    emitLobbyState.mockImplementationOnce(() => new Promise<void>((resolve) => { finishBroadcast = resolve; }));
     expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
     expect(lobbiesRepo.transferHost).toHaveBeenCalledWith('lobby-1', HOST, FRIEND, expect.any(Function));
-    expect(emitLobbyState).toHaveBeenCalledWith(io, 'lobby-1', { operation: 'lobby:transfer_host' });
-    expect(roomEmit).toHaveBeenCalledWith('lobby:host_changed', { lobbyId: 'lobby-1', fromUserId: HOST, toUserId: FRIEND, username: 'Beto' });
     expect(releaseLock).toHaveBeenCalledWith('lock:lobby:lobby-1', 't');
+    expect(roomEmit).not.toHaveBeenCalled();
+    lobbiesRepo.getById.mockResolvedValue(lobby({ host_user_id: FRIEND }));
+    finishBroadcast();
+    await vi.waitFor(() => expect(roomEmit).toHaveBeenCalledWith('lobby:host_changed', { lobbyId: 'lobby-1', fromUserId: HOST, toUserId: FRIEND, username: 'Beto' }));
+    expect(emitLobbyState).toHaveBeenCalledWith(io, 'lobby-1', { operation: 'lobby:transfer_host' });
+  });
+
+  it('a host change already superseded by another hand-over is not announced', async () => {
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(emitLobbyState).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(roomEmit).not.toHaveBeenCalledWith('lobby:host_changed', expect.anything());
   });
 
   it('only the host, only a waiting friend room, never to yourself; refusals change nothing', async () => {

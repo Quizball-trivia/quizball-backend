@@ -57,16 +57,21 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
     if (outcome !== 'ok') return REFUSED[outcome];
 
     logger.info({ lobbyId, fromUserId: userId, toUserId: payload.toUserId }, 'Lobby host handed over');
-    // Committed: a failed broadcast does not undo it (the next state push or a rejoin shows the new host).
-    await emitLobbyStateSettled(io, lobbyId, { operation: 'lobby:transfer_host' });
-    io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', {
-      lobbyId,
-      fromUserId: userId,
-      toUserId: payload.toUserId,
-      username: newHost.nickname ?? 'Player',
-    });
+    // Committed: answered now; the room is told after (a slow or retried broadcast must not outlast the caller's wait).
+    void announceHostChange(io, lobbyId, userId, payload.toUserId, newHost.nickname ?? 'Player');
     return { ok: true };
   } finally {
     await releaseLock(`lock:lobby:${lobbyId}`, lock.token);
+  }
+}
+
+async function announceHostChange(io: QuizballServer, lobbyId: string, fromUserId: string, toUserId: string, username: string): Promise<void> {
+  try {
+    await emitLobbyStateSettled(io, lobbyId, { operation: 'lobby:transfer_host' });
+    // Only while it is still true: a later hand-over announces itself.
+    if ((await lobbiesRepo.getById(lobbyId))?.host_user_id !== toUserId) return;
+    io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', { lobbyId, fromUserId, toUserId, username });
+  } catch (error) {
+    logger.warn({ err: error, lobbyId }, 'Host change not announced');
   }
 }

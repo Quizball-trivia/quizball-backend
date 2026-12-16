@@ -364,7 +364,7 @@ async function getRankedMatchmakingSessionBlock(
 }
 
 async function emitLobbyState(io: QuizballServer, lobbyId: string): Promise<void> {
-  const lobby = await lobbiesRepo.getById(lobbyId);
+  const lobby = await lobbiesRepo.getById(lobbyId, { snapshot: true });
   if (!lobby) return;
   const state = await lobbiesService.buildLobbyState(lobby);
   io.to(`lobby:${lobbyId}`).emit('lobby:state', state);

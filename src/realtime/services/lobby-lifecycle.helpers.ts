@@ -220,6 +220,7 @@ export async function closeLobbyIfEmpty(io: QuizballServer, lobbyId: string, rea
   await warmupRealtimeService.cleanupLobby(lobbyId);
   logger.info({ lobbyId }, 'Lobby deleted (no members)');
   io.to(`lobby:${lobbyId}`).emit('lobby:state', {
+    snapshotAtMs: Date.now(),
     lobbyId,
     mode: 'friendly',
     status: 'closed',

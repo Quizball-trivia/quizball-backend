@@ -41,13 +41,13 @@ export async function rejoinWaitingLobbyOnConnect(io: QuizballServer, socket: Qu
   const lock = await acquireLobbyLockWithRetry(newestLobby.id, 10_000, 1_200);
   if (!lock.acquired || !lock.token) throw new Error('Waiting lobby reconnect is busy');
   try {
-    const snapshotAtMs = Date.now();
     const current = await lobbiesRepo.getById(newestLobby.id);
     if (!current || current.status !== 'waiting') return;
     const members = await lobbiesRepo.listMembersWithUser(newestLobby.id);
     if (!members.some(member => member.user_id === userId)) return;
     await attachUserSocketsToLobby(io, userId, newestLobby.id);
-    socket.emit('lobby:state', { ...(await lobbiesService.buildLobbyState(current)), snapshotAtMs });
+    const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+    if (fresh) socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
   } finally {
     await releaseLock(`lock:lobby:${newestLobby.id}`, lock.token);
   }
@@ -91,22 +91,21 @@ export async function rejoinActiveDraftLobbyOnConnect(
     return;
   }
   await attachUserSocketsToLobby(io, userId, newestLobby.id);
+  const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+  if (!fresh) return;
   // A duel room has no draft: re-bind the socket (Ready/Start after the duel need it) and show
   // the room. The duel runtime points the player back at the live duel itself (duel:found).
   if (newestLobby.game_mode === 'duel' || newestLobby.game_mode === 'room_game') {
-    const snapshotAtMs = Date.now();
-    socket.emit('lobby:state', { ...(await lobbiesService.buildLobbyState(await lobbiesRepo.getById(newestLobby.id) ?? newestLobby)), snapshotAtMs });
+    socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
     logger.info({ userId, lobbyId: newestLobby.id }, 'Socket rejoined active duel room');
     return;
   }
-  const snapshotAtMs = Date.now();
-  const [stateRead, categories, bans, members] = await Promise.all([
-    lobbiesRepo.getById(newestLobby.id).then((fresh) => lobbiesService.buildLobbyState(fresh ?? newestLobby)),
+  const [state, categories, bans, members] = await Promise.all([
+    lobbiesService.buildLobbyState(fresh),
     lobbiesService.getLobbyCategories(newestLobby.id),
     lobbiesRepo.listLobbyCategoryBans(newestLobby.id),
     lobbiesRepo.listMembersWithUser(newestLobby.id),
   ]);
-  const state = { ...stateRead, snapshotAtMs };
 
   socket.emit('lobby:state', state);
 

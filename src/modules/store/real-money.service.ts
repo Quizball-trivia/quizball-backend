@@ -125,9 +125,9 @@ interface ReversalState {
   convertedOnRestore?: Array<{ slug: string; productId: string; coinsMinor: number }>;
   /** Some counted refund is still pending or a counted dispute still open: the reversal may yet be undone. */
   provisional?: boolean;
-  /** Auction packs restored here that other purchases (bought during the reversal) also hold: for support to refund. */
+  /** Other purchases covering the same packs at restoration, including partial bundle overlaps for support. */
   paidTwiceWith?: string[];
-  /** Of those, the ones bought for nothing but these packs: still to be marked redundant and refunded (swept). */
+  /** Overlapping purchases still to compare with this one for a full refund of the later grant. */
   redundantPending?: string[];
   /** A duplicate once-only charge: the last refund issued for it. */
   freezesTaken?: number;
@@ -1353,10 +1353,6 @@ export const realMoneyService = {
       }
       // Auction packs follow the items: gone while the payment is fully reversed, back when the reversal is undone.
       if ((granted.packs?.length ?? 0) > 0) {
-        // When this purchase's packs were taken back (read before they are given back): purchases made since overlap.
-        const [revoked] = !full && itemsTaken
-          ? await tx.unsafe<{ since: string | null }[]>(`SELECT min(revoked_at)::text AS since FROM auction_pack_entitlements WHERE purchase_id = $1 AND revoked_at IS NOT NULL`, [purchase.id])
-          : [];
         const moved = full && !itemsTaken
           ? (await auctionPackEntitlementsRepo.revokePurchaseInTx(tx, purchase.id)).map((slug) => [slug, -1] as const)
           : !full && itemsTaken
@@ -1364,30 +1360,23 @@ export const realMoneyService = {
             : [];
         for (const [slug, change] of moved) inventoryDelta[`auction_pack:${slug}`] = change;
         if (moved.length > 0) packsMovedFor = userId;
-        // A reversal undone after the buyer paid again for the same packs (a dispute won late): a later purchase whose
-        // every pack this one gives back is refunded in full (marked here, refunded by refundOwed and its sweep); one
-        // that also gives other packs (a bundle bought after a single) is kept and only recorded.
-        if (moved.some(([, change]) => change > 0) && revoked?.since) {
-          const restored = new Set(moved.map(([slug]) => slug));
-          const later = await tx.unsafe<{ id: string; grant_result: Json; packs: string[] }[]>(
-            `SELECT p.id, p.grant_result, array_agg(e.pack_slug) AS packs FROM store_purchases p
-             JOIN auction_pack_entitlements e ON e.purchase_id = p.id AND e.revoked_at IS NULL
-             WHERE p.user_id = $1 AND p.id <> $2 AND p.status = 'completed' AND p.created_at > $3::timestamptz
-               AND NOT (p.grant_result ? 'redundantOf') AND NOT (p.grant_result @> '{"nothingLeft":true}')
-             GROUP BY p.id, p.grant_result`,
-            [userId, purchase.id, revoked.since]
+        // Either payment can be restored last. Persist the other ids here, then compare grant order and
+        // verify full coverage after commit without locking a second purchase under the wallet lock.
+        if (moved.some(([, change]) => change > 0)) {
+          const overlapping = await tx.unsafe<{ id: string }[]>(
+            `SELECT DISTINCT e.purchase_id AS id FROM auction_pack_entitlements e
+             JOIN auction_pack_entitlements restored ON restored.purchase_id = $2 AND restored.pack_slug = e.pack_slug
+             WHERE e.user_id = $1 AND e.purchase_id <> $2 AND e.revoked_at IS NULL AND restored.revoked_at IS NULL`,
+            [userId, purchase.id]
           );
-          const overlapping = later.filter((row) => row.packs.some((slug) => restored.has(slug)));
-          for (const row of overlapping) {
-            if (row.packs.every((slug) => restored.has(slug))) redundantPurchases.push(row.id);
-          }
+          redundantPurchases.push(...overlapping.map((row) => row.id));
           if (redundantPurchases.length > 0) {
             // Kept on this purchase in the same commit: marked and refunded right after, or by the sweep after a crash.
             state.redundantPending = [...new Set([...(state.redundantPending ?? []), ...redundantPurchases])];
           }
           if (overlapping.length > 0) {
             state.paidTwiceWith = [...new Set([...(state.paidTwiceWith ?? []), ...overlapping.map((row) => row.id)])];
-            logger.warn({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith, refunded: redundantPurchases }, 'Auction packs restored that the buyer bought again meanwhile');
+            logger.warn({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith }, 'Auction packs restored that the buyer bought again meanwhile');
           }
         }
       }
@@ -1418,9 +1407,8 @@ export const realMoneyService = {
   },
 
   /**
-   * The purchases a restore found redundant (kept on it as redundantPending): each is marked (its own transaction,
-   * never under the restore's wallet lock), taken off the list, then refunded. One that fails stays listed for the
-   * reconciler; a marked one whose refund fails is retried by the owed-refund sweep.
+   * Compare each overlap outside the restore's wallet lock. A failed comparison stays pending for the
+   * reconciler. Once marked, the later purchase is eligible for the owed-refund sweep if Stripe fails.
    */
   async settleRedundantPurchases(restoringId: string): Promise<void> {
     const row = await realMoneyRepo.getPurchase(restoringId);
@@ -1429,7 +1417,7 @@ export const realMoneyService = {
       try {
         const marked = await realMoneyRepo.markRedundantPackPurchase(id, restoringId);
         await realMoneyRepo.dropRedundantPending(restoringId, id);
-        if (marked) await this.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant Auction pack purchase refund retried later'));
+        if (marked) await this.refundOwed(marked).catch((error: unknown) => logger.warn({ err: error, purchaseId: marked }, 'Redundant Auction pack purchase refund retried later'));
       } catch (error) {
         logger.error({ err: error, purchaseId: id, restoredBy: restoringId }, 'Redundant Auction pack purchase not settled yet; the reconciler retries');
       }
@@ -1454,6 +1442,12 @@ export const realMoneyService = {
     const snapshot = await this.readReversals(pi);
     let refundId: string | null = null;
     if (snapshot.receivedCents > 0 && snapshot.refundedCents + snapshot.disputedCents < snapshot.receivedCents) {
+      // A prior attempt may have failed and the original grant may since have been reversed. Never
+      // refund the only surviving copy. Already accepted refunds still reconcile below.
+      if (owedResult?.redundantOf && !(await realMoneyRepo.recheckRedundantPackPurchase(purchaseId))) {
+        await this.reconcileReversals({ id: `reconcile_coverage_${purchaseId}_${snapshot.readAt}`, type: 'reconcile.refund_owed' }, pi);
+        return false;
+      }
       const refund = await requireStripe().refunds.create(
         { payment_intent: pi, ...(duplicate ? { reason: 'duplicate' as const } : {}), metadata: { purchaseId } },
         { idempotencyKey: `qb-refund-owed-${purchaseId}-${snapshot.failedRefunds}` }

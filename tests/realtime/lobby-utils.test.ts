@@ -156,7 +156,7 @@ describe('lobby-utils', () => {
       ],
     };
     vi.mocked(lobbiesRepo.getById).mockResolvedValue(lobby as never);
-    buildLobbyStateMock.mockResolvedValue(state);
+    buildLobbyStateMock.mockResolvedValue({ ...state, snapshotAtMs: 1234.5 });
 
     await emitLobbyState(io as never, 'lobby-1');
 
@@ -164,7 +164,7 @@ describe('lobby-utils', () => {
     expect(staleSocket.data.lobbyId).toBeUndefined();
     expect(memberSocket.leave).not.toHaveBeenCalled();
     expect(io.to).toHaveBeenCalledWith('user:u1');
-    expect(emit).toHaveBeenCalledWith('lobby:state', { ...state, snapshotAtMs: expect.any(Number) });
+    expect(emit).toHaveBeenCalledWith('lobby:state', { ...state, snapshotAtMs: 1234.5 });
   });
 
   it('a state read before a join does not detach the player who joined meanwhile', async () => {

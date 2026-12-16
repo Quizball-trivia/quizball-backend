@@ -386,6 +386,8 @@ describe('user-session-guard.service', () => {
     });
     getRedisClientMock.mockReturnValue({
       isOpen: true,
+      set: vi.fn().mockResolvedValue('OK'),
+      eval: vi.fn().mockResolvedValue(1),
       hGet: vi.fn().mockResolvedValue(null),
       get: vi.fn().mockResolvedValue(null),
       exists: vi.fn().mockResolvedValue(0),
@@ -422,6 +424,8 @@ describe('user-session-guard.service', () => {
     }]);
     getRedisClientMock.mockReturnValue({
       isOpen: true,
+      set: vi.fn().mockResolvedValue('OK'),
+      eval: vi.fn().mockResolvedValue(1),
       hGet: vi.fn().mockResolvedValue(null),
       get: vi.fn().mockResolvedValue(null),
       exists: vi.fn().mockResolvedValue(0),
@@ -473,6 +477,8 @@ describe('user-session-guard.service', () => {
       .mockResolvedValueOnce([freshLobby]);
     getRedisClientMock.mockReturnValue({
       isOpen: true,
+      set: vi.fn().mockResolvedValue('OK'),
+      eval: vi.fn().mockResolvedValue(1),
       hGet: vi.fn().mockResolvedValue(null),
       get: vi.fn().mockResolvedValue(null),
       exists: vi.fn().mockResolvedValue(0),
@@ -508,6 +514,8 @@ describe('user-session-guard.service', () => {
     });
     getRedisClientMock.mockReturnValue({
       isOpen: true,
+      set: vi.fn().mockResolvedValue('OK'),
+      eval: vi.fn().mockResolvedValue(1),
       hGet: vi.fn().mockResolvedValue(null),
       exists: vi.fn().mockResolvedValue(0),
       get: vi.fn(async (key: string) => {
@@ -537,6 +545,31 @@ describe('user-session-guard.service', () => {
 
     expect(result).toMatchObject({ ok: true, snapshot: { state: 'IDLE' } });
     expect(removeMemberMock).toHaveBeenCalledWith('stranded-cross-lobby', 'u1', expect.stringMatching(/^session_guard:/));
+  });
+
+  it('keeps the seat when a slow Auction is saved as cleanup acquires the room lock', async () => {
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    const old = new Date(Date.now() - 180_000).toISOString();
+    listOpenLobbiesForUserMock.mockResolvedValue([{ id: 'late', mode: 'friendly', status: 'active', game_mode: 'auction',
+      host_user_id: 'u1', updated_at: old, joined_at: old }]);
+    let saved = false;
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, hGet: vi.fn().mockResolvedValue(null), eval: vi.fn().mockResolvedValue(1), exists: vi.fn().mockResolvedValue(0),
+      set: async (key: string) => { if (key === 'lock:lobby:late') saved = true; return 'OK'; },
+      get: async (key: string) => {
+        if (saved && key === 'auction2:user:u1:match') return 'late-table';
+        if (saved && key === 'auction2:match:late-table') return JSON.stringify({
+          origin: 'lobby', sourceLobbyId: 'late', phase: 'bidding', seats: [{ userId: 'u1' }],
+        });
+        return null;
+      },
+    });
+    const io = { in: () => ({ fetchSockets: async () => [] }) } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const result = await userSessionGuardService.prepareForQueueJoin(io, 'u1');
+    expect(saved).toBe(true);
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
   });
 
   it.each(['legacy', 'v2', 'v2 unavailable'])('keeps an active lobby when its own auction is live or unreadable (%s)', async (mode) => {

@@ -170,9 +170,10 @@ export const auctionPackEntitlementsRepo = {
  * The packs a host may put on the table: every pack with the switch off; else the free ones plus those the host holds.
  * A guest (or nobody) holds nothing. A failed read throws: holding nothing would drop a pick the host paid for.
  */
-export async function usableAuctionPacks(hostUserId: string | null, isGuest = false): Promise<(slug: string) => boolean> {
+export async function usableAuctionPacks(hostUserId: string | null, isGuest = false, tx?: TransactionSql): Promise<(slug: string) => boolean> {
   if (!auctionPacksPaidOn()) return () => true;
-  const held = hostUserId && !isGuest ? await auctionPackEntitlementsRepo.heldBy(hostUserId) : new Set<string>();
+  const held = !hostUserId || isGuest ? new Set<string>()
+    : tx ? await auctionPackEntitlementsRepo.heldByInTx(tx, hostUserId) : await auctionPackEntitlementsRepo.heldBy(hostUserId);
   return (slug) => isFreeAuctionPack(slug) || held.has(slug);
 }
 

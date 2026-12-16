@@ -188,12 +188,10 @@ export async function emitLobbyState(
   lobbyId: string,
   context?: { correlationId?: string; operation?: string }
 ): Promise<void> {
-  // Stamped before the reads: a broadcast whose reads began earlier is older, however late its build finishes.
-  const snapshotAtMs = Date.now();
-  const lobby = await lobbiesRepo.getById(lobbyId);
+  const lobby = await lobbiesRepo.getById(lobbyId, { snapshot: true });
   if (!lobby) return;
 
-  const state = { ...(await lobbiesService.buildLobbyState(lobby)), snapshotAtMs };
+  const state = await lobbiesService.buildLobbyState(lobby);
   const memberUserIds = new Set(state.members.map((member) => member.userId));
   const room = `lobby:${lobbyId}`;
   const sockets = await io.in(room).fetchSockets();

@@ -427,6 +427,43 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     expect(after.reversal_due_at).toBeNull();
   });
 
+  it('both payments reversed, original restored first, rebuy restored last: refund only the rebuy', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_british');
+    const originalDispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi);
+    const second = await buy(me, 'auction_pack_british');
+    const laterDispute = stripe.dispute(second.pi, 'lost');
+    await reconcile(second.pi);
+    originalDispute.status = 'won';
+    await reconcile(first.pi);
+    laterDispute.status = 'won';
+    await reconcile(second.pi);
+    expect(stripe.refunds.get(first.pi)).toBeUndefined();
+    expect(stripe.refunds.get(second.pi)).toHaveLength(1);
+    expect((await purchase(second.sessionId)).status).toBe('refunded');
+    expect(await held(me.id)).toEqual(['british']);
+  });
+
+  it('a failed refund retry keeps the only remaining grant when the original is reversed again', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_british');
+    const dispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi);
+    const second = await buy(me, 'auction_pack_british');
+    stripe.client.refunds.create.mockRejectedValueOnce(new Error('refund unavailable'));
+    dispute.status = 'won';
+    await reconcile(first.pi);
+    expect((await purchase(second.sessionId)).grant_result).toHaveProperty('redundantOf');
+    stripe.refund(first.pi);
+    await reconcile(first.pi);
+    await db.sql`UPDATE store_purchases SET reconcile_checked_at = NULL WHERE stripe_checkout_id = ${second.sessionId}`;
+    await reconcileStalePurchases({ retryAfterMs: 0, limit: 500 });
+    expect(stripe.refunds.get(second.pi)).toBeUndefined();
+    expect((await purchase(second.sessionId)).grant_result).not.toHaveProperty('redundantOf');
+    expect(await held(me.id)).toEqual(['british']);
+  });
+
   it('a purchase found redundant long after it was made stays in the owed-refund sweep', async () => {
     const me = await user();
     const first = await buy(me, 'auction_pack_brazilians');

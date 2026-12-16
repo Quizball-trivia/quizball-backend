@@ -64,7 +64,11 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
     void announceHostChange(io, lobbyId, userId, payload.toUserId, newHost.nickname ?? 'Player');
     return { ok: true };
   } finally {
-    await releaseLock(`lock:lobby:${lobbyId}`, lock.token);
+    try {
+      await releaseLock(`lock:lobby:${lobbyId}`, lock.token);
+    } catch (error) {
+      logger.warn({ err: error, lobbyId }, 'Host transfer lock release failed');
+    }
   }
 }
 

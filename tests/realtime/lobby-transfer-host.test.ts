@@ -51,6 +51,11 @@ describe('lobby:transfer_host', () => {
     expect(emitLobbyState).toHaveBeenCalledWith(io, 'lobby-1', { operation: 'lobby:transfer_host' });
   });
 
+  it('a lock release failure does not undo a committed transfer', async () => {
+    releaseLock.mockRejectedValueOnce(new Error('Redis unavailable'));
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
+  });
+
   it('a hand-over delivered after the page stopped waiting is refused, nothing written', async () => {
     expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND, deadlineAt: Date.now() - 1 })).toMatchObject({ ok: false, code: 'EXPIRED' });
     expect(lobbiesRepo.transferHost).not.toHaveBeenCalled();

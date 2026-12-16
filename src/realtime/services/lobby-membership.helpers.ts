@@ -1,3 +1,4 @@
+import type { TransactionSql } from '../../db/index.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { logger } from '../../core/logger.js';
 import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
@@ -47,25 +48,18 @@ export async function withLobbyLeaveLock<T>(lobbyId: string, work: (locked: bool
  * play is dropped, as on a hand-over.
  */
 export async function transferHostIfNeeded(lobbyId: string, previousHostId?: string): Promise<void> {
-  const nextHostId = await lobbiesRepo.electHostIfAbsent(lobbyId, auctionOptionsForHost(lobbyId));
+  const nextHostId = await lobbiesRepo.electHostIfAbsent(lobbyId, auctionOptionsForHost());
   if (!nextHostId) return;
   logger.info({ lobbyId, previousHostId, nextHostId }, 'Lobby host replaced after the host left');
 }
 
 /** The room's Auction options for a new host: without a pick they may not play, or undefined when nothing changes. */
-function auctionOptionsForHost(lobbyId: string) {
-  return async (hostUserId: string, gameMode: string | null, roomOptions: unknown): Promise<Record<string, unknown> | undefined> => {
+function auctionOptionsForHost() {
+  return async (hostUserId: string, gameMode: string | null, roomOptions: unknown, isGuest: boolean, tx: TransactionSql): Promise<Record<string, unknown> | undefined> => {
     if (gameMode !== 'auction') return undefined;
     const parsed = auction2FriendlyOptionsSchema.safeParse(roomOptions ?? {});
     if (!parsed.success || !parsed.data.pack) return undefined;
-    try {
-      const isGuest = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((member) => member.user_id === hostUserId)?.is_guest === true;
-      if ((await usableAuctionPacks(hostUserId, isGuest))(parsed.data.pack)) return undefined;
-    } catch (error) {
-      // Not knowing their packs, the pick stays (the start deals only packs the host can play).
-      logger.warn({ err: error, lobbyId, hostUserId }, 'New host packs unreadable; room pick kept');
-      return undefined;
-    }
+    if ((await usableAuctionPacks(hostUserId, isGuest, tx))(parsed.data.pack)) return undefined;
     const { pack: _dropped, ...rest } = parsed.data;
     return rest;
   };
@@ -192,6 +186,7 @@ export async function emitClosedLobbyStateForMode(
   mode: 'friendly' | 'ranked'
 ): Promise<void> {
   io.to(`lobby:${lobbyId}`).emit('lobby:state', {
+    snapshotAtMs: Date.now(),
     lobbyId,
     mode,
     status: 'closed',

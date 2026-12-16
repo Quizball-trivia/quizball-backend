@@ -23,6 +23,7 @@ import { auction2StateStore } from '../../modules/auction/v2/auction2-state.stor
 
 export interface StartAuctionMatchFromLobbyInput {
   lobbyId: string;
+  lobbyLockToken: string;
   hostUserId: string;
   locale?: AuctionContentLocale;
   /** The room's stored options (`lobbies.room_options`): Auction 2.0's pack and settings. */
@@ -126,7 +127,7 @@ export async function startAuctionMatchFromLobby(
           origin: 'lobby',
           sourceLobbyId: lobbyId,
           sourceSocket: socket,
-          friendly: { ...auction2FriendlyTableOf(input.roomOptions), usablePacks },
+          friendly: { ...auction2FriendlyTableOf(input.roomOptions), usablePacks, lobbyLockToken: input.lobbyLockToken },
         });
       } catch (error) {
         // Saved before it failed (e.g. a timer after the save): the table is live, so the room stays started.

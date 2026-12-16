@@ -3,7 +3,7 @@ import { auctionPacksPaidOn, hostUnlockedAuctionPacks } from '../auction/v2/auct
 import { badgesVisible } from '../badges/badges.definitions.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { config } from '../../core/config.js';
-import { lobbiesRepo, type FriendlyCategoryPool, type PoolCategoryRow } from './lobbies.repo.js';
+import { lobbiesRepo, type FriendlyCategoryPool, type PoolCategoryRow, type LobbyStateRow } from './lobbies.repo.js';
 import type { LobbyRow, LobbyMemberWithUser, LobbyCategoryWithDetails } from './lobbies.types.js';
 import { isRankedSettleEligible } from '../users/ai-classification.js';
 import type { DraftCategory, LobbyMember, LobbyState } from '../../realtime/socket.types.js';
@@ -156,17 +156,18 @@ async function lobbyFlair(userIds: string[]): Promise<Map<string, Flair> | null>
 }
 
 export const lobbiesService = {
-  async buildLobbyState(lobby: LobbyRow): Promise<LobbyState> {
-    const members = await lobbiesRepo.listMembersWithUser(lobby.id);
+  async buildLobbyState(lobby: LobbyStateRow): Promise<LobbyState> {
+    const members = lobby.snapshotMembers ?? await lobbiesRepo.listMembersWithUser(lobby.id);
     const auctionRoom = lobby.game_mode === 'auction' && config.AUCTION_V2_ENABLED && auctionPacksPaidOn();
     const host = members.find((m) => m.user_id === lobby.host_user_id);
     const [rankPointsByUserId, flair, auctionPacksUnlocked] = await Promise.all([
       buildRankPointsByUserId(lobby, members),
       lobbyFlair(members.filter((m) => !m.is_guest).map((m) => m.user_id)),
-      auctionRoom ? hostUnlockedAuctionPacks(lobby.host_user_id, host?.is_guest === true) : null,
+      auctionRoom ? (host?.is_guest ? [] : lobby.snapshotPacks ?? hostUnlockedAuctionPacks(lobby.host_user_id)) : null,
     ]);
     return {
       lobbyId: lobby.id,
+      snapshotAtMs: lobby.snapshotAtMs,
       mode: lobby.mode,
       status: lobby.status,
       inviteCode: lobby.invite_code,

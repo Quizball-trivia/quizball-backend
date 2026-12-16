@@ -1070,6 +1070,7 @@ export async function startFriendlyMatch(
     if (currentFriendlyMode === 'auction') {
       await startAuctionMatchFromLobby(io, socket, {
         lobbyId,
+        lobbyLockToken: lock.token,
         hostUserId: currentLobby.host_user_id,
         locale: await auctionContentService.playableContentLocale(locale ?? 'en').catch((): AuctionContentLocale => 'en'),
         roomOptions: currentLobby.room_options ?? null,

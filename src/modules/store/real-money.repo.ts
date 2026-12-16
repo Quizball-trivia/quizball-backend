@@ -206,7 +206,7 @@ export const realMoneyRepo = {
          WHERE (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
            AND (created_at > now() - interval '60 days' OR (grant_result->>'redundantAt')::timestamptz > now() - interval '60 days')
            AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
-         ORDER BY created_at
+         ORDER BY reconcile_checked_at NULLS FIRST, created_at, id
          LIMIT $2
          FOR UPDATE SKIP LOCKED
        )
@@ -258,27 +258,51 @@ export const realMoneyRepo = {
     await tx.unsafe(`UPDATE store_purchases SET withdrawal_waiver_at = now() WHERE id = $1 AND withdrawal_waiver_at IS NULL`, [purchaseId]);
   },
 
-  /**
-   * A later purchase made redundant by a restore: marked only if it is still a completed, unflagged purchase whose
-   * every live pack the restoring purchase now holds again. Its own transaction (never inside the restore's, which
-   * holds the wallet: locking another purchase there could deadlock with that purchase's own reversal).
-   */
-  async markRedundantPackPurchase(purchaseId: string, restoredBy: string): Promise<boolean> {
-    const rows = await sql.unsafe<{ id: string }[]>(
-      `UPDATE store_purchases p
-       SET grant_result = p.grant_result || jsonb_build_object('redundantOf', $2::text, 'redundantAt', now()::text)
-       WHERE p.id = $1 AND p.status = 'completed'
-         AND NOT (p.grant_result ? 'redundantOf') AND NOT (p.grant_result @> '{"nothingLeft":true}')
-         AND EXISTS (SELECT 1 FROM auction_pack_entitlements e WHERE e.purchase_id = p.id AND e.revoked_at IS NULL)
-         AND NOT EXISTS (
-           SELECT 1 FROM auction_pack_entitlements e
-           WHERE e.purchase_id = p.id AND e.revoked_at IS NULL
-             AND NOT EXISTS (SELECT 1 FROM auction_pack_entitlements r WHERE r.purchase_id = $2 AND r.pack_slug = e.pack_slug AND r.revoked_at IS NULL)
-         )
+  /** The later grant is the rebuy regardless of which dispute finished last. Only mark it if the
+   * earlier purchase still covers every pack, including any that came as part of a bundle. */
+  async markRedundantPackPurchase(otherId: string, restoringId: string): Promise<string | null> {
+    const [row] = await sql.unsafe<{ id: string }[]>(
+      `WITH grants AS (
+         SELECT purchase_id, min(granted_at) AS granted, array_agg(pack_slug) AS packs
+         FROM auction_pack_entitlements WHERE purchase_id IN ($1, $2) AND revoked_at IS NULL GROUP BY purchase_id
+       )
+       UPDATE store_purchases p
+       SET grant_result = p.grant_result || jsonb_build_object('redundantOf', earlier.purchase_id, 'redundantAt', now()::text),
+           reconcile_checked_at = NULL
+       FROM grants later, grants earlier, store_purchases original
+       WHERE (later.granted, later.purchase_id) > (earlier.granted, earlier.purchase_id)
+         AND p.id = later.purchase_id AND original.id = earlier.purchase_id AND p.user_id = original.user_id
+         AND p.status = 'completed' AND original.status = 'completed' AND later.packs <@ earlier.packs
+         AND NOT (p.grant_result ? 'redundantOf') AND NOT (original.grant_result ? 'redundantOf')
        RETURNING p.id`,
-      [purchaseId, restoredBy]
+      [otherId, restoringId]
     );
-    return rows.length > 0;
+    return row?.id ?? null;
+  },
+
+  /** The sweep can run weeks later. Check every originally granted pack (even if the previous refund
+   * temporarily revoked it) against the still-paid original. Retire a stale obligation before returning. */
+  async recheckRedundantPackPurchase(purchaseId: string): Promise<boolean> {
+    return sql.begin(async (tx) => {
+      const [row] = await tx.unsafe<{ covered: boolean }[]>(
+        `SELECT EXISTS (
+           SELECT 1 FROM store_purchases original
+           WHERE original.id = (p.grant_result->>'redundantOf')::uuid AND original.user_id = p.user_id
+             AND original.status = 'completed' AND NOT (original.grant_result ? 'redundantOf')
+             AND NOT EXISTS (
+               SELECT pack_slug FROM auction_pack_entitlements WHERE purchase_id = p.id
+               EXCEPT SELECT pack_slug FROM auction_pack_entitlements WHERE purchase_id = original.id AND revoked_at IS NULL
+             )
+         ) AS covered
+         FROM store_purchases p WHERE p.id = $1 AND p.grant_result ? 'redundantOf'
+           AND EXISTS (SELECT 1 FROM auction_pack_entitlements WHERE purchase_id = p.id)
+         FOR UPDATE OF p`, [purchaseId]
+      );
+      if (row && !row.covered) {
+        await tx.unsafe(`UPDATE store_purchases SET grant_result = grant_result - 'redundantOf' - 'redundantAt' WHERE id = $1`, [purchaseId]);
+      }
+      return row?.covered === true;
+    });
   },
 
   async dropRedundantPending(purchaseId: string, settledId: string): Promise<void> {

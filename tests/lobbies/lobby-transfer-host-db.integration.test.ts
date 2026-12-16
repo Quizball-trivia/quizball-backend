@@ -124,11 +124,11 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await lobbiesRepo.transferHost(lobbyId, host, friend, undefined, Date.now() + 5_000)).toBe('ok');
   });
 
-  it('the host leaves: a connected member hosts before one inside a disconnect grace', async () => {
+  it.each([30, -30])('a connected member hosts before a disconnected member (grace remaining %d seconds)', async (seconds) => {
     const { lobbyId, host, friend } = await room();
     const later = await user();
     await db.sql`INSERT INTO lobby_members (lobby_id, user_id, joined_at) VALUES (${lobbyId}, ${later}, now() + interval '1 minute')`;
-    await db.sql`UPDATE lobby_members SET waiting_disconnect_token = ${randomUUID()}, waiting_disconnect_expires_at = now() + interval '30 seconds' WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+    await db.sql`UPDATE lobby_members SET waiting_disconnect_token = ${randomUUID()}, waiting_disconnect_expires_at = now() + make_interval(secs => ${seconds}) WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
     await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${host}`;
     expect(await lobbiesRepo.electHostIfAbsent(lobbyId)).toBe(later);
   });
@@ -147,6 +147,41 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(true);
     expect(await status()).toBe('active');
     expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(false);
+  });
+
+  it.each([true, false])('reads the broadcast timestamp with its host and roster (packs enabled: %s)', async (enabled) => {
+    const { config } = await import('../../src/core/config.js');
+    const previous = { AUCTION_V2_ENABLED: config.AUCTION_V2_ENABLED, AUCTION_PACKS_PAID: config.AUCTION_PACKS_PAID, REAL_MONEY_ENABLED: config.REAL_MONEY_ENABLED };
+    Object.assign(config, { AUCTION_V2_ENABLED: true, AUCTION_PACKS_PAID: enabled, REAL_MONEY_ENABLED: true });
+    try {
+      const { lobbyId, host, friend } = await room();
+      const before = await lobbiesRepo.getById(lobbyId, { snapshot: true });
+      expect(before?.snapshotMembers).toHaveLength(2);
+      expect(before?.snapshotPacks).toEqual(enabled ? [] : null);
+      await lobbiesRepo.transferHost(lobbyId, host, friend);
+      await lobbiesRepo.updateMemberReady(lobbyId, host, false);
+      const after = await lobbiesRepo.getById(lobbyId, { snapshot: true });
+      expect(after?.snapshotAtMs).toBeGreaterThan(before!.snapshotAtMs!);
+      expect(after?.host_user_id).toBe(friend);
+      expect(after?.snapshotMembers?.find((member) => member.user_id === host)?.is_ready).toBe(false);
+    } finally {
+      Object.assign(config, previous);
+    }
+  });
+
+  it('an unlocked rematch join and Start cannot both commit', async () => {
+    for (let i = 0; i < 8; i++) {
+      const { lobbyId, host, friend, other } = await room();
+      const [started, joined] = await Promise.all([
+        lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], null),
+        lobbiesRepo.addMember(lobbyId, other, false).then(() => true, (err) => {
+          expect(err.message).toBe('Lobby is no longer waiting');
+          return false;
+        }),
+      ]);
+      expect(joined).toBe(!started);
+      expect(await lobbiesRepo.countMembers(lobbyId)).toBe(started ? 2 : 3);
+    }
   });
 
   it('an Auction start cannot claim a room that switched games with the same empty options', async () => {

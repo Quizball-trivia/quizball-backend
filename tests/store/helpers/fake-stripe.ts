@@ -101,6 +101,7 @@ export function fakeStripe() {
         if (existing) return existing;
         const intent = intents.get(payment_intent)!;
         const left = intent.received - list.filter((r) => r.status === 'succeeded' || r.status === 'pending').reduce((sum, r) => sum + r.amount, 0);
+        if (left <= 0) throw new Error('Charge already refunded');
         const refund: FakeRefund = { id: `re_${options?.idempotencyKey ?? randomUUID()}`, amount: left, currency: intent.currency, status: 'succeeded' };
         refunds.set(payment_intent, [...list, refund]);
         return refund;
@@ -112,6 +113,7 @@ export function fakeStripe() {
   };
   const complete = (id: string, paymentStatus: Stripe.Checkout.Session.PaymentStatus, overrides: Partial<Stripe.Checkout.Session>): Stripe.Checkout.Session => {
     const session = sessions.get(id)!;
+    if (session.status === 'expired') throw new Error('Checkout session expired');
     session.status = 'complete';
     const line = session.params.line_items![0].price_data!;
     return {

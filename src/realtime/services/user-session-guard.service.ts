@@ -818,7 +818,14 @@ async function removeUserFromLobby(
   }
 
   // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer, under the room's lock.
-  if (!options.lockHeld) return withLobbyLeaveLock(lobby.id, () => removeFriendlyMember(io, lobby, userId, reason));
+  if (!options.lockHeld) return withLobbyLeaveLock(lobby.id, async (locked) => {
+    if (lobby.status === 'active' && lobby.game_mode === 'auction') {
+      // The initial probe may have raced a slow save. A live start owns this same lock until the table
+      // and all its seat pointers are published. No unlocked fallback for an active Auction.
+      if (!locked || await isActiveLobbyLive(io, lobby)) return false;
+    }
+    return removeFriendlyMember(io, lobby, userId, reason);
+  });
   return removeFriendlyMember(io, lobby, userId, reason);
 }
 
@@ -1023,7 +1030,7 @@ async function cleanupOpenLobbies(
       if (await isActiveLobbyLive(io, lobby)) {
         continue;
       }
-      await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby');
+      if (!(await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby'))) continue;
       trackStaleLobbyHealed({
         userId,
         lobbyId: lobby.id,

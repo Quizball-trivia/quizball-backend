@@ -47,7 +47,7 @@ describe('Auction 2.0 start from a room: recovery', () => {
   it('the room changed before the claim: nothing is dealt', async () => {
     repo.claimWaitingRoomForStart.mockResolvedValue(false);
     const s = socket();
-    await startAuctionMatchFromLobby(io, s, { lobbyId: 'room', hostUserId: 'host', roomOptions: null });
+    await startAuctionMatchFromLobby(io, s, { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
     expect(start.startAuction2MatchForHumans).not.toHaveBeenCalled();
     expect((s as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_NOT_WAITING' }));
   });
@@ -55,7 +55,10 @@ describe('Auction 2.0 start from a room: recovery', () => {
   it('the deal fails before the table is saved: the room reopens and Ready is cleared', async () => {
     start.startAuction2MatchForHumans.mockRejectedValue(new Error('content unavailable'));
     store.getActiveMatchIdForUser.mockResolvedValue(null);
-    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', hostUserId: 'host', roomOptions: null });
+    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
+    expect(start.startAuction2MatchForHumans).toHaveBeenCalledWith(io, expect.objectContaining({
+      sourceLobbyId: 'room', friendly: expect.objectContaining({ lobbyLockToken: 'lease' }),
+    }));
     expect(repo.setLobbyStatus).toHaveBeenCalledWith('room', 'waiting');
     expect(repo.setAllReady).toHaveBeenCalledWith('room', false);
   });
@@ -63,7 +66,7 @@ describe('Auction 2.0 start from a room: recovery', () => {
   it('does not reopen a potentially live game when Redis cannot confirm the save', async () => {
     start.startAuction2MatchForHumans.mockRejectedValue(new Error('lost connection after save'));
     store.getActiveMatchIdForUser.mockRejectedValueOnce(new Error('Redis unavailable'));
-    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', hostUserId: 'host', roomOptions: null });
+    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
     expect(repo.setLobbyStatus).not.toHaveBeenCalled();
     expect(repo.setAllReady).not.toHaveBeenCalled();
   });
@@ -72,7 +75,7 @@ describe('Auction 2.0 start from a room: recovery', () => {
     start.startAuction2MatchForHumans.mockRejectedValue(new Error('timer failed'));
     store.getActiveMatchIdForUser.mockResolvedValue('match-1');
     store.load.mockResolvedValue({ sourceLobbyId: 'room', phase: 'tactics' });
-    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', hostUserId: 'host', roomOptions: null });
+    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
     expect(repo.setLobbyStatus).not.toHaveBeenCalledWith('room', 'waiting');
     expect(repo.setAllReady).not.toHaveBeenCalled();
     expect(emitLobbyState).toHaveBeenCalledWith(io, 'room');

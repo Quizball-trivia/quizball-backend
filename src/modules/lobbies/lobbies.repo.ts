@@ -1,6 +1,8 @@
+import { config } from '../../core/config.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import type { RoomGameId } from '../room/room.types.js';
-import { sql } from '../../db/index.js';
+import { sql, type TransactionSql } from '../../db/index.js';
+import { ConflictError } from '../../core/errors.js';
 import type { Json } from '../../db/types.js';
 import {
   buildPossessionEligibilityHavingCounts,
@@ -85,6 +87,27 @@ export interface PoolCategoryRow {
   market: string | null;
   market_only: boolean;
 }
+
+function memberRows(lobbyId: string) {
+  return sql<LobbyMemberWithUser[]>`
+    SELECT lm.lobby_id, lm.user_id,
+           (lm.is_ready AND lm.waiting_disconnect_token IS NULL) AS is_ready, lm.joined_at, lm.locale,
+           COALESCE(pp.display_name, u.nickname) AS nickname,
+           u.avatar_url, u.avatar_customization, u.favorite_club, u.is_ai, u.ai_kind, u.is_guest
+    FROM lobby_members lm
+    JOIN users u ON u.id = lm.user_id
+    -- Partner players are shown under their partner name, never the internal handle in users.nickname.
+    LEFT JOIN partner_players pp ON pp.user_id = u.id AND u.partner_slug IS NOT NULL
+    WHERE lm.lobby_id = ${lobbyId}
+    ORDER BY lm.joined_at ASC, lm.user_id
+  `;
+}
+
+export type LobbyStateRow = LobbyRow & {
+  snapshotAtMs?: number;
+  snapshotMembers?: LobbyMemberWithUser[];
+  snapshotPacks?: string[] | null;
+};
 
 export const lobbiesRepo = {
   async createLobby(data: CreateLobbyData): Promise<LobbyRow> {
@@ -193,7 +216,25 @@ export const lobbiesRepo = {
     return row;
   },
 
-  async getById(id: string): Promise<LobbyRow | null> {
+  async getById(id: string, options?: { snapshot: true }): Promise<LobbyStateRow | null> {
+    if (options?.snapshot) {
+      // While sales are off, even deployments awaiting the entitlement migration can broadcast rooms.
+      const packs = config.AUCTION_V2_ENABLED && config.AUCTION_PACKS_PAID && config.REAL_MONEY_ENABLED
+        ? sql`CASE WHEN l.game_mode = 'auction' THEN ARRAY(
+            SELECT DISTINCT e.pack_slug FROM auction_pack_entitlements e
+            WHERE e.user_id = l.host_user_id AND e.revoked_at IS NULL ORDER BY e.pack_slug
+          ) END`
+        : sql`NULL::text[]`;
+      // One statement on the primary. A delayed pool checkout or a slow flair lookup cannot assign
+      // an earlier application timestamp to a newer roster, host, pack selection or entitlement set.
+      const [row] = await sql<LobbyStateRow[]>`
+        SELECT l.*, (EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::float8 AS "snapshotAtMs",
+          COALESCE((SELECT jsonb_agg(m ORDER BY m.joined_at, m.user_id) FROM (${memberRows(id)}) m), '[]'::jsonb) AS "snapshotMembers",
+          ${packs} AS "snapshotPacks"
+        FROM lobbies l WHERE l.id = ${id}
+      `;
+      return row ?? null;
+    }
     const [row] = await sql<LobbyRow[]>`
       SELECT * FROM lobbies WHERE id = ${id}
     `;
@@ -289,17 +330,21 @@ export const lobbiesRepo = {
   async claimWaitingRoomForStart(lobbyId: string, hostUserId: string, memberIds: readonly string[], roomOptions: unknown): Promise<boolean> {
     return sql.begin(async (tx) => {
       const members = await tx.unsafe<{ user_id: string; is_ready: boolean }[]>(
-        `SELECT user_id, is_ready FROM lobby_members WHERE lobby_id = $1 ORDER BY user_id FOR UPDATE`,
+        `SELECT user_id, (is_ready AND waiting_disconnect_token IS NULL) AS is_ready FROM lobby_members WHERE lobby_id = $1 ORDER BY user_id FOR UPDATE`,
         [lobbyId]
       );
       const expected = new Set(memberIds);
       if (members.length !== expected.size || !members.every((member) => member.is_ready && expected.has(member.user_id))) return false;
+      // A new member has no row to lock above. Serialize with addMember, then take a fresh snapshot
+      // for the count so a join that committed while we waited cannot slip into an active room.
+      await tx.unsafe('SELECT id FROM lobbies WHERE id = $1 FOR UPDATE', [lobbyId]);
       const [row] = await tx.unsafe<LobbyRow[]>(
         `UPDATE lobbies SET status = 'active', updated_at = NOW()
          WHERE id = $1 AND status = 'waiting' AND mode = 'friendly' AND game_mode = 'auction'
            AND host_user_id = $2 AND COALESCE(room_options, 'null'::jsonb) = $3::text::jsonb
+           AND (SELECT count(*) FROM lobby_members WHERE lobby_id = $1) = $4
          RETURNING *`,
-        [lobbyId, hostUserId, JSON.stringify(roomOptions ?? null)]
+        [lobbyId, hostUserId, JSON.stringify(roomOptions ?? null), members.length]
       );
       if (row) recordRoomLifecycle('state_observed', row, { reason: 'game_started' });
       return row !== undefined;
@@ -393,7 +438,7 @@ export const lobbiesRepo = {
    */
   async electHostIfAbsent(
     lobbyId: string,
-    optionsFor?: (hostUserId: string, gameMode: LobbyRow['game_mode'], roomOptions: unknown) => Promise<Record<string, unknown> | undefined>
+    optionsFor?: (hostUserId: string, gameMode: LobbyRow['game_mode'], roomOptions: unknown, isGuest: boolean, tx: TransactionSql) => Promise<Record<string, unknown> | undefined>
   ): Promise<string | null> {
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql;
@@ -405,13 +450,14 @@ export const lobbiesRepo = {
         SELECT host_user_id, status, game_mode, room_options FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
       `;
       if (!lobby || members.some((member) => member.user_id === lobby.host_user_id)) return null;
-      const [first] = await tx<Array<{ user_id: string }>>`
-        SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId}
-        ORDER BY (waiting_disconnect_expires_at IS NOT NULL AND waiting_disconnect_expires_at > now()) ASC, joined_at ASC, user_id
+      const [first] = await tx<Array<{ user_id: string; is_guest: boolean }>>`
+        SELECT lm.user_id, u.is_guest FROM lobby_members lm JOIN users u ON u.id = lm.user_id
+        WHERE lm.lobby_id = ${lobbyId}
+        ORDER BY (lm.waiting_disconnect_token IS NOT NULL), lm.joined_at, lm.user_id
         LIMIT 1
       `;
       const next = first!.user_id;
-      const nextOptions = lobby.status === 'waiting' && optionsFor ? await optionsFor(next, lobby.game_mode, lobby.room_options) : undefined;
+      const nextOptions = lobby.status === 'waiting' && optionsFor ? await optionsFor(next, lobby.game_mode, lobby.room_options, first!.is_guest, transaction) : undefined;
       if (nextOptions) {
         await tx`UPDATE lobbies SET host_user_id = ${next}, room_options = ${tx.json(nextOptions as never)}, updated_at = NOW() WHERE id = ${lobbyId}`;
         await tx`UPDATE lobby_members SET is_ready = false WHERE lobby_id = ${lobbyId}`;
@@ -479,21 +525,21 @@ export const lobbiesRepo = {
   },
 
   async addMember(lobbyId: string, userId: string, isReady: boolean): Promise<LobbyMemberRow> {
-    // `updated_at` is the idle signal the stranded-lobby heal relies on, so a
-    // member joining is lobby activity too — folded into one statement.
-    const [row] = await sql<LobbyMemberRow[]>`
-      WITH member AS (
-        INSERT INTO lobby_members (lobby_id, user_id, is_ready)
-        VALUES (${lobbyId}, ${userId}, ${isReady})
-        ON CONFLICT (lobby_id, user_id)
-        DO UPDATE SET is_ready = ${isReady}
-        RETURNING *
-      ), touched AS (
-        UPDATE lobbies SET updated_at = NOW() WHERE id = ${lobbyId}
-      )
-      SELECT * FROM member
-    `;
-    return row;
+    // Lock an existing seat before the room, matching Ready and Start. A new seat (including a
+    // rematch join) must own the room row while it is still waiting before it can be inserted.
+    return sql.begin(async (tx) => {
+      await tx.unsafe('SELECT user_id FROM lobby_members WHERE lobby_id = $1 AND user_id = $2 FOR UPDATE', [lobbyId, userId]);
+      const [room] = await tx.unsafe(
+        `UPDATE lobbies SET updated_at = NOW() WHERE id = $1 AND status = 'waiting' RETURNING id`, [lobbyId]
+      );
+      if (!room) throw new ConflictError('Lobby is no longer waiting');
+      const [member] = await tx.unsafe<LobbyMemberRow[]>(
+        `INSERT INTO lobby_members (lobby_id, user_id, is_ready) VALUES ($1, $2, $3)
+         ON CONFLICT (lobby_id, user_id) DO UPDATE SET is_ready = EXCLUDED.is_ready RETURNING *`,
+        [lobbyId, userId, isReady]
+      );
+      return member;
+    });
   },
 
   /** True only when this call deleted the membership row (false: it was already gone). */
@@ -692,18 +738,7 @@ export const lobbiesRepo = {
   },
 
   async listMembersWithUser(lobbyId: string): Promise<LobbyMemberWithUser[]> {
-    return sql<LobbyMemberWithUser[]>`
-      SELECT lm.lobby_id, lm.user_id,
-             (lm.is_ready AND lm.waiting_disconnect_token IS NULL) AS is_ready, lm.joined_at, lm.locale,
-             COALESCE(pp.display_name, u.nickname) AS nickname,
-             u.avatar_url, u.avatar_customization, u.favorite_club, u.is_ai, u.ai_kind, u.is_guest
-      FROM lobby_members lm
-      JOIN users u ON u.id = lm.user_id
-      -- Partner players are shown under their partner name, never the internal handle in users.nickname.
-      LEFT JOIN partner_players pp ON pp.user_id = u.id AND u.partner_slug IS NOT NULL
-      WHERE lm.lobby_id = ${lobbyId}
-      ORDER BY lm.joined_at ASC
-    `;
+    return memberRows(lobbyId);
   },
 
   async countMembers(lobbyId: string): Promise<number> {

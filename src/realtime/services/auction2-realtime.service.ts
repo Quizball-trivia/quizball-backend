@@ -427,6 +427,7 @@ export interface Auction2FriendlyTable {
   managers: boolean;
   /** The packs this table's host may put on it (paid Auction packs). Absent: every pack. */
   usablePacks?: (slug: string) => boolean;
+  lobbyLockToken?: string;
 }
 
 export async function startAuction2MatchForHumans(
@@ -490,7 +491,7 @@ export async function startAuction2MatchForHumans(
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    const save = () => auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey });
+    const save = () => auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
     saved = (input.origin ?? 'queue') === 'queue'
       ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), Boolean(options.claimKey))
       : await save();

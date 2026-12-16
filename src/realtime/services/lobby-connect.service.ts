@@ -41,12 +41,13 @@ export async function rejoinWaitingLobbyOnConnect(io: QuizballServer, socket: Qu
   const lock = await acquireLobbyLockWithRetry(newestLobby.id, 10_000, 1_200);
   if (!lock.acquired || !lock.token) throw new Error('Waiting lobby reconnect is busy');
   try {
+    const snapshotAtMs = Date.now();
     const current = await lobbiesRepo.getById(newestLobby.id);
     if (!current || current.status !== 'waiting') return;
     const members = await lobbiesRepo.listMembersWithUser(newestLobby.id);
     if (!members.some(member => member.user_id === userId)) return;
     await attachUserSocketsToLobby(io, userId, newestLobby.id);
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(current));
+    socket.emit('lobby:state', { ...(await lobbiesService.buildLobbyState(current)), snapshotAtMs });
   } finally {
     await releaseLock(`lock:lobby:${newestLobby.id}`, lock.token);
   }

@@ -15,7 +15,9 @@ vi.mock('../../src/realtime/services/lobby-lifecycle.helpers.js', () => ({
 }));
 vi.mock('../../src/realtime/services/duel-rate-limit.service.js', () => ({ allowDuelOperation: vi.fn(async () => state.allowed) }));
 vi.mock('../../src/realtime/locks.js', () => ({ releaseLock: (...a: unknown[]) => releaseLock(...a) }));
-vi.mock('../../src/realtime/lobby-utils.js', () => ({ emitLobbyState: (...a: unknown[]) => emitLobbyState(...a) }));
+vi.mock('../../src/realtime/lobby-utils.js', () => ({
+  emitLobbyStateSettled: (...a: unknown[]) => Promise.resolve(emitLobbyState(...a)).then(() => true, () => false),
+}));
 vi.mock('../../src/modules/auction/v2/auction2.pack-access.js', () => ({ usableAuctionPacks: vi.fn(async () => state.usable) }));
 
 const { transferLobbyHost } = await import('../../src/realtime/services/lobby-host.service.js');

@@ -123,6 +123,8 @@ interface ReversalState {
    * a later full reversal leaves those copies alone and takes these coins back instead.
    */
   convertedOnRestore?: Array<{ slug: string; productId: string; coinsMinor: number }>;
+  /** Some counted refund is still pending or a counted dispute still open: the reversal may yet be undone. */
+  provisional?: boolean;
   /** A duplicate once-only charge: the last refund issued for it. */
   freezesTaken?: number;
   duplicateRefundId?: string;
@@ -163,6 +165,8 @@ export interface ReversalSnapshot {
   disputeIds: string[];
   /** Refunds that failed or were canceled (a duplicate charge's refund is retried under a new key after each). */
   failedRefunds: number;
+  /** A counted refund not yet succeeded, or a counted dispute not yet lost. */
+  provisional?: boolean;
 }
 
 /** Every item of a Stripe list (auto-pagination), not just its first page. */
@@ -387,11 +391,11 @@ async function quoteInTx(
   return product.type === 'chest' ? buildChestQuoteInTx(tx, userId, product, tier, choice) : buildCoinPackQuote(product, tier);
 }
 
-/** Only packs a room can play right now are sold (a bundle drops the others); none left: not on sale (null). */
+/** Sold only while a room can play every pack it names: the bundle promises all of them, so one missing pack pulls it. */
 function sellableAuctionPackQuote(product: StoreProductRow, playable: ReadonlySet<string>): RealMoneyQuote | null {
   const quote = buildAuctionPackQuote(product);
-  const packs = (quote.packs ?? []).filter((slug) => playable.has(slug));
-  return packs.length > 0 ? { ...quote, packs } : null;
+  const packs = quote.packs ?? [];
+  return packs.length > 0 && packs.every((slug) => playable.has(slug)) ? quote : null;
 }
 
 /** The Auction 2.0 packs a friendly room can play now (none while Auction 2.0 is off). */
@@ -544,13 +548,14 @@ export const realMoneyService = {
     if (!auctionPacksOnSale()) return { held: [...held], offers: [] };
     const products = (await storeRepo.listActiveProducts()).filter(isAuctionPackRow);
     const playable = await playableAuctionPacks();
+    const notForSale = await auctionPackEntitlementsRepo.notForSaleToInTx(sql, userId);
     const offers: AuctionPackOffer[] = [];
     for (const product of products) {
       try {
         const quote = sellableAuctionPackQuote(product, playable);
         if (!quote) continue;
         const packs = quote.packs ?? [];
-        if (packsAllHeld(packs, held)) continue;
+        if (packsAllHeld(packs, notForSale)) continue;
         offers.push({ slug: product.slug, packs, quote, quoteHash: quoteHash(quote) });
       } catch (error) {
         logger.warn({ err: error, slug: product.slug }, 'Skipping Auction pack offer that cannot be quoted');
@@ -645,7 +650,7 @@ export const realMoneyService = {
             throw new AppError('Every Season Road reward is already yours', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           }
           // Nor an Auction pack (or bundle) whose every pack the buyer already holds.
-          if (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.heldByInTx(tx, user.id))) {
+          if (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.notForSaleToInTx(tx, user.id))) {
             throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           }
           // One payable checkout per pack: a newer one for an overlapping pack expires the older session first (the
@@ -1138,6 +1143,7 @@ export const realMoneyService = {
       refundIds: countedRefunds.map((refund) => refund.id).sort(),
       disputeIds: countedDisputes.map((dispute) => dispute.id).sort(),
       failedRefunds: allRefunds.filter((refund) => refund.status === 'failed' || refund.status === 'canceled').length,
+      provisional: countedRefunds.some((refund) => refund.status !== 'succeeded') || countedDisputes.some((dispute) => dispute.status !== 'lost'),
     };
   },
 
@@ -1211,6 +1217,7 @@ export const realMoneyService = {
         refundIds: snapshot.refundIds,
         disputeIds: snapshot.disputeIds,
         full,
+        provisional: snapshot.provisional === true,
         owedMinor: before?.owedMinor ?? 0,
         // Part of a debt may have been repaid by coins earned since: only what is still outstanding can be cancelled.
         debtMinor: Math.min(before?.debtMinor ?? 0, outstandingDebt),

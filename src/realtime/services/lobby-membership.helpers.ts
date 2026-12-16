@@ -25,7 +25,7 @@ export async function dropAuctionPackTheHostCannotPlay(lobbyId: string, hostUser
   const isGuest = members.find((member) => member.user_id === hostUserId)?.is_guest === true;
   if ((await usableAuctionPacks(hostUserId, isGuest))(parsed.data.pack)) return;
   const { pack: _dropped, ...rest } = parsed.data;
-  await lobbiesRepo.setFootballGridOptions(lobbyId, rest, 'auction');
+  await lobbiesRepo.setFootballGridOptions(lobbyId, rest, 'auction', { hostId: hostUserId, previous: lobby.room_options as Record<string, unknown> });
 }
 
 export interface LobbySocketsLeftPayload {

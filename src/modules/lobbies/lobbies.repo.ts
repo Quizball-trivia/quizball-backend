@@ -680,13 +680,22 @@ export const lobbiesRepo = {
   },
 
   /** The same for a Tic Tac Toe room, whose options are its rules (rounds, turn time, answers, difficulty). */
-  async setFootballGridOptions(lobbyId: string, options: Record<string, unknown> | null, gameMode: 'football_grid' | 'auction' = 'football_grid'): Promise<boolean> {
+  /** `expected`: written only while that member still hosts (and the options are still `previous`, when given). */
+  async setFootballGridOptions(
+    lobbyId: string,
+    options: Record<string, unknown> | null,
+    gameMode: 'football_grid' | 'auction' = 'football_grid',
+    expected?: { hostId: string; previous?: Record<string, unknown> | null }
+  ): Promise<boolean> {
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql;
       await tx`SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY user_id FOR UPDATE`;
+      const previous = expected?.previous;
       const changed = await tx<Array<{ id: string }>>`
         UPDATE lobbies SET room_options = ${options === null ? null : tx.json(options as never)}, updated_at = NOW()
         WHERE id = ${lobbyId} AND status = 'waiting' AND game_mode = ${gameMode}
+          ${expected ? tx`AND host_user_id = ${expected.hostId}` : tx``}
+          ${previous === undefined ? tx`` : previous === null ? tx`AND room_options IS NULL` : tx`AND room_options = ${tx.json(previous as never)}::jsonb`}
         RETURNING id
       `;
       if (changed.length !== 1) return false;

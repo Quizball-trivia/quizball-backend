@@ -220,13 +220,18 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     }
   });
 
-  socket.on('lobby:auction_pack_ask', async (payload) => {
+  socket.on('lobby:auction_pack_ask', async (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : undefined;
     const parsed = auctionPackAskSchema.safeParse(payload);
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      reply?.({ result: 'refused' });
+      return;
+    }
     try {
-      await askHostForAuctionPack(io, socket, parsed.data);
+      reply?.({ result: await askHostForAuctionPack(io, socket, parsed.data) });
     } catch (error) {
       logger.warn({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:auction_pack_ask');
+      reply?.({ result: 'refused' });
     }
   });
 

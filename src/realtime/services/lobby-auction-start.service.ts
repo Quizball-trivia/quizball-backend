@@ -52,6 +52,13 @@ export async function startAuctionMatchFromLobby(
     return;
   }
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
+  // A leave path can move the host without this lock: the packs dealt must belong to whoever hosts the room now.
+  const host = members.find((member) => member.user_id === hostUserId);
+  const current = host ? await lobbiesRepo.getById(lobbyId) : null;
+  if (!host || current?.host_user_id !== hostUserId || current.status !== 'waiting') {
+    socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'The room changed; try again' });
+    return;
+  }
   // Auction 2.0: the room is the table (2 to 10 people, no bots), on the pack and settings its host chose.
   const v2 = isAuction2Enabled();
   const minPlayers = v2 ? 2 : 1;
@@ -109,7 +116,7 @@ export async function startAuctionMatchFromLobby(
         // Read here, under the lobby lock: the packs of whoever hosts the room at the moment it starts.
         friendly: {
           ...auction2FriendlyTableOf(input.roomOptions),
-          usablePacks: await usableAuctionPacks(hostUserId, members.find((member) => member.user_id === hostUserId)?.is_guest === true),
+          usablePacks: await usableAuctionPacks(hostUserId, host.is_guest === true),
         },
       });
       matchId = started.matchId;

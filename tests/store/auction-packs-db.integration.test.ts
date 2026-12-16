@@ -215,12 +215,13 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     expect((await purchase(sessionId)).grant_result).toMatchObject({ packs: ['spaniards'] });
   });
 
-  it('a pack no room can play is not sold; the bundle sells only the playable ones', async () => {
+  it('a pack no room can play is not sold, and neither is the bundle that promises it', async () => {
     playable.slugs = ['all-stars', ...PAID.filter((slug) => slug !== 'world-cup')];
     const me = await user();
     const { offers } = await realMoneyService.listAuctionPackOffers(me.id);
     expect(offers.map((o) => o.slug)).not.toContain('auction_pack_world-cup');
-    expect(offers.find((o) => o.slug === 'auction_pack_all')!.packs).toHaveLength(13);
+    expect(offers.map((o) => o.slug)).not.toContain('auction_pack_all');
+    expect(offers.map((o) => o.slug)).toContain('auction_pack_turks');
     config.AUCTION_V2_ENABLED = false;
     expect((await realMoneyService.listAuctionPackOffers(me.id)).offers).toEqual([]);
   });
@@ -260,6 +261,29 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     dispute.status = 'won';
     expect(await reconcile(paid.pi, 'charge.dispute.closed')).toBe('applied');
     expect(await held(other.id)).toEqual(['la-liga']);
+  });
+
+  it('a refund still pending or a dispute still open: the pack is not sold again until that settles', async () => {
+    const me = await user();
+    const { pi } = await buy(me, 'auction_pack_turks');
+    const refund = stripe.refund(pi, undefined, 'pending');
+    await reconcile(pi);
+    expect(await held(me.id)).toEqual([]);
+    const offers = async () => (await realMoneyService.listAuctionPackOffers(me.id)).offers.map((o) => o.slug);
+    expect(await offers()).not.toContain('auction_pack_turks');
+    expect(await offers()).toContain('auction_pack_all');
+    refund.status = 'succeeded';
+    await reconcile(pi, 'charge.refund.updated');
+    expect(await offers()).toContain('auction_pack_turks');
+
+    const other = await user();
+    const paid = await buy(other, 'auction_pack_germans');
+    const dispute = stripe.dispute(paid.pi);
+    await reconcile(paid.pi, 'charge.dispute.created');
+    expect((await realMoneyService.listAuctionPackOffers(other.id)).offers.map((o) => o.slug)).not.toContain('auction_pack_germans');
+    dispute.status = 'lost';
+    await reconcile(paid.pi, 'charge.dispute.closed');
+    expect((await realMoneyService.listAuctionPackOffers(other.id)).offers.map((o) => o.slug)).toContain('auction_pack_germans');
   });
 
   it('a partial refund keeps the packs', async () => {

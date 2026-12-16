@@ -61,6 +61,19 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await hostOf(lobbyId)).toBe(host);
   });
 
+  it("an options write from a host who no longer hosts, or over options that moved meanwhile, changes nothing", async () => {
+    const { lobbyId, host, friend } = await room();
+    await db.sql`UPDATE lobbies SET room_options = ${db.sql.json({ pack: 'georgians', budget: 500 })} WHERE id = ${lobbyId}`;
+    expect(await lobbiesRepo.transferHost(lobbyId, host, friend)).toBe('ok');
+    expect(await lobbiesRepo.setFootballGridOptions(lobbyId, { pack: 'turks', budget: 500 }, 'auction', { hostId: host })).toBe(false);
+    expect(await lobbiesRepo.setFootballGridOptions(lobbyId, { budget: 500 }, 'auction', { hostId: friend, previous: { pack: 'brazilians', budget: 500 } })).toBe(false);
+    const [row] = await db.sql<Array<{ room_options: Record<string, unknown> }>>`SELECT room_options FROM lobbies WHERE id = ${lobbyId}`;
+    expect(row.room_options).toEqual({ pack: 'georgians', budget: 500 });
+    expect(await lobbiesRepo.setFootballGridOptions(lobbyId, { budget: 500 }, 'auction', { hostId: friend, previous: { budget: 500, pack: 'georgians' } })).toBe(true);
+    const [after] = await db.sql<Array<{ room_options: Record<string, unknown> }>>`SELECT room_options FROM lobbies WHERE id = ${lobbyId}`;
+    expect(after.room_options).toEqual({ budget: 500 });
+  });
+
   it('a hand-over that drops the pack writes host, options and Ready together', async () => {
     const { lobbyId, host, friend } = await room();
     await db.sql`UPDATE lobbies SET room_options = ${db.sql.json({ pack: 'georgians', budget: 500 })} WHERE id = ${lobbyId}`;

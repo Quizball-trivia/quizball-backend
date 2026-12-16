@@ -164,15 +164,35 @@ export async function syncFriendlyLobbyModeForMemberCountLocked(
   await syncFriendlyLobbyModeForMemberCountInternal(lobbyId, options);
 }
 
+/** After a change already committed: a failed broadcast is tried once more, so the room does not stay stale. */
+export async function emitLobbyStateSettled(
+  io: QuizballServer,
+  lobbyId: string,
+  context?: { correlationId?: string; operation?: string }
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await emitLobbyState(io, lobbyId, context);
+      return true;
+    } catch (error) {
+      logger.warn({ err: error, lobbyId, attempt, operation: context?.operation }, 'Lobby state broadcast failed');
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  return false;
+}
+
 export async function emitLobbyState(
   io: QuizballServer,
   lobbyId: string,
   context?: { correlationId?: string; operation?: string }
 ): Promise<void> {
+  // Stamped before the reads: a broadcast whose reads began earlier is older, however late its build finishes.
+  const snapshotAtMs = Date.now();
   const lobby = await lobbiesRepo.getById(lobbyId);
   if (!lobby) return;
 
-  const state = { ...(await lobbiesService.buildLobbyState(lobby)), snapshotAtMs: Date.now() };
+  const state = { ...(await lobbiesService.buildLobbyState(lobby)), snapshotAtMs };
   const memberUserIds = new Set(state.members.map((member) => member.userId));
   const room = `lobby:${lobbyId}`;
   const sockets = await io.in(room).fetchSockets();

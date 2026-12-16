@@ -73,7 +73,7 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
       }
       const next = parsed ? (parsed.data as Record<string, unknown>) : null;
       if (JSON.stringify(next) === JSON.stringify(lobby.room_options ?? null)) return;
-      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next))) {
+      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'football_grid', { hostId: lobby.host_user_id }))) {
         socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'Lobby settings are locked' });
         return;
       }
@@ -97,7 +97,7 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
           return;
         }
       }
-      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'auction'))) {
+      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'auction', { hostId: lobby.host_user_id }))) {
         socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'Lobby settings are locked' });
         return;
       }

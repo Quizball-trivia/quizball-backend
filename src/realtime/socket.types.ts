@@ -1572,7 +1572,7 @@ export interface ClientToServerEvents {
   /** Host only, waiting friend rooms: hand the host role to another member who is here. */
   'lobby:transfer_host': (data: { lobbyId?: string; toUserId: string }, ack?: (result: LobbyTransferHostResult) => void) => void;
   /** A member (not the host) of an Auction room asks the host to unlock a paid pack. */
-  'lobby:auction_pack_ask': (data: { lobbyId?: string; pack: string }) => void;
+  'lobby:auction_pack_ask': (data: { lobbyId?: string; pack: string }, ack?: (reply: { result: 'sent' | 'wait' | 'refused' }) => void) => void;
   'lobby:start': (data?: { lobbyId?: string; seen?: LobbySeenGame; locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' }) => void;
   'ranked:queue_join': (data?: RankedQueueJoinPayload) => void;
   'ranked:queue_leave': () => void;

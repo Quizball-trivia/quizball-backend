@@ -90,6 +90,20 @@ export const auctionPackEntitlementsRepo = {
     return new Set(rows.map((row) => row.pack_slug));
   },
 
+  /**
+   * Packs not to sell again: held, or taken back by a refund still pending or a dispute still open (that reversal can be
+   * undone, which restores the pack, and a second copy would have been paid for twice).
+   */
+  async notForSaleToInTx(tx: TransactionSql | typeof sql, userId: string): Promise<Set<string>> {
+    const rows = await tx.unsafe<{ pack_slug: string }[]>(
+      `SELECT DISTINCT e.pack_slug FROM auction_pack_entitlements e
+       LEFT JOIN store_purchases p ON p.id = e.purchase_id
+       WHERE e.user_id = $1 AND (e.revoked_at IS NULL OR (p.clawback ->> 'provisional') = 'true')`,
+      [userId]
+    );
+    return new Set(rows.map((row) => row.pack_slug));
+  },
+
   /** One row per pack for this purchase; repeating a grant changes nothing. */
   async grantInTx(tx: TransactionSql, userId: string, purchaseId: string, packs: readonly string[]): Promise<void> {
     if (packs.length === 0) return;

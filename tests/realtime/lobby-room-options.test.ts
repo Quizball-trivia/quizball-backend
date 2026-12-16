@@ -109,7 +109,7 @@ describe('lobby:room_options', () => {
       const free = socketOf();
       await setRoomOptions(io, free.socket, { options: { pack: 'all-stars', budget: 300 } });
       expect(errorCode(free.emit)).toBeUndefined();
-      expect(lobbiesRepo.setFootballGridOptions).toHaveBeenCalledWith('lobby-1', { pack: 'all-stars', budget: 300 }, 'auction');
+      expect(lobbiesRepo.setFootballGridOptions).toHaveBeenCalledWith('lobby-1', { pack: 'all-stars', budget: 300 }, 'auction', { hostId: 'host' });
 
       const settingsOnly = socketOf();
       await setRoomOptions(io, settingsOnly.socket, { options: { clock: 10 } });

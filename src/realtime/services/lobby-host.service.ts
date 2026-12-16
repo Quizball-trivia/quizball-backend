@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
 import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
-import { emitLobbyState } from '../lobby-utils.js';
+import { emitLobbyStateSettled } from '../lobby-utils.js';
 import { releaseLock } from '../locks.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { LobbyTransferHostResult } from '../socket.types.js';
@@ -58,17 +58,13 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
 
     logger.info({ lobbyId, fromUserId: userId, toUserId: payload.toUserId }, 'Lobby host handed over');
     // Committed: a failed broadcast does not undo it (the next state push or a rejoin shows the new host).
-    try {
-      await emitLobbyState(io, lobbyId, { operation: 'lobby:transfer_host' });
-      io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', {
-        lobbyId,
-        fromUserId: userId,
-        toUserId: payload.toUserId,
-        username: newHost.nickname ?? 'Player',
-      });
-    } catch (error) {
-      logger.warn({ error, lobbyId }, 'Lobby host handed over but the broadcast failed');
-    }
+    await emitLobbyStateSettled(io, lobbyId, { operation: 'lobby:transfer_host' });
+    io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', {
+      lobbyId,
+      fromUserId: userId,
+      toUserId: payload.toUserId,
+      username: newHost.nickname ?? 'Player',
+    });
     return { ok: true };
   } finally {
     await releaseLock(`lock:lobby:${lobbyId}`, lock.token);

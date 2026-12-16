@@ -86,7 +86,15 @@ export async function persistFinishedAuctionMatch(
     // 1) Create the match row (id = the auction's own match id). The "newly
     // created" result is our once-per-match guard for everything below
     // (stats + coins) — a re-finish hits ON CONFLICT and returns no row.
-    const created = await matchesRepo.createAuctionMatch({ id: state.matchId });
+    const created = await matchesRepo.createAuctionMatch({
+      id: state.matchId,
+      // The game page's record: a lobby match files under Friends, and the table's size and walk-outs survive the
+      // later cleanup of throwaway bot users (an ephemeral bot has no userId here).
+      statePayload: {
+        origin: auctionMatchOrigin(state),
+        rankings: state.rankings.map((ranking) => ({ userId: ranking.userId ?? null, rank: ranking.rank, forfeited: Boolean(ranking.player?.forfeited) })),
+      },
+    });
     if (!created) {
       // Already persisted (ON CONFLICT DO NOTHING) — nothing to do.
       return NO_REWARDS;

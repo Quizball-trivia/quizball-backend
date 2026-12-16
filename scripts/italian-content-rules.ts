@@ -19,20 +19,24 @@ export function italianTextProblem(en: string, it: string): string | null {
   const scores = (s: string) => (s.match(/(?<!\d)\d{1,2}\s*[-–:]\s*\d{1,2}(?!\d)/g) ?? []).map((v) => v.replace(/\s/g,'').replace(/[–:]/g,'-')).sort().join('|');
   if (scores(en) !== scores(it)) return 'score or season';
   const decades = ['zero', 'dieci', 'venti', 'trenta', 'quaranta', 'cinquanta', 'sessanta', 'settanta', 'ottanta', 'novanta'];
+  // A century is commonly written in Roman numerals in Italian.
+  const centuries = ['XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX', 'XXI'];
   const numbers = (s: string) => (s
+    .replace(/\b(XV|XVI|XVII|XVIII|XIX|XX|XXI) secolo\b/gi, (_, numeral: string) => String(centuries.indexOf(numeral.toUpperCase()) + 15))
     .replace(/\banni (venti|trenta|quaranta|cinquanta|sessanta|settanta|ottanta|novanta)\b/gi, (_, word: string) => String(decades.indexOf(word.toLowerCase()) * 10))
-    .replace(/\b(?:round of |last[- ])16\b/gi, 'ottavi')
-    .replace(/\b(?:round of |last[- ])32\b/gi, 'sedicesimi')
+    .replace(/\b(?:round[- ]of[- ]|last[- ])16\b/gi, 'ottavi')
+    .replace(/\b(?:round[- ]of[- ]|last[- ])32\b/gi, 'sedicesimi')
+    .replace(/\b(14|15|16|17|18)00s\b/g, (_, c: string) => String(Number(c) + 1))
     .replace(/\b(19|20)(\d0)s\b/g, '$2')
     .replace(/\banni (?:19|20)(\d0)\b/gi, 'anni $1')
     .match(/\d+/g) ?? []).sort().join('|');
-  if (/\b(?:round of |last[- ])16\b/i.test(en) && !/\b(?:ottavi|16)\b/i.test(it)) return 'round';
-  if (/\b(?:round of |last[- ])32\b/i.test(en) && !/\b(?:sedicesimi|32)\b/i.test(it)) return 'round';
+  if (/\b(?:round[- ]of[- ]|last[- ])16\b/i.test(en) && !/\b(?:ottavi|16)\b/i.test(it)) return 'round';
+  if (/\b(?:round[- ]of[- ]|last[- ])32\b/i.test(en) && !/\b(?:sedicesimi|32)\b/i.test(it)) return 'round';
   if (numbers(en) !== numbers(it)) return 'numbers';
   return null;
 }
 
-/** Reapply human-reviewed corrections without modifying a live model job's raw cache. */
+/** Reapply reviewed corrections without modifying a live model job's raw cache. */
 export function reviewedItalian(cache: Map<string, string>, file = 'scripts/.snapshots/italian-reviewed.json') {
   if (!existsSync(file)) return cache;
   const reviewed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>;

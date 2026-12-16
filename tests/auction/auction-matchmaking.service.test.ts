@@ -367,6 +367,15 @@ describe('auctionMatchmakingService', () => {
     vi.useRealTimers();
   });
 
+  it('rejects a disconnected Redis queue without starting an unclaimed bot match', async () => {
+    const { io } = createIo();
+    const player = socket('u1', 'One');
+    redisMock.client = null;
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_queue_unavailable' }));
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+  });
+
   it('starts a 3-human auction match immediately without ticket or ranked side effects', async () => {
     const { io, roomEmit } = createIo();
 
@@ -386,7 +395,7 @@ describe('auctionMatchmakingService', () => {
           { userId: 'u3', displayName: 'Three' },
         ],
       }),
-      expect.objectContaining({ beforeStartEvents: expect.any(Function) }),
+      expect.objectContaining({ hasRecoveryClaim: true, beforeStartEvents: expect.any(Function) }),
     );
     expect(roomEmit).toHaveBeenCalledWith(
       'user:u1',

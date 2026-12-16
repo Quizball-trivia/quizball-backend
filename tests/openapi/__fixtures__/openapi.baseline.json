@@ -1584,7 +1584,8 @@
                 "enum": [
                   "coin_pack",
                   "chest",
-                  "season_pass"
+                  "season_pass",
+                  "freeze_pack"
                 ]
               },
               "productSlug": {
@@ -21814,6 +21815,94 @@
                           "memberCount": {
                             "type": "integer"
                           },
+                          "participantAvatars": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "nullable": true,
+                              "properties": {
+                                "skin": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "jersey": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "hair": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "glasses": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "facialHair": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "headwear": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "earwear": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "frame": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "shorts": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "socks": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "boots": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z][a-z0-9_]*$"
+                                },
+                                "hairColor": {
+                                  "type": "string",
+                                  "enum": [
+                                    "natural",
+                                    "platinum",
+                                    "ginger",
+                                    "silver",
+                                    "blue_tips",
+                                    "pink_streaks"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "maxItems": 9
+                          },
                           "maxMembers": {
                             "type": "integer"
                           },
@@ -22077,6 +22166,7 @@
                           "isPublic",
                           "createdAt",
                           "memberCount",
+                          "participantAvatars",
                           "maxMembers",
                           "host"
                         ]
@@ -23402,7 +23492,8 @@
                           "enum": [
                             "coin_pack",
                             "chest",
-                            "season_pass"
+                            "season_pass",
+                            "freeze_pack"
                           ]
                         },
                         "productSlug": {
@@ -23656,7 +23747,8 @@
                                 "enum": [
                                   "coin_pack",
                                   "chest",
-                                  "season_pass"
+                                  "season_pass",
+                                  "freeze_pack"
                                 ]
                               },
                               "productSlug": {
@@ -23830,7 +23922,8 @@
                                       "enum": [
                                         "coin_pack",
                                         "chest",
-                                        "season_pass"
+                                        "season_pass",
+                                        "freeze_pack"
                                       ]
                                     },
                                     "productSlug": {
@@ -24142,7 +24235,8 @@
                           "enum": [
                             "coin_pack",
                             "chest",
-                            "season_pass"
+                            "season_pass",
+                            "freeze_pack"
                           ]
                         },
                         "productSlug": {
@@ -24265,6 +24359,14 @@
                       "type": "object",
                       "nullable": true,
                       "properties": {
+                        "freezes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true
+                        },
+                        "nothingLeft": {
+                          "type": "boolean"
+                        },
                         "coins": {
                           "type": "integer",
                           "minimum": 0
@@ -24470,7 +24572,7 @@
     "/api/v1/store/purchase-coins": {
       "post": {
         "summary": "Purchase non-coin-pack products with coin balance",
-        "description": "Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. Legacy types ignore requestId.",
+        "description": "Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.",
         "tags": [
           "Store"
         ],
@@ -24662,7 +24764,7 @@
             }
           },
           "409": {
-            "description": "Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts: already_owned, price_changed (above maxPrice)",
+            "description": "Game items: already_owned, item_unavailable, price_changed (above maxPrice), request_id_reused. Season 3 avatar parts and Season Pass: already_owned, price_changed (above maxPrice). Season Pass: already_claimed",
             "content": {
               "application/json": {
                 "schema": {
@@ -26836,6 +26938,23 @@
                         },
                         "passOwned": {
                           "type": "boolean"
+                        },
+                        "coinPass": {
+                          "type": "object",
+                          "properties": {
+                            "slug": {
+                              "type": "string"
+                            },
+                            "price": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": true
+                            }
+                          },
+                          "required": [
+                            "slug",
+                            "price"
+                          ]
                         },
                         "levels": {
                           "type": "array",

@@ -12,6 +12,13 @@ vi.mock('../../src/db/index.js', () => ({
     return db.sql;
   },
 }));
+const redis = vi.hoisted(() => ({
+  isReady: true,
+  zAdd: vi.fn(),
+  zRem: vi.fn().mockResolvedValue(1),
+  zRangeByScore: vi.fn(),
+}));
+vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 const sessions = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }));
 const subscriptions = vi.hoisted(() => ({ retrieve: vi.fn(), update: vi.fn() }));
 vi.mock('../../src/modules/store/stripe.js', () => ({ stripe: { checkout: { sessions }, subscriptions } }));
@@ -26,7 +33,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
   throw new Error('Isolated local test database required');
 const sql = (db.sql = postgres(url ?? 'postgresql://skipped@127.0.0.1:1/skipped', { max: 5 }));
 const { config } = await import('../../src/core/config.js');
-const { chargeEntry, refundEntry, rankedAdmission, saveRankedAuction, TicketShortage } =
+const { chargeEntry, refundEntry, rankedAdmission, recoverDirectAuctionEntries, saveRankedAuction, TicketShortage } =
   await import('../../src/modules/store/ranked-entry.js');
 const { storeService } = await import('../../src/modules/store/store.service.js');
 const { premiumTestOn } = await import('../../src/modules/store/premium.js');
@@ -110,6 +117,55 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
     expect(await balance(a)).toBe(1);
     await storeService.consumeRankedTickets([a], lobbyId);
     expect(await balance(a)).toBe(0);
+  });
+  it('blocks Auction before debit when Redis or its recovery marker cannot be reached', async () => {
+    const save = vi.fn();
+    const start = () => saveRankedAuction(randomUUID(), [a], save, vi.fn());
+    redis.isReady = false;
+    try {
+      await expect(start()).rejects.toThrow('Redis is unavailable');
+    } finally {
+      redis.isReady = true;
+    }
+    redis.zAdd.mockRejectedValueOnce(Error('write failed'));
+    await expect(start()).rejects.toThrow('write failed');
+    expect(save).not.toHaveBeenCalled();
+    expect(await balance(a)).toBe(1);
+  });
+  it.each([true, false])('recovers an ambiguous direct Auction save after Redis returns (committed=%s)', async (committed) => {
+    const matchId = randomUUID();
+    redis.zRem.mockClear();
+    await expect(saveRankedAuction(matchId, [a], async () => { throw Error('save'); },
+      async () => { throw Error('probe'); })).rejects.toThrow('probe');
+    expect(redis.zAdd).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ value: matchId }));
+    expect(await balance(a)).toBe(0);
+    redis.zRangeByScore.mockResolvedValue([matchId]);
+    await expect(recoverDirectAuctionEntries(async () => { throw Error('offline'); })).rejects.toThrow('offline');
+    expect(redis.zRem).not.toHaveBeenCalled();
+    const exists = vi.fn().mockResolvedValue(committed);
+    await Promise.all([recoverDirectAuctionEntries(exists), recoverDirectAuctionEntries(exists)]);
+    expect(exists).toHaveBeenCalledWith(matchId);
+    expect(redis.zRem).toHaveBeenCalledWith(expect.any(String), matchId);
+    expect(await balance(a)).toBe(committed ? 0 : 1);
+  });
+  it('keeps a committed Auction if clearing the recovery marker fails', async () => {
+    const id = randomUUID();
+    redis.zRem.mockRejectedValueOnce(Error('lost cleanup reply'));
+    await expect(saveRankedAuction(id, [a], async () => 'saved', vi.fn())).resolves.toBe('saved');
+    redis.zRangeByScore.mockResolvedValue([id]);
+    await recoverDirectAuctionEntries(async () => true);
+    expect(await balance(a)).toBe(0);
+  });
+  it('delegates failed queued Auction saves to the existing claim owner', async () => {
+    redis.zAdd.mockClear();
+    const probe = vi.fn();
+    const id = randomUUID();
+    await expect(saveRankedAuction(id, [a], async () => { throw Error('save'); }, probe, true)).rejects.toThrow('save');
+    expect(redis.zAdd).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    expect(await balance(a)).toBe(0);
+    await sql.begin((tx) => refundEntry(tx, 'auction', id));
+    expect(await balance(a)).toBe(1);
   });
   it('compensates a failed Redis save only if the match is absent', async () => {
     for (const committed of [false, true]) {

@@ -1,7 +1,7 @@
 import 'express-async-errors';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import express, { type Router } from 'express';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -89,11 +89,19 @@ describe('partner tokens on every /api/v1 route', () => {
     app.use(routes);
     app.use(errorHandler);
 
+    // Reuse one listener across the entire inventory. Rebinding an ephemeral
+    // port per request can race other listeners during parallel local suites.
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
     const authenticated: string[] = [];
     const notRefused: string[] = [];
     for (const { method, path } of calls) {
       for (const credential of ['bearer', 'cookie'] as const) {
-        let req = (request(app) as unknown as Record<string, (p: string) => request.Test>)[method](path).timeout(3_000);
+        let req = (request(server) as unknown as Record<string, (p: string) => request.Test>)[method](path).timeout(3_000);
         req = credential === 'bearer' ? req.set('Authorization', `Bearer ${token}`) : req.set('Cookie', `qb_access_token=${token}`);
         const res = await req.send({}).catch((error: { response?: request.Response }) => error.response ?? null);
         const body = JSON.stringify(res?.body ?? {});

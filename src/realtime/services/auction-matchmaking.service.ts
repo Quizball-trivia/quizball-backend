@@ -1,5 +1,5 @@
 import { sql } from '../../db/index.js';
-import { rankedAdmission, ticketError, TicketShortage, refundEntry, sharedRankedTickets } from '../../modules/store/ranked-entry.js';
+import { rankedAdmission, ticketError, TicketShortage, refundEntry, sharedRankedTickets, recoverDirectAuctionEntries } from '../../modules/store/ranked-entry.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
 import { trackAuctionMatchFound } from '../../core/analytics/game-events.js';
@@ -276,34 +276,10 @@ export const auctionMatchmakingService = {
 
     const redis = getRedisClient();
     if (!redis?.isOpen) {
-      try {
-        const humans = [{
-          userId: user.id,
-          displayName: user.nickname ?? 'Player',
-        }];
-        await startAuctionMatchInCurrentMode(io, {
-          humanPlayers: [{ userId: user.id, displayName: user.nickname ?? 'Player' }],
-          formation: input.formation,
-          locale: input.locale,
-          sourceSocket: socket,
-        }, {
-          beforeStartEvents: (prepared) => {
-            return emitMatchFound(
-              io,
-              prepared.matchId,
-              humans,
-              botPlayerSummaries(prepared.seats),
-              input.locale,
-              prepared.formation,
-            );
-          },
-        });
-      } catch (error) {
-        emitAuctionError(socket, toAuctionErrorPayload(error, {
-          fallbackCode: ErrorCode.AUCTION_CONTENT_UNAVAILABLE,
-          fallbackMessage: 'Auction matchmaking failed',
-        }));
-      }
+      emitAuctionError(socket, {
+        code: 'auction_queue_unavailable',
+        message: 'Matchmaking is temporarily unavailable',
+      });
       return;
     }
 
@@ -750,6 +726,7 @@ async function startClaimedGroup(
       formation: oldest.formation,
       locale,
     }, {
+      hasRecoveryClaim: true,
       context: {
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
@@ -810,6 +787,8 @@ async function startClaimedGroup(
       }
       return;
     }
+    // Settle the confirmed absence before retiring this claim for a retry.
+    if (sharedRankedTickets()) await sql.begin(tx => refundEntry(tx, 'auction', claim.matchId));
     // Transient start failures (DB admission shed under a burst, content
     // retries exhausted) must NOT eject users from the queue — the searches
     // were already claimed, so REQUEUE them with a fresh fill timer and only
@@ -915,6 +894,9 @@ async function recoverAbandonedClaims(): Promise<void> {
   if (!io || !redis?.isOpen) return;
   recoveryRunning = true;
   try {
+    await recoverDirectAuctionEntries(auctionMatchExists).catch((error) => {
+      logger.warn({ error }, 'Auction direct start recovery deferred');
+    });
     const dueTokens = await redis.zRangeByScore(AUCTION_MM_CLAIMS_KEY, 0, Date.now(), {
       LIMIT: { offset: 0, count: 50 },
     });

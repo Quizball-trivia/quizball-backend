@@ -1,5 +1,6 @@
 import { config } from '../../core/config.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { getRedisClient } from '../../realtime/redis.js';
 import { premiumTestOn } from './premium.js';
 
 type Game = 'auction' | 'grid' | 'kickoff';
@@ -88,19 +89,49 @@ export async function refundEntry(tx: TransactionSql, game: Game, key: string, e
     );
 }
 
-// Auction commits in Redis. Refund only when a failed save is known not to have committed.
+// Queue starts already have a durable matchmaking claim. Direct AI starts need
+// their own recovery record before the debit, including for a process exit.
+const DIRECT_STARTS = 'auction:mm:direct-ticket-starts';
+const DIRECT_START_GRACE_MS = 60_000;
+
+export async function recoverDirectAuctionEntries(exists: (id: string) => Promise<boolean>) {
+  const redis = getRedisClient();
+  if (!redis?.isReady) return;
+  const due = await redis.zRangeByScore(DIRECT_STARTS, 0, Date.now(), { LIMIT: { offset: 0, count: 50 } });
+  for (const matchId of due) {
+    // A failed probe leaves the record for another sweep. Refunds are idempotent across replicas.
+    if (!(await exists(matchId))) await sql.begin((tx) => refundEntry(tx, 'auction', matchId));
+    await redis.zRem(DIRECT_STARTS, matchId);
+  }
+}
+
 export async function saveRankedAuction<T>(
   matchId: string,
   ids: string[],
   save: () => Promise<T>,
-  exists: () => Promise<unknown>
+  exists: () => Promise<unknown>,
+  hasRecoveryClaim = false
 ) {
   if (!sharedRankedTickets()) return save();
+  const redis = getRedisClient();
+  if (!redis?.isReady) throw new Error('Redis is unavailable for auction match state');
+  if (!hasRecoveryClaim) {
+    await redis.zAdd(DIRECT_STARTS, { score: Date.now() + DIRECT_START_GRACE_MS, value: matchId });
+  }
   await sql.begin((tx) => chargeEntry(tx, 'auction', matchId, ids));
+  // The claim owner probes both stores and settles the debit before requeueing.
+  if (hasRecoveryClaim) return save();
+  let settled = false;
   try {
-    return await save();
+    const state = await save();
+    settled = true;
+    return state;
   } catch (error) {
     if (!(await exists())) await sql.begin((tx) => refundEntry(tx, 'auction', matchId));
+    settled = true;
     throw error;
+  } finally {
+    // Never fail a committed match just because cleanup failed. The sweep can retry.
+    if (settled) await redis.zRem(DIRECT_STARTS, matchId).catch(() => {});
   }
 }

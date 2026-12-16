@@ -78,6 +78,8 @@ export interface AuctionStartAiMatchServiceInput {
 }
 
 export interface AuctionStartAiMatchOptions {
+  /** Queue workers recover failed saves via their durable matchmaking claim. */
+  hasRecoveryClaim?: boolean;
   context?: AuctionEngineContext;
   /**
    * Guest "Play now": every bot seat is presented as an anonymous guest-style
@@ -407,7 +409,7 @@ export async function startAuctionMatchForHumans(
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     const save = () => auctionStateStore.save(withRound, { now: context.now() });
     saved = (input.origin ?? 'queue') === 'queue'
-      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auctionStateStore.load(matchId))
+      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auctionStateStore.load(matchId), options.hasRecoveryClaim)
       : await save();
   } catch (error) {
     if (persistentBots.length > 0) {

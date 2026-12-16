@@ -12,7 +12,7 @@ describe('Italian grid label migration', () => {
   const db = postgres(process.env.DATABASE_URL ?? 'postgresql://test:test@localhost:5432/test', { max: 1, onnotice: () => undefined, connect_timeout: 3 });
   afterAll(() => db.end({ timeout: 2 }));
 
-  it('lets a Italian label through and still refuses every other change to a published row', async (ctx: TestContext) => {
+  it('lets an Italian label through and still refuses every other change to a published row', async (ctx: TestContext) => {
     try { await db`SELECT 1`; } catch { ctx.skip(); return; }
     class Rollback extends Error {}
     await expect(db.begin(async (raw) => {

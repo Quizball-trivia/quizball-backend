@@ -51,6 +51,12 @@ describe('lobby:transfer_host', () => {
     expect(emitLobbyState).toHaveBeenCalledWith(io, 'lobby-1', { operation: 'lobby:transfer_host' });
   });
 
+  it('a hand-over delivered after the page stopped waiting is refused, nothing written', async () => {
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND, deadlineAt: Date.now() - 1 })).toMatchObject({ ok: false, code: 'EXPIRED' });
+    expect(lobbiesRepo.transferHost).not.toHaveBeenCalled();
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND, deadlineAt: Date.now() + 5_000 })).toEqual({ ok: true });
+  });
+
   it('a host change already superseded by another hand-over is not announced', async () => {
     expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
     await vi.waitFor(() => expect(emitLobbyState).toHaveBeenCalled());

@@ -41,12 +41,13 @@ export interface StartAuctionMatchFromLobbyInput {
  * MUST be called while holding `lock:lobby:<lobbyId>`; the caller's lock is what
  * makes a double `lobby:start` idempotent.
  */
-async function roomStillAsRead(lobbyId: string, hostUserId: string, seated: readonly string[], options: unknown): Promise<boolean> {
+/** Same host, same table, and the same people with the same Ready each: an Un-ready or a leave meanwhile stops it. */
+async function roomStillAsRead(lobbyId: string, hostUserId: string, seated: ReadonlyArray<{ user_id: string; is_ready: boolean }>, options: unknown): Promise<boolean> {
   const [lobby, members] = await Promise.all([lobbiesRepo.getById(lobbyId), lobbiesRepo.listMembersWithUser(lobbyId)]);
   if (!lobby || lobby.status !== 'waiting' || lobby.host_user_id !== hostUserId) return false;
   if (JSON.stringify(lobby.room_options ?? null) !== JSON.stringify(options ?? null)) return false;
-  const now = new Set(members.map((member) => member.user_id));
-  return now.size === seated.length && seated.every((userId) => now.has(userId));
+  const now = new Map(members.map((member) => [member.user_id, member.is_ready]));
+  return now.size === seated.length && seated.every((member) => now.get(member.user_id) === member.is_ready);
 }
 
 export async function startAuctionMatchFromLobby(
@@ -117,7 +118,7 @@ export async function startAuctionMatchFromLobby(
       // Read here, under the lobby lock: the packs of whoever hosts the room at the moment it starts.
       const usablePacks = await usableAuctionPacks(hostUserId, host.is_guest === true);
       // Looked at once more just before dealing: a leave path (no lobby lock) may have moved the room meanwhile.
-      if (!(await roomStillAsRead(lobbyId, hostUserId, members.map((member) => member.user_id), input.roomOptions ?? null))) {
+      if (!(await roomStillAsRead(lobbyId, hostUserId, members, input.roomOptions ?? null))) {
         socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'The room changed; try again' });
         return;
       }

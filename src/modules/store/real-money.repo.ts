@@ -9,6 +9,7 @@ export interface RealMoneyPurchaseRow extends StorePurchaseRow {
   clawback: Json | null;
   tier_check: Json | null;
   withdrawal_waiver_at: string | null;
+  reversal_due_at?: string | null;
 }
 
 export interface ChestClaimRow {
@@ -202,7 +203,7 @@ export const realMoneyRepo = {
       `UPDATE store_purchases SET reconcile_checked_at = now()
        WHERE id IN (
          SELECT id FROM store_purchases
-         WHERE (grant_result ? 'duplicateOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
+         WHERE (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
            AND created_at > now() - interval '60 days'
            AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
          ORDER BY created_at
@@ -210,6 +211,39 @@ export const realMoneyRepo = {
          FOR UPDATE SKIP LOCKED
        )
        RETURNING id`,
+      [retryAfterMs, limit]
+    );
+  },
+
+  /** A reversal reached this purchase before its fulfilment: applied after it (or by the reconciler). */
+  async markReversalDue(purchaseId: string): Promise<void> {
+    await sql`UPDATE store_purchases SET reversal_due_at = now() WHERE id = ${purchaseId} AND reversal_due_at IS NULL`;
+  },
+
+  async clearReversalDueInTx(tx: TransactionSql, purchaseId: string): Promise<void> {
+    await tx.unsafe(`UPDATE store_purchases SET reversal_due_at = NULL WHERE id = $1 AND reversal_due_at IS NOT NULL`, [purchaseId]);
+  },
+
+  async reversalDueForCheckout(checkoutId: string): Promise<{ id: string; stripe_payment_intent: string | null } | null> {
+    const [row] = await sql<Array<{ id: string; stripe_payment_intent: string | null }>>`
+      SELECT id, stripe_payment_intent FROM store_purchases
+      WHERE stripe_checkout_id = ${checkoutId} AND reversal_due_at IS NOT NULL AND grant_result IS NOT NULL`;
+    return row ?? null;
+  },
+
+  /** Fulfilled purchases still owing a reversal that reached them first (the process stopped in between). */
+  async claimReversalDueInTx(tx: TransactionSql, retryAfterMs: number, limit: number): Promise<Array<{ id: string; stripe_payment_intent: string | null }>> {
+    return tx.unsafe<Array<{ id: string; stripe_payment_intent: string | null }>>(
+      `UPDATE store_purchases SET reconcile_checked_at = now()
+       WHERE id IN (
+         SELECT id FROM store_purchases
+         WHERE reversal_due_at IS NOT NULL AND grant_result IS NOT NULL AND status IN ('completed', 'refunded')
+           AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
+         ORDER BY reversal_due_at
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id, stripe_payment_intent`,
       [retryAfterMs, limit]
     );
   },

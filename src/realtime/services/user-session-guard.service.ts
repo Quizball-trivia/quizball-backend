@@ -1,4 +1,4 @@
-import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode } from './lobby-membership.helpers.js';
+import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode, withLobbyLeaveLock } from './lobby-membership.helpers.js';
 import { emitLobbyState } from '../lobby-utils.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
@@ -575,7 +575,7 @@ async function healAbandonedWaitingLobbies(
       // lobby look fresh to that member's later heal — put the idle time back.
       // Only a row this attempt deleted counts: another writer may have removed
       // the requester from the lobby since the context read.
-      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby')) {
+      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby', { lockHeld: true })) {
         removed += 1;
       }
       await lobbiesRepo.restoreWaitingIdleSince(fresh.id, fresh.updated_at);
@@ -781,7 +781,8 @@ async function removeUserFromLobby(
   io: QuizballServer,
   lobby: LobbyWithJoinedAt,
   userId: string,
-  reason: string
+  reason: string,
+  options: { lockHeld?: boolean } = {}
 ): Promise<boolean> {
   // A ranked-AI lobby is a 2-member (human + bot) pre-match lobby: the human
   // leaving ENDS it. Tear it down + free any persistent-bot reservation
@@ -809,7 +810,12 @@ async function removeUserFromLobby(
     return false;
   }
 
-  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer.
+  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer, under the room's lock.
+  if (!options.lockHeld) return withLobbyLeaveLock(lobby.id, () => removeFriendlyMember(io, lobby, userId, reason));
+  return removeFriendlyMember(io, lobby, userId, reason);
+}
+
+async function removeFriendlyMember(io: QuizballServer, lobby: LobbyWithJoinedAt, userId: string, reason: string): Promise<boolean> {
   const removed = await lobbiesRepo.removeMember(lobby.id, userId, `session_guard:${reason}`);
   await removeUserFromLobbySockets(io, lobby.id, userId);
 
@@ -821,8 +827,8 @@ async function removeUserFromLobby(
     return removed;
   }
 
-  // Not keyed off this lobby row's host: a hand-over to this user may have landed after it was read.
-  if (lobby.status === 'waiting') {
+  // Not keyed off this lobby row's host or status: a hand-over or a start may have landed after it was read.
+  if ((await lobbiesRepo.getById(lobby.id))?.status === 'waiting') {
     await transferHostIfNeeded(lobby.id, userId);
   }
 

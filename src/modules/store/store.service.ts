@@ -1140,6 +1140,12 @@ export const storeService = {
       throw error;
     }
     if (packsGrantedTo) announceAuctionPacksChanged(packsGrantedTo);
+    // A refund or dispute that came before this fulfilment is applied now (the reconciler retries a failure).
+    const due = await realMoneyRepo.reversalDueForCheckout(stripeCheckoutId).catch(() => null);
+    if (due?.stripe_payment_intent) {
+      await realMoneyService.reconcileReversals({ id: `reversal_due_${due.id}_${Date.now()}`, type: 'reconcile.reversal_due' }, due.stripe_payment_intent).catch((error: unknown) =>
+        logger.warn({ err: error, purchaseId: due.id }, 'Reversal that came before fulfilment not applied yet; the reconciler retries'));
+    }
     // After the commit, never inside it: a failed refund is retried by the reconciler.
     if (duplicatePurchaseId) {
       await realMoneyService.refundOwed(duplicatePurchaseId).catch((error: unknown) =>

@@ -26,7 +26,7 @@ const REFUSED: Record<'not_member' | 'away' | 'not_host' | 'not_waiting', Failur
  * the new host may not play is dropped from the options (the room then plays a pack the new host can), so the room
  * never shows a pick that the start would swap.
  */
-export async function transferLobbyHost(io: QuizballServer, socket: QuizballSocket, payload: { lobbyId?: string; toUserId: string }): Promise<LobbyTransferHostResult> {
+export async function transferLobbyHost(io: QuizballServer, socket: QuizballSocket, payload: { lobbyId?: string; toUserId: string; deadlineAt?: number }): Promise<LobbyTransferHostResult> {
   const lobbyId = resolveLobbyId(socket, payload.lobbyId);
   const userId = socket.data.user.id;
   if (!lobbyId) return fail('NOT_IN_LOBBY', 'You are not in a lobby');
@@ -42,6 +42,8 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
     if (lobby.host_user_id !== userId) return REFUSED.not_host;
     if (lobby.status !== 'waiting') return REFUSED.not_waiting;
 
+    // Delivered after the page stopped waiting (a connection that queued it): the player was told it failed.
+    if (payload.deadlineAt !== undefined && Date.now() > payload.deadlineAt) return fail('EXPIRED', 'This request came too late');
     const members = await lobbiesRepo.listMembersWithUser(lobbyId);
     const newHost = members.find((member) => member.user_id === payload.toUserId);
     if (!newHost) return REFUSED.not_member;

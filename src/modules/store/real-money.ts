@@ -217,6 +217,7 @@ export const realMoneyQuoteSchema = z.object({
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
   totalCoins: z.number().int().nonnegative(),
   packs: z.array(packSlugSchema).optional(),
+  redundantOf: z.string().uuid().optional(),
 });
 
 /** What the webhook actually granted (a cosmetic bought for coins between the quote and the payment is paid as coins). */
@@ -234,6 +235,8 @@ export interface RealMoneyGrantResult {
   nothingLeft?: boolean;
   /** Auction packs granted (an entitlement row each, under this purchase). */
   packs?: string[];
+  /** Bought while that purchase's packs were taken back, which then came back (a dispute won late): refunded. */
+  redundantOf?: string;
 }
 
 export const realMoneyGrantResultSchema = z.object({
@@ -246,6 +249,7 @@ export const realMoneyGrantResultSchema = z.object({
   skipped: z.array(z.string()).optional(),
   nothingLeft: z.boolean().optional(),
   packs: z.array(packSlugSchema).optional(),
+  redundantOf: z.string().uuid().optional(),
 });
 
 function invalid(product: StoreProductRow, detail: string): AppError {
@@ -335,7 +339,8 @@ export function buildCoinPackQuote(product: StoreProductRow, tier: PriceTier): R
 
 /** Always the standard tier: no card-country check, so the payment is captured at once like any standard one. */
 export function buildAuctionPackQuote(product: StoreProductRow): RealMoneyQuote {
-  return { ...baseQuote(product, 'auction_pack', 'standard', 0), packs: auctionPackSlugsOf(product) };
+  // A free pack is everyone's: never part of what is paid for (matches the catalogue).
+  return { ...baseQuote(product, 'auction_pack', 'standard', 0), packs: auctionPackSlugsOf(product).filter((slug) => !config.AUCTION_FREE_PACKS.includes(slug)) };
 }
 
 /**

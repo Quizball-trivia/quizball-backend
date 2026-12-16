@@ -196,8 +196,13 @@ export async function emitLobbyState(
   const memberUserIds = new Set(state.members.map((member) => member.userId));
   const room = `lobby:${lobbyId}`;
   const sockets = await io.in(room).fetchSockets();
-  sockets.forEach((socket) => {
-    if (memberUserIds.has(socket.data.user.id)) return;
+  const outsiders = sockets.filter((socket) => !memberUserIds.has(socket.data.user.id));
+  // This state may be older than a join that landed meanwhile: only someone still not seated now is detached.
+  const seatedNow = outsiders.length > 0
+    ? new Set((await lobbiesRepo.listMembersWithUser(lobbyId)).map((member) => member.user_id))
+    : new Set<string>();
+  outsiders.forEach((socket) => {
+    if (seatedNow.has(socket.data.user.id)) return;
     socket.leave(room);
     if (socket.data.lobbyId === lobbyId) {
       socket.data.lobbyId = undefined;

@@ -94,16 +94,19 @@ export async function rejoinActiveDraftLobbyOnConnect(
   // A duel room has no draft: re-bind the socket (Ready/Start after the duel need it) and show
   // the room. The duel runtime points the player back at the live duel itself (duel:found).
   if (newestLobby.game_mode === 'duel' || newestLobby.game_mode === 'room_game') {
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(newestLobby));
+    const snapshotAtMs = Date.now();
+    socket.emit('lobby:state', { ...(await lobbiesService.buildLobbyState(await lobbiesRepo.getById(newestLobby.id) ?? newestLobby)), snapshotAtMs });
     logger.info({ userId, lobbyId: newestLobby.id }, 'Socket rejoined active duel room');
     return;
   }
-  const [state, categories, bans, members] = await Promise.all([
-    lobbiesService.buildLobbyState(newestLobby),
+  const snapshotAtMs = Date.now();
+  const [stateRead, categories, bans, members] = await Promise.all([
+    lobbiesRepo.getById(newestLobby.id).then((fresh) => lobbiesService.buildLobbyState(fresh ?? newestLobby)),
     lobbiesService.getLobbyCategories(newestLobby.id),
     lobbiesRepo.listLobbyCategoryBans(newestLobby.id),
     lobbiesRepo.listMembersWithUser(newestLobby.id),
   ]);
+  const state = { ...stateRead, snapshotAtMs };
 
   socket.emit('lobby:state', state);
 

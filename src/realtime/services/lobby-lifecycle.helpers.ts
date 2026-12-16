@@ -1,4 +1,4 @@
-import { removeUserFromLobbySockets, transferHostIfNeeded } from './lobby-membership.helpers.js';
+import { removeUserFromLobbySockets, transferHostIfNeeded, withLobbyLeaveLock } from './lobby-membership.helpers.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
@@ -130,6 +130,12 @@ export function getNextDraftActorId(
 
 export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId: string): Promise<void> {
   const lobby = await lobbiesRepo.getById(lobbyId);
+  // Ranked-AI rooms serialize on their own advisory lock; a friend room waits for its room lock.
+  if (lobby && isRankedAiLobby(lobby)) return leaveLobbyNow(io, lobbyId, userId, lobby);
+  await withLobbyLeaveLock(lobbyId, async () => leaveLobbyNow(io, lobbyId, userId, await lobbiesRepo.getById(lobbyId)));
+}
+
+async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string, lobby: Awaited<ReturnType<typeof lobbiesRepo.getById>>): Promise<void> {
 
   if (lobby && isRankedAiLobby(lobby)) {
     // Ranked-AI: the HUMAN member removal + bot release + teardown ALL happen

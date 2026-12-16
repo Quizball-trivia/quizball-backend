@@ -42,7 +42,7 @@ import { itemMetaOf } from '../items/items.meta.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { COIN_MINOR_SCALE, coinPartsToMinor, wholeCoinsToMinor } from './coin-amount.js';
 import { stripe as defaultStripe } from './stripe.js';
-import { announceAuctionPacksChanged, auctionPackEntitlementsRepo, auctionPacksOnSale, isFreeAuctionPack } from '../auction/v2/auction2.pack-access.js';
+import { announceAuctionPacksChanged, auctionPackCatalogue, auctionPackEntitlementsRepo, auctionPacksOnSale, isFreeAuctionPack, type AuctionPackCatalogue } from '../auction/v2/auction2.pack-access.js';
 import type { StoreProductRow } from './store.types.js';
 
 /** Stripe's minimum is 30 minutes; a short window keeps a bundle quote (what you own) fresh. */
@@ -374,7 +374,7 @@ async function quoteInTx(
   product: StoreProductRow,
   tier: PriceTier,
   choice: string | null,
-  playable?: Set<string>
+  sale?: AuctionPackSale
 ): Promise<RealMoneyQuote> {
   if (product.slug === FREEZE_PACK) {
     if (!isRewardsEnabled() || choice) throw new NotFoundError('Store product not found');
@@ -386,18 +386,34 @@ async function quoteInTx(
   }
   if (isAuctionPackRow(product)) {
     if (choice) throw new AppError('This product has no options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug });
-    const quote = sellableAuctionPackQuote(product, playable ?? (await playableAuctionPacks()));
+    const quote = sellableAuctionPackQuote(product, sale ?? (await auctionPackSale()));
     if (!quote) throw new NotFoundError('Store product not found');
     return quote;
   }
   return product.type === 'chest' ? buildChestQuoteInTx(tx, userId, product, tier, choice) : buildCoinPackQuote(product, tier);
 }
 
-/** Sold only while a room can play every pack it names: the bundle promises all of them, so one missing pack pulls it. */
-function sellableAuctionPackQuote(product: StoreProductRow, playable: ReadonlySet<string>): RealMoneyQuote | null {
+interface AuctionPackSale {
+  playable: ReadonlySet<string>;
+  catalogue: AuctionPackCatalogue;
+}
+
+async function auctionPackSale(): Promise<AuctionPackSale> {
+  const [playable, catalogue] = await Promise.all([playableAuctionPacks(), auctionPackCatalogue()]);
+  return { playable, catalogue };
+}
+
+/**
+ * Sold only as the catalogue lists it (its fixed price; the bundle only as every paid pack) and while a room can play
+ * every pack it names: the bundle promises all of them, so one missing pack pulls it.
+ */
+function sellableAuctionPackQuote(product: StoreProductRow, sale: AuctionPackSale): RealMoneyQuote | null {
   const quote = buildAuctionPackQuote(product);
   const packs = quote.packs ?? [];
-  return packs.length > 0 && packs.every((slug) => playable.has(slug)) ? quote : null;
+  const listed = sale.catalogue.bundle?.productSlug === product.slug
+    ? sale.catalogue.bundle.priceCents === product.price_cents && sale.catalogue.bundle.packs.length === packs.length
+    : packs.length === 1 && sale.catalogue.singles.get(packs[0]!)?.productSlug === product.slug;
+  return listed && packs.length > 0 && packs.every((slug) => sale.playable.has(slug)) ? quote : null;
 }
 
 /** The Auction 2.0 packs a friendly room can play now (none while Auction 2.0 is off). */
@@ -545,16 +561,16 @@ export const realMoneyService = {
   },
 
   /** The Auction packs this user holds, and each pack or bundle still worth buying with the quote checkout expects. */
-  async listAuctionPackOffers(userId: string): Promise<{ held: string[]; offers: AuctionPackOffer[] }> {
+  async listAuctionPackOffers(userId: string): Promise<{ held: string[]; onHold: string[]; offers: AuctionPackOffer[] }> {
     const held = await auctionPackEntitlementsRepo.heldBy(userId);
-    if (!auctionPacksOnSale()) return { held: [...held], offers: [] };
+    if (!auctionPacksOnSale()) return { held: [...held], onHold: [], offers: [] };
     const products = (await storeRepo.listActiveProducts()).filter(isAuctionPackRow);
-    const playable = await playableAuctionPacks();
+    const sale = await auctionPackSale();
     const notForSale = await auctionPackEntitlementsRepo.notForSaleToInTx(sql, userId);
     const offers: AuctionPackOffer[] = [];
     for (const product of products) {
       try {
-        const quote = sellableAuctionPackQuote(product, playable);
+        const quote = sellableAuctionPackQuote(product, sale);
         if (!quote) continue;
         const packs = quote.packs ?? [];
         if (packsAllHeld(packs, notForSale)) continue;
@@ -563,7 +579,8 @@ export const realMoneyService = {
         logger.warn({ err: error, slug: product.slug }, 'Skipping Auction pack offer that cannot be quoted');
       }
     }
-    return { held: [...held], offers };
+    // Taken back by a refund or dispute still open: not held, not on sale until it settles.
+    return { held: [...held], onHold: [...notForSale].filter((slug) => !held.has(slug)).sort(), offers };
   },
 
   /**
@@ -579,6 +596,8 @@ export const realMoneyService = {
     expectedQuoteHash: string | undefined,
     input: PricingInput & { choice?: string | null; locale?: CheckoutLocale } = { country: null }
   ): Promise<{ url: string; quote: RealMoneyQuote; quoteHash: string; sessionId: string }> {
+    // A checkout opened after this request arrived is newer than it: this one (stalled, its page gave up) never expires it.
+    const arrivedAt = Date.now();
     if (!isSeason3ItemsEnabled() && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     if (!config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) throw new ExternalServiceError('Stripe is not configured');
@@ -598,7 +617,7 @@ export const realMoneyService = {
       let firstPackCheckouts: Set<string> | null = null;
       // Read before the transaction: the pool lookup takes its own connection, never one while the wallet is locked.
       const listed = await storeRepo.getProductBySlug(productSlug, true);
-      const playable = listed && isAuctionPackRow(listed) && auctionPacksOnSale() ? await playableAuctionPacks() : undefined;
+      const sale = listed && isAuctionPackRow(listed) && auctionPacksOnSale() ? await auctionPackSale() : undefined;
       type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
       let prepared: Prepared | null = null;
       for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
@@ -637,8 +656,8 @@ export const realMoneyService = {
           }
 
           // The quote the buyer confirmed is checked before anything is changed (an older session is expired only after).
-          if (isAuctionPackRow(product) && !playable) throw new NotFoundError('Store product not found');
-          const quote = await quoteInTx(tx, user.id, product, tier, input.choice ?? null, playable);
+          if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Store product not found');
+          const quote = await quoteInTx(tx, user.id, product, tier, input.choice ?? null, sale);
           if (quote.kind === 'freeze_pack') {
             const [eligible] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id = $1 AND freezes <= $2', [user.id, STREAK_FREEZE_CAP - PACK_SIZE]);
             if (!eligible) throw new AppError('Not enough room for three freezes', 409, ErrorCode.FREEZES_FULL);
@@ -653,7 +672,10 @@ export const realMoneyService = {
           }
           // Nor an Auction pack (or bundle) whose every pack the buyer already holds.
           if (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.notForSaleToInTx(tx, user.id))) {
-            throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+            if (packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.heldByInTx(tx, user.id))) {
+              throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+            }
+            throw new AppError('A refund or dispute for these packs is still open', 409, ErrorCode.REVERSAL_PENDING, { slug: product.slug });
           }
           // One payable checkout per pack: a newer one for an overlapping pack expires the older session first (the
           // wallet lock serializes this per buyer). Duplicate payment refunds (nothingLeft) stay as the fallback.
@@ -663,7 +685,7 @@ export const realMoneyService = {
               .filter((row) => quotedPacksOf(row.grant_quote).some((slug) => wanted.has(slug)));
             for (const older of overlapping) {
               // Created after this request began: a parallel click whose session may be live now.
-              if (!lockedPackCheckouts.has(older.id) || !firstPackCheckouts?.has(older.id)) {
+              if (!lockedPackCheckouts.has(older.id) || !firstPackCheckouts?.has(older.id) || new Date(older.created_at).getTime() > arrivedAt) {
                 throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
               }
               if (expired.has(older.id) || !older.stripe_checkout_id) {
@@ -1169,13 +1191,21 @@ export const realMoneyService = {
     // A voided reduced-tier hold was never charged: its release is not a refund of anything granted.
     if (found.tier_check != null && asJson<TierCheck>(found.tier_check).outcome !== 'captured') return 'ignored';
     if (found.status !== 'completed' && found.status !== 'refunded') {
+      // Kept on the row: applied right after the fulfilment, or by the reconciler, even once Stripe stops retrying.
+      if (found.status === 'pending') await realMoneyRepo.markReversalDue(found.id);
       throw new AppError('Reversal arrived before its purchase was fulfilled', 409, ErrorCode.CONFLICT, { purchaseId: found.id, eventId: event.id });
     }
-    if (found.grant_result == null) return 'ignored';
+    if (found.grant_result == null) {
+      await realMoneyRepo.markReversalDue(found.id);
+      return 'ignored';
+    }
     // A read that lost the race to a newer one is simply read again (it would be at least as new).
     for (let attempt = 0; ; attempt += 1) {
       const snapshot = await this.readReversals(paymentIntentId);
-      if (snapshot.receivedCents <= 0) return 'ignored';
+      if (snapshot.receivedCents <= 0) {
+        if (found.reversal_due_at) await sql.begin((tx) => realMoneyRepo.clearReversalDueInTx(tx, found.id));
+        return 'ignored';
+      }
       const outcome = await this.applyReversalSnapshot(event, paymentIntentId, found.id, snapshot);
       if (outcome !== 'stale') return outcome;
       // Still older than what is stored (e.g. the database clock stepped back): fail, so Stripe delivers it again.
@@ -1190,12 +1220,15 @@ export const realMoneyService = {
     snapshot: ReversalSnapshot
   ): Promise<'applied' | 'unchanged' | 'ignored' | 'stale' | 'duplicate'> {
     let packsMovedFor = null as string | null;
+    const redundantPurchases: string[] = [];
     const outcome: 'applied' | 'unchanged' | 'ignored' | 'stale' | 'duplicate' = await sql.begin(async (tx) => {
       const purchase = await realMoneyRepo.getPurchaseForUpdateInTx(tx, purchaseId);
       if (!purchase || purchase.grant_result == null || (purchase.status !== 'completed' && purchase.status !== 'refunded')) return 'ignored';
       const before = reversalStateOf(purchase.clawback);
       if (before && before.readAt >= snapshot.readAt) return 'stale';
       if (!(await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, paymentIntentId))) return 'duplicate';
+      // This read is newer than the reversal that came before the fulfilment: whatever it shows is now applied.
+      await realMoneyRepo.clearReversalDueInTx(tx, purchase.id);
       const userId = purchase.user_id;
       const wallet = await storeRepo.getWalletForUpdateInTx(tx, userId);
       if (!wallet) return 'ignored';
@@ -1220,6 +1253,7 @@ export const realMoneyService = {
         disputeIds: snapshot.disputeIds,
         full,
         provisional: snapshot.provisional === true,
+        ...(before?.paidTwiceWith ? { paidTwiceWith: before.paidTwiceWith } : {}),
         owedMinor: before?.owedMinor ?? 0,
         // Part of a debt may have been repaid by coins earned since: only what is still outstanding can be cancelled.
         debtMinor: Math.min(before?.debtMinor ?? 0, outstandingDebt),
@@ -1313,6 +1347,10 @@ export const realMoneyService = {
       }
       // Auction packs follow the items: gone while the payment is fully reversed, back when the reversal is undone.
       if ((granted.packs?.length ?? 0) > 0) {
+        // When this purchase's packs were taken back (read before they are given back): purchases made since overlap.
+        const [revoked] = !full && itemsTaken
+          ? await tx.unsafe<{ since: string | null }[]>(`SELECT min(revoked_at)::text AS since FROM auction_pack_entitlements WHERE purchase_id = $1 AND revoked_at IS NOT NULL`, [purchase.id])
+          : [];
         const moved = full && !itemsTaken
           ? (await auctionPackEntitlementsRepo.revokePurchaseInTx(tx, purchase.id)).map((slug) => [slug, -1] as const)
           : !full && itemsTaken
@@ -1320,16 +1358,28 @@ export const realMoneyService = {
             : [];
         for (const [slug, change] of moved) inventoryDelta[`auction_pack:${slug}`] = change;
         if (moved.length > 0) packsMovedFor = userId;
-        // A reversal undone after the buyer paid again for the same packs (a dispute won late): flagged for a refund.
-        if (moved.some(([, change]) => change > 0)) {
-          const again = await tx.unsafe<{ purchase_id: string; pack_slug: string }[]>(
-            `SELECT purchase_id, pack_slug FROM auction_pack_entitlements
-             WHERE user_id = $1 AND purchase_id <> $2 AND revoked_at IS NULL AND pack_slug = ANY($3::text[])`,
-            [userId, purchase.id, moved.map(([slug]) => slug)]
+        // A reversal undone after the buyer paid again for the same packs (a dispute won late): a later purchase whose
+        // every pack this one gives back is refunded in full (marked here, refunded by refundOwed and its sweep); one
+        // that also gives other packs (a bundle bought after a single) is kept and only recorded.
+        if (moved.some(([, change]) => change > 0) && revoked?.since) {
+          const restored = new Set(moved.map(([slug]) => slug));
+          const later = await tx.unsafe<{ id: string; grant_result: Json; packs: string[] }[]>(
+            `SELECT p.id, p.grant_result, array_agg(e.pack_slug) AS packs FROM store_purchases p
+             JOIN auction_pack_entitlements e ON e.purchase_id = p.id AND e.revoked_at IS NULL
+             WHERE p.user_id = $1 AND p.id <> $2 AND p.status = 'completed' AND p.created_at > $3::timestamptz
+               AND NOT (p.grant_result ? 'redundantOf') AND NOT (p.grant_result @> '{"nothingLeft":true}')
+             GROUP BY p.id, p.grant_result`,
+            [userId, purchase.id, revoked.since]
           );
-          if (again.length > 0) {
-            state.paidTwiceWith = [...new Set(again.map((row) => row.purchase_id))];
-            logger.error({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith, packs: again.map((row) => row.pack_slug) }, 'Auction packs restored that the buyer bought again meanwhile; refund the later purchase');
+          const overlapping = later.filter((row) => row.packs.some((slug) => restored.has(slug)));
+          for (const row of overlapping) {
+            if (!row.packs.every((slug) => restored.has(slug))) continue;
+            await realMoneyRepo.saveGrantResultInTx(tx, row.id, { ...parseResult(row.grant_result), redundantOf: purchase.id } as unknown as Json);
+            redundantPurchases.push(row.id);
+          }
+          if (overlapping.length > 0) {
+            state.paidTwiceWith = [...new Set([...(state.paidTwiceWith ?? []), ...overlapping.map((row) => row.id)])];
+            logger.warn({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith, refunded: redundantPurchases }, 'Auction packs restored that the buyer bought again meanwhile');
           }
         }
       }
@@ -1355,6 +1405,9 @@ export const realMoneyService = {
       return 'applied' as const;
     });
     if (packsMovedFor) announceAuctionPacksChanged(packsMovedFor);
+    for (const id of redundantPurchases) {
+      await this.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant Auction pack purchase refund retried later'));
+    }
     return outcome;
   },
 
@@ -1369,7 +1422,7 @@ export const realMoneyService = {
     const purchase = await realMoneyRepo.getPurchase(purchaseId);
     if (!purchase) return false;
     const owedResult = purchase.grant_result == null ? null : parseResult(purchase.grant_result);
-    const duplicate = owedResult !== null && Boolean(owedResult.duplicateOf || owedResult.nothingLeft);
+    const duplicate = owedResult !== null && Boolean(owedResult.duplicateOf || owedResult.nothingLeft || owedResult.redundantOf);
     const check = purchase.tier_check == null ? null : asJson<TierCheck>(purchase.tier_check);
     const pi = duplicate ? purchase.stripe_payment_intent : check?.outcome === 'refunded' ? check.paymentIntentId ?? null : null;
     if (!pi) return false;

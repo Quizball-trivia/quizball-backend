@@ -5,6 +5,7 @@ import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { emitLobbyStateSettled } from '../lobby-utils.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { resolveLobbyId } from './lobby-lifecycle.helpers.js';
+import { dropAuctionPackTheHostCannotPlay } from './lobby-membership.helpers.js';
 
 /** A buyer's own screens learn their packs changed; any waiting Auction room they host re-sends its state. */
 export function setAuctionPacksRealtimeServer(io: QuizballServer): void {
@@ -14,7 +15,11 @@ export function setAuctionPacksRealtimeServer(io: QuizballServer): void {
       io.to(`user:${userId}`).emit('auction:packs_changed', { packs });
       const hosted = (await lobbiesRepo.listOpenLobbiesForUser(userId))
         .filter((lobby) => lobby.host_user_id === userId && lobby.status === 'waiting' && lobby.game_mode === 'auction');
-      await Promise.all(hosted.map((lobby) => emitLobbyStateSettled(io, lobby.id, { operation: 'auction:packs_changed' })));
+      // A pack taken back (refund) leaves the room's pick: dropped, so nobody readies or starts on it.
+      await Promise.all(hosted.map(async (lobby) => {
+        await dropAuctionPackTheHostCannotPlay(lobby.id, userId);
+        await emitLobbyStateSettled(io, lobby.id, { operation: 'auction:packs_changed' });
+      }));
     })().catch((error: unknown) => logger.warn({ err: error, userId }, 'Auction packs change not pushed'));
   });
 }
@@ -48,9 +53,15 @@ export async function askHostForAuctionPack(io: QuizballServer, socket: Quizball
     return 'refused';
   };
 
-  const lobby = await lobbiesRepo.getById(lobbyId);
-  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction' || lobby.host_user_id === userId) return refuse();
-  const member = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((row) => row.user_id === userId);
+  let member: { nickname: string | null } | undefined;
+  try {
+    const lobby = await lobbiesRepo.getById(lobbyId);
+    if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction' || lobby.host_user_id === userId) return refuse();
+    member = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((row) => row.user_id === userId);
+  } catch (error) {
+    refuse();
+    throw error;
+  }
   if (!member) return refuse();
   io.to(`lobby:${lobbyId}`).emit('lobby:auction_pack_asked', { lobbyId, pack: payload.pack, userId, username: member.nickname ?? 'Player' });
   return 'sent';

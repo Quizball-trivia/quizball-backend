@@ -491,8 +491,10 @@ async function boundLobbyId(socket: QuizballSocket, override?: string): Promise<
 function onSeenGame(lobby: { mode: string; game_mode: string | null; duel_game?: string | null; room_game?: string | null; room_options?: unknown }, seen: LobbySeenGame): boolean {
   const gameMode = lobby.game_mode ?? (lobby.mode === 'ranked' ? 'ranked_sim' : 'friendly_possession');
   if (gameMode !== seen.gameMode) return false;
-  // Clients that send the options they showed (older ones do not) are held to them too.
-  if (seen.roomOptions !== undefined && roomOptionsKey(lobby.room_options) !== seen.roomOptions) return false;
+  // Clients that send the options they showed (older ones do not) are held to them too: the options the room shows
+  // (an Auction room shows none while Auction 2.0 is off, whatever is stored).
+  const shown = gameMode === 'auction' && !config.AUCTION_V2_ENABLED ? null : lobby.room_options;
+  if (seen.roomOptions !== undefined && roomOptionsKey(shown) !== seen.roomOptions) return false;
   if (gameMode === 'duel') return (lobby.duel_game ?? null) === (seen.duelGame ?? null);
   if (gameMode === 'room_game') return !seen.roomGame || !lobby.room_game || lobby.room_game === seen.roomGame;
   return true;

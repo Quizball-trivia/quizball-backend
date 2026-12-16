@@ -882,8 +882,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       stripe.refund(pi);
       const refund = event('charge.refunded');
       await expect(realMoneyService.reconcileReversals(refund, pi)).rejects.toMatchObject({ statusCode: 409 });
+      // Applied right after the fulfilment (kept on the row): Stripe's retry then finds nothing left to change.
       await fulfil(session);
-      expect(await realMoneyService.reconcileReversals(refund, pi)).toBe('applied');
+      expect(await coins(me.id)).toBe(0);
+      expect(await realMoneyService.reconcileReversals(refund, pi)).toBe('unchanged');
       expect(await coins(me.id)).toBe(0);
     });
   });

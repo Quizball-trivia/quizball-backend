@@ -1368,7 +1368,7 @@ export type LobbyJoinByCodeResult =
 
 export type LobbyTransferHostResult =
   | { ok: true }
-  | { ok: false; code: 'NOT_IN_LOBBY' | 'NOT_HOST' | 'LOBBY_NOT_WAITING' | 'NOT_FRIENDLY' | 'NOT_MEMBER' | 'MEMBER_AWAY' | 'SAME_USER' | 'RATE_LIMITED' | 'LOBBY_BUSY' | 'TRANSFER_FAILED'; message: string };
+  | { ok: false; code: 'NOT_IN_LOBBY' | 'NOT_HOST' | 'LOBBY_NOT_WAITING' | 'NOT_FRIENDLY' | 'NOT_MEMBER' | 'MEMBER_AWAY' | 'SAME_USER' | 'RATE_LIMITED' | 'LOBBY_BUSY' | 'TRANSFER_FAILED' | 'EXPIRED'; message: string };
 
 export type LobbyLeaveResult =
   | {
@@ -1570,7 +1570,7 @@ export interface ClientToServerEvents {
   /** Host only, room-game rooms: the game's options (null = back to its defaults). Changing them un-readies everyone. */
   'lobby:room_options': (data: { lobbyId?: string; options: Record<string, unknown> | null }) => void;
   /** Host only, waiting friend rooms: hand the host role to another member who is here. */
-  'lobby:transfer_host': (data: { lobbyId?: string; toUserId: string }, ack?: (result: LobbyTransferHostResult) => void) => void;
+  'lobby:transfer_host': (data: { lobbyId?: string; toUserId: string; deadlineAt?: number }, ack?: (result: LobbyTransferHostResult) => void) => void;
   /** A member (not the host) of an Auction room asks the host to unlock a paid pack. */
   'lobby:auction_pack_ask': (data: { lobbyId?: string; pack: string }, ack?: (reply: { result: 'sent' | 'wait' | 'refused' }) => void) => void;
   'lobby:start': (data?: { lobbyId?: string; seen?: LobbySeenGame; locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' }) => void;

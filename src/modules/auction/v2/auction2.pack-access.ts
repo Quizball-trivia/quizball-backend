@@ -1,5 +1,6 @@
 import { config } from '../../../core/config.js';
 import { sql, type TransactionSql } from '../../../db/index.js';
+import { logger } from '../../../core/logger.js';
 import type { StoreProductRow } from '../../store/store.types.js';
 import { auctionPackMetadataSchema } from '../../store/real-money.js';
 
@@ -53,7 +54,14 @@ export interface AuctionPackCatalogue {
   bundle: (AuctionPackPrice & { packs: string[] }) | null;
 }
 
-/** The Auction pack products on sale now (none while the switch is off). */
+/** The fixed prices (owner 2026-12-16): a product at any other price is not sold. */
+export const AUCTION_PACK_SINGLE_CENTS = 99;
+export const AUCTION_PACK_BUNDLE_CENTS = 499;
+
+/**
+ * The Auction pack products on sale now (none while the switch is off): singles at $0.99, and the bundle at $4.99 only
+ * when it is exactly every paid single on sale (it promises all of them).
+ */
 export async function auctionPackCatalogue(): Promise<AuctionPackCatalogue> {
   const catalogue: AuctionPackCatalogue = { singles: new Map(), bundle: null };
   if (!auctionPacksPaidOn()) return catalogue;
@@ -62,12 +70,23 @@ export async function auctionPackCatalogue(): Promise<AuctionPackCatalogue> {
   `;
   for (const row of rows) {
     const parsed = auctionPackMetadataSchema.safeParse(row.metadata);
-    if (!parsed.success || !Number.isSafeInteger(row.price_cents) || row.price_cents <= 0) continue;
+    if (!parsed.success) continue;
     if ('packSlug' in parsed.data) {
-      if (!isFreeAuctionPack(parsed.data.packSlug)) catalogue.singles.set(parsed.data.packSlug, { productSlug: row.slug, priceCents: row.price_cents });
-    } else if (!catalogue.bundle) {
+      if (row.price_cents === AUCTION_PACK_SINGLE_CENTS && !isFreeAuctionPack(parsed.data.packSlug)) {
+        catalogue.singles.set(parsed.data.packSlug, { productSlug: row.slug, priceCents: row.price_cents });
+      }
+    } else if (!catalogue.bundle && row.price_cents === AUCTION_PACK_BUNDLE_CENTS) {
       const packs = [...new Set(parsed.data.packSlugs)].filter((slug) => !isFreeAuctionPack(slug));
-      if (packs.length > 1) catalogue.bundle = { productSlug: row.slug, priceCents: row.price_cents, packs };
+      catalogue.bundle = { productSlug: row.slug, priceCents: row.price_cents, packs };
+    }
+  }
+  const bundle = catalogue.bundle;
+  if (bundle) {
+    const singles = [...catalogue.singles.keys()];
+    const whole = bundle.packs.length > 1 && bundle.packs.length === singles.length && singles.every((slug) => bundle.packs.includes(slug));
+    if (!whole) {
+      logger.error({ bundle: bundle.productSlug, packs: bundle.packs, singles }, 'Auction bundle is not every paid pack on sale; not sold');
+      catalogue.bundle = null;
     }
   }
   return catalogue;
@@ -137,16 +156,16 @@ export const auctionPackEntitlementsRepo = {
 
 /**
  * The packs a host may put on the table: every pack with the switch off; else the free ones plus those the host holds.
- * A guest (or nobody) holds nothing. A failed read counts as holding nothing: the room then plays a free pack.
+ * A guest (or nobody) holds nothing. A failed read throws: holding nothing would drop a pick the host paid for.
  */
 export async function usableAuctionPacks(hostUserId: string | null, isGuest = false): Promise<(slug: string) => boolean> {
   if (!auctionPacksPaidOn()) return () => true;
-  const held = hostUserId && !isGuest ? await auctionPackEntitlementsRepo.heldBy(hostUserId).catch(() => new Set<string>()) : new Set<string>();
+  const held = hostUserId && !isGuest ? await auctionPackEntitlementsRepo.heldBy(hostUserId) : new Set<string>();
   return (slug) => isFreeAuctionPack(slug) || held.has(slug);
 }
 
 /** The paid packs a host holds, for the room's screen (empty with the switch off: nothing is locked then). */
 export async function hostUnlockedAuctionPacks(hostUserId: string | null, isGuest = false): Promise<string[]> {
   if (!auctionPacksPaidOn() || !hostUserId || isGuest) return [];
-  return [...(await auctionPackEntitlementsRepo.heldBy(hostUserId).catch(() => new Set<string>()))].sort();
+  return [...(await auctionPackEntitlementsRepo.heldBy(hostUserId))].sort();
 }

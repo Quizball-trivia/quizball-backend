@@ -72,6 +72,7 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
     Object.assign(config, flags);
     await sql`update users set tickets=case when id=${a} then 1 else 0 end where id in (${a},${b})`;
     await sql`delete from premium_test_subscriptions where user_id=${b}`;
+    await sql`delete from premium_subscriptions where user_id=${b}`;
   });
   afterAll(async () => {
     Object.assign(config, prior);
@@ -109,6 +110,53 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
     });
     await sql`update premium_subscriptions set state='active',paid_until=now()+interval '1 day' where user_id=${b}`;
     expect((await rankedAdmission(b)).priority).toBe(true);
+  });
+  it('preserves a live paid term and allows cancellation without working checkout settings', async () => {
+    Object.assign(config, {
+      NODE_ENV: 'prod', PREMIUM_LIVE_ENABLED: true, STRIPE_SECRET_KEY: 'sk_live_fixture',
+      STRIPE_ACCOUNT_ID: undefined, STRIPE_WEBHOOK_SECRET: undefined,
+      STRIPE_SUCCESS_URL: undefined, STRIPE_CANCEL_URL: 'https://staging.quizball.io/store',
+    });
+    const [row] = await sql`insert into premium_subscriptions
+      (user_id,plan,state,paid_until,checkout_id,subscription_id)
+      values (${b},'month','active',now()+interval '1 day','cs_live_active','sub_active') returning attempt`;
+    expect((await storeService.getWallet(b)).premium).toMatchObject({ active: true, checkoutEnabled: false });
+    expect(await rankedAdmission(b)).toEqual({ allowed: true, priority: true });
+    await request(app).post('/premium/checkout').send({ plan: 'month' }).expect(404);
+    const sub = {
+      id: 'sub_active', livemode: true, status: 'active', cancel_at_period_end: true,
+      metadata: { product: 'quizball_premium', attempt: row.attempt },
+      items: { data: [{ quantity: 1, current_period_end: Math.floor(Date.now()/1000)+3600,
+        price: { currency: 'usd', unit_amount: 499, recurring: { interval: 'month', interval_count: 1 } } }] },
+      latest_invoice: { status: 'paid', amount_paid: 499 },
+    };
+    const cancel = () => request(app).post('/premium/renewal').send({ renew: false });
+    subscriptions.update.mockClear();
+    subscriptions.retrieve.mockResolvedValueOnce({ ...sub, metadata: { ...sub.metadata, attempt: randomUUID() } });
+    await cancel().expect(409);
+    expect(subscriptions.update).not.toHaveBeenCalled();
+    config.PREMIUM_LIVE_ENABLED = false;
+    subscriptions.retrieve.mockResolvedValue(sub);
+    expect((await cancel().expect(200)).body).toMatchObject({ active: true, cancelAtEnd: true, checkoutEnabled: false });
+    expect(subscriptions.update).toHaveBeenCalledWith('sub_active', { cancel_at_period_end: true });
+    config.STRIPE_SECRET_KEY = undefined;
+    expect(await rankedAdmission(b)).toEqual({ allowed: true, priority: true });
+    expect((await storeService.getWallet(b)).premium?.active).toBe(true);
+  });
+  it.each([true, false])('refunds the original ranked debit after changing Premium from %s', async enabled => {
+    config.PREMIUM_TEST_ENABLED = enabled;
+    const lobbyId = randomUUID();
+    await sql`update users set tickets=1 where id=${b}`;
+    await sql`insert into premium_test_subscriptions(user_id,plan,state,paid_until)
+      values (${b},'month','active',now()+interval '1 day')`;
+    await storeService.consumeRankedTickets([a, b], lobbyId);
+    expect(await balance(a)).toBe(0);
+    expect(await balance(b)).toBe(enabled ? 1 : 0);
+    config.PREMIUM_TEST_ENABLED = !enabled;
+    await Promise.all([1,2].map(() => storeService.refundRankedTickets([a, b], { lobbyId })));
+    expect(await balance(a)).toBe(1);
+    expect(await balance(b)).toBe(1);
+    expect(await sql`select * from ranked_ticket_entries where entry_id=${lobbyId} and refunded_at is not null`).toHaveLength(2);
   });
   it('requires all test gates', () => {
     expect(premiumEnabled()).toBe(true);

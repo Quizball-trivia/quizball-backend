@@ -1,6 +1,6 @@
 import { checkoutConfigured, verifyStripeAccount } from './stripe-mode.js';
 import { chargeEntry, refundEntry, TicketShortage } from './ranked-entry.js';
-import { membership, premiumEnabled } from './premium.js';
+import { membership } from './premium.js';
 import { z } from 'zod';
 import type Stripe from 'stripe';
 import { sql, type TransactionSql } from '../../db/index.js';
@@ -1172,7 +1172,9 @@ export const storeService = {
   async consumeRankedTickets(
     userIds: string[], lobbyId?: string
   ): Promise<{ wallets: Record<string, StoreWalletResponse>; charged?: string[] } | null> {
-    if (!isTicketsOff() && premiumEnabled() && lobbyId) {
+    // Every ranked lobby records both debits and exemptions, even before Premium launches.
+    // A later refund must use this receipt regardless of flag or credential changes.
+    if (!isTicketsOff() && lobbyId) {
       try {
         const charged = await sql.begin(tx => chargeEntry(tx, 'kickoff', lobbyId, userIds));
         return { wallets: {}, charged };
@@ -1247,7 +1249,7 @@ export const storeService = {
   async refundRankedTickets(
     userIds: string[], receipt?: { matchId: string } | { lobbyId: string; restartDraft?: boolean }
   ): Promise<{ wallets: Record<string, StoreWalletResponse> }> {
-    if (premiumEnabled() && receipt) {
+    if (receipt) {
       const key = 'lobbyId' in receipt ? receipt.lobbyId :
         (await sql`SELECT lobby_id FROM matches WHERE id=${receipt.matchId}`)[0]?.lobby_id;
       if (key) {

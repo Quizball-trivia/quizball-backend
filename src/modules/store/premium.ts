@@ -13,17 +13,26 @@ export function premiumEnabled() {
   if (config.NODE_ENV === 'local') {
     return localDatabase() && config.PREMIUM_TEST_ENABLED && stripeMode() === 'test';
   }
-  if (!checkoutConfigured()) return false;
   if (config.NODE_ENV === 'prod') return config.PREMIUM_LIVE_ENABLED && stripeMode() === 'live';
-  return config.NODE_ENV === 'staging' && config.PREMIUM_TEST_ENABLED && stripeMode() === 'test' &&
-    config.PREMIUM_TEST_RETURN_ORIGIN === 'https://staging.quizball.io';
+  return config.NODE_ENV === 'staging' && config.PREMIUM_TEST_ENABLED && stripeMode() === 'test';
 }
 
 // Only fixed identifiers can enter SQL. Never fall back to test records in production.
 export const subscriptionTable = () =>
   config.NODE_ENV === 'prod' ? 'premium_subscriptions' : 'premium_test_subscriptions';
 
-export const premiumSalesOn = () => config.NODE_ENV === 'local' || config.REAL_MONEY_ENABLED;
+// Live subscribers keep their paid term and can cancel even when enrollment is disabled.
+export const premiumRecordsEnabled = () => config.NODE_ENV === 'prod' || premiumEnabled();
+
+export function premiumSalesOn() {
+  if (!premiumEnabled()) return false;
+  if (config.NODE_ENV === 'local') {
+    const origin = config.PREMIUM_TEST_RETURN_ORIGIN;
+    return URL.canParse(origin) && ['localhost', '127.0.0.1'].includes(new URL(origin).hostname);
+  }
+  if (config.NODE_ENV === 'staging' && config.PREMIUM_TEST_RETURN_ORIGIN !== 'https://staging.quizball.io') return false;
+  return config.REAL_MONEY_ENABLED && checkoutConfigured();
+}
 
 export type Membership = {
   mode?: 'test' | 'live';
@@ -39,7 +48,7 @@ export async function membership(
   userId: string,
   q: TransactionSql | typeof sql = sql
 ): Promise<Membership | undefined> {
-  if (!premiumEnabled()) return undefined;
+  if (!premiumRecordsEnabled()) return undefined;
   const [row] = await q.unsafe<Omit<Membership, 'mode' | 'checkoutEnabled'>[]>(
     `
     SELECT state='active' AND paid_until > now() AS active, plan, state,
@@ -47,9 +56,11 @@ export async function membership(
     FROM ${subscriptionTable()} WHERE user_id=$1`,
     [userId]
   );
+  const checkoutEnabled = premiumSalesOn();
+  if (!row && !checkoutEnabled) return undefined;
   return {
     mode: config.NODE_ENV === 'prod' ? 'live' : 'test',
-    checkoutEnabled: premiumSalesOn(),
+    checkoutEnabled,
     ...(row ?? { active: false, state: 'none', plan: null, paidUntil: null, cancelAtEnd: false }),
   };
 }

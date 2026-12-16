@@ -297,7 +297,7 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     expect(result.cancelledNoContest).toBe(true);
     expect(applyEarlyForfeitRpPenaltyMock).not.toHaveBeenCalled();
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID], { matchId: MATCH_ID });
   });
 
   it('penalizes the forfeiter on the 4th early-forfeit: deducts RP, skips ticket refund', async () => {
@@ -318,7 +318,7 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     );
     // Forfeiter excluded from refund — only the opponent gets their ticket back.
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([OPPONENT_ID]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([OPPONENT_ID], { matchId: MATCH_ID });
   });
 
   it('still refunds both players when the penalty returns null (no ranked profile)', async () => {
@@ -340,7 +340,7 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
       100
     );
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID], { matchId: MATCH_ID });
   });
 
   it('still refunds both players when the penalty call throws', async () => {
@@ -361,7 +361,7 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
       100
     );
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID], { matchId: MATCH_ID });
   });
 
   it('falls back to non-penalized refund if the counter bump throws', async () => {
@@ -378,7 +378,7 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     expect(applyEarlyForfeitRpPenaltyMock).not.toHaveBeenCalled();
     // Both players refunded as a safe fallback.
     expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([FORFEITER_ID, OPPONENT_ID], { matchId: MATCH_ID });
   });
 
 });

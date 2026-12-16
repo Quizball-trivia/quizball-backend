@@ -230,7 +230,7 @@ describe('resolveOrphanPossessionMatchTerminal — same guard on the stale/orpha
 
     expect(finalizeForfeitMock).not.toHaveBeenCalled();
     expect(abandonWithLockMock).toHaveBeenCalledWith('m1');
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN]);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN], { matchId: 'm1' });
     expect(result.outcome).toBe('abandoned');
   });
 });

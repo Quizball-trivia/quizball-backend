@@ -9,7 +9,7 @@ import { sql } from '../../db/index.js';
 import { authMiddleware } from '../../http/middleware/auth.js';
 import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
-import { membership, plans, premiumEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
+import { membership, plans, premiumRecordsEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
 import { stripe } from './stripe.js';
 
 type Account = {
@@ -22,7 +22,7 @@ type Account = {
   revision: string;
 };
 function billingClient() {
-  if (!stripe || !premiumEnabled()) throw new NotFoundError();
+  if (!stripe || !premiumRecordsEnabled()) throw new NotFoundError();
   return stripe;
 }
 const live = () => config.NODE_ENV === 'prod';
@@ -96,7 +96,6 @@ export async function startPremium(id: string, plan: Plan) {
   if (!premiumSalesOn()) throw new NotFoundError();
   await verifyStripeAccount(client);
   const origin = new URL(live() ? config.STRIPE_SUCCESS_URL! : config.PREMIUM_TEST_RETURN_ORIGIN);
-  if (config.NODE_ENV === 'local' && !['localhost', '127.0.0.1'].includes(origin.hostname)) throw new ConflictError('Local checkout only');
   let current = await account(id);
   if (current?.state === 'pending' && !current.checkout_id && current.plan !== plan) {
     // Recover an interrupted response using the original idempotency key before switching plans.
@@ -170,14 +169,24 @@ export async function setRenewal(id: string, renew: boolean) {
   const client = billingClient();
   const row = await account(id);
   if (!row?.subscription_id) throw new NotFoundError();
-  await verifyStripeAccount(client);
+  if (renew) {
+    await verifyStripeAccount(client);
+  } else {
+    // Cancellation must work without checkout configuration. Bind the Stripe object to the
+    // authenticated buyer's stored subscription and random checkout attempt before changing it.
+    const sub = await client.subscriptions.retrieve(row.subscription_id);
+    if (sub.id !== row.subscription_id || sub.livemode !== live() ||
+        sub.metadata.product !== marker() || sub.metadata.attempt !== row.attempt) {
+      throw new ConflictError('Unexpected subscription');
+    }
+  }
   await client.subscriptions.update(row.subscription_id, { cancel_at_period_end: !renew });
   return syncPremium(id);
 }
 
 // Consume only our own sessions. A subscription must never enter one-time fulfilment.
 export async function premiumEvent(event: Stripe.Event) {
-  if (event.livemode !== live() || !premiumEnabled()) return false;
+  if (event.livemode !== live() || !premiumRecordsEnabled()) return false;
   const object = event.data.object;
   if (object.object === 'checkout.session' || object.object === 'subscription') {
     if (object.metadata?.product !== marker()) return false;
@@ -200,7 +209,7 @@ export async function premiumEvent(event: Stripe.Event) {
 // Local Stripe webhooks need a forwarding tunnel. Also reconcile in small batches without blocking the queue.
 let reconcileTimer: NodeJS.Timeout | undefined;
 export function startPremiumReconciliation() {
-  if (!premiumEnabled() || reconcileTimer) return;
+  if (!stripe || !premiumRecordsEnabled() || reconcileTimer) return;
   let busy = false;
   reconcileTimer = setInterval(async () => {
     if (busy) return;

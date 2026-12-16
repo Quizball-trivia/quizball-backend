@@ -67,7 +67,7 @@ describe('abandonPossessionTerminalMatch — no-contest ticket refund', () => {
     const ok = await abandonPossessionTerminalMatch(createIo(), match, roster, 'disconnect_grace_expired');
 
     expect(ok).toBe(true);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2']);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1', 'u2'], { matchId: 'm1' });
   });
 
   it('excludes the AI opponent from the refund (only the human is refunded)', async () => {
@@ -83,7 +83,7 @@ describe('abandonPossessionTerminalMatch — no-contest ticket refund', () => {
 
     await abandonPossessionTerminalMatch(createIo(), match, roster, 'reconnect_limit');
 
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1']);
+    expect(refundRankedTicketsMock).toHaveBeenCalledWith(['u1'], { matchId: 'm1' });
   });
 
   it('does NOT refund for a friendly (non-ranked) abandon', async () => {

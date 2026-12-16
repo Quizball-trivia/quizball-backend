@@ -45,6 +45,7 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
       }
 
       if (event.livemode !== (config.NODE_ENV === 'prod')) {
+        logger.warn({ eventId: event.id, eventType: event.type, livemode: event.livemode }, 'Rejected Stripe webhook for another mode');
         res.status(400).send('Unexpected Stripe mode');
         return;
       }

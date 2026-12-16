@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import request from 'supertest';
 import express from 'express';
 import type Stripe from 'stripe';
+import { logger } from '../../src/core/logger.js';
 import { createStoreWebhookRouter } from '../../src/modules/store/store.webhook.js';
 import { storeService } from '../../src/modules/store/store.service.js';
 import '../setup.js';
@@ -44,10 +45,16 @@ describe('Store Webhook', () => {
   });
 
   it('rejects signed live events in a test environment before fulfillment', async () => {
-    const client = { webhooks: { constructEvent: () => ({ livemode: true, type: 'checkout.session.completed' }) } };
+    const warn = vi.spyOn(logger, 'warn');
+    const client = { webhooks: { constructEvent: () => ({ id: 'evt_mode', livemode: true, type: 'checkout.session.completed' }) } };
     await request(createTestApp(client as unknown as Stripe))
       .post('/api/v1/store/webhook').set('stripe-signature', 'signed').send({}).expect(400);
     expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      { eventId: 'evt_mode', eventType: 'checkout.session.completed', livemode: true },
+      'Rejected Stripe webhook for another mode'
+    );
+    warn.mockRestore();
   });
 
   it('returns 400 when signature is missing', async () => {

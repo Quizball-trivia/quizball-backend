@@ -1,4 +1,5 @@
 import 'express-async-errors';
+import { checkoutConfigured } from './modules/store/stripe-mode.js';
 import { startPremiumReconciliation } from './modules/store/premium-billing.js';
 import express, { Express } from 'express';
 import helmet from 'helmet';
@@ -34,6 +35,9 @@ export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
  */
 export function createApp(): Express {
   const app = express();
+  if (config.REAL_MONEY_ENABLED && !checkoutConfigured()) {
+    logger.warn('Stripe checkout settings are incomplete or incompatible with this environment. New sales are disabled.');
+  }
   startPremiumReconciliation();
 
   // Trust exactly the ingress hop in front of the app. `true` trusts arbitrary
@@ -133,7 +137,8 @@ export function createApp(): Express {
   app.use(analyticsMiddleware);
 
   // Stripe webhook must be registered before /api/v1 rate limiter and body parsers.
-  if (storeStripe && config.STRIPE_WEBHOOK_SECRET) {
+  if (storeStripe && config.STRIPE_WEBHOOK_SECRET &&
+      (config.NODE_ENV === 'local' || config.STRIPE_WEBHOOK_SECRET.startsWith('whsec_'))) {
     app.use(createStoreWebhookRouter(storeStripe));
   }
 

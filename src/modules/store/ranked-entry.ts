@@ -1,7 +1,7 @@
 import { config } from '../../core/config.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { getRedisClient } from '../../realtime/redis.js';
-import { premiumEnabled, subscriptionTable } from './premium.js';
+import { premiumRecordsEnabled, subscriptionTable } from './premium.js';
 
 type Game = 'auction' | 'grid' | 'kickoff';
 export const sharedRankedTickets = () => config.SEASON3_PLAY_ENABLED && !config.SEASON3_TICKETS_OFF;
@@ -18,7 +18,7 @@ async function balances(q: TransactionSql | typeof sql, userIds: string[], lock:
   return q.unsafe<Array<{ id: string; tickets: number; premium: boolean }>>(
     `
     SELECT u.id, u.tickets, ${
-      premiumEnabled()
+      premiumRecordsEnabled()
         ? `EXISTS (SELECT 1 FROM ${subscriptionTable()} s
       WHERE s.user_id=u.id AND s.state='active' AND s.paid_until > now())`
         : 'false'

@@ -8,6 +8,8 @@ Use calcio, calciatore, portiere, difensore, centrocampista, attaccante, rete/go
 // The unknown opponent is the object of "did X beat", but a reader can
 // interpret "Quale squadra batté X?" as asking who beat X. Keep "Who beat X?" intact.
 const opponentQuestion = /^(?:which|what) (?:national team|team|club|country|nation|side|opponent) did .+? (?:beat|defeat|knock out|eliminate)\b/i;
+const otherOpponentQuestion = /^(?:who[m]?|(?:which|what) (?:[a-z-]+ ){0,3}(?:team|club|country|nation|side|opponent)) did .+? (?:beat|defeat|knock out|eliminate)\b/i;
+const unclearObject = /^(?:chi|quale (?:squadra|club|nazionale|paese|avversari[oa])(?: [\p{L}-]+){0,2}) (?:batt[èé]|sconfisse|ha battuto|ha sconfitto|ha eliminato|eliminò) /iu;
 const ambiguousWinner = /^Quale (squadra|club|nazionale|paese|avversari[oa]) (batté|battè|sconfisse|ha battuto|ha sconfitto|ha eliminato|eliminò) /iu;
 
 function clarifyOpponent(en: string, it: string): string {
@@ -21,7 +23,7 @@ function clarifyOpponent(en: string, it: string): string {
 /** Mechanical checks for the cache and its users. Keep equivalent natural football notation, e.g. "ottavi" for "round of 16". */
 export function italianTextProblem(en: string, it: string): string | null {
   if (typeof it !== 'string' || !it.trim()) return 'empty';
-  if (opponentQuestion.test(en) && ambiguousWinner.test(it)) return 'ambiguous winner';
+  if (otherOpponentQuestion.test(en) && unclearObject.test(it)) return 'ambiguous winner';
   if (it.trim().length > en.length * 3 + 40) return 'length';
   const tokens = (s: string) => (s.match(/\{[^{}]+\}|<\/?[a-zA-Z][^>]*>|%\d*\$?[sdif]|[€£$]/g) ?? []).sort().join('|');
   const currency = (s: string) => s.replace(/(\d[\d.,]*)(?:(?: milion[ei]| miliard[oi]) di)? (sterline|euro|dollari)\b/gi, (_, amount, unit: string) =>
@@ -31,6 +33,12 @@ export function italianTextProblem(en: string, it: string): string | null {
   if (tokens(englishMoney) !== tokens(currency(it))) return 'placeholders or currency';
   if (/[\p{Script=Greek}\p{Script=Georgian}\p{Script=Cyrillic}]/u.test(it) && !/[\p{Script=Greek}\p{Script=Georgian}\p{Script=Cyrillic}]/u.test(en)) return 'script';
   if (en === it && /\b(?:who|whose|which|what|where|when|how|won|scored|played|the first|his club|this team|I was|I am|was born|national team|starting lineup|world cup)\b/i.test(en)) return 'English copied';
+  // In knockout tie headings the leg number becomes andata or ritorno.
+  // Require the matching direction before comparing the remaining digits.
+  const leg = en.match(/\b(1st|2nd) leg$/i)?.[1].toLowerCase();
+  const direction = leg === '1st' ? /\bandata\b/i : /\britorno\b/i;
+  const opposite = leg === '1st' ? /\britorno\b/i : /\bandata\b/i;
+  if (leg && (!direction.test(it) || opposite.test(it))) return 'leg';
   const scores = (s: string) => (s.match(/(?<!\d)\d{1,2}\s*[-–:]\s*\d{1,2}(?!\d)/g) ?? []).map((v) => v.replace(/\s/g,'').replace(/[–:]/g,'-')).sort().join('|');
   if (scores(en) !== scores(it)) return 'score or season';
   const decades = ['zero', 'dieci', 'venti', 'trenta', 'quaranta', 'cinquanta', 'sessanta', 'settanta', 'ottanta', 'novanta'];
@@ -50,7 +58,8 @@ export function italianTextProblem(en: string, it: string): string | null {
     .match(/\d+/g) ?? []).sort().join('|');
   if (/\b(?:round[- ]of[- ]|last[- ])16\b/i.test(en) && !/\b(?:ottavi|16)\b/i.test(it)) return 'round';
   if (/\b(?:round[- ]of[- ]|last[- ])32\b/i.test(en) && !/\b(?:sedicesimi|32)\b/i.test(it)) return 'round';
-  if (numbers(en) !== numbers(it)) return 'numbers';
+  const source = leg ? en.replace(/\b(?:1st|2nd) leg$/i, '') : en;
+  if (numbers(source) !== numbers(it)) return 'numbers';
   return null;
 }
 

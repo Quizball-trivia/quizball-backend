@@ -56,3 +56,16 @@ test('different choices cannot collapse to the same Italian answer', () => {
   assert.deepEqual(italianChoiceCollisions({ matchups: [{ left_name: first }, { right_name: second }] }, cache), []);
   assert.deepEqual(italianChoiceCollisions({ options: [{ text: first }, { text: first }] }, cache), []);
 });
+
+test('distinguishes first and second legs without losing season or round digits', () => {
+  const a = 'Europa League 2022/23 Semi-Finals 1st Leg';
+  const b = a.replace('1st', '2nd');
+  const first = 'Europa League 2022/23, semifinali, andata';
+  const second = 'Ritorno delle semifinali di Europa League 2022/23';
+  assert.equal(italianTextProblem(a, first), null);
+  assert.equal(italianTextProblem(b, second), null);
+  assert.equal(italianTextProblem(a, second), 'leg');
+  assert.equal(italianTextProblem(b, first), 'leg');
+  assert.equal(italianTextProblem(a, first + ' e ritorno'), 'leg');
+  assert.equal(italianTextProblem(a, first.replace('2022', '2021')), 'numbers');
+});

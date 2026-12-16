@@ -39,7 +39,7 @@ async function allowedPairs(key: string): Promise<Set<string>> {
 /**
  * Names that start with what was typed, best known first, from the whole release of that kind: the same answer whatever
  * any list holds. Unknown pairs get an empty list (never an error that would say which releases exist); a release that
- * cannot be loaded right now is a 503, never an empty answer someone would cache. A pt/de `locale` labels clubs and
+ * cannot be loaded right now is a 503, never an empty answer someone would cache. A display-name `locale` labels clubs and
  * nations with the names that language is shown (which names are found does not depend on it).
  */
 export async function suggest(kind: string, release: string, query: string, locale?: string): Promise<Suggestion[]> {

@@ -11,12 +11,13 @@ describe('pistas day content', () => {
     const stored = row();
     (stored.rounds[0].clues[0] as unknown as Record<string, unknown>).source = 'question 123';
     (stored.rounds[0].clues[0].text as unknown as Record<string, unknown>).it = 'indizio';
+    (stored.rounds[0].clues[0].text as unknown as Record<string, unknown>).xx = 'unsupported';
     const day = indexDay(stored)!;
     expect(day).toMatchObject({ day: '2026-09-27', number: 1, contentVersion: stored.contentVersion });
-    expect(day.rounds[0].clues[0]).toEqual({ kind: 'confed', icon: 'confed:uefa', text: { es: 'pista 0.0', en: 'clue 0.0', ka: 'მინიშნება 0.0', tr: 'ipucu 0.0' } });
+    expect(day.rounds[0].clues[0]).toEqual({ kind: 'confed', icon: 'confed:uefa', text: { es: 'pista 0.0', en: 'clue 0.0', ka: 'მინიშნება 0.0', tr: 'ipucu 0.0', it: 'indizio' } });
     expect(day.rounds[0].display).toEqual({ es: 'Número 0', en: 'Numero 0', ka: 'ნომერი 0', tr: 'Numara 0' });
     expect([...day.rounds[0].accepted]).toEqual(['numero 0', 'ნომერი 0', 'numara 0', 'n 0']);
-    expect(JSON.stringify(day.rounds[0].clues)).not.toMatch(/source|indizio/);
+    expect(JSON.stringify(day.rounds[0].clues)).not.toMatch(/source|unsupported/);
   });
 
   it('refuses a malformed row instead of serving it', () => {

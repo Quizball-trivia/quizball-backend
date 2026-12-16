@@ -9,12 +9,14 @@
  * Each distinct English text is translated once; the cache is shared with translate-missing-locales.ts.
  *
  * Usage:
- *   npx tsx scripts/translate-game-content.ts count  [--locale=ru|pt|de|fr|es|tr|ka] [--effort=high] [--tables=pistas_days,…] [--games=zone_match] [--env-file=.env]
+ *   npx tsx scripts/translate-game-content.ts count  [--locale=ru|pt|de|fr|es|tr|ka|el|it] [--effort=high] [--tables=pistas_days,…] [--games=zone_match] [--env-file=.env]
  *   npx tsx scripts/translate-game-content.ts sample [--tables=…] [--limit=20]          # live model call, no writes
  *   npx tsx scripts/translate-game-content.ts cache  [--tables=…] [--batch=100] [--concurrency=4]  # translate + validate as apply would, no writes
+ *   npx tsx scripts/translate-game-content.ts apply --locale=it --dry-run [--issues-file=private.json] # check cache without model calls or writes
  *   npx tsx scripts/translate-game-content.ts apply  [--tables=…] [--batch=100] [--concurrency=4]
  *   npx tsx scripts/translate-game-content.ts verify [--tables=…]                        # full content validation of the stored rows, no writes
  */
+import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -61,7 +63,11 @@ for (const [name, value] of Object.entries({ batch: BATCH, concurrency: CONCURRE
 }
 const MODEL = 'gpt-6-luna';
 const LOCALE = opt('locale', 'ru');
-if (!['ru', 'pt', 'de', 'fr', 'es', 'tr', 'ka', 'el'].includes(LOCALE)) { console.error('ABORT: --locale must be ru, pt, de, fr, es, tr, ka or el'); process.exit(1); }
+if (!['ru', 'pt', 'de', 'fr', 'es', 'tr', 'ka', 'el', 'it'].includes(LOCALE)) { console.error('ABORT: --locale must be ru, pt, de, fr, es, tr, ka, el or it'); process.exit(1); }
+const DRY_RUN = process.argv.includes('--dry-run');
+if (DRY_RUN && (mode !== 'apply' || LOCALE !== 'it' || process.argv.includes('--write'))) {
+  throw new Error('--dry-run requires apply --locale=it without --write');
+}
 const EFFORT = opt('effort', 'high');
 if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.error('ABORT: --effort must be low, medium, high or xhigh'); process.exit(1); }
 
@@ -75,7 +81,7 @@ const PRODUCTION_TABLES = ['codenames_days', 'goal_choreographies', 'buscaminas_
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
-  if (mode === 'apply' && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use cache --production for a dry run)'); process.exit(1); }
+  if (mode === 'apply' && !DRY_RUN && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use cache --production for a dry run)'); process.exit(1); }
 } else requireStagingTarget(dbUrl);
 const sql = postgres(dbUrl, { ...POOLER_SAFE, ssl: 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
@@ -131,11 +137,12 @@ const TABLES: TableSpec[] = [
   { table: 'conexiones_days', key: ['day'], columns: ['board'], extra: DAY, validate: (r) => indexConexionesDay({ ...dayRow(r), board: r.board }) !== null, notText: (_, value) => conexionesTileNames(value) },
   { table: 'darts501_days', key: ['day'], columns: ['category'], extra: DAY, validate: (r) => d501CategorySchema.safeParse(r.category).success },
   { table: 'duel_pool', key: ['game', 'item_id'], columns: ['payload'], validate: duelValid, pistasAnswers: (r) => r.game === 'pistas' },
-  { table: 'room_pool', key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
+  // Tenable's localized list text is keyed by the immutable English source hash in tenable_list_text.
+  { table: 'room_pool', where: LOCALE === 'it' ? "game <> 'tenable'" : undefined, key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
   { table: 'store_products', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'categories', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'goal_choreographies', key: ['id'], columns: ['title', 'options', 'fun_fact', 'bonus'], where: "status = 'published'", validate: () => true },
-  { table: 'pass_chain_players', key: ['id'], columns: ['name', 'clubs', 'managers'], extra: ['aliases', 'normalized_aliases'], validate: () => true, passChainAliases: true, frenchVerbatim: ['name'] },
+  { table: 'pass_chain_players', key: ['id'], columns: ['name', 'clubs', 'managers'], extra: ['aliases', 'normalized_aliases'], validate: () => true, passChainAliases: LOCALE !== 'it', frenchVerbatim: ['name'] },
 ];
 /** Pool tables only: limit to these games (a pool also holds games with no validator here, which are never written). */
 const GAMES = opt('games', '').split(',').filter(Boolean);
@@ -148,7 +155,7 @@ type Node = Record<string, unknown>;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 /** A translatable node: English plus at least one of the other content locales. */
 const isTextNode = (v: unknown): v is Node => !!v && typeof v === 'object' && !Array.isArray(v)
-  && isText((v as Node).en) && (isText((v as Node).es) || isText((v as Node).tr) || isText((v as Node).ka));
+  && isText((v as Node).en) && (LOCALE === 'it' || isText((v as Node).es) || isText((v as Node).tr) || isText((v as Node).ka));
 function nodes(v: unknown, out: Node[] = []): Node[] {
   if (isTextNode(v)) out.push(v);
   else if (Array.isArray(v)) v.forEach((x) => nodes(x, out));
@@ -159,8 +166,8 @@ function textNodes(spec: TableSpec, row: Row, value: unknown): Node[] {
   const skip = spec.notText?.(row, value);
   return skip ? nodes(value).filter((n) => !skip.has(n)) : nodes(value);
 }
-/** Translated in French only by the model: a verbatim column is filled with its English. */
-const modelColumns = (spec: TableSpec) => spec.columns.filter((c) => !((LOCALE === 'fr' || LOCALE === 'el') && spec.frenchVerbatim?.includes(c)));
+/** Never translate a verbatim field as a country or club name, even when it has the same English text. */
+const modelColumns = (spec: TableSpec) => spec.columns.filter((c) => !((LOCALE === 'it' || LOCALE === 'fr' || LOCALE === 'el') && spec.frenchVerbatim?.includes(c)));
 
 const SYSTEM_PT = `You translate football (soccer) game content from English to Brazilian Portuguese (pt-BR) for Brazilian fans: daily-game clues, answer names, categories, club labels, goal cards, quiz prompts and store item names. Rules: keep player, coach and stadium names exactly as written; write countries and national teams in Portuguese (Germany → Alemanha, England → Inglaterra, Netherlands → Holanda, Spain → Espanha); write competitions and awards the way Brazilian media do (World Cup → Copa do Mundo, Euro → Eurocopa, Champions League, Premier League, La Liga, Serie A, Bundesliga stay, Ballon d'Or → Bola de Ouro); keep club names as written except the forms Brazilian media always use (Bayern Munich → Bayern de Munique, Inter Milan → Inter de Milão, AC Milan → Milan, Atlético Madrid → Atlético de Madrid, Red Star Belgrade → Estrela Vermelha, Slavia Prague → Slavia Praga); a value that is only a name stays only a name (no quotes, no extra words); use Brazilian football terms, never European Portuguese (goleiro, zagueiro, lateral, volante, meia, atacante, técnico, time, artilheiro, gol, pênalti); keep every fact exactly as stated; first-person clues ("I'm a forward.") stay first-person; never add the answer or any name that is not in the English; amounts in Brazilian number format (€250,000 → €250.000, 1.5 → 1,5) but years, seasons and scores as written; neutral written register, address the player as você; keep each translation about as short as the English and never longer than 60 characters for a name or label and 200 for a sentence; no explanations. Return ONLY a JSON object mapping each input key to its translation.`;
 
@@ -174,10 +181,10 @@ const SYSTEM_FR = `You translate football (soccer) game content from English to 
 // Greek: people's names in Greek letters belong to the shared entity-name pass (one spelling per player across games), so
 // verbatim name columns are left empty here and read English until then.
 const SYSTEM_EL = `You translate football (soccer) game content from English to Greek for football fans in Greece and Cyprus: daily-game clues, answer names, categories, club labels, goal cards, quiz prompts and store item names. Rules: modern standard Greek, monotonic accents, informal εσύ. Write player, coach and person names in Greek letters the way Greek sports media (Gazzetta, SDNA, Sport24) do (Messi → Μέσι, Haaland → Χάαλαντ, Mbappé → Εμπαπέ); clubs in Greek letters as Greek media write them (Real Madrid → Ρεάλ Μαδρίτης, Barcelona → Μπαρτσελόνα, Bayern Munich → Μπάγερν Μονάχου, Manchester United → Μάντσεστερ Γιουνάιτεντ, Olympiacos → Ολυμπιακός, PAOK → ΠΑΟΚ, AEK Athens → ΑΕΚ); countries and national teams in Greek (Germany → Γερμανία, England → Αγγλία, Netherlands → Ολλανδία, USA → ΗΠΑ). Competitions as Greek media write them: Champions League, Europa League, Conference League, Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Super League, FA Cup, Copa América and Euro stay in Latin letters; World Cup → Μουντιάλ; Ballon d'Or → Χρυσή Μπάλα. Abbreviations like UEFA, FIFA, PSG, VAR stay Latin. A value that is only a name stays only a name (no quotes, no extra words). Greek typography: a question ends with ";", quotes « », decimal comma; words in all capitals carry no accent marks. Never use betting words (στοίχημα, απόδοση, ποντάρισμα); coins are νομίσματα. Never longer than 60 characters for a name or label and 200 for a sentence. ${OUTPUT_RULES}`;
-const SYSTEMS: Record<string, string> = { ru: SYSTEM_RU, pt: SYSTEM_PT, de: SYSTEM_DE, fr: SYSTEM_FR, tr: SYSTEM_TR, es: SYSTEM_ES, ka: SYSTEM_KA, el: SYSTEM_EL };
+const SYSTEMS: Record<string, string> = { ru: SYSTEM_RU, pt: SYSTEM_PT, de: SYSTEM_DE, fr: SYSTEM_FR, tr: SYSTEM_TR, es: SYSTEM_ES, ka: SYSTEM_KA, el: SYSTEM_EL, it: ITALIAN_CONTENT_RULES };
 const SYSTEM = SYSTEMS[LOCALE];
 /** A bare name comes back without the quotes a model sometimes puts around it: «…» for Russian and French, „…“ for German. */
-const unquote = (t: string) => (LOCALE === 'ru' || LOCALE === 'fr' || LOCALE === 'el' ? t.replace(/^«\s*([^«»]+?)\s*»$/, '$1') : LOCALE === 'de' ? t.replace(/^„([^„“]+)“$/, '$1') : t);
+const unquote = (t: string) => (LOCALE === 'ru' || LOCALE === 'it' || LOCALE === 'fr' || LOCALE === 'el' ? t.replace(/^«\s*([^«»]+?)\s*»$/, '$1') : LOCALE === 'de' ? t.replace(/^„([^„“]+)“$/, '$1') : t);
 
 class OutOfBudget extends Error {}
 
@@ -225,7 +232,7 @@ async function translateBatch(texts: string[]): Promise<Map<string, string>> {
 // Russian shares its cache with translate-missing-locales.ts; every other locale's game content keeps its own (a different prompt).
 const cacheFile = LOCALE === 'ru' ? `scripts/.snapshots/translation-cache-ru-${MODEL}.json` : `scripts/.snapshots/translation-cache-${LOCALE}-v1-game-${MODEL}.json`;
 const readCache = () => new Map<string, string>(existsSync(cacheFile) ? Object.entries(JSON.parse(readFileSync(cacheFile, 'utf8')) as Record<string, string>) : []);
-const cache = readCache();
+const cache = LOCALE === 'it' ? reviewedItalian(readCache()) : readCache();
 /** Other translation scripts share the file: merge with what is on disk before writing. */
 function saveCache(): void {
   const merged = readCache();
@@ -240,6 +247,10 @@ async function main() {
   const loaded: Array<{ spec: TableSpec; rows: Row[] }> = [];
   // cache --texts-file: the English texts are read from the database once and kept in the file, so later cache runs (hours
   // of model calls) need no reads over a slow link. Such a run only fills the cache; apply always reads the tables.
+  const extractOnly = process.argv.includes('--extract-only');
+  if (extractOnly && (!opt('texts-file', '') || process.argv.includes('--write') || existsSync(opt('texts-file', '')))) {
+    throw new Error('--extract-only needs a new --texts-file and does not allow --write');
+  }
   const textsFile = opt('texts-file', '');
   if (textsFile && mode !== 'cache') { console.error('ABORT: --texts-file is for cache'); process.exit(1); }
   const fromFile: string[] | null = textsFile && existsSync(textsFile) ? JSON.parse(readFileSync(textsFile, 'utf8')) as string[] : null;
@@ -264,6 +275,8 @@ async function main() {
 
   const allNeeded = fromFile ?? [...new Set(loaded.flatMap(({ spec, rows }) => rows.flatMap((r) => modelColumns(spec).flatMap((c) => textNodes(spec, r, r[c])))).filter((n) => !isText(n[LOCALE])).map((n) => n.en as string))]
   if (textsFile && !fromFile) writeFileSync(textsFile, JSON.stringify(allNeeded));
+  if (extractOnly) { console.log(`Extracted ${allNeeded.length} texts; no model calls or database writes`); return; }
+  if (mode === 'apply' && LOCALE === 'it') assertItalianReady(allNeeded, cache);
   const need = allNeeded
     .filter((en) => !cache.has(en));
   const todo = mode === 'sample' ? need.slice(0, LIMIT) : need;
@@ -299,7 +312,10 @@ async function main() {
   if (fromFile) { console.log(`cache only (texts file): ${allNeeded.filter((en) => cache.has(en)).length}/${allNeeded.length} cached`); return; }
 
   mkdirSync('scripts/.snapshots', { recursive: true });
-  for (const { spec, rows } of loaded) {
+  // Plan every table before updating the first one. An Italian row must validate
+  // with all its translations intact, including previously populated fields.
+  const problems: { table: string; key: string; row: Row }[] = [];
+  const plans = loaded.map(({ spec, rows }) => {
     const snapshot: Row[] = []; const invalidKeys: string[] = []; let filled = 0, accepted = 0, updated = 0, skipped = 0, invalid = 0;
     const planned: Array<{ row: Row; before: Row; changed: number }> = [];
     for (const row of rows) {
@@ -310,18 +326,39 @@ async function main() {
       for (const c of spec.columns) for (const n of textNodes(spec, row, row[c])) {
         if (isText(n[LOCALE])) continue;
         if (LOCALE === 'el' && spec.frenchVerbatim?.includes(c)) continue;
-        const text = LOCALE === 'fr' && spec.frenchVerbatim?.includes(c) ? (n.en as string) : cache.get(n.en as string);
-        if (text) { n[LOCALE] = text; changed += 1; filledNow.add(n); }
+        const text = (LOCALE === 'fr' || LOCALE === 'it') && spec.frenchVerbatim?.includes(c) ? (n.en as string) : cache.get(n.en as string);
+        if (text && (LOCALE !== 'it' || !italianTextProblem(n.en as string, text))) { n[LOCALE] = text; changed += 1; filledNow.add(n); }
       }
       const pistas = spec.pistasAnswers?.(row) ? addPistasAccepted(row[spec.columns[0]]) : null;
       const added = (pistas?.added ?? 0) + (spec.passChainAliases ? addPassChainAlias(row) : 0);
+      if (LOCALE === 'it' && spec.columns.some((c) => textNodes(spec, row, row[c]).some((n) => !isText(n.it)))) {
+        problems.push({ table: spec.table, key: spec.key.map((k) => row[k]).join('/'), row });
+        continue;
+      }
       if (!changed && !added) continue;
-      if (!spec.validate(row) && !dropOverlong(row, spec, filledNow) && !(pistas && repairPistas(row, spec, pistas))) { invalid += 1; invalidKeys.push(spec.key.map((k) => row[k]).join('/')); continue; }
+      if (LOCALE === 'it' && (!spec.validate(row)
+        || italianChoiceCollisions(row.payload, cache).length
+        || italianChoiceCollisions(row, cache).length
+        || italianChoiceCollisions(row.bonus, cache).length)) {
+        problems.push({ table: spec.table, key: spec.key.map((k) => row[k]).join('/'), row });
+        continue;
+      }
+      if (LOCALE !== 'it' && !spec.validate(row) && !dropOverlong(row, spec, filledNow) && !(pistas && repairPistas(row, spec, pistas))) { invalid += 1; invalidKeys.push(spec.key.map((k) => row[k]).join('/')); continue; }
       accepted += added;
-      if (mode === 'cache') { updated += 1; filled += changed; continue; }
+      if (mode === 'cache' || DRY_RUN) { updated += 1; filled += changed; continue; }
       snapshot.push(before);
       planned.push({ row, before, changed });
     }
+    return { spec, snapshot, invalidKeys, filled, accepted, updated, skipped, invalid, planned };
+  });
+  if (problems.length) {
+    const report = opt('issues-file', '');
+    if (report) writeFileSync(report, JSON.stringify(problems), { flag: 'wx', mode: 0o600 });
+    throw new Error(`${problems.length} invalid or incomplete Italian rows including ${problems.slice(0, 8).map((p) => p.table + '/' + p.key).join(', ')}. No rows written.`);
+  }
+  for (const plan of plans) {
+    const { spec, snapshot, invalidKeys, accepted, invalid, planned } = plan;
+    let { filled, updated, skipped } = plan;
     // Written before the first update: a run that stops halfway still has every row it touched.
     const snap = `scripts/.snapshots/game-content-${LOCALE}-${spec.table}-${Date.now()}.json`;
     if (snapshot.length) writeFileSync(snap, JSON.stringify(snapshot));
@@ -338,14 +375,15 @@ async function main() {
       const setList = sets.reduce((a, b) => sql`${a}, ${b}`);
       const keyList = keyMatch.reduce((a, b) => sql`${a} AND ${b}`);
       const res = PRODUCTION
-        ? await sql.begin(async (tx) => {
+        ? await sql.begin(async (transaction) => {
+          const tx = transaction as unknown as typeof sql;
           await tx`SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '15s', true)`;
           return tx`UPDATE ${sql(spec.table)} SET ${setList} WHERE ${keyList} AND ${guard}`;
         })
         : await sql`UPDATE ${sql(spec.table)} SET ${setList} WHERE ${keyList} AND ${guard}`;
       if (res.count === 1) { updated += 1; filled += changed; } else skipped += 1;
     }
-    console.log(`${spec.table}: ${mode === 'cache' ? 'would fill' : 'filled'} ${filled} slots in ${updated} rows (pistas accepted +${accepted}, skipped as edited meanwhile: ${skipped}, left unchanged as invalid: ${invalid}${invalid ? ` (${invalidKeys.slice(0, 8).join(', ')})` : ''})${snapshot.length ? `; snapshot ${snap}` : ''}`);
+    console.log(`${spec.table}: ${mode === 'cache' || DRY_RUN ? 'would fill' : 'filled'} ${filled} slots in ${updated} rows (pistas accepted +${accepted}, skipped as edited meanwhile: ${skipped}, left unchanged as invalid: ${invalid}${invalid ? ` (${invalidKeys.slice(0, 8).join(', ')})` : ''})${snapshot.length ? `; snapshot ${snap}` : ''}`);
   }
 }
 

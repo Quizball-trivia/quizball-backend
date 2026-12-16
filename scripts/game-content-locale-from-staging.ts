@@ -144,10 +144,12 @@ const accepts = (check: () => unknown): boolean => { try { check(); return true;
 const dayRow = (r: Row) => ({ day: r.day as string, number: Number(r.number), contentVersion: Number(r.content_version) });
 const seedDay = (r: Row) => ({ day: r.day as string, number: Number(r.number) });
 const DAY = ['number', 'content_version'];
+const zone = await import('../src/modules/room/games/zone-match/zone-match.engine.js');
 const POOL: Record<string, Record<string, { safeParse: (v: unknown) => { success: boolean } }>> = {
   duel_pool: { pistas: pistasRoundSchema, ultimo: ultimoCategorySchema, buscaminas: buscaminasRoundSchema, minuto: goalSchema },
   room_pool: { aproximado: aproximadoItemSchema, shared_player: sharedPlayerItemSchema, dato_falso: dfCardSchema, codenames: codenamesCardSchema, conexiones: cxBoardSchema, darts501: d501CategorySchema },
 };
+POOL.room_pool.zone_match = { safeParse: (v) => ({ success: zone.zoneNumericItemSchema.safeParse(v).success || zone.zoneMcqPoolItemSchema.safeParse(v).success }) };
 const poolValid = (table: string) => (r: Row) => POOL[table][r.game as string]?.safeParse(r.payload).success ?? false;
 const ACCEPTED = new Set(['accepted']);
 const always = () => true;
@@ -179,7 +181,9 @@ const hashExpr = (spec: Spec, alias = '') => `md5(concat_ws('|', ${spec.columns.
 async function load(sql: postgres.Sql, spec: Spec): Promise<Row[]> {
   // Keys as text: a date column would otherwise come back as a Date, which the games' day checks refuse.
   const cols = [...spec.key.map((k) => `${k}::text AS ${k}`), ...spec.columns, ...(spec.extra ?? [])];
-  return readOnly(sql, (tx) => tx.unsafe<Row[]>(`SELECT ${cols.join(', ')}, ${hashExpr(spec)} AS h FROM ${spec.table} ORDER BY ${spec.key.join(', ')}`));
+  // Tenable titles and notes are promoted separately through tenable-locale-from-staging.
+  const where = LOCALE === 'it' && spec.table === 'room_pool' ? "WHERE game <> 'tenable'" : '';
+  return readOnly(sql, (tx) => tx.unsafe<Row[]>(`SELECT ${cols.join(', ')}, ${hashExpr(spec)} AS h FROM ${spec.table} ${where} ORDER BY ${spec.key.join(', ')}`));
 }
 
 /** Copies this locale's text into `a`'s empty slots where the node sits at the same place in `b` with the same English. Returns how many. */
@@ -329,8 +333,8 @@ async function copyTable(spec: Spec) {
 }
 
 async function main() {
-  // Turkish and French names stay as written, so Pass Chain merges slots and leaves the alias lists alone.
-  if (LOCALE === 'tr' || LOCALE === 'fr') for (const spec of specs) if (spec.table === 'pass_chain_players') Object.assign(spec, { columns: ['name', 'clubs', 'managers'], lists: undefined, slotMerge: true });
+  // Turkish, French and Italian names stay as written, so Pass Chain merges slots and leaves the alias lists alone.
+  if (LOCALE === 'tr' || LOCALE === 'fr' || LOCALE === 'it') for (const spec of specs) if (spec.table === 'pass_chain_players') Object.assign(spec, { columns: ['name', 'clubs', 'managers'], lists: undefined, slotMerge: true });
   banner(`game content · tables ${specs.map((s) => s.table).join(',')}`, LOCALE);
   for (const spec of specs) await copyTable(spec);
 }

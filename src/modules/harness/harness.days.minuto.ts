@@ -26,7 +26,7 @@ export const MINUTO_PER_DAY: Record<Difficulty, number> = { easy: 4, medium: 4, 
 const SAME_COMPETITION_MAX = 5;
 
 /** The languages a goal's names are added in by the Localizer; es, en, ka and tr come with the candidate. */
-export const ADDED_LOCALES = ['ru', 'pt', 'de', 'fr', 'el'] as const;
+export const ADDED_LOCALES = ['ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 const NAME_MAX = 80;
 type Named = 'home' | 'away' | 'scorer';
 const NAMED: readonly Named[] = ['home', 'away', 'scorer'];
@@ -168,6 +168,8 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
     const own = new Set(Object.values(named[who]).flatMap((n) => (typeof n === 'string' ? numbersIn(n) : [])));
     for (const locale of ADDED_LOCALES) {
       const raw = l[who]?.[locale];
+      // Previously queued rounds predate the Italian worker.
+      if (locale === 'it' && raw === undefined) continue;
       const text = typeof raw === 'string' ? raw.trim() : '';
       if (!text || text.length > NAME_MAX) return fail(`the ${label} has no name in ${locale}, or one too long`);
       if (nameProblem(text)) return fail(`the ${label} name in ${locale} is not a plain name (${nameProblem(text)})`);

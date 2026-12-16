@@ -18,6 +18,15 @@ const localized = (names = CLUBS, over: Record<string, unknown> = {}) => ({
 });
 
 describe('day builder: Último', () => {
+  it('keeps queued rounds from before Italian and validates new Italian values', () => {
+    const data = localized();
+    const row = data.title;
+    delete (row as Record<string, string>).it;
+    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(true);
+    (row as Record<string, string>).it = '   ';
+    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
+  });
+
   it('builds a list the way the game stores one', () => {
     const made = ultimoCategory(12, 'medium', checked(), localized());
     if (!made.ok) throw new Error(made.why);

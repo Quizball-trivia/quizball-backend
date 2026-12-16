@@ -23,6 +23,15 @@ const localized = (name = 'Arlan Moss', over: Record<string, unknown> = {}) => (
 });
 
 describe('day builder', () => {
+  it('keeps queued rounds from before Italian and validates new Italian values', () => {
+    const data = localized();
+    const row = data.display;
+    delete (row as Record<string, string>).it;
+    expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(true);
+    (row as Record<string, string>).it = '   ';
+    expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(false);
+  });
+
   it('orders what the missing days need plus spares, less what is already on its way', () => {
     // Ten days short: 3/4/3 a day and a third more for the ones the checker drops would be 39/52/39; one order
     // names at most thirty, in the same mix.

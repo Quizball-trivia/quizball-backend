@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { outreachSettingsSchema, setInvestorBodySchema, blockers } = await import('../../src/modules/harness/harness.outreach.js');
+const { decideReplyBodySchema, outreachSettingsSchema, setInvestorBodySchema, blockers } = await import('../../src/modules/harness/harness.outreach.js');
 
 const ready = {
   enabled: true, dailyNew: 15, followUpDays: 5, maxFollowUps: 2, forms: true,
@@ -40,5 +40,19 @@ describe('what stops sending', () => {
     const b = blockers({ ...ready, enabled: false, deckUrl: '', hasFacts: false, gmail: { ...ready.gmail, connected: false, error: 'token revoked' } }, false);
     expect(b).toHaveLength(5);
     expect(b.join(' ')).toMatch(/switched off.*paused.*token revoked.*deck.*numbers/s);
+  });
+});
+
+describe('deciding on a suggested reply', () => {
+  it('sends the text on the screen, or refuses; nothing else', () => {
+    expect(decideReplyBodySchema.parse({ decision: 'send', body: ' Thanks, Julien. ' })).toEqual({ decision: 'send', body: 'Thanks, Julien.' });
+    expect(decideReplyBodySchema.parse({ decision: 'refuse' })).toEqual({ decision: 'refuse' });
+    expect(decideReplyBodySchema.safeParse({ decision: 'send' }).success).toBe(false);
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: 'Hi', to: 'x@y.vc' }).success).toBe(false);
+  });
+  it('never sends a gap the agent left for the founder', () => {
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: 'Our burn is [monthly burn].' }).success).toBe(false);
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: 'Our burn is [].' }).success).toBe(false);
+    expect(decideReplyBodySchema.safeParse({ decision: 'send', body: `Our burn is [${'x'.repeat(300)}].` }).success).toBe(false);
   });
 });

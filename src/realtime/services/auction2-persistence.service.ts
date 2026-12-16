@@ -38,6 +38,8 @@ export async function persistFinishedAuction2Match(state: Auction2MatchState): P
       id: state.matchId,
       statePayload: {
         auctionVersion: 2,
+        // Queue, a friends' lobby or practice: the game page's record files a lobby match under Friends.
+        origin,
         category: summary.category,
         seats: summary.seats,
         tournament: summary.tournament,

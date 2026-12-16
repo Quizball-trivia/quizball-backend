@@ -35,11 +35,13 @@ vi.mock('../../src/http/middleware/auth.js', async (importOriginal) => {
 vi.mock('../../src/modules/play/play.service.js', () => ({
   playService: { favourites: vi.fn(), saveFavourites: vi.fn(), doneToday: vi.fn() },
 }));
+vi.mock('../../src/modules/play/play.history.service.js', () => ({ gameHistory: vi.fn() }));
 
 const { config } = await import('../../src/core/config.js');
 const { authMiddleware } = await import('../../src/http/middleware/auth.js');
 const { playRoutes } = await import('../../src/modules/play/play.routes.js');
 const { playService } = await import('../../src/modules/play/play.service.js');
+const { gameHistory } = await import('../../src/modules/play/play.history.service.js');
 
 describe('Play routes', () => {
   // A loopback listener, not request(app): see listenOnLoopback (a stray 404 in a full run came from another app).
@@ -158,5 +160,35 @@ describe('Play routes', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ day: '2026-12-04', games: ['minuto'] });
     expect(playService.doneToday).toHaveBeenCalledWith('member-1');
+  });
+
+  describe('GET /history/:game', () => {
+    it("returns the caller's record in that game, uncached", async () => {
+      const record = { game: 'minuto', supports: ['solo'], modes: ['solo'], stat: null, solo: null, online: null, friends: null, capped: [] };
+      (gameHistory as Mock).mockResolvedValue(record);
+      const response = await request(app).get('/api/v1/play/history/minuto');
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual(record);
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(gameHistory).toHaveBeenCalledWith('member-1', 'minuto');
+    });
+
+    it('refuses a malformed game before the database', async () => {
+      const response = await request(app).get('/api/v1/play/history/' + encodeURIComponent("x'; drop"));
+      expect(response.status).toBe(422);
+      expect(gameHistory).not.toHaveBeenCalled();
+    });
+
+    it('needs a member (signed in, not a guest), and is switched off with the Play page', async () => {
+      auth.user = null;
+      expect((await request(app).get('/api/v1/play/history/minuto')).status).toBe(401);
+      auth.user = { id: 'guest-1', role: 'user', is_guest: true };
+      expect((await request(app).get('/api/v1/play/history/minuto')).status).toBe(403);
+      config.SEASON3_PLAY_ENABLED = false;
+      const off = await request(app).get('/api/v1/play/history/minuto');
+      expect(off.status).toBe(404);
+      expect(off.body.code).toBe('feature_disabled');
+      expect(gameHistory).not.toHaveBeenCalled();
+    });
   });
 });

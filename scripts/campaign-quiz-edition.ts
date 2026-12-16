@@ -108,6 +108,33 @@ export function missingPageTexts(page: Source, translation: Translation | null |
   return wanted - present;
 }
 
+/** A cached Italian page may have been edited after generation. Recheck its copy and block identities before use. */
+export function cachedPageProblems(
+  rules: Pick<EditionRules, 'questionCount' | 'textProblem' | 'leads' | 'locale' | 'fixed'>,
+  page: Source & { slug: string },
+  translation: Translation,
+): string[] {
+  const issues: string[] = [];
+  for (const field of EDITION_TEXT_FIELDS) {
+    const en = page[field]?.trim();
+    const text = translation[field];
+    if (!en) {
+      if (text != null) issues.push(field);
+      continue;
+    }
+    const fixed = rules.fixed[en];
+    if (fixed ? text !== fixed : pageProblem(rules, `${page.slug}|${field}`, en, text ?? undefined)) issues.push(field);
+  }
+  const blocks = translation.about_blocks ?? [];
+  if (page.about_blocks.length !== blocks.length) issues.push('about_blocks');
+  page.about_blocks.forEach((source, i) => {
+    const block = blocks[i];
+    if (!block || block.id !== source.id || block.type !== source.type
+      || pageProblem(rules, `${page.slug}|about_blocks.${i}`, source.text, block.text)) issues.push(`about_blocks.${i}`);
+  });
+  return issues;
+}
+
 /** Whether a page may be switched on for a language: the service's own rule, as if its locale_mode were already on. */
 export function editionReady(page: Record<string, unknown>, questions: CampaignQuizQuestionRow[], locale: EditionLocale): boolean {
   return hasEdition({ ...page, locale_mode: 'en_ka' } as never, locale) && missingEditionCopy(page as never, locale).length === 0 && questionsHaveLocale(questions, locale);
@@ -257,8 +284,11 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   }
 
   const readPageSnapshot = (): PageSnapshot | null => (existsSync(PAGE_SNAPSHOT) ? JSON.parse(readFileSync(PAGE_SNAPSHOT, 'utf8')) as PageSnapshot : null);
-  const snapshotMissing = (page: PageRow, entry: PageSnapshot['pages'][string] | undefined) =>
-    missingPageTexts(page, entry && sameSource(entry.source, page) ? entry.translation : null);
+  const snapshotMissing = (page: PageRow, entry: PageSnapshot['pages'][string] | undefined) => {
+    const translation = entry && sameSource(entry.source, page) ? entry.translation : null;
+    if (locale === 'it' && translation) return cachedPageProblems(rules, page, translation).length;
+    return missingPageTexts(page, translation);
+  };
 
   // -------------------------------------------------------------------------------------------------------------------
   // Database reads

@@ -181,7 +181,9 @@ const hashExpr = (spec: Spec, alias = '') => `md5(concat_ws('|', ${spec.columns.
 async function load(sql: postgres.Sql, spec: Spec): Promise<Row[]> {
   // Keys as text: a date column would otherwise come back as a Date, which the games' day checks refuse.
   const cols = [...spec.key.map((k) => `${k}::text AS ${k}`), ...spec.columns, ...(spec.extra ?? [])];
-  return readOnly(sql, (tx) => tx.unsafe<Row[]>(`SELECT ${cols.join(', ')}, ${hashExpr(spec)} AS h FROM ${spec.table} ORDER BY ${spec.key.join(', ')}`));
+  // Tenable titles and notes are promoted separately through tenable-locale-from-staging.
+  const where = LOCALE === 'it' && spec.table === 'room_pool' ? "WHERE game <> 'tenable'" : '';
+  return readOnly(sql, (tx) => tx.unsafe<Row[]>(`SELECT ${cols.join(', ')}, ${hashExpr(spec)} AS h FROM ${spec.table} ${where} ORDER BY ${spec.key.join(', ')}`));
 }
 
 /** Copies this locale's text into `a`'s empty slots where the node sits at the same place in `b` with the same English. Returns how many. */

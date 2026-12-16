@@ -137,7 +137,8 @@ const TABLES: TableSpec[] = [
   { table: 'conexiones_days', key: ['day'], columns: ['board'], extra: DAY, validate: (r) => indexConexionesDay({ ...dayRow(r), board: r.board }) !== null, notText: (_, value) => conexionesTileNames(value) },
   { table: 'darts501_days', key: ['day'], columns: ['category'], extra: DAY, validate: (r) => d501CategorySchema.safeParse(r.category).success },
   { table: 'duel_pool', key: ['game', 'item_id'], columns: ['payload'], validate: duelValid, pistasAnswers: (r) => r.game === 'pistas' },
-  { table: 'room_pool', key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
+  // Tenable's localized list text is keyed by the immutable English source hash in tenable_list_text.
+  { table: 'room_pool', where: LOCALE === 'it' ? "game <> 'tenable'" : undefined, key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
   { table: 'store_products', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'categories', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'goal_choreographies', key: ['id'], columns: ['title', 'options', 'fun_fact', 'bonus'], where: "status = 'published'", validate: () => true },

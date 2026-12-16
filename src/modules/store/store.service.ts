@@ -26,8 +26,10 @@ import { roadForSeason } from '../season-road/road.definitions.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import {
   buildSeasonPassQuoteInTx, claimKeyOf, parseChest, type RealMoneyGrantResult, chestMetadataSchema,
-  isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, season3CoinPackMetadataSchema,
+  isAuctionPackRow, isQuotedRealMoneyRow, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow,
+  season3CoinPackMetadataSchema,
 } from './real-money.js';
+import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
 import { realMoneyRepo, type RealMoneyPurchaseRow } from './real-money.repo.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import type { CheckoutLocale } from './checkout-locales.js';
@@ -614,6 +616,8 @@ export const storeService = {
         // is touched by the cash switch. Never advertise a coin-priced ticket pack.
         if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && !isRealMoneyEnabled())) return [];
         if (row.type === 'ticket_pack' && (isTicketsOff() || row.currency.toLowerCase() === 'coins')) return [];
+        // Auction packs are sold from the Auction room and the Auction packs endpoints, never from this list.
+        if (isAuctionPackRow(row)) return [];
         if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
         if (isSeason3ItemsEnabled() && (row.type === 'cosmetic' || row.type === 'avatar')) {
           // Not for coins (earned, or inside a cash product): never listed with a price. The Earn row lists them.
@@ -639,7 +643,7 @@ export const storeService = {
       choice?: string | null;
       locale?: CheckoutLocale;
     } = {}
-  ): Promise<{ url: string; quote?: unknown; quoteHash?: string }> {
+  ): Promise<{ url: string; quote?: unknown; quoteHash?: string; sessionId?: string }> {
     if (!stripe || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
       throw new ExternalServiceError('Stripe is not configured');
     }
@@ -648,7 +652,7 @@ export const storeService = {
     if (!product || !product.is_active) {
       throw new NotFoundError('Store product not found');
     }
-    if (realMoneyService.isSeason3RealMoneyRow(product)) {
+    if (isQuotedRealMoneyRow(product)) {
       return realMoneyService.createCheckout(options.user ?? { id: userId }, productSlug, options.quoteHash, {
         ...(options.pricing ?? { country: null }),
         choice: options.choice ?? null,
@@ -958,6 +962,7 @@ export const storeService = {
   ): Promise<void> {
     let purchaseForFailure: StorePurchaseRow | null = null;
     let duplicatePurchaseId: string | null = null;
+    let packsGrantedTo = null as string | null;
 
     try {
       await sql.begin(async (tx) => {
@@ -1017,6 +1022,7 @@ export const storeService = {
         if (realMoneyPurchase.grant_quote != null) {
           const result = await realMoneyService.grantInTx(tx, realMoneyPurchase, stripeEvent?.session ?? null, stripeEvent?.captured ?? stripeEvent?.received ?? null);
           if (result.duplicateOf || result.nothingLeft) duplicatePurchaseId = completedPurchase.id;
+          if ((result.packs?.length ?? 0) > 0) packsGrantedTo = completedPurchase.user_id;
           await storeRepo.insertTransactionLogInTx(tx, {
             eventType: 'fulfillment_succeeded',
             outcome: 'success',
@@ -1133,6 +1139,7 @@ export const storeService = {
       logger.error({ err: error, stripeCheckoutId }, 'Store fulfillment failed');
       throw error;
     }
+    if (packsGrantedTo) announceAuctionPacksChanged(packsGrantedTo);
     // After the commit, never inside it: a failed refund is retried by the reconciler.
     if (duplicatePurchaseId) {
       await realMoneyService.refundOwed(duplicatePurchaseId).catch((error: unknown) =>

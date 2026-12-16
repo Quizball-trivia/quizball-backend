@@ -1,0 +1,133 @@
+import { config } from '../../../core/config.js';
+import { sql, type TransactionSql } from '../../../db/index.js';
+import type { StoreProductRow } from '../../store/store.types.js';
+import { auctionPackMetadataSchema } from '../../store/real-money.js';
+
+/**
+ * Who may play which Auction 2.0 pack (owner 2026-12-16). With the switch off every pack is free, as before. With it
+ * on, only AUCTION_FREE_PACKS are free; any other pack is hosted only by a member holding it (an unrevoked row in
+ * auction_pack_entitlements), and is sold only while an active `auction_pack` product names it. Fails closed: a pack no
+ * product sells is locked, not free.
+ */
+
+type PacksChangedListener = (userId: string) => void;
+let packsChanged: PacksChangedListener | null = null;
+
+/** Set once at boot by the socket server: rooms hosted by someone whose packs changed re-send their state. */
+export function setAuctionPacksChangedListener(listener: PacksChangedListener | null): void {
+  packsChanged = listener;
+}
+
+/** Best effort, after the change committed. */
+export function announceAuctionPacksChanged(userId: string): void {
+  try {
+    packsChanged?.(userId);
+  } catch {
+    // A room screen that misses this refreshes on its next state change.
+  }
+}
+
+export function auctionPacksPaidOn(): boolean {
+  return config.AUCTION_PACKS_PAID && config.REAL_MONEY_ENABLED;
+}
+
+export function isFreeAuctionPack(slug: string): boolean {
+  return !auctionPacksPaidOn() || config.AUCTION_FREE_PACKS.includes(slug);
+}
+
+/** A pack's place in the shop: what it costs alone, and the product that sells it. */
+export interface AuctionPackPrice {
+  productSlug: string;
+  priceCents: number;
+}
+
+export interface AuctionPackCatalogue {
+  /** By pack slug: the single-pack product. */
+  singles: Map<string, AuctionPackPrice>;
+  /** Every pack at once, when such a product is on sale. */
+  bundle: (AuctionPackPrice & { packs: string[] }) | null;
+}
+
+/** The Auction pack products on sale now (none while the switch is off). */
+export async function auctionPackCatalogue(): Promise<AuctionPackCatalogue> {
+  const catalogue: AuctionPackCatalogue = { singles: new Map(), bundle: null };
+  if (!auctionPacksPaidOn()) return catalogue;
+  const rows = await sql<StoreProductRow[]>`
+    SELECT * FROM store_products WHERE type = 'auction_pack' AND is_active = true AND currency = 'usd' ORDER BY sort_order, slug
+  `;
+  for (const row of rows) {
+    const parsed = auctionPackMetadataSchema.safeParse(row.metadata);
+    if (!parsed.success || !Number.isSafeInteger(row.price_cents) || row.price_cents <= 0) continue;
+    if ('packSlug' in parsed.data) {
+      if (!isFreeAuctionPack(parsed.data.packSlug)) catalogue.singles.set(parsed.data.packSlug, { productSlug: row.slug, priceCents: row.price_cents });
+    } else if (!catalogue.bundle) {
+      const packs = [...new Set(parsed.data.packSlugs)].filter((slug) => !isFreeAuctionPack(slug));
+      if (packs.length > 1) catalogue.bundle = { productSlug: row.slug, priceCents: row.price_cents, packs };
+    }
+  }
+  return catalogue;
+}
+
+export const auctionPackEntitlementsRepo = {
+  /** The paid packs a member holds (an unrevoked row from any purchase). */
+  async heldBy(userId: string): Promise<Set<string>> {
+    const rows = await sql<{ pack_slug: string }[]>`
+      SELECT DISTINCT pack_slug FROM auction_pack_entitlements WHERE user_id = ${userId} AND revoked_at IS NULL
+    `;
+    return new Set(rows.map((row) => row.pack_slug));
+  },
+
+  async heldByInTx(tx: TransactionSql, userId: string): Promise<Set<string>> {
+    const rows = await tx.unsafe<{ pack_slug: string }[]>(
+      `SELECT DISTINCT pack_slug FROM auction_pack_entitlements WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+    return new Set(rows.map((row) => row.pack_slug));
+  },
+
+  /** One row per pack for this purchase; repeating a grant changes nothing. */
+  async grantInTx(tx: TransactionSql, userId: string, purchaseId: string, packs: readonly string[]): Promise<void> {
+    if (packs.length === 0) return;
+    // Slugs are [a-z0-9-] (quote schema), so a comma-joined list is unambiguous.
+    await tx.unsafe(
+      `INSERT INTO auction_pack_entitlements (user_id, pack_slug, purchase_id)
+       SELECT $1, slug, $2 FROM unnest(string_to_array($3, ',')) AS slug
+       ON CONFLICT (user_id, pack_slug, purchase_id) DO NOTHING`,
+      [userId, purchaseId, packs.join(',')]
+    );
+  },
+
+  /** A full reversal: the purchase's packs stop counting. Returns the packs revoked now. */
+  async revokePurchaseInTx(tx: TransactionSql, purchaseId: string): Promise<string[]> {
+    const rows = await tx.unsafe<{ pack_slug: string }[]>(
+      `UPDATE auction_pack_entitlements SET revoked_at = now() WHERE purchase_id = $1 AND revoked_at IS NULL RETURNING pack_slug`,
+      [purchaseId]
+    );
+    return rows.map((row) => row.pack_slug);
+  },
+
+  /** A reversal undone (refund failed, dispute won): the purchase's packs count again. Returns the packs restored. */
+  async restorePurchaseInTx(tx: TransactionSql, purchaseId: string): Promise<string[]> {
+    const rows = await tx.unsafe<{ pack_slug: string }[]>(
+      `UPDATE auction_pack_entitlements SET revoked_at = NULL WHERE purchase_id = $1 AND revoked_at IS NOT NULL RETURNING pack_slug`,
+      [purchaseId]
+    );
+    return rows.map((row) => row.pack_slug);
+  },
+};
+
+/**
+ * The packs a host may put on the table: every pack with the switch off; else the free ones plus those the host holds.
+ * A guest (or nobody) holds nothing. A failed read counts as holding nothing: the room then plays a free pack.
+ */
+export async function usableAuctionPacks(hostUserId: string | null, isGuest = false): Promise<(slug: string) => boolean> {
+  if (!auctionPacksPaidOn()) return () => true;
+  const held = hostUserId && !isGuest ? await auctionPackEntitlementsRepo.heldBy(hostUserId).catch(() => new Set<string>()) : new Set<string>();
+  return (slug) => isFreeAuctionPack(slug) || held.has(slug);
+}
+
+/** The paid packs a host holds, for the room's screen (empty with the switch off: nothing is locked then). */
+export async function hostUnlockedAuctionPacks(hostUserId: string | null, isGuest = false): Promise<string[]> {
+  if (!auctionPacksPaidOn() || !hostUserId || isGuest) return [];
+  return [...(await auctionPackEntitlementsRepo.heldBy(hostUserId).catch(() => new Set<string>()))].sort();
+}

@@ -1,0 +1,45 @@
+import { z } from 'zod';
+import { logger } from '../../core/logger.js';
+import { auctionPacksPaidOn, hostUnlockedAuctionPacks, isFreeAuctionPack, setAuctionPacksChangedListener } from '../../modules/auction/v2/auction2.pack-access.js';
+import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
+import { emitLobbyState } from '../lobby-utils.js';
+import type { QuizballServer, QuizballSocket } from '../socket-server.js';
+import { resolveLobbyId } from './lobby-lifecycle.helpers.js';
+
+/** A buyer's own screens learn their packs changed; any waiting Auction room they host re-sends its state. */
+export function setAuctionPacksRealtimeServer(io: QuizballServer): void {
+  setAuctionPacksChangedListener((userId) => {
+    void (async () => {
+      const packs = await hostUnlockedAuctionPacks(userId);
+      io.to(`user:${userId}`).emit('auction:packs_changed', { packs });
+      const hosted = (await lobbiesRepo.listOpenLobbiesForUser(userId))
+        .filter((lobby) => lobby.host_user_id === userId && lobby.status === 'waiting' && lobby.game_mode === 'auction');
+      await Promise.all(hosted.map((lobby) => emitLobbyState(io, lobby.id)));
+    })().catch((error: unknown) => logger.warn({ err: error, userId }, 'Auction packs change not pushed'));
+  });
+}
+
+export const auctionPackAskSchema = z.object({
+  lobbyId: z.string().uuid().optional(),
+  pack: z.string().regex(/^[a-z0-9-]{1,32}$/),
+}).strict();
+
+const ASK_GAP_MS = 10_000;
+const lastAsk = new Map<string, number>();
+
+/** A member who is not the host asks the host to unlock a pack: everyone in the room sees the ask. */
+export async function askHostForAuctionPack(io: QuizballServer, socket: QuizballSocket, payload: z.infer<typeof auctionPackAskSchema>): Promise<void> {
+  const lobbyId = resolveLobbyId(socket, payload.lobbyId);
+  if (!lobbyId || !auctionPacksPaidOn() || isFreeAuctionPack(payload.pack)) return;
+  const userId = socket.data.user.id;
+  const now = Date.now();
+  if (now - (lastAsk.get(userId) ?? 0) < ASK_GAP_MS) return;
+  lastAsk.set(userId, now);
+  if (lastAsk.size > 5_000) for (const [id, at] of lastAsk) if (now - at >= ASK_GAP_MS) lastAsk.delete(id);
+
+  const lobby = await lobbiesRepo.getById(lobbyId);
+  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction' || lobby.host_user_id === userId) return;
+  const member = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((row) => row.user_id === userId);
+  if (!member) return;
+  io.to(`lobby:${lobbyId}`).emit('lobby:auction_pack_asked', { lobbyId, pack: payload.pack, userId, username: member.nickname ?? 'Player' });
+}

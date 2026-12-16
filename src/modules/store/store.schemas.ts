@@ -210,7 +210,7 @@ const realMoneyQuoteItemResponseSchema = z.object({
 
 export const realMoneyQuoteResponseSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack', 'auction_pack']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -221,12 +221,16 @@ export const realMoneyQuoteResponseSchema = z.object({
   items: z.array(realMoneyQuoteItemResponseSchema),
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
   totalCoins: z.number().int().nonnegative(),
+  /** Auction packs: the packs this purchase unlocks. */
+  packs: z.array(z.string()).optional(),
 });
 
 export const createCheckoutResponseSchema = z.object({
   url: z.string().url(),
   quote: realMoneyQuoteResponseSchema.optional(),
   quoteHash: z.string().optional(),
+  /** Quoted purchases: the Stripe session, so a page that opened checkout in a new tab can follow the payment. */
+  sessionId: z.string().optional(),
 });
 
 export const realMoneyOffersResponseSchema = z.object({
@@ -281,6 +285,8 @@ export const realMoneyPurchaseStatusResponseSchema = z.object({
     duplicateOf: z.string().uuid().optional(),
     /** Season Pass items the member already held when the payment landed (not granted twice). */
     skipped: z.array(z.string()).optional(),
+    /** Auction packs unlocked by this purchase. */
+    packs: z.array(z.string()).optional(),
   }).nullable(),
   /** A reduced-price hold that was voided (never charged), e.g. the card is from a standard-price country. */
   voided: z.object({

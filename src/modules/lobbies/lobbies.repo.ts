@@ -312,6 +312,30 @@ export const lobbiesRepo = {
     `;
   },
 
+  /**
+   * The host hands the room to another member. Same member→room lock order as Ready/options/start; refused unless the
+   * caller still hosts this waiting room and the new host is a member who is here (not inside a disconnect grace).
+   */
+  async transferHost(lobbyId: string, fromUserId: string, toUserId: string): Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'> {
+    return sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
+      const members = await tx<Array<{ user_id: string; away: boolean }>>`
+        SELECT user_id, waiting_disconnect_token IS NOT NULL AS away
+        FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY user_id FOR UPDATE
+      `;
+      const target = members.find((member) => member.user_id === toUserId);
+      if (!target) return 'not_member';
+      if (target.away) return 'away';
+      const [lobby] = await tx<Array<{ host_user_id: string; status: string }>>`
+        SELECT host_user_id, status FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
+      `;
+      if (!lobby || lobby.status !== 'waiting') return 'not_waiting';
+      if (lobby.host_user_id !== fromUserId) return 'not_host';
+      await tx`UPDATE lobbies SET host_user_id = ${toUserId}, updated_at = NOW() WHERE id = ${lobbyId}`;
+      return 'ok';
+    }) as Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'>;
+  },
+
   async deleteLobby(lobbyId: string, reason = 'empty_room'): Promise<void> {
     const rows = await sql<LobbyRow[]>`
       DELETE FROM lobbies WHERE id = ${lobbyId} RETURNING *

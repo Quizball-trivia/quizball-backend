@@ -109,6 +109,29 @@ export function isSeason3CashOffer(product: Pick<StoreProductRow, 'type' | 'meta
   return isSeason3RealMoneyRow(product) && !isSeasonPassRow(product);
 }
 
+/** An Auction pack sold for money: one pack (`packSlug`) or several at once (`packSlugs`). */
+export function isAuctionPackRow(product: Pick<StoreProductRow, 'type'>): boolean {
+  return product.type === 'auction_pack';
+}
+
+/** Every product sold through this module's quote → checkout → grant chain. */
+export function isQuotedRealMoneyRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  return isSeason3RealMoneyRow(product) || isAuctionPackRow(product);
+}
+
+const packSlugSchema = z.string().regex(/^[a-z0-9-]{1,32}$/);
+export const auctionPackMetadataSchema = z.union([
+  z.object({ packSlug: packSlugSchema }).strict(),
+  z.object({ packSlugs: z.array(packSlugSchema).min(2).max(64) }).strict(),
+]);
+
+/** The packs an Auction pack product grants, deduplicated, in its own order. */
+export function auctionPackSlugsOf(product: StoreProductRow): string[] {
+  const parsed = auctionPackMetadataSchema.safeParse(product.metadata);
+  if (!parsed.success) throw invalid(product, 'auction pack metadata');
+  return 'packSlug' in parsed.data ? [parsed.data.packSlug] : [...new Set(parsed.data.packSlugs)];
+}
+
 export interface QuoteItem {
   slug: string;
   productId: string;
@@ -130,7 +153,7 @@ export interface QuoteConversion {
 /** Everything a real-money purchase grants. Field order is fixed: the hash is over JSON.stringify of this shape. */
 export interface RealMoneyQuote {
   v: 2;
-  kind: 'coin_pack' | 'chest' | 'season_pass' | 'freeze_pack';
+  kind: 'coin_pack' | 'chest' | 'season_pass' | 'freeze_pack' | 'auction_pack';
   productSlug: string;
   productId: string;
   tier: PriceTier;
@@ -144,6 +167,8 @@ export interface RealMoneyQuote {
   /** Bundle cosmetics the buyer already owns, paid out as coins. */
   converted: QuoteConversion[];
   totalCoins: number;
+  /** Auction packs only: the packs this purchase lets its buyer host. */
+  packs?: string[];
 }
 
 function normalizeQuote(quote: RealMoneyQuote): RealMoneyQuote {
@@ -160,6 +185,8 @@ function normalizeQuote(quote: RealMoneyQuote): RealMoneyQuote {
     items: quote.items.map((item) => ({ slug: item.slug, productId: item.productId, type: item.type, quantity: item.quantity, from: item.from, value: item.value })),
     converted: quote.converted.map((entry) => ({ slug: entry.slug, productId: entry.productId, coins: entry.coins })),
     totalCoins: quote.totalCoins,
+    // Present only on Auction pack quotes, so every other quote (and its hash) is exactly as before.
+    ...(quote.kind === 'auction_pack' ? { packs: [...(quote.packs ?? [])] } : {}),
   };
 }
 
@@ -178,7 +205,7 @@ const quoteItemSchema = z.object({
 
 export const realMoneyQuoteSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack', 'auction_pack']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -189,6 +216,7 @@ export const realMoneyQuoteSchema = z.object({
   items: z.array(quoteItemSchema),
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
   totalCoins: z.number().int().nonnegative(),
+  packs: z.array(packSlugSchema).optional(),
 });
 
 /** What the webhook actually granted (a cosmetic bought for coins between the quote and the payment is paid as coins). */
@@ -204,6 +232,8 @@ export interface RealMoneyGrantResult {
   skipped?: string[];
   /** A Season Pass paid when every item it would grant was already held: nothing granted, the charge refunded. */
   nothingLeft?: boolean;
+  /** Auction packs granted (an entitlement row each, under this purchase). */
+  packs?: string[];
 }
 
 export const realMoneyGrantResultSchema = z.object({
@@ -215,6 +245,7 @@ export const realMoneyGrantResultSchema = z.object({
   duplicateOf: z.string().uuid().optional(),
   skipped: z.array(z.string()).optional(),
   nothingLeft: z.boolean().optional(),
+  packs: z.array(packSlugSchema).optional(),
 });
 
 function invalid(product: StoreProductRow, detail: string): AppError {
@@ -260,6 +291,8 @@ export function tierPriceCents(product: StoreProductRow, tier: PriceTier): numbe
     if (product.type !== 'chest' || product.price_cents !== 99) throw invalid(product, 'freeze pack');
     return 99;
   }
+  // One price everywhere (owner 2026-12-16): an Auction pack has no reduced tier.
+  if (isAuctionPackRow(product)) return product.price_cents;
   if (isSeasonPassRow(product)) {
     const standard = config.SEASON_PASS_PRICE_CENTS;
     const reduced = config.SEASON_PASS_REDUCED_PRICE_CENTS;
@@ -298,6 +331,11 @@ export function buildFreezePackQuote(product: StoreProductRow): RealMoneyQuote {
 
 export function buildCoinPackQuote(product: StoreProductRow, tier: PriceTier): RealMoneyQuote {
   return baseQuote(product, 'coin_pack', tier, parseSeason3CoinPack(product).coins);
+}
+
+/** Always the standard tier: no card-country check, so the payment is captured at once like any standard one. */
+export function buildAuctionPackQuote(product: StoreProductRow): RealMoneyQuote {
+  return { ...baseQuote(product, 'auction_pack', 'standard', 0), packs: auctionPackSlugsOf(product) };
 }
 
 /**
@@ -425,5 +463,7 @@ export function describeQuote(quote: RealMoneyQuote, names: Map<string, string>)
   if (quote.coins > 0) parts.push(`${fmt(quote.coins)} coins`);
   for (const item of quote.items) parts.push(names.get(item.slug) ?? item.slug);
   for (const entry of quote.converted) parts.push(`${names.get(entry.slug) ?? entry.slug}: already owned, +${fmt(entry.coins)} coins instead`);
+  const packs = (quote.packs ?? []).map((slug) => slug.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' '));
+  if (packs.length > 0) parts.push(`${packs.length === 1 ? 'Auction pack' : `${packs.length} Auction packs`}: ${packs.join(', ')}`);
   return parts.join(' · ').slice(0, 1000);
 }

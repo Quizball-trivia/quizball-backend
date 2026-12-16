@@ -425,6 +425,8 @@ export interface Auction2FriendlyTable {
   startingBudget: number;
   bidClockMs: number;
   managers: boolean;
+  /** The packs this table's host may put on it (paid Auction packs). Absent: every pack. */
+  usablePacks?: (slug: string) => boolean;
 }
 
 export async function startAuction2MatchForHumans(
@@ -445,7 +447,7 @@ export async function startAuction2MatchForHumans(
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
   let category: Auction2ResolvedPool['category'];
   if (friendly) {
-    const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now());
+    const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now(), friendly.usablePacks);
     if (!chosen) throw new Auction2NoPlayableCategoryError();
     category = chosen.category;
   } else {

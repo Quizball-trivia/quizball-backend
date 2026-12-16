@@ -383,6 +383,20 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * Auction packs (owner 2026-12-16): with this and REAL_MONEY_ENABLED on, every Auction 2.0 pack outside
+   * AUCTION_FREE_PACKS is hosted only by someone who bought it (sold as `auction_pack` store products). Off: every pack
+   * is free, as before. Ranked, the online queue and practice draw only free packs while it is on.
+   */
+  AUCTION_PACKS_PAID: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Comma-separated Auction pack slugs everyone may play while AUCTION_PACKS_PAID is on. */
+  AUCTION_FREE_PACKS: z
+    .string()
+    .default("all-stars")
+    .transform((val) => val.split(",").map((slug) => slug.trim()).filter((slug) => /^[a-z0-9-]{1,32}$/.test(slug))),
+  /**
    * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
    * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
    */

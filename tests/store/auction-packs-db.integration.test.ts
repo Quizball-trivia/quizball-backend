@@ -1,0 +1,251 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import type Stripe from 'stripe';
+import '../setup.js';
+
+/**
+ * Paid Auction packs (owner 2026-12-16) on real PostgreSQL with the store catalogue and the auction_pack migrations, e.g.
+ *   AUCTION_PACKS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_apacks
+ * Stripe is the shared fake.
+ */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/modules/store/stripe.js', () => ({ stripe: { checkout: { sessions: {} } } }));
+// The test database has no Auction 2.0 cards: which packs a room can play is set here.
+const playable = vi.hoisted(() => ({ slugs: [] as string[] }));
+vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
+  auction2ContentService: { listFriendlyPacks: async () => playable.slugs.map((slug) => ({ pack: { slug } })) },
+}));
+
+const url = process.env.AUCTION_PACKS_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+
+const { config } = await import('../../src/core/config.js');
+const { storeService } = await import('../../src/modules/store/store.service.js');
+const { realMoneyService, setRealMoneyStripeClientForTests } = await import('../../src/modules/store/real-money.service.js');
+const { auctionPackCatalogue, auctionPackEntitlementsRepo, setAuctionPacksChangedListener, usableAuctionPacks } = await import('../../src/modules/auction/v2/auction2.pack-access.js');
+const { fakeStripe } = await import('./helpers/fake-stripe.js');
+
+const PAID = ['champions-league', 'premier-league', 'la-liga', 'serie-a', 'bundesliga', 'ligue-1', 'world-cup', 'georgians', 'argentinians', 'brazilians', 'british', 'germans', 'spaniards', 'turks'];
+
+describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
+  let stripe: ReturnType<typeof fakeStripe>;
+  const made: string[] = [];
+  const changed: string[] = [];
+
+  beforeAll(async () => {
+    db.sql = postgres(url!, { max: 8, onnotice: () => undefined });
+    config.REAL_MONEY_ENABLED = true;
+    config.AUCTION_PACKS_PAID = true;
+    config.SEASON3_ITEMS_ENABLED = false;
+    config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
+    config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    await db.sql`UPDATE store_products SET is_active = true WHERE type = 'auction_pack'`;
+    setAuctionPacksChangedListener((userId) => changed.push(userId));
+  });
+  beforeEach(async () => {
+    config.REAL_MONEY_ENABLED = true;
+    config.AUCTION_PACKS_PAID = true;
+    config.AUCTION_V2_ENABLED = true;
+    playable.slugs = ['all-stars', ...PAID];
+    stripe = fakeStripe();
+    setRealMoneyStripeClientForTests(stripe.client as never);
+  });
+  afterAll(async () => {
+    config.REAL_MONEY_ENABLED = false;
+    config.AUCTION_PACKS_PAID = false;
+    setAuctionPacksChangedListener(null);
+    await db.sql`UPDATE store_products SET is_active = false WHERE type = 'auction_pack'`;
+    if (made.length > 0) {
+      await db.sql`DELETE FROM store_webhook_events WHERE object_id IN (SELECT stripe_checkout_id FROM store_purchases WHERE user_id = ANY(${made}::uuid[]))`;
+      await db.sql`DELETE FROM store_transaction_logs WHERE user_id = ANY(${made}::uuid[])`;
+      await db.sql`DELETE FROM users WHERE id = ANY(${made}::uuid[])`;
+    }
+    await db.sql?.end();
+  });
+
+  type Buyer = { id: string; email: null; is_guest: boolean };
+  const user = async (): Promise<Buyer> => {
+    const [row] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO users (id, nickname, email) VALUES (${randomUUID()}, ${`ap-${randomUUID().slice(0, 8)}`}, ${`ap-${randomUUID().slice(0, 8)}@example.test`}) RETURNING id`;
+    made.push(row.id);
+    return { id: row.id, email: null, is_guest: false };
+  };
+  const held = async (userId: string) => [...(await auctionPackEntitlementsRepo.heldBy(userId))].sort();
+  const purchase = async (sessionId: string) =>
+    (await db.sql<Array<{ status: string; grant_result: Record<string, unknown> | null }>>`
+      SELECT status, grant_result FROM store_purchases WHERE stripe_checkout_id = ${sessionId}`)[0];
+  const checkout = async (u: Buyer, slug: string) => {
+    const offer = (await realMoneyService.listAuctionPackOffers(u.id)).offers.find((o) => o.slug === slug);
+    if (!offer) throw new Error(`no offer ${slug}`);
+    return realMoneyService.createCheckout(u, slug, offer.quoteHash, { country: null });
+  };
+  const fulfil = async (session: Stripe.Checkout.Session) =>
+    storeService.fulfillCheckout(session.id, session.payment_intent as string, {
+      id: `evt_${randomUUID()}`,
+      type: 'checkout.session.completed',
+      session,
+      received: await realMoneyService.paymentReceived(session),
+    });
+  const buy = async (u: Buyer, slug: string) => {
+    const { sessionId } = await checkout(u, slug);
+    const session = stripe.paid(sessionId);
+    await fulfil(session);
+    return { sessionId, pi: session.payment_intent as string };
+  };
+  const reconcile = (pi: string, type = 'charge.refunded') => realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type }, pi);
+
+  it('sells 14 packs at $0.99 and all 14 for $4.99; All-Stars is free and never sold; the store list hides them', async () => {
+    const catalogue = await auctionPackCatalogue();
+    expect([...catalogue.singles.keys()].sort()).toEqual([...PAID].sort());
+    expect([...catalogue.singles.values()].every((price) => price.priceCents === 99)).toBe(true);
+    expect(catalogue.bundle).toMatchObject({ productSlug: 'auction_pack_all', priceCents: 499 });
+    expect([...catalogue.bundle!.packs].sort()).toEqual([...PAID].sort());
+
+    const me = await user();
+    const { held: mine, offers } = await realMoneyService.listAuctionPackOffers(me.id);
+    expect(mine).toEqual([]);
+    expect(offers).toHaveLength(15);
+    expect(offers.every((o) => o.quote.kind === 'auction_pack' && o.quote.tier === 'standard' && o.quote.coins === 0)).toBe(true);
+    expect(offers.some((o) => o.quote.packs?.includes('all-stars'))).toBe(false);
+    expect((await storeService.listProducts()).items.some((item) => item.type === 'auction_pack')).toBe(false);
+
+    const usable = await usableAuctionPacks(me.id);
+    expect(usable('all-stars')).toBe(true);
+    expect(usable('georgians')).toBe(false);
+  });
+
+  it('one pack: paid → held, the room may use it, the buyer is told; buying it again is refused', async () => {
+    const me = await user();
+    const { sessionId } = await buy(me, 'auction_pack_georgians');
+    const params = stripe.sessions.get(sessionId)!.params;
+    expect(params.success_url).toBe('http://localhost:3000/auction-packs/done?purchase=success&session={CHECKOUT_SESSION_ID}');
+    expect(params.cancel_url).toBe('http://localhost:3000/auction-packs/done?purchase=cancelled');
+    expect(params.line_items?.[0]?.price_data?.product_data?.description).toBe('Auction pack: Georgians');
+    expect(await held(me.id)).toEqual(['georgians']);
+    expect(await purchase(sessionId)).toMatchObject({ status: 'completed', grant_result: expect.objectContaining({ packs: ['georgians'] }) });
+    expect(changed).toContain(me.id);
+    expect((await usableAuctionPacks(me.id))('georgians')).toBe(true);
+    expect((await usableAuctionPacks(me.id, true))('georgians')).toBe(false);
+
+    const offers = (await realMoneyService.listAuctionPackOffers(me.id)).offers.map((o) => o.slug);
+    expect(offers).not.toContain('auction_pack_georgians');
+    expect(offers).toContain('auction_pack_all');
+    const hash = (await realMoneyService.listAuctionPackOffers((await user()).id)).offers.find((o) => o.slug === 'auction_pack_georgians')!.quoteHash;
+    await expect(realMoneyService.createCheckout(me, 'auction_pack_georgians', hash, { country: null })).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('a second Buy for an overlapping pack expires the first checkout, so only one can be paid', async () => {
+    const me = await user();
+    const first = await checkout(me, 'auction_pack_turks');
+    const bundle = await checkout(me, 'auction_pack_all');
+    expect(stripe.sessions.get(first.sessionId)!.status).toBe('expired');
+    expect((await purchase(first.sessionId)).status).toBe('failed');
+    const again = await checkout(me, 'auction_pack_turks');
+    expect(stripe.sessions.get(bundle.sessionId)!.status).toBe('expired');
+    await fulfil(stripe.paid(again.sessionId));
+    expect(await held(me.id)).toEqual(['turks']);
+    // A pack bought on its own does not touch an open checkout for another pack.
+    const ligue = await checkout(me, 'auction_pack_ligue-1');
+    await checkout(me, 'auction_pack_serie-a');
+    expect(stripe.sessions.get(ligue.sessionId)!.status).toBe('open');
+  });
+
+  it('the older checkout already paid: the new Buy is refused, the paid one grants', async () => {
+    const me = await user();
+    const first = await checkout(me, 'auction_pack_germans');
+    const paid = stripe.paid(first.sessionId);
+    await expect(checkout(me, 'auction_pack_germans')).rejects.toMatchObject({ statusCode: 409, code: 'already_owned' });
+    await fulfil(paid);
+    expect(await held(me.id)).toEqual(['germans']);
+  });
+
+  it('two payments for the same pack (webhook order): the second grants nothing and is refunded', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_british');
+    expect(first).toBeTruthy();
+    const other = await user();
+    const second = await checkout(other, 'auction_pack_british');
+    await db.sql`UPDATE store_purchases SET user_id = ${me.id} WHERE stripe_checkout_id = ${second.sessionId}`;
+    const late = stripe.paid(second.sessionId);
+    await fulfil(late);
+    expect((await purchase(second.sessionId)).grant_result).toMatchObject({ nothingLeft: true, packs: [] });
+    expect(stripe.refunds.get(late.payment_intent as string)?.length ?? 0).toBe(1);
+  });
+
+  it('paid, then a switch turned off before the webhook: the packs are still granted', async () => {
+    const me = await user();
+    const { sessionId } = await checkout(me, 'auction_pack_spaniards');
+    const session = stripe.paid(sessionId);
+    config.AUCTION_PACKS_PAID = false;
+    await fulfil(session);
+    config.AUCTION_PACKS_PAID = true;
+    expect(await held(me.id)).toEqual(['spaniards']);
+    expect((await purchase(sessionId)).grant_result).toMatchObject({ packs: ['spaniards'] });
+  });
+
+  it('a pack no room can play is not sold; the bundle sells only the playable ones', async () => {
+    playable.slugs = ['all-stars', ...PAID.filter((slug) => slug !== 'world-cup')];
+    const me = await user();
+    const { offers } = await realMoneyService.listAuctionPackOffers(me.id);
+    expect(offers.map((o) => o.slug)).not.toContain('auction_pack_world-cup');
+    expect(offers.find((o) => o.slug === 'auction_pack_all')!.packs).toHaveLength(13);
+    config.AUCTION_V2_ENABLED = false;
+    expect((await realMoneyService.listAuctionPackOffers(me.id)).offers).toEqual([]);
+  });
+
+  it('the bundle after one pack unlocks all 14; refunding the single keeps the pack (the bundle holds it too)', async () => {
+    const me = await user();
+    const single = await buy(me, 'auction_pack_brazilians');
+    const bundleOffer = (await realMoneyService.listAuctionPackOffers(me.id)).offers.find((o) => o.slug === 'auction_pack_all')!;
+    expect(bundleOffer.packs).toHaveLength(14);
+    await buy(me, 'auction_pack_all');
+    expect(await held(me.id)).toEqual([...PAID].sort());
+    expect((await realMoneyService.listAuctionPackOffers(me.id)).offers).toEqual([]);
+
+    stripe.refund(single.pi);
+    expect(await reconcile(single.pi)).toBe('applied');
+    expect(await held(me.id)).toEqual([...PAID].sort());
+  });
+
+  it('a full refund takes the packs; the refund failing gives them back; a dispute won does too', async () => {
+    const me = await user();
+    const { sessionId, pi } = await buy(me, 'auction_pack_all');
+    const refund = stripe.refund(pi);
+    changed.length = 0;
+    expect(await reconcile(pi)).toBe('applied');
+    expect(await held(me.id)).toEqual([]);
+    expect((await purchase(sessionId)).status).toBe('refunded');
+    expect(changed).toEqual([me.id]);
+    refund.status = 'failed';
+    expect(await reconcile(pi, 'charge.refund.updated')).toBe('applied');
+    expect(await held(me.id)).toEqual([...PAID].sort());
+
+    const other = await user();
+    const paid = await buy(other, 'auction_pack_la-liga');
+    const dispute = stripe.dispute(paid.pi);
+    await reconcile(paid.pi, 'charge.dispute.created');
+    expect(await held(other.id)).toEqual([]);
+    dispute.status = 'won';
+    expect(await reconcile(paid.pi, 'charge.dispute.closed')).toBe('applied');
+    expect(await held(other.id)).toEqual(['la-liga']);
+  });
+
+  it('a partial refund keeps the packs', async () => {
+    const me = await user();
+    const { pi } = await buy(me, 'auction_pack_all');
+    stripe.refund(pi, 100);
+    await reconcile(pi);
+    expect(await held(me.id)).toEqual([...PAID].sort());
+  });
+
+  it('with the switch off nothing is sold and every pack is free', async () => {
+    config.AUCTION_PACKS_PAID = false;
+    const me = await user();
+    expect(await realMoneyService.listAuctionPackOffers(me.id)).toEqual({ held: [], offers: [] });
+    expect((await usableAuctionPacks(me.id))('georgians')).toBe(true);
+    expect((await auctionPackCatalogue()).singles.size).toBe(0);
+    await expect(storeService.createCheckoutSession(me.id, 'auction_pack_georgians', { user: me })).rejects.toMatchObject({ statusCode: 404 });
+  });
+});

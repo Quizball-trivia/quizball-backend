@@ -1,4 +1,5 @@
 import { profileFlairService, type Flair } from '../badges/badges.flair.js';
+import { auctionPacksPaidOn, hostUnlockedAuctionPacks } from '../auction/v2/auction2.pack-access.js';
 import { badgesVisible } from '../badges/badges.definitions.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { config } from '../../core/config.js';
@@ -157,9 +158,12 @@ async function lobbyFlair(userIds: string[]): Promise<Map<string, Flair> | null>
 export const lobbiesService = {
   async buildLobbyState(lobby: LobbyRow): Promise<LobbyState> {
     const members = await lobbiesRepo.listMembersWithUser(lobby.id);
-    const [rankPointsByUserId, flair] = await Promise.all([
+    const auctionRoom = lobby.game_mode === 'auction' && config.AUCTION_V2_ENABLED && auctionPacksPaidOn();
+    const host = members.find((m) => m.user_id === lobby.host_user_id);
+    const [rankPointsByUserId, flair, auctionPacksUnlocked] = await Promise.all([
       buildRankPointsByUserId(lobby, members),
       lobbyFlair(members.filter((m) => !m.is_guest).map((m) => m.user_id)),
+      auctionRoom ? hostUnlockedAuctionPacks(lobby.host_user_id, host?.is_guest === true) : null,
     ]);
     return {
       lobbyId: lobby.id,
@@ -177,6 +181,7 @@ export const lobbiesService = {
           ? lobby.room_options ?? null
           : null,
         gridRules: config.FOOTBALL_GRID_RULES_ENABLED,
+        ...(auctionPacksUnlocked ? { auctionPacksUnlocked } : {}),
         friendlyRandom: lobby.friendly_random ?? true,
         friendlyCategoryAId: lobby.friendly_category_a_id ?? null,
         friendlyCategoryBId: lobby.friendly_category_b_id ?? null,

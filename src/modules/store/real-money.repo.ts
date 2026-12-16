@@ -74,6 +74,16 @@ export const realMoneyRepo = {
     return row ?? null;
   },
 
+  /** The buyer's unpaid Auction pack checkouts. `lock` must be taken before the wallet row (fulfilment's order). */
+  async pendingAuctionPackPurchasesInTx(tx: TransactionSql, userId: string, lock: boolean): Promise<RealMoneyPurchaseRow[]> {
+    return tx.unsafe<RealMoneyPurchaseRow[]>(
+      `SELECT p.* FROM store_purchases p JOIN store_products s ON s.id = p.product_id
+       WHERE p.user_id = $1 AND p.status = 'pending' AND s.type = 'auction_pack'
+       ORDER BY p.created_at, p.id${lock ? ' FOR UPDATE OF p' : ''}`,
+      [userId]
+    );
+  },
+
   async markFailedInTx(tx: TransactionSql, purchaseId: string): Promise<boolean> {
     const rows = await tx.unsafe<Array<{ id: string }>>(
       `UPDATE store_purchases SET status = 'failed' WHERE id = $1 AND status = 'pending' RETURNING id`,

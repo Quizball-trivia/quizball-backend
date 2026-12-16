@@ -9,8 +9,10 @@ import {
   lobbyLeaveSchema,
   lobbyReadySchema,
   lobbyStartSchema,
-  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema } from '../schemas/lobby.schemas.js';
+  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema, lobbyTransferHostSchema } from '../schemas/lobby.schemas.js';
 import { setRoomOptions } from '../services/lobby-room-options.service.js';
+import { askHostForAuctionPack, auctionPackAskSchema } from '../services/auction-packs-realtime.service.js';
+import { transferLobbyHost } from '../services/lobby-host.service.js';
 import { allowDuelOperation } from '../services/duel-rate-limit.service.js';
 import { logger } from '../../core/logger.js';
 import { trackLobbyCreated, trackLobbyJoined, trackLobbyLeft } from '../../core/analytics/game-events.js';
@@ -200,6 +202,30 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:room_options');
       socket.emit('error', { code: 'LOBBY_SETTINGS_ERROR', message: 'Failed to update settings' });
+    }
+  });
+
+  socket.on('lobby:transfer_host', async (payload, ack) => {
+    const parsed = lobbyTransferHostSchema.safeParse(payload);
+    if (!parsed.success) {
+      ack?.({ ok: false, code: 'NOT_MEMBER', message: 'Invalid player' });
+      return;
+    }
+    try {
+      ack?.(await transferLobbyHost(io, socket, parsed.data));
+    } catch (error) {
+      logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:transfer_host');
+      ack?.({ ok: false, code: 'TRANSFER_FAILED', message: 'Could not change the host' });
+    }
+  });
+
+  socket.on('lobby:auction_pack_ask', async (payload) => {
+    const parsed = auctionPackAskSchema.safeParse(payload);
+    if (!parsed.success) return;
+    try {
+      await askHostForAuctionPack(io, socket, parsed.data);
+    } catch (error) {
+      logger.warn({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:auction_pack_ask');
     }
   });
 

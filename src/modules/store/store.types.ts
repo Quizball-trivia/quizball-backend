@@ -17,8 +17,11 @@ export const GAME_ITEM_PRODUCT_TYPES = [
   'cosmetic_bundle',
 ] as const;
 
-/** Season 3 real-money chests (Stripe): fixed contents. Skipped by readers unless SEASON3_ITEMS_ENABLED. */
-export const REAL_MONEY_PRODUCT_TYPES = ['chest'] as const;
+/**
+ * Real-money products (Stripe) with their own fulfilment: Season 3 chests (fixed contents; skipped by readers unless
+ * SEASON3_ITEMS_ENABLED) and Auction packs (never listed in the store catalogue; sold from the auction room).
+ */
+export const REAL_MONEY_PRODUCT_TYPES = ['chest', 'auction_pack'] as const;
 
 export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES] as const;
 

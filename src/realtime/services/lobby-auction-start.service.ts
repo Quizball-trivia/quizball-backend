@@ -17,6 +17,7 @@ import { toAuctionErrorPayload } from './auction-action-errors.js';
 import { activeAuctionMatchIdForUser, isAuction2Enabled, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
 import { startAuction2MatchForHumans } from './auction2-realtime.service.js';
 import { auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
+import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 
 export interface StartAuctionMatchFromLobbyInput {
@@ -105,7 +106,11 @@ export async function startAuctionMatchFromLobby(
         origin: 'lobby',
         sourceLobbyId: lobbyId,
         sourceSocket: socket,
-        friendly: auction2FriendlyTableOf(input.roomOptions),
+        // Read here, under the lobby lock: the packs of whoever hosts the room at the moment it starts.
+        friendly: {
+          ...auction2FriendlyTableOf(input.roomOptions),
+          usablePacks: await usableAuctionPacks(hostUserId, members.find((member) => member.user_id === hostUserId)?.is_guest === true),
+        },
       });
       matchId = started.matchId;
       await lobbiesRepo.setLobbyStatus(lobbyId, 'active');

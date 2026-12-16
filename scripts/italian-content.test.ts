@@ -46,6 +46,7 @@ test('different choices cannot collapse to the same Italian answer', () => {
   const cache = new Map([[second.en, 'PAESI  BASSI']]);
   const expected = [['Holland', 'Netherlands']];
   assert.deepEqual(italianChoiceCollisions({ options: [{ text: first }, { text: second }] }, cache), expected);
+  assert.deepEqual(italianChoiceCollisions({ options: [first, second] }, cache), expected);
   assert.deepEqual(italianChoiceCollisions({ items: [{ label: first }, { label: second }] }, cache), expected);
   assert.deepEqual(italianChoiceCollisions({ answer_groups: [{ display: first }, { display: second }] }, cache), expected);
   assert.deepEqual(italianChoiceCollisions({ matchups: [{ left_name: first, right_name: second }] }, cache), expected);

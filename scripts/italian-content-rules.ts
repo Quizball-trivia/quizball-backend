@@ -85,7 +85,7 @@ export function italianChoiceCollisions(payload: unknown, cache: ReadonlyMap<str
   const groups: unknown[][] = [];
   for (const [list, key] of [['options', 'text'], ['items', 'label'], ['answer_groups', 'display']]) {
     const rows = p[list];
-    if (Array.isArray(rows)) groups.push(rows.map((row) => row?.[key]));
+    if (Array.isArray(rows)) groups.push(rows.map((row) => row?.[key] ?? row));
   }
   if (Array.isArray(p.matchups)) {
     for (const row of p.matchups) groups.push([row?.left_name, row?.right_name]);

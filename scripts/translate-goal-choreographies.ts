@@ -19,7 +19,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import { DE_RULES } from './german-content-rules.js';
-import { ITALIAN_CONTENT_RULES, assertItalianReady, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
+import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { FR_RULES } from './french-content-rules.js';
 import { EL_RULES } from './greek-content-rules.js';
 import { POOLER_SAFE, requireStagingTarget } from './staging-target.js';
@@ -258,7 +258,11 @@ async function mainPt() {
   }
 
   // apply: from the cache only. Chunks are snapshotted and committed one at a time; a re-run only fills what is still empty.
-  if (LUNA === 'it' && !DRY_RUN) assertItalianReady(texts, ptCache);
+  if (LUNA === 'it') {
+    assertItalianReady(texts, ptCache);
+    const clashes = rows.filter((row) => italianChoiceCollisions(row, ptCache).length || italianChoiceCollisions(row.bonus, ptCache).length);
+    if (clashes.length) throw new Error(`${clashes.length} goals with duplicate Italian choices: ${clashes.slice(0, 8).map((r) => r.id).join(', ')}. No rows written.`);
+  }
   if (missing.length) console.log(`${missing.length} texts are not in the cache and will be left empty (run the cache mode first)`);
   const planned = rows.filter((row) => ptSlots(row).some((s) => ptCache.has(s.node.en as string)));
   console.log(`goals with something to write: ${planned.length}`);

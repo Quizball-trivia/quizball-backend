@@ -144,10 +144,12 @@ const accepts = (check: () => unknown): boolean => { try { check(); return true;
 const dayRow = (r: Row) => ({ day: r.day as string, number: Number(r.number), contentVersion: Number(r.content_version) });
 const seedDay = (r: Row) => ({ day: r.day as string, number: Number(r.number) });
 const DAY = ['number', 'content_version'];
+const zone = await import('../src/modules/room/games/zone-match/zone-match.engine.js');
 const POOL: Record<string, Record<string, { safeParse: (v: unknown) => { success: boolean } }>> = {
   duel_pool: { pistas: pistasRoundSchema, ultimo: ultimoCategorySchema, buscaminas: buscaminasRoundSchema, minuto: goalSchema },
   room_pool: { aproximado: aproximadoItemSchema, shared_player: sharedPlayerItemSchema, dato_falso: dfCardSchema, codenames: codenamesCardSchema, conexiones: cxBoardSchema, darts501: d501CategorySchema },
 };
+POOL.room_pool.zone_match = { safeParse: (v) => ({ success: zone.zoneNumericItemSchema.safeParse(v).success || zone.zoneMcqPoolItemSchema.safeParse(v).success }) };
 const poolValid = (table: string) => (r: Row) => POOL[table][r.game as string]?.safeParse(r.payload).success ?? false;
 const ACCEPTED = new Set(['accepted']);
 const always = () => true;

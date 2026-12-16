@@ -12,10 +12,11 @@
  *   npx tsx scripts/translate-game-content.ts count  [--locale=ru|pt|de|fr|es|tr|ka|el|it] [--effort=high] [--tables=pistas_days,…] [--games=zone_match] [--env-file=.env]
  *   npx tsx scripts/translate-game-content.ts sample [--tables=…] [--limit=20]          # live model call, no writes
  *   npx tsx scripts/translate-game-content.ts cache  [--tables=…] [--batch=100] [--concurrency=4]  # translate + validate as apply would, no writes
+ *   npx tsx scripts/translate-game-content.ts apply --locale=it --dry-run [--issues-file=private.json] # check cache without model calls or writes
  *   npx tsx scripts/translate-game-content.ts apply  [--tables=…] [--batch=100] [--concurrency=4]
  *   npx tsx scripts/translate-game-content.ts verify [--tables=…]                        # full content validation of the stored rows, no writes
  */
-import { ITALIAN_CONTENT_RULES, assertItalianReady, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
+import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -63,6 +64,10 @@ for (const [name, value] of Object.entries({ batch: BATCH, concurrency: CONCURRE
 const MODEL = 'gpt-6-luna';
 const LOCALE = opt('locale', 'ru');
 if (!['ru', 'pt', 'de', 'fr', 'es', 'tr', 'ka', 'el', 'it'].includes(LOCALE)) { console.error('ABORT: --locale must be ru, pt, de, fr, es, tr, ka, el or it'); process.exit(1); }
+const DRY_RUN = process.argv.includes('--dry-run');
+if (DRY_RUN && (mode !== 'apply' || LOCALE !== 'it' || process.argv.includes('--write'))) {
+  throw new Error('--dry-run requires apply --locale=it without --write');
+}
 const EFFORT = opt('effort', 'high');
 if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.error('ABORT: --effort must be low, medium, high or xhigh'); process.exit(1); }
 
@@ -76,7 +81,7 @@ const PRODUCTION_TABLES = ['codenames_days', 'goal_choreographies', 'buscaminas_
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
-  if (mode === 'apply' && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use cache --production for a dry run)'); process.exit(1); }
+  if (mode === 'apply' && !DRY_RUN && !process.argv.includes('--write')) { console.error('ABORT: apply --production writes to production: add --write (use cache --production for a dry run)'); process.exit(1); }
 } else requireStagingTarget(dbUrl);
 const sql = postgres(dbUrl, { ...POOLER_SAFE, ssl: 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
@@ -149,7 +154,7 @@ type Node = Record<string, unknown>;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 /** A translatable node: English plus at least one of the other content locales. */
 const isTextNode = (v: unknown): v is Node => !!v && typeof v === 'object' && !Array.isArray(v)
-  && isText((v as Node).en) && (isText((v as Node).es) || isText((v as Node).tr) || isText((v as Node).ka));
+  && isText((v as Node).en) && (LOCALE === 'it' || isText((v as Node).es) || isText((v as Node).tr) || isText((v as Node).ka));
 function nodes(v: unknown, out: Node[] = []): Node[] {
   if (isTextNode(v)) out.push(v);
   else if (Array.isArray(v)) v.forEach((x) => nodes(x, out));
@@ -306,7 +311,10 @@ async function main() {
   if (fromFile) { console.log(`cache only (texts file): ${allNeeded.filter((en) => cache.has(en)).length}/${allNeeded.length} cached`); return; }
 
   mkdirSync('scripts/.snapshots', { recursive: true });
-  for (const { spec, rows } of loaded) {
+  // Plan every table before updating the first one. An Italian row must validate
+  // with all its translations intact, including previously populated fields.
+  const problems: { table: string; key: string; row: Row }[] = [];
+  const plans = loaded.map(({ spec, rows }) => {
     const snapshot: Row[] = []; const invalidKeys: string[] = []; let filled = 0, accepted = 0, updated = 0, skipped = 0, invalid = 0;
     const planned: Array<{ row: Row; before: Row; changed: number }> = [];
     for (const row of rows) {
@@ -322,13 +330,34 @@ async function main() {
       }
       const pistas = spec.pistasAnswers?.(row) ? addPistasAccepted(row[spec.columns[0]]) : null;
       const added = (pistas?.added ?? 0) + (spec.passChainAliases ? addPassChainAlias(row) : 0);
+      if (LOCALE === 'it' && spec.columns.some((c) => textNodes(spec, row, row[c]).some((n) => !isText(n.it)))) {
+        problems.push({ table: spec.table, key: spec.key.map((k) => row[k]).join('/'), row });
+        continue;
+      }
       if (!changed && !added) continue;
-      if (!spec.validate(row) && !dropOverlong(row, spec, filledNow) && !(pistas && repairPistas(row, spec, pistas))) { invalid += 1; invalidKeys.push(spec.key.map((k) => row[k]).join('/')); continue; }
+      if (LOCALE === 'it' && (!spec.validate(row)
+        || italianChoiceCollisions(row.payload, cache).length
+        || italianChoiceCollisions(row, cache).length
+        || italianChoiceCollisions(row.bonus, cache).length)) {
+        problems.push({ table: spec.table, key: spec.key.map((k) => row[k]).join('/'), row });
+        continue;
+      }
+      if (LOCALE !== 'it' && !spec.validate(row) && !dropOverlong(row, spec, filledNow) && !(pistas && repairPistas(row, spec, pistas))) { invalid += 1; invalidKeys.push(spec.key.map((k) => row[k]).join('/')); continue; }
       accepted += added;
-      if (mode === 'cache') { updated += 1; filled += changed; continue; }
+      if (mode === 'cache' || DRY_RUN) { updated += 1; filled += changed; continue; }
       snapshot.push(before);
       planned.push({ row, before, changed });
     }
+    return { spec, snapshot, invalidKeys, filled, accepted, updated, skipped, invalid, planned };
+  });
+  if (problems.length) {
+    const report = opt('issues-file', '');
+    if (report) writeFileSync(report, JSON.stringify(problems), { flag: 'wx', mode: 0o600 });
+    throw new Error(`${problems.length} invalid or incomplete Italian rows including ${problems.slice(0, 8).map((p) => p.table + '/' + p.key).join(', ')}. No rows written.`);
+  }
+  for (const plan of plans) {
+    const { spec, snapshot, invalidKeys, accepted, invalid, planned } = plan;
+    let { filled, updated, skipped } = plan;
     // Written before the first update: a run that stops halfway still has every row it touched.
     const snap = `scripts/.snapshots/game-content-${LOCALE}-${spec.table}-${Date.now()}.json`;
     if (snapshot.length) writeFileSync(snap, JSON.stringify(snapshot));
@@ -353,7 +382,7 @@ async function main() {
         : await sql`UPDATE ${sql(spec.table)} SET ${setList} WHERE ${keyList} AND ${guard}`;
       if (res.count === 1) { updated += 1; filled += changed; } else skipped += 1;
     }
-    console.log(`${spec.table}: ${mode === 'cache' ? 'would fill' : 'filled'} ${filled} slots in ${updated} rows (pistas accepted +${accepted}, skipped as edited meanwhile: ${skipped}, left unchanged as invalid: ${invalid}${invalid ? ` (${invalidKeys.slice(0, 8).join(', ')})` : ''})${snapshot.length ? `; snapshot ${snap}` : ''}`);
+    console.log(`${spec.table}: ${mode === 'cache' || DRY_RUN ? 'would fill' : 'filled'} ${filled} slots in ${updated} rows (pistas accepted +${accepted}, skipped as edited meanwhile: ${skipped}, left unchanged as invalid: ${invalid}${invalid ? ` (${invalidKeys.slice(0, 8).join(', ')})` : ''})${snapshot.length ? `; snapshot ${snap}` : ''}`);
   }
 }
 

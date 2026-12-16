@@ -149,6 +149,12 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(false);
   });
 
+  it('an Auction start cannot claim a room that switched games with the same empty options', async () => {
+    const { lobbyId, host, friend } = await room();
+    await db.sql`UPDATE lobbies SET game_mode = 'friendly_possession' WHERE id = ${lobbyId}`;
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], null)).toBe(false);
+  });
+
   it('an Un-ready racing the start claim: either it lands first and the start is refused, or after on a started room', async () => {
     for (let round = 0; round < 10; round += 1) {
       const { lobbyId, host, friend } = await room();
@@ -158,6 +164,29 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
       ]);
       const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM lobbies WHERE id = ${lobbyId}`;
       expect(row.status).toBe(claimed ? 'active' : 'waiting');
+    }
+  });
+
+  it('a cleanup without the room lock never removes a seat from a room that started', async () => {
+    const { lobbyId, host, friend } = await room();
+    await db.sql`UPDATE lobbies SET status = 'active' WHERE id = ${lobbyId}`;
+    expect(await lobbiesRepo.removeMemberIfRoomStatus(lobbyId, friend, 'waiting')).toBe('kept');
+    await db.sql`UPDATE lobbies SET status = 'waiting' WHERE id = ${lobbyId}`;
+    expect(await lobbiesRepo.removeMemberIfRoomStatus(lobbyId, friend, 'waiting')).toBe('removed');
+    expect(await lobbiesRepo.removeMemberIfRoomStatus(lobbyId, friend, 'waiting')).toBe('gone');
+    expect(await hostOf(lobbyId)).toBe(host);
+  });
+
+  it('a cleanup racing the start claim: either the seat goes and the start is refused, or the room starts with it', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const { lobbyId, host, friend } = await room();
+      const [claimed, removal] = await Promise.all([
+        lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], null),
+        lobbiesRepo.removeMemberIfRoomStatus(lobbyId, friend, 'waiting'),
+      ]);
+      expect(claimed ? removal : 'removed').toBe(claimed ? 'kept' : removal);
+      const seated = await db.sql`SELECT 1 FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+      expect(seated.length).toBe(claimed ? 1 : 0);
     }
   });
 

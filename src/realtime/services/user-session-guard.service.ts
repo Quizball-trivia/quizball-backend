@@ -61,6 +61,8 @@ const SHARED_PAIRING_USER_KEY_PREFIX = 'session:pairing:user:';
 const STALE_ACTIVE_MATCH_MS = 15 * 60 * 1000;
 const STALE_ACTIVE_MATCH_WITHOUT_SOCKETS_MS = 90 * 1000;
 const STALE_ACTIVE_LOBBY_MS = 30 * 60 * 1000;
+/** An Auction room's table is saved within moments of its start: started this long ago with none, it never got one. */
+const STALE_STARTED_AUCTION_LOBBY_MS = 2 * 60 * 1000;
 
 const SIMPLE_MM_CANCEL_SEARCH_SCRIPT = `
 local queueKey = KEYS[1]
@@ -371,11 +373,11 @@ async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
     humanUserIds.flatMap((memberUserId) => [
       auctionStateStore.getActiveMatchIdForUser(memberUserId),
       // A friendly Auction 2.0 table lives in its own store.
-      auction2StateStore.getActiveMatchIdForUser(memberUserId).catch(() => null),
+      auction2StateStore.getActiveMatchIdForUser(memberUserId),
     ])
   );
   for (const matchId of new Set(matchIds.filter((value): value is string => Boolean(value)))) {
-    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId).catch(() => null));
+    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId));
     if (
       state
       && state.origin === 'lobby'
@@ -446,12 +448,16 @@ async function isActiveLobbyLive(
     }
   }
 
-  try {
-    const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
-    if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
-  } catch (error) {
-    logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
-    return true;
+  // A crash before the Auction was dealt leaves the clients attached to the lobby. Only a live table or the
+  // start grace below keeps that room active. Otherwise those clients would block their own recovery forever.
+  if (lobby.game_mode !== 'auction') {
+    try {
+      const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
+      if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
+    } catch (error) {
+      logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
+      return true;
+    }
   }
 
   if (lobby.game_mode === 'football_grid') {
@@ -478,7 +484,8 @@ async function isActiveLobbyLive(
   }
 
   const updatedAtMs = Date.parse(lobby.updated_at);
-  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= STALE_ACTIVE_LOBBY_MS;
+  const staleAfterMs = lobby.game_mode === 'auction' ? STALE_STARTED_AUCTION_LOBBY_MS : STALE_ACTIVE_LOBBY_MS;
+  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= staleAfterMs;
 }
 
 /**
@@ -817,13 +824,14 @@ async function removeUserFromLobby(
 
 async function removeFriendlyMember(io: QuizballServer, lobby: LobbyWithJoinedAt, userId: string, reason: string): Promise<boolean> {
   // The cleanup decided on the room as it read it; a start (or any status change) since then keeps the player seated,
-  // and the caller's re-check then refuses the conflicting entry.
-  const current = await lobbiesRepo.getById(lobby.id);
-  if (current && current.status !== lobby.status) {
-    logger.info({ lobbyId: lobby.id, userId, reason, read: lobby.status, now: current.status }, 'Session guard kept member: room changed state before removal');
+  // and the caller's re-check then refuses the conflicting entry. Checked in the delete's own transaction, so it holds
+  // even when the room lock could not be had.
+  const outcome = await lobbiesRepo.removeMemberIfRoomStatus(lobby.id, userId, lobby.status, `session_guard:${reason}`);
+  if (outcome === 'kept') {
+    logger.info({ lobbyId: lobby.id, userId, reason, read: lobby.status }, 'Session guard kept member: room changed state before removal');
     return false;
   }
-  const removed = await lobbiesRepo.removeMember(lobby.id, userId, `session_guard:${reason}`);
+  const removed = outcome === 'removed';
   await removeUserFromLobbySockets(io, lobby.id, userId);
 
   const memberCount = await lobbiesRepo.countMembers(lobby.id);

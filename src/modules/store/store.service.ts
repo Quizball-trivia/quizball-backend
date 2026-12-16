@@ -642,7 +642,7 @@ export const storeService = {
       pricing?: PricingInput;
       choice?: string | null;
       locale?: CheckoutLocale;
-      startedAt?: number;
+      replaces?: readonly string[];
     } = {}
   ): Promise<{ url: string; quote?: unknown; quoteHash?: string; sessionId?: string }> {
     if (!stripe || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
@@ -658,7 +658,7 @@ export const storeService = {
         ...(options.pricing ?? { country: null }),
         choice: options.choice ?? null,
         locale: options.locale,
-        startedAt: options.startedAt,
+        replaces: options.replaces,
       });
     }
     if (product.type === 'coin_pack' && isSeason3ItemsEnabled()) {

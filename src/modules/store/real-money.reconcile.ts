@@ -96,6 +96,10 @@ export async function reconcileStalePurchases(options: { olderThanMs?: number; r
     await realMoneyService.reconcileReversals({ id: `reversal_due_${row.id}_${Date.now()}`, type: 'reconcile.reversal_due' }, row.stripe_payment_intent)
       .catch((error: unknown) => logger.warn({ err: error, purchaseId: row.id }, 'Reversal due retried later'));
   }
+  const unsettled = await sql.begin((tx) => realMoneyRepo.claimRedundantPendingInTx(tx, options.retryAfterMs ?? RETRY_MS, options.limit ?? BATCH));
+  for (const { id } of unsettled) {
+    await realMoneyService.settleRedundantPurchases(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant purchases retried later'));
+  }
   const owed = await sql.begin((tx) => realMoneyRepo.claimOwedRefundsInTx(tx, options.retryAfterMs ?? RETRY_MS, options.limit ?? BATCH));
   for (const { id } of owed) {
     await realMoneyService.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Owed refund retried later'));

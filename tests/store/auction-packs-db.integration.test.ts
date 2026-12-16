@@ -80,9 +80,10 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     (await db.sql<Array<{ status: string; grant_result: Record<string, unknown> | null }>>`
       SELECT status, grant_result FROM store_purchases WHERE stripe_checkout_id = ${sessionId}`)[0];
   const checkout = async (u: Buyer, slug: string) => {
-    const offer = (await realMoneyService.listAuctionPackOffers(u.id)).offers.find((o) => o.slug === slug);
+    const mine = await realMoneyService.listAuctionPackOffers(u.id);
+    const offer = mine.offers.find((o) => o.slug === slug);
     if (!offer) throw new Error(`no offer ${slug}`);
-    return realMoneyService.createCheckout(u, slug, offer.quoteHash, { country: null });
+    return realMoneyService.createCheckout(u, slug, offer.quoteHash, { country: null, replaces: mine.openCheckouts });
   };
   const fulfil = async (session: Stripe.Checkout.Session) =>
     storeService.fulfillCheckout(session.id, session.payment_intent as string, {
@@ -386,18 +387,17 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
 
   it('a checkout request that stalled never expires the checkout the buyer opened after it', async () => {
     const me = await user();
+    // The stalled request's page read the list before the newer checkout existed.
+    const seen = await realMoneyService.listAuctionPackOffers(me.id);
     const newer = await checkout(me, 'auction_pack_champions-league');
-    const realNow = Date.now.bind(Date);
-    const arrived = realNow() - 60_000;
-    const spy = vi.spyOn(Date, 'now').mockImplementationOnce(() => arrived);
-    try {
-      await expect(realMoneyService.createCheckout(me, 'auction_pack_champions-league', newer.quoteHash, { country: null }))
-        .rejects.toMatchObject({ details: expect.objectContaining({ reason: 'checkout_open' }) });
-    } finally {
-      spy.mockRestore();
-    }
+    await expect(realMoneyService.createCheckout(me, 'auction_pack_champions-league', newer.quoteHash, { country: null, replaces: seen.openCheckouts }))
+      .rejects.toMatchObject({ details: expect.objectContaining({ reason: 'checkout_open' }) });
+    await expect(realMoneyService.createCheckout(me, 'auction_pack_champions-league', newer.quoteHash, { country: null }))
+      .rejects.toMatchObject({ details: expect.objectContaining({ reason: 'checkout_open' }) });
     const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM store_purchases WHERE stripe_checkout_id = ${newer.sessionId}`;
     expect(row.status).toBe('pending');
+    // A page that saw it may replace it.
+    await expect(checkout(me, 'auction_pack_champions-league')).resolves.toHaveProperty('url');
   });
 
   it('an older Stripe read applied after the fulfilment never clears a refund marked after it', async () => {
@@ -451,16 +451,58 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     expect(claimed.map((row) => row.id)).toContain(secondRow.id);
   });
 
-  it('a Buy pressed before another tab opened its checkout never expires that newer one', async () => {
+  it('the restore commits but marking the rebuy fails (crash): the reconciler still refunds it', async () => {
     const me = await user();
-    const pressedAt = Date.now();
-    const newer = await checkout(me, 'auction_pack_germans');
-    await expect(realMoneyService.createCheckout(me, 'auction_pack_germans', newer.quoteHash, { country: null, startedAt: pressedAt - 1_000 }))
-      .rejects.toMatchObject({ details: expect.objectContaining({ reason: 'checkout_open' }) });
-    const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM store_purchases WHERE stripe_checkout_id = ${newer.sessionId}`;
-    expect(row.status).toBe('pending');
-    // Pressed after it: replaces it as before.
-    await expect(realMoneyService.createCheckout(me, 'auction_pack_germans', newer.quoteHash, { country: null, startedAt: Date.now() })).resolves.toHaveProperty('url');
+    const first = await buy(me, 'auction_pack_georgians');
+    const dispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi, 'charge.dispute.closed');
+    const second = await buy(me, 'auction_pack_georgians');
+    const failing = vi.spyOn(realMoneyRepo, 'markRedundantPackPurchase').mockRejectedValueOnce(new Error('process stopped'));
+    dispute.status = 'won';
+    try {
+      await reconcile(first.pi, 'charge.dispute.updated');
+    } finally {
+      failing.mockRestore();
+    }
+    const [restoring] = await db.sql<Array<{ id: string; clawback: { redundantPending?: string[] } }>>`SELECT id, clawback FROM store_purchases WHERE stripe_checkout_id = ${first.sessionId}`;
+    expect(restoring.clawback.redundantPending).toHaveLength(1);
+    expect(stripe.refunds.get(second.pi)?.length ?? 0).toBe(0);
+    // A replayed event changes nothing; the reconciler settles it.
+    expect(await reconcile(first.pi, 'charge.dispute.updated')).not.toBe('applied');
+    await db.sql`UPDATE store_purchases SET reconcile_checked_at = NULL WHERE id = ${restoring.id}`;
+    await reconcileStalePurchases({ olderThanMs: 60 * 60_000, retryAfterMs: 0 });
+    expect(stripe.refunds.get(second.pi)?.length ?? 0).toBe(1);
+    expect((await purchase(second.sessionId)).grant_result).toMatchObject({ redundantOf: restoring.id });
+    const [after] = await db.sql<Array<{ clawback: Record<string, unknown> }>>`SELECT clawback FROM store_purchases WHERE id = ${restoring.id}`;
+    expect(after.clawback).not.toHaveProperty('redundantPending');
+  });
+
+  it('an open dispute reads as open on the purchase, not as a finished refund', async () => {
+    const me = await user();
+    const { sessionId, pi } = await buy(me, 'auction_pack_world-cup');
+    stripe.dispute(pi, 'needs_response');
+    await reconcile(pi, 'charge.dispute.created');
+    const status = await realMoneyService.getPurchaseStatus(me.id, sessionId);
+    expect(status.reversalOpen).toBe(true);
+  });
+
+  it('the immediate refund and the sweep at once: one refund, one audit record', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_turks');
+    const dispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi, 'charge.dispute.closed');
+    const second = await buy(me, 'auction_pack_turks');
+    const holdBack = vi.spyOn(realMoneyService, 'refundOwed').mockResolvedValueOnce(false);
+    dispute.status = 'won';
+    try {
+      await reconcile(first.pi, 'charge.dispute.updated');
+    } finally {
+      holdBack.mockRestore();
+    }
+    const [row] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_purchases WHERE stripe_checkout_id = ${second.sessionId}`;
+    await Promise.all([realMoneyService.refundOwed(row.id), realMoneyService.refundOwed(row.id)]);
+    const logs = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM store_transaction_logs WHERE purchase_id = ${row.id} AND reason = 'duplicate_once_only_refunded'`;
+    expect(logs[0].n).toBe(1);
   });
 
   it('a pack just granted is held, never shown as on hold, while its purchase lands', async () => {
@@ -486,7 +528,7 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
   it('with the switch off nothing is sold and every pack is free', async () => {
     config.AUCTION_PACKS_PAID = false;
     const me = await user();
-    expect(await realMoneyService.listAuctionPackOffers(me.id)).toEqual({ held: [], onHold: [], offers: [] });
+    expect(await realMoneyService.listAuctionPackOffers(me.id)).toEqual({ held: [], onHold: [], offers: [], openCheckouts: [] });
     expect((await usableAuctionPacks(me.id))('georgians')).toBe(true);
     expect((await auctionPackCatalogue()).singles.size).toBe(0);
     await expect(storeService.createCheckoutSession(me.id, 'auction_pack_georgians', { user: me })).rejects.toMatchObject({ statusCode: 404 });

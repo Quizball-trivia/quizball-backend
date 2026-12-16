@@ -103,6 +103,10 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
         await listOpenLobbiesForUserMock(userId),
       ] as const))
     ),
+    removeMemberIfRoomStatus: async (id: string, user: string, expected: string, reason: string) => {
+      if ((await getLobbyByIdMock(id))?.status !== expected) return 'kept';
+      return await removeLobbyMemberMock(id, user, reason) ? 'removed' : 'gone';
+    },
     removeMember: (...args: unknown[]) => removeLobbyMemberMock(...args),
     restoreWaitingIdleSince: (...args: unknown[]) => restoreWaitingIdleSinceMock(...args),
     deleteLobby: (...args: unknown[]) => deleteLobbyMock(...args),

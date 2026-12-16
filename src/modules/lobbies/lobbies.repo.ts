@@ -296,7 +296,8 @@ export const lobbiesRepo = {
       if (members.length !== expected.size || !members.every((member) => member.is_ready && expected.has(member.user_id))) return false;
       const [row] = await tx.unsafe<LobbyRow[]>(
         `UPDATE lobbies SET status = 'active', updated_at = NOW()
-         WHERE id = $1 AND status = 'waiting' AND host_user_id = $2 AND COALESCE(room_options, 'null'::jsonb) = $3::text::jsonb
+         WHERE id = $1 AND status = 'waiting' AND mode = 'friendly' AND game_mode = 'auction'
+           AND host_user_id = $2 AND COALESCE(room_options, 'null'::jsonb) = $3::text::jsonb
          RETURNING *`,
         [lobbyId, hostUserId, JSON.stringify(roomOptions ?? null)]
       );
@@ -524,6 +525,26 @@ export const lobbiesRepo = {
     `;
     if (rows.length) recordRoomLifecycle('member_left', { id: lobbyId }, { userId, reason });
     return rows.length > 0;
+  },
+
+  /**
+   * Removes a member only while the room is still in the status the caller decided on (member→room lock order, like
+   * Ready/start/hand-over): a start that committed first keeps the seat, whether or not the caller holds the Redis lock.
+   */
+  async removeMemberIfRoomStatus(lobbyId: string, userId: string, expectedStatus: string, reason = 'member_removed'): Promise<'removed' | 'kept' | 'gone'> {
+    const outcome = await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
+      const member = await tx<Array<{ user_id: string }>>`
+        SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${userId} FOR UPDATE
+      `;
+      if (!member.length) return 'gone' as const;
+      const [lobby] = await tx<Array<{ status: string }>>`SELECT status FROM lobbies WHERE id = ${lobbyId} FOR UPDATE`;
+      if (lobby && lobby.status !== expectedStatus) return 'kept' as const;
+      await tx`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${userId}`;
+      return 'removed' as const;
+    }) as 'removed' | 'kept' | 'gone';
+    if (outcome === 'removed') recordRoomLifecycle('member_left', { id: lobbyId }, { userId, reason });
+    return outcome;
   },
 
   async reserveWaitingDisconnect(

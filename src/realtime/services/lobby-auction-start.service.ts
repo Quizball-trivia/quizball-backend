@@ -19,6 +19,7 @@ import { startAuction2MatchForHumans } from './auction2-realtime.service.js';
 import { auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
 import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 
 export interface StartAuctionMatchFromLobbyInput {
   lobbyId: string;
@@ -128,6 +129,17 @@ export async function startAuctionMatchFromLobby(
           friendly: { ...auction2FriendlyTableOf(input.roomOptions), usablePacks },
         });
       } catch (error) {
+        // Saved before it failed (e.g. a timer after the save): the table is live, so the room stays started.
+        // A failed lookup is not evidence that no game exists. Keep the claim until the session guard can verify it.
+        const live = await liveTableOfLobby(lobbyId, humanPlayers.map((player) => player.userId)).catch((lookupError: unknown) => {
+          logger.error({ err: lookupError, lobbyId }, 'Could not verify Auction table after start failure');
+          return undefined;
+        });
+        if (live !== null) {
+          logger.error({ err: error, lobbyId, matchId: live }, 'Auction 2.0 start failed with a saved or unverified table; room kept started');
+          await emitLobbyState(io, lobbyId);
+          return;
+        }
         await lobbiesRepo.setLobbyStatus(lobbyId, 'waiting');
         throw error;
       }
@@ -188,6 +200,17 @@ export async function startAuctionMatchFromLobby(
     },
     'Friendly auction match created from lobby'
   );
+}
+
+/** The live Auction 2.0 table this room started, if one was saved. */
+async function liveTableOfLobby(lobbyId: string, userIds: readonly string[]): Promise<string | null> {
+  for (const userId of userIds) {
+    const matchId = await auction2StateStore.getActiveMatchIdForUser(userId);
+    if (!matchId) continue;
+    const state = await auction2StateStore.load(matchId);
+    if (state && state.sourceLobbyId === lobbyId && state.phase !== 'finished') return matchId;
+  }
+  return null;
 }
 
 /**

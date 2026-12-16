@@ -36,7 +36,7 @@ export const storeController = {
       pricing: isSeason3ItemsEnabled() ? { country: await pricingCountryForRequest(req, req.user!.id), standard: body.tier === 'standard' } : undefined,
       choice: body.choice ?? null,
       locale: body.locale,
-      startedAt: body.startedAt,
+      replaces: body.replaces,
     });
     res.json(result);
   },

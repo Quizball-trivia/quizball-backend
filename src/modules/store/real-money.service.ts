@@ -127,6 +127,8 @@ interface ReversalState {
   provisional?: boolean;
   /** Auction packs restored here that other purchases (bought during the reversal) also hold: for support to refund. */
   paidTwiceWith?: string[];
+  /** Of those, the ones bought for nothing but these packs: still to be marked redundant and refunded (swept). */
+  redundantPending?: string[];
   /** A duplicate once-only charge: the last refund issued for it. */
   freezesTaken?: number;
   duplicateRefundId?: string;
@@ -561,8 +563,8 @@ export const realMoneyService = {
   },
 
   /** The Auction packs this user holds, and each pack or bundle still worth buying with the quote checkout expects. */
-  async listAuctionPackOffers(userId: string): Promise<{ held: string[]; onHold: string[]; offers: AuctionPackOffer[] }> {
-    if (!auctionPacksOnSale()) return { held: [...(await auctionPackEntitlementsRepo.heldBy(userId))], onHold: [], offers: [] };
+  async listAuctionPackOffers(userId: string): Promise<{ held: string[]; onHold: string[]; offers: AuctionPackOffer[]; openCheckouts: string[] }> {
+    if (!auctionPacksOnSale()) return { held: [...(await auctionPackEntitlementsRepo.heldBy(userId))], onHold: [], offers: [], openCheckouts: [] };
     const products = (await storeRepo.listActiveProducts()).filter(isAuctionPackRow);
     const sale = await auctionPackSale();
     const { held, notForSale } = await auctionPackEntitlementsRepo.packStatesOf(userId);
@@ -578,8 +580,10 @@ export const realMoneyService = {
         logger.warn({ err: error, slug: product.slug }, 'Skipping Auction pack offer that cannot be quoted');
       }
     }
+    // The buyer's open pack checkouts as of this read: a Buy from this page may replace these, and only these.
+    const openCheckouts = (await realMoneyRepo.pendingAuctionPackPurchasesInTx(sql as never, userId, false)).map((row) => row.id);
     // Taken back by a refund or dispute still open: not held, not on sale until it settles.
-    return { held: [...held], onHold: [...notForSale].filter((slug) => !held.has(slug)).sort(), offers };
+    return { held: [...held], onHold: [...notForSale].filter((slug) => !held.has(slug)).sort(), offers, openCheckouts };
   },
 
   /**
@@ -593,14 +597,11 @@ export const realMoneyService = {
     user: CheckoutUser,
     productSlug: string,
     expectedQuoteHash: string | undefined,
-    input: PricingInput & { choice?: string | null; locale?: CheckoutLocale; startedAt?: number } = { country: null }
+    input: PricingInput & { choice?: string | null; locale?: CheckoutLocale; replaces?: readonly string[] } = { country: null }
   ): Promise<{ url: string; quote: RealMoneyQuote; quoteHash: string; sessionId: string }> {
-    // A checkout opened after this attempt began is newer than it: this one (stalled, its page gave up) never expires
-    // it. Begun = when Buy was pressed (server clock, sent by the page), else when the request got here; a stamp
-    // from the future or over two minutes old is not believed.
-    const now = Date.now();
-    const startedAt = input.startedAt;
-    const arrivedAt = startedAt !== undefined && startedAt <= now && startedAt >= now - 120_000 ? startedAt : now;
+    // Only the open checkouts the buyer's page saw before pressing Buy may be replaced: one opened after (another
+    // tab, a later Buy while this request stalled) is never expired by it.
+    const replaceable = new Set(input.replaces ?? []);
     if (!isSeason3ItemsEnabled() && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     if (!config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) throw new ExternalServiceError('Stripe is not configured');
@@ -688,7 +689,7 @@ export const realMoneyService = {
               .filter((row) => quotedPacksOf(row.grant_quote).some((slug) => wanted.has(slug)));
             for (const older of overlapping) {
               // Created after this request began: a parallel click whose session may be live now.
-              if (!lockedPackCheckouts.has(older.id) || !firstPackCheckouts?.has(older.id) || new Date(older.created_at).getTime() > arrivedAt) {
+              if (!lockedPackCheckouts.has(older.id) || !firstPackCheckouts?.has(older.id) || !replaceable.has(older.id)) {
                 throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
               }
               if (expired.has(older.id) || !older.stripe_checkout_id) {
@@ -1258,6 +1259,7 @@ export const realMoneyService = {
         full,
         provisional: snapshot.provisional === true,
         ...(before?.paidTwiceWith ? { paidTwiceWith: before.paidTwiceWith } : {}),
+        ...(before?.redundantPending?.length ? { redundantPending: before.redundantPending } : {}),
         owedMinor: before?.owedMinor ?? 0,
         // Part of a debt may have been repaid by coins earned since: only what is still outstanding can be cancelled.
         debtMinor: Math.min(before?.debtMinor ?? 0, outstandingDebt),
@@ -1379,6 +1381,10 @@ export const realMoneyService = {
           for (const row of overlapping) {
             if (row.packs.every((slug) => restored.has(slug))) redundantPurchases.push(row.id);
           }
+          if (redundantPurchases.length > 0) {
+            // Kept on this purchase in the same commit: marked and refunded right after, or by the sweep after a crash.
+            state.redundantPending = [...new Set([...(state.redundantPending ?? []), ...redundantPurchases])];
+          }
           if (overlapping.length > 0) {
             state.paidTwiceWith = [...new Set([...(state.paidTwiceWith ?? []), ...overlapping.map((row) => row.id)])];
             logger.warn({ purchaseId: purchase.id, userId, otherPurchases: state.paidTwiceWith, refunded: redundantPurchases }, 'Auction packs restored that the buyer bought again meanwhile');
@@ -1407,15 +1413,27 @@ export const realMoneyService = {
       return 'applied' as const;
     });
     if (packsMovedFor) announceAuctionPacksChanged(packsMovedFor);
-    for (const id of redundantPurchases) {
-      const marked = await realMoneyRepo.markRedundantPackPurchase(id, purchaseId).catch((error: unknown) => {
-        logger.error({ err: error, purchaseId: id, restoredBy: purchaseId }, 'Redundant Auction pack purchase not marked; flagged on the restoring purchase (paidTwiceWith)');
-        return false;
-      });
-      if (!marked) continue;
-      await this.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant Auction pack purchase refund retried later'));
-    }
+    if (redundantPurchases.length > 0) await this.settleRedundantPurchases(purchaseId);
     return outcome;
+  },
+
+  /**
+   * The purchases a restore found redundant (kept on it as redundantPending): each is marked (its own transaction,
+   * never under the restore's wallet lock), taken off the list, then refunded. One that fails stays listed for the
+   * reconciler; a marked one whose refund fails is retried by the owed-refund sweep.
+   */
+  async settleRedundantPurchases(restoringId: string): Promise<void> {
+    const row = await realMoneyRepo.getPurchase(restoringId);
+    const pending = reversalStateOf(row?.clawback ?? null)?.redundantPending ?? [];
+    for (const id of pending) {
+      try {
+        const marked = await realMoneyRepo.markRedundantPackPurchase(id, restoringId);
+        await realMoneyRepo.dropRedundantPending(restoringId, id);
+        if (marked) await this.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant Auction pack purchase refund retried later'));
+      } catch (error) {
+        logger.error({ err: error, purchaseId: id, restoredBy: restoringId }, 'Redundant Auction pack purchase not settled yet; the reconciler retries');
+      }
+    }
   },
 
   /**
@@ -1444,6 +1462,8 @@ export const realMoneyService = {
       await sql.begin(async (tx) => {
         const locked = await realMoneyRepo.getPurchaseForUpdateInTx(tx, purchaseId);
         if (!locked) return;
+        // Two callers at once (the immediate refund and the sweep) get the same idempotent refund: recorded once.
+        if (await realMoneyRepo.refundLoggedInTx(tx, purchaseId, refund.id)) return;
         if (duplicate) await realMoneyRepo.setClawbackInTx(tx, purchaseId, ({ ...(reversalStateOf(locked.clawback) ?? emptyReversal()), duplicateRefundId: refund.id }) as unknown as Json);
         await storeRepo.insertTransactionLogInTx(tx, {
           eventType: 'webhook_received',
@@ -1473,6 +1493,8 @@ export const realMoneyService = {
       productType: row.product_type,
       quote: parseQuote(row.grant_quote),
       result: row.grant_result == null ? null : parseResult(row.grant_result),
+      /** A refund still pending or a dispute still open on it: not settled either way yet. */
+      reversalOpen: reversalStateOf(row.clawback ?? null)?.provisional === true,
       /** A reduced-tier hold voided, never charged: the reason and the card's country. */
       voided: check && check.outcome !== 'captured' ? { reason: check.reason ?? 'tier_mismatch', cardCountry: check.cardCountry } : null,
     };

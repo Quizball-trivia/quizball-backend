@@ -152,8 +152,10 @@ async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string
     // this NO-OPS and the human stays (Sol P1); the in-match machinery handles the
     // drop. Also no-ops if Redis is down / reservation already transferred.
     await releaseRankedAiLobbyMemberSafely(lobbyId, userId);
-  } else {
-    await lobbiesRepo.removeMember(lobbyId, userId, 'auto_leave_previous_room');
+  } else if (await lobbiesRepo.removeMemberIfRoomStatus(lobbyId, userId, 'waiting', 'auto_leave_previous_room') === 'kept') {
+    // Started since it was read (with or without the room lock): the seat stays.
+    logger.info({ lobbyId, userId }, 'Auto-leave skipped: previous room started');
+    return;
   }
   await removeUserFromLobbySockets(io, lobbyId, userId);
   logger.info({ lobbyId, userId }, 'Auto-removed from previous lobby');

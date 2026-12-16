@@ -281,6 +281,44 @@ export const realMoneyRepo = {
     return rows.length > 0;
   },
 
+  async dropRedundantPending(purchaseId: string, settledId: string): Promise<void> {
+    await sql.unsafe(
+      `UPDATE store_purchases
+       SET clawback = CASE WHEN jsonb_array_length((clawback->'redundantPending') - $2::text) = 0 THEN clawback - 'redundantPending'
+                           ELSE jsonb_set(clawback, '{redundantPending}', (clawback->'redundantPending') - $2::text) END
+       WHERE id = $1 AND clawback ? 'redundantPending'`,
+      [purchaseId, settledId]
+    );
+  },
+
+  /** Restores whose redundant purchases are not all settled (the process stopped in between); claimed like the others. */
+  async claimRedundantPendingInTx(tx: TransactionSql, retryAfterMs: number, limit: number): Promise<Array<{ id: string }>> {
+    return tx.unsafe<Array<{ id: string }>>(
+      `UPDATE store_purchases SET reconcile_checked_at = now()
+       WHERE id IN (
+         SELECT id FROM store_purchases
+         WHERE clawback ? 'redundantPending'
+           AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id`,
+      [retryAfterMs, limit]
+    );
+  },
+
+  async refundLoggedInTx(tx: TransactionSql, purchaseId: string, refundId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ one: number }>>(
+      // Log metadata is stored as a JSON string by insertTransactionLogInTx; read either shape.
+      `SELECT 1 AS one FROM store_transaction_logs
+       WHERE purchase_id = $1
+         AND (CASE WHEN jsonb_typeof(metadata) = 'string' THEN (metadata #>> '{}')::jsonb ELSE metadata END)->>'refundId' = $2
+       LIMIT 1`,
+      [purchaseId, refundId]
+    );
+    return rows.length > 0;
+  },
+
   async saveGrantResultInTx(tx: TransactionSql, purchaseId: string, result: Json): Promise<void> {
     await tx.unsafe(`UPDATE store_purchases SET grant_result = $2::text::jsonb WHERE id = $1`, [purchaseId, JSON.stringify(result)]);
   },

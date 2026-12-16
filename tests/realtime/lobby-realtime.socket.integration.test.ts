@@ -522,6 +522,13 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
         return [{ id: invite.id, toUserId: invite.to_user_id }];
       });
     }),
+    removeMemberIfRoomStatus: vi.fn(async (lobbyId: string, userId: string, expected: string) => {
+      const members = listMembers(lobbyId);
+      if (!members.some((member) => member.user_id === userId)) return 'gone';
+      if (store.lobbies.get(lobbyId)?.status !== expected) return 'kept';
+      store.members.set(lobbyId, members.filter((member) => member.user_id !== userId));
+      return 'removed';
+    }),
     removeMember: vi.fn(async (lobbyId: string, userId: string) => {
       const members = listMembers(lobbyId).filter((member) => member.user_id !== userId);
       store.members.set(lobbyId, members);

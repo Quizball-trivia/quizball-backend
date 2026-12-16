@@ -1207,7 +1207,8 @@
                     "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
-                    "chest"
+                    "chest",
+                    "auction_pack"
                   ]
                 },
                 "name": {
@@ -1546,7 +1547,8 @@
                     "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
-                    "chest"
+                    "chest",
+                    "auction_pack"
                   ]
                 },
                 "name": {
@@ -1618,7 +1620,8 @@
                   "coin_pack",
                   "chest",
                   "season_pass",
-                  "freeze_pack"
+                  "freeze_pack",
+                  "auction_pack"
                 ]
               },
               "productSlug": {
@@ -1720,6 +1723,12 @@
               "totalCoins": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "packs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": [
@@ -1738,6 +1747,9 @@
             ]
           },
           "quoteHash": {
+            "type": "string"
+          },
+          "sessionId": {
             "type": "string"
           }
         },
@@ -1861,7 +1873,8 @@
                   "helpline_pack",
                   "cosmetic",
                   "cosmetic_bundle",
-                  "chest"
+                  "chest",
+                  "auction_pack"
                 ]
               },
               "coinsSpent": {
@@ -3447,7 +3460,8 @@
               "helpline_pack",
               "cosmetic",
               "cosmetic_bundle",
-              "chest"
+              "chest",
+              "auction_pack"
             ]
           },
           "listPrice": {
@@ -23323,7 +23337,8 @@
                               "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
-                              "chest"
+                              "chest",
+                              "auction_pack"
                             ]
                           },
                           "name": {
@@ -23622,6 +23637,14 @@
                   },
                   "withdrawalWaiver": {
                     "type": "boolean"
+                  },
+                  "replaces": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "maxItems": 50
                   }
                 },
                 "required": [
@@ -23658,7 +23681,8 @@
                             "coin_pack",
                             "chest",
                             "season_pass",
-                            "freeze_pack"
+                            "freeze_pack",
+                            "auction_pack"
                           ]
                         },
                         "productSlug": {
@@ -23760,6 +23784,12 @@
                         "totalCoins": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "packs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -23778,6 +23808,9 @@
                       ]
                     },
                     "quoteHash": {
+                      "type": "string"
+                    },
+                    "sessionId": {
                       "type": "string"
                     }
                   },
@@ -23913,7 +23946,8 @@
                                   "coin_pack",
                                   "chest",
                                   "season_pass",
-                                  "freeze_pack"
+                                  "freeze_pack",
+                                  "auction_pack"
                                 ]
                               },
                               "productSlug": {
@@ -24015,6 +24049,12 @@
                               "totalCoins": {
                                 "type": "integer",
                                 "minimum": 0
+                              },
+                              "packs": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
                               }
                             },
                             "required": [
@@ -24088,7 +24128,8 @@
                                         "coin_pack",
                                         "chest",
                                         "season_pass",
-                                        "freeze_pack"
+                                        "freeze_pack",
+                                        "auction_pack"
                                       ]
                                     },
                                     "productSlug": {
@@ -24190,6 +24231,12 @@
                                     "totalCoins": {
                                       "type": "integer",
                                       "minimum": 0
+                                    },
+                                    "packs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
                                     }
                                   },
                                   "required": [
@@ -24383,7 +24430,8 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest"
+                        "chest",
+                        "auction_pack"
                       ]
                     },
                     "quote": {
@@ -24401,7 +24449,8 @@
                             "coin_pack",
                             "chest",
                             "season_pass",
-                            "freeze_pack"
+                            "freeze_pack",
+                            "auction_pack"
                           ]
                         },
                         "productSlug": {
@@ -24503,6 +24552,12 @@
                         "totalCoins": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "packs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -24610,6 +24665,16 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "packs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "redundantOf": {
+                          "type": "string",
+                          "format": "uuid"
                         }
                       },
                       "required": [
@@ -24618,6 +24683,9 @@
                         "converted",
                         "totalCoins"
                       ]
+                    },
+                    "reversalOpen": {
+                      "type": "boolean"
                     },
                     "voided": {
                       "type": "object",
@@ -24929,7 +24997,8 @@
                             "helpline_pack",
                             "cosmetic",
                             "cosmetic_bundle",
-                            "chest"
+                            "chest",
+                            "auction_pack"
                           ]
                         },
                         "coinsSpent": {
@@ -26142,7 +26211,8 @@
                               "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
-                              "chest"
+                              "chest",
+                              "auction_pack"
                             ]
                           },
                           "name": {
@@ -28705,7 +28775,8 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest"
+                        "chest",
+                        "auction_pack"
                       ]
                     },
                     "listPrice": {
@@ -29019,7 +29090,8 @@
                         "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
-                        "chest"
+                        "chest",
+                        "auction_pack"
                       ]
                     },
                     "listPrice": {

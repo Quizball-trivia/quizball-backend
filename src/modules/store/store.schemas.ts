@@ -110,8 +110,8 @@ export const createCheckoutBodySchema = z.object({
   locale: z.enum(CHECKOUT_LOCALES).optional(),
   /** Ignored (the waiver is shown on Stripe's page and recorded when the payment completes); kept for older clients. */
   withdrawalWaiver: z.boolean().optional(),
-  /** When the buyer pressed Buy, on the server's clock (ms): a checkout opened after it is never expired by this one. */
-  startedAt: z.number().int().positive().optional(),
+  /** Auction packs: the open checkouts the page saw before Buy (GET /auction/packs/mine); only these may be replaced. */
+  replaces: z.array(z.string().uuid()).max(50).optional(),
 });
 
 export const realMoneyOffersQuerySchema = z.object({
@@ -292,6 +292,8 @@ export const realMoneyPurchaseStatusResponseSchema = z.object({
     /** Bought while another purchase's packs were taken back, which then came back: this charge is refunded. */
     redundantOf: z.string().uuid().optional(),
   }).nullable(),
+  /** A refund still pending or a dispute still open on it: not settled either way yet. */
+  reversalOpen: z.boolean().optional(),
   /** A reduced-price hold that was voided (never charged), e.g. the card is from a standard-price country. */
   voided: z.object({
     reason: z.enum(['tier_mismatch', 'quote_mismatch', 'claim_taken', 'authorization_lost']),

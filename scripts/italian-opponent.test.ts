@@ -21,3 +21,10 @@ test('flags knockout wording for manual review without assuming a victory in a s
   assert.equal(italianTextProblem(en, it), 'ambiguous winner');
   assert.equal(reviewedItalian(new Map([[en, it]]), '/dev/null/nonexistent').get(en), it);
 });
+
+test('requires a clear opponent even with regional qualifiers or who/whom', () => {
+  assert.equal(italianTextProblem('Which African team did Argentina beat?', 'Quale squadra africana batté l’Argentina?'), 'ambiguous winner');
+  assert.equal(italianTextProblem('Who did Denmark defeat?', 'Chi sconfisse la Danimarca?'), 'ambiguous winner');
+  assert.equal(italianTextProblem('Whom did Italy defeat?', 'Chi fu sconfitto dall’Italia?'), null);
+  assert.equal(italianTextProblem('Who defeated Italy?', 'Chi sconfisse l’Italia?'), null);
+});

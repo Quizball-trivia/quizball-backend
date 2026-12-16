@@ -24,7 +24,7 @@ export interface PendingLobbyChallengeInvitationRow extends LobbyChallengeInvita
   from_avatar_url: string | null;
   from_avatar_customization: Json | null;
   lobby_invite_code: string | null;
-  lobby_game_mode: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid';
+  lobby_game_mode: import('../../realtime/socket.types.js').LobbyGameMode;
 }
 
 /** A pending challenge aimed at a bot, for the delayed decline worker. */
@@ -121,7 +121,7 @@ export const lobbyChallengeInvitationsRepo = {
       WHERE i.to_user_id = ${userId}
         AND i.status = 'pending'
         AND i.expires_at > NOW()
-        AND l.status = 'waiting'
+        AND l.status = 'waiting' AND l.host_user_id = i.from_user_id
       ORDER BY i.created_at DESC
     `;
   },

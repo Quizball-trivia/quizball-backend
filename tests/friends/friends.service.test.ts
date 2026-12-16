@@ -55,6 +55,7 @@ describe('friendsService', () => {
       requestId: 'request-id',
       status: 'pending',
     });
+    expect(getByIdMock).toHaveBeenCalledTimes(2);
     expect(createFriendRequestMock).toHaveBeenCalledWith('sender-id', 'target-user-id');
     expect(notifyMock).toHaveBeenCalledWith('target-user-id', expect.objectContaining({ type: 'friend_request' }));
   });

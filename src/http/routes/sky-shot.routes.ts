@@ -5,7 +5,7 @@ import { createDailyGameRouter } from './daily-game.router.js';
 
 /**
  * Sky Shot, the solo daily. A run is seven prompts: seven `next`, and an answer or a few per prompt (a wrong one blocks
- * the input for a second); guests play closed days only.
+ * the input for a second); guests can practise today without ranking.
  */
 export const skyShotRoutes = createDailyGameRouter({
   name: 'sky-shot',

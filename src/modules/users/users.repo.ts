@@ -618,7 +618,7 @@ export const usersRepo = {
         AND u.nickname IS NOT NULL
         AND u.id != ${excludeUserId}
         AND u.nickname ILIKE ${pattern} ESCAPE '\\'
-      ORDER BY rp.rp DESC NULLS LAST
+      ORDER BY (lower(u.nickname) = lower(${query})) DESC, rp.rp DESC NULLS LAST, u.id
       LIMIT ${limit}
     `;
   },

@@ -234,7 +234,7 @@ export const friendsRepo = {
         UPDATE friend_requests
         SET status = 'cancelled', updated_at = NOW()
         WHERE status = 'pending'
-          AND created_at < NOW() - INTERVAL '14 days'
+          AND created_at <= NOW() - INTERVAL '14 days'
           AND (
             (sender_user_id = $1 AND receiver_user_id = $2)
             OR (sender_user_id = $2 AND receiver_user_id = $1)
@@ -267,6 +267,7 @@ export const friendsRepo = {
       FROM friend_requests
       WHERE id = ${requestId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
     `;
     return row ?? null;
   },
@@ -308,6 +309,7 @@ export const friendsRepo = {
         WHERE id = $1
           AND receiver_user_id = $2
           AND status = 'pending'
+          AND created_at > NOW() - INTERVAL '14 days'
         FOR UPDATE
         `,
         [requestId, receiverUserId]
@@ -382,6 +384,7 @@ export const friendsRepo = {
       WHERE id = ${requestId}
         AND receiver_user_id = ${receiverUserId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
       RETURNING id
     `;
     return Boolean(row);
@@ -394,6 +397,7 @@ export const friendsRepo = {
       WHERE id = ${requestId}
         AND sender_user_id = ${senderUserId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
       RETURNING id
     `;
     return Boolean(row);

@@ -25,6 +25,8 @@ export const publicLobbyResponseSchema = z.object({
   isPublic: z.boolean(),
   createdAt: z.string().datetime(),
   memberCount: z.number().int(),
+  /** Non-host seats, in join order. Null selects the default avatar. */
+  participantAvatars: z.array(avatarCustomizationSchema.nullable()).max(9),
   maxMembers: z.number().int(),
   host: z.object({
     id: z.string().uuid(),

@@ -1,3 +1,4 @@
+import { membership } from '../../modules/store/premium.js';
 import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
@@ -392,7 +393,7 @@ function emitInsufficientTickets(
   });
 }
 
-async function getRankedTicketWallets(userIds: string[]): Promise<Record<string, { coins: number; tickets: number }>> {
+async function getRankedTicketWallets(userIds: string[]): Promise<Record<string, { coins: number; tickets: number; premium?: {active: boolean} }>> {
   const entries = await Promise.all(
     [...new Set(userIds)].map(async (userId) => {
       const wallet = await storeService.getWallet(userId);
@@ -403,7 +404,7 @@ async function getRankedTicketWallets(userIds: string[]): Promise<Record<string,
 }
 
 async function hasTicketForRankedQueue(io: QuizballServer, userId: string, source: string): Promise<boolean> {
-  let wallet: { coins: number; tickets: number };
+  let wallet: { coins: number; tickets: number; premium?: {active: boolean} };
   try {
     wallet = await storeService.getWallet(userId);
   } catch (error) {
@@ -416,7 +417,7 @@ async function hasTicketForRankedQueue(io: QuizballServer, userId: string, sourc
 
   // Season 3 has no tickets (the wallet read above still catches a deleted account).
   if (config.SEASON3_TICKETS_OFF) return true;
-  if (wallet.tickets >= 1) {
+  if (wallet.premium?.active || wallet.tickets >= 1) {
     logger.info({ userId, source, tickets: wallet.tickets }, 'Ranked ticket preflight passed');
     rankedDebug('ticket_preflight_passed', {
       user: rankedDebugUser(userId),
@@ -514,11 +515,12 @@ async function enqueueRequeuedSearch(
     searchFields.countryCode = socket.data.currentCountry;
   }
   if (partnerPlayId) searchFields.playId = partnerPlayId;
+  const priority = pool === PUBLIC_RANKED_POOL && (await membership(userId))?.active;
   const multiResult = await redis
     .multi()
     .hSet(rankedSearchKey(newSearchId), searchFields)
     .expire(rankedSearchKey(newSearchId), SEARCH_KEY_TTL_SEC)
-    .zAdd(poolKeys.queue, { score: now, value: newSearchId })
+    .zAdd(poolKeys.queue, { score: priority ? now - 4e12 : now, value: newSearchId })
     .zAdd(poolKeys.timeouts, { score: deadlineAt, value: newSearchId })
     .hSet(RANKED_MM_USER_MAP_KEY, userId, newSearchId)
     .exec();
@@ -710,7 +712,7 @@ export async function startHumanRankedMatch(
       const wallets = skipTickets ? {} : await getRankedTicketWallets([userAId, userBId]);
       const insufficientUserIds = skipTickets
         ? []
-        : [userAId, userBId].filter((userId) => (wallets[userId]?.tickets ?? 0) < 1);
+        : [userAId, userBId].filter((userId) => !wallets[userId]?.premium?.active && (wallets[userId]?.tickets ?? 0) < 1);
       if (insufficientUserIds.length > 0) {
         logger.warn(
           {
@@ -1735,11 +1737,12 @@ export const rankedMatchmakingService = {
           // The partner reconciler tears a stuck search down only when it belongs to the play it judged stuck.
           if (partnerPlayId) searchFields.playId = partnerPlayId;
 
+          const priority = pool === PUBLIC_RANKED_POOL && (await membership(userId))?.active;
           const multiResult = await redis
             .multi()
             .hSet(rankedSearchKey(newSearchId), searchFields)
             .expire(rankedSearchKey(newSearchId), SEARCH_KEY_TTL_SEC)
-            .zAdd(poolKeys.queue, { score: now, value: newSearchId })
+            .zAdd(poolKeys.queue, { score: priority ? now - 4e12 : now, value: newSearchId })
             .zAdd(poolKeys.timeouts, { score: deadlineAt, value: newSearchId })
             .hSet(RANKED_MM_USER_MAP_KEY, userId, newSearchId)
             .exec();

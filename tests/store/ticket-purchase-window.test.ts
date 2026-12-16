@@ -1,12 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-// Quantity-based daily ticket purchase cap (economy v3): players can buy up to
-// 5 TICKETS per FIXED daily window (resets 00:00 Georgia time) — pack size
-// counts, not purchase count. The whole allowance frees together at reset, so
-// the full-allowance 5-pack is buyable right after a reset (the bug this fixes:
-// a rolling window fragmented capacity and made the 5-pack unbuyable).
-
 const beginMock = vi.fn();
 const getProductBySlugInTxMock = vi.fn();
 const getWalletForUpdateInTxMock = vi.fn();
@@ -70,7 +64,7 @@ function makeTicketPack(slug: string, tickets: number, priceCoins: number) {
   };
 }
 
-describe('storeService.purchaseWithCoins — quantity-based daily ticket cap', () => {
+describe('storeService.purchaseWithCoins — no ticket sales for coins', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     beginMock.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) => work({ tx: true }));
@@ -91,134 +85,24 @@ describe('storeService.purchaseWithCoins — quantity-based daily ticket cap', (
     insertTransactionLogMock.mockResolvedValue({ id: 'log-fail-1' });
   });
 
-  it('rejects a 3-pack when only 2 tickets remain in the daily window', async () => {
+  it.each([1, 3, 5])('refuses an active %i-ticket pack before any debit regardless of quoted price', async (count) => {
     const { storeService } = await import('../../src/modules/store/store.service.js');
-    getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_3', 3, 4000));
-    getTicketPackPurchaseWindowInTxMock.mockResolvedValue({
-      ticketCount: 3, // 3 of 5 already bought today → 2 remaining
-      oldest_purchased_at: '2026-06-10T08:00:00.000Z',
-    });
-
-    await expect(
-      storeService.purchaseWithCoins('user-1', 'ticket_pack_3')
-    ).rejects.toMatchObject({ code: 'TICKET_PURCHASE_COOLDOWN' });
-
+    const pack = makeTicketPack('ticket_pack_' + count, count, 2000);
+    getProductBySlugInTxMock.mockResolvedValue(pack);
+    await expect(storeService.purchaseWithCoins('user-1', pack.slug, { maxPrice: 2000 }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'item_unavailable' });
+    expect(getWalletForUpdateInTxMock).not.toHaveBeenCalled();
     expect(setWalletStateInTxMock).not.toHaveBeenCalled();
+    expect(createCompletedPurchaseInTxMock).not.toHaveBeenCalled();
   });
 
-  it('allows the 5-pack on a fresh window and rejects anything afterwards', async () => {
+  it('keeps the legacy wallet shape without a purchase-history lookup', async () => {
     const { storeService } = await import('../../src/modules/store/store.service.js');
-    getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_5', 5, 5000));
-    getTicketPackPurchaseWindowInTxMock.mockResolvedValue({
-      ticketCount: 0,
-      oldest_purchased_at: null,
+    hydrateTicketsMock.mockResolvedValue({ coins: 1000, tickets: 3 });
+    expect(await storeService.getWallet('user-1')).toMatchObject({
+      tickets: 3,
+      ticketPurchaseCooldown: { canBuy: false, ticketsRemainingInWindow: 0, remainingSeconds: 0, nextAvailableAt: null },
     });
-
-    const result = await storeService.purchaseWithCoins('user-1', 'ticket_pack_5');
-    expect(result.wallet.tickets).toBe(5);
-    expect(result.wallet.coins).toBe(95_000);
-
-    // Whole allowance consumed → even a single ticket is now rejected.
-    getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_1', 1, 2000));
-    getTicketPackPurchaseWindowInTxMock.mockResolvedValue({
-      ticketCount: 5,
-      oldest_purchased_at: '2026-06-10T08:00:00.000Z',
-    });
-
-    await expect(
-      storeService.purchaseWithCoins('user-1', 'ticket_pack_1')
-    ).rejects.toMatchObject({ code: 'TICKET_PURCHASE_COOLDOWN' });
-  });
-
-  it('enforces the cap against a FIXED daily window (00:00 Georgia), not a rolling 24h boundary', async () => {
-    // Freeze the clock at a fixed instant so the service's window computation and
-    // the expected boundary use the SAME `now` (otherwise a Georgia-day rollover
-    // between the two Date.now() reads could flake the assertion).
-    const OFFSET = 4 * 60 * 60 * 1000;
-    const DAY = 24 * 60 * 60 * 1000;
-    const frozen = Date.UTC(2026, 6, 10, 10, 0, 0); // arbitrary fixed instant
-    vi.useFakeTimers();
-    vi.setSystemTime(frozen);
-    try {
-      const { storeService } = await import('../../src/modules/store/store.service.js');
-      getProductBySlugInTxMock.mockResolvedValue(makeTicketPack('ticket_pack_1', 1, 2000));
-      getTicketPackPurchaseWindowInTxMock.mockResolvedValue({ ticketCount: 0, oldest_purchased_at: null });
-
-      await storeService.purchaseWithCoins('user-1', 'ticket_pack_1');
-
-      // The `since` boundary passed to the repo must be the current Georgia-day
-      // start (00:00 Asia/Tbilisi = 20:00 UTC), NOT `now - 24h`.
-      const sinceArg = getTicketPackPurchaseWindowInTxMock.mock.calls[0]?.[2] as string;
-      const sinceMs = Date.parse(sinceArg);
-      const expectedStart = Math.floor((frozen + OFFSET) / DAY) * DAY - OFFSET;
-      expect(sinceMs).toBe(expectedStart);
-      // Fixed window: within the current day, not a rolling now-24h boundary.
-      expect(frozen - sinceMs).toBeLessThanOrEqual(DAY);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('getWallet reports nextAvailableAt as the next Georgia daily reset when at the cap', async () => {
-    const OFFSET = 4 * 60 * 60 * 1000;
-    const DAY = 24 * 60 * 60 * 1000;
-    const frozen = Date.UTC(2026, 6, 10, 10, 0, 0);
-    vi.useFakeTimers();
-    vi.setSystemTime(frozen);
-    try {
-      // Exercise the real getWallet() path: mock its non-tx deps (refill hydrate
-      // + the non-tx purchase-window query) so we assert the actual cooldown
-      // fields the service returns, not duplicated date math.
-      getTicketPackPurchaseWindowMock.mockResolvedValue({ ticketCount: 5, oldest_purchased_at: null });
-      hydrateTicketsMock.mockResolvedValue({ coins: 1000, tickets: 5 });
-
-      const { storeService } = await import('../../src/modules/store/store.service.js');
-      const wallet = await storeService.getWallet('user-1');
-
-      const windowStart = Math.floor((frozen + OFFSET) / DAY) * DAY - OFFSET;
-      const expectedReset = new Date(windowStart + DAY).toISOString();
-      expect(wallet.ticketPurchaseCooldown.canBuy).toBe(false);
-      expect(wallet.ticketPurchaseCooldown.nextAvailableAt).toBe(expectedReset);
-      expect(wallet.ticketPurchaseCooldown.remainingSeconds).toBe(
-        Math.ceil((windowStart + DAY - frozen) / 1000)
-      );
-      expect(wallet.ticketPurchaseCooldown.ticketsRemainingInWindow).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('uses one consistent instant for boundary + cooldown even if the reset passes mid-read', async () => {
-    const OFFSET = 4 * 60 * 60 * 1000;
-    const DAY = 24 * 60 * 60 * 1000;
-    // Start 1 second BEFORE a Georgia daily reset (20:00 UTC = 00:00 Tbilisi).
-    const justBeforeReset = Date.UTC(2026, 6, 10, 19, 59, 59);
-    vi.useFakeTimers();
-    vi.setSystemTime(justBeforeReset);
-    try {
-      // Advance the clock PAST the reset while the purchase-window query is
-      // resolving, so a naive impl that re-reads Date.now() for the cooldown
-      // would compute the boundary and nextAvailableAt against different days.
-      getTicketPackPurchaseWindowMock.mockImplementation(async () => {
-        vi.setSystemTime(justBeforeReset + 2000); // now just AFTER the reset
-        return { ticketCount: 5, oldest_purchased_at: null };
-      });
-      hydrateTicketsMock.mockResolvedValue({ coins: 1000, tickets: 5 });
-
-      const { storeService } = await import('../../src/modules/store/store.service.js');
-      const wallet = await storeService.getWallet('user-1');
-
-      // The single captured instant is `justBeforeReset`, so nextAvailableAt must
-      // be exactly this day's reset — the boundary and cooldown stay consistent.
-      const windowStart = Math.floor((justBeforeReset + OFFSET) / DAY) * DAY - OFFSET;
-      expect(wallet.ticketPurchaseCooldown.nextAvailableAt).toBe(
-        new Date(windowStart + DAY).toISOString()
-      );
-      // And that reset is exactly one DAY after the window start (not two).
-      const nextMs = Date.parse(wallet.ticketPurchaseCooldown.nextAvailableAt as string);
-      expect(nextMs - windowStart).toBe(DAY);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(getTicketPackPurchaseWindowMock).not.toHaveBeenCalled();
   });
 });

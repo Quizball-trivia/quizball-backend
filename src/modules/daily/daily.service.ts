@@ -126,7 +126,7 @@ const owns = (row: DailyRunRowBase<unknown>, player: DailyPlayer): boolean =>
 /**
  * The shared core of every daily game (Pistas, Último en pie): one runs row per player per day, row-locked and
  * version-checked on every move. A member's run of the live ranked day is ranked; every other run is not. Guests
- * play closed days only. Content can be corrected under running games (runs move onto it, unranked). What a
+ * play closed days unless the game allows live practice. Content can be corrected under running games (runs move onto it, unranked). What a
  * player sees, and when answers are disclosed, is the game's `publicState` with `disclose` = the day is closed
  * by the database clock.
  */
@@ -137,11 +137,13 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     calendar: DailyCalendar; rankedFrom: string; leaderboardTop: number; leaderboardCacheMs: number;
     /** 'database': moves and reads are timed by the database clock (read after the row lock), the same on every replica. */
     clock?: 'app' | 'database';
+    /** Allow unranked guest attempts on the live puzzle. */
+    guestPracticeToday?: boolean;
     /**
      * Season 3 rewards: a member's finished run of the live day is a server-verified daily (100, +50 perfect, at most 3
      * dailies a day) of `game`. `good`: a perfect run; `played`: at least one answer (default: finished by a move, or points).
      */
-    rewards?: { game: string; source?: string; good(s: State): boolean; played?(s: State): boolean };
+    rewards?: { game: string; minPlayMs?: number; source?: string; good(s: State): boolean; played?(s: State): boolean };
   },
 ) {
   type Tx = TransactionSql;
@@ -165,7 +167,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
   async function rewardFinish(tx: Tx, before: Row, saved: Row, byMove: boolean): Promise<void> {
     const reward = config.rewards;
     if (!reward || before.done || !saved.done) return;
-    // A guest plays closed days only: its finished run fills the guest tray (kept until it signs up).
+    // A guest’s finished run fills the guest tray (kept until it signs up).
     if (!saved.user_id && saved.guest_id) {
       const guestPlayed = reward.played ? reward.played(saved.state) : byMove || (saved.score ?? 0) > 0;
       await recordGuestFinishSafely(tx, {
@@ -179,7 +181,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     // finish with points (a run started and left to time out is not a game played).
     const played = reward.played ? reward.played(saved.state) : byMove || (saved.score ?? 0) > 0;
     await recordFinishSafely(tx, {
-      userId: saved.user_id, source: reward.source ?? reward.game, ref: saved.id, game: reward.game, kind: 'daily',
+      minPlayMs: reward.minPlayMs, userId: saved.user_id, source: reward.source ?? reward.game, ref: saved.id, game: reward.game, kind: 'daily',
       finishedAt: saved.completed_at ?? new Date(), startedAt: saved.created_at ?? null,
       good: played && reward.good(saved.state), played, reason: played ? undefined : 'no_answer',
     });
@@ -264,9 +266,9 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
   async function start(dayId: string, player: DailyPlayer, clientContentVersion?: number, context?: DailyStartContext): Promise<RunResponse<Public>> {
     const day = await playableDay(dayId);
     const now = deps.now();
-    // Guests play closed days only: an unranked run of today would probe it for a ranked one. Closed by the
-    // database clock too, the ranked write fence's clock: a replica running ahead must not open the day early.
-    if (player.kind === 'guest' && !(calendar.isClosedDay(dayId, now) && (await closedByDatabase(dayId)))) throw signInForToday();
+    // By default guests must wait for both clocks to close the ranked day.
+    if (player.kind === 'guest' && !config.guestPracticeToday &&
+        !(calendar.isClosedDay(dayId, now) && (await closedByDatabase(dayId)))) throw signInForToday();
     if (clientContentVersion !== undefined && clientContentVersion !== day.contentVersion) throw otherContent();
     const live = dayId === calendar.rankedDay(now);
     // Only a run this request finished changes the board: reopening one finished earlier keeps the cached board.
@@ -317,7 +319,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
       const row = await deps.repo.lockRun(tx, runId);
       if (!row) throw new NotFoundError('Run not found');
       if (!owns(row, player)) throw notYourRun();
-      if (player.kind === 'guest' && !(calendar.isClosedDay(row.day, now) && row.closed)) throw signInForToday();
+      if (player.kind === 'guest' && !config.guestPracticeToday && !(calendar.isClosedDay(row.day, now) && row.closed)) throw signInForToday();
       if (row.ranked && row.day !== today) throw dayOver();
       // The row is authoritative: an older version (a retry, another tab) is stale and the client re-syncs via /start.
       if (row.state_version !== version) throw staleState();
@@ -412,8 +414,10 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
       }
       if (!content.has(day)) return { day, players: 0, top: [], me: null };
       partitionsSeen.add(partition ?? '');
-      const cached = await leaderboards.get(boardKey(day, partition));
-      const me = userId ? await deps.repo.rankOf(userId, day, undefined, rules.boardPartition ? partition ?? '' : undefined) : null;
+      const [cached, me] = await Promise.all([
+        leaderboards.get(boardKey(day, partition)),
+        userId ? deps.repo.rankOf(userId, day, undefined, rules.boardPartition ? partition ?? '' : undefined) : null,
+      ]);
       return { day, players: cached.players, top: cached.top, me };
     },
   };

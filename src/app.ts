@@ -1,4 +1,5 @@
 import 'express-async-errors';
+import { startPremiumReconciliation } from './modules/store/premium-billing.js';
 import express, { Express } from 'express';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -33,6 +34,7 @@ export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
  */
 export function createApp(): Express {
   const app = express();
+  startPremiumReconciliation();
 
   // Trust exactly the ingress hop in front of the app. `true` trusts arbitrary
   // caller-supplied X-Forwarded-For chains and lets attackers rotate req.ip,

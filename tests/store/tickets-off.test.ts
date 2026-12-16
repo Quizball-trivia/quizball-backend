@@ -130,7 +130,7 @@ describe('SEASON3_TICKETS_OFF', () => {
     });
 
     it('every wallet response built by the store carries ticketsEnabled false', () => {
-      expect(buildWalletResponse(walletRow, { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 }))
+      expect(buildWalletResponse(walletRow))
         .toMatchObject({ ticketsEnabled: false });
     });
   });
@@ -145,13 +145,13 @@ describe('SEASON3_TICKETS_OFF', () => {
       repo.getTicketPackPurchaseWindow.mockResolvedValue({ ticketCount: 0, oldest_purchased_at: null });
       const wallet = await storeService.getWallet('u-1');
       expect(Object.keys(wallet).sort()).toEqual(['coins', 'ticketPurchaseCooldown', 'tickets']);
-      expect(wallet.ticketPurchaseCooldown).toEqual({ canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 5 });
+      expect(wallet.ticketPurchaseCooldown).toEqual({ canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 });
     });
 
-    it('lists ticket packs', async () => {
+    it('hides coin ticket packs even while ranked costs a ticket', async () => {
       repo.listActiveProducts.mockResolvedValue([ticketPack, avatar]);
       const { items } = await storeService.listProducts();
-      expect(items.map((item) => item.slug)).toEqual(['ticket_pack_1', 'hair_test']);
+      expect(items.map((item) => item.slug)).toEqual(['hair_test']);
     });
 
     it('consumeRankedTickets still runs the ticket transaction', async () => {

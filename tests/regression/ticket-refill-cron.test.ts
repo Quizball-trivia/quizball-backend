@@ -3,7 +3,7 @@
  *
  * Verifies `refill_tickets_global()` against local Postgres — the exact UPDATE
  * the `refill-tickets-every-4h` pg_cron job runs: +1 ticket for every REAL user
- * under MAX (5), full users skipped, guests / AI / deleted / pending-deletion excluded.
+ * under MAX (3), full users skipped, guests / AI / deleted / pending-deletion excluded.
  *
  * Requires the migrated local stack (REGRESSION_DB_URL on localhost). Exercise
  * the installed candidate function; do not replace it with an older test copy.
@@ -67,8 +67,8 @@ describeLocal('regression: refill_tickets_global() cron', () => {
     };
 
     await seed('empty', 0);
-    await seed('mid', 3);
-    await seed('full', 5);
+    await seed('mid', 1);
+    await seed('full', 3);
     await seed('ai', 0, { is_ai: true });
     await seed('guest', 0, { is_guest: true });
     await seed('deleted', 0, { is_deleted: true });
@@ -84,12 +84,12 @@ describeLocal('regression: refill_tickets_global() cron', () => {
   it('grants +1 to real users under the cap', async () => {
     await sql`SELECT public.refill_tickets_global()`;
     expect(await ticketsOf('empty')).toBe(1);
-    expect(await ticketsOf('mid')).toBe(4);
+    expect(await ticketsOf('mid')).toBe(2);
   });
 
   it('does NOT exceed the cap — full users are untouched', async () => {
     await sql`SELECT public.refill_tickets_global()`;
-    expect(await ticketsOf('full')).toBe(5);
+    expect(await ticketsOf('full')).toBe(3);
   });
 
   it('excludes guests, AI, deleted, deleted_at, and pending-deletion users', async () => {
@@ -101,12 +101,12 @@ describeLocal('regression: refill_tickets_global() cron', () => {
     expect(await ticketsOf('pending')).toBe(0);
   });
 
-  it('is additive across ticks but never overshoots 5 (4 -> 5, then stays)', async () => {
-    await sql`UPDATE public.users SET tickets = 4 WHERE id = ${ids['empty']}`;
-    await sql`SELECT public.refill_tickets_global()`; // 4 -> 5
-    expect(await ticketsOf('empty')).toBe(5);
-    await sql`SELECT public.refill_tickets_global()`; // 5 -> skipped
-    expect(await ticketsOf('empty')).toBe(5);
+  it('is additive across ticks but never overshoots 3 (2 -> 3, then stays)', async () => {
+    await sql`UPDATE public.users SET tickets = 2 WHERE id = ${ids['empty']}`;
+    await sql`SELECT public.refill_tickets_global()`; // 2 -> 3
+    expect(await ticketsOf('empty')).toBe(3);
+    await sql`SELECT public.refill_tickets_global()`; // 3 -> skipped
+    expect(await ticketsOf('empty')).toBe(3);
   });
 
   it('returns the number of rows refilled', async () => {

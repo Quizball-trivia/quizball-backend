@@ -39,8 +39,8 @@ vi.mock('../../src/modules/store/stripe.js', () => ({
 }));
 
 vi.mock('../../src/modules/store/ticket-refill.service.js', () => ({
-  MAX_TICKETS: 5,
-  TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW: 5,
+  MAX_TICKETS: 3,
+  NO_TICKET_PURCHASES: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 },
   resolveHydratedTicketState: vi.fn(),
   ticketRefillService: {
     hydrateTicketsInTx: (...args: unknown[]) => hydrateTicketsInTxMock(...args),
@@ -84,14 +84,14 @@ describe('storeService.consumeRankedTickets', () => {
       consumed: true,
       wallet: {
         coins: 0,
-        tickets: userId === 'u-a' ? 2 : 4,
+        tickets: userId === 'u-a' ? 2 : 1,
       },
     }));
 
     const result = await storeService.consumeRankedTickets(['u-b', 'u-a']);
 
     expect(result?.wallets['u-a']).toMatchObject({ coins: 0, tickets: 2 });
-    expect(result?.wallets['u-b']).toMatchObject({ coins: 0, tickets: 4 });
+    expect(result?.wallets['u-b']).toMatchObject({ coins: 0, tickets: 1 });
     expect(consumeRankedTicketInTxMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -108,7 +108,7 @@ describe('storeService.refundRankedTickets', () => {
     const { storeService } = await import('../../src/modules/store/store.service.js');
     hydrateTicketsInTxMock.mockImplementation(async (_tx: unknown, userId: string) => ({
       coins: 0,
-      tickets: userId === 'u-capped' ? 5 : 2,
+      tickets: userId === 'u-capped' ? 3 : 2,
       tickets_refill_started_at: userId === 'u-capped' ? '2026-05-30T00:00:00.000Z' : null,
     }));
     setTicketsStateInTxMock.mockImplementation(async (
@@ -125,12 +125,12 @@ describe('storeService.refundRankedTickets', () => {
 
     const result = await storeService.refundRankedTickets(['u-capped', 'u-spent']);
 
-    expect(result.wallets['u-capped']).toMatchObject({ coins: 0, tickets: 5 });
+    expect(result.wallets['u-capped']).toMatchObject({ coins: 0, tickets: 3 });
     expect(result.wallets['u-spent']).toMatchObject({ coins: 0, tickets: 3 });
     expect(setTicketsStateInTxMock).toHaveBeenCalledWith(
       { tx: true },
       'u-capped',
-      5,
+      3,
       null
     );
     expect(setTicketsStateInTxMock).toHaveBeenCalledWith(

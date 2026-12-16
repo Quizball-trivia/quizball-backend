@@ -1,3 +1,4 @@
+import { premiumRouter } from '../../modules/store/premium-billing.js';
 import { Router, type RequestHandler } from 'express';
 import { validate } from '../middleware/validate.js';
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
@@ -21,6 +22,7 @@ import { crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/st
 import { cratesOn, featureOff } from '../../modules/store/crates.service.js';
 
 const router = Router();
+router.use('/premium', premiumRouter);
 
 /**
  * GET /api/v1/store/products

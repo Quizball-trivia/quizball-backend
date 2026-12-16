@@ -153,7 +153,6 @@ describe('every Season 3 flag at its default', () => {
       SEASON3_PLAY_ENABLED: false,
       SEASON3_RANKED_GAMES: [],
       SEASON3_REWARDS_ENABLED: false,
-      SEASON3_STREAK_RULE: 'win',
       SEASON3_PROFILE_ENABLED: false,
       SEASON3_BADGES_ENABLED: 'off',
       SEASON3_STICKERS_ENABLED: false,
@@ -233,7 +232,7 @@ describe('every Season 3 flag at its default', () => {
       const res = await request(app).get('/api/v1/store/wallet').set(SIGNED_IN);
       expect(res.status).toBe(200);
       expect(Object.keys(res.body).sort()).toEqual(['coins', 'ticketPurchaseCooldown', 'tickets']);
-      expect(res.body).toMatchObject({ coins: 1200, tickets: 3, ticketPurchaseCooldown: { canBuy: true } });
+      expect(res.body).toMatchObject({ coins: 1200, tickets: 3, ticketPurchaseCooldown: { canBuy: false } });
       expect(db.calls).toEqual([]);
     });
 

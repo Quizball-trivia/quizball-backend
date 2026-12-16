@@ -14,6 +14,14 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/store/stripe.js', () => ({ stripe: { checkout: { sessions: {} } } }));
 
+// Recreate legacy Stripe sales only for the historical receipt and refund scenarios below.
+const oldCatalogue = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../../src/modules/store/real-money.js', async (original) => {
+  const real = await original<typeof import('../../src/modules/store/real-money.js')>();
+  return { ...real, isSeason3CashOffer: (row: Parameters<typeof real.isSeason3CashOffer>[0]) =>
+    oldCatalogue.enabled ? real.isSeason3RealMoneyRow(row) : real.isSeason3CashOffer(row) };
+});
+
 const url = process.env.REAL_MONEY_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
@@ -224,6 +232,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     await db.sql`UPDATE store_products SET is_active = true WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
   });
   beforeEach(() => {
+    oldCatalogue.enabled = true;
     config.SEASON3_ITEMS_ENABLED = true;
     config.REAL_MONEY_ENABLED = true;
     stripe = fakeStripe();
@@ -293,6 +302,43 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     if (captured) await storeService.fulfillCheckout(session.id, captured.paymentIntentId, { ...event, session, captured });
     return captured;
   };
+
+  it('sells three freezes at 99 cents once per paid session and reverses only available freezes', async () => {
+    const { setRewardsEnabledForTests } = await import('../../src/modules/rewards/rewards.service.js');
+    const me = await user();
+    const slug = 's3_streak_freezes_3';
+    const balance = async () => (await db.sql`SELECT freezes FROM streak_profiles WHERE user_id = ${me.id}`)[0].freezes;
+    const [original] = await db.sql`SELECT is_active FROM store_products WHERE slug = ${slug}`;
+    await db.sql`UPDATE store_products SET is_active = true WHERE slug = ${slug}`;
+    try {
+      setRewardsEnabledForTests(false);
+      expect((await realMoneyService.listOffers(me.id, US)).offers.some(o => o.slug === slug)).toBe(false);
+      setRewardsEnabledForTests(true);
+      await db.sql`INSERT INTO streak_profiles (user_id, freezes) VALUES (${me.id}, 0)`;
+      const { sessionId, quote } = await checkout(me, slug, GE);
+      expect(quote).toMatchObject({ kind: 'freeze_pack', tier: 'standard', currency: 'usd', priceCents: 99 });
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      expect(await balance()).toBe(3);
+      expect(await coins(me.id)).toBe(0);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ freezes: 3 });
+      await expect(checkout(me, slug)).rejects.toMatchObject({ statusCode: 409 });
+      await db.sql`UPDATE streak_profiles SET freezes = 2 WHERE user_id = ${me.id}`;
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
+      expect(await balance()).toBe(0);
+      const race = await checkout(me, slug);
+      await db.sql`UPDATE streak_profiles SET freezes = 1 WHERE user_id = ${me.id}`;
+      await fulfil(stripe.paid(race.sessionId));
+      expect((await purchase(race.sessionId)).grant_result).toMatchObject({ nothingLeft: true });
+      expect(await balance()).toBe(1);
+    } finally {
+      setRewardsEnabledForTests(null);
+      await db.sql`UPDATE store_products SET is_active = ${original.is_active} WHERE slug = ${slug}`;
+    }
+  });
 
   describe('catalogue and offers', () => {
     it('lists exactly Lineup A, no helplines and no bonus anywhere, in the tier of the request country', async () => {
@@ -417,15 +463,15 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await expect(realMoneyService.createCheckout(me, 's3_coins_18000', hash, { ...US })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(storeService.createCheckoutSession(me.id, 's3_coins_18000', { user: me, quoteHash: hash })).rejects.toMatchObject({ statusCode: 403 });
       // With Season 3 on, the switch also covers the legacy Stripe path (its coin packs are not sold then anyway).
-      await expect(storeService.createCheckoutSession(me.id, 'ticket_pack_1', { user: me })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
-      // Coin-priced ticket packs stay listed: the switch hides cash products only.
-      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual(['ticket_pack_1', 'ticket_pack_3', 'ticket_pack_5']);
+      await expect(storeService.createCheckoutSession(me.id, 'ticket_pack_1', { user: me })).rejects.toMatchObject({ statusCode: 404 });
+      // Retired coin ticket packs stay hidden regardless of the cash switch.
+      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual([]);
       expect(stripe.client.checkout.sessions.create).toHaveBeenCalledTimes(1);
       await fulfil(stripe.paid(pending.sessionId));
       expect(await coins(me.id)).toBe(8500);
     });
 
-    it('Season 3 and cash both off (prod today): the catalogue is exactly the legacy one, ticket packs included', async () => {
+    it('Season 3 and cash both off (prod today): the catalogue excludes retired ticket packs', async () => {
       config.SEASON3_ITEMS_ENABLED = false;
       config.REAL_MONEY_ENABLED = false;
       const listed = (await storeService.listProducts()).items;
@@ -433,7 +479,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
         SELECT slug FROM store_products WHERE is_active AND type IN ('coin_pack', 'ticket_pack', 'avatar', 'chance_card')
           AND NOT (type = 'coin_pack' AND metadata->>'season' IS NOT DISTINCT FROM '3') ORDER BY sort_order, created_at`;
       expect(listed.map((p) => p.slug).sort()).toEqual(legacy.map((r) => r.slug).sort());
-      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual(['ticket_pack_1', 'ticket_pack_3', 'ticket_pack_5']);
+      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual([]);
       expect(listed.some((p) => p.slug.startsWith('coin_pack_'))).toBe(true);
       // The legacy Stripe path is not refused by the cash switch (it fails here only because Stripe is a stub).
       await expect(storeService.createCheckoutSession((await user()).id, 'coin_pack_100')).rejects.not.toMatchObject({ code: 'feature_disabled' });
@@ -1386,6 +1432,14 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       flags.SEASON3_REWARDS_ENABLED = on;
     };
     beforeEach(() => roadLive(true));
+
+    it('excludes the Season Pass from both cash catalogues and rejects direct Stripe checkout', async () => {
+      oldCatalogue.enabled = false;
+      const me = await user();
+      expect((await realMoneyService.listOffers(me.id)).offers.some(o => o.slug === PASS)).toBe(false);
+      expect((await storeService.listProducts()).items.some(o => o.slug === PASS)).toBe(false);
+      await expect(realMoneyService.createCheckout(me, PASS, 'old-quote')).rejects.toMatchObject({ statusCode: 404 });
+    });
     afterAll(() => {
       flags.SEASON3_ROAD_ENABLED = flagsWere.road;
       flags.SEASON3_REWARDS_ENABLED = flagsWere.rewards;
@@ -1479,7 +1533,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await coins(me.id)).toBe(0);
     });
 
-    it('Codex: a Road row that is also sold is not the pass\'s; the catalogue shows the config price', async () => {
+    it('Codex: a Road row that is also sold is not the pass\'s; the generic catalogue excludes the pass even with legacy pricing', async () => {
       const both = `zm_test_road_both_${randomUUID().slice(0, 8)}`;
       await db.sql`INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
         VALUES (${both}, 'cosmetic', '{"en":"Both"}', '{}', 3000, 'coins',
@@ -1491,9 +1545,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
         expect(found.quote.items.map((i) => i.slug)).not.toContain(both);
         expect(found.contents!.map((c) => c.slug)).not.toContain(both);
         config.SEASON_PASS_PRICE_CENTS = 999;
-        const listed = (await storeService.listProducts()).items.find((p) => p.slug === PASS)!;
-        expect(listed.priceCents).toBe(999);
-        expect((listed.metadata as { reducedPriceCents: number }).reducedPriceCents).toBe(449);
+        expect((await storeService.listProducts()).items.some((p) => p.slug === PASS)).toBe(false);
       } finally {
         config.SEASON_PASS_PRICE_CENTS = before;
         await db.sql`DELETE FROM store_products WHERE slug = ${both}`;

@@ -503,6 +503,15 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return { lobby_id: lobbyId, user_id: userId, is_ready: isReady, joined_at: nowIso() };
     }),
 
+    leaveWaitingHost: vi.fn(async (lobbyId: string, userId: string) => {
+      store.members.set(lobbyId, listMembers(lobbyId).filter(m => m.user_id !== userId));
+      return [...store.challengeInvites.values()].flatMap(invite => {
+        if (invite.lobby_id !== lobbyId || invite.from_user_id !== userId || invite.status !== 'pending') return [];
+        if (listMembers(lobbyId).some(member => member.user_id === invite.to_user_id)) return [];
+        invite.status = 'canceled';
+        return [{ id: invite.id, toUserId: invite.to_user_id }];
+      });
+    }),
     removeMember: vi.fn(async (lobbyId: string, userId: string) => {
       const members = listMembers(lobbyId).filter((member) => member.user_id !== userId);
       store.members.set(lobbyId, members);
@@ -811,6 +820,21 @@ describe('lobby realtime socket integration', () => {
     expect(lobby.game_mode).toBe('friendly_possession');
     expect(lobby.is_public).toBe(false);
     expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual([CHALLENGER_ID]);
+  });
+
+  it('cancels outstanding invitations when leaving and can invite the same friend again', async () => {
+    const host = createSocket(CHALLENGER_ID);
+    const friend = createSocket(CHALLENGED_ID);
+    for (let round = 0; round < 2; round++) {
+      const created = waitForEvent<{ invitationId: string; lobbyId: string }>(host, 'lobby:challenge_created');
+      await host.trigger('lobby:challenge', { toUserId: CHALLENGED_ID, requireIdle: true });
+      const { invitationId, lobbyId } = await created;
+      expect(listMembers(lobbyId).map(member => member.user_id)).toEqual([CHALLENGER_ID]);
+      const result = await host.triggerWithAck<LobbyLeaveResult>('lobby:leave', { correlationId: 'leave-' + round });
+      expect(result).toMatchObject({ ok: true, closed: true, lobbyId });
+      expect(lastEmittedPayload(friend, 'lobby:challenge_status')).toMatchObject({ invitationId, status: 'canceled', lobbyId });
+      expect(host.data.lobbyId).toBeUndefined();
+    }
   });
 
   it('accepts a friend challenge through normal join-by-code flow', async () => {

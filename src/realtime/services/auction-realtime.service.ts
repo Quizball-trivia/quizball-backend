@@ -1,3 +1,4 @@
+import { saveRankedAuction } from '../../modules/store/ranked-entry.js';
 import { dressAuctionBots } from './auction-card-balls.js';
 import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
@@ -404,9 +405,10 @@ export async function startAuctionMatchForHumans(
     // Last look before the table exists (reservations are released by the
     // compensation below); from here on a cancel can no longer undo the seating.
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    saved = await auctionStateStore.save(withRound, {
-      now: context.now(),
-    });
+    const save = () => auctionStateStore.save(withRound, { now: context.now() });
+    saved = (input.origin ?? 'queue') === 'queue'
+      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auctionStateStore.load(matchId))
+      : await save();
   } catch (error) {
     if (persistentBots.length > 0) {
       await releaseAuctionReservations(matchId, 'seating_failed');

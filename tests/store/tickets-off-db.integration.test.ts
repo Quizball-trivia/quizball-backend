@@ -123,15 +123,14 @@ describe.skipIf(!url)('Season 3 tickets off on real Postgres', () => {
       await expect(storeService.consumeRankedTickets([empty])).resolves.toBeNull();
     });
 
-    it('ticket packs are listed and sold for coins', async () => {
+    it('coin ticket packs stay hidden and rejected', async () => {
       config.SEASON3_TICKETS_OFF = false;
       const { items } = await storeService.listProducts();
-      expect(items.some((item) => item.slug === pack.slug)).toBe(true);
+      expect(items.some((item) => item.slug === pack.slug)).toBe(false);
       const me = await user(1, 5000);
-      const { wallet } = await storeService.purchaseWithCoins(me, pack.slug);
-      expect(wallet).toMatchObject({ coins: 4000, tickets: 2 });
-      expect(Object.keys(wallet).sort()).toEqual(['coins', 'ticketPurchaseCooldown', 'tickets']);
-      expect(await purchases(me)).toBe(1);
+      await expect(storeService.purchaseWithCoins(me, pack.slug)).rejects.toMatchObject({ code: 'item_unavailable' });
+      expect(await row(me)).toMatchObject({ coins: 5000, tickets: 1 });
+      expect(await purchases(me)).toBe(0);
     });
   });
 
@@ -160,7 +159,7 @@ describe.skipIf(!url)('Season 3 tickets off on real Postgres', () => {
     it('switch on: creation and cancellation write nothing to any player row', async () => {
       config.SEASON3_TICKETS_OFF = true;
       const a = await user(0);
-      const b = await user(4);
+      const b = await user(3);
       const before = [await row(a), await row(b)];
       const matchId = await createMatch([a, b]);
       await cancel(matchId, [a, b]);
@@ -178,14 +177,14 @@ describe.skipIf(!url)('Season 3 tickets off on real Postgres', () => {
       expect(charged.tickets).toBe(2);
     });
 
-    it("rollback: created while on, cancelled after the switch is off again: today's refund, capped at 5", async () => {
+    it("rollback: created while on, cancelled after the switch is off again: today's refund, capped at 3", async () => {
       config.SEASON3_TICKETS_OFF = true;
       const a = await user(0);
-      const full = await user(5);
+      const full = await user(3);
       const matchId = await createMatch([a, full]);
       config.SEASON3_TICKETS_OFF = false;
       await cancel(matchId, [a, full]);
-      expect([(await row(a)).tickets, (await row(full)).tickets]).toEqual([1, 5]);
+      expect([(await row(a)).tickets, (await row(full)).tickets]).toEqual([1, 3]);
     });
   });
 });

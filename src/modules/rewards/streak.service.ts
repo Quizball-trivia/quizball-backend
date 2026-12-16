@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { config } from '../../core/config.js';
 import { AppError, ErrorCode, NotFoundError } from '../../core/errors.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { REWARD_HELPLINE, utcDay, STREAK_EVERY, STREAK_EVERY_COINS, STREAK_MILESTONES, addDays, daysBetween, localDay, matchdayFor, nextMidnight, streakRewardsFor } from './rewards.rules.js';
@@ -7,6 +6,7 @@ import {
   STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, STREAK_FREEZE_MILESTONES, STREAK_REPAIR_COINS, STREAK_STARTER_FREEZES,
   canRepair, isCelebration, nextCelebration, qualifies, repairUntilDay, settleGap, weekView, type OnlineResult, type StreakRule, type WeekDayState,
 } from './streak.rules.js';
+import { RELEASE_TIME_ZONE } from '../daily/daily.calendar.js';
 import { ensureProfile, isRewardsEnabled, rewardsReady, seasonAt, zoneAt, type RewardProfile } from './rewards.service.js';
 import { storeRepo } from '../store/store.repo.js';
 import { canonicalHelplineId, zoneHelplineSlug } from '../store/game-items.js';
@@ -24,7 +24,7 @@ let ruleOverride: StreakRule | null = null;
 /** Missed days are settled this long after local midnight, so a match that ended just before it has settled. */
 export const SETTLE_GRACE_MS = 30 * 60_000;
 
-export const streakRule = (): StreakRule => ruleOverride ?? config.SEASON3_STREAK_RULE;
+export const streakRule = (): StreakRule => ruleOverride ?? 'sky_shot';
 /** Tests only. */
 export const setStreakRuleForTests = (rule: StreakRule | null): void => { ruleOverride = rule; };
 
@@ -142,6 +142,7 @@ async function settle(tx: Q, userId: string, profile: StreakProfileRow, today: s
 async function resultsPending(q: Q, userId: string): Promise<boolean> {
   const [queued] = await db(q)<Array<{ ok: boolean }>>`SELECT true AS ok FROM reward_pending WHERE user_id = ${userId} LIMIT 1`;
   if (queued) return true;
+  if (streakRule() === 'sky_shot') return false;
   const [known] = await db(q)<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_outcomes') IS NOT NULL AS ok`;
   if (!known?.ok) return false;
   const [rated] = await db(q)<Array<{ ok: boolean }>>`
@@ -205,11 +206,11 @@ export async function recordStreakInTx(
   issue: Issue,
 ): Promise<FinishStreak | null> {
   const rule = streakRule();
-  if (!qualifies(rule, input.online) || !(await streakReady(tx))) return null;
+  if (!qualifies(rule, input.online, input.source) || !(await streakReady(tx))) return null;
   const q = db(tx);
   const { userId, at } = input;
   const streak = await lockedProfile(tx, userId, at);
-  const zone = zoneAt(profile, at);
+  const zone = rule === 'sky_shot' ? RELEASE_TIME_ZONE : zoneAt(profile, at);
   const label = await dayLabel(tx, userId, at, zone);
   const [existing] = await q<Array<{ n: number }>>`SELECT 1 AS n FROM streak_days WHERE user_id = ${userId} AND local_day = ${label.day}`;
   if (existing) {
@@ -238,7 +239,7 @@ export async function recordStreakInTx(
   }
   await q`
     INSERT INTO streak_days (user_id, local_day, time_zone, first_at, ends_at, rule, finish_source, finish_ref)
-    VALUES (${userId}, ${label.day}, ${zone}, ${at}, ${label.endsAt}, ${rule}, ${input.source}, ${input.ref})`;
+    VALUES (${userId}, ${label.day}, ${zone}, ${at}, ${label.endsAt}, ${rule === 'sky_shot' ? 'play' : rule}, ${input.source}, ${input.ref})`;
 
   // A day landing before later ones: the gap after it, up to the next recorded day, is settled again too.
   const [next] = await q<Array<{ d: string | null }>>`SELECT MIN(local_day)::text AS d FROM streak_days WHERE user_id = ${userId} AND local_day > ${label.day}`;
@@ -355,7 +356,7 @@ function endOfDayAfter(now: Date, zone: string, extra: number): Date {
 /** The caller's streak now, after settling the missed days (inside the read's own transaction, users row locked). */
 async function stateInTx(tx: Q, userId: string, profile: RewardProfile, now: Date): Promise<StreakState> {
   const streak = await lockedProfile(tx, userId, now);
-  const zone = zoneAt(profile, now);
+  const zone = streakRule() === 'sky_shot' ? RELEASE_TIME_ZONE : zoneAt(profile, now);
   const label = await dayLabel(tx, userId, now, zone);
   const today = label.day;
   const settleDay = label.counted ? today : await settleDayFor(tx, userId, now, zone, today);
@@ -466,7 +467,7 @@ async function purchase(userId: string, requestId: string, kind: 'buy' | 'repair
       return { state: await stateInTx(tx, userId, profile, now), coins: w!.coins, replay: true };
     }
     const streak = await lockedProfile(tx, userId, now);
-    const zone = zoneAt(profile, now);
+    const zone = streakRule() === 'sky_shot' ? RELEASE_TIME_ZONE : zoneAt(profile, now);
     const label = await dayLabel(tx, userId, now, zone);
     if (!label.counted) await settle(tx, userId, streak, await settleDayFor(tx, userId, now, zone, label.day));
 

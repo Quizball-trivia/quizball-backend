@@ -200,7 +200,7 @@ describe('ticketRefillService', () => {
         }
       );
 
-      expect(result.grantedTickets).toBe(3);
+      expect(result.grantedTickets).toBe(1);
       expect(storeRepo.setTicketsStateInTx).toHaveBeenCalledWith(
         expect.anything(),
         'user-1',

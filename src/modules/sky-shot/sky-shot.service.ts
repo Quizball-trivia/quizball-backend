@@ -1,3 +1,4 @@
+import { streakRule, streakState } from '../rewards/streak.service.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
@@ -86,7 +87,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.prompts ?? null, now, extra),
       settledAt: rules.settledAt,
     },
-    { calendar: skyShotCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    {
+      // Reaching the end of all seven kicks counts even if every answer was wrong.
+      rewards: { game: 'sky_shot', played: s => s.res.length === rules.KICKS_PER_DAY, good: s => s.res.every(kick => kick.pts > 0), minPlayMs: 0 },
+      calendar: skyShotCalendar, guestPracticeToday: true, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   return {
@@ -156,6 +160,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
 
     /** A member's streak of finished days, as of today in the release time zone. Guests have none. */
     async streak(userId: string): Promise<Streak> {
+      if (streakRule() === 'sky_shot') {
+        const state = await streakState(userId, deps.now());
+        if (state) return { current: state.days, best: state.best, playedToday: state.countedToday };
+      }
       const today = releaseDay(deps.now());
       return streakOf(await deps.finishedDays(userId, addDays(today, -STREAK_WINDOW_DAYS)), today);
     },

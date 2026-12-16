@@ -4,13 +4,14 @@ import { coinPartsToDisplay } from './coin-amount.js';
 import { storeRepo } from './store.repo.js';
 import type { StoreWalletResponse, WalletStateRow } from './store.types.js';
 
-export const MAX_TICKETS = 5;
-// Daily store purchase cap: up to this many TICKETS per FIXED daily window
-// (resets 00:00 Georgia time; quantity-based — a 5-pack consumes the whole
-// allowance, and the whole allowance frees together at reset so the 5-pack is
-// buyable). Lives here next to MAX_TICKETS so wallet-shaping helpers can use it
-// without importing store.service (which imports this module).
-export const TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW = 5;
+export const MAX_TICKETS = 3;
+// Retain the wallet contract for older clients while coin purchases are disabled.
+export const NO_TICKET_PURCHASES = {
+  canBuy: false,
+  nextAvailableAt: null,
+  remainingSeconds: 0,
+  ticketsRemainingInWindow: 0,
+} as const;
 // CAS attempts before giving up. Each attempt re-reads fresh wallet state, so a
 // higher ceiling lets transient contention (refill hydration / presence
 // touching the same row) converge instead of throwing 409 and aborting a match.
@@ -29,13 +30,8 @@ function toIsoString(value: Date | string): string {
 export function toStoreWalletResponse(wallet: Pick<WalletStateRow, 'coins' | 'tickets' | 'coin_fraction_minor'>): StoreWalletResponse {
   return {
     coins: coinPartsToDisplay(wallet.coins, wallet.coin_fraction_minor ?? 0),
-    tickets: wallet.tickets,
-    ticketPurchaseCooldown: {
-      canBuy: true,
-      nextAvailableAt: null,
-      remainingSeconds: 0,
-      ticketsRemainingInWindow: TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW,
-    },
+    tickets: Math.min(wallet.tickets, MAX_TICKETS),
+    ticketPurchaseCooldown: NO_TICKET_PURCHASES,
   };
 }
 

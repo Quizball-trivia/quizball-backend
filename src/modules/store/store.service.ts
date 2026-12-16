@@ -1,3 +1,5 @@
+import { chargeEntry, refundEntry, TicketShortage } from './ranked-entry.js';
+import { membership, premiumTestOn } from './premium.js';
 import { z } from 'zod';
 import type Stripe from 'stripe';
 import { sql, type TransactionSql } from '../../db/index.js';
@@ -20,14 +22,19 @@ import {
   planGameItemPurchaseInTx,
 } from './game-items.js';
 import type { PurchaseReceiptRow } from './store.repo.js';
-import { chestMetadataSchema, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, season3CoinPackMetadataSchema } from './real-money.js';
+import { roadForSeason } from '../season-road/road.definitions.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
+import {
+  buildSeasonPassQuoteInTx, claimKeyOf, parseChest, type RealMoneyGrantResult, chestMetadataSchema,
+  isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, season3CoinPackMetadataSchema,
+} from './real-money.js';
 import { realMoneyRepo, type RealMoneyPurchaseRow } from './real-money.repo.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { assertRealMoneyEnabled, isRealMoneyEnabled, realMoneyService, type CapturedPayment, type PaymentReceived, type PricingInput } from './real-money.service.js';
 import {
   MAX_TICKETS,
-  TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW,
+  NO_TICKET_PURCHASES,
   resolveHydratedTicketState,
   ticketRefillService,
 } from './ticket-refill.service.js';
@@ -65,147 +72,40 @@ const manualAdjustmentLogMetadataSchema = z.object({
       tickets: z.number().int().nonnegative(),
     }).transform((wallet) => ({
       ...wallet,
-      ticketPurchaseCooldown: {
-        canBuy: true,
-        nextAvailableAt: null,
-        remainingSeconds: 0,
-        ticketsRemainingInWindow: TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW,
-      },
+      ticketPurchaseCooldown: NO_TICKET_PURCHASES,
     }))
   ),
   inventoryApplied: z.array(manualInventoryGrantSchema),
 });
 
-// Players can buy up to TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW *tickets* per
-// FIXED daily window (quantity-based: the 5-pack uses the whole daily allowance,
-// a 1-pack plus a 3-pack leaves room for one more single). The whole allowance
-// RESETS TOGETHER at the start of each day, so the full-allowance 5-pack is
-// always buyable right after a reset.
-//
-// The window resets at 00:00 Georgia time (Asia/Tbilisi = fixed UTC+4, no DST —
-// see supabase/migrations/20260620000000_global_ticket_refill_cron.sql), i.e.
-// 20:00 UTC. This mirrors the global ticket-refill cron's fixed Georgia grid.
-//
-// Previously this was a ROLLING 24h window keyed off each purchase's timestamp,
-// which meant capacity trickled back in fragments (a 3+1+1 day never freed a
-// contiguous block of 5) so the 5-pack was effectively never buyable — forcing
-// players into pricier 3+1+1 (8,000 coins) instead of the 5-pack (5,000 coins).
-const GEORGIA_UTC_OFFSET_MS = 4 * 60 * 60 * 1000; // Asia/Tbilisi, fixed UTC+4
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Start of the current fixed daily window (most recent 00:00 Georgia time) and
-// the next reset instant, computed arithmetically (safe because Tbilisi has no DST).
-function getTicketPurchaseWindowBounds(now = new Date()): {
-  windowStartMs: number;
-  nextResetMs: number;
-} {
-  const nowMs = now.getTime();
-  const windowStartMs = Math.floor((nowMs + GEORGIA_UTC_OFFSET_MS) / DAY_MS) * DAY_MS - GEORGIA_UTC_OFFSET_MS;
-  return { windowStartMs, nextResetMs: windowStartMs + DAY_MS };
-}
-
-/** ISO timestamp of the current fixed daily window start (the `since` boundary). */
+// Kept for the admin reset of historical purchases (Georgia midnight).
 function ticketPurchaseWindowSinceIso(now = new Date()): string {
-  return new Date(getTicketPurchaseWindowBounds(now).windowStartMs).toISOString();
+  const offset = 4 * 60 * 60 * 1000;
+  const day = 24 * 60 * 60 * 1000;
+  return new Date(Math.floor((now.getTime() + offset) / day) * day - offset).toISOString();
 }
-
-type TicketPurchaseCooldown = StoreWalletResponse['ticketPurchaseCooldown'];
 
 /** Season 3 has no tickets: nothing is consumed, refunded or sold; leftover balances stay in the DB untouched. */
 export function isTicketsOff(): boolean {
   return config.SEASON3_TICKETS_OFF;
 }
 
-const TICKETS_OFF_COOLDOWN: TicketPurchaseCooldown = {
-  canBuy: false,
-  nextAvailableAt: null,
-  remainingSeconds: 0,
-  ticketsRemainingInWindow: 0,
-};
-
 function ticketPackUnavailable(product: Pick<StoreProductRow, 'slug'>): AppError {
   return new AppError('This item is not available right now', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
 }
 
-function buildTicketPurchaseCooldown(
-  windowTicketCount: number,
-  now = new Date()
-): TicketPurchaseCooldown {
-  const ticketsRemainingInWindow = Math.max(
-    0,
-    TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW - Math.max(0, windowTicketCount)
-  );
-
-  // Under the per-window ticket cap → at least a single ticket is buyable now.
-  if (ticketsRemainingInWindow > 0) {
-    return { canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow };
-  }
-
-  // At the cap: the whole allowance frees at the next fixed daily reset.
-  const { nextResetMs } = getTicketPurchaseWindowBounds(now);
-  const remainingMs = nextResetMs - now.getTime();
-  if (remainingMs <= 0) {
-    return { canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow };
-  }
-
-  return {
-    canBuy: false,
-    nextAvailableAt: new Date(nextResetMs).toISOString(),
-    remainingSeconds: Math.ceil(remainingMs / 1000),
-    ticketsRemainingInWindow,
-  };
-}
-
 export function buildWalletResponse(
-  wallet: Pick<WalletRow, 'coins' | 'coin_fraction_minor' | 'coin_debt_minor' | 'tickets'>,
-  ticketPurchaseCooldown: TicketPurchaseCooldown
+  wallet: Pick<WalletRow, 'coins' | 'coin_fraction_minor' | 'coin_debt_minor' | 'tickets'>
 ): StoreWalletResponse {
   const response: StoreWalletResponse = {
     coins: wallet.coin_fraction_minor == null ? wallet.coins : coinPartsToDisplay(wallet.coins, wallet.coin_fraction_minor),
-    tickets: wallet.tickets,
-    ticketPurchaseCooldown,
+    tickets: Math.min(MAX_TICKETS, wallet.tickets),
+    ticketPurchaseCooldown: NO_TICKET_PURCHASES,
   };
   // Season 3 only: with Items off the legacy wallet shape stays exactly as it was.
   if (isSeason3ItemsEnabled()) response.coinDebt = Number(wallet.coin_debt_minor ?? 0) / COIN_MINOR_SCALE;
   if (isTicketsOff()) response.ticketsEnabled = false;
   return response;
-}
-
-// Loads the real ticket-purchase cooldown for a user so wallet responses never
-// default to "purchasable" regardless of purchase history. Enforces the fixed
-// daily ticket-quantity cap (up to TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW tickets
-// per Georgia-time day).
-async function loadTicketPurchaseCooldownInTx(
-  tx: TransactionSql,
-  userId: string
-): Promise<TicketPurchaseCooldown> {
-  if (isTicketsOff()) return TICKETS_OFF_COOLDOWN;
-  // Capture one instant so the query boundary and the cooldown calc agree even
-  // if the read straddles the daily reset boundary.
-  const now = new Date();
-  const sinceIso = ticketPurchaseWindowSinceIso(now);
-  const window = await storeRepo.getTicketPackPurchaseWindowInTx(tx, userId, sinceIso);
-  return buildTicketPurchaseCooldown(window.ticketCount, now);
-}
-
-function assertCanBuyTicketPack(
-  cooldown: TicketPurchaseCooldown,
-  userId: string,
-  packTickets: number
-): void {
-  if (cooldown.canBuy && packTickets <= cooldown.ticketsRemainingInWindow) return;
-  throw new AppError(
-    `Ticket purchase limit reached (up to ${TICKET_PURCHASE_MAX_TICKETS_PER_WINDOW} tickets per 24 hours)`,
-    400,
-    ErrorCode.TICKET_PURCHASE_COOLDOWN,
-    {
-      userId,
-      requestedTickets: packTickets,
-      ticketsRemainingInWindow: cooldown.ticketsRemainingInWindow,
-      nextAvailableAt: cooldown.nextAvailableAt,
-      remainingSeconds: cooldown.remainingSeconds,
-    }
-  );
 }
 
 function getErrorMessage(error: unknown): string {
@@ -373,15 +273,16 @@ function toReceipt(row: PurchaseReceiptRow, replayed: boolean): StorePurchaseRec
 }
 
 export async function lockedWalletResponseInTx(
-  tx: TransactionSql,
-  userId: string,
+  _tx: TransactionSql,
+  _userId: string,
   wallet: WalletStateRow
 ): Promise<StoreWalletResponse> {
   const hydrated = resolveHydratedTicketState(wallet, new Date().toISOString());
-  return buildWalletResponse(
-    { coins: wallet.coins, coin_fraction_minor: wallet.coin_fraction_minor, coin_debt_minor: wallet.coin_debt_minor, tickets: hydrated.tickets },
-    await loadTicketPurchaseCooldownInTx(tx, userId)
+  const premium = await membership(_userId, _tx);
+  const response = buildWalletResponse(
+    { coins: wallet.coins, coin_fraction_minor: wallet.coin_fraction_minor, coin_debt_minor: wallet.coin_debt_minor, tickets: hydrated.tickets }
   );
+  return premium ? { ...response, premium } : response;
 }
 
 function appendCheckoutSessionId(url: string): string {
@@ -443,7 +344,7 @@ function buildCoinPurchaseFailureContext(
 
   return {
     productId: product.id,
-    coinsDelta: product.type === 'coin_pack' ? 0 : -product.price_cents,
+    coinsDelta: product.type === 'coin_pack' ? 0 : isSeasonPassRow(product) ? -config.SEASON_PASS_PRICE_COINS : -product.price_cents,
     productSlug: product.slug,
     productType: product.type,
   };
@@ -520,7 +421,7 @@ export async function applyWalletAdjustmentInTx(
   }
 
   return {
-    wallet: buildWalletResponse(updated, await loadTicketPurchaseCooldownInTx(tx, userId)),
+    wallet: await lockedWalletResponseInTx(tx,userId,updated),
     appliedTicketsDelta,
   };
 }
@@ -658,15 +559,61 @@ async function notifyWalletChange(
   }
 }
 
+// Use the same per-season claim and grant history as old Stripe passes. The wallet lock serializes
+// retries with level rewards. Any failed grant rolls back the debit, receipt and claim together.
+async function buySeasonPassInTx(tx: TransactionSql, userId: string, product: StoreProductRow, maxPrice?: number) {
+  const price = config.SEASON_PASS_PRICE_COINS;
+  const key = claimKeyOf(product);
+  if (!roadItemsLive() || !key || !price) throw new NotFoundError('Season Pass unavailable');
+  if (!maxPrice || price > maxPrice) throw new AppError('The price changed', 409, ErrorCode.PRICE_CHANGED);
+  const wallet = await storeRepo.getWalletForUpdateInTx(tx, userId);
+  if (!wallet) throw new NotFoundError('User not found');
+  const [current] = await tx.unsafe<{ number: number }[]>(
+    'SELECT number FROM seasons WHERE starts_at <= now() AND (ends_at IS NULL OR ends_at > now()) ORDER BY starts_at DESC LIMIT 1'
+  );
+  if (!current || roadForSeason(current.number)?.season !== parseChest(product).season) {
+    throw new NotFoundError('Season Pass unavailable');
+  }
+  if (await realMoneyRepo.getChestClaimInTx(tx, userId, key, true)) {
+    throw new AppError('Season Pass already claimed or reserved', 409, ErrorCode.ALREADY_CLAIMED);
+  }
+  const quote = await buildSeasonPassQuoteInTx(tx, userId, product, { coins: price });
+  if (!quote.items.length) throw new AppError('All items already owned', 409, ErrorCode.ALREADY_OWNED);
+  if (wallet.coins < price) throw new AppError('Not enough coins', 400, ErrorCode.NOT_ENOUGH_COINS);
+  const result = await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -price, ticketsDelta: 0 });
+  const purchase = await storeRepo.createCompletedPurchaseInTx(tx, {
+    userId, productId: product.id, amountCents: price, currency: 'coins',
+  });
+  if (!await realMoneyRepo.reserveChestClaimInTx(tx, userId, key, purchase.id, null)
+    || !await realMoneyRepo.grantChestClaimInTx(tx, purchase.id)) {
+    throw new AppError('Season Pass already claimed', 409, ErrorCode.ALREADY_CLAIMED);
+  }
+  const items: RealMoneyGrantResult['items'] = [];
+  for (const { slug, productId, type, quantity } of quote.items) {
+    await storeRepo.upsertInventoryInTx(tx, userId, productId, quantity);
+    items.push({ slug, productId, type, quantity });
+  }
+  const grant: RealMoneyGrantResult = { items, coins: 0, totalCoins: 0, converted: [] };
+  await tx.unsafe('UPDATE store_purchases SET grant_quote = $2, grant_result = $3 WHERE id = $1', [
+    purchase.id, tx.json(quote as unknown as Json), tx.json(grant as unknown as Json),
+  ]);
+  await storeRepo.insertTransactionLogInTx(tx, {
+    eventType: 'fulfillment_succeeded', outcome: 'success', purchaseId: purchase.id, userId, productId: product.id,
+    coinsDelta: -price, ticketsDelta: 0, inventoryDelta: Object.fromEntries(items.map(item => [item.slug, item.quantity])),
+    reason: 'season_pass_coins', requestId: getRequestId(), metadata: { productSlug: product.slug, currency: 'coins' },
+  });
+  return { wallet: result.wallet };
+}
+
 export const storeService = {
   async listProducts(): Promise<{ items: StoreProductResponse[] }> {
     const rows = await storeRepo.listActiveProducts();
     return {
       items: rows.flatMap((row) => {
         // Season 3 cash products (its coin packs and chests) are listed only while the cash switch is on. Nothing else
-        // is touched by it: ticket packs are priced in coins, and with Season 3 off the legacy store is exactly as before.
-        if (isSeason3RealMoneyRow(row) && !isRealMoneyEnabled()) return [];
-        if (row.type === 'ticket_pack' && isTicketsOff()) return [];
+        // is touched by the cash switch. Never advertise a coin-priced ticket pack.
+        if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && !isRealMoneyEnabled())) return [];
+        if (row.type === 'ticket_pack' && (isTicketsOff() || row.currency.toLowerCase() === 'coins')) return [];
         if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
         if (isSeason3ItemsEnabled() && (row.type === 'cosmetic' || row.type === 'avatar')) {
           // Not for coins (earned, or inside a cash product): never listed with a price. The Earn row lists them.
@@ -677,11 +624,6 @@ export const storeService = {
           return item ? [item] : [];
         }
         const item = toVisibleProductResponse(row);
-        // The Season Pass's price lives in config (a placeholder until the owner sets one), not in its row.
-        if (item && isSeasonPassRow(row)) {
-          item.priceCents = config.SEASON_PASS_PRICE_CENTS;
-          item.metadata = { ...item.metadata, reducedPriceCents: config.SEASON_PASS_REDUCED_PRICE_CENTS } as unknown as ProductMetadata;
-        }
         return item ? [item] : [];
       }),
     };
@@ -724,6 +666,7 @@ export const storeService = {
     }
 
     if (product.type === 'ticket_pack') {
+      if (product.currency.toLowerCase() === 'coins') throw ticketPackUnavailable(product);
       const parsed = ticketPackMetadataSchema.safeParse(product.metadata);
       if (!parsed.success) {
         throw new AppError(
@@ -896,6 +839,10 @@ export const storeService = {
           return purchaseGameItemInTx(tx, userId, product as StoreProductRow & { type: GameItemProductType }, requestId, options.maxPrice);
         }
 
+        if (isSeasonPassRow(product)) {
+          return buySeasonPassInTx(tx, userId, product, options.maxPrice);
+        }
+
         if (product.type === 'coin_pack' || product.type === 'chest') {
           throw new BadRequestError('Coin packs and chests must be purchased via Stripe checkout');
         }
@@ -910,46 +857,12 @@ export const storeService = {
         }
 
         let walletAfter: StoreWalletResponse;
-        let ticketsDelta = 0;
+        const ticketsDelta = 0;
         let inventoryDelta: Record<string, number> = {};
 
         switch (product.type) {
-          case 'ticket_pack': {
-            if (isTicketsOff()) throw ticketPackUnavailable(product);
-            const walletForLock = await storeRepo.getWalletForUpdateInTx(tx, userId);
-            if (!walletForLock) {
-              throw new NotFoundError('User not found');
-            }
-
-            const parsed = ticketPackMetadataSchema.safeParse(product.metadata);
-            if (!parsed.success) {
-              throw new AppError(
-                'Invalid ticket pack metadata',
-                500,
-                ErrorCode.INTERNAL_ERROR,
-                { productId: product.id, slug: product.slug }
-              );
-            }
-
-            assertCanBuyTicketPack(
-              await loadTicketPurchaseCooldownInTx(tx, userId),
-              userId,
-              parsed.data.tickets
-            );
-
-            const updatedWallet = await applyWalletAdjustmentInTx(tx, userId, {
-              coinsDelta: -coinsCost,
-              ticketsDelta: parsed.data.tickets,
-              rejectTicketOverflow: true,
-              insufficientCoinsMessage: 'Not enough coins for this purchase',
-            });
-            walletAfter = buildWalletResponse(
-              updatedWallet.wallet,
-              await loadTicketPurchaseCooldownInTx(tx, userId)
-            );
-            ticketsDelta = updatedWallet.appliedTicketsDelta;
-            break;
-          }
+          case 'ticket_pack':
+            throw ticketPackUnavailable(product);
           case 'avatar':
           case 'chance_card': {
             if (product.type === 'avatar' && isSeason3ItemsEnabled()) {
@@ -1228,25 +1141,29 @@ export const storeService = {
   },
 
   async getWallet(userId: string): Promise<StoreWalletResponse> {
+    const premium = await membership(userId);
+    const response = (wallet: StoreWalletResponse) => premium ? { ...wallet, premium } : wallet;
     if (isTicketsOff()) {
       // A plain read: the ticket hydration may write (clamp), and the purchase window is irrelevant without tickets.
       const wallet = await storeRepo.getWallet(userId);
       if (!wallet) throw new NotFoundError('User not found');
-      return buildWalletResponse({ ...wallet, tickets: resolveHydratedTicketState(wallet).tickets }, TICKETS_OFF_COOLDOWN);
+      return response(buildWalletResponse({ ...wallet, tickets: resolveHydratedTicketState(wallet).tickets }));
     }
-    const now = new Date();
-    const sinceIso = ticketPurchaseWindowSinceIso(now);
-    const [wallet, purchaseWindow] = await Promise.all([
-      ticketRefillService.hydrateTickets(userId),
-      storeRepo.getTicketPackPurchaseWindow(userId, sinceIso),
-    ]);
-    const cooldown = buildTicketPurchaseCooldown(purchaseWindow.ticketCount, now);
-    return buildWalletResponse(wallet, cooldown);
+    return response(buildWalletResponse(await ticketRefillService.hydrateTickets(userId)));
   },
 
   async consumeRankedTickets(
-    userIds: string[]
-  ): Promise<{ wallets: Record<string, StoreWalletResponse> } | null> {
+    userIds: string[], lobbyId?: string
+  ): Promise<{ wallets: Record<string, StoreWalletResponse>; charged?: string[] } | null> {
+    if (!isTicketsOff() && premiumTestOn() && lobbyId) {
+      try {
+        const charged = await sql.begin(tx => chargeEntry(tx, 'kickoff', lobbyId, userIds));
+        return { wallets: {}, charged };
+      } catch (error) {
+        if (error instanceof TicketShortage) return null;
+        throw error;
+      }
+    }
     // Season 3: a ranked match needs no ticket; callers only log the wallets.
     if (isTicketsOff()) return { wallets: {} };
     const dedupedUserIds = [...new Set(userIds)].sort((left, right) => left.localeCompare(right));
@@ -1263,7 +1180,7 @@ export const storeService = {
         if (!wallet) {
           throw new NotFoundError('User not found');
         }
-        hydratedWallets[userId] = buildWalletResponse(wallet, await loadTicketPurchaseCooldownInTx(tx, userId));
+        hydratedWallets[userId] = buildWalletResponse(wallet);
       }
 
       const insufficientUserIds = dedupedUserIds.filter((userId) => (hydratedWallets[userId]?.tickets ?? 0) < 1);
@@ -1296,7 +1213,7 @@ export const storeService = {
             }
           );
         }
-        wallets[userId] = buildWalletResponse(result.wallet, await loadTicketPurchaseCooldownInTx(tx, userId));
+        wallets[userId] = buildWalletResponse(result.wallet);
       }
 
       logger.info(
@@ -1311,8 +1228,23 @@ export const storeService = {
   },
 
   async refundRankedTickets(
-    userIds: string[]
+    userIds: string[], receipt?: { matchId: string } | { lobbyId: string; restartDraft?: boolean }
   ): Promise<{ wallets: Record<string, StoreWalletResponse> }> {
+    if (premiumTestOn() && receipt) {
+      const key = 'lobbyId' in receipt ? receipt.lobbyId :
+        (await sql`SELECT lobby_id FROM matches WHERE id=${receipt.matchId}`)[0]?.lobby_id;
+      if (key) {
+        await sql.begin(async tx => {
+          await refundEntry(tx, 'kickoff', key, userIds);
+          // Only a draft restarted before a match exists can reuse this lobby's entry.
+          if ('restartDraft' in receipt && receipt.restartDraft) {
+            await tx.unsafe("DELETE FROM ranked_ticket_entries WHERE game='kickoff' AND entry_id=$1 AND refunded_at IS NOT NULL", [key]);
+          }
+        });
+      }
+      // A retry after a restarted draft may no longer have entries. Never mint a ticket.
+      return { wallets: {} };
+    }
     if (isTicketsOff()) return { wallets: {} };
     const dedupedUserIds = [...new Set(userIds)].sort((left, right) => left.localeCompare(right));
     if (dedupedUserIds.length === 0) {
@@ -1335,7 +1267,7 @@ export const storeService = {
           throw new NotFoundError('User not found');
         }
 
-        wallets[userId] = buildWalletResponse(updated, await loadTicketPurchaseCooldownInTx(tx, userId));
+        wallets[userId] = buildWalletResponse(updated);
       }
 
       logger.info(
@@ -1583,19 +1515,9 @@ export const storeService = {
       wallet = await this.getWallet(userId);
     } catch (err) {
       logger.warn({ err, userId }, 'Ticket-window reset: wallet hydrate failed, using plain read');
-      const cooldownNow = new Date();
-      const sinceIsoForCooldown = ticketPurchaseWindowSinceIso(cooldownNow);
-      const [plainWallet, purchaseWindow] = await Promise.all([
-        storeRepo.getWallet(userId),
-        storeRepo.getTicketPackPurchaseWindow(userId, sinceIsoForCooldown),
-      ]);
-      if (!plainWallet) {
-        throw new NotFoundError('User not found');
-      }
-      wallet = buildWalletResponse(
-        plainWallet,
-        buildTicketPurchaseCooldown(purchaseWindow.ticketCount, cooldownNow)
-      );
+      const plainWallet = await storeRepo.getWallet(userId);
+      if (!plainWallet) throw new NotFoundError('User not found');
+      wallet = buildWalletResponse(plainWallet);
     }
     logger.info({ userId, actorUserId, voided }, 'Admin ticket purchase window reset');
     return { voided, wallet };

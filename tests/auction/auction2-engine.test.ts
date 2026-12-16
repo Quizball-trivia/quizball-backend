@@ -104,6 +104,20 @@ function assertInvariants(state: Auction2MatchState): void {
 }
 
 describe('auction 2.0 engine', () => {
+  it('offers friends only on the finished queue podium, including when bots have user IDs', () => {
+    const state = newMatch(context(), 2);
+    const seats = state.seats.map((s) => s.isBot ? { ...s, userId: 'roster-' + s.seatId } : s);
+    const result = toPublicAuction2MatchState({ ...state, seats, phase: 'finished' });
+    expect(result.seats.filter((s) => s.canAddFriend).map((s) => s.userId)).toEqual(
+      seats.filter((s) => !s.isBot).map((s) => s.userId),
+    );
+    for (const seat of result.seats) expect(seat).not.toHaveProperty('isBot');
+    expect(toPublicAuction2MatchState(state).seats.some((s) => s.canAddFriend)).toBe(false);
+    for (const origin of ['lobby', 'practice'] as const) {
+      expect(toPublicAuction2MatchState({ ...state, seats, phase: 'finished', origin }).seats.some((s) => s.canAddFriend)).toBe(false);
+    }
+  });
+
   it('seats four managers on a 4-3-3 with the starting budget, filling with bots', () => {
     const state = newMatch(context(), 2);
     expect(state.seats).toHaveLength(AUCTION2_SEAT_COUNT);

@@ -21,6 +21,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../setup.js';
 
+vi.mock('../../src/realtime/locks.js', () => ({
+  acquireLock: async () => ({ acquired: true, token: 'test' }),
+  releaseLock: async () => {},
+}));
+
 // The first `await import(lobby-challenge.service)` in this file pulls in the
 // whole socket-server module graph, which on a cold transform cache regularly
 // exceeds vitest's 5s default and times out whichever test happens to run
@@ -43,6 +48,8 @@ const expireStalePendingBetweenMock = vi.fn();
 const findPendingBetweenMock = vi.fn();
 const joinByCodeMock = vi.fn();
 const getLobbyByIdMock = vi.fn();
+const countMembersMock = vi.fn();
+const createInviteMock = vi.fn();
 
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: { getById: (...args: unknown[]) => getByIdMock(...args) },
@@ -55,11 +62,12 @@ vi.mock('../../src/modules/friends/friends.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
-  lobbiesRepo: { getById: (...args: unknown[]) => getLobbyByIdMock(...args) },
+  lobbiesRepo: { countMembers: (...args: unknown[]) => countMembersMock(...args), getById: (...args: unknown[]) => getLobbyByIdMock(...args) },
 }));
 
 vi.mock('../../src/modules/lobbies/lobby-challenge-invitations.repo.js', () => ({
   lobbyChallengeInvitationsRepo: {
+    create: (...args: unknown[]) => createInviteMock(...args),
     // Must be explicitly resolved: a bare vi.fn() returns undefined, and the
     // persistent-bot path now runs PAST the old early-return into these calls,
     // so an unresolved promise would hang the test to its timeout.
@@ -203,6 +211,21 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
     });
   }
 
+  it('ends the challenge wait when another player takes the last seat', async () => {
+    getInvitationByIdMock.mockResolvedValue({
+      id: 'last-seat', lobby_id: 'room', from_user_id: 'host', to_user_id: 'friend',
+      status: 'pending', expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    getByIdMock.mockResolvedValue({ id: 'friend', is_ai: false });
+    getLobbyByIdMock.mockResolvedValue({ id: 'room', host_user_id: 'host', invite_code: 'ABC123', status: 'waiting' });
+    joinByCodeMock.mockResolvedValue({ ok: false, code: 'LOBBY_FULL', message: 'Full' });
+    const { acceptChallenge } = await import('../../src/realtime/services/lobby-challenge.service.js');
+    const { socket, emit } = makeSocket('friend');
+    await acceptChallenge(makeIo().io, socket, { invitationId: 'last-seat' });
+    expect(emit).toHaveBeenCalledWith('error', { code: 'LOBBY_CHALLENGE_JOIN_FAILED', message: 'Full' });
+    expect(updateInvitationStatusMock).not.toHaveBeenCalled();
+  });
+
   it('does not announce an accept the database refused', async () => {
     // updateStatus is a CAS that also refuses is_ai targets, so it can return
     // null. Emitting 'accepted' regardless would tell the challenger a match is
@@ -217,9 +240,10 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
     getByIdMock.mockResolvedValue({ id: 'human-2', is_ai: false, ai_kind: null });
-    getLobbyByIdMock.mockResolvedValue({ id: 'lobby-1', invite_code: 'ABC123', status: 'waiting' });
+    getLobbyByIdMock.mockResolvedValue({ id: 'lobby-1', host_user_id:'human-1', invite_code: 'ABC123', status: 'waiting' });
     joinByCodeMock.mockImplementation(async (_io: unknown, socket: { data: { lobbyId?: string } }) => {
       socket.data.lobbyId = 'lobby-1';
+      return { ok: true };
     });
     // The CAS loses — another replica settled it first.
     updateInvitationStatusMock.mockResolvedValue(null);
@@ -270,5 +294,40 @@ describe('challengeFriend — partner players and partner staff are never challe
     await challengeFriend({} as never, socket, { toUserId: 'human-2' });
     expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'CAPABILITY_REQUIRED' }));
     expect(getByIdMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('waiting room invites', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getByIdMock.mockResolvedValue({id:'peer', is_ai:false});
+    friendshipExistsMock.mockResolvedValue(true);
+    resolveStateMock.mockResolvedValue({openLobbyIds:[]});
+    findPendingBetweenMock.mockResolvedValue(null);
+    getLobbyByIdMock.mockResolvedValue({id:'room',mode:'friendly',game_mode:'auction',status:'waiting',host_user_id:'host',invite_code:'PUBLIC'});
+    countMembersMock.mockResolvedValue(1);
+    createInviteMock.mockResolvedValue({id:'invitation',expires_at:'later'});
+  });
+  it('uses the current room and delivers to the chosen friend without a session transition', async () => {
+    const {challengeFriend}=await import('../../src/realtime/services/lobby-challenge.service.js');
+    const {io,emit}=makeIo();
+    const {socket}=makeSocket('host');
+    Object.assign((socket as {data:object}).data,{lobbyId:'room'});
+    await challengeFriend(io,socket,{toUserId:'peer',existingLobbyId:'room'});
+    expect(createInviteMock).toHaveBeenCalledWith(expect.objectContaining({lobbyId:'room',fromUserId:'host',toUserId:'peer'}));
+    expect(emit).toHaveBeenCalledWith('lobby:challenge_received',expect.objectContaining({inviteCode:'PUBLIC',gameMode:'auction'}));
+    expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
+  });
+  it.each(['wrong room','full','non-host','busy'])('rejects %s and keeps private session data private',async reason=>{
+    const {challengeFriend}=await import('../../src/realtime/services/lobby-challenge.service.js');
+    const {socket,emit}=makeSocket(reason==='non-host'?'visitor':'host');
+    Object.assign((socket as {data:object}).data,{lobbyId:reason==='wrong room'?'other':'room'});
+    if(reason==='full')countMembersMock.mockResolvedValue(10);
+    if(reason==='busy')resolveStateMock.mockResolvedValue({openLobbyIds:['sensitive']});
+    await challengeFriend(makeIo().io,socket,{toUserId:'peer',existingLobbyId:'room'});
+    expect(emit).toHaveBeenCalledWith('error',expect.objectContaining({code:expect.stringMatching(/BUSY/)}));
+    expect(JSON.stringify(emit.mock.calls)).not.toContain('sensitive');
+    expect(createInviteMock).not.toHaveBeenCalled();
+    expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
   });
 });

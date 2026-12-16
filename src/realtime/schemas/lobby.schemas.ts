@@ -125,9 +125,15 @@ export const lobbyStartSchema = z.object({
 });
 
 export const lobbyChallengeSchema = z.object({
+  requireIdle: z.boolean().optional(),
   toUserId: z.string().uuid(),
   gameMode: z.enum(['friendly_possession', 'friendly_party_quiz', 'football_grid']).optional(),
 });
+
+export const existingLobbyInviteSchema = z.object({
+  toUserId: z.string().uuid(),
+  existingLobbyId: z.string().uuid(),
+}).strict();
 
 export const lobbyChallengeDecisionSchema = z.object({
   invitationId: z.string().uuid(),

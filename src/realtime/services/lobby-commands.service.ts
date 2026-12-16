@@ -257,7 +257,8 @@ export async function joinByCode(
   io: QuizballServer,
   socket: QuizballSocket,
   inviteCode: string,
-  correlationId = 'missing'
+  correlationId = 'missing',
+  challenge?: { lobbyId: string; hostId: string }
 ): Promise<LobbyJoinByCodeResult> {
   const userId = socket.data.user.id;
   const normalizedCode = inviteCode.toUpperCase();
@@ -283,6 +284,7 @@ export async function joinByCode(
 
       const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
         keepWaitingLobbyId: inviteLobby.id,
+        requireIdle: !!challenge,
       });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
@@ -332,6 +334,7 @@ export async function joinByCode(
           lobby.status !== 'waiting' ||
           lobby.mode !== 'friendly' ||
           !lobby.invite_code ||
+          (challenge && (lobby.id !== challenge.lobbyId || lobby.host_user_id !== challenge.hostId)) ||
           lobby.invite_code.toUpperCase() !== normalizedCode
         ) {
           result = {
@@ -1377,6 +1380,13 @@ export async function leaveLobby(
           // this NO-OPS and the human stays — the in-match machinery handles the
           // drop during an active match (Sol P1).
           await releaseRankedAiLobbyMemberSafely(lobbyId, userId);
+        } else if (lobby.status === 'waiting' && lobby.mode === 'friendly' && lobby.host_user_id === userId) {
+          const canceled = await lobbiesRepo.leaveWaitingHost(lobbyId, userId);
+          for (const { id, toUserId } of canceled) {
+            const status = { invitationId: id, status: 'canceled' as const, toUserId, lobbyId };
+            io.to(`user:${toUserId}`).emit('lobby:challenge_status', status);
+            io.to(`user:${userId}`).emit('lobby:challenge_status', status);
+          }
         } else {
           await lobbiesRepo.removeMember(lobbyId, userId, 'explicit_leave');
         }

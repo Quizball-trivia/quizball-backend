@@ -1,3 +1,4 @@
+import { saveRankedAuction } from '../../modules/store/ranked-entry.js';
 import { dressAuctionBots } from './auction-card-balls.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
@@ -487,7 +488,10 @@ export async function startAuction2MatchForHumans(
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    saved = await auction2StateStore.save(initial, { now: context.now() });
+    const save = () => auction2StateStore.save(initial, { now: context.now() });
+    saved = (input.origin ?? 'queue') === 'queue'
+      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId))
+      : await save();
   } catch (error) {
     // Reservations held with no match state would strand those bots until the sweeper.
     if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');

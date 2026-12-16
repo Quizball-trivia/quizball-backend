@@ -1361,6 +1361,7 @@ export const userSessionGuardService = {
     userId: string,
     options?: {
       keepWaitingLobbyId?: string;
+      requireIdle?: boolean;
     }
   ): Promise<{ ok: boolean; snapshot: SessionStatePayload; reason?: SessionBlockedPayload['reason']; message?: string }> {
     const cleanupStartedAtMs = Date.now();
@@ -1369,6 +1370,9 @@ export const userSessionGuardService = {
     // authoritative read for races and non-socket callers. As with ranked queue
     // entry, keep the clean IDLE path to one batched match+lobby read.
     let context = await resolveContext(userId);
+    if (options?.requireIdle && (context.openLobbies.some(lobby => lobby.id !== options.keepWaitingLobbyId) || context.queueCount || context.activeMatch)) {
+      return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'Leave your current session before starting another' };
+    }
     if (context.activeMatch) {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
       context = await resolveContext(userId);

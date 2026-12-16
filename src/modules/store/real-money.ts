@@ -23,6 +23,8 @@ import type { CheckoutLocale } from './checkout-locales.js';
  * session, and the webhook grants exactly that.
  */
 
+export const FREEZE_PACK = 's3_streak_freezes_3';
+export const PACK_SIZE = 3;
 export const SEASON3 = 3 as const;
 
 /** A bundle cosmetic the buyer already owns pays this share of its store price, rounded down to 25 (owner 2026-11-29). */
@@ -102,6 +104,11 @@ export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'm
   return product.type === 'chest' || isSeason3CoinPackRow(product);
 }
 
+// Season Pass rows are still chests for past receipts, refunds and catch-up, but cannot start a cash sale.
+export function isSeason3CashOffer(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  return isSeason3RealMoneyRow(product) && !isSeasonPassRow(product);
+}
+
 export interface QuoteItem {
   slug: string;
   productId: string;
@@ -123,7 +130,7 @@ export interface QuoteConversion {
 /** Everything a real-money purchase grants. Field order is fixed: the hash is over JSON.stringify of this shape. */
 export interface RealMoneyQuote {
   v: 2;
-  kind: 'coin_pack' | 'chest' | 'season_pass';
+  kind: 'coin_pack' | 'chest' | 'season_pass' | 'freeze_pack';
   productSlug: string;
   productId: string;
   tier: PriceTier;
@@ -171,7 +178,7 @@ const quoteItemSchema = z.object({
 
 export const realMoneyQuoteSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest', 'season_pass']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -186,6 +193,7 @@ export const realMoneyQuoteSchema = z.object({
 
 /** What the webhook actually granted (a cosmetic bought for coins between the quote and the payment is paid as coins). */
 export interface RealMoneyGrantResult {
+  freezes?: number;
   coins: number;
   items: Array<{ slug: string; productId: string; type: 'cosmetic'; quantity: number }>;
   converted: Array<{ slug: string; productId: string; coins: number; late: boolean }>;
@@ -199,6 +207,7 @@ export interface RealMoneyGrantResult {
 }
 
 export const realMoneyGrantResultSchema = z.object({
+  freezes: z.literal(PACK_SIZE).optional(),
   coins: z.number().int().nonnegative(),
   items: z.array(quoteItemSchema.omit({ from: true, value: true })),
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive(), late: z.boolean() })),
@@ -247,6 +256,10 @@ export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'a
 /** This product's price in a tier (USD cents); the reduced price must sit below the standard one. */
 export function tierPriceCents(product: StoreProductRow, tier: PriceTier): number {
   if (!Number.isSafeInteger(product.price_cents) || product.price_cents <= 0) throw invalid(product, 'price');
+  if (product.slug === FREEZE_PACK) {
+    if (product.type !== 'chest' || product.price_cents !== 99) throw invalid(product, 'freeze pack');
+    return 99;
+  }
   if (isSeasonPassRow(product)) {
     const standard = config.SEASON_PASS_PRICE_CENTS;
     const reduced = config.SEASON_PASS_REDUCED_PRICE_CENTS;
@@ -275,6 +288,12 @@ function baseQuote(product: StoreProductRow, kind: RealMoneyQuote['kind'], tier:
     converted: [],
     totalCoins: coins,
   };
+}
+
+export function buildFreezePackQuote(product: StoreProductRow): RealMoneyQuote {
+  const meta = parseChest(product);
+  if (product.slug !== FREEZE_PACK || meta.limit || meta.choice || meta.pass || meta.coins || meta.contents.length) throw invalid(product, 'freeze pack');
+  return baseQuote(product, 'freeze_pack', 'standard', 0);
 }
 
 export function buildCoinPackQuote(product: StoreProductRow, tier: PriceTier): RealMoneyQuote {
@@ -369,10 +388,13 @@ export async function roadProductsInTx(tx: TransactionSql, season: number, optio
  * The Season Pass's quote for this user now: every Season Road item of its season the user doesn't hold yet. One the
  * user already holds (earned by level) is left out, never paid as coins: the pass only fills what is missing.
  */
-export async function buildSeasonPassQuoteInTx(tx: TransactionSql, userId: string | null, product: StoreProductRow, tier: PriceTier): Promise<RealMoneyQuote> {
+export async function buildSeasonPassQuoteInTx(tx: TransactionSql, userId: string | null, product: StoreProductRow, payment: PriceTier | { coins: number }): Promise<RealMoneyQuote> {
   const metadata = parseChest(product);
   if (!metadata.pass) throw invalid(product, 'not a season pass');
-  const quote = baseQuote(product, 'season_pass', tier, 0);
+  const quote: RealMoneyQuote = typeof payment === 'string'
+    ? baseQuote(product, 'season_pass', payment, 0)
+    : { v: 2, kind: 'season_pass', productSlug: product.slug, productId: product.id, tier: 'standard',
+        currency: 'coins', priceCents: payment.coins, coins: 0, choice: null, items: [], converted: [], totalCoins: 0 };
   const rows = await roadProductsInTx(tx, metadata.season, { forShare: true });
   for (const row of rows) {
     if (!parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `road item ${row.slug}`);
@@ -397,6 +419,7 @@ export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProd
 
 /** The Stripe line-item description: exactly what the buyer gets (English, like the existing product names). */
 export function describeQuote(quote: RealMoneyQuote, names: Map<string, string>): string {
+  if (quote.kind === 'freeze_pack') return '3 Streak Freezes for Sky Shot';
   const fmt = (n: number) => n.toLocaleString('en-US');
   const parts: string[] = [];
   if (quote.coins > 0) parts.push(`${fmt(quote.coins)} coins`);

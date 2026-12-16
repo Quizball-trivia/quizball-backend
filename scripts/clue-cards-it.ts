@@ -19,7 +19,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import postgres from 'postgres';
 import { normalizeAnswer } from '../src/modules/pistas/pistas.normalize.js';
-import { ITALIAN_CONTENT_RULES, italianTextProblem } from './italian-content-rules.js';
+import { ITALIAN_CONTENT_RULES, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { POOLER_SAFE, requireStagingTarget, STAGING_REF } from './staging-target.js';
 
 const MODEL = 'gpt-6-luna';
@@ -185,6 +185,17 @@ async function main() {
     return tx<Array<{ total: string }>>`SELECT count(*)::text AS total FROM player_clue_cards WHERE locale = 'it'`;
   }));
   const pending = cards.filter((c) => !c.has_it);
+  // Review only the exact English source. Preserve independent translations of
+  // repeated clues unless there is an explicit correction for that text.
+  const keys = ['clue_1', 'clue_2', 'clue_3'] as const;
+  const reviewed = new Map<string, string>();
+  for (const c of pending) for (const key of keys) reviewed.set(c[key], '');
+  reviewedItalian(reviewed);
+  for (const c of pending) {
+    const t = cache[c.id];
+    if (t?.src !== sourceOf(c)) continue;
+    for (const key of keys) t[key] = reviewed.get(c[key]) || t[key];
+  }
   const fresh = (c: Card) => {
     const t = cache[c.id];
     return t?.src === sourceOf(c) && !refusal(c, [t.clue_1, t.clue_2, t.clue_3]);

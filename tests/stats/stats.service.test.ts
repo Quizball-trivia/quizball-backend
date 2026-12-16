@@ -75,6 +75,20 @@ describe('statsService.getUserStatsSummary', () => {
     expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', completedAt, '1970-01-01T00:00:00Z');
   });
 
+  it('counts Auction in lifetime totals without replacing friendly results', async () => {
+    (statsRepo.getUserModeStats as Mock).mockResolvedValue([
+      { mode: 'ranked', games_played: 10, wins: 7, losses: 2, draws: 1 },
+      { mode: 'friendly', games_played: 4, wins: 1, losses: 2, draws: 1 },
+      { mode: 'auction', games_played: 6, wins: 3, losses: 3, draws: 0 },
+    ]);
+
+    const summary = await statsService.getUserStatsSummary('user-1');
+
+    expect(summary.overall).toEqual({ gamesPlayed: 20, wins: 11, losses: 7, draws: 2, winRate: 55 });
+    expect(summary.friendly).toEqual({ gamesPlayed: 4, wins: 1, losses: 2, draws: 1, winRate: 25 });
+    expect(summary.ranked.gamesPlayed).toBe(10);
+  });
+
   it('computes per-mode and overall stats correctly', async () => {
     (statsRepo.getUserModeStats as Mock).mockResolvedValue([
       { mode: 'ranked', games_played: 10, wins: 7, losses: 2, draws: 1 },

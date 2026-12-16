@@ -49,7 +49,7 @@ export interface RecentMatchRow {
 }
 
 export interface UserModeMatchStatsRow {
-  mode: 'friendly' | 'ranked';
+  mode: 'friendly' | 'ranked' | 'auction';
   games_played: number;
   wins: number;
   losses: number;

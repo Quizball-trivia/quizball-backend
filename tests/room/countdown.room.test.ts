@@ -93,6 +93,7 @@ describe('Countdown duel', () => {
     expect(online.terminal(s)).toBe('completed');
     expect(online.unitsPlayed!(s)).toBe(1);
     expect(online.participation!(s)[1]).toEqual({ attempted: 1, total: 1, scored: true });
+    expect((online.view(s, c, 1, 'en') as { results: number[][] }).results).toEqual([[0, 1]]);
   });
 
   it('computer seats play whole matches within the rules, the stronger one ahead, and no view shows a plan', async () => {

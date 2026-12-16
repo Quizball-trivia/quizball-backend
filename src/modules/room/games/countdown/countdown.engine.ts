@@ -138,7 +138,7 @@ export function viewOf(s: CountdownState, content: CountdownContent, seat: numbe
   const taken = current(s);
   const score = totals(s);
   const named = new Set(taken.map((c) => c.answer));
-  const closed = s.claims.slice(0, s.phase === 'list' ? s.list : undefined);
+  const closed = s.claims.slice(0, s.closed);
   return {
     phase: s.phase === 'cancelled' ? 'over' : s.phase,
     list: s.list,

@@ -2,12 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const repo = vi.hoisted(() => ({ listGameItemInventory: vi.fn(), getLoadout: vi.fn() }));
 vi.mock('../../src/modules/zone-items/zone-items.repo.js', () => ({ zoneItemsRepo: repo }));
-vi.mock('../../src/modules/store/game-items.js', async (original) => ({
-  ...(await original<typeof import('../../src/modules/store/game-items.js')>()),
-  canonicalHelplineId: (row: { type: string; slug: string }) => (row.type === 'helpline' ? row.slug : null),
-  parseGameItemMetadata: (_type: string, raw: unknown) => raw,
-}));
 
+const { ZONE_MATCH_GAME } = await import('../../src/modules/store/store.types.js');
 const { equippedOrFree, memberLoadout } = await import('../../src/modules/room/games/zone-match/zone-match.loadouts.js');
 
 describe('Quiz Match loadout: the equipped item, no shuffle (owner 12-16)', () => {
@@ -29,10 +25,10 @@ describe('Quiz Match loadout: the equipped item, no shuffle (owner 12-16)', () =
 describe('memberLoadout', () => {
   beforeEach(() => {
     repo.listGameItemInventory.mockResolvedValue([
-      { type: 'helpline', slug: 'fans', quantity: 2, metadata: {} },
-      { type: 'cosmetic', slug: 'zm_celebration_samba', quantity: 1, metadata: { slot: 'celebration', itemId: 'samba' } },
-      { type: 'cosmetic', slug: 'zm_celebration_siu', quantity: 1, metadata: { slot: 'celebration', itemId: 'siu' } },
-      { type: 'cosmetic', slug: 'zm_tifo_inferno', quantity: 1, metadata: { slot: 'tifo', itemId: 'inferno' } },
+      { type: 'helpline', slug: 'zm_helpline_fans', quantity: 2, metadata: { game: ZONE_MATCH_GAME, helplineId: 'fans' } },
+      { type: 'cosmetic', slug: 'zm_celebration_samba', quantity: 1, metadata: { game: ZONE_MATCH_GAME, slot: 'celebration', itemId: 'samba', rarity: 'rare' } },
+      { type: 'cosmetic', slug: 'zm_celebration_siu', quantity: 1, metadata: { game: ZONE_MATCH_GAME, slot: 'celebration', itemId: 'siu', rarity: 'legendary' } },
+      { type: 'cosmetic', slug: 'zm_tifo_inferno', quantity: 1, metadata: { game: ZONE_MATCH_GAME, slot: 'tifo', itemId: 'inferno', rarity: 'epic' } },
     ]);
   });
 

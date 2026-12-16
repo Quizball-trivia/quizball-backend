@@ -185,7 +185,9 @@ describe('Play routes', () => {
       auth.user = { id: 'guest-1', role: 'user', is_guest: true };
       expect((await request(app).get('/api/v1/play/history/minuto')).status).toBe(403);
       config.SEASON3_PLAY_ENABLED = false;
-      expect((await request(app).get('/api/v1/play/history/minuto')).body.code).toBe('feature_disabled');
+      const off = await request(app).get('/api/v1/play/history/minuto');
+      expect(off.status).toBe(404);
+      expect(off.body.code).toBe('feature_disabled');
       expect(gameHistory).not.toHaveBeenCalled();
     });
   });

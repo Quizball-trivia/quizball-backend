@@ -13,15 +13,16 @@ import { HISTORY_GAMES, ROW_LIMIT, mergeSources, roomRow, type HistoryGame, type
 
 const RUN_SOURCES = Object.values(HISTORY_GAMES).flatMap((g) => g.runs);
 const PENALTY_ROOMS = Object.values(HISTORY_GAMES).filter((g) => g.penalties).flatMap((g) => g.rooms);
+const NO_SCORE_ROOMS = Object.values(HISTORY_GAMES).filter((g) => g.roomScore === false).flatMap((g) => g.rooms);
 const ALL_RUN_TABLES = [...new Set(RUN_SOURCES.map((r) => r.table))];
 const NEEDED = ['user_id', 'score', 'done', 'completed_at'];
 
 let presentRunColumns: Promise<Map<string, Set<string>>> | null = null;
 /** The run tables this database has, with their columns (Draft's per-mode tables and stat columns vary). Read once. */
 function runColumns(): Promise<Map<string, Set<string>>> {
-  presentRunColumns ??= sql<Array<{ table_name: string; column_name: string }>>`
+  presentRunColumns ??= readOnly((tx) => tx<Array<{ table_name: string; column_name: string }>>`
     SELECT table_name, column_name FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = ANY(${ALL_RUN_TABLES}::text[])`
+    WHERE table_schema = 'public' AND table_name = ANY(${ALL_RUN_TABLES}::text[])`)
     .then((rows) => {
       const out = new Map<string, Set<string>>();
       for (const r of rows) out.set(r.table_name, (out.get(r.table_name) ?? new Set()).add(r.column_name));
@@ -102,6 +103,7 @@ export const playHistoryRepo = {
             AND a.challenge_day = c.challenge_day AND a.state = 'finished' AND a.result->>'played' = 'false')
         ORDER BY c.completed_at DESC LIMIT ${ROW_LIMIT}`);
     }
+    if (g.runs.length === 0) return [];
     const present = await runColumns();
     const sources = g.runs.filter((r) => present.has(r.table));
     if (sources.length === 0) return [];
@@ -215,8 +217,8 @@ export const playHistoryRepo = {
           // Both auction engines store their origin and rankings (rank, forfeited) from this change on. An older Auction 2
           // table smaller than the queue's could only be a lobby's; any other older match counts as the queue's (where
           // most were played).
-          const lobby = tx`(m.state_payload->>'origin' = 'lobby' OR (m.state_payload->>'origin' IS NULL AND m.state_payload->>'auctionVersion' = '2'
-            AND jsonb_typeof(m.state_payload->'rankings') = 'array' AND jsonb_array_length(m.state_payload->'rankings') < ${AUCTION2_SEAT_COUNT}))`;
+          const lobby = tx`COALESCE(m.state_payload->>'origin' = 'lobby' OR (m.state_payload->>'origin' IS NULL AND m.state_payload->>'auctionVersion' = '2'
+            AND jsonb_typeof(m.state_payload->'rankings') = 'array' AND jsonb_array_length(m.state_payload->'rankings') < ${AUCTION2_SEAT_COUNT}), false)`;
           const origin = mode === 'friends' ? lobby : tx`NOT ${lobby}`;
           reads.push(tx<VersusRow[]>`
             SELECT m.id::text AS id, ${mode}::text AS mode, m.ended_at AS at,
@@ -310,8 +312,9 @@ export const playHistoryRepo = {
       FROM (
         SELECT rs.match_id::text AS match_id, rs.user_id, rs.seat::int AS seat,
           COALESCE((SELECT CASE WHEN e->>'place' ~ '^[0-9]+$' THEN (e->>'place')::int END FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e WHERE e->>'userId' = rs.user_id::text LIMIT 1), rs.place) AS place,
+          CASE WHEN rm.game = ANY(${NO_SCORE_ROOMS}::text[]) THEN NULL ELSE
           COALESCE((SELECT CASE WHEN e->>'points' ~ '^-?[0-9]+$' THEN (e->>'points')::int END FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e WHERE e->>'userId' = rs.user_id::text LIMIT 1), rs.points)
-            + CASE WHEN rm.game = ANY(${PENALTY_ROOMS}::text[]) THEN COALESCE((SELECT CASE WHEN e->>'roundWins' ~ '^[0-9]+$' THEN (e->>'roundWins')::int END FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e WHERE e->>'userId' = rs.user_id::text LIMIT 1), 0) ELSE 0 END AS points
+            + CASE WHEN rm.game = ANY(${PENALTY_ROOMS}::text[]) THEN COALESCE((SELECT CASE WHEN e->>'roundWins' ~ '^[0-9]+$' THEN (e->>'roundWins')::int END FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e WHERE e->>'userId' = rs.user_id::text LIMIT 1), 0) ELSE 0 END END AS points
         FROM room_seats rs JOIN room_matches rm ON rm.id = rs.match_id
         WHERE rs.match_id = ANY(${[...ids]}::uuid[]) AND rs.admitted AND rs.user_id <> ${userId}
           AND rs.user_id NOT IN (SELECT rc.guest_user_id FROM rank_claims rc WHERE rc.member_user_id = ${userId})

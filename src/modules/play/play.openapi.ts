@@ -41,6 +41,6 @@ export function registerPlayOpenApi(registry: OpenAPIRegistry): void {
     ...common, method: 'get', path: '/api/v1/play/history/{game}',
     summary: "The caller's record in one game by its Play card slug: solo runs, online (queue) and friend matches, the latest plays",
     pathParams: historyParamsSchema,
-    responses: { 200: { description: 'The record (null per mode never played)', schema: historyResponseSchema }, ...errors, 404: { description: 'Switched off (feature_disabled), or a game with no record (NOT_FOUND)', schema: errorResponseSchema } },
+    responses: { 200: { description: 'The record (null per mode never played)', schema: historyResponseSchema }, ...errors, 404: { description: 'Switched off (feature_disabled), or a game with no record (NOT_FOUND)', schema: errorResponseSchema }, 422: { description: 'A malformed game slug', schema: errorResponseSchema } },
   });
 }

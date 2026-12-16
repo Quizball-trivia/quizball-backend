@@ -13,6 +13,9 @@ import { AUCTION2_FRIENDLY_BUDGETS_M, AUCTION2_FRIENDLY_CLOCKS_S } from '../../m
 import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET } from '../../modules/auction/v2/auction2.constants.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import { config } from '../../core/config.js';
+import { NotFoundError } from '../../core/errors.js';
+import { auctionPackCatalogue, isFreeAuctionPack, usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
+import { realMoneyService } from '../../modules/store/real-money.service.js';
 
 const router = Router();
 
@@ -56,15 +59,29 @@ router.get('/friendly-options', async (_req, res, next) => {
       res.json({ enabled: false, packs: [], budgets: [], clocks: [], maxPlayers: 0 });
       return;
     }
-    const packs = await auction2ContentService.listFriendlyPacks();
+    const [packs, catalogue] = await Promise.all([auction2ContentService.listFriendlyPacks(), auctionPackCatalogue()]);
+    const listed = new Set(packs.map(({ pack }) => pack.slug));
+    // The bundle is offered only while every pack it promises can be played (checkout sells it on the same rule).
+    const bundleWhole = catalogue.bundle !== null && catalogue.bundle.packs.length > 1 && catalogue.bundle.packs.every((slug) => listed.has(slug));
     res.json({
       enabled: true,
-      packs: packs.map(({ pack, counts, maxSeats }) => ({
-        slug: pack.slug,
-        title: pack.title,
-        cards: counts.GK + counts.DEF + counts.MID + counts.FWD,
-        maxPlayers: maxSeats,
-      })),
+      packs: packs.map(({ pack, counts, maxSeats, cover }) => {
+        const price = catalogue.singles.get(pack.slug);
+        return {
+          slug: pack.slug,
+          title: pack.title,
+          cards: counts.GK + counts.DEF + counts.MID + counts.FWD,
+          maxPlayers: maxSeats,
+          // A paid pack nothing sells right now stays paid (locked, no price): pack-access fails closed.
+          paid: !isFreeAuctionPack(pack.slug),
+          priceCents: price?.priceCents ?? null,
+          productSlug: price?.productSlug ?? null,
+          cover,
+        };
+      }),
+      bundle: catalogue.bundle && bundleWhole
+        ? { productSlug: catalogue.bundle.productSlug, priceCents: catalogue.bundle.priceCents, packs: catalogue.bundle.packs }
+        : null,
       budgets: AUCTION2_FRIENDLY_BUDGETS_M,
       clocks: AUCTION2_FRIENDLY_CLOCKS_S,
       defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true },
@@ -76,6 +93,49 @@ router.get('/friendly-options', async (_req, res, next) => {
 });
 
 router.use(authMiddleware);
+
+/**
+ * GET /api/v1/auction/packs/mine
+ * The paid Auction packs this account holds, and each pack or bundle still on sale to it (with the quote checkout takes).
+ */
+router.get('/packs/mine', async (req, res, next) => {
+  try {
+    res.json(await realMoneyService.listAuctionPackOffers(req.user!.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/v1/auction/packs/:slug/preview
+ * Five headline cards of a pack this account may play, for its opening. Ratings are shown: the buyer holds the pack.
+ */
+router.get('/packs/:slug/preview', async (req, res, next) => {
+  try {
+    const slug = String(req.params.slug);
+    if (!/^[a-z0-9-]{1,32}$/.test(slug)) throw new NotFoundError('Pack not found');
+    if (!(await usableAuctionPacks(req.user!.id, req.user!.is_guest === true))(slug)) throw new NotFoundError('Pack not found');
+    const cards = await auction2ContentService.previewPack(slug);
+    if (!cards) throw new NotFoundError('Pack not found');
+    res.json({
+      cards: cards.map((card) => ({
+        id: card.id,
+        name: card.name,
+        positionGroup: card.positionGroup,
+        imageUrl: card.imageUrl ?? null,
+        currentClub: card.currentClub ?? null,
+        nationality: card.nationality ?? null,
+        league: card.league ?? null,
+        version: card.version ?? null,
+        rating: card.rating,
+        position: card.position ?? null,
+        altPositions: card.altPositions ?? [],
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /api/v1/auction/leaderboard/me?scope=global|country

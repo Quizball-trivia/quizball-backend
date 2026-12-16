@@ -46,7 +46,8 @@ export async function rejoinWaitingLobbyOnConnect(io: QuizballServer, socket: Qu
     const members = await lobbiesRepo.listMembersWithUser(newestLobby.id);
     if (!members.some(member => member.user_id === userId)) return;
     await attachUserSocketsToLobby(io, userId, newestLobby.id);
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(current));
+    const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+    if (fresh) socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
   } finally {
     await releaseLock(`lock:lobby:${newestLobby.id}`, lock.token);
   }
@@ -90,15 +91,17 @@ export async function rejoinActiveDraftLobbyOnConnect(
     return;
   }
   await attachUserSocketsToLobby(io, userId, newestLobby.id);
+  const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+  if (!fresh) return;
   // A duel room has no draft: re-bind the socket (Ready/Start after the duel need it) and show
   // the room. The duel runtime points the player back at the live duel itself (duel:found).
   if (newestLobby.game_mode === 'duel' || newestLobby.game_mode === 'room_game') {
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(newestLobby));
+    socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
     logger.info({ userId, lobbyId: newestLobby.id }, 'Socket rejoined active duel room');
     return;
   }
   const [state, categories, bans, members] = await Promise.all([
-    lobbiesService.buildLobbyState(newestLobby),
+    lobbiesService.buildLobbyState(fresh),
     lobbiesService.getLobbyCategories(newestLobby.id),
     lobbiesRepo.listLobbyCategoryBans(newestLobby.id),
     lobbiesRepo.listMembersWithUser(newestLobby.id),

@@ -21,8 +21,13 @@ type DisconnectTimer = Extract<RealtimeTimerPayload, { kind: 'lobby_waiting_disc
 
 export async function reserveWaitingLobbyDisconnect(io: QuizballServer, socket: QuizballSocket, lobbyId: string): Promise<void> {
   const userId = socket.data.user.id;
-  const lock = await acquireLobbyLockWithRetry(lobbyId, 10_000, 500);
-  if (!lock.acquired || !lock.token) return; // A newer connect/join owns the transition; do not mutate it.
+  // Waits out a hand-over or a start (each holds the room up to a few seconds); a newer connect/join that held it is
+  // caught by the socket check below.
+  const lock = await acquireLobbyLockWithRetry(lobbyId, 10_000, 4000);
+  if (!lock.acquired || !lock.token) {
+    logger.warn({ lobbyId, userId }, 'Waiting lobby disconnect not reserved: room busy');
+    return;
+  }
   try {
     const lobby = await lobbiesRepo.getById(lobbyId);
     if (!lobby || lobby.status !== 'waiting') return;
@@ -71,7 +76,7 @@ export async function expireWaitingLobbyDisconnect(io: QuizballServer, payload: 
       logger.info({ lobbyId, reason: 'disconnect_reservation_expired' }, 'Waiting lobby deleted after reservation');
       return;
     }
-    if (lobby.host_user_id === userId) await transferHostIfNeeded(lobbyId, userId);
+    await transferHostIfNeeded(lobbyId, userId);
     await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
     await emitLobbyState(io, lobbyId);
   } finally {

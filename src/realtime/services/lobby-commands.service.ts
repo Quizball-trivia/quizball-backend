@@ -20,7 +20,7 @@ import {
   matchesService,
   PARTY_QUIZ_TOTAL_QUESTIONS,
 } from '../../modules/matches/matches.service.js';
-import { acquireLock, releaseLock } from '../locks.js';
+import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 import { logger } from '../../core/logger.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import { beginMatchForLobby } from './match-realtime.service.js';
@@ -162,9 +162,9 @@ export async function createLobby(
       }
       const inviteCode = generateInviteCode(6);
       const displayName = generateLobbyName();
-      // A requested mode opens the room in it (auction / grid are guest-playable); otherwise the repo
-      // default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
-      const initialGameMode = payload.gameMode ?? (hostIsGuest ? guestCompatibleInitialMode() : undefined);
+      // A requested mode opens the room in it; otherwise Auction (owner 2026-12-16, guest-playable) while it is on,
+      // else the repo default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
+      const initialGameMode = payload.gameMode ?? (config.AUCTION_ENABLED ? 'auction' : hostIsGuest ? guestCompatibleInitialMode() : undefined);
       const lobby = await lobbiesRepo.createLobby({
         mode: 'friendly',
         hostUserId: userId,
@@ -491,8 +491,10 @@ async function boundLobbyId(socket: QuizballSocket, override?: string): Promise<
 function onSeenGame(lobby: { mode: string; game_mode: string | null; duel_game?: string | null; room_game?: string | null; room_options?: unknown }, seen: LobbySeenGame): boolean {
   const gameMode = lobby.game_mode ?? (lobby.mode === 'ranked' ? 'ranked_sim' : 'friendly_possession');
   if (gameMode !== seen.gameMode) return false;
-  // Clients that send the options they showed (older ones do not) are held to them too.
-  if (seen.roomOptions !== undefined && roomOptionsKey(lobby.room_options) !== seen.roomOptions) return false;
+  // Clients that send the options they showed (older ones do not) are held to them too: the options the room shows
+  // (an Auction room shows none while Auction 2.0 is off, whatever is stored).
+  const shown = gameMode === 'auction' && !config.AUCTION_V2_ENABLED ? null : lobby.room_options;
+  if (seen.roomOptions !== undefined && roomOptionsKey(shown) !== seen.roomOptions) return false;
   if (gameMode === 'duel') return (lobby.duel_game ?? null) === (seen.duelGame ?? null);
   if (gameMode === 'room_game') return !seen.roomGame || !lobby.room_game || lobby.room_game === seen.roomGame;
   return true;
@@ -1016,6 +1018,9 @@ export async function startFriendlyMatch(
     return;
   }
 
+  // A start can outlast the lease (content load, match creation): renewed, so a host transfer or a settings change
+  // cannot slip in and leave the match on the previous host's packs or options.
+  const heartbeat = startLockHeartbeat(lockKey, lock.token, 3000);
   try {
     // The bounded lock wait can outlive the snapshot above. Revalidate every
     // start precondition while holding the lock so a concurrent leave,
@@ -1065,6 +1070,7 @@ export async function startFriendlyMatch(
     if (currentFriendlyMode === 'auction') {
       await startAuctionMatchFromLobby(io, socket, {
         lobbyId,
+        lobbyLockToken: lock.token,
         hostUserId: currentLobby.host_user_id,
         locale: await auctionContentService.playableContentLocale(locale ?? 'en').catch((): AuctionContentLocale => 'en'),
         roomOptions: currentLobby.room_options ?? null,
@@ -1260,6 +1266,7 @@ export async function startFriendlyMatch(
 
     await beginMatchForLobby(io, lobbyId, result.match.id);
   } finally {
+    heartbeat.stop();
     await releaseLock(lockKey, lock.token);
   }
 }
@@ -1405,9 +1412,7 @@ export async function leaveLobby(
           return;
         }
 
-        if (lobby.host_user_id === userId) {
-          await transferHostIfNeeded(lobbyId, userId);
-        }
+        await transferHostIfNeeded(lobbyId, userId);
 
         await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
 

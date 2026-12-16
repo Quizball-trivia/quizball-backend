@@ -35,6 +35,7 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
   lobbiesRepo: {
     clearWaitingDisconnect: vi.fn().mockResolvedValue(undefined),
     getById: vi.fn(),
+    listMembersWithUser: vi.fn().mockResolvedValue([]),
     countMembers: vi.fn(),
     updateLobbySettings: vi.fn(),
     setAllReady: vi.fn(),
@@ -155,7 +156,7 @@ describe('lobby-utils', () => {
       ],
     };
     vi.mocked(lobbiesRepo.getById).mockResolvedValue(lobby as never);
-    buildLobbyStateMock.mockResolvedValue(state);
+    buildLobbyStateMock.mockResolvedValue({ ...state, snapshotAtMs: 1234.5 });
 
     await emitLobbyState(io as never, 'lobby-1');
 
@@ -163,6 +164,17 @@ describe('lobby-utils', () => {
     expect(staleSocket.data.lobbyId).toBeUndefined();
     expect(memberSocket.leave).not.toHaveBeenCalled();
     expect(io.to).toHaveBeenCalledWith('user:u1');
-    expect(emit).toHaveBeenCalledWith('lobby:state', state);
+    expect(emit).toHaveBeenCalledWith('lobby:state', { ...state, snapshotAtMs: 1234.5 });
+  });
+
+  it('a state read before a join does not detach the player who joined meanwhile', async () => {
+    const joined = { data: { user: { id: 'u2' }, lobbyId: 'lobby-1' }, leave: vi.fn() };
+    const io = { in: vi.fn(() => ({ fetchSockets: vi.fn(async () => [joined]) })), to: vi.fn(() => ({ emit: vi.fn() })) };
+    vi.mocked(lobbiesRepo.getById).mockResolvedValue({ id: 'lobby-1', mode: 'friendly', status: 'waiting', game_mode: 'auction' } as never);
+    buildLobbyStateMock.mockResolvedValue({ lobbyId: 'lobby-1', members: [{ userId: 'u1' }] });
+    vi.mocked(lobbiesRepo.listMembersWithUser).mockResolvedValueOnce([{ user_id: 'u1' }, { user_id: 'u2' }] as never);
+    await emitLobbyState(io as never, 'lobby-1');
+    expect(joined.leave).not.toHaveBeenCalled();
+    expect(joined.data.lobbyId).toBe('lobby-1');
   });
 });

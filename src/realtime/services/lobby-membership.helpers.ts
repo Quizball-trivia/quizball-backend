@@ -1,14 +1,80 @@
+import type { TransactionSql } from '../../db/index.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { logger } from '../../core/logger.js';
+import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
+import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import type { QuizballServer } from '../socket-server.js';
+import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 
-export async function transferHostIfNeeded(lobbyId: string, previousHostId: string): Promise<void> {
-  const members = await lobbiesRepo.listMembersWithUser(lobbyId);
-  if (members.length === 0) return;
-  const nextHostId = members[0]?.user_id;
-  if (nextHostId && nextHostId !== previousHostId) {
-    await lobbiesRepo.setHostUser(lobbyId, nextHostId);
+const LEAVE_LOCK_TTL_MS = 3000;
+const LEAVE_LOCK_WAIT_MS = 8000;
+const LEAVE_LOCK_RETRY_MS = 50;
+
+/**
+ * A leave that does not come through the room's own commands (session guard, auto-leave) still waits for the room's
+ * lock, so it lands wholly before or after a start, a hand-over or a settings change. Still held after the wait (a
+ * stuck holder): the leave goes ahead unlocked (logged) rather than stranding the player.
+ */
+export async function withLobbyLeaveLock<T>(lobbyId: string, work: (locked: boolean) => Promise<T>): Promise<T> {
+  const key = `lock:lobby:${lobbyId}`;
+  const deadline = Date.now() + LEAVE_LOCK_WAIT_MS;
+  // Redis unreachable: the leave still happens (as before this lock existed).
+  const tryLock = () => acquireLock(key, LEAVE_LOCK_TTL_MS).catch((error: unknown) => {
+    logger.warn({ err: error, lobbyId }, 'Room lock unavailable for a leave');
+    return null;
+  });
+  let lock = await tryLock();
+  while (lock && !(lock.acquired && lock.token) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, LEAVE_LOCK_RETRY_MS));
+    lock = await tryLock();
   }
+  if (!lock?.acquired || !lock.token) {
+    if (lock) logger.warn({ lobbyId }, 'Leave went ahead without the room lock (still held after the wait)');
+    return work(false);
+  }
+  const token = lock.token;
+  const heartbeat = startLockHeartbeat(key, token, LEAVE_LOCK_TTL_MS);
+  try {
+    return await work(true);
+  } finally {
+    heartbeat.stop();
+    await releaseLock(key, token).catch(() => undefined);
+  }
+}
+
+/**
+ * After a member leaves: a room whose host is gone gets a seated member as host, chosen under the room's locks (the
+ * caller's view of who hosts may be stale, e.g. a hand-over landed meanwhile). An Auction pack the new host may not
+ * play is dropped, as on a hand-over.
+ */
+export async function transferHostIfNeeded(lobbyId: string, previousHostId?: string): Promise<void> {
+  const nextHostId = await lobbiesRepo.electHostIfAbsent(lobbyId, auctionOptionsForHost());
+  if (!nextHostId) return;
+  logger.info({ lobbyId, previousHostId, nextHostId }, 'Lobby host replaced after the host left');
+}
+
+/** The room's Auction options for a new host: without a pick they may not play, or undefined when nothing changes. */
+function auctionOptionsForHost() {
+  return async (hostUserId: string, gameMode: string | null, roomOptions: unknown, isGuest: boolean, tx: TransactionSql): Promise<Record<string, unknown> | undefined> => {
+    if (gameMode !== 'auction') return undefined;
+    const parsed = auction2FriendlyOptionsSchema.safeParse(roomOptions ?? {});
+    if (!parsed.success || !parsed.data.pack) return undefined;
+    if ((await usableAuctionPacks(hostUserId, isGuest, tx))(parsed.data.pack)) return undefined;
+    const { pack: _dropped, ...rest } = parsed.data;
+    return rest;
+  };
+}
+
+export async function dropAuctionPackTheHostCannotPlay(lobbyId: string, hostUserId: string): Promise<void> {
+  const lobby = await lobbiesRepo.getById(lobbyId);
+  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction') return;
+  const parsed = auction2FriendlyOptionsSchema.safeParse(lobby.room_options ?? {});
+  if (!parsed.success || !parsed.data.pack) return;
+  const members = await lobbiesRepo.listMembersWithUser(lobbyId);
+  const isGuest = members.find((member) => member.user_id === hostUserId)?.is_guest === true;
+  if ((await usableAuctionPacks(hostUserId, isGuest))(parsed.data.pack)) return;
+  const { pack: _dropped, ...rest } = parsed.data;
+  await lobbiesRepo.setFootballGridOptions(lobbyId, rest, 'auction', { hostId: hostUserId, previous: lobby.room_options as Record<string, unknown> });
 }
 
 export interface LobbySocketsLeftPayload {
@@ -120,6 +186,7 @@ export async function emitClosedLobbyStateForMode(
   mode: 'friendly' | 'ranked'
 ): Promise<void> {
   io.to(`lobby:${lobbyId}`).emit('lobby:state', {
+    snapshotAtMs: Date.now(),
     lobbyId,
     mode,
     status: 'closed',

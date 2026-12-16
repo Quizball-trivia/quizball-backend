@@ -45,6 +45,8 @@ export const ErrorCode = {
   CAPABILITY_REQUIRED: 'CAPABILITY_REQUIRED',
   /** Store: a one-off item (cosmetic, or every item of a bundle) is already in the inventory. */
   ALREADY_OWNED: 'already_owned',
+  /** A refund or dispute on an earlier purchase of it is still open: not sold again until it settles. */
+  REVERSAL_PENDING: 'reversal_pending',
   /** Store: a once-per-account product (the Starter chest) was already bought; a refunded one still counts. */
   ALREADY_CLAIMED: 'already_claimed',
   /** Store: this purchase request id was already used for another product. */

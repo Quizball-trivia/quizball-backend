@@ -103,12 +103,17 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
         await listOpenLobbiesForUserMock(userId),
       ] as const))
     ),
+    removeMemberIfRoomStatus: async (id: string, user: string, expected: string, reason: string) => {
+      if ((await getLobbyByIdMock(id))?.status !== expected) return 'kept';
+      return await removeLobbyMemberMock(id, user, reason) ? 'removed' : 'gone';
+    },
     removeMember: (...args: unknown[]) => removeLobbyMemberMock(...args),
     restoreWaitingIdleSince: (...args: unknown[]) => restoreWaitingIdleSinceMock(...args),
     deleteLobby: (...args: unknown[]) => deleteLobbyMock(...args),
     countMembers: (...args: unknown[]) => countLobbyMembersMock(...args),
     listMembersWithUser: (...args: unknown[]) => listLobbyMembersMock(...args),
     setHostUser: vi.fn(),
+    electHostIfAbsent: vi.fn(async () => null),
   },
 }));
 
@@ -817,6 +822,7 @@ describe('ranked-matchmaking.service queue behavior', () => {
       useClaimStore({ failSwap: () => redisDown });
       const open = [strandedActiveAuction('stranded-active')];
       listOpenLobbiesForUserMock.mockImplementation(async () => [...open]);
+      getLobbyByIdMock.mockImplementation(async (lobbyId: string) => open.find((l) => l.id === lobbyId) ?? null);
       removeLobbyMemberMock.mockImplementation(async () => { open.splice(0, open.length); return true; });
       const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
       const prepareSpy = vi.spyOn(userSessionGuardService, 'prepareForQueueJoin');

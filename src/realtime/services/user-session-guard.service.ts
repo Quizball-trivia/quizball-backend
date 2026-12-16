@@ -1,4 +1,4 @@
-import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode } from './lobby-membership.helpers.js';
+import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode, withLobbyLeaveLock } from './lobby-membership.helpers.js';
 import { emitLobbyState } from '../lobby-utils.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
@@ -61,6 +61,8 @@ const SHARED_PAIRING_USER_KEY_PREFIX = 'session:pairing:user:';
 const STALE_ACTIVE_MATCH_MS = 15 * 60 * 1000;
 const STALE_ACTIVE_MATCH_WITHOUT_SOCKETS_MS = 90 * 1000;
 const STALE_ACTIVE_LOBBY_MS = 30 * 60 * 1000;
+/** An Auction room's table is saved within moments of its start: started this long ago with none, it never got one. */
+const STALE_STARTED_AUCTION_LOBBY_MS = 2 * 60 * 1000;
 
 const SIMPLE_MM_CANCEL_SEARCH_SCRIPT = `
 local queueKey = KEYS[1]
@@ -371,11 +373,11 @@ async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
     humanUserIds.flatMap((memberUserId) => [
       auctionStateStore.getActiveMatchIdForUser(memberUserId),
       // A friendly Auction 2.0 table lives in its own store.
-      auction2StateStore.getActiveMatchIdForUser(memberUserId).catch(() => null),
+      auction2StateStore.getActiveMatchIdForUser(memberUserId),
     ])
   );
   for (const matchId of new Set(matchIds.filter((value): value is string => Boolean(value)))) {
-    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId).catch(() => null));
+    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId));
     if (
       state
       && state.origin === 'lobby'
@@ -446,12 +448,16 @@ async function isActiveLobbyLive(
     }
   }
 
-  try {
-    const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
-    if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
-  } catch (error) {
-    logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
-    return true;
+  // A crash before the Auction was dealt leaves the clients attached to the lobby. Only a live table or the
+  // start grace below keeps that room active. Otherwise those clients would block their own recovery forever.
+  if (lobby.game_mode !== 'auction') {
+    try {
+      const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
+      if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
+    } catch (error) {
+      logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
+      return true;
+    }
   }
 
   if (lobby.game_mode === 'football_grid') {
@@ -478,7 +484,8 @@ async function isActiveLobbyLive(
   }
 
   const updatedAtMs = Date.parse(lobby.updated_at);
-  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= STALE_ACTIVE_LOBBY_MS;
+  const staleAfterMs = lobby.game_mode === 'auction' ? STALE_STARTED_AUCTION_LOBBY_MS : STALE_ACTIVE_LOBBY_MS;
+  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= staleAfterMs;
 }
 
 /**
@@ -575,7 +582,7 @@ async function healAbandonedWaitingLobbies(
       // lobby look fresh to that member's later heal — put the idle time back.
       // Only a row this attempt deleted counts: another writer may have removed
       // the requester from the lobby since the context read.
-      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby')) {
+      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby', { lockHeld: true })) {
         removed += 1;
       }
       await lobbiesRepo.restoreWaitingIdleSince(fresh.id, fresh.updated_at);
@@ -781,7 +788,8 @@ async function removeUserFromLobby(
   io: QuizballServer,
   lobby: LobbyWithJoinedAt,
   userId: string,
-  reason: string
+  reason: string,
+  options: { lockHeld?: boolean } = {}
 ): Promise<boolean> {
   // A ranked-AI lobby is a 2-member (human + bot) pre-match lobby: the human
   // leaving ENDS it. Tear it down + free any persistent-bot reservation
@@ -809,8 +817,28 @@ async function removeUserFromLobby(
     return false;
   }
 
-  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer.
-  const removed = await lobbiesRepo.removeMember(lobby.id, userId, `session_guard:${reason}`);
+  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer, under the room's lock.
+  if (!options.lockHeld) return withLobbyLeaveLock(lobby.id, async (locked) => {
+    if (lobby.status === 'active' && lobby.game_mode === 'auction') {
+      // The initial probe may have raced a slow save. A live start owns this same lock until the table
+      // and all its seat pointers are published. No unlocked fallback for an active Auction.
+      if (!locked || await isActiveLobbyLive(io, lobby)) return false;
+    }
+    return removeFriendlyMember(io, lobby, userId, reason);
+  });
+  return removeFriendlyMember(io, lobby, userId, reason);
+}
+
+async function removeFriendlyMember(io: QuizballServer, lobby: LobbyWithJoinedAt, userId: string, reason: string): Promise<boolean> {
+  // The cleanup decided on the room as it read it; a start (or any status change) since then keeps the player seated,
+  // and the caller's re-check then refuses the conflicting entry. Checked in the delete's own transaction, so it holds
+  // even when the room lock could not be had.
+  const outcome = await lobbiesRepo.removeMemberIfRoomStatus(lobby.id, userId, lobby.status, `session_guard:${reason}`);
+  if (outcome === 'kept') {
+    logger.info({ lobbyId: lobby.id, userId, reason, read: lobby.status }, 'Session guard kept member: room changed state before removal');
+    return false;
+  }
+  const removed = outcome === 'removed';
   await removeUserFromLobbySockets(io, lobby.id, userId);
 
   const memberCount = await lobbiesRepo.countMembers(lobby.id);
@@ -821,7 +849,8 @@ async function removeUserFromLobby(
     return removed;
   }
 
-  if (lobby.status === 'waiting' && lobby.host_user_id === userId) {
+  // Not keyed off this lobby row's host or status: a hand-over or a start may have landed after it was read.
+  if ((await lobbiesRepo.getById(lobby.id))?.status === 'waiting') {
     await transferHostIfNeeded(lobby.id, userId);
   }
 
@@ -1001,7 +1030,7 @@ async function cleanupOpenLobbies(
       if (await isActiveLobbyLive(io, lobby)) {
         continue;
       }
-      await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby');
+      if (!(await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby'))) continue;
       trackStaleLobbyHealed({
         userId,
         lobbyId: lobby.id,

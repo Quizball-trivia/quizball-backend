@@ -9,6 +9,7 @@ export interface RealMoneyPurchaseRow extends StorePurchaseRow {
   clawback: Json | null;
   tier_check: Json | null;
   withdrawal_waiver_at: string | null;
+  reversal_due_at?: string | null;
 }
 
 export interface ChestClaimRow {
@@ -72,6 +73,16 @@ export const realMoneyRepo = {
       [checkoutId]
     );
     return row ?? null;
+  },
+
+  /** The buyer's unpaid Auction pack checkouts. `lock` must be taken before the wallet row (fulfilment's order). */
+  async pendingAuctionPackPurchasesInTx(tx: TransactionSql, userId: string, lock: boolean): Promise<RealMoneyPurchaseRow[]> {
+    return tx.unsafe<RealMoneyPurchaseRow[]>(
+      `SELECT p.* FROM store_purchases p JOIN store_products s ON s.id = p.product_id
+       WHERE p.user_id = $1 AND p.status = 'pending' AND s.type = 'auction_pack'
+       ORDER BY p.created_at, p.id${lock ? ' FOR UPDATE OF p' : ''}`,
+      [userId]
+    );
   },
 
   async markFailedInTx(tx: TransactionSql, purchaseId: string): Promise<boolean> {
@@ -192,10 +203,10 @@ export const realMoneyRepo = {
       `UPDATE store_purchases SET reconcile_checked_at = now()
        WHERE id IN (
          SELECT id FROM store_purchases
-         WHERE (grant_result ? 'duplicateOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
-           AND created_at > now() - interval '60 days'
+         WHERE (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
+           AND (created_at > now() - interval '60 days' OR (grant_result->>'redundantAt')::timestamptz > now() - interval '60 days')
            AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
-         ORDER BY created_at
+         ORDER BY reconcile_checked_at NULLS FIRST, created_at, id
          LIMIT $2
          FOR UPDATE SKIP LOCKED
        )
@@ -204,8 +215,132 @@ export const realMoneyRepo = {
     );
   },
 
+  /** A reversal reached this purchase before its fulfilment: applied after it (or by the reconciler). */
+  /** Moved to the latest reversal seen: only a Stripe read that started after it may clear it. */
+  async markReversalDue(purchaseId: string): Promise<void> {
+    await sql`UPDATE store_purchases SET reversal_due_at = now() WHERE id = ${purchaseId}`;
+  },
+
+  /** Cleared only by a snapshot whose Stripe read began after the marker (readAt: database clock, microseconds). */
+  async clearReversalDueInTx(tx: TransactionSql, purchaseId: string, readAtMicros: number): Promise<void> {
+    await tx.unsafe(
+      `UPDATE store_purchases SET reversal_due_at = NULL
+       WHERE id = $1 AND reversal_due_at IS NOT NULL AND (extract(epoch FROM reversal_due_at) * 1000000)::bigint <= $2::bigint`,
+      [purchaseId, String(readAtMicros)]
+    );
+  },
+
+  async reversalDueForCheckout(checkoutId: string): Promise<{ id: string; stripe_payment_intent: string | null } | null> {
+    const [row] = await sql<Array<{ id: string; stripe_payment_intent: string | null }>>`
+      SELECT id, stripe_payment_intent FROM store_purchases
+      WHERE stripe_checkout_id = ${checkoutId} AND reversal_due_at IS NOT NULL AND grant_result IS NOT NULL`;
+    return row ?? null;
+  },
+
+  /** Fulfilled purchases still owing a reversal that reached them first (the process stopped in between). */
+  async claimReversalDueInTx(tx: TransactionSql, retryAfterMs: number, limit: number): Promise<Array<{ id: string; stripe_payment_intent: string | null }>> {
+    return tx.unsafe<Array<{ id: string; stripe_payment_intent: string | null }>>(
+      `UPDATE store_purchases SET reconcile_checked_at = now()
+       WHERE id IN (
+         SELECT id FROM store_purchases
+         WHERE reversal_due_at IS NOT NULL AND grant_result IS NOT NULL AND status IN ('completed', 'refunded')
+           AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
+         ORDER BY reversal_due_at
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id, stripe_payment_intent`,
+      [retryAfterMs, limit]
+    );
+  },
+
   async setWithdrawalWaiverInTx(tx: TransactionSql, purchaseId: string): Promise<void> {
     await tx.unsafe(`UPDATE store_purchases SET withdrawal_waiver_at = now() WHERE id = $1 AND withdrawal_waiver_at IS NULL`, [purchaseId]);
+  },
+
+  /** The later grant is the rebuy regardless of which dispute finished last. Only mark it if the
+   * earlier purchase still covers every pack, including any that came as part of a bundle. */
+  async markRedundantPackPurchase(otherId: string, restoringId: string): Promise<string | null> {
+    const [row] = await sql.unsafe<{ id: string }[]>(
+      `WITH grants AS (
+         SELECT purchase_id, min(granted_at) AS granted, array_agg(pack_slug) AS packs
+         FROM auction_pack_entitlements WHERE purchase_id IN ($1, $2) AND revoked_at IS NULL GROUP BY purchase_id
+       )
+       UPDATE store_purchases p
+       SET grant_result = p.grant_result || jsonb_build_object('redundantOf', earlier.purchase_id, 'redundantAt', now()::text),
+           reconcile_checked_at = NULL
+       FROM grants later, grants earlier, store_purchases original
+       WHERE (later.granted, later.purchase_id) > (earlier.granted, earlier.purchase_id)
+         AND p.id = later.purchase_id AND original.id = earlier.purchase_id AND p.user_id = original.user_id
+         AND p.status = 'completed' AND original.status = 'completed' AND later.packs <@ earlier.packs
+         AND NOT (p.grant_result ? 'redundantOf') AND NOT (original.grant_result ? 'redundantOf')
+       RETURNING p.id`,
+      [otherId, restoringId]
+    );
+    return row?.id ?? null;
+  },
+
+  /** The sweep can run weeks later. Check every originally granted pack (even if the previous refund
+   * temporarily revoked it) against the still-paid original. Retire a stale obligation before returning. */
+  async recheckRedundantPackPurchase(purchaseId: string): Promise<boolean> {
+    return sql.begin(async (tx) => {
+      const [row] = await tx.unsafe<{ covered: boolean }[]>(
+        `SELECT EXISTS (
+           SELECT 1 FROM store_purchases original
+           WHERE original.id = (p.grant_result->>'redundantOf')::uuid AND original.user_id = p.user_id
+             AND original.status = 'completed' AND NOT (original.grant_result ? 'redundantOf')
+             AND NOT EXISTS (
+               SELECT pack_slug FROM auction_pack_entitlements WHERE purchase_id = p.id
+               EXCEPT SELECT pack_slug FROM auction_pack_entitlements WHERE purchase_id = original.id AND revoked_at IS NULL
+             )
+         ) AS covered
+         FROM store_purchases p WHERE p.id = $1 AND p.grant_result ? 'redundantOf'
+           AND EXISTS (SELECT 1 FROM auction_pack_entitlements WHERE purchase_id = p.id)
+         FOR UPDATE OF p`, [purchaseId]
+      );
+      if (row && !row.covered) {
+        await tx.unsafe(`UPDATE store_purchases SET grant_result = grant_result - 'redundantOf' - 'redundantAt' WHERE id = $1`, [purchaseId]);
+      }
+      return row?.covered === true;
+    });
+  },
+
+  async dropRedundantPending(purchaseId: string, settledId: string): Promise<void> {
+    await sql.unsafe(
+      `UPDATE store_purchases
+       SET clawback = CASE WHEN jsonb_array_length((clawback->'redundantPending') - $2::text) = 0 THEN clawback - 'redundantPending'
+                           ELSE jsonb_set(clawback, '{redundantPending}', (clawback->'redundantPending') - $2::text) END
+       WHERE id = $1 AND clawback ? 'redundantPending'`,
+      [purchaseId, settledId]
+    );
+  },
+
+  /** Restores whose redundant purchases are not all settled (the process stopped in between); claimed like the others. */
+  async claimRedundantPendingInTx(tx: TransactionSql, retryAfterMs: number, limit: number): Promise<Array<{ id: string }>> {
+    return tx.unsafe<Array<{ id: string }>>(
+      `UPDATE store_purchases SET reconcile_checked_at = now()
+       WHERE id IN (
+         SELECT id FROM store_purchases
+         WHERE clawback ? 'redundantPending'
+           AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id`,
+      [retryAfterMs, limit]
+    );
+  },
+
+  async refundLoggedInTx(tx: TransactionSql, purchaseId: string, refundId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ one: number }>>(
+      // Log metadata is stored as a JSON string by insertTransactionLogInTx; read either shape.
+      `SELECT 1 AS one FROM store_transaction_logs
+       WHERE purchase_id = $1
+         AND (CASE WHEN jsonb_typeof(metadata) = 'string' THEN (metadata #>> '{}')::jsonb ELSE metadata END)->>'refundId' = $2
+       LIMIT 1`,
+      [purchaseId, refundId]
+    );
+    return rows.length > 0;
   },
 
   async saveGrantResultInTx(tx: TransactionSql, purchaseId: string, result: Json): Promise<void> {

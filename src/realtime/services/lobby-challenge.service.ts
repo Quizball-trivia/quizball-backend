@@ -78,7 +78,8 @@ export async function challengeFriend(
 ): Promise<void> {
   const userId = socket.data.user.id;
   const toUserId = payload.toUserId;
-  const gameMode = payload.gameMode ?? 'friendly_possession';
+  // New rooms open on Auction (owner 2026-12-16) while it is on.
+  const gameMode = payload.gameMode ?? (config.AUCTION_ENABLED ? 'auction' : 'friendly_possession');
   if (socket.data.user.is_guest || isPartnerOrStaff(socket.data.user)) {
     socket.emit('error', { code: 'CAPABILITY_REQUIRED', message: 'An account is required to challenge friends' });
     return;

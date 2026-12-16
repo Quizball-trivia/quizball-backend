@@ -2,6 +2,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { footballGridRoomOptionsSchema } from '../../modules/football-grid/football-grid.settings.js';
 import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
+import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { currentRoomEngine } from '../../modules/room/room.registry.js';
 import { isRoomGame } from '../../modules/room/room.types.js';
@@ -72,7 +73,7 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
       }
       const next = parsed ? (parsed.data as Record<string, unknown>) : null;
       if (JSON.stringify(next) === JSON.stringify(lobby.room_options ?? null)) return;
-      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next))) {
+      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'football_grid', { hostId: lobby.host_user_id }))) {
         socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'Lobby settings are locked' });
         return;
       }
@@ -89,7 +90,14 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
       }
       const next = parsed.data as Record<string, unknown> | null;
       if (JSON.stringify(next) === JSON.stringify(lobby.room_options ?? null)) return;
-      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'auction'))) {
+      if (parsed.data?.pack) {
+        const host = (await lobbiesRepo.listMembersWithUser(lobbyId)).find((member) => member.user_id === lobby.host_user_id);
+        if (!(await usableAuctionPacks(lobby.host_user_id, host?.is_guest === true))(parsed.data.pack)) {
+          socket.emit('error', { code: 'AUCTION_PACK_LOCKED', message: 'Unlock this pack to play it', meta: { pack: parsed.data.pack } });
+          return;
+        }
+      }
+      if (!(await lobbiesRepo.setFootballGridOptions(lobbyId, next, 'auction', { hostId: lobby.host_user_id }))) {
         socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'Lobby settings are locked' });
         return;
       }

@@ -69,6 +69,13 @@ const seenGameSchema = z.object({
   roomOptions: z.string().max(400).nullable().optional(),
 });
 
+export const lobbyTransferHostSchema = z.object({
+  lobbyId: z.string().uuid().optional(),
+  toUserId: z.string().uuid(),
+  /** Server clock (ms) after which the page has stopped waiting: a hand-over delivered later is refused. */
+  deadlineAt: z.number().int().positive().optional(),
+}).strict();
+
 export const lobbyReadySchema = z.object({
   ready: z.boolean(),
   seen: seenGameSchema.optional(),

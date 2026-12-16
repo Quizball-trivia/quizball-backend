@@ -55,6 +55,7 @@ async function reconcileOne(purchase: RealMoneyPurchaseRow): Promise<ReconcileOu
     if (!captured) return 'voided';
     // Read before fulfilling: if Stripe can't be read, nothing is granted and the row stays pending (retried).
     const reversals = await realMoneyService.readReversals(captured.paymentIntentId);
+    if (reversals.refundedCents + reversals.disputedCents > 0) await realMoneyRepo.markReversalDue(purchase.id);
     await storeService.fulfillCheckout(session.id, captured.paymentIntentId, { ...event, session, captured });
     await applyLateReversals(session.id, captured.paymentIntentId, purchase.id, reversals);
     return 'fulfilled';
@@ -62,6 +63,7 @@ async function reconcileOne(purchase: RealMoneyPurchaseRow): Promise<ReconcileOu
   if (session.payment_status !== 'paid' || !paymentIntentId) return 'open';
   const received = await realMoneyService.paymentReceived(session);
   const reversals = await realMoneyService.readReversals(paymentIntentId);
+  if (reversals.refundedCents + reversals.disputedCents > 0) await realMoneyRepo.markReversalDue(purchase.id);
   await storeService.fulfillCheckout(session.id, paymentIntentId, { ...event, session, received });
   await applyLateReversals(session.id, paymentIntentId, purchase.id, reversals);
   return 'fulfilled';
@@ -87,6 +89,16 @@ export async function reconcileStalePurchases(options: { olderThanMs?: number; r
       outcomes.set(row.id, 'error');
       logger.warn({ err: error, purchaseId: row.id }, 'Stale real-money purchase not reconciled; retried later');
     }
+  }
+  const due = await sql.begin((tx) => realMoneyRepo.claimReversalDueInTx(tx, options.retryAfterMs ?? RETRY_MS, options.limit ?? BATCH));
+  for (const row of due) {
+    if (!row.stripe_payment_intent) continue;
+    await realMoneyService.reconcileReversals({ id: `reversal_due_${row.id}_${Date.now()}`, type: 'reconcile.reversal_due' }, row.stripe_payment_intent)
+      .catch((error: unknown) => logger.warn({ err: error, purchaseId: row.id }, 'Reversal due retried later'));
+  }
+  const unsettled = await sql.begin((tx) => realMoneyRepo.claimRedundantPendingInTx(tx, options.retryAfterMs ?? RETRY_MS, options.limit ?? BATCH));
+  for (const { id } of unsettled) {
+    await realMoneyService.settleRedundantPurchases(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant purchases retried later'));
   }
   const owed = await sql.begin((tx) => realMoneyRepo.claimOwedRefundsInTx(tx, options.retryAfterMs ?? RETRY_MS, options.limit ?? BATCH));
   for (const { id } of owed) {

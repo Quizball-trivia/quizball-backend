@@ -110,6 +110,8 @@ export const createCheckoutBodySchema = z.object({
   locale: z.enum(CHECKOUT_LOCALES).optional(),
   /** Ignored (the waiver is shown on Stripe's page and recorded when the payment completes); kept for older clients. */
   withdrawalWaiver: z.boolean().optional(),
+  /** Auction packs: the open checkouts the page saw before Buy (GET /auction/packs/mine); only these may be replaced. */
+  replaces: z.array(z.string().uuid()).max(50).optional(),
 });
 
 export const realMoneyOffersQuerySchema = z.object({
@@ -210,7 +212,7 @@ const realMoneyQuoteItemResponseSchema = z.object({
 
 export const realMoneyQuoteResponseSchema = z.object({
   v: z.literal(2),
-  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack']),
+  kind: z.enum(['coin_pack', 'chest', 'season_pass', 'freeze_pack', 'auction_pack']),
   productSlug: z.string(),
   productId: z.string().uuid(),
   tier: z.enum(['standard', 'reduced']),
@@ -221,12 +223,16 @@ export const realMoneyQuoteResponseSchema = z.object({
   items: z.array(realMoneyQuoteItemResponseSchema),
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
   totalCoins: z.number().int().nonnegative(),
+  /** Auction packs: the packs this purchase unlocks. */
+  packs: z.array(z.string()).optional(),
 });
 
 export const createCheckoutResponseSchema = z.object({
   url: z.string().url(),
   quote: realMoneyQuoteResponseSchema.optional(),
   quoteHash: z.string().optional(),
+  /** Quoted purchases: the Stripe session, so a page that opened checkout in a new tab can follow the payment. */
+  sessionId: z.string().optional(),
 });
 
 export const realMoneyOffersResponseSchema = z.object({
@@ -281,7 +287,13 @@ export const realMoneyPurchaseStatusResponseSchema = z.object({
     duplicateOf: z.string().uuid().optional(),
     /** Season Pass items the member already held when the payment landed (not granted twice). */
     skipped: z.array(z.string()).optional(),
+    /** Auction packs unlocked by this purchase. */
+    packs: z.array(z.string()).optional(),
+    /** Bought while another purchase's packs were taken back, which then came back: this charge is refunded. */
+    redundantOf: z.string().uuid().optional(),
   }).nullable(),
+  /** A refund still pending or a dispute still open on it: not settled either way yet. */
+  reversalOpen: z.boolean().optional(),
   /** A reduced-price hold that was voided (never charged), e.g. the card is from a standard-price country. */
   voided: z.object({
     reason: z.enum(['tier_mismatch', 'quote_mismatch', 'claim_taken', 'authorization_lost']),

@@ -10,7 +10,7 @@ vi.setConfig({ testTimeout: 30_000 });
 const lobbiesRepo = {
   createLobby: vi.fn(), addMember: vi.fn(), getByInviteCode: vi.fn(), getById: vi.fn(), listMembersWithUser: vi.fn(),
   countMembers: vi.fn(), countReadyMembers: vi.fn(), updateLobbySettings: vi.fn(), setAllReady: vi.fn(), setVisibility: vi.fn(),
-  updateMemberReady: vi.fn(), findWaitingLobbyForUser: vi.fn(), removeMember: vi.fn(),
+  updateMemberReady: vi.fn(), findWaitingLobbyForUser: vi.fn(), removeMember: vi.fn(), electHostIfAbsent: vi.fn(async () => null),
 };
 const startRoomMatchFromLobby = vi.fn();
 const hasLiveSeat = vi.fn();
@@ -47,7 +47,7 @@ vi.mock('../../src/realtime/services/lobby-draft-start.service.js', () => ({
   tryAcquireDraftStartGuard: (...a: unknown[]) => tryAcquireDraftStartGuard(...a),
   releaseDraftStartGuard: vi.fn(),
 }));
-vi.mock('../../src/realtime/locks.js', () => ({ acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: vi.fn() }));
+vi.mock('../../src/realtime/locks.js', () => ({ startLockHeartbeat: vi.fn(() => ({ stop: vi.fn() })), acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: vi.fn() }));
 vi.mock('../../src/realtime/lobby-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/realtime/lobby-utils.js')>();
   return {

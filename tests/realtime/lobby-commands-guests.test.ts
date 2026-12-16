@@ -59,7 +59,15 @@ describe('guest rooms — create', () => {
     lobbiesRepo.addMember.mockResolvedValue(undefined);
   });
 
-  it('a guest host opens the room in Tic Tac Toe, a member host keeps the default', async () => {
+  it('with Auction on, guests and members open the room on Auction', async () => {
+    config.AUCTION_ENABLED = true;
+    await createLobby(io as never, socketFor('g', true) as never, { mode: 'friendly', correlationId: 'c' });
+    await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', correlationId: 'c' });
+    expect(lobbiesRepo.createLobby.mock.calls.map((call) => call[0].gameMode)).toEqual(['auction', 'auction']);
+  });
+
+  it('with Auction off: a guest host opens the room in Tic Tac Toe, a member host keeps the default', async () => {
+    config.AUCTION_ENABLED = false;
     await createLobby(io as never, socketFor('g', true) as never, { mode: 'friendly', correlationId: 'c' });
     expect(lobbiesRepo.createLobby.mock.calls[0][0]).toMatchObject({ gameMode: 'football_grid' });
     await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', correlationId: 'c' });

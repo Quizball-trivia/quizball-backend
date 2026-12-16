@@ -26,7 +26,7 @@ export const MINUTO_PER_DAY: Record<Difficulty, number> = { easy: 4, medium: 4, 
 const SAME_COMPETITION_MAX = 5;
 
 /** The languages a goal's names are added in by the Localizer; es, en, ka and tr come with the candidate. */
-export const ADDED_LOCALES = ['ru', 'pt', 'de', 'fr', 'el'] as const;
+export const ADDED_LOCALES = ['ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 const NAME_MAX = 80;
 type Named = 'home' | 'away' | 'scorer';
 const NAMED: readonly Named[] = ['home', 'away', 'scorer'];

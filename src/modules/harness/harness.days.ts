@@ -27,7 +27,7 @@ type Db = typeof sql;
 export type DayGame = 'pistas' | 'ultimo' | 'minuto';
 type RoundStatus = 'planned' | 'written' | 'checked' | 'localized' | 'ready' | 'used' | 'dropped';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 type Locale = (typeof LOCALES)[number];
 type AllText = Record<Locale, string>;
 
@@ -209,7 +209,7 @@ async function chipTexts(db: Db): Promise<ChipTexts> {
              row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY count(*) DESC) AS rn
         FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r, jsonb_array_elements(r->'clues') AS c
        WHERE c->>'kind' <> 'fact' AND c->>'icon' IS NOT NULL
-         AND c->'text' ?& ARRAY['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el']
+         AND c->'text' ?& ARRAY['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it']
        GROUP BY 1, 2, 3
     ) q WHERE rn = 1`;
   const out = new Map<string, AllText>();

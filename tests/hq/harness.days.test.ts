@@ -5,7 +5,7 @@ const { roundsToOrder, storedRound, PISTAS_PATTERN } = await import('../../src/m
 const { parseDayFile } = await import('../../src/modules/pistas/pistas.seed.js');
 const { dayNumber } = await import('../../src/modules/pistas/pistas.days.js');
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 const every = (text: string) => Object.fromEntries(LOCALES.map((l) => [l, `${text} (${l})`])) as Record<(typeof LOCALES)[number], string>;
 const chips = new Map([
   ['confed:UEFA', every("I'm European.")],

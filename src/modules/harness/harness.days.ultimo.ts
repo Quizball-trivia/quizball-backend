@@ -15,7 +15,7 @@ import { keysOf, parseDayFile, publishedKeys, repeatedLists, sameKeys, seedDaysW
 type Db = typeof sql;
 type Difficulty = 'easy' | 'medium' | 'hard';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
 type Locale = (typeof LOCALES)[number];
 type AllText = Record<Locale, string>;
 

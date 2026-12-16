@@ -1,6 +1,6 @@
 #!/usr/bin/env npx tsx
 /** Italian copy outside the legacy game-content tables. Private fixture, only counts in logs.
- * Run without --write to validate the full plan against staging. Existing games retain their historical content version.
+ * Defaults to a read-only staging check. Use --production for its own plan and --write only after approval. Existing games retain their historical content version.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import postgres from 'postgres';
@@ -9,6 +9,7 @@ import { d501CardSchema } from '../src/modules/darts501/darts501.cards.js';
 import { questionContentSchema, problemsOf, type QuestionContent } from '../src/modules/sky-shot/sky-shot.library.js';
 import { contentHash, lockContent, packOf } from '../src/modules/sky-shot/sky-shot.seed.js';
 import { skyShotPackSchema } from '../src/modules/sky-shot/sky-shot.rules.js';
+import { italianProductionUrl } from './italian-release-target.js';
 import { POOLER_SAFE, requireStagingTarget } from './staging-target.js';
 
 type Dictionary = Record<string, string>;
@@ -17,8 +18,14 @@ const fixture: Fixture = JSON.parse(readFileSync('scripts/.snapshots/italian-sea
 const write = process.argv.includes('--write');
 const env = process.argv.find((arg) => arg.startsWith('--env-file='))?.slice(11) ?? '.env';
 const dbUrl = readFileSync(env, 'utf8').match(/^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m)?.[1] ?? '';
-requireStagingTarget(dbUrl);
-const sql = postgres(dbUrl, { ...POOLER_SAFE, ssl: 'require', max: 1, connect_timeout: 20 });
+const production = process.argv.includes('--production');
+const dryRun = process.argv.includes('--dry-run');
+const readOnly = process.argv.includes('--production-read-only');
+if (write && (dryRun || readOnly)) throw new Error('Conflicting write and read-only flags');
+if (readOnly && !production) throw new Error('Specify --production for a production preflight');
+if (!production) requireStagingTarget(dbUrl);
+const target = production ? italianProductionUrl(dbUrl, { write, dryRun, readOnly, overwrite: process.argv.includes('--overwrite') }).href : dbUrl;
+const sql = postgres(target, { ...POOLER_SAFE, ssl: 'require', max: 1, connect_timeout: 20 });
 const required = (value?: string) => {
   if (!value?.trim()) throw new Error('Missing Italian copy in fixture');
   return value;
@@ -42,14 +49,18 @@ try {
   await sql.begin(write ? 'read write' : 'read only', async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     if (write) await lockContent(tx);
-    const questions = await tx<{ id: string; version: number; content: QuestionContent }[]>`SELECT id, version, content FROM sky_shot_questions WHERE status = 'ready'`;
+    // Sky Shot ships separately. A half-installed schema must never be silently skipped.
+    const [tables] = await tx`SELECT to_regclass('sky_shot_questions') IS NOT NULL AS library, to_regclass('sky_shot_days') IS NOT NULL AS days`;
+    if (tables.library !== tables.days || (!production && !tables.library)) throw new Error('Incomplete Sky Shot schema');
+    const questions = !tables.library ? [] : await tx<{ id: string; version: number; content: QuestionContent }[]>`SELECT id, version, content FROM sky_shot_questions WHERE status = 'ready'`;
     const translations = new Map(questions.map((r) => [r.id, translate(r.id, r.content)]));
     const today = releaseDay(new Date());
-    const days = await tx<{ day: string; prompts: unknown }[]>`SELECT day::text AS day, prompts FROM sky_shot_days WHERE day > ${today}`;
+    const days = !tables.days ? [] : await tx<{ day: string; prompts: unknown }[]>`SELECT day::text AS day, prompts FROM sky_shot_days WHERE day > ${today}`;
     const updates = days.map((r) => {
       const original = skyShotPackSchema.parse(r.prompts);
-      const pack = packOf(original.prompts.map((p) => ({ ...requiredContent(p.id), id: p.id })));
-      return { day: r.day, pack };
+      // A scheduled pack can differ from the latest library revision under the same ID.
+      const pack = packOf(original.prompts.map(({ id, ...prompt }) => ({ ...translate(id, prompt), id })));
+      return { day: r.day, pack, previous: r.prompts };
     });
     function requiredContent(id: string) {
       const row = translations.get(id);
@@ -66,7 +77,7 @@ try {
       SELECT id, title, 'auction_categories' AS source FROM auction_categories WHERE nullif(title->>'it','') IS NULL
       UNION ALL SELECT id, title, 'auction_packs' AS source FROM auction_packs WHERE nullif(title->>'it','') IS NULL`;
     for (const p of packs) if (required(fixture.auction[p.title.en]).length > 80) throw new Error('Auction title too long');
-    console.log({ questions: questions.length, answers: questions.reduce((n,r) => n + r.content.answers.length, 0), futureDays: days.length, darts: cards.length, auction: packs.length, write });
+    console.log({ production, skyShotInstalled: tables.library, questions: questions.length, answers: questions.reduce((n,r) => n + r.content.answers.length, 0), futureDays: days.length, darts: cards.length, auction: packs.length, write });
     if (!write) return;
     writeFileSync(`scripts/.snapshots/season3-it-before-${Date.now()}.json`, JSON.stringify({ questions, days, darts, packs }), { flag: 'wx', mode: 0o600 });
     for (const q of questions) {
@@ -74,8 +85,11 @@ try {
         WHERE id = ${q.id} AND version = ${q.version} AND content IS DISTINCT FROM ${tx.json(requiredContent(q.id))}::jsonb`;
       if (!result.count && !(await tx`SELECT 1 FROM sky_shot_questions WHERE id = ${q.id} AND version = ${q.version}`).length) throw new Error('Concurrent Sky Shot edit');
     }
-    for (const u of updates) await tx`UPDATE sky_shot_days SET prompts = ${tx.json(u.pack)}, content_version = ${contentHash(u.pack)}
-      WHERE day = ${u.day} AND prompts IS DISTINCT FROM ${tx.json(u.pack)}::jsonb`;
+    for (const u of updates) {
+      const result = await tx`UPDATE sky_shot_days SET prompts = ${tx.json(u.pack)}, content_version = ${contentHash(u.pack)}
+        WHERE day = ${u.day} AND prompts = ${tx.json(u.previous as never)}::jsonb`;
+      if (result.count !== 1) throw new Error('Concurrent Sky Shot day edit');
+    }
     for (const [i,c] of cards.entries()) {
       const result = await tx`UPDATE darts501_cards SET card = jsonb_set(card, '{subject,it}', to_jsonb(${c.text}::text))
         WHERE category_id = ${c.id} AND card = ${tx.json(darts[i].card as never)}::jsonb`;

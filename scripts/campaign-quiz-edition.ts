@@ -12,10 +12,12 @@
  *       READ ONLY on the database; translates with GPT-6 Luna (Codex CLI) into scripts/.snapshots/campaign-quizzes-<locale>.json.
  *       A page whose English is unchanged is kept unless --rebuild-pages.
  *   apply [--dry-run] [--overwrite] [--slugs=a,b]
- *       STAGING ONLY, from the snapshot (never calls the model). Writes <locale>_* where the English source still matches
+ *       Staging by default, from the snapshot (never calls the model). Writes <locale>_* where the English source still matches
  *       the snapshot; a different non-empty column is kept unless --overwrite. A language with `activateLocaleMode` also
  *       sets locale_mode='en_ka' on pages whose copy and served questions are complete, and on no others.
- *       Needs migration 20261106120100 on the target.
+ *       Requires the corresponding locale migration. Italian also accepts --production --dry-run
+ *       or --production --write after the production question job. Uses the production snapshot only,
+ *       rejects overwrites and aborts the transaction for missing, changed or incomplete pages.
  *
  * A pooler URL on the session port is moved to the transaction pooler (:6543). count and cache also accept a localhost
  * database. --production-read-only is limited to count/cache and uses a separate snapshot.
@@ -26,6 +28,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
+import { italianProductionUrl } from './italian-release-target.js';
 import { POOLER_SAFE, PROD_REF, requireStagingTarget, STAGING_REF } from './staging-target.js';
 import { EDITION_TEXT_FIELDS, hasEdition, missingEditionCopy, type EditionLocale, type EditionTextField } from '../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { missingLocaleSlots, questionLocaleProblem, questionsHaveLocale } from '../src/modules/campaign-quizzes/campaign-quizzes.questions.js';
@@ -131,18 +134,24 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
 
   const productionRead = flag('production-read-only');
   if (productionRead && (mode === 'apply' || flag('write'))) throw new Error('--production-read-only only accepts count or cache');
-  const PAGE_SNAPSHOT = join(SNAPSHOTS, `campaign-quizzes-${locale}${productionRead ? '-production' : ''}.json`);
+  const productionApply = flag('production');
+  if (productionApply && (locale !== 'it' || mode !== 'apply' || productionRead || (!DRY_RUN && !flag('write')) || flag('overwrite'))) {
+    throw new Error('Italian production apply requires --production with either --dry-run or --write, without --overwrite');
+  }
+  const PAGE_SNAPSHOT = join(SNAPSHOTS, `campaign-quizzes-${locale}${productionRead || productionApply ? '-production' : ''}.json`);
   const COLUMNS = [...EDITION_TEXT_FIELDS.map((f) => `${locale}_${f}`), `${locale}_about_blocks`];
   const SOURCE_COLUMNS = ['slug', 'page_category', 'question_set_slug', 'locale_mode', ...EDITION_TEXT_FIELDS, 'about_blocks'];
 
   const rawUrl = readFileSync(opt('env-file', '.env'), 'utf8').match(/^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m)?.[1] ?? '';
-  // Writes go to staging only; reading a local copy is fine for count and cache.
-  const local = !productionRead && requireStagingTarget(rawUrl, { allowLocal: mode !== 'apply' }) === 'local';
-  const url = new URL(rawUrl);
+  // Default to staging. Production applies use the independently translated production snapshot.
+  const local = !productionRead && !productionApply && requireStagingTarget(rawUrl, { allowLocal: mode !== 'apply' }) === 'local';
+  const url = productionApply
+    ? italianProductionUrl(rawUrl, { write: flag('write'), dryRun: DRY_RUN, readOnly: productionRead, overwrite: flag('overwrite') })
+    : new URL(rawUrl);
   if (productionRead && (decodeURIComponent(url.username) !== `postgres.${PROD_REF}` || !url.hostname.endsWith('.pooler.supabase.com')
     || [...url.searchParams.keys()].some((key) => key !== 'sslmode'))) throw new Error('Expected the production pooler with no connection overrides');
   if (url.hostname.endsWith('.pooler.supabase.com')) url.port = '6543';
-  const target = productionRead ? 'PRODUCTION (read only)' : local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
+  const target = productionApply ? 'PRODUCTION (Italian)' : productionRead ? 'PRODUCTION (read only)' : local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
   // Model calls can run for a long time with no queries: drop the idle connection ourselves.
   const sql = postgres(url.href, { ...POOLER_SAFE, ssl: local ? false : 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
@@ -368,11 +377,11 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
     (activating ? editionReady(page, questions, locale) : missingEditionCopy(page as never, locale).length === 0);
 
   async function apply() {
-    if (local) { console.error('ABORT: apply writes staging only'); process.exit(1); }
+    if (local) { console.error('ABORT: apply is disabled for local databases'); process.exit(1); }
     const snapshot = readPageSnapshot();
     if (!snapshot) throw new Error(`no snapshot at ${PAGE_SNAPSHOT}; run cache first`);
     const absent = await sql.begin('read only', (t) => columnsPresent(t as unknown as Tx));
-    if (absent.length) throw new Error(`the target has no ${absent.join(', ')}; apply migration 20261106120100 first`);
+    if (absent.length) throw new Error(`the target has no ${absent.join(', ')}; apply the corresponding locale migration first`);
 
     const write = <T>(work: (tx: Tx) => Promise<T>) =>
       (DRY_RUN ? sql.begin('read only', (t) => work(t as unknown as Tx)) : sql.begin((t) => work(t as unknown as Tx))) as Promise<T>;
@@ -417,6 +426,12 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
         Object.assign(page, values);
       }
 
+      if (productionApply && (!pages.length || (ONLY.size && pages.length !== ONLY.size)
+        || counts.existing || counts.conflict || counts.incomplete
+        || pages.some(p => !editionReady(p, sets.get(p.question_set_slug) ?? [], locale)))) {
+        throw new Error('Production pages or Italian questions incomplete, changed, or already edited. No writes.');
+      }
+
       if (rules.activateLocaleMode) {
         for (const page of pages) {
           const ready = currentSource.has(page.slug) && editionReady(page, sets.get(page.question_set_slug) ?? [], locale);
@@ -431,7 +446,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
       if (DRY_RUN) return;
       if (preimage.size) {
         const file = join(SNAPSHOTS, `campaign-quizzes-${locale}-pages-${Date.now()}.json`);
-        writeFileSync(file, JSON.stringify([...preimage.values()]));
+        writeFileSync(file, JSON.stringify([...preimage.values()]), { flag: 'wx', mode: 0o600 });
         console.log(`  page pre-image ${file}`);
       }
       const assignments = COLUMNS.map((c, i) => `${c} = $${i + 2}`).join(', ');

@@ -20,6 +20,10 @@ import { PISTAS_ONLINE_VERSION, pistasOnlineEngine } from './games/pistas/pistas
 import { ULTIMO_ONLINE_VERSION, ultimoOnlineEngine } from './games/ultimo/ultimo.room.js';
 import { MINUTO_ONLINE_VERSION, minutoOnlineEngine } from './games/minuto/minuto.room.js';
 import { DRAFT_ONLINE_VERSION, draftOnlineEngine } from './games/draft/draft.bot.js';
+import { countdownRoomEngine } from './games/countdown/countdown.room.js';
+import { COUNTDOWN_ONLINE_VERSION, countdownOnlineEngine } from './games/countdown/countdown.bot.js';
+import { careerPathRoomEngine } from './games/career-path/career-path.room.js';
+import { CAREER_PATH_ONLINE_VERSION, careerPathOnlineEngine } from './games/career-path/career-path.bot.js';
 import { SHARED_PLAYER_ONLINE_VERSION, sharedPlayerOnlineEngine } from './games/shared-player/shared-player.bot.js';
 import {
   ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION, zoneMatchFreeV1Engine, zoneMatchItemsV5Engine, zoneMatchPaidV2Engine, zoneMatchRoomEngine,
@@ -41,6 +45,8 @@ const CURRENT: Record<RoomGameId, AnyRoomEngine> = {
   // The dealer: its pack decides the version (5 with Season 3 items, else 4 or 2), run below by that version's engine.
   zone_match: zoneMatchItemsV5Engine as unknown as AnyRoomEngine,
   draft: draftRoomEngine as unknown as AnyRoomEngine,
+  countdown: countdownRoomEngine as unknown as AnyRoomEngine,
+  career_path: careerPathRoomEngine as unknown as AnyRoomEngine,
   // Online-only (ranked tables of the duel game; friend matches are duels on their own runtime).
   minuto: minutoOnlineEngine as unknown as AnyRoomEngine,
   buscaminas: buscaminasOnlineEngine as unknown as AnyRoomEngine,
@@ -72,6 +78,8 @@ const ENGINES: Record<RoomGameId, Record<number, AnyRoomEngine>> = {
     [ZONE_MATCH_ITEMS_VERSION]: zoneMatchItemsV5Engine as unknown as AnyRoomEngine,
   },
   draft: { [draftRoomEngine.version]: draftRoomEngine as unknown as AnyRoomEngine, [DRAFT_ONLINE_VERSION]: draftOnlineEngine as unknown as AnyRoomEngine },
+  countdown: { [countdownRoomEngine.version]: countdownRoomEngine as unknown as AnyRoomEngine, [COUNTDOWN_ONLINE_VERSION]: countdownOnlineEngine as unknown as AnyRoomEngine },
+  career_path: { [careerPathRoomEngine.version]: careerPathRoomEngine as unknown as AnyRoomEngine, [CAREER_PATH_ONLINE_VERSION]: careerPathOnlineEngine as unknown as AnyRoomEngine },
   minuto: { [MINUTO_ONLINE_VERSION]: minutoOnlineEngine as unknown as AnyRoomEngine },
   buscaminas: { [BUSCAMINAS_ONLINE_VERSION]: buscaminasOnlineEngine as unknown as AnyRoomEngine },
   pistas: { [PISTAS_ONLINE_VERSION]: pistasOnlineEngine as unknown as AnyRoomEngine },

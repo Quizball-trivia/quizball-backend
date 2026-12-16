@@ -1,6 +1,6 @@
 import { sql, type TransactionSql } from '../../db/index.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
-import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
+import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
 
 type Q = TransactionSql | typeof sql;
 const exec = (q?: Q) => (q ?? sql) as typeof sql;
@@ -56,6 +56,25 @@ export interface RoomPoolItem { item_id: string; difficulty: string; payload: un
 const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_version, phase_token, phase_deadline_at, result, clock_timestamp() AS now,
   EXISTS (SELECT 1 FROM room_match_content c WHERE c.match_id = room_matches.id) AS has_content`;
 
+/**
+ * Where a game's content is picked from, in room_pool's shape. The online-only (duel) games keep theirs in duel_pool;
+ * Countdown and Career Path play the published questions themselves, under the rules the daily challenges use: public
+ * only (never the Weekend League's private ones), rated content, and no market-only or featured category.
+ */
+function poolOf(game: RoomGameId) {
+  const type = QUESTION_ROOM_GAMES[game];
+  if (type) {
+    return sql`(
+      SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty, qp.payload, true AS enabled, '{}'::text[] AS tags
+      FROM questions q JOIN question_payloads qp ON qp.question_id = q.id JOIN categories c ON c.id = q.category_id
+      WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+        AND c.is_active = true AND c.market_only = false
+        AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
+    )`;
+  }
+  return isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, '{}'::text[] AS tags FROM duel_pool)` : sql`room_pool`;
+}
+
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
     return sql.begin((tx) => fn(tx)) as Promise<T>;
@@ -69,8 +88,7 @@ export const roomRepo = {
   async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null): Promise<RoomPoolItem[]> {
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
-    // The online-only (duel) games keep their content in duel_pool (no tags there); the history below is the room's own.
-    const pool = isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, '{}'::text[] AS tags FROM duel_pool)` : sql`room_pool`;
+    const pool = poolOf(game); // (The history below is the room's own, whatever the pool.)
     return sql<RoomPoolItem[]>`
       WITH recent_matches AS (
         -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only

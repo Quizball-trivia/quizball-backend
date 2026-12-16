@@ -10,6 +10,8 @@ import { PISTAS_BOT_MODEL, pistasOnlineEngine } from '../room/games/pistas/pista
 import { ULTIMO_BOT_MODEL, ultimoOnlineEngine } from '../room/games/ultimo/ultimo.room.js';
 import { MINUTO_BOT_MODEL, minutoOnlineEngine } from '../room/games/minuto/minuto.room.js';
 import { DRAFT_BOT_MODEL, draftOnlineEngine } from '../room/games/draft/draft.bot.js';
+import { COUNTDOWN_BOT_MODEL, countdownOnlineEngine } from '../room/games/countdown/countdown.bot.js';
+import { CAREER_PATH_BOT_MODEL, careerPathOnlineEngine } from '../room/games/career-path/career-path.bot.js';
 import { SHARED_PLAYER_BOT_MODEL, sharedPlayerOnlineEngine } from '../room/games/shared-player/shared-player.bot.js';
 import { TENABLE_BOT_MODEL, tenableOnlineEngine } from '../room/games/tenable/tenable.bot.js';
 import type { AnyRoomEngine } from '../room/room.engine.js';
@@ -179,6 +181,16 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     game: 'ultimo', rankKey: 'ultimo', engine: ultimoOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
     ruleset: 'ultimo-duel-first-to-3', searchTtlMs: 180_000, guests: true,
     bot: { model: ULTIMO_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+  },
+  countdown: {
+    game: 'countdown', rankKey: 'countdown', engine: countdownOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
+    ruleset: 'countdown-duel-3-lists', searchTtlMs: 180_000, guests: true,
+    bot: { model: COUNTDOWN_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+  },
+  career_path: {
+    game: 'career_path', rankKey: 'career_path', engine: careerPathOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
+    ruleset: 'career-path-duel-10-careers', searchTtlMs: 180_000, guests: true,
+    bot: { model: CAREER_PATH_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
   },
 };
 

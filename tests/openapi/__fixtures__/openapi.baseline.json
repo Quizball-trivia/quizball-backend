@@ -21297,7 +21297,9 @@
                               "minuto",
                               "buscaminas",
                               "pistas",
-                              "ultimo"
+                              "ultimo",
+                              "countdown",
+                              "career_path"
                             ]
                           },
                           "isPublic": {

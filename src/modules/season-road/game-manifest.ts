@@ -37,6 +37,8 @@ export const RANKED_GAME_KEYS: Readonly<Record<string, string>> = {
   dato_falso: 'dato_falso',
   buscaminas: 'buscaminas',
   minuto: 'minuto',
+  countdown: 'countdown',
+  career_path: 'career_path',
   darts501: 'darts501',
   zone_match: 'zone_match',
   football_grid: 'football_grid',

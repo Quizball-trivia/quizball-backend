@@ -41,13 +41,15 @@ export interface CountdownState extends ClaimState<'intro' | 'list' | 'reveal'> 
   list: number;
   /** The claims of every list opened so far, in the order they were made; the last one is the list on screen. */
   claims: CdClaim[][];
+  /** Lists played to their end (a walk-out leaves the open one unfinished, whatever the phase says then). */
+  closed: number;
   /** When each seat last took an answer on the open list (its opening before that). */
   since: number[];
 }
 
 export function startMatch(seats: number, nowMs: number): CountdownState {
   if (seats !== 2) throw new Error('A Countdown duel needs 2 admitted seats');
-  return { phase: 'intro', list: 0, deadline: nowMs + INTRO_MS, status: ['in', 'in'], claims: [], since: [nowMs, nowMs] };
+  return { phase: 'intro', list: 0, deadline: nowMs + INTRO_MS, status: ['in', 'in'], claims: [], closed: 0, since: [nowMs, nowMs] };
 }
 
 const openList = (s: CountdownState, list: number, nowMs: number): CountdownState =>
@@ -61,7 +63,7 @@ export const listWins = (s: CountdownState): number[] => s.status.map((_, seat) 
   return mine > list.length - mine;
 }).length);
 
-const close = (s: CountdownState, nowMs: number): CountdownState => ({ ...s, phase: 'reveal', deadline: nowMs + REVEAL_MS });
+const close = (s: CountdownState, nowMs: number): CountdownState => ({ ...s, phase: 'reveal', closed: s.closed + 1, deadline: nowMs + REVEAL_MS });
 
 export function tick(s: CountdownState, content: CountdownContent, nowMs: number): CountdownState {
   if (s.phase === 'intro') return nowMs >= s.deadline ? openList(s, 0, nowMs) : s;
@@ -130,7 +132,8 @@ export interface CountdownView {
 /** What `seat` sees: an open list shows how many answers it has, never one nobody has named. */
 export function viewOf(s: CountdownState, content: CountdownContent, seat: number, locale: string): CountdownView {
   const ended = s.phase === 'over' || s.phase === 'cancelled';
-  const showing = s.phase === 'list' || s.phase === 'reveal';
+  // (The last list stays in view behind the result.)
+  const showing = s.claims.length > 0 && s.phase !== 'cancelled';
   const list = content.lists[s.list];
   const taken = current(s);
   const score = totals(s);

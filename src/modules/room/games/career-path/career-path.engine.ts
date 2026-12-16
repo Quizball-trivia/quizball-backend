@@ -109,7 +109,8 @@ export interface CareerPathView {
 /** What `seat` sees: the clubs of the open career, never the footballer (nor a wrong name the other player tried). */
 export function viewOf(s: CareerPathState, content: CareerPathContent, seat: number, locale: string): CareerPathView {
   const ended = s.phase === 'over' || s.phase === 'cancelled';
-  const showing = s.phase === 'career' || s.phase === 'reveal';
+  // (The last career stays in view behind the result.)
+  const showing = s.phase === 'career' || s.phase === 'reveal' || (s.phase === 'over' && s.results.length > 0);
   const score = totals(s);
   const told = s.results.map((r) => ({ career: r.career, name: textIn(content.careers[r.career].answer, locale), winner: r.winner }));
   return {

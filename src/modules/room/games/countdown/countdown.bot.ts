@@ -47,12 +47,12 @@ const ranked: RoomEngine<CountdownContent, CountdownState, CountdownCommand, nul
   },
   // A list counts as attempted when the seat took an answer on it (a refused name is never stored).
   participation: (state) => state.status.map((_, seat) => {
-    const closed = state.claims.slice(0, state.phase === 'list' ? state.list : undefined);
+    const closed = state.claims.slice(0, state.closed);
     const attempted = closed.filter((list) => list.some((c) => c.seat === seat)).length;
     return { attempted, total: closed.length, scored: attempted > 0 };
   }),
   /** Lists closed. */
-  unitsPlayed: (state) => (state.phase === 'list' ? state.list : state.claims.length),
+  unitsPlayed: (state) => state.closed,
 };
 
 /** Version 2: the stored state wraps the game's (`game`, `bots`); friend rooms keep version 1. */

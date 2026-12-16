@@ -55,7 +55,7 @@ export const playPopularityRepo = {
                              WHEN 'football_race' THEN 'football-horserace' WHEN 'codenames' THEN 'football-codenames'
                              WHEN 'dato_falso' THEN 'dato-falso-futbolero' WHEN 'conexiones' THEN 'conexiones-futboleras'
                              WHEN 'darts501' THEN 'football-darts-501' WHEN 'draft' THEN 'football-draft'
-                             WHEN 'countdown' THEN 'daily-countdown' WHEN 'career_path' THEN 'daily-careerPath'
+                             WHEN 'countdown' THEN 'daily:countdown' WHEN 'career_path' THEN 'daily:careerPath'
                              ELSE rm.game END,
                            rs.user_id, NULL, rm.ended_at
             FROM room_matches rm JOIN room_seats rs ON rs.match_id = rm.id

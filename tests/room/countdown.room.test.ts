@@ -84,6 +84,17 @@ describe('Countdown duel', () => {
     expect(online.terminal(online.seatsChanged(o, [{ seat: 0, change: 'leave' }], T))).toBe('completed');
   });
 
+  it('a walk-out during the second list leaves one list played: too short to pay', async () => {
+    const c = await content();
+    let s = online.tick(online.start(2, c, T, { locales: ['en', 'en'], russianVersion: null, bots: [false, false] }), c, T + INTRO_MS);
+    s = online.apply(s, c, 1, { type: 'name', list: 0, n: 0, text: 'Alarcon' }, T + INTRO_MS + 1_000).state;
+    while (s.game.list < 1) s = online.tick(s, c, s.deadline);
+    s = online.seatsChanged(s, [{ seat: 0, change: 'leave' }], s.deadline - 40_000);
+    expect(online.terminal(s)).toBe('completed');
+    expect(online.unitsPlayed!(s)).toBe(1);
+    expect(online.participation!(s)[1]).toEqual({ attempted: 1, total: 1, scored: true });
+  });
+
   it('computer seats play whole matches within the rules, the stronger one ahead, and no view shows a plan', async () => {
     const c = await content();
     const played: number[] = [];

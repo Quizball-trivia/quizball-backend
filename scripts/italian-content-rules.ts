@@ -37,6 +37,8 @@ export function italianTextProblem(en: string, it: string): string | null {
   // A century is commonly written in Roman numerals in Italian.
   const centuries = ['XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX', 'XXI'];
   const numbers = (s: string) => (s
+    .replace(/\bstarting XI\b/gi, /\b11 titolari\b/i.test(it) ? 'starting 11' : 'starting XI')
+    .replace(/\brugby league\b/gi, /\brugby a 13\b/i.test(it) ? 'rugby a 13' : 'rugby league')
     .replace(/\b(XV|XVI|XVII|XVIII|XIX|XX|XXI) secolo\b/gi, (_, numeral: string) => String(centuries.indexOf(numeral.toUpperCase()) + 15))
     .replace(/\banni (venti|trenta|quaranta|cinquanta|sessanta|settanta|ottanta|novanta)\b/gi, (_, word: string) => String(decades.indexOf(word.toLowerCase()) * 10))
     .replace(/\b(?:round[- ]of[- ]|last[- ])16\b/gi, 'ottavi')

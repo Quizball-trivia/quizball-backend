@@ -19,6 +19,8 @@ test('Italian sports idioms, proper names, punctuation and word order', () => {
   assert.equal(italianTextProblem('Round-of-16 match', 'Partita dei quarti'), 'round');
   assert.equal(italianTextProblem('In the 1500s', 'Nel XVI secolo'), null);
   assert.equal(italianTextProblem('In the 16th century', 'Nel XV secolo'), 'numbers');
+  assert.equal(italianTextProblem('Starting XI in 2005', 'Gli 11 titolari nel 2005'), null);
+  assert.equal(italianTextProblem('Rugby league', 'Rugby a 13'), null);
   assert.equal(italianTextProblem('I was born in the 1980s.', 'Sono nato negli anni ’80.'), null);
   assert.equal(italianTextProblem('Victory 3–1 in 2024', 'Nel 2024, vittoria 3-1'), null);
 });

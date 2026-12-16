@@ -149,7 +149,7 @@ export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId
     return;
   }
 
-  if (lobby && lobby.status === 'waiting' && lobby.host_user_id === userId) {
+  if (lobby && lobby.status === 'waiting') {
     await transferHostIfNeeded(lobbyId, userId);
   }
 

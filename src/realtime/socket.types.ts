@@ -92,6 +92,8 @@ export interface MatchParticipant {
 
 export interface LobbyState {
   lobbyId: string;
+  /** Server ms when a broadcast read the room: a client drops a broadcast older than one it already applied. */
+  snapshotAtMs?: number;
   mode: MatchMode;
   status: LobbyStatus;
   inviteCode: string | null;

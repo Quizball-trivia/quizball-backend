@@ -42,7 +42,7 @@ import { itemMetaOf } from '../items/items.meta.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { COIN_MINOR_SCALE, coinPartsToMinor, wholeCoinsToMinor } from './coin-amount.js';
 import { stripe as defaultStripe } from './stripe.js';
-import { announceAuctionPacksChanged, auctionPackEntitlementsRepo, auctionPacksPaidOn, isFreeAuctionPack } from '../auction/v2/auction2.pack-access.js';
+import { announceAuctionPacksChanged, auctionPackEntitlementsRepo, auctionPacksOnSale, isFreeAuctionPack } from '../auction/v2/auction2.pack-access.js';
 import type { StoreProductRow } from './store.types.js';
 
 /** Stripe's minimum is 30 minutes; a short window keeps a bundle quote (what you own) fresh. */
@@ -541,7 +541,7 @@ export const realMoneyService = {
   /** The Auction packs this user holds, and each pack or bundle still worth buying with the quote checkout expects. */
   async listAuctionPackOffers(userId: string): Promise<{ held: string[]; offers: AuctionPackOffer[] }> {
     const held = await auctionPackEntitlementsRepo.heldBy(userId);
-    if (!auctionPacksPaidOn()) return { held: [...held], offers: [] };
+    if (!auctionPacksOnSale()) return { held: [...held], offers: [] };
     const products = (await storeRepo.listActiveProducts()).filter(isAuctionPackRow);
     const playable = await playableAuctionPacks();
     const offers: AuctionPackOffer[] = [];
@@ -572,7 +572,7 @@ export const realMoneyService = {
     expectedQuoteHash: string | undefined,
     input: PricingInput & { choice?: string | null; locale?: CheckoutLocale } = { country: null }
   ): Promise<{ url: string; quote: RealMoneyQuote; quoteHash: string; sessionId: string }> {
-    if (!isSeason3ItemsEnabled() && !auctionPacksPaidOn()) throw new NotFoundError('Store product not found');
+    if (!isSeason3ItemsEnabled() && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     if (!config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) throw new ExternalServiceError('Stripe is not configured');
     const client = requireStripe();
@@ -584,16 +584,21 @@ export const realMoneyService = {
     let productForLog: StoreProductRow | null = null;
     let purchaseForLog: RealMoneyPurchaseRow | null = null;
     try {
-      // The older checkout's session is expired between two transactions (never with rows locked while Stripe
-      // answers), then the claim is re-checked: it moves only if the same older checkout still holds it.
-      let expired: string | null = null;
+      // An older checkout's session is expired between two transactions (never with rows locked while Stripe
+      // answers), then the claim is re-checked: it moves only if the same older checkout still holds it. A bundle may
+      // overlap several open single-pack checkouts: each is expired in turn, every one of them seen on the first pass.
+      const expired = new Set<string>();
+      let firstPackCheckouts: Set<string> | null = null;
+      // Read before the transaction: the pool lookup takes its own connection, never one while the wallet is locked.
+      const listed = await storeRepo.getProductBySlug(productSlug, true);
+      const playable = listed && isAuctionPackRow(listed) && auctionPacksOnSale() ? await playableAuctionPacks() : undefined;
       type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
       let prepared: Prepared | null = null;
-      for (let attempt = 0; attempt < 2 && !prepared; attempt += 1) {
+      for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
         const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow } | { prepared: Prepared }> => {
           const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
           if (!product || !product.is_active || !(isSeason3CashOffer(product) || isAuctionPackRow(product))) throw new NotFoundError('Store product not found');
-          if (isAuctionPackRow(product) && !auctionPacksPaidOn()) throw new NotFoundError('Store product not found');
+          if (isAuctionPackRow(product) && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
           if (!isAuctionPackRow(product) && !isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
           productForLog = product;
 
@@ -608,6 +613,7 @@ export const realMoneyService = {
           const lockedPackCheckouts = isAuctionPackRow(product)
             ? new Set((await realMoneyRepo.pendingAuctionPackPurchasesInTx(tx, user.id, true)).map((row) => row.id))
             : null;
+          firstPackCheckouts ??= lockedPackCheckouts;
           if (!(await storeRepo.getWalletForUpdateInTx(tx, user.id))) throw new NotFoundError('User not found');
 
           // A once-only bundle: one open checkout holds the claim; a newer one takes it once the older session can't
@@ -624,7 +630,8 @@ export const realMoneyService = {
           }
 
           // The quote the buyer confirmed is checked before anything is changed (an older session is expired only after).
-          const quote = await quoteInTx(tx, user.id, product, tier, input.choice ?? null);
+          if (isAuctionPackRow(product) && !playable) throw new NotFoundError('Store product not found');
+          const quote = await quoteInTx(tx, user.id, product, tier, input.choice ?? null, playable);
           if (quote.kind === 'freeze_pack') {
             const [eligible] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id = $1 AND freezes <= $2', [user.id, STREAK_FREEZE_CAP - PACK_SIZE]);
             if (!eligible) throw new AppError('Not enough room for three freezes', 409, ErrorCode.FREEZES_FULL);
@@ -648,20 +655,21 @@ export const realMoneyService = {
             const overlapping = (await realMoneyRepo.pendingAuctionPackPurchasesInTx(tx, user.id, false))
               .filter((row) => quotedPacksOf(row.grant_quote).some((slug) => wanted.has(slug)));
             for (const older of overlapping) {
-              // Created after our lock was taken: a parallel click whose session may be live now.
-              if (!lockedPackCheckouts.has(older.id)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
-              if (older.id === expired || !older.stripe_checkout_id) {
-                if (older.id !== expired && !mayFreeReservation(older)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+              // Created after this request began: a parallel click whose session may be live now.
+              if (!lockedPackCheckouts.has(older.id) || !firstPackCheckouts?.has(older.id)) {
+                throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+              }
+              if (expired.has(older.id) || !older.stripe_checkout_id) {
+                if (!expired.has(older.id) && !mayFreeReservation(older)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
                 await realMoneyRepo.markFailedInTx(tx, older.id);
                 continue;
               }
-              if (expired !== null) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
               return { expire: older };
             }
           }
-          if (claimFrom && claimFrom.status === 'pending' && claimFrom.stripe_checkout_id && expired !== claimFrom.id) {
+          if (claimFrom && claimFrom.status === 'pending' && claimFrom.stripe_checkout_id && !expired.has(claimFrom.id)) {
             // Another request replaced the checkout we expired meanwhile: its URL was just handed out, keep it.
-            if (expired !== null) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+            if (expired.size > 0) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
             return { expire: claimFrom };
           }
           if (claimFrom) await realMoneyRepo.markFailedInTx(tx, claimFrom.id);
@@ -686,7 +694,7 @@ export const realMoneyService = {
             if (isAuctionPackRow(product)) throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
             throw alreadyClaimed(product);
           }
-          expired = step.expire.id;
+          expired.add(step.expire.id);
           continue;
         }
         prepared = step.prepared;

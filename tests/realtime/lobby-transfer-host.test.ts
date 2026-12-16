@@ -38,7 +38,7 @@ describe('lobby:transfer_host', () => {
 
   it('hands the room over, tells the room who hosts now, and releases the lock', async () => {
     expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
-    expect(lobbiesRepo.transferHost).toHaveBeenCalledWith('lobby-1', HOST, FRIEND);
+    expect(lobbiesRepo.transferHost).toHaveBeenCalledWith('lobby-1', HOST, FRIEND, expect.any(Function));
     expect(emitLobbyState).toHaveBeenCalledWith(io, 'lobby-1', { operation: 'lobby:transfer_host' });
     expect(roomEmit).toHaveBeenCalledWith('lobby:host_changed', { lobbyId: 'lobby-1', fromUserId: HOST, toUserId: FRIEND, username: 'Beto' });
     expect(releaseLock).toHaveBeenCalledWith('lock:lobby:lobby-1', 't');
@@ -72,15 +72,30 @@ describe('lobby:transfer_host', () => {
     expect(await transferLobbyHost(io, { data: { user: { id: HOST } } } as never, { toUserId: FRIEND })).toMatchObject({ ok: false, code: 'NOT_IN_LOBBY' });
   });
 
-  it('Auction rooms: a pack the new host may not play is dropped, the rest of the table kept; a playable one stays', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby({ game_mode: 'auction', room_options: { pack: 'georgians', budget: 500, clock: 10, managers: true } }));
+  it('Auction rooms: a pack the new host may not play is dropped in the same write, the rest of the table kept; a playable one stays', async () => {
+    const table = { pack: 'georgians', budget: 500, clock: 10, managers: true };
+    lobbiesRepo.getById.mockResolvedValue(lobby({ game_mode: 'auction', room_options: table }));
     state.usable = (slug) => slug === 'all-stars';
     await transferLobbyHost(io, socketOf(), { toUserId: FRIEND });
-    expect(lobbiesRepo.setFootballGridOptions).toHaveBeenCalledWith('lobby-1', { budget: 500, clock: 10, managers: true }, 'auction');
+    const optionsFor = lobbiesRepo.transferHost.mock.calls[0]![3] as (mode: string, options: unknown) => unknown;
+    expect(optionsFor('auction', table)).toEqual({ budget: 500, clock: 10, managers: true });
+    expect(optionsFor('auction', { ...table, pack: 'all-stars' })).toBeUndefined();
+    expect(optionsFor('room_game', table)).toBeUndefined();
+    expect(lobbiesRepo.setFootballGridOptions).not.toHaveBeenCalled();
 
     vi.clearAllMocks();
     state.usable = () => true;
     await transferLobbyHost(io, socketOf(), { toUserId: FRIEND });
-    expect(lobbiesRepo.setFootballGridOptions).not.toHaveBeenCalled();
+    expect((lobbiesRepo.transferHost.mock.calls[0]![3] as (mode: string, options: unknown) => unknown)('auction', table)).toBeUndefined();
+  });
+
+  it('a member who left before the write is refused without a write; a failed broadcast still reports the committed hand-over', async () => {
+    lobbiesRepo.listMembersWithUser.mockResolvedValueOnce([{ user_id: HOST, nickname: 'Ana', is_guest: false }]);
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toMatchObject({ ok: false, code: 'NOT_MEMBER' });
+    expect(lobbiesRepo.transferHost).not.toHaveBeenCalled();
+
+    emitLobbyState.mockRejectedValueOnce(new Error('redis down'));
+    expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
+    expect(releaseLock).toHaveBeenCalledWith('lock:lobby:lobby-1', 't');
   });
 });

@@ -48,6 +48,7 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     config.REAL_MONEY_ENABLED = true;
     config.AUCTION_PACKS_PAID = true;
     config.AUCTION_V2_ENABLED = true;
+    config.AUCTION_ENABLED = true;
     playable.slugs = ['all-stars', ...PAID];
     stripe = fakeStripe();
     setRealMoneyStripeClientForTests(stripe.client as never);
@@ -150,6 +151,35 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     const ligue = await checkout(me, 'auction_pack_ligue-1');
     await checkout(me, 'auction_pack_serie-a');
     expect(stripe.sessions.get(ligue.sessionId)!.status).toBe('open');
+  });
+
+  it('the bundle while two single-pack checkouts are open: both are expired, the bundle checkout opens', async () => {
+    const me = await user();
+    const turks = await checkout(me, 'auction_pack_turks');
+    const germans = await checkout(me, 'auction_pack_germans');
+    const bundle = await checkout(me, 'auction_pack_all');
+    for (const older of [turks, germans]) {
+      expect(stripe.sessions.get(older.sessionId)!.status).toBe('expired');
+      expect((await purchase(older.sessionId)).status).toBe('failed');
+    }
+    expect(stripe.sessions.get(bundle.sessionId)!.status).toBe('open');
+  });
+
+  it('Auction switched off (either switch): nothing is sold, packs already held stay held', async () => {
+    const me = await user();
+    await buy(me, 'auction_pack_brazilians');
+    for (const off of [() => { config.AUCTION_ENABLED = false; }, () => { config.AUCTION_V2_ENABLED = false; }]) {
+      const before = { enabled: config.AUCTION_ENABLED, v2: config.AUCTION_V2_ENABLED };
+      off();
+      try {
+        expect((await realMoneyService.listAuctionPackOffers(me.id)).offers).toEqual([]);
+        await expect(storeService.createCheckoutSession(me.id, 'auction_pack_turks', { user: me })).rejects.toMatchObject({ statusCode: 404 });
+        expect(await held(me.id)).toEqual(['brazilians']);
+      } finally {
+        config.AUCTION_ENABLED = before.enabled;
+        config.AUCTION_V2_ENABLED = before.v2;
+      }
+    }
   });
 
   it('the older checkout already paid: the new Buy is refused, the paid one grants', async () => {

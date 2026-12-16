@@ -821,7 +821,8 @@ async function removeUserFromLobby(
     return removed;
   }
 
-  if (lobby.status === 'waiting' && lobby.host_user_id === userId) {
+  // Not keyed off this lobby row's host: a hand-over to this user may have landed after it was read.
+  if (lobby.status === 'waiting') {
     await transferHostIfNeeded(lobby.id, userId);
   }
 

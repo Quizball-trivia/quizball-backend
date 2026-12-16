@@ -42,28 +42,33 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
     if (lobby.host_user_id !== userId) return REFUSED.not_host;
     if (lobby.status !== 'waiting') return REFUSED.not_waiting;
 
-    const outcome = await lobbiesRepo.transferHost(lobbyId, userId, payload.toUserId);
-    if (outcome !== 'ok') return REFUSED[outcome];
-
     const members = await lobbiesRepo.listMembersWithUser(lobbyId);
     const newHost = members.find((member) => member.user_id === payload.toUserId);
-    if (lobby.game_mode === 'auction') {
-      const parsed = auction2FriendlyOptionsSchema.safeParse(lobby.room_options ?? {});
-      const pack = parsed.success ? parsed.data.pack : undefined;
-      if (parsed.success && pack && !(await usableAuctionPacks(payload.toUserId, newHost?.is_guest === true))(pack)) {
-        const { pack: _dropped, ...rest } = parsed.data;
-        await lobbiesRepo.setFootballGridOptions(lobbyId, rest, 'auction');
-      }
-    }
+    if (!newHost) return REFUSED.not_member;
+    // Resolved before the write so host, pack and Ready change in one transaction.
+    const usable = lobby.game_mode === 'auction' ? await usableAuctionPacks(payload.toUserId, newHost.is_guest === true) : null;
+    const outcome = await lobbiesRepo.transferHost(lobbyId, userId, payload.toUserId, (gameMode, roomOptions) => {
+      if (gameMode !== 'auction' || !usable) return undefined;
+      const parsed = auction2FriendlyOptionsSchema.safeParse(roomOptions ?? {});
+      if (!parsed.success || !parsed.data.pack || usable(parsed.data.pack)) return undefined;
+      const { pack: _dropped, ...rest } = parsed.data;
+      return rest;
+    });
+    if (outcome !== 'ok') return REFUSED[outcome];
 
     logger.info({ lobbyId, fromUserId: userId, toUserId: payload.toUserId }, 'Lobby host handed over');
-    await emitLobbyState(io, lobbyId, { operation: 'lobby:transfer_host' });
-    io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', {
-      lobbyId,
-      fromUserId: userId,
-      toUserId: payload.toUserId,
-      username: newHost?.nickname ?? 'Player',
-    });
+    // Committed: a failed broadcast does not undo it (the next state push or a rejoin shows the new host).
+    try {
+      await emitLobbyState(io, lobbyId, { operation: 'lobby:transfer_host' });
+      io.to(`lobby:${lobbyId}`).emit('lobby:host_changed', {
+        lobbyId,
+        fromUserId: userId,
+        toUserId: payload.toUserId,
+        username: newHost.nickname ?? 'Player',
+      });
+    } catch (error) {
+      logger.warn({ error, lobbyId }, 'Lobby host handed over but the broadcast failed');
+    }
     return { ok: true };
   } finally {
     await releaseLock(`lock:lobby:${lobbyId}`, lock.token);

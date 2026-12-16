@@ -456,6 +456,15 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       lobby.updated_at = nowIso();
     }),
 
+    electHostIfAbsent: vi.fn(async (lobbyId: string) => {
+      const lobby = store.lobbies.get(lobbyId);
+      const members = listMembers(lobbyId);
+      if (!lobby || members.length === 0 || members.some((member) => member.user_id === lobby.host_user_id)) return null;
+      lobby.host_user_id = members[0]!.user_id;
+      lobby.updated_at = nowIso();
+      return lobby.host_user_id;
+    }),
+
     setHostUser: vi.fn(async (lobbyId: string, userId: string) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby) return;

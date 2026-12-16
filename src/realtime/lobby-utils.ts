@@ -172,7 +172,7 @@ export async function emitLobbyState(
   const lobby = await lobbiesRepo.getById(lobbyId);
   if (!lobby) return;
 
-  const state = await lobbiesService.buildLobbyState(lobby);
+  const state = { ...(await lobbiesService.buildLobbyState(lobby)), snapshotAtMs: Date.now() };
   const memberUserIds = new Set(state.members.map((member) => member.userId));
   const room = `lobby:${lobbyId}`;
   const sockets = await io.in(room).fetchSockets();

@@ -212,7 +212,8 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
       return;
     }
     try {
-      ack?.(await transferLobbyHost(io, socket, parsed.data));
+      const result = await transferLobbyHost(io, socket, parsed.data);
+      ack?.(result);
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:transfer_host');
       ack?.({ ok: false, code: 'TRANSFER_FAILED', message: 'Could not change the host' });

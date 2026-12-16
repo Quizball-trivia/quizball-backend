@@ -40,7 +40,7 @@ vi.mock('../../src/realtime/services/lobby-draft-start.service.js', () => ({
   tryAcquireDraftStartGuard: (...a: unknown[]) => tryAcquireDraftStartGuard(...a),
   releaseDraftStartGuard: vi.fn(),
 }));
-vi.mock('../../src/realtime/locks.js', () => ({ acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: vi.fn() }));
+vi.mock('../../src/realtime/locks.js', () => ({ startLockHeartbeat: vi.fn(() => ({ stop: vi.fn() })), acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: vi.fn() }));
 vi.mock('../../src/realtime/lobby-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/realtime/lobby-utils.js')>();
   return {

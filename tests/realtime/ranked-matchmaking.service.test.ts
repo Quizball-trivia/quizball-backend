@@ -109,6 +109,7 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
     countMembers: (...args: unknown[]) => countLobbyMembersMock(...args),
     listMembersWithUser: (...args: unknown[]) => listLobbyMembersMock(...args),
     setHostUser: vi.fn(),
+    electHostIfAbsent: vi.fn(async () => null),
   },
 }));
 

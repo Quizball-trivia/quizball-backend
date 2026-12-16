@@ -31,6 +31,11 @@ export function auctionPacksPaidOn(): boolean {
   return config.AUCTION_PACKS_PAID && config.REAL_MONEY_ENABLED;
 }
 
+/** Packs are sold only while the Auction itself is playable: a pack bought during an Auction outage would not start. */
+export function auctionPacksOnSale(): boolean {
+  return auctionPacksPaidOn() && config.AUCTION_ENABLED && config.AUCTION_V2_ENABLED;
+}
+
 export function isFreeAuctionPack(slug: string): boolean {
   return !auctionPacksPaidOn() || config.AUCTION_FREE_PACKS.includes(slug);
 }

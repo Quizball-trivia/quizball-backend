@@ -315,8 +315,15 @@ export const lobbiesRepo = {
   /**
    * The host hands the room to another member. Same member→room lock order as Ready/options/start; refused unless the
    * caller still hosts this waiting room and the new host is a member who is here (not inside a disconnect grace).
+   * `optionsFor` sees the room's game and options and returns replacement options when the new host cannot keep them
+   * (an Auction pack they may not play): written in the same transaction, with everyone's Ready cleared.
    */
-  async transferHost(lobbyId: string, fromUserId: string, toUserId: string): Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'> {
+  async transferHost(
+    lobbyId: string,
+    fromUserId: string,
+    toUserId: string,
+    optionsFor?: (gameMode: LobbyRow['game_mode'], roomOptions: unknown) => Record<string, unknown> | undefined
+  ): Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'> {
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql;
       const members = await tx<Array<{ user_id: string; away: boolean }>>`
@@ -326,14 +333,49 @@ export const lobbiesRepo = {
       const target = members.find((member) => member.user_id === toUserId);
       if (!target) return 'not_member';
       if (target.away) return 'away';
-      const [lobby] = await tx<Array<{ host_user_id: string; status: string }>>`
-        SELECT host_user_id, status FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
+      if (!members.some((member) => member.user_id === fromUserId)) return 'not_host';
+      const [lobby] = await tx<Array<{ host_user_id: string; status: string; game_mode: LobbyRow['game_mode']; room_options: unknown }>>`
+        SELECT host_user_id, status, game_mode, room_options FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
       `;
       if (!lobby || lobby.status !== 'waiting') return 'not_waiting';
       if (lobby.host_user_id !== fromUserId) return 'not_host';
-      await tx`UPDATE lobbies SET host_user_id = ${toUserId}, updated_at = NOW() WHERE id = ${lobbyId}`;
+      const nextOptions = optionsFor?.(lobby.game_mode, lobby.room_options);
+      if (nextOptions) {
+        await tx`
+          UPDATE lobbies SET host_user_id = ${toUserId}, room_options = ${tx.json(nextOptions as never)}, updated_at = NOW()
+          WHERE id = ${lobbyId}
+        `;
+        await tx`UPDATE lobby_members SET is_ready = false WHERE lobby_id = ${lobbyId}`;
+      } else {
+        await tx`UPDATE lobbies SET host_user_id = ${toUserId}, updated_at = NOW() WHERE id = ${lobbyId}`;
+      }
       return 'ok';
     }) as Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'>;
+  },
+
+  /**
+   * A room whose host is no longer a member gets the longest-seated member as host. Reads the host under the same
+   * member→room locks a hand-over takes, so a member who was handed the room while being removed is replaced too.
+   * Returns the new host, or null when the host is still seated or nobody is left.
+   */
+  async electHostIfAbsent(lobbyId: string): Promise<string | null> {
+    return sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
+      const members = await tx<Array<{ user_id: string }>>`
+        SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY user_id FOR UPDATE
+      `;
+      if (members.length === 0) return null;
+      const [lobby] = await tx<Array<{ host_user_id: string | null }>>`
+        SELECT host_user_id FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
+      `;
+      if (!lobby || members.some((member) => member.user_id === lobby.host_user_id)) return null;
+      const [first] = await tx<Array<{ user_id: string }>>`
+        SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY joined_at ASC, user_id LIMIT 1
+      `;
+      const next = first!.user_id;
+      await tx`UPDATE lobbies SET host_user_id = ${next}, updated_at = NOW() WHERE id = ${lobbyId}`;
+      return next;
+    }) as Promise<string | null>;
   },
 
   async deleteLobby(lobbyId: string, reason = 'empty_room'): Promise<void> {

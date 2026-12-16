@@ -163,6 +163,6 @@ describe('lobby-utils', () => {
     expect(staleSocket.data.lobbyId).toBeUndefined();
     expect(memberSocket.leave).not.toHaveBeenCalled();
     expect(io.to).toHaveBeenCalledWith('user:u1');
-    expect(emit).toHaveBeenCalledWith('lobby:state', state);
+    expect(emit).toHaveBeenCalledWith('lobby:state', { ...state, snapshotAtMs: expect.any(Number) });
   });
 });

@@ -20,7 +20,7 @@ import {
   matchesService,
   PARTY_QUIZ_TOTAL_QUESTIONS,
 } from '../../modules/matches/matches.service.js';
-import { acquireLock, releaseLock } from '../locks.js';
+import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 import { logger } from '../../core/logger.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import { beginMatchForLobby } from './match-realtime.service.js';
@@ -1016,6 +1016,9 @@ export async function startFriendlyMatch(
     return;
   }
 
+  // A start can outlast the lease (content load, match creation): renewed, so a host transfer or a settings change
+  // cannot slip in and leave the match on the previous host's packs or options.
+  const heartbeat = startLockHeartbeat(lockKey, lock.token, 3000);
   try {
     // The bounded lock wait can outlive the snapshot above. Revalidate every
     // start precondition while holding the lock so a concurrent leave,
@@ -1260,6 +1263,7 @@ export async function startFriendlyMatch(
 
     await beginMatchForLobby(io, lobbyId, result.match.id);
   } finally {
+    heartbeat.stop();
     await releaseLock(lockKey, lock.token);
   }
 }
@@ -1405,9 +1409,7 @@ export async function leaveLobby(
           return;
         }
 
-        if (lobby.host_user_id === userId) {
-          await transferHostIfNeeded(lobbyId, userId);
-        }
+        await transferHostIfNeeded(lobbyId, userId);
 
         await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
 

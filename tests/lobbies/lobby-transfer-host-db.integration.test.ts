@@ -61,6 +61,49 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await hostOf(lobbyId)).toBe(host);
   });
 
+  it('a hand-over that drops the pack writes host, options and Ready together', async () => {
+    const { lobbyId, host, friend } = await room();
+    await db.sql`UPDATE lobbies SET room_options = ${db.sql.json({ pack: 'georgians', budget: 500 })} WHERE id = ${lobbyId}`;
+    const outcome = await lobbiesRepo.transferHost(lobbyId, host, friend, (gameMode, options) => {
+      expect(gameMode).toBe('auction');
+      const { pack: _pack, ...rest } = options as Record<string, unknown>;
+      return rest;
+    });
+    expect(outcome).toBe('ok');
+    const [row] = await db.sql<Array<{ host_user_id: string; room_options: Record<string, unknown> }>>`SELECT host_user_id, room_options FROM lobbies WHERE id = ${lobbyId}`;
+    expect(row).toEqual({ host_user_id: friend, room_options: { budget: 500 } });
+    const ready = await db.sql<Array<{ is_ready: boolean }>>`SELECT is_ready FROM lobby_members WHERE lobby_id = ${lobbyId}`;
+    expect(ready.some((r) => r.is_ready)).toBe(false);
+    // Refused: nothing is written, the callback is never asked.
+    const refused = vi.fn(() => ({}));
+    expect(await lobbiesRepo.transferHost(lobbyId, host, friend, refused)).toBe('not_host');
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('the host leaves: the longest-seated member hosts; a seated host is left alone', async () => {
+    const { lobbyId, host, friend } = await room();
+    expect(await lobbiesRepo.electHostIfAbsent(lobbyId)).toBeNull();
+    const third = await user();
+    await db.sql`INSERT INTO lobby_members (lobby_id, user_id, joined_at) VALUES (${lobbyId}, ${third}, now() + interval '1 minute')`;
+    await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${host}`;
+    expect(await lobbiesRepo.electHostIfAbsent(lobbyId)).toBe(friend);
+    expect(await hostOf(lobbyId)).toBe(friend);
+  });
+
+  it('handed the room while being removed: the room still gets a seated host (stale caller view)', async () => {
+    const { lobbyId, host, friend } = await room();
+    expect(await lobbiesRepo.transferHost(lobbyId, host, friend)).toBe('ok');
+    // A cleanup that read the room before the hand-over removes the new host.
+    await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+    expect(await lobbiesRepo.electHostIfAbsent(lobbyId)).toBe(host);
+    expect(await hostOf(lobbyId)).toBe(host);
+    // Removed first, then handed over: refused.
+    await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${host}`;
+    const late = await room();
+    await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${late.lobbyId} AND user_id = ${late.friend}`;
+    expect(await lobbiesRepo.transferHost(late.lobbyId, late.host, late.friend)).toBe('not_member');
+  });
+
   it('two hand-overs at once: exactly one wins', async () => {
     const { lobbyId, host, friend } = await room();
     const third = await user();

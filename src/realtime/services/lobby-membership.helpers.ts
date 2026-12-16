@@ -1,14 +1,31 @@
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { logger } from '../../core/logger.js';
+import { auction2FriendlyOptionsSchema } from '../../modules/auction/v2/auction2.friendly.js';
+import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
 import type { QuizballServer } from '../socket-server.js';
 
-export async function transferHostIfNeeded(lobbyId: string, previousHostId: string): Promise<void> {
+/**
+ * After a member leaves: a room whose host is gone gets a seated member as host, chosen under the room's locks (the
+ * caller's view of who hosts may be stale, e.g. a hand-over landed meanwhile). An Auction pack the new host may not
+ * play is dropped, as on a hand-over.
+ */
+export async function transferHostIfNeeded(lobbyId: string, previousHostId?: string): Promise<void> {
+  const nextHostId = await lobbiesRepo.electHostIfAbsent(lobbyId);
+  if (!nextHostId) return;
+  logger.info({ lobbyId, previousHostId, nextHostId }, 'Lobby host replaced after the host left');
+  await dropAuctionPackTheHostCannotPlay(lobbyId, nextHostId);
+}
+
+export async function dropAuctionPackTheHostCannotPlay(lobbyId: string, hostUserId: string): Promise<void> {
+  const lobby = await lobbiesRepo.getById(lobbyId);
+  if (!lobby || lobby.status !== 'waiting' || lobby.game_mode !== 'auction') return;
+  const parsed = auction2FriendlyOptionsSchema.safeParse(lobby.room_options ?? {});
+  if (!parsed.success || !parsed.data.pack) return;
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
-  if (members.length === 0) return;
-  const nextHostId = members[0]?.user_id;
-  if (nextHostId && nextHostId !== previousHostId) {
-    await lobbiesRepo.setHostUser(lobbyId, nextHostId);
-  }
+  const isGuest = members.find((member) => member.user_id === hostUserId)?.is_guest === true;
+  if ((await usableAuctionPacks(hostUserId, isGuest))(parsed.data.pack)) return;
+  const { pack: _dropped, ...rest } = parsed.data;
+  await lobbiesRepo.setFootballGridOptions(lobbyId, rest, 'auction');
 }
 
 export interface LobbySocketsLeftPayload {

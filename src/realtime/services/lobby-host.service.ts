@@ -14,11 +14,12 @@ const LOCK_WAIT_MS = 3500;
 type Failure = Extract<LobbyTransferHostResult, { ok: false }>;
 const fail = (code: Failure['code'], message: string): Failure => ({ ok: false, code, message });
 
-const REFUSED: Record<'not_member' | 'away' | 'not_host' | 'not_waiting', Failure> = {
+const REFUSED: Record<'not_member' | 'away' | 'not_host' | 'not_waiting' | 'expired', Failure> = {
   not_member: fail('NOT_MEMBER', 'That player is not in the room'),
   away: fail('MEMBER_AWAY', 'That player is not connected right now'),
   not_host: fail('NOT_HOST', 'Only the host can choose a new host'),
   not_waiting: fail('LOBBY_NOT_WAITING', 'The host can change only before the match starts'),
+  expired: fail('EXPIRED', 'This request came too late'),
 };
 
 /**
@@ -55,7 +56,7 @@ export async function transferLobbyHost(io: QuizballServer, socket: QuizballSock
       if (!parsed.success || !parsed.data.pack || usable(parsed.data.pack)) return undefined;
       const { pack: _dropped, ...rest } = parsed.data;
       return rest;
-    });
+    }, payload.deadlineAt);
     if (outcome !== 'ok') return REFUSED[outcome];
 
     logger.info({ lobbyId, fromUserId: userId, toUserId: payload.toUserId }, 'Lobby host handed over');

@@ -26,6 +26,7 @@ const { storeService } = await import('../../src/modules/store/store.service.js'
 const { realMoneyService, setRealMoneyStripeClientForTests } = await import('../../src/modules/store/real-money.service.js');
 const { auctionPackCatalogue, auctionPackEntitlementsRepo, setAuctionPacksChangedListener, usableAuctionPacks } = await import('../../src/modules/auction/v2/auction2.pack-access.js');
 const { fakeStripe } = await import('./helpers/fake-stripe.js');
+const { realMoneyRepo } = await import('../../src/modules/store/real-money.repo.js');
 const { reconcileStalePurchases } = await import('../../src/modules/store/real-money.reconcile.js');
 
 const PAID = ['champions-league', 'premier-league', 'la-liga', 'serie-a', 'bundesliga', 'ligue-1', 'world-cup', 'georgians', 'argentinians', 'brazilians', 'british', 'germans', 'spaniards', 'turks'];
@@ -397,6 +398,81 @@ describe.skipIf(!url)('Paid Auction packs on real Postgres', () => {
     }
     const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM store_purchases WHERE stripe_checkout_id = ${newer.sessionId}`;
     expect(row.status).toBe('pending');
+  });
+
+  it('an older Stripe read applied after the fulfilment never clears a refund marked after it', async () => {
+    const me = await user();
+    const { sessionId } = await checkout(me, 'auction_pack_turks');
+    const session = stripe.paid(sessionId);
+    const pi = session.payment_intent as string;
+    await db.sql`UPDATE store_purchases SET stripe_payment_intent = ${pi} WHERE stripe_checkout_id = ${sessionId}`;
+    const before = await realMoneyService.readReversals(pi);
+    stripe.refund(pi);
+    await expect(reconcile(pi)).rejects.toThrow(/before its purchase was fulfilled/);
+    // The fulfilment's own fresh read fails (Stripe down): the reversal is left to a later read.
+    const spy = vi.spyOn(realMoneyService, 'readReversals').mockRejectedValueOnce(new Error('stripe down'));
+    try {
+      await fulfil(session);
+    } finally {
+      spy.mockRestore();
+    }
+    const [row] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_purchases WHERE stripe_checkout_id = ${sessionId}`;
+    await realMoneyService.applyReversalSnapshot({ id: `evt_${randomUUID()}`, type: 'reconcile.reversals' }, pi, row.id, before);
+    const [marked] = await db.sql<Array<{ reversal_due_at: Date | null }>>`SELECT reversal_due_at FROM store_purchases WHERE id = ${row.id}`;
+    expect(marked.reversal_due_at).not.toBeNull();
+    await db.sql`UPDATE store_purchases SET reconcile_checked_at = NULL WHERE id = ${row.id}`;
+    await reconcileStalePurchases({ olderThanMs: 60 * 60_000, retryAfterMs: 0 });
+    expect(await held(me.id)).toEqual([]);
+    const [after] = await db.sql<Array<{ reversal_due_at: Date | null }>>`SELECT reversal_due_at FROM store_purchases WHERE id = ${row.id}`;
+    expect(after.reversal_due_at).toBeNull();
+  });
+
+  it('a purchase found redundant long after it was made stays in the owed-refund sweep', async () => {
+    const me = await user();
+    const first = await buy(me, 'auction_pack_brazilians');
+    const dispute = stripe.dispute(first.pi, 'lost');
+    await reconcile(first.pi, 'charge.dispute.closed');
+    const second = await buy(me, 'auction_pack_brazilians');
+    const [firstRow] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_purchases WHERE stripe_checkout_id = ${first.sessionId}`;
+    const [secondRow] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_purchases WHERE stripe_checkout_id = ${second.sessionId}`;
+    await db.sql`UPDATE auction_pack_entitlements SET revoked_at = now() - interval '100 days' WHERE purchase_id = ${firstRow.id}`;
+    await db.sql`UPDATE store_purchases SET created_at = now() - interval '90 days' WHERE id = ${secondRow.id}`;
+    // The immediate refund fails: only the sweep can still pay it back.
+    const failing = vi.spyOn(realMoneyService, 'refundOwed').mockRejectedValueOnce(new Error('stripe down'));
+    dispute.status = 'won';
+    try {
+      await reconcile(first.pi, 'charge.dispute.updated');
+    } finally {
+      failing.mockRestore();
+    }
+    expect((await purchase(second.sessionId)).grant_result).toMatchObject({ redundantOf: firstRow.id, redundantAt: expect.any(String) });
+    await db.sql`UPDATE store_purchases SET reconcile_checked_at = NULL WHERE id = ${secondRow.id}`;
+    const claimed = await db.sql.begin((tx) => realMoneyRepo.claimOwedRefundsInTx(tx as never, 0, 500));
+    expect(claimed.map((row) => row.id)).toContain(secondRow.id);
+  });
+
+  it('a Buy pressed before another tab opened its checkout never expires that newer one', async () => {
+    const me = await user();
+    const pressedAt = Date.now();
+    const newer = await checkout(me, 'auction_pack_germans');
+    await expect(realMoneyService.createCheckout(me, 'auction_pack_germans', newer.quoteHash, { country: null, startedAt: pressedAt - 1_000 }))
+      .rejects.toMatchObject({ details: expect.objectContaining({ reason: 'checkout_open' }) });
+    const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM store_purchases WHERE stripe_checkout_id = ${newer.sessionId}`;
+    expect(row.status).toBe('pending');
+    // Pressed after it: replaces it as before.
+    await expect(realMoneyService.createCheckout(me, 'auction_pack_germans', newer.quoteHash, { country: null, startedAt: Date.now() })).resolves.toHaveProperty('url');
+  });
+
+  it('a pack just granted is held, never shown as on hold, while its purchase lands', async () => {
+    const me = await user();
+    const { sessionId } = await checkout(me, 'auction_pack_la-liga');
+    const session = stripe.paid(sessionId);
+    const [offers] = await Promise.all([
+      (async () => { const out = []; for (let i = 0; i < 20; i += 1) out.push(await realMoneyService.listAuctionPackOffers(me.id)); return out; })(),
+      fulfil(session),
+    ]);
+    for (const list of offers) expect(list.onHold).toEqual([]);
+    expect((await realMoneyService.listAuctionPackOffers(me.id)).held).toContain('la-liga');
   });
 
   it('a partial refund keeps the packs', async () => {

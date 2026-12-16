@@ -742,6 +742,26 @@ describe('user-session-guard.service', () => {
     liveRoomSeatMock.mockImplementation(async () => null);
   });
 
+  it('Codex re-check #3 P1: a waiting room that starts while the cleanup waits for its lock keeps the seat; entering elsewhere is refused', async () => {
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    const read = { id: 'auction-room', mode: 'friendly', status: 'waiting', host_user_id: 'room-host', joined_at: new Date(Date.now() - 10_000).toISOString() };
+    const started = { ...read, status: 'active' };
+    listOpenLobbiesForUserMock.mockResolvedValueOnce([read]).mockResolvedValueOnce([read]).mockResolvedValue([started]);
+    const { lobbiesRepo } = await import('../../src/modules/lobbies/lobbies.repo.js');
+    vi.mocked(lobbiesRepo.getById).mockResolvedValue(started as never);
+    const io = {
+      in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })),
+      to: vi.fn(() => ({ emit: vi.fn() })),
+    } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const result = await userSessionGuardService.prepareForLobbyEntry(io, 'seated-user', { keepWaitingLobbyId: 'other-room' });
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    vi.mocked(lobbiesRepo.getById).mockReset();
+    listOpenLobbiesForUserMock.mockReset();
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+  });
+
   it('re-reads once after clean connect preparation to observe a concurrent lobby join', async () => {
     getActiveMatchForUserMock.mockResolvedValue(null);
     const joinedAfterCleanupStarted = {

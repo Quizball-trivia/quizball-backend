@@ -141,8 +141,9 @@ async function syncFriendlyLobbyModeForMemberCountInternal(
 
 export async function syncFriendlyLobbyModeForMemberCount(
   lobbyId: string,
-  options?: { clearReadyOnPartyTransition?: boolean }
+  options?: { clearReadyOnPartyTransition?: boolean; lockHeld?: boolean }
 ): Promise<void> {
+  if (options?.lockHeld) return syncFriendlyLobbyModeForMemberCountInternal(lobbyId, options);
   const lockKey = `lock:lobby:${lobbyId}`;
   const lock = await acquireLock(lockKey, LOBBY_LOCK_TTL_MS);
   if (!lock.acquired || !lock.token) {

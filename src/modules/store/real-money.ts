@@ -218,6 +218,7 @@ export const realMoneyQuoteSchema = z.object({
   totalCoins: z.number().int().nonnegative(),
   packs: z.array(packSlugSchema).optional(),
   redundantOf: z.string().uuid().optional(),
+  redundantAt: z.string().optional(),
 });
 
 /** What the webhook actually granted (a cosmetic bought for coins between the quote and the payment is paid as coins). */
@@ -237,6 +238,8 @@ export interface RealMoneyGrantResult {
   packs?: string[];
   /** Bought while that purchase's packs were taken back, which then came back (a dispute won late): refunded. */
   redundantOf?: string;
+  /** When it was found redundant (ISO): its refund is retried for 60 days from then, however old the purchase. */
+  redundantAt?: string;
 }
 
 export const realMoneyGrantResultSchema = z.object({
@@ -250,6 +253,7 @@ export const realMoneyGrantResultSchema = z.object({
   nothingLeft: z.boolean().optional(),
   packs: z.array(packSlugSchema).optional(),
   redundantOf: z.string().uuid().optional(),
+  redundantAt: z.string().optional(),
 });
 
 function invalid(product: StoreProductRow, detail: string): AppError {

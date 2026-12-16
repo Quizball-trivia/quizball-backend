@@ -132,10 +132,18 @@ export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId
   const lobby = await lobbiesRepo.getById(lobbyId);
   // Ranked-AI rooms serialize on their own advisory lock; a friend room waits for its room lock.
   if (lobby && isRankedAiLobby(lobby)) return leaveLobbyNow(io, lobbyId, userId, lobby);
-  await withLobbyLeaveLock(lobbyId, async () => leaveLobbyNow(io, lobbyId, userId, await lobbiesRepo.getById(lobbyId)));
+  await withLobbyLeaveLock(lobbyId, async (locked) => {
+    const current = await lobbiesRepo.getById(lobbyId);
+    // Only a waiting room is left behind: one that started meanwhile keeps the player's seat.
+    if (current && current.status !== 'waiting') {
+      logger.info({ lobbyId, userId, status: current.status }, 'Auto-leave skipped: previous room started');
+      return;
+    }
+    await leaveLobbyNow(io, lobbyId, userId, current, locked);
+  });
 }
 
-async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string, lobby: Awaited<ReturnType<typeof lobbiesRepo.getById>>): Promise<void> {
+async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string, lobby: Awaited<ReturnType<typeof lobbiesRepo.getById>>, lockHeld = false): Promise<void> {
 
   if (lobby && isRankedAiLobby(lobby)) {
     // Ranked-AI: the HUMAN member removal + bot release + teardown ALL happen
@@ -159,7 +167,7 @@ async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string
     await transferHostIfNeeded(lobbyId, userId);
   }
 
-  await syncFriendlyLobbyModeForMemberCount(lobbyId);
+  await syncFriendlyLobbyModeForMemberCount(lobbyId, { lockHeld });
 
   await emitLobbyState(io, lobbyId);
 }

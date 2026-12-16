@@ -42,7 +42,7 @@ describe('lobby:transfer_host', () => {
     let finishBroadcast = () => undefined as void;
     emitLobbyState.mockImplementationOnce(() => new Promise<void>((resolve) => { finishBroadcast = resolve; }));
     expect(await transferLobbyHost(io, socketOf(), { toUserId: FRIEND })).toEqual({ ok: true });
-    expect(lobbiesRepo.transferHost).toHaveBeenCalledWith('lobby-1', HOST, FRIEND, expect.any(Function));
+    expect(lobbiesRepo.transferHost).toHaveBeenCalledWith('lobby-1', HOST, FRIEND, expect.any(Function), undefined);
     expect(releaseLock).toHaveBeenCalledWith('lock:lobby:lobby-1', 't');
     expect(roomEmit).not.toHaveBeenCalled();
     lobbiesRepo.getById.mockResolvedValue(lobby({ host_user_id: FRIEND }));

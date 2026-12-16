@@ -281,6 +281,30 @@ export const lobbiesRepo = {
     return lobbiesByUserId;
   },
 
+  /**
+   * Turns a waiting room active only if it is exactly as the start read it: same host and options, the same people,
+   * every one Ready. The member rows are locked first, so an Un-ready either commits before (the start is refused) or
+   * waits and lands on a room that has started.
+   */
+  async claimWaitingRoomForStart(lobbyId: string, hostUserId: string, memberIds: readonly string[], roomOptions: unknown): Promise<boolean> {
+    return sql.begin(async (tx) => {
+      const members = await tx.unsafe<{ user_id: string; is_ready: boolean }[]>(
+        `SELECT user_id, is_ready FROM lobby_members WHERE lobby_id = $1 ORDER BY user_id FOR UPDATE`,
+        [lobbyId]
+      );
+      const expected = new Set(memberIds);
+      if (members.length !== expected.size || !members.every((member) => member.is_ready && expected.has(member.user_id))) return false;
+      const [row] = await tx.unsafe<LobbyRow[]>(
+        `UPDATE lobbies SET status = 'active', updated_at = NOW()
+         WHERE id = $1 AND status = 'waiting' AND host_user_id = $2 AND COALESCE(room_options, 'null'::jsonb) = $3::text::jsonb
+         RETURNING *`,
+        [lobbyId, hostUserId, JSON.stringify(roomOptions ?? null)]
+      );
+      if (row) recordRoomLifecycle('state_observed', row, { reason: 'game_started' });
+      return row !== undefined;
+    });
+  },
+
   async setLobbyStatus(lobbyId: string, status: LobbyRow['status']): Promise<void> {
     const [row] = await sql<LobbyRow[]>`
       UPDATE lobbies
@@ -322,8 +346,9 @@ export const lobbiesRepo = {
     lobbyId: string,
     fromUserId: string,
     toUserId: string,
-    optionsFor?: (gameMode: LobbyRow['game_mode'], roomOptions: unknown) => Record<string, unknown> | undefined
-  ): Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'> {
+    optionsFor?: (gameMode: LobbyRow['game_mode'], roomOptions: unknown) => Record<string, unknown> | undefined,
+    deadlineAt?: number
+  ): Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting' | 'expired'> {
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql;
       const members = await tx<Array<{ user_id: string; away: boolean }>>`
@@ -339,6 +364,8 @@ export const lobbiesRepo = {
       `;
       if (!lobby || lobby.status !== 'waiting') return 'not_waiting';
       if (lobby.host_user_id !== fromUserId) return 'not_host';
+      // Last moment before the write: the page that asked stops waiting at its deadline.
+      if (deadlineAt !== undefined && Date.now() > deadlineAt) return 'expired';
       const nextOptions = optionsFor?.(lobby.game_mode, lobby.room_options);
       if (nextOptions) {
         await tx`
@@ -350,7 +377,7 @@ export const lobbiesRepo = {
         await tx`UPDATE lobbies SET host_user_id = ${toUserId}, updated_at = NOW() WHERE id = ${lobbyId}`;
       }
       return 'ok';
-    }) as Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting'>;
+    }) as Promise<'ok' | 'not_member' | 'away' | 'not_host' | 'not_waiting' | 'expired'>;
   },
 
   /**

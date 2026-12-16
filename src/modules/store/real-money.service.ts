@@ -562,11 +562,10 @@ export const realMoneyService = {
 
   /** The Auction packs this user holds, and each pack or bundle still worth buying with the quote checkout expects. */
   async listAuctionPackOffers(userId: string): Promise<{ held: string[]; onHold: string[]; offers: AuctionPackOffer[] }> {
-    const held = await auctionPackEntitlementsRepo.heldBy(userId);
-    if (!auctionPacksOnSale()) return { held: [...held], onHold: [], offers: [] };
+    if (!auctionPacksOnSale()) return { held: [...(await auctionPackEntitlementsRepo.heldBy(userId))], onHold: [], offers: [] };
     const products = (await storeRepo.listActiveProducts()).filter(isAuctionPackRow);
     const sale = await auctionPackSale();
-    const notForSale = await auctionPackEntitlementsRepo.notForSaleToInTx(sql, userId);
+    const { held, notForSale } = await auctionPackEntitlementsRepo.packStatesOf(userId);
     const offers: AuctionPackOffer[] = [];
     for (const product of products) {
       try {
@@ -594,10 +593,14 @@ export const realMoneyService = {
     user: CheckoutUser,
     productSlug: string,
     expectedQuoteHash: string | undefined,
-    input: PricingInput & { choice?: string | null; locale?: CheckoutLocale } = { country: null }
+    input: PricingInput & { choice?: string | null; locale?: CheckoutLocale; startedAt?: number } = { country: null }
   ): Promise<{ url: string; quote: RealMoneyQuote; quoteHash: string; sessionId: string }> {
-    // A checkout opened after this request arrived is newer than it: this one (stalled, its page gave up) never expires it.
-    const arrivedAt = Date.now();
+    // A checkout opened after this attempt began is newer than it: this one (stalled, its page gave up) never expires
+    // it. Begun = when Buy was pressed (server clock, sent by the page), else when the request got here; a stamp
+    // from the future or over two minutes old is not believed.
+    const now = Date.now();
+    const startedAt = input.startedAt;
+    const arrivedAt = startedAt !== undefined && startedAt <= now && startedAt >= now - 120_000 ? startedAt : now;
     if (!isSeason3ItemsEnabled() && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     if (!config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) throw new ExternalServiceError('Stripe is not configured');
@@ -1203,7 +1206,7 @@ export const realMoneyService = {
     for (let attempt = 0; ; attempt += 1) {
       const snapshot = await this.readReversals(paymentIntentId);
       if (snapshot.receivedCents <= 0) {
-        if (found.reversal_due_at) await sql.begin((tx) => realMoneyRepo.clearReversalDueInTx(tx, found.id));
+        if (found.reversal_due_at) await sql.begin((tx) => realMoneyRepo.clearReversalDueInTx(tx, found.id, snapshot.readAt));
         return 'ignored';
       }
       const outcome = await this.applyReversalSnapshot(event, paymentIntentId, found.id, snapshot);
@@ -1227,8 +1230,9 @@ export const realMoneyService = {
       const before = reversalStateOf(purchase.clawback);
       if (before && before.readAt >= snapshot.readAt) return 'stale';
       if (!(await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, paymentIntentId))) return 'duplicate';
-      // This read is newer than the reversal that came before the fulfilment: whatever it shows is now applied.
-      await realMoneyRepo.clearReversalDueInTx(tx, purchase.id);
+      // A read begun after the reversal that came before the fulfilment shows it: the marker is settled. An older read
+      // (e.g. the reconciler's, taken before the fulfilment) leaves it for a fresh read.
+      await realMoneyRepo.clearReversalDueInTx(tx, purchase.id, snapshot.readAt);
       const userId = purchase.user_id;
       const wallet = await storeRepo.getWalletForUpdateInTx(tx, userId);
       if (!wallet) return 'ignored';
@@ -1373,9 +1377,7 @@ export const realMoneyService = {
           );
           const overlapping = later.filter((row) => row.packs.some((slug) => restored.has(slug)));
           for (const row of overlapping) {
-            if (!row.packs.every((slug) => restored.has(slug))) continue;
-            await realMoneyRepo.saveGrantResultInTx(tx, row.id, { ...parseResult(row.grant_result), redundantOf: purchase.id } as unknown as Json);
-            redundantPurchases.push(row.id);
+            if (row.packs.every((slug) => restored.has(slug))) redundantPurchases.push(row.id);
           }
           if (overlapping.length > 0) {
             state.paidTwiceWith = [...new Set([...(state.paidTwiceWith ?? []), ...overlapping.map((row) => row.id)])];
@@ -1406,6 +1408,11 @@ export const realMoneyService = {
     });
     if (packsMovedFor) announceAuctionPacksChanged(packsMovedFor);
     for (const id of redundantPurchases) {
+      const marked = await realMoneyRepo.markRedundantPackPurchase(id, purchaseId).catch((error: unknown) => {
+        logger.error({ err: error, purchaseId: id, restoredBy: purchaseId }, 'Redundant Auction pack purchase not marked; flagged on the restoring purchase (paidTwiceWith)');
+        return false;
+      });
+      if (!marked) continue;
       await this.refundOwed(id).catch((error: unknown) => logger.warn({ err: error, purchaseId: id }, 'Redundant Auction pack purchase refund retried later'));
     }
     return outcome;

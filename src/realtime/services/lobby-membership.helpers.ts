@@ -14,7 +14,7 @@ const LEAVE_LOCK_RETRY_MS = 50;
  * lock, so it lands wholly before or after a start, a hand-over or a settings change. Still held after the wait (a
  * stuck holder): the leave goes ahead unlocked (logged) rather than stranding the player.
  */
-export async function withLobbyLeaveLock<T>(lobbyId: string, work: () => Promise<T>): Promise<T> {
+export async function withLobbyLeaveLock<T>(lobbyId: string, work: (locked: boolean) => Promise<T>): Promise<T> {
   const key = `lock:lobby:${lobbyId}`;
   const deadline = Date.now() + LEAVE_LOCK_WAIT_MS;
   // Redis unreachable: the leave still happens (as before this lock existed).
@@ -29,12 +29,12 @@ export async function withLobbyLeaveLock<T>(lobbyId: string, work: () => Promise
   }
   if (!lock?.acquired || !lock.token) {
     if (lock) logger.warn({ lobbyId }, 'Leave went ahead without the room lock (still held after the wait)');
-    return work();
+    return work(false);
   }
   const token = lock.token;
   const heartbeat = startLockHeartbeat(key, token, LEAVE_LOCK_TTL_MS);
   try {
-    return await work();
+    return await work(true);
   } finally {
     heartbeat.stop();
     await releaseLock(key, token).catch(() => undefined);

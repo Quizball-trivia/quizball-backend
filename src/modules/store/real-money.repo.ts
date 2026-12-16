@@ -204,7 +204,7 @@ export const realMoneyRepo = {
        WHERE id IN (
          SELECT id FROM store_purchases
          WHERE (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}' OR tier_check->>'outcome' = 'refunded')
-           AND created_at > now() - interval '60 days'
+           AND (created_at > now() - interval '60 days' OR (grant_result->>'redundantAt')::timestamptz > now() - interval '60 days')
            AND (reconcile_checked_at IS NULL OR reconcile_checked_at < now() - make_interval(secs => $1::double precision / 1000))
          ORDER BY created_at
          LIMIT $2
@@ -216,12 +216,18 @@ export const realMoneyRepo = {
   },
 
   /** A reversal reached this purchase before its fulfilment: applied after it (or by the reconciler). */
+  /** Moved to the latest reversal seen: only a Stripe read that started after it may clear it. */
   async markReversalDue(purchaseId: string): Promise<void> {
-    await sql`UPDATE store_purchases SET reversal_due_at = now() WHERE id = ${purchaseId} AND reversal_due_at IS NULL`;
+    await sql`UPDATE store_purchases SET reversal_due_at = now() WHERE id = ${purchaseId}`;
   },
 
-  async clearReversalDueInTx(tx: TransactionSql, purchaseId: string): Promise<void> {
-    await tx.unsafe(`UPDATE store_purchases SET reversal_due_at = NULL WHERE id = $1 AND reversal_due_at IS NOT NULL`, [purchaseId]);
+  /** Cleared only by a snapshot whose Stripe read began after the marker (readAt: database clock, microseconds). */
+  async clearReversalDueInTx(tx: TransactionSql, purchaseId: string, readAtMicros: number): Promise<void> {
+    await tx.unsafe(
+      `UPDATE store_purchases SET reversal_due_at = NULL
+       WHERE id = $1 AND reversal_due_at IS NOT NULL AND (extract(epoch FROM reversal_due_at) * 1000000)::bigint <= $2::bigint`,
+      [purchaseId, String(readAtMicros)]
+    );
   },
 
   async reversalDueForCheckout(checkoutId: string): Promise<{ id: string; stripe_payment_intent: string | null } | null> {
@@ -250,6 +256,29 @@ export const realMoneyRepo = {
 
   async setWithdrawalWaiverInTx(tx: TransactionSql, purchaseId: string): Promise<void> {
     await tx.unsafe(`UPDATE store_purchases SET withdrawal_waiver_at = now() WHERE id = $1 AND withdrawal_waiver_at IS NULL`, [purchaseId]);
+  },
+
+  /**
+   * A later purchase made redundant by a restore: marked only if it is still a completed, unflagged purchase whose
+   * every live pack the restoring purchase now holds again. Its own transaction (never inside the restore's, which
+   * holds the wallet: locking another purchase there could deadlock with that purchase's own reversal).
+   */
+  async markRedundantPackPurchase(purchaseId: string, restoredBy: string): Promise<boolean> {
+    const rows = await sql.unsafe<{ id: string }[]>(
+      `UPDATE store_purchases p
+       SET grant_result = p.grant_result || jsonb_build_object('redundantOf', $2::text, 'redundantAt', now()::text)
+       WHERE p.id = $1 AND p.status = 'completed'
+         AND NOT (p.grant_result ? 'redundantOf') AND NOT (p.grant_result @> '{"nothingLeft":true}')
+         AND EXISTS (SELECT 1 FROM auction_pack_entitlements e WHERE e.purchase_id = p.id AND e.revoked_at IS NULL)
+         AND NOT EXISTS (
+           SELECT 1 FROM auction_pack_entitlements e
+           WHERE e.purchase_id = p.id AND e.revoked_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM auction_pack_entitlements r WHERE r.purchase_id = $2 AND r.pack_slug = e.pack_slug AND r.revoked_at IS NULL)
+         )
+       RETURNING p.id`,
+      [purchaseId, restoredBy]
+    );
+    return rows.length > 0;
   },
 
   async saveGrantResultInTx(tx: TransactionSql, purchaseId: string, result: Json): Promise<void> {

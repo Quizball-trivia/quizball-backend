@@ -123,6 +123,18 @@ export const auctionPackEntitlementsRepo = {
     return new Set(rows.map((row) => row.pack_slug));
   },
 
+  /** Held and not-for-sale packs from one statement (one snapshot): a grant landing between two reads can't skew them. */
+  async packStatesOf(userId: string): Promise<{ held: Set<string>; notForSale: Set<string> }> {
+    const rows = await sql.unsafe<{ pack_slug: string; held: boolean }[]>(
+      `SELECT e.pack_slug, bool_or(e.revoked_at IS NULL) AS held FROM auction_pack_entitlements e
+       LEFT JOIN store_purchases p ON p.id = e.purchase_id
+       WHERE e.user_id = $1 AND (e.revoked_at IS NULL OR (p.clawback ->> 'provisional') = 'true')
+       GROUP BY e.pack_slug`,
+      [userId]
+    );
+    return { held: new Set(rows.filter((row) => row.held).map((row) => row.pack_slug)), notForSale: new Set(rows.map((row) => row.pack_slug)) };
+  },
+
   /** One row per pack for this purchase; repeating a grant changes nothing. */
   async grantInTx(tx: TransactionSql, userId: string, purchaseId: string, packs: readonly string[]): Promise<void> {
     if (packs.length === 0) return;

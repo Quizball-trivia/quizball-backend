@@ -816,6 +816,13 @@ async function removeUserFromLobby(
 }
 
 async function removeFriendlyMember(io: QuizballServer, lobby: LobbyWithJoinedAt, userId: string, reason: string): Promise<boolean> {
+  // The cleanup decided on the room as it read it; a start (or any status change) since then keeps the player seated,
+  // and the caller's re-check then refuses the conflicting entry.
+  const current = await lobbiesRepo.getById(lobby.id);
+  if (current && current.status !== lobby.status) {
+    logger.info({ lobbyId: lobby.id, userId, reason, read: lobby.status, now: current.status }, 'Session guard kept member: room changed state before removal');
+    return false;
+  }
   const removed = await lobbiesRepo.removeMember(lobby.id, userId, `session_guard:${reason}`);
   await removeUserFromLobbySockets(io, lobby.id, userId);
 

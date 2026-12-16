@@ -117,6 +117,50 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await lobbiesRepo.transferHost(late.lobbyId, late.host, late.friend)).toBe('not_member');
   });
 
+  it('a hand-over whose page stopped waiting is refused at the write, even after the reads passed', async () => {
+    const { lobbyId, host, friend } = await room();
+    expect(await lobbiesRepo.transferHost(lobbyId, host, friend, undefined, Date.now() - 1)).toBe('expired');
+    expect(await hostOf(lobbyId)).toBe(host);
+    expect(await lobbiesRepo.transferHost(lobbyId, host, friend, undefined, Date.now() + 5_000)).toBe('ok');
+  });
+
+  it('the host leaves: a connected member hosts before one inside a disconnect grace', async () => {
+    const { lobbyId, host, friend } = await room();
+    const later = await user();
+    await db.sql`INSERT INTO lobby_members (lobby_id, user_id, joined_at) VALUES (${lobbyId}, ${later}, now() + interval '1 minute')`;
+    await db.sql`UPDATE lobby_members SET waiting_disconnect_token = ${randomUUID()}, waiting_disconnect_expires_at = now() + interval '30 seconds' WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+    await db.sql`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${host}`;
+    expect(await lobbiesRepo.electHostIfAbsent(lobbyId)).toBe(later);
+  });
+
+  it('a start claims the room only as it read it: same host, options, people, all Ready', async () => {
+    const { lobbyId, host, friend, other } = await room();
+    await db.sql`UPDATE lobbies SET room_options = ${db.sql.json({ pack: 'georgians' })} WHERE id = ${lobbyId}`;
+    const status = async () => (await db.sql<Array<{ status: string }>>`SELECT status FROM lobbies WHERE id = ${lobbyId}`)[0].status;
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'turks' })).toBe(false);
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, friend, [host, friend], { pack: 'georgians' })).toBe(false);
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend, other], { pack: 'georgians' })).toBe(false);
+    await db.sql`UPDATE lobby_members SET is_ready = false WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(false);
+    expect(await status()).toBe('waiting');
+    await db.sql`UPDATE lobby_members SET is_ready = true WHERE lobby_id = ${lobbyId} AND user_id = ${friend}`;
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(true);
+    expect(await status()).toBe('active');
+    expect(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], { pack: 'georgians' })).toBe(false);
+  });
+
+  it('an Un-ready racing the start claim: either it lands first and the start is refused, or after on a started room', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const { lobbyId, host, friend } = await room();
+      const [claimed] = await Promise.all([
+        lobbiesRepo.claimWaitingRoomForStart(lobbyId, host, [host, friend], null),
+        lobbiesRepo.updateMemberReady(lobbyId, friend, false),
+      ]);
+      const [row] = await db.sql<Array<{ status: string }>>`SELECT status FROM lobbies WHERE id = ${lobbyId}`;
+      expect(row.status).toBe(claimed ? 'active' : 'waiting');
+    }
+  });
+
   it('two hand-overs at once: exactly one wins', async () => {
     const { lobbyId, host, friend } = await room();
     const third = await user();

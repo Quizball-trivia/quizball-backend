@@ -19,7 +19,7 @@ const { reconcileNative } = await import('../../src/modules/store/native-notific
 const { accountId, playReference, bundle } = await import('../../src/modules/store/native-receipts.js');
 const { nativeQuote, deliverNativeIntent } = await import('../../src/modules/store/real-money.service.js');
 const { rankedAdmission } = await import('../../src/modules/store/ranked-entry.js');
-const { membership } = await import('../../src/modules/store/premium.js');
+const { membership, lockPremiumCheckout } = await import('../../src/modules/store/premium.js');
 
 const flags = {
   NATIVE_IAP_ENABLED: true,
@@ -87,6 +87,28 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
     (user_id,sandbox,platform,sku,slug,reference) VALUES
     (${owner},true,${event.platform},'monthly','premium_month',${event.reference}) RETURNING id`
     )[0].id;
+  it('reserves a pending plan across Stripe and native checkouts, allowing retry and expiry', async () => {
+    const plan = { platform: 'ios', sku: 'monthly' };
+    const reserve = (item?: typeof plan) => sql.begin((tx) => lockPremiumCheckout(tx, owner, item));
+    const id = await sql.begin(async (tx) => {
+      expect(await lockPremiumCheckout(tx, owner, plan)).toBeUndefined();
+      const [row] = await tx.unsafe(`INSERT INTO native_store_intents
+        (user_id,sandbox,platform,sku,slug) VALUES ($1,true,'ios','monthly','premium_month') RETURNING id`, [owner]);
+      return row.id;
+    });
+    await expect(reserve()).rejects.toThrow('Existing subscription');
+    await expect(reserve({ ...plan, platform: 'android' })).rejects.toThrow('Existing subscription');
+    expect(await reserve(plan)).toBe(id);
+    await sql`UPDATE native_store_intents SET created_at=now()-interval '16 minutes' WHERE id=${id}`;
+    expect(await reserve()).toBeUndefined();
+    await sql`INSERT INTO premium_test_subscriptions(user_id,plan) VALUES (${owner},'month')`;
+    try {
+      await expect(reserve(plan)).rejects.toThrow('Existing subscription');
+    } finally {
+      await sql`DELETE FROM premium_test_subscriptions WHERE user_id=${owner}`;
+    }
+  });
+
   const googleSub = (intent: string, state = 'ACTIVE') => ({
     subscriptionState: 'SUBSCRIPTION_STATE_' + state,
     testPurchase: {},

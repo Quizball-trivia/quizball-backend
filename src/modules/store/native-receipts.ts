@@ -146,8 +146,10 @@ export function googleReceipt(
         .array(
           z.object({
             productId: text,
-            quantity: z.number().optional(),
-            refundableQuantity: z.number().optional(),
+            productOfferDetails: z.object({
+              quantity: z.number().int().optional(),
+              refundableQuantity: z.number().int().nonnegative().optional(),
+            }).optional(),
           }),
         )
         .length(1),
@@ -156,12 +158,12 @@ export function googleReceipt(
     })
     .parse(data);
   const item = value.productLineItem[0];
-  const revoked = value.purchaseStateContext.purchaseState === 'CANCELLED' || item.refundableQuantity === 0;
+  const revoked = value.purchaseStateContext.purchaseState === 'CANCELLED' || item.productOfferDetails?.refundableQuantity === 0;
   check(
     value.obfuscatedExternalAccountId === accountId(owner) &&
       !!value.testPurchaseContext === test &&
       item.productId === sku &&
-      (item.quantity ?? 1) === 1 &&
+      (item.productOfferDetails?.quantity ?? 1) === 1 &&
       (refresh || !revoked),
   );
   return { reference, intent: value.obfuscatedExternalProfileId, revoked };

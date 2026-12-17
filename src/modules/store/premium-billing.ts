@@ -9,7 +9,7 @@ import { sql } from '../../db/index.js';
 import { authMiddleware } from '../../http/middleware/auth.js';
 import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
-import { membership, plans, premiumRecordsEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
+import { lockPremiumCheckout, membership, plans, premiumRecordsEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
 import { stripe } from './stripe.js';
 
 type Account = {
@@ -112,14 +112,18 @@ export async function startPremium(id: string, plan: Plan) {
     await syncPremium(id);
   }
   // The unique account and Stripe idempotency key protect concurrent clicks and retries after a lost response.
-  const [row] = await sql<Account[]>`INSERT INTO ${sql(subscriptionTable())} AS p(user_id,plan)
-    VALUES(${id},${plan}) ON CONFLICT(user_id) DO UPDATE SET
+  const row = await sql.begin(async (tx) => {
+    if (config.NATIVE_IAP_ENABLED) await lockPremiumCheckout(tx, id);
+    const [reserved] = await tx.unsafe<Account[]>(`INSERT INTO ${subscriptionTable()} AS p(user_id,plan)
+    VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET
       attempt=CASE WHEN p.state='pending' THEN p.attempt ELSE gen_random_uuid() END,
       plan=excluded.plan,state='pending',checkout_id=NULL,subscription_id=NULL,paid_until=NULL,
       cancel_at_end=false,checked_at=now(),revision=p.revision+1
     WHERE p.state IN ('canceled','expired','incomplete_expired')
       OR (p.state='pending' AND p.plan=excluded.plan AND p.checkout_id IS NULL)
-    RETURNING *`;
+    RETURNING *`, [id, plan]);
+    return reserved;
+  });
   if (!row) throw new ConflictError('An existing subscription or checkout needs attention.');
   return openSession(client, origin, row);
 }

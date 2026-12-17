@@ -1,3 +1,4 @@
+import { ConflictError } from '../../core/errors.js';
 import { stripeMode, checkoutConfigured } from './stripe-mode.js';
 import { config } from '../../core/config.js';
 import { sql, type TransactionSql } from '../../db/index.js';
@@ -32,6 +33,28 @@ export function premiumSalesOn() {
   }
   if (config.NODE_ENV === 'staging' && config.PREMIUM_TEST_RETURN_ORIGIN !== 'https://staging.quizball.io') return false;
   return config.REAL_MONEY_ENABLED && checkoutConfigured();
+}
+
+// Serialize the short reservation transaction only. No provider calls under lock.
+// A cancelled native sheet leaves no receipt. Allow the same checkout to resume,
+// and release its reservation for another platform after fifteen minutes.
+export async function lockPremiumCheckout(tx: TransactionSql, userId: string, native?: { platform: string; sku: string }) {
+  await tx.unsafe("SELECT pg_advisory_xact_lock(hashtextextended('premium:' || $1, 0))", [userId]);
+  const [intent] = await tx.unsafe<{ id: string; platform: string; sku: string; paid: boolean }[]>(`
+    SELECT id, platform, sku, reference IS NOT NULL AS paid FROM native_store_intents
+    WHERE user_id=$1 AND sandbox=$2 AND product_id IS NULL
+      AND ((reference IS NOT NULL AND paid_until>now())
+        OR (reference IS NULL AND created_at>now()-interval '15 minutes'))
+    ORDER BY (reference IS NOT NULL) DESC, created_at DESC LIMIT 1`, [userId, config.NODE_ENV !== 'prod']);
+  if (intent && (intent.paid || intent.platform !== native?.platform || intent.sku !== native?.sku)) {
+    throw new ConflictError('Existing subscription or checkout');
+  }
+  if (native) {
+    const [stripe] = await tx.unsafe(`SELECT 1 FROM ${subscriptionTable()}
+      WHERE user_id=$1 AND state NOT IN ('canceled','expired','incomplete_expired')`, [userId]);
+    if (stripe) throw new ConflictError('Existing subscription or checkout');
+  }
+  return intent?.id;
 }
 
 export type Membership = {

@@ -17,7 +17,7 @@ const apple = {
 const account = { obfuscatedExternalAccountId: accountId(buyer), obfuscatedExternalProfileId: intent };
 const google = {
   ...account,
-  productLineItem: [{ productId: item, quantity: 1 }],
+  productLineItem: [{ productId: item, productOfferDetails: { quantity: 1 } }],
   purchaseStateContext: { purchaseState: 'PURCHASED' },
   testPurchaseContext: {},
 };
@@ -50,9 +50,9 @@ describe('store transaction validation', () => {
   });
   it.each([
     { purchaseStateContext: { purchaseState: 'PENDING' } },
-    { productLineItem: [{ productId: item, refundableQuantity: 0 }] },
+    { productLineItem: [{ productId: item, productOfferDetails: { refundableQuantity: 0 } }] },
     { productLineItem: [{ productId: 'other' }] },
-    { productLineItem: [{ productId: item, quantity: 2 }] },
+    { productLineItem: [{ productId: item, productOfferDetails: { quantity: 2 } }] },
   ])('refuses invalid Google orders %o', (patch) => {
     expect(() => googleReceipt({ ...google, ...patch }, buyer, item, false, true, 'sample')).toThrow();
   });

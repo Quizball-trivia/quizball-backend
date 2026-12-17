@@ -1505,14 +1505,20 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     return result;
 }
 
-export async function nativeQuote(tx: TransactionSql, userId: string, slug: string, choice: string | null) {
+export async function nativePackSale(slug: string) {
+  const listed = await storeRepo.getProductBySlug(slug, true);
+  return listed && isAuctionPackRow(listed) && auctionPacksOnSale() ? auctionPackSale() : undefined;
+}
+
+export async function nativeQuote(tx: TransactionSql, userId: string, slug: string, choice: string | null, sale?: AuctionPackSale) {
   const product = await storeRepo.getProductBySlugInTx(tx, slug);
   if (!product?.is_active || (isAuctionPackRow(product) ? !auctionPacksOnSale() : !isSeason3ItemsEnabled() || !isSeason3CashOffer(product))) {
     throw new NotFoundError('Store product not found');
   }
   const key = claimKeyOf(product);
   if (key && await realMoneyRepo.getChestClaimInTx(tx, userId, key)) throw alreadyClaimed(product);
-  const quote = await quoteInTx(tx, userId, product, 'standard', choice);
+  if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Pack unavailable');
+  const quote = await quoteInTx(tx, userId, product, 'standard', choice, sale);
   if (quote.kind === 'freeze_pack') {
     const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
     if (!room) throw new ConflictError('Freezes full');
@@ -1537,6 +1543,11 @@ export async function deliverNativeIntent(tx: TransactionSql, intentId: string, 
   await tx.unsafe("UPDATE store_purchases SET status='completed',fulfilled_at=now() WHERE id=$1", [purchase.id]);
   await tx.unsafe('UPDATE native_store_intents SET purchase_id=$2 WHERE id=$1',[intentId,purchase.id]);
   const grant = await deliverPaidQuote(tx,purchase,null);
-  if (grant.nothingLeft || grant.duplicateOf) throw new ConflictError('This purchase needs store support');
-  return purchase.id;
+  // Keep the binding and the grant_result for support even if ownership changed
+  // while the payment sheet was open. A rollback would orphan the real charge.
+  if (grant.nothingLeft || grant.duplicateOf) {
+    logger.error({ purchaseId: purchase.id, intentId }, 'Native purchase needs a provider refund');
+    return { needsRefund: true } as const;
+  }
+  return { purchaseId: purchase.id, packsChanged: Boolean(grant.packs?.length) } as const;
 }

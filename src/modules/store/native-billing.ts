@@ -7,8 +7,9 @@ import { authMiddleware } from '../../http/middleware/auth.js';
 import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
 import { nativeNotifications } from './native-notifications.js';
-import { membership } from './premium.js';
-import { deliverNativeIntent, nativeQuote } from './real-money.service.js';
+import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
+import { lockPremiumCheckout, membership } from './premium.js';
+import { deliverNativeIntent, nativePackSale, nativeQuote } from './real-money.service.js';
 import {
   accountId,
   platformSchema,
@@ -56,13 +57,14 @@ nativeBilling.post('/prepare', validate({ body: start }), async (req, res) => {
   const userId = req.user!.id;
   const item = products(platform).find((p) => p.slug === slug);
   if (!item || !salesEnabled(slug)) throw new NotFoundError();
+  const sale = subscription(slug) ? undefined : await nativePackSale(slug);
   const id = await sql.begin(async (tx) => {
     const plan = subscription(slug);
     if (plan) {
-      const current = await membership(userId, tx);
-      if (current?.active || current?.state === 'pending') throw new ConflictError('Existing subscription');
+      const existing = await lockPremiumCheckout(tx, userId, { platform, sku: item.sku });
+      if (existing) return existing;
     }
-    const purchase = plan ? null : await nativeQuote(tx, userId, slug, choice ?? null);
+    const purchase = plan ? null : await nativeQuote(tx, userId, slug, choice ?? null, sale);
     if (purchase && purchase.hash !== quoteHash) throw new ConflictError('Offer changed');
     const [intent] = await tx.unsafe<{ id: string }[]>(
       `
@@ -105,15 +107,23 @@ nativeBilling.post('/verify', validate({ body: verify }), async (req, res) => {
       subscription(intent.slug) !== !!receipt.until
     )
       throw new ConflictError('Purchase account mismatch');
-    if (intent.purchase_id) return { purchaseId: intent.purchase_id, replayed: true };
+    if (intent.purchase_id) {
+      const [granted] = await tx.unsafe(`SELECT 1 FROM store_purchases WHERE id=$1 AND user_id=$2
+        AND status='completed' AND grant_result IS NOT NULL AND NOT
+          (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}')`,
+        [intent.purchase_id, userId]);
+      if (!granted) throw new ConflictError('This purchase needs store support');
+      return { purchaseId: intent.purchase_id, replayed: true };
+    }
     await tx.unsafe(
       `UPDATE native_store_intents SET reference=$2,paid_until=$3,renewing=$4,checked_at=$5
       WHERE id=$1 AND (checked_at IS NULL OR checked_at <= $5)`,
       [receipt.intent, receipt.reference, receipt.until ?? null, receipt.renewing ?? null, requestedAt],
     );
     if (receipt.until) return { premium: await membership(userId, tx) };
-    const purchaseId = await deliverNativeIntent(tx, receipt.intent, userId);
-    return { purchaseId, replayed: false };
+    return { ...(await deliverNativeIntent(tx, receipt.intent, userId)), replayed: false };
   });
+  if ('needsRefund' in result) throw new ConflictError('This purchase needs store support');
+  if ('packsChanged' in result && result.packsChanged) announceAuctionPacksChanged(userId);
   res.json({ ...result, intentId: receipt.intent });
 });

@@ -6,6 +6,7 @@ import { sql } from '../../db/index.js';
 import { authMiddleware } from '../../http/middleware/auth.js';
 import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
+import { nativeNotifications } from './native-notifications.js';
 import { membership } from './premium.js';
 import { deliverNativeIntent, nativeQuote } from './real-money.service.js';
 import {
@@ -34,6 +35,7 @@ const verify = z
   .strict();
 
 export const nativeBilling = Router();
+nativeBilling.use('/notifications', nativeNotifications);
 nativeBilling.use(authMiddleware, (req, _res, next) => {
   assertCapability(req.user!, 'wallet');
   next();
@@ -84,7 +86,9 @@ nativeBilling.post('/prepare', validate({ body: start }), async (req, res) => {
 nativeBilling.post('/verify', validate({ body: verify }), async (req, res) => {
   const { platform, sku, proof } = req.validated.body as z.infer<typeof verify>;
   const userId = req.user!.id;
-  const requestedAt = new Date();
+  const [{ requestedAt }] = await sql<
+    { requestedAt: string }[]
+  >`SELECT clock_timestamp()::text AS "requestedAt"`;
   const receipt = await verifyReceipt(platform, proof, userId, sku);
   const result = await sql.begin(async (tx) => {
     const [intent] = await tx.unsafe<
@@ -111,5 +115,5 @@ nativeBilling.post('/verify', validate({ body: verify }), async (req, res) => {
     const purchaseId = await deliverNativeIntent(tx, receipt.intent, userId);
     return { purchaseId, replayed: false };
   });
-  res.json(result);
+  res.json({ ...result, intentId: receipt.intent });
 });

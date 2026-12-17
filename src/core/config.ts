@@ -690,6 +690,11 @@ const configSchema = z.object({
   // No native sales until the provider credentials and an explicit SKU map are present.
   NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   NATIVE_IAP_PRODUCTS: z.string().optional(),
+  APP_STORE_ROOT_CERTS_BASE64: z.string().optional(),
+  APP_STORE_APP_ID: z.coerce.number().int().positive().optional(),
+  GOOGLE_PLAY_PUSH_AUDIENCE: z.string().optional(),
+  GOOGLE_PLAY_PUSH_EMAIL: z.string().optional(),
+  GOOGLE_PLAY_PUSH_SUBSCRIPTION: z.string().optional(),
   APP_STORE_ISSUER_ID: z.string().optional(),
   APP_STORE_KEY_ID: z.string().optional(),
   APP_STORE_PRIVATE_KEY: z.string().optional(),

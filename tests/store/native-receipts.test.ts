@@ -76,3 +76,14 @@ describe('store transaction validation', () => {
     expect(resolve('ON_HOLD').until?.getTime()).toEqual(0);
   });
 });
+
+describe('server-only refund verification', () => {
+  it('reads revocation without granting a cancelled order on a device replay', () => {
+    const cancelled = { ...google, purchaseStateContext: { purchaseState: 'CANCELLED' } };
+    expect(() => googleReceipt(cancelled, buyer, item, false, true, 'proof')).toThrow();
+    expect(googleReceipt(cancelled, buyer, item, false, true, 'proof', true).revoked).toBe(true);
+    expect(() => googleReceipt(cancelled, 'other-buyer', item, false, true, 'proof', true)).toThrow();
+    expect(appleReceipt({ ...apple, revocationDate: 1 }, item, false, true, true).revoked).toBe(true);
+    expect(() => appleReceipt({ ...apple, revocationDate: 1 }, 'other', false, true, true)).toThrow();
+  });
+});

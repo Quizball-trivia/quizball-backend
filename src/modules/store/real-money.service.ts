@@ -1132,7 +1132,7 @@ export const realMoneyService = {
 
   async applyReversalSnapshot(
     event: { id: string; type: string },
-    paymentIntentId: string,
+    paymentIntentId: string | null,
     purchaseId: string,
     snapshot: ReversalSnapshot
   ): Promise<'applied' | 'unchanged' | 'ignored' | 'stale' | 'duplicate'> {
@@ -1143,7 +1143,7 @@ export const realMoneyService = {
       if (!purchase || purchase.grant_result == null || (purchase.status !== 'completed' && purchase.status !== 'refunded')) return 'ignored';
       const before = reversalStateOf(purchase.clawback);
       if (before && before.readAt >= snapshot.readAt) return 'stale';
-      if (!(await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, paymentIntentId))) return 'duplicate';
+      if (!(await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, paymentIntentId ?? purchaseId))) return 'duplicate';
       // A read begun after the reversal that came before the fulfilment shows it: the marker is settled. An older read
       // (e.g. the reconciler's, taken before the fulfilment) leaves it for a fresh read.
       await realMoneyRepo.clearReversalDueInTx(tx, purchase.id, snapshot.readAt);

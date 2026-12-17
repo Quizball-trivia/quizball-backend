@@ -66,6 +66,7 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
   beforeAll(async () => {
     await db.sql`INSERT INTO reward_activation (activated_at, heartbeat_at) VALUES ('2026-01-01T00:00:00Z', now()) ON CONFLICT (id) DO UPDATE SET activated_at = EXCLUDED.activated_at, heartbeat_at = now()`;
     for (const [type, settings] of [
+      ['moneyDrop', { categoryIds: [], challengeType: 'moneyDrop', questionCount: 2, startingMoney: 1000, secondsPerQuestion: 30 }],
       ['trueFalse', { categoryIds: [], challengeType: 'trueFalse', questionCount: 3, secondsPerQuestion: 15 }],
       ['statSniper', { categoryIds: [], challengeType: 'statSniper', questionCount: 2, secondsPerQuestion: 30 }],
       ['cardDetective', { challengeType: 'cardDetective', cardCount: 1 }],
@@ -159,6 +160,26 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
     const wrongIndex = await dailyChallengeAttempts.act(member(u), start.attempt.id, { index: 2, version: retry.attempt.version, action: { type: 'answer', value: true } });
     expect(wrongIndex.stale).toBe(true);
     await expect(dailyChallengeAttempts.act(member(u), start.attempt.id, { index: 0, version: 0, action: { type: 'nope' } })).resolves.toMatchObject({ stale: true });
+  });
+
+  it('returns completed on the first resume when the expired Money Drop question ends the run', async () => {
+    const player = member(await newUser());
+    vi.mocked(dailyChallengesService.getChallengeSession).mockResolvedValueOnce({
+      challengeType: 'moneyDrop', title: 'Money Drop', description: 'Invented', questionCount: 2,
+      secondsPerQuestion: 30, startingMoney: 1000,
+      questions: ['A', 'B'].map(prompt => ({ id: randomUUID(), category: 'Invented', difficulty: 'easy',
+        prompt, options: ['North', 'West', 'East', 'South'], correctAnswerIndex: 0 })),
+    } as never);
+    const { attempt } = await dailyChallengeAttempts.start(player, 'moneyDrop', 'en') as { attempt: { id: string } };
+    await dailyChallengeAttempts.open(player, attempt.id, 0);
+    await db.sql`UPDATE daily_challenge_attempts SET item_deadline = now() - interval '1 minute' WHERE id = ${attempt.id}`;
+    for (let i = 0; i < 2; i++) {
+      await expect(dailyChallengeAttempts.start(player, 'moneyDrop', 'en')).rejects.toMatchObject({
+        code: 'DAILY_CHALLENGE_ALREADY_COMPLETED',
+      });
+    }
+    expect((await dailyChallengeAttempts.get(player, attempt.id)).attempt).toMatchObject({ state: 'finished', score: 0 });
+    expect(await coinsOf(player.userId)).toBe(0);
   });
 
   it('server time: a step after the deadline (+ grace) is a timeout; another player cannot touch the attempt', async () => {

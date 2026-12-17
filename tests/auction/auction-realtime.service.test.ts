@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import '../setup.js';
 
+// This suite exercises legacy clue auctions with an isolated content store.
+// Keep it independent of the local API's Auction 2 rollout.
+vi.mock('../../src/core/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/core/config.js')>();
+  return { ...actual, config: { ...actual.config, AUCTION_V2_ENABLED: false, SEASON3_TICKETS_OFF: true } };
+});
+
 const auctionContentServiceMock = vi.hoisted(() => ({
   assertPublishedAuctionContentAvailable: vi.fn(),  resolveContentLocale: vi.fn(async (locale: string) => locale),
   getRandomPublishedAuctionCard: vi.fn(),

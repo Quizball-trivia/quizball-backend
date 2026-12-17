@@ -36,7 +36,7 @@ const { config } = await import('../../src/core/config.js');
 const { chargeEntry, refundEntry, rankedAdmission, recoverDirectAuctionEntries, saveRankedAuction, TicketShortage } =
   await import('../../src/modules/store/ranked-entry.js');
 const { storeService } = await import('../../src/modules/store/store.service.js');
-const { premiumEnabled } = await import('../../src/modules/store/premium.js');
+const { membership, premiumEnabled } = await import('../../src/modules/store/premium.js');
 const { premiumRouter } = await import('../../src/modules/store/premium-billing.js');
 const app = express().use(express.json()).use('/premium', premiumRouter);
 app.use(((err, _req, res, _next) => res.sendStatus(err.statusCode || 500)) as express.ErrorRequestHandler);
@@ -48,6 +48,7 @@ const flags = {
   SEASON3_PLAY_ENABLED: true,
   SEASON3_TICKETS_OFF: false,
   PREMIUM_TEST_ENABLED: true,
+  NATIVE_IAP_ENABLED: true,
   SEASON3_ITEMS_ENABLED: true,
   SEASON3_ROAD_ENABLED: true,
   SEASON3_REWARDS_ENABLED: true,
@@ -78,6 +79,26 @@ describe.skipIf(!url)('Paid and free ranked seats in PostgreSQL', () => {
     Object.assign(config, prior);
     await sql`delete from users where id in (${a},${b})`;
     await sql.end();
+  });
+  it.each(['ios', 'android'])('recognizes only verified, unexpired %s Premium for the current environment', async (platform) => {
+    const [intent] = await sql`insert into native_store_intents
+      (user_id,sandbox,platform,sku,slug,paid_until,renewing)
+      values (${b},true,${platform},'fixture.year','premium_year',now()+interval '1 day',false) returning id`;
+    try {
+      expect((await rankedAdmission(b)).allowed).toBe(false);
+      await sql`update native_store_intents set reference=${randomUUID()} where id=${intent.id}`;
+      expect(await membership(b)).toMatchObject({ provider: platform, plan: 'year', active: true, cancelAtEnd: true });
+      expect(await rankedAdmission(b)).toEqual({ allowed: true, priority: true });
+      await sql.begin(tx => chargeEntry(tx, 'auction', randomUUID(), [b]));
+      expect(await balance(b)).toBe(0);
+      await sql`update native_store_intents set sandbox=false where id=${intent.id}`;
+      expect((await rankedAdmission(b)).allowed).toBe(false);
+      await sql`update native_store_intents set sandbox=true, paid_until=now()-interval '1 second' where id=${intent.id}`;
+      expect((await membership(b))?.active).not.toBe(true);
+      await expect(sql.begin(tx => chargeEntry(tx, 'auction', randomUUID(), [b]))).rejects.toBeInstanceOf(TicketShortage);
+    } finally {
+      await sql`delete from native_store_intents where id=${intent.id}`;
+    }
   });
   it('sends staging Checkout back to staging and keeps cancellation available with sales off', async () => {
     Object.assign(config, { NODE_ENV: 'staging', PREMIUM_TEST_RETURN_ORIGIN: 'https://staging.quizball.io' });

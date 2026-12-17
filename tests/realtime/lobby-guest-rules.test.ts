@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { config } from '../../src/core/config.js';
 import { normalizedModeForMemberCount, validateGuestLobby } from '../../src/realtime/services/lobby-guest-rules.js';
 
 const m = (id: string, guest = false) => ({ user_id: id, is_guest: guest });
@@ -15,7 +16,14 @@ describe('lobby guest rules', () => {
   it('caps guests at three and enforces the mode capacity for the resulting room', () => {
     expect(validateGuestLobby([m('g1', true), m('g2', true), m('g3', true)], 'auction')).toBeNull();
     // A full room is reported as full (the clearer reason), a room with free seats but three guests as the guest limit.
-    expect(validateGuestLobby([m('g1', true), m('g2', true), m('g3', true), m('g4', true)], 'auction')?.code).toBe('LOBBY_FULL');
+    expect(validateGuestLobby([m('g1', true), m('g2', true), m('g3', true), m('g4', true)], 'auction')?.code)
+      .toBe(config.AUCTION_V2_ENABLED ? 'LOBBY_GUEST_LIMIT' : 'LOBBY_FULL');
+    // The new room has ten seats, but the cap on guests is still three.
+    if (config.AUCTION_V2_ENABLED) {
+      const players = Array.from({ length: 10 }, (_, i) => m(String(i), i < 3));
+      expect(validateGuestLobby(players, 'auction')).toBeNull();
+      expect(validateGuestLobby([...players, m('eleven')], 'auction')?.code).toBe('LOBBY_FULL');
+    }
     expect(validateGuestLobby([m('a'), m('g1', true), m('g2', true), m('g3', true), m('g4', true)], 'friendly_party_quiz')?.code).toBe('LOBBY_GUEST_LIMIT');
     expect(validateGuestLobby([m('a'), m('b'), m('g', true)], 'football_grid')?.code).toBe('LOBBY_FULL');
   });

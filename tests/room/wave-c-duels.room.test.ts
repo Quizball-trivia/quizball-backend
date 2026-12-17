@@ -69,10 +69,14 @@ describe('Clues: ranked table (a duel engine on the room runtime)', () => {
 
   it('a person asking for every clue at once neither takes the computer seat\'s finds away nor adds to them', () => {
     // The first six rounds only: a match can end after them once nobody can catch up.
+    // Start both paths from the same match. The duel has a separate random
+    // seed for clue knowledge, so matching only the bot clock sampled unrelated opponents.
+    const starts = Array.from({ length: 40 }, (_, i) =>
+      clues.start(2, cluesContent, T + i + 1, ctx([false, true], [null, 0.95])));
     const wins = (quick: boolean): number => {
       let total = 0;
-      for (let seed = 1; seed <= 40; seed += 1) {
-        let state = clues.start(2, cluesContent, T + seed, ctx([false, true], [null, 0.95]));
+      for (const start of starts) {
+        let state = structuredClone(start);
         for (let i = 0; i < 600 && !clues.terminal(state); i += 1) {
           const s = state.game.inner;
           // At once; or only after the computer seat has acted in this window.
@@ -89,7 +93,7 @@ describe('Clues: ranked table (a duel engine on the room runtime)', () => {
     };
     const [slow, quick] = [wins(false), wins(true)];
     expect(slow).toBeGreaterThan(24);
-    expect(Math.abs(quick - slow)).toBeLessThanOrEqual(slow * 0.15);
+    expect(quick).toBe(slow);
   });
 
   it('no view shows a clue not opened yet, the answer, or anything of the plans; strength shifts the chance', () => {

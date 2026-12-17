@@ -1,3 +1,7 @@
+import { isRankedAdmissionOn } from '../../modules/rank/rank.games.js';
+import { guestCountry } from '../../modules/guest/guest-country.js';
+import { config } from '../../core/config.js';
+import { isRoomGameEnabled } from '../../modules/room/room.config.js';
 import { Router, type Request } from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { guestJourneyController, journeyActivitySchema } from '../../modules/guest/guest-journey.controller.js';
@@ -43,6 +47,15 @@ function requireTokenShape(req: Request, _res: unknown, next: (error?: unknown) 
 }
 
 const router = Router();
+// Only capabilities the installed client can use. Do not send IPs or persist location.
+router.get('/mobile', guestIpLimiter, (req, res) => {
+  const isGeorgia = guestCountry(resolveTrustedClientIp(req)) === 'GE';
+  const zoneBot = config.ZONE_MATCH_BOT_ENABLED && isRoomGameEnabled('zone_match');
+  res.set('Cache-Control', 'private, no-store').json({
+    zoneBot, zoneRated: isRankedAdmissionOn('zone_match'), zoneQueue: zoneBot && config.ZONE_MATCH_QUEUE_ENABLED, isGeorgia,
+    disabledRooms: config.ROOM_GAMES_DISABLED ?? [],
+  });
+});
 // Counts per game for the Play page's order: the same for every visitor and for members' pages too, so it is not
 // behind the guest-play switch below.
 router.get('/play-popularity', playPopularityLimiter, async (_req, res) => {

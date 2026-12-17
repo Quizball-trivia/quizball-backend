@@ -5,7 +5,13 @@ const beginMock = vi.hoisted(() => vi.fn());
 const sqlTagMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/db/index.js', () => ({
-  sql: Object.assign((...args: unknown[]) => sqlTagMock(...args), { begin: (...args: unknown[]) => beginMock(...args) }),
+  sql: Object.assign((...args: unknown[]) => sqlTagMock(...args), {
+    begin: (...args: unknown[]) => beginMock(...args),
+    unsafe: async (query: string) => {
+      if (query.includes('to_regclass')) return [{ installed: false }];
+      throw new Error('Unexpected wallet query');
+    },
+  }),
 }));
 
 vi.mock('../../src/modules/store/store.repo.js', () => ({

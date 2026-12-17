@@ -280,9 +280,10 @@ vi.mock('../../src/modules/auction/index.js', async (importOriginal) => {
 
 // The release kill switch defaults OFF; these tests exercise the enabled
 // matchmaking path. The disabled path has its own test below.
+// This fixture supplies the three-seat content pool and a queue-only fake Redis.
 vi.mock('../../src/core/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/core/config.js')>();
-  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true } };
+  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true, AUCTION_V2_ENABLED: false, SEASON3_TICKETS_OFF: true } };
 });
 
 vi.mock('../../src/realtime/redis.js', () => ({

@@ -1435,6 +1435,13 @@
           "premium": {
             "type": "object",
             "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "ios",
+                  "android"
+                ]
+              },
               "mode": {
                 "type": "string",
                 "enum": [
@@ -1776,6 +1783,13 @@
               "premium": {
                 "type": "object",
                 "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
                   "mode": {
                     "type": "string",
                     "enum": [
@@ -1938,6 +1952,13 @@
               "premium": {
                 "type": "object",
                 "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
                   "mode": {
                     "type": "string",
                     "enum": [
@@ -2588,6 +2609,13 @@
               "premium": {
                 "type": "object",
                 "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
                   "mode": {
                     "type": "string",
                     "enum": [
@@ -3027,6 +3055,13 @@
               "premium": {
                 "type": "object",
                 "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
                   "mode": {
                     "type": "string",
                     "enum": [
@@ -24788,6 +24823,13 @@
                         "premium": {
                           "type": "object",
                           "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "ios",
+                                "android"
+                              ]
+                            },
                             "mode": {
                               "type": "string",
                               "enum": [
@@ -24972,6 +25014,13 @@
                         "premium": {
                           "type": "object",
                           "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "ios",
+                                "android"
+                              ]
+                            },
                             "mode": {
                               "type": "string",
                               "enum": [
@@ -25867,6 +25916,13 @@
                         "premium": {
                           "type": "object",
                           "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "ios",
+                                "android"
+                              ]
+                            },
                             "mode": {
                               "type": "string",
                               "enum": [
@@ -26169,6 +26225,13 @@
                     "premium": {
                       "type": "object",
                       "properties": {
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "ios",
+                            "android"
+                          ]
+                        },
                         "mode": {
                           "type": "string",
                           "enum": [
@@ -26438,6 +26501,13 @@
                         "premium": {
                           "type": "object",
                           "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "ios",
+                                "android"
+                              ]
+                            },
                             "mode": {
                               "type": "string",
                               "enum": [
@@ -26653,6 +26723,13 @@
                         "premium": {
                           "type": "object",
                           "properties": {
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "ios",
+                                "android"
+                              ]
+                            },
                             "mode": {
                               "type": "string",
                               "enum": [

@@ -11,7 +11,8 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { chargeSeat } from './room.charge.js';
 import { consumeSeatItem, restoreCancelledSpends, restoreOrphanedSpends, restoreUnspentItems } from './room.item-spends.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
-import { flairForMatch, type Flair } from '../badges/badges.flair.js';
+import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
+import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
 import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
 import { onlineStartContext } from '../online/online-start.js';
@@ -412,7 +413,7 @@ function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content:
 
 const publicDeadlineIso = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
-function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineState | null, content: unknown, engine: AnyRoomEngine | null, userId: string, localeOverride?: RoomLocale, cards: Map<string, RoomSeatCard> | null = null, flair: Map<string, Flair> | null = null) {
+function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineState | null, content: unknown, engine: AnyRoomEngine | null, userId: string, localeOverride?: RoomLocale, cards: Map<string, RoomSeatCard> | null = null, flair: Map<string, Flair> | null = null, items: Map<string, StageItems> | null = null) {
   const me = seats.find((s) => s.user_id === userId);
   if (!me) return null;
   const locale = localeOverride ?? me.locale;
@@ -425,6 +426,8 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId } : {}),
     // Season 3 frame + stamp, title and pin 1 (a seat whose flair isn't read yet goes without).
     ...(flair?.has(s.user_id) ? { flair: flair.get(s.user_id) } : {}),
+    // Season 3: the bought ball, celebration and tifo the seat wears on a 3D set (absent: the free ones).
+    ...(items?.has(s.user_id) ? { items: items.get(s.user_id) } : {}),
   });
   const view = state && content !== null && engine && me.admitted ? engine.view(state, content, me.seat!, locale) : null;
   return {
@@ -739,12 +742,16 @@ export const roomService = {
     const engine = roomEngineFor(row.game, row.engine_version);
     const parsed = state && engine ? await contentOf(undefined, row, engine) : null;
     const content = parsed !== null && engine ? await hydrated(engine, parsed, state) : null;
-    const [cards, flair] = await Promise.all([
+    const signedIn = seats.filter((s) => !s.is_guest).map((s) => s.user_id);
+    const [cards, flair, items] = await Promise.all([
       engine?.seatCards ? engine.seatCards(row.id, seats) : null,
-      flairForMatch(row.id, seats.filter((s) => !s.is_guest).map((s) => s.user_id)),
+      flairForMatch(row.id, signedIn),
+      // Quiz Match deals its own celebration and tifo into the view (zone-match.loadouts): one source per match, or a bot's
+      // two sets could disagree.
+      row.game === ZONE_MATCH_GAME ? null : stageItemsForMatch(row.id, signedIn),
     ]);
     for (const userId of recipients) {
-      const snapshot = projectSnapshot(row, seats, state, content, engine, userId, localeOverride, cards, flair);
+      const snapshot = projectSnapshot(row, seats, state, content, engine, userId, localeOverride, cards, flair, items);
       if (snapshot) snapshots.set(userId, snapshot);
     }
     return snapshots;

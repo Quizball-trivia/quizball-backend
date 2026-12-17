@@ -159,6 +159,8 @@ export interface DraftResumePayload {
 
 export interface OpponentInfo {
   ballId?: string;
+  /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
+  items?: { ball?: string; celebration?: string; tifo?: string };
   id: string;
   username: string;
   avatarUrl: string | null;

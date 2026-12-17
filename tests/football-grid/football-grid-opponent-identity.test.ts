@@ -22,6 +22,12 @@ describe('opponentIdentity', () => {
     expect(seen('bot-1', 'guest-2').username).not.toBe(seen('bot-1', 'guest-1').username);
   });
 
+  it('sends a member the opponent\'s stage items, never a guest the anonymous bot\'s', () => {
+    const items = { celebration: 'zen', tifo: 'inferno' };
+    expect(opponentIdentity({ opponent: bot, opponentUser: botUser, viewerUserId: 'member-1', viewerIsGuest: false, items, rp: 1 }).items).toEqual(items);
+    expect(opponentIdentity({ opponent: bot, opponentUser: botUser, viewerUserId: 'guest-1', viewerIsGuest: true, items, rp: 1 })).not.toHaveProperty('items');
+  });
+
   it('keeps the real identity for members and for human opponents of guests', () => {
     expect(opponentIdentity({ opponent: bot, opponentUser: botUser, viewerUserId: 'member-1', viewerIsGuest: false, rp: 1234 }))
       .toEqual({ id: 'bot-1', username: 'lukaberidze', avatarUrl: 'https://img/bot.png', avatarCustomization: { jersey: 'jersey_red' }, rp: 1234 });

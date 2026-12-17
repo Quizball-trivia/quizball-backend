@@ -129,7 +129,7 @@ export function nameProblem(text: string): string | null {
     || /(^|[^\p{L}\p{N}])[A-Z0-9-]{2,}(\.[A-Z0-9-]{2,})*\.[A-Z]{2,24}(?=[\s,;:)]|$)/u.test(text)
     || /[\p{L}\p{N}-]{2,}\.(com|org|net|info|io|tv|co|uk|es|de|fr|it|pt|br|ar|mx|ru|ge|gr|nl|be|eu|tr|us|ch|at|pl|cl|uy)(?=[\s,;:)]|$)/iu.test(text)) return 'a web address';
   // A note about a minute ("67'", "min.", "soixante-septième minute") is never part of a name.
-  if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(text)) return 'a note about a minute';
+  if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|menit|menitnya|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(text)) return 'a note about a minute';
   return null;
 }
 

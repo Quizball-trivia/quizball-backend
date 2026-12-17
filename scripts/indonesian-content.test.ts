@@ -10,9 +10,23 @@ describe('Indonesian content preflight', () => {
     assert.ok(indonesianTextProblem('Who won?', 'Who won?'));
     assert.throws(() => assertIndonesianReady(['A'], new Map()), /No rows written/);
   });
+  it('allows official names and rejects unexpected scripts', () => {
+    for (const name of ['World Cup Willie', 'Seoul World Cup Stadium']) {
+      assert.equal(indonesianTextProblem(name, name), null);
+    }
+    assert.equal(indonesianTextProblem('England', 'Англия'), 'script');
+  });
+  it('detects duplicate choices introduced after preflight', () => {
+    const cache = new Map([['England', 'Inggris'], ['Britain', 'Britania']]);
+    const options = [{ en: 'England' }, { en: 'Britain' }];
+    assert.deepEqual(indonesianChoiceCollisions({ options }, cache), []);
+    const merged = [{ en: 'England', id: 'Inggris' }, { en: 'Britain', id: 'INGGRIS' }];
+    assert.deepEqual(indonesianChoiceCollisions({ options: merged }, cache), [['England', 'Britain']]);
+  });
   it('uses the id of the text node without confusing it with the choice identifier', () => {
     const payload = { options: [{ id: 'a', text: { en: 'England', id: 'Inggris' } }, { id: 'b', text: { en: 'Britain' } }] };
     assert.deepEqual(indonesianChoiceCollisions(payload, new Map([['Britain', 'INGGRIS']])), [['England', 'Britain']]);
     assert.deepEqual(indonesianChoiceCollisions(payload, new Map([['Britain', 'Britania']])), []);
+    assert.deepEqual(indonesianChoiceCollisions(payload, new Map()), []);
   });
 });

@@ -482,7 +482,7 @@ export const EMAIL_COPY: Record<EmailLanguage, EmailCopy> = {
       cta: "Main sekarang",
     },
     wl: {
-      subject: "Weekend League berakhir dalam {timeLeft}",
+      subject: "Pendaftaran Weekend League ditutup dalam {timeLeft}",
       title: "Weekend League menantimu",
       bodyQualified: "QP-mu sudah cukup. Ikuti Weekend League sebelum pendaftaran ditutup.",
       bodyNeeds: "Kamu hanya perlu {qp} QP lagi. Mainkan Ranked dan lolos sebelum pendaftaran ditutup.",

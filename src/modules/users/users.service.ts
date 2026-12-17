@@ -364,7 +364,7 @@ async function notifyProgressionChange(
         ru: `Изменение прогресса: ${parts.join(' и ')}.`,
         pt: `Você recebeu ${parts.join(' e ')}.`,
         de: `Du hast ${parts.join(' und ')} erhalten.`,
-        id: `Kamu menerima ${summary}.`,
+        id: `Kamu menerima ${parts.join(' dan ')}.`,
         it: `Hai ricevuto ${parts.join(' e ')}.`,
         fr: `Tu as reçu ${parts.join(' et ')}.`,
         el: `Έλαβες ${parts.join(' και ')}.`,

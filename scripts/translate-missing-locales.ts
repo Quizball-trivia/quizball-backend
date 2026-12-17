@@ -370,6 +370,14 @@ async function main() {
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }
         if (touched.size === 0) { failed += chunkFailed; skipped += chunkSkipped; break; }
+        // An editor may have filled a choice since preflight. Validate the merged payload before locking it.
+        if (indonesian) {
+          for (const row of touched.values()) {
+            if (indonesianChoiceCollisions(row.payload, indonesian).length) {
+              throw new Error(`Indonesian choice collision on refreshed question ${row.id}. Chunk not written.`);
+            }
+          }
+        }
         // Snapshot before writing: the pre-fill JSON of every row about to change.
         attempted = new Map([...touched.values()].map((r) => [r.id, r.updated_at]));
         snapFile = `scripts/.snapshots/translate-${LOCALES.join('-')}-${Date.now()}.json`;

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { duelPoints, goalSchema, publicGoal, soloPoints } from '../../src/modules/minuto/minuto.goal.js';
+import { duelPoints, goalSchema, nameProblem, publicGoal, soloPoints } from '../../src/modules/minuto/minuto.goal.js';
 import { rawGoal } from './fixtures.js';
 
 describe('minuto goal', () => {
+  it('rejects minute hints in Indonesian scorer names', () => {
+    expect(nameProblem('Lionel Messi menit keempat')).toBeTruthy();
+    expect(nameProblem('Lionel Messi')).toBeNull();
+  });
+
   it('duel points follow the video: exact 3 (and it replaces the closest point), else closer 1, a tie 1 each', () => {
     const table: Array<[[number | null, number | null], number, [number, number]]> = [
       [[50, 50], 50, [3, 3]],

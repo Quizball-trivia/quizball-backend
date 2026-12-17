@@ -63,6 +63,7 @@ describe('Indonesian locale', () => {
 
   it('preserves placeholders and the actual dates in Indonesian emails', () => {
     expect(singleLanguageEmail('id-ID')).toBe('id');
+    expect(EMAIL_COPY.id.wl.subject).toBe('Pendaftaran Weekend League ditutup dalam {timeLeft}');
     expect(EMAIL_COPY.id.wl.bodyNeeds).toContain('{qp}');
     const final = qualifiedContent(Date.parse('2026-10-11T20:05:00Z'), 600_000);
     const mail = wlEmailFor(final, 'id');

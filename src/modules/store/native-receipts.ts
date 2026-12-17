@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { decodeJwt, importPKCS8, SignJWT } from 'jose';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
-import { BadRequestError, ExternalServiceError, NotFoundError } from '../../core/errors.js';
+import { BadRequestError, ExternalServiceError } from '../../core/errors.js';
 
 export const platformSchema = z.enum(['ios', 'android']);
 export type Platform = z.infer<typeof platformSchema>;
@@ -50,6 +50,7 @@ export type VerifiedReceipt = {
   until?: Date;
   renewing?: boolean;
   revoked?: boolean;
+  billingHold?: boolean;
 };
 function check(condition: unknown): asserts condition {
   if (!condition) throw new BadRequestError('Invalid store purchase');
@@ -138,6 +139,11 @@ export function googleReceipt(
       intent: value.externalAccountIdentifiers.obfuscatedExternalProfileId,
       until: active ? new Date(item.expiryTime) : new Date(0),
       renewing: !!item.autoRenewingPlan?.autoRenewEnabled,
+      billingHold: [
+        'SUBSCRIPTION_STATE_ON_HOLD',
+        'SUBSCRIPTION_STATE_PAUSED',
+        'SUBSCRIPTION_STATE_PENDING',
+      ].includes(value.subscriptionState),
     };
   }
   const value = googleAccount
@@ -146,10 +152,12 @@ export function googleReceipt(
         .array(
           z.object({
             productId: text,
-            productOfferDetails: z.object({
-              quantity: z.number().int().optional(),
-              refundableQuantity: z.number().int().nonnegative().optional(),
-            }).optional(),
+            productOfferDetails: z
+              .object({
+                quantity: z.number().int().optional(),
+                refundableQuantity: z.number().int().nonnegative().optional(),
+              })
+              .optional(),
           }),
         )
         .length(1),
@@ -158,7 +166,9 @@ export function googleReceipt(
     })
     .parse(data);
   const item = value.productLineItem[0];
-  const revoked = value.purchaseStateContext.purchaseState === 'CANCELLED' || item.productOfferDetails?.refundableQuantity === 0;
+  const revoked =
+    value.purchaseStateContext.purchaseState === 'CANCELLED' ||
+    item.productOfferDetails?.refundableQuantity === 0;
   check(
     value.obfuscatedExternalAccountId === accountId(owner) &&
       !!value.testPurchaseContext === test &&
@@ -235,7 +245,11 @@ async function apple(id: string, sku: string, sub: boolean, refresh = false) {
   else if (latest.status === 4 && typeof renewal.gracePeriodExpiresDate === 'number')
     current.until = new Date(renewal.gracePeriodExpiresDate);
   else if (latest.status !== 1) current.until = new Date(0);
-  return { ...current, renewing: renewal.autoRenewStatus === 1 };
+  return {
+    ...current,
+    renewing: renewal.autoRenewStatus === 1,
+    billingHold: latest.status === 3 && !current.revoked,
+  };
 }
 
 async function google(token: string, owner: string, sku: string, sub: boolean, refresh = false) {
@@ -266,12 +280,6 @@ async function google(token: string, owner: string, sku: string, sub: boolean, r
     },
   );
   return googleReceipt(value, owner, sku, sub, sandbox, token, refresh);
-}
-
-export async function verifyReceipt(platform: Platform, proof: string, owner: string, sku: string) {
-  const product = products(platform).find((p) => p.sku === sku);
-  if (!product) throw new NotFoundError();
-  return readStorePurchase(platform, proof, owner, sku, product.subscription, false);
 }
 
 // Refresh is only for previously bound transactions. Removed SKUs must still

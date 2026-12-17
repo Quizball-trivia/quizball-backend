@@ -27,13 +27,16 @@ import type {
 // provider verification are independent of any client header.
 function nativeCatalogue(req: Request) {
   const target = platformSchema.safeParse(req.headers['x-quizball-platform']);
-  return target.success && deviceConfig.REAL_MONEY_ENABLED && deviceProducts(target.data).some(p=>!p.subscription);
+  if (!target.success) return undefined;
+  const mapped = deviceConfig.REAL_MONEY_ENABLED ? deviceProducts(target.data) : [];
+  return new Set(mapped.filter((p) => !p.subscription).map((p) => p.slug));
 }
 
 export const storeController = {
   async listProducts(_req: Request, res: Response): Promise<void> {
     res.vary('x-quizball-platform');
-    const result = nativeCatalogue(_req) ? await storeService.listProducts(true) : await storeService.listProducts();
+    const catalog = nativeCatalogue(_req);
+    const result = catalog ? await storeService.listProducts(catalog) : await storeService.listProducts();
     res.json(result);
   },
 
@@ -54,8 +57,10 @@ export const storeController = {
   async listRealMoneyOffers(req: Request, res: Response): Promise<void> {
     // Switched off: refused before the country lookup, which can send the caller's address to the geo provider.
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
-    if (nativeCatalogue(req)) {
-      res.json(await realMoneyService.listOffers(req.user!.id,{country:null,standard:true},true));
+    const catalog = nativeCatalogue(req);
+    if (catalog) {
+      if (!catalog.size) return void res.json({ tier: 'standard', offers: [] });
+      res.json(await realMoneyService.listOffers(req.user!.id, { country: null, standard: true }, catalog));
       return;
     }
     assertRealMoneyEnabled();

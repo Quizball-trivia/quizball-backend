@@ -615,13 +615,13 @@ async function buySeasonPassInTx(tx: TransactionSql, userId: string, product: St
 }
 
 export const storeService = {
-  async listProducts(nativeCatalogue = false): Promise<{ items: StoreProductResponse[] }> {
+  async listProducts(nativeCatalogue?: ReadonlySet<string>): Promise<{ items: StoreProductResponse[] }> {
     const rows = await storeRepo.listActiveProducts();
     return {
       items: rows.flatMap((row) => {
         // Season 3 cash products (its coin packs and chests) are listed only while the cash switch is on. Nothing else
         // is touched by the cash switch. Never advertise a coin-priced ticket pack.
-        if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && !nativeCatalogue && !isRealMoneyEnabled())) return [];
+        if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && (nativeCatalogue ? !nativeCatalogue.has(row.slug) : !isRealMoneyEnabled()))) return [];
         if (row.type === 'ticket_pack' && (isTicketsOff() || row.currency.toLowerCase() === 'coins')) return [];
         // Auction packs are sold from the Auction room and the Auction packs endpoints, never from this list.
         if (isAuctionPackRow(row)) return [];

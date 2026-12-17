@@ -9,7 +9,7 @@ import { sql } from '../../db/index.js';
 import { authMiddleware } from '../../http/middleware/auth.js';
 import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
-import { lockPremiumCheckout, membership, plans, premiumRecordsEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
+import { lockPremiumCheckout, membership, nativeRecordsAvailable, plans, premiumRecordsEnabled, premiumSalesOn, subscriptionTable, type Plan } from './premium.js';
 import { stripe } from './stripe.js';
 
 type Account = {
@@ -94,7 +94,7 @@ export async function syncPremium(id: string) {
 export async function startPremium(id: string, plan: Plan) {
   const client = billingClient();
   if (!premiumSalesOn()) throw new NotFoundError();
-  if (config.NATIVE_IAP_ENABLED && (await membership(id))?.provider) throw new ConflictError('Existing subscription');
+  if ((await membership(id))?.provider) throw new ConflictError('Existing subscription');
   await verifyStripeAccount(client);
   const origin = new URL(live() ? config.STRIPE_SUCCESS_URL! : config.PREMIUM_TEST_RETURN_ORIGIN);
   let current = await account(id);
@@ -113,7 +113,7 @@ export async function startPremium(id: string, plan: Plan) {
   }
   // The unique account and Stripe idempotency key protect concurrent clicks and retries after a lost response.
   const row = await sql.begin(async (tx) => {
-    if (config.NATIVE_IAP_ENABLED) await lockPremiumCheckout(tx, id);
+    if (await nativeRecordsAvailable(tx)) await lockPremiumCheckout(tx, id);
     const [reserved] = await tx.unsafe<Account[]>(`INSERT INTO ${subscriptionTable()} AS p(user_id,plan)
     VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET
       attempt=CASE WHEN p.state='pending' THEN p.attempt ELSE gen_random_uuid() END,

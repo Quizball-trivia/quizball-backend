@@ -35,18 +35,30 @@ export function premiumSalesOn() {
   return config.REAL_MONEY_ENABLED && checkoutConfigured();
 }
 
+// Deploying code can precede the native migration. Once installed, the
+// entitlement ledger is independent of the switch for starting new sales.
+let ledgerInstalled = false;
+export async function nativeRecordsAvailable(q: TransactionSql | typeof sql) {
+  if (ledgerInstalled || config.NATIVE_IAP_ENABLED) return true;
+  const [row] = await q.unsafe<{ installed: boolean }[]>(
+    "SELECT to_regclass('public.native_store_intents') IS NOT NULL AS installed");
+  if (row?.installed) ledgerInstalled = true;
+  return ledgerInstalled;
+}
+
 // Serialize the short reservation transaction only. No provider calls under lock.
 // A cancelled native sheet leaves no receipt. Allow the same checkout to resume,
 // and release its reservation for another platform after fifteen minutes.
-export async function lockPremiumCheckout(tx: TransactionSql, userId: string, native?: { platform: string; sku: string }) {
+export async function lockPremiumCheckout(tx: TransactionSql, userId: string, native?: { platform: string; sku: string; binding?: string }) {
   await tx.unsafe("SELECT pg_advisory_xact_lock(hashtextextended('premium:' || $1, 0))", [userId]);
   const [intent] = await tx.unsafe<{ id: string; platform: string; sku: string; paid: boolean }[]>(`
     SELECT id, platform, sku, reference IS NOT NULL AS paid FROM native_store_intents
     WHERE user_id=$1 AND sandbox=$2 AND product_id IS NULL
-      AND ((reference IS NOT NULL AND paid_until>now())
+      AND ($3::uuid IS NULL OR id<>$3)
+      AND ((reference IS NOT NULL AND (paid_until>now() OR billing_hold))
         OR (reference IS NULL AND created_at>now()-interval '15 minutes'))
-    ORDER BY (reference IS NOT NULL) DESC, created_at DESC LIMIT 1`, [userId, config.NODE_ENV !== 'prod']);
-  if (intent && (intent.paid || intent.platform !== native?.platform || intent.sku !== native?.sku)) {
+    ORDER BY (reference IS NOT NULL) DESC, created_at DESC LIMIT 1`, [userId, config.NODE_ENV !== 'prod', native?.binding ?? null]);
+  if (intent && (native?.binding || intent.paid || intent.platform !== native?.platform || intent.sku !== native?.sku)) {
     throw new ConflictError('Existing subscription or checkout');
   }
   if (native) {
@@ -72,7 +84,7 @@ export async function membership(
   userId: string,
   q: TransactionSql | typeof sql = sql
 ): Promise<Membership | undefined> {
-  if (config.NATIVE_IAP_ENABLED) {
+  if (await nativeRecordsAvailable(q)) {
     const [native] = await q.unsafe<Membership[]>(`
       SELECT true AS active, 'active' AS state, platform AS provider, paid_until::text AS "paidUntil",
              CASE WHEN slug='premium_year' THEN 'year' ELSE 'month' END AS plan,

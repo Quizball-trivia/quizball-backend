@@ -5,6 +5,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
+import { saveNativeObservation } from './native-observation.js';
 import { realMoneyRepo } from './real-money.repo.js';
 import { realMoneyService } from './real-money.service.js';
 import {
@@ -102,7 +103,14 @@ export async function playNotice(
 
 // Notifications are hints only. Never fulfill, transfer ownership or trust a
 // claimed expiry. Re-read against the bound SKU and account outside of locks.
-export async function reconcileNative(notice: Notice) {
+export async function reconcileNative(notice: Notice): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if ((await reconcileObservation(notice)) !== 'retry') return;
+  }
+  throw Error('Purchase is updating');
+}
+
+async function reconcileObservation(notice: Notice) {
   const { platform, reference, proof } = notice;
   const event = {
     id: [platform, sandbox ? 'test' : 'live', createHash('sha256').update(notice.id).digest('hex')].join(':'),
@@ -117,9 +125,9 @@ export async function reconcileNative(notice: Notice) {
       purchase_id: string | null;
       amount_cents: number | null;
       currency: string | null;
-      started: string;
+      previous: string | null;
     }[]
-  >`SELECT i.id,i.user_id,i.slug,i.sku,i.purchase_id,p.amount_cents,p.currency,clock_timestamp()::text AS started
+  >`SELECT i.id,i.user_id,i.slug,i.sku,i.purchase_id,p.amount_cents,p.currency,i.checked_at::text AS previous
       FROM native_store_intents i LEFT JOIN store_purchases p ON p.id=i.purchase_id AND p.user_id=i.user_id
       WHERE i.platform=${platform} AND i.sandbox=${sandbox} AND i.reference=${reference}
       AND NOT EXISTS (SELECT 1 FROM store_webhook_events WHERE event_id=${event.id})`;
@@ -128,28 +136,25 @@ export async function reconcileNative(notice: Notice) {
   const receipt = await readStorePurchase(platform, proof, intent.user_id, intent.sku, sub, true);
   if (receipt.reference !== reference || receipt.intent !== intent.id || sub !== !!receipt.until)
     throw Error('Purchase binding mismatch');
-  if (receipt.until) {
-    const until = receipt.until;
-    await sql.begin(async (tx) => {
-      if (!(await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, intent.id))) return;
-      await tx.unsafe(
-        `UPDATE native_store_intents SET paid_until=$1,renewing=$2,checked_at=$3
-        WHERE id=$4 AND reference=$5 AND user_id=$6
-        AND (checked_at IS NULL OR checked_at < $3)`,
-        [until, !!receipt.renewing, intent.started, intent.id, reference, intent.user_id],
-      );
-    });
+  const stamp = await sql.begin(async (tx) => {
+    const applied = await saveNativeObservation(tx, receipt, intent.previous);
+    if (!applied) return null;
+    if (receipt.until) await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, intent.id);
+    return applied;
+  });
+  if (!stamp) return 'retry';
+  if (receipt.until) return;
+  // A bound consumable may still be awaiting its first grant. The changed
+  // observation forces any in-flight verification to read the provider again.
+  if (!intent.purchase_id) {
+    const [now] = await sql`SELECT purchase_id FROM native_store_intents WHERE id=${intent.id}`;
+    if (now?.purchase_id) return 'retry';
     return;
   }
-  if (!intent.purchase_id || !intent.amount_cents || !intent.currency) throw Error('Missing purchase');
-  // Only an explicit Apple reversal may reinstate a previously refunded item.
-  // Use the same internal quote on both sides of the full reversal ratio.
+  if (!intent.amount_cents || !intent.currency) throw Error('Missing purchase');
   if (!receipt.revoked && !(platform === 'ios' && notice.type === 'REFUND_REVERSED')) return;
-  const [clock] = await sql<
-    { t: string }[]
-  >`SELECT (extract(epoch FROM ${intent.started}::timestamptz)*1000000)::bigint::text AS t`;
   await realMoneyService.applyReversalSnapshot(event, null, intent.purchase_id, {
-    readAt: Number(clock.t),
+    readAt: Number(stamp),
     currency: intent.currency,
     receivedCents: intent.amount_cents,
     refundedCents: receipt.revoked ? intent.amount_cents : 0,
@@ -158,6 +163,7 @@ export async function reconcileNative(notice: Notice) {
     refundIds: receipt.revoked ? [event.id] : [],
     disputeIds: [],
   });
+  return;
 }
 
 export const nativeNotifications = Router();

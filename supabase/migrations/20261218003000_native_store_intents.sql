@@ -13,6 +13,7 @@ CREATE TABLE public.native_store_intents (
   purchase_id uuid UNIQUE REFERENCES public.store_purchases(id),
   paid_until timestamptz,
   renewing boolean,
+  billing_hold boolean NOT NULL DEFAULT false,
   checked_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (sandbox, platform, reference),

@@ -177,6 +177,17 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
   });
 
   describe('catalogue and offers', () => {
+    it('limits native offers and products to mapped cash items, even with Stripe enabled', async () => {
+      const me = await user();
+      const mapped = new Set(['s3_coins_8500']);
+      for (const catalog of [mapped, new Set<string>()]) {
+        const offers = await realMoneyService.listOffers(me.id, US, catalog);
+        expect(offers.offers.map((o) => o.slug)).toEqual([...catalog]);
+        const listed = await storeService.listProducts(catalog);
+        expect(listed.items.filter((item) => item.slug.startsWith('s3_')).map((item) => item.slug)).toEqual([...catalog]);
+      }
+    });
+
     it('lists exactly Lineup A, no helplines and no bonus anywhere, in the tier of the request country', async () => {
       const me = await user();
       const us = await realMoneyService.listOffers(me.id, US);

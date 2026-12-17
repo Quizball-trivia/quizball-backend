@@ -8,7 +8,8 @@ import { validate } from '../../http/middleware/validate.js';
 import { assertCapability } from '../users/capabilities.js';
 import { nativeNotifications } from './native-notifications.js';
 import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
-import { lockPremiumCheckout, membership } from './premium.js';
+import { saveNativeObservation } from './native-observation.js';
+import { lockPremiumCheckout, membership, nativeRecordsAvailable } from './premium.js';
 import { deliverNativeIntent, nativePackSale, nativeQuote } from './real-money.service.js';
 import {
   accountId,
@@ -16,7 +17,8 @@ import {
   products,
   sandbox,
   subscription,
-  verifyReceipt,
+  readStorePurchase,
+  type Platform,
 } from './native-receipts.js';
 
 const start = z
@@ -48,9 +50,25 @@ function salesEnabled(slug: string) {
 nativeBilling.get('/products/:platform', async (req, res) => {
   const platform = platformSchema.safeParse(req.params.platform);
   if (!platform.success) throw new NotFoundError();
-  const catalog = products(platform.data).map((item) => ({ ...item, enabled: salesEnabled(item.slug) }));
+  const catalog = await nativeCatalog(req.user!.id, platform.data);
   res.set('Cache-Control', 'private, no-store').json({ products: catalog });
 });
+
+// Delisted products still have to be discoverable by the device restore path.
+// Only a current server mapping can start a sale.
+export async function nativeCatalog(owner: string, platform: Platform) {
+  const catalog = products(platform).map((item) => ({ ...item, enabled: salesEnabled(item.slug) }));
+  if (!(await nativeRecordsAvailable(sql))) return catalog;
+  const history = await sql<{ sku: string; slug: string }[]>`
+    SELECT DISTINCT ON (sku) sku,slug FROM native_store_intents
+    WHERE user_id=${owner} AND sandbox=${sandbox} AND platform=${platform}
+    ORDER BY sku,created_at DESC`;
+  for (const { sku, slug } of history) {
+    if (!catalog.some((item) => item.sku === sku))
+      catalog.push({ sku, slug, subscription: subscription(slug), enabled: false });
+  }
+  return catalog;
+}
 
 nativeBilling.post('/prepare', validate({ body: start }), async (req, res) => {
   const { platform, slug, choice, quoteHash } = req.validated.body as z.infer<typeof start>;
@@ -87,43 +105,72 @@ nativeBilling.post('/prepare', validate({ body: start }), async (req, res) => {
 
 nativeBilling.post('/verify', validate({ body: verify }), async (req, res) => {
   const { platform, sku, proof } = req.validated.body as z.infer<typeof verify>;
-  const userId = req.user!.id;
-  const [{ requestedAt }] = await sql<
-    { requestedAt: string }[]
-  >`SELECT clock_timestamp()::text AS "requestedAt"`;
-  const receipt = await verifyReceipt(platform, proof, userId, sku);
-  const result = await sql.begin(async (tx) => {
-    const [intent] = await tx.unsafe<
-      { reference: string | null; slug: string; purchase_id: string | null }[]
-    >(
-      `
-      SELECT reference,slug,purchase_id FROM native_store_intents
-      WHERE id=$1 AND user_id=$2 AND sandbox=$3 AND platform=$4 AND sku=$5 FOR UPDATE`,
-      [receipt.intent, userId, sandbox, platform, sku],
+  res.json(await verifyNativePurchase(req.user!.id, platform, sku, proof));
+});
+
+export async function verifyNativePurchase(userId: string, platform: Platform, sku: string, proof: string) {
+  const kinds = await sql<{ plan: boolean }[]>`
+    SELECT DISTINCT product_id IS NULL AS plan FROM native_store_intents
+    WHERE user_id=${userId} AND sandbox=${sandbox} AND platform=${platform} AND sku=${sku}`;
+  if (kinds.length !== 1) throw new NotFoundError();
+  const plan = kinds[0].plan;
+  const read = () => readStorePurchase(platform, proof, userId, sku, plan, false);
+  const first = await read();
+
+  // Bind without granting. A notification before this commit cannot find the
+  // owner, so never grant based on the first read. From this point onwards a
+  // concurrent notification can find the purchase and invalidate a stale read.
+  await sql.begin(async (tx) => {
+    const [intent] = await tx.unsafe<{ reference: string | null; slug: string }[]>(
+      `SELECT reference,slug FROM native_store_intents
+       WHERE id=$1 AND user_id=$2 AND sandbox=$3 AND platform=$4 AND sku=$5 FOR UPDATE`,
+      [first.intent, userId, sandbox, platform, sku],
     );
     if (
       !intent ||
-      (intent.reference && intent.reference !== receipt.reference) ||
-      subscription(intent.slug) !== !!receipt.until
+      subscription(intent.slug) !== plan ||
+      (intent.reference && intent.reference !== first.reference)
     )
       throw new ConflictError('Purchase account mismatch');
-    if (intent.purchase_id) {
-      const [granted] = await tx.unsafe(`SELECT 1 FROM store_purchases WHERE id=$1 AND user_id=$2
-        AND status='completed' AND grant_result IS NOT NULL AND NOT
-          (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}')`,
-        [intent.purchase_id, userId]);
-      if (!granted) throw new ConflictError('This purchase needs store support');
-      return { purchaseId: intent.purchase_id, replayed: true };
-    }
-    await tx.unsafe(
-      `UPDATE native_store_intents SET reference=$2,paid_until=$3,renewing=$4,checked_at=$5
-      WHERE id=$1 AND (checked_at IS NULL OR checked_at <= $5)`,
-      [receipt.intent, receipt.reference, receipt.until ?? null, receipt.renewing ?? null, requestedAt],
-    );
-    if (receipt.until) return { premium: await membership(userId, tx) };
-    return { ...(await deliverNativeIntent(tx, receipt.intent, userId)), replayed: false };
+    if (intent.reference) return;
+    if (plan) await lockPremiumCheckout(tx, userId, { platform, sku, binding: first.intent });
+    await tx.unsafe('UPDATE native_store_intents SET reference=$2,billing_hold=$3 WHERE id=$1', [
+      first.intent,
+      first.reference,
+      plan,
+    ]);
   });
-  if ('needsRefund' in result) throw new ConflictError('This purchase needs store support');
-  if ('packsChanged' in result && result.packsChanged) announceAuctionPacksChanged(userId);
-  res.json({ ...result, intentId: receipt.intent });
-});
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [before] = await sql<{ stamp: string | null }[]>`
+      SELECT checked_at::text AS stamp FROM native_store_intents WHERE id=${first.intent} AND user_id=${userId}`;
+    if (!before) throw new NotFoundError();
+    const receipt = await read();
+    if (receipt.intent !== first.intent || receipt.reference !== first.reference || !!receipt.until !== plan)
+      throw new ConflictError('Purchase binding mismatch');
+    const result = await sql.begin(async (tx) => {
+      if (!(await saveNativeObservation(tx, receipt, before.stamp))) return null;
+      if (plan) return { premium: await membership(userId, tx) };
+      const [intent] = await tx.unsafe<{ purchase_id: string | null }[]>(
+        'SELECT purchase_id FROM native_store_intents WHERE id=$1',
+        [receipt.intent],
+      );
+      if (intent.purchase_id) {
+        const [granted] = await tx.unsafe(
+          `SELECT 1 FROM store_purchases WHERE id=$1 AND user_id=$2
+          AND status='completed' AND grant_result IS NOT NULL AND NOT
+            (grant_result ? 'duplicateOf' OR grant_result ? 'redundantOf' OR grant_result @> '{"nothingLeft":true}')`,
+          [intent.purchase_id, userId],
+        );
+        if (!granted) throw new ConflictError('This purchase needs store support');
+        return { purchaseId: intent.purchase_id, replayed: true };
+      }
+      return { ...(await deliverNativeIntent(tx, receipt.intent, userId)), replayed: false };
+    });
+    if (!result) continue;
+    if ('needsRefund' in result) throw new ConflictError('This purchase needs store support');
+    if ('packsChanged' in result && result.packsChanged) announceAuctionPacksChanged(userId);
+    return { ...result, intentId: receipt.intent };
+  }
+  throw new ConflictError('Purchase is updating. Please retry.');
+}

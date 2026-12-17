@@ -16,6 +16,12 @@ function baseEnv(overrides: Record<string, string | undefined> = {}): NodeJS.Pro
   } as NodeJS.ProcessEnv;
 }
 
+it('accepts a blank optional App Store ID without allowing invalid IDs', () => {
+  expect(parseConfig(baseEnv({ APP_STORE_APP_ID: ' ' })).APP_STORE_APP_ID).toBeUndefined();
+  expect(parseConfig(baseEnv({ APP_STORE_APP_ID: '1234' })).APP_STORE_APP_ID).toBe(1234);
+  expect(() => parseConfig(baseEnv({ APP_STORE_APP_ID: '0' }))).toThrow();
+});
+
 it('keeps billing management available when checkout URLs or webhook settings are incomplete', () => {
   const parsed = parseConfig(baseEnv({
     NODE_ENV: 'prod', SUPABASE_SMS_HOOK_SECRET: 'x'.repeat(32),

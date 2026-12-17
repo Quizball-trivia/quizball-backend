@@ -691,7 +691,10 @@ const configSchema = z.object({
   NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   NATIVE_IAP_PRODUCTS: z.string().optional(),
   APP_STORE_ROOT_CERTS_BASE64: z.string().optional(),
-  APP_STORE_APP_ID: z.coerce.number().int().positive().optional(),
+  APP_STORE_APP_ID: z.preprocess(
+    value => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.coerce.number().int().positive().optional(),
+  ),
   GOOGLE_PLAY_PUSH_AUDIENCE: z.string().optional(),
   GOOGLE_PLAY_PUSH_EMAIL: z.string().optional(),
   GOOGLE_PLAY_PUSH_SUBSCRIPTION: z.string().optional(),

@@ -511,13 +511,15 @@ export const realMoneyService = {
   isSeason3RealMoneyRow,
 
   /** Every Season 3 pack and bundle with what it gives this user now (owned bundle items as coins), in one price tier. */
-  async listOffers(userId: string, pricing: PricingInput = { country: null }, nativeCatalogue = false): Promise<{ tier: PriceTier; offers: RealMoneyOffer[] }> {
+  async listOffers(userId: string, pricing: PricingInput = { country: null }, nativeCatalogue?: ReadonlySet<string>): Promise<{ tier: PriceTier; offers: RealMoneyOffer[] }> {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
     if (!nativeCatalogue || !config.REAL_MONEY_ENABLED || !config.NATIVE_IAP_ENABLED) assertRealMoneyEnabled();
     const tier = pricingTier(pricing);
     // One read: a claim and whether its purchase was refunded never disagree.
     const claims = await realMoneyRepo.claimStates(userId);
-    const products = (await storeRepo.listActiveProducts()).filter(isSeason3CashOffer);
+    const products = (await storeRepo.listActiveProducts()).filter(
+      (product) => isSeason3CashOffer(product) && (!nativeCatalogue || nativeCatalogue.has(product.slug))
+    );
     const reference = products.find((product) => product.slug === REFERENCE_PACK_SLUG);
     const offers = await sql.begin(async (tx) => {
       const referenceQuote = reference ? buildCoinPackQuote(reference, tier) : null;

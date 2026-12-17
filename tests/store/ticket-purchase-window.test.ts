@@ -14,6 +14,10 @@ const hydrateTicketsMock = vi.fn();
 
 vi.mock('../../src/db/index.js', () => ({
   sql: {
+    unsafe: async (query: string) => {
+      if (query.includes('to_regclass')) return [{ installed: false }];
+      throw new Error('Unexpected wallet query');
+    },
     begin: (...args: unknown[]) => beginMock(...args),
   },
 }));

@@ -15,6 +15,8 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
   throw Error('Isolated local test database required');
 const sql = (db.sql = postgres(url ?? 'postgresql://skipped@127.0.0.1:1/skipped', { max: 5 }));
 const { config } = await import('../../src/core/config.js');
+vi.mock('../../src/http/middleware/auth.js', () => ({ authMiddleware: vi.fn() }));
+const { nativeCatalog, verifyNativePurchase } = await import('../../src/modules/store/native-billing.js');
 const { reconcileNative } = await import('../../src/modules/store/native-notifications.js');
 const { accountId, playReference, bundle } = await import('../../src/modules/store/native-receipts.js');
 const { nativeQuote, deliverNativeIntent } = await import('../../src/modules/store/real-money.service.js');
@@ -92,8 +94,11 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
     const reserve = (item?: typeof plan) => sql.begin((tx) => lockPremiumCheckout(tx, owner, item));
     const id = await sql.begin(async (tx) => {
       expect(await lockPremiumCheckout(tx, owner, plan)).toBeUndefined();
-      const [row] = await tx.unsafe(`INSERT INTO native_store_intents
-        (user_id,sandbox,platform,sku,slug) VALUES ($1,true,'ios','monthly','premium_month') RETURNING id`, [owner]);
+      const [row] = await tx.unsafe(
+        `INSERT INTO native_store_intents
+        (user_id,sandbox,platform,sku,slug) VALUES ($1,true,'ios','monthly','premium_month') RETURNING id`,
+        [owner],
+      );
       return row.id;
     });
     await expect(reserve()).rejects.toThrow('Existing subscription');
@@ -162,9 +167,103 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
     await vi.waitFor(() => expect(fakeFetch).toHaveBeenCalledTimes(2));
     play(googleSub(intent, 'ON_HOLD'));
     await reconcileNative({ ...event, id: randomUUID() });
+    play(googleSub(intent, 'ON_HOLD'));
     release();
     await slow;
     expect((await rankedAdmission(owner)).allowed).toBe(false);
+  });
+  it('blocks competing checkout during account hold and honors paid terms with sales disabled', async () => {
+    const event = notice('android', 'subscription');
+    const id = await premium(event);
+    play(googleSub(id, 'ON_HOLD'));
+    await reconcileNative(event);
+    expect((await rankedAdmission(owner)).allowed).toBe(false);
+    await expect(sql.begin((tx) => lockPremiumCheckout(tx, owner))).rejects.toThrow('Existing subscription');
+    Object.assign(config, { NATIVE_IAP_ENABLED: false });
+    try {
+      play(googleSub(id));
+      await reconcileNative({ ...event, id: randomUUID() });
+      expect(await membership(owner)).toMatchObject({ active: true, provider: 'android' });
+      expect(await rankedAdmission(owner)).toEqual({ allowed: true, priority: true });
+    } finally {
+      Object.assign(config, flags);
+    }
+  });
+  it('refuses late binding after a Stripe checkout opened', async () => {
+    const event = notice('android', 'subscription');
+    const id = await premium(event);
+    await sql`UPDATE native_store_intents SET reference=NULL, created_at=now()-interval '16 minutes' WHERE id=${id}`;
+    await sql`INSERT INTO premium_test_subscriptions(user_id,plan) VALUES (${owner},'month')`;
+    try {
+      play(googleSub(id));
+      await expect(verifyNativePurchase(owner, 'android', 'monthly', event.proof)).rejects.toThrow(
+        'Existing subscription',
+      );
+      expect((await sql`SELECT reference FROM native_store_intents WHERE id=${id}`)[0].reference).toBeNull();
+    } finally {
+      await sql`DELETE FROM premium_test_subscriptions WHERE user_id=${owner}`;
+    }
+  });
+  it.each(['CANCELLED', 'PURCHASED'])(
+    'checks a removed SKU again after binding before granting (%s)',
+    async (state) => {
+      const event = notice('android', 'voided');
+      const id = await sql.begin(async (tx) => {
+        const item = await nativeQuote(tx, owner, 's3_coins_8500', null);
+        const [row] = await tx.unsafe(
+          `INSERT INTO native_store_intents(user_id,sandbox,platform,sku,slug,product_id,quote)
+         VALUES ($1,true,'android','removed','s3_coins_8500',$2,$3::text::jsonb) RETURNING id`,
+          [owner, item.productId, JSON.stringify(item.quote)],
+        );
+        return row.id;
+      });
+      expect(await nativeCatalog(owner, 'android')).toContainEqual({
+        sku: 'removed',
+        slug: 's3_coins_8500',
+        enabled: false,
+        subscription: false,
+      });
+      const coin = (purchaseState: string) => ({
+        obfuscatedExternalAccountId: accountId(owner),
+        obfuscatedExternalProfileId: id,
+        testPurchaseContext: {},
+        purchaseStateContext: { purchaseState },
+        productLineItem: [{ productId: 'removed' }],
+      });
+      play(coin('PURCHASED'));
+      play(coin(state));
+      const verify = () => verifyNativePurchase(owner, 'android', 'removed', event.proof);
+      if (state === 'CANCELLED') {
+        await expect(verify()).rejects.toThrow();
+        expect(await coins()).toBe(0);
+      } else {
+        expect(await verify()).toMatchObject({ replayed: false, intentId: id });
+        play(coin(state));
+        play(coin(state));
+        expect(await verify()).toMatchObject({ replayed: true });
+        expect(await coins()).toBe(8500);
+      }
+    },
+  );
+  it('rechecks a stale hold returned during recovery', async () => {
+    const event = notice('android', 'subscription');
+    const id = await premium(event);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    play(googleSub(id, 'ON_HOLD'));
+    fakeFetch
+      .mockResolvedValueOnce(Response.json({ access_token: 'fixture' }))
+      .mockReturnValueOnce(wait.then(() => Response.json(googleSub(id, 'ON_HOLD'))));
+    const slow = verifyNativePurchase(owner, 'android', 'monthly', event.proof);
+    await vi.waitFor(() => expect(fakeFetch).toHaveBeenCalledTimes(4));
+    play(googleSub(id));
+    await reconcileNative(event);
+    play(googleSub(id));
+    release();
+    expect(await slow).toMatchObject({ premium: { active: true } });
+    expect((await rankedAdmission(owner)).allowed).toBe(true);
   });
   it('follows the latest Apple term through grace and revocation', async () => {
     const event = notice('ios', 'DID_RENEW');

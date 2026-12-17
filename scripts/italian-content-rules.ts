@@ -1,3 +1,4 @@
+import { choiceCollisions } from './choice-collisions.js';
 /** Shared terminology for question stems, options, explanations and daily games. */
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -90,32 +91,4 @@ export function assertItalianReady(texts: Iterable<string>, cache: Map<string, s
   if (missing || invalid) throw new Error(`Italian cache incomplete: ${missing} missing, ${invalid} require review. No rows written.`);
 }
 
-/** Distinct English choices must remain distinguishable in the localized game. */
-export function italianChoiceCollisions(payload: unknown, cache: ReadonlyMap<string, string>): string[][] {
-  if (!payload || typeof payload !== 'object') return [];
-  const p = payload as Record<string, unknown>;
-  const groups: unknown[][] = [];
-  for (const [list, key] of [['options', 'text'], ['items', 'label'], ['answer_groups', 'display']]) {
-    const rows = p[list];
-    if (Array.isArray(rows)) groups.push(rows.map((row) => row?.[key] ?? row));
-  }
-  if (Array.isArray(p.matchups)) {
-    for (const row of p.matchups) groups.push([row?.left_name, row?.right_name]);
-  }
-  const fold = (s: string) => s.trim().normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('it');
-  const collisions: string[][] = [];
-  for (const group of groups) {
-    const seen = new Map<string, Map<string, string>>();
-    for (const choice of group) {
-      const node = choice as { en?: string; it?: string } | null;
-      if (typeof node?.en !== 'string') continue;
-      const it = typeof node.it === 'string' && node.it.trim() ? node.it : cache.get(node.en);
-      if (!it) continue;
-      const choices = seen.get(fold(it)) ?? new Map<string, string>();
-      choices.set(fold(node.en), node.en);
-      seen.set(fold(it), choices);
-    }
-    for (const choices of seen.values()) if (choices.size > 1) collisions.push([...choices.values()]);
-  }
-  return collisions;
-}
+export const italianChoiceCollisions = choiceCollisions.bind(null, 'it');

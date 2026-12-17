@@ -115,7 +115,7 @@ async function assertPublishedAuctionContentAvailable(locale: AuctionContentLoca
 }
 
 /** Languages whose clue cards are optional: their players are dealt English cards until their pool is complete. */
-const OPTIONAL_CONTENT_LOCALES: ReadonlySet<AuctionContentLocale> = new Set(['ru', 'pt', 'de', 'fr', 'el', 'it']);
+const OPTIONAL_CONTENT_LOCALES: ReadonlySet<AuctionContentLocale> = new Set(['ru', 'pt', 'de', 'fr', 'el', 'it', 'id']);
 const optionalAvailability = new Map<AuctionContentLocale, { checkedAt: number; usable: boolean }>();
 /**
  * An optional language deals only with almost the whole English pool in it: a match keeps its language for every
@@ -562,7 +562,7 @@ async function localizedClueSteps(
 }
 
 function isAuctionContentLocale(value: string): value is AuctionContentLocale {
-  return value === 'en' || value === 'ka' || value === 'es' || value === 'tr' || value === 'ru' || value === 'pt' || value === 'de' || value === 'it' || value === 'fr' || value === 'el';
+  return value === 'en' || value === 'ka' || value === 'es' || value === 'tr' || value === 'ru' || value === 'pt' || value === 'de' || value === 'it' || value === 'id' || value === 'fr' || value === 'el';
 }
 
 export type { AuctionContentLocale };

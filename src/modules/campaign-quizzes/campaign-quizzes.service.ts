@@ -78,6 +78,7 @@ const CORRECT_ANSWER_PREFIX: Partial<Record<CampaignLocale, string>> = {
   ru: 'Правильный ответ',
   pt: 'Resposta correta',
   de: 'Richtige Antwort',
+  id: 'Jawaban benar',
   it: 'Risposta corretta',
   fr: 'Bonne réponse',
   el: 'Σωστή απάντηση',

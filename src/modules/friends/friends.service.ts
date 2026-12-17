@@ -125,7 +125,7 @@ export const friendsService = {
         const senderName = senderUser?.nickname?.trim() || 'Someone';
         await notificationsService.notify(targetUserId, {
           type: 'friend_request',
-          title: { en: 'New friend request', es: 'Nueva solicitud de amistad', tr: 'Yeni arkadaşlık isteği', ka: 'ახალი მეგობრობის მოთხოვნა', ru: 'Новая заявка в друзья', pt: 'Novo pedido de amizade', de: 'Neue Freundschaftsanfrage', it: 'Nuova richiesta di amicizia', fr: "Nouvelle demande d’ami", el: 'Νέο αίτημα φιλίας' },
+          title: { en: 'New friend request', es: 'Nueva solicitud de amistad', tr: 'Yeni arkadaşlık isteği', ka: 'ახალი მეგობრობის მოთხოვნა', ru: 'Новая заявка в друзья', pt: 'Novo pedido de amizade', de: 'Neue Freundschaftsanfrage', id: "Permintaan pertemanan baru", it: 'Nuova richiesta di amicizia', fr: "Nouvelle demande d’ami", el: 'Νέο αίτημα φιλίας' },
           body: {
             en: `${senderName} sent you a friend request.`,
             es: `${senderName} te envió una solicitud de amistad.`,
@@ -134,6 +134,7 @@ export const friendsService = {
             ru: `${senderName} отправил(а) тебе заявку в друзья.`,
             pt: `${senderName} enviou uma solicitação de amizade para você.`,
             de: `${senderName} hat dir eine Freundschaftsanfrage geschickt.`,
+            id: `${senderName} mengirimimu permintaan pertemanan.`,
             it: `${senderName} ti ha inviato una richiesta di amicizia.`,
             fr: `${senderName} t’a envoyé une demande d’ami.`,
             el: `${senderName} σου έστειλε αίτημα φιλίας.`,

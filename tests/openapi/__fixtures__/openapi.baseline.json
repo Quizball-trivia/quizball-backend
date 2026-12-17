@@ -17848,7 +17848,8 @@
                       "de",
                       "fr",
                       "el",
-                      "it"
+                      "it",
+                      "id"
                     ]
                   }
                 },
@@ -23678,6 +23679,7 @@
                       "el",
                       "es",
                       "fr",
+                      "id",
                       "it",
                       "ka",
                       "pt",
@@ -41033,7 +41035,8 @@
                       "de",
                       "fr",
                       "el",
-                      "it"
+                      "it",
+                      "id"
                     ],
                     "default": "en"
                   },
@@ -41732,6 +41735,11 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 90
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 90
                       }
                     },
                     "required": [
@@ -41791,6 +41799,11 @@
                         "maxLength": 250
                       },
                       "el": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 250
+                      },
+                      "id": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 250
@@ -47431,7 +47444,8 @@
                           "de",
                           "fr",
                           "el",
-                          "it"
+                          "it",
+                          "id"
                         ]
                       },
                       "kind": {
@@ -47475,7 +47489,8 @@
                           "de",
                           "fr",
                           "el",
-                          "it"
+                          "it",
+                          "id"
                         ]
                       },
                       "kind": {
@@ -48828,7 +48843,8 @@
                       "de",
                       "fr",
                       "el",
-                      "it"
+                      "it",
+                      "id"
                     ]
                   },
                   "promptVersion": {
@@ -48933,7 +48949,8 @@
                       "de",
                       "fr",
                       "el",
-                      "it"
+                      "it",
+                      "id"
                     ]
                   },
                   "promptVersion": {

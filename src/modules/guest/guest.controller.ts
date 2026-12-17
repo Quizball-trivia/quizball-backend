@@ -17,7 +17,7 @@ import { assertVerifiable, attemptRequired, verifiedDailies } from '../daily-cha
 import { dailyChallengeAttempts, type AttemptAction } from '../daily-challenges/verified/attempt.service.js';
 
 export const createGuestSessionSchema = z.object({
-  locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it']).optional(),
+  locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id']).optional(),
 });
 
 type PublicStatSniperBoard = {

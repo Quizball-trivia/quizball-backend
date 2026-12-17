@@ -15,9 +15,9 @@ import { keysOf, parseDayFile, publishedKeys, repeatedLists, sameKeys, seedDaysW
 type Db = typeof sql;
 type Difficulty = 'easy' | 'medium' | 'hard';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
 type Locale = (typeof LOCALES)[number];
-type AllText = Record<Exclude<Locale, 'it'>, string> & { it?: string };
+type AllText = Record<Exclude<Locale, 'it' | 'id'>, string> & { it?: string; id?: string };
 
 /** The difficulty of each of a day's five lists, in order: every stored day follows it. */
 export const ULTIMO_PATTERN: readonly Difficulty[] = ['easy', 'easy', 'medium', 'medium', 'hard'];
@@ -44,7 +44,7 @@ const allText = (value: unknown, max: number): AllText | null => {
   const out = {} as AllText;
   for (const locale of LOCALES) {
     // A ready round from the previous worker must not be dropped during rollout.
-    if (locale === 'it' && v.it === undefined) continue;
+    if ((locale === 'it' || locale === 'id') && v[locale] === undefined) continue;
     const text = typeof v[locale] === 'string' ? (v[locale] as string).trim() : '';
     if (!text || text.length > max) return null;
     out[locale] = text;

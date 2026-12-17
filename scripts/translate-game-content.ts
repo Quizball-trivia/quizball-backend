@@ -16,6 +16,7 @@
  *   npx tsx scripts/translate-game-content.ts apply  [--tables=…] [--batch=100] [--concurrency=4]
  *   npx tsx scripts/translate-game-content.ts verify [--tables=…]                        # full content validation of the stored rows, no writes
  */
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
 import { INDONESIAN_CONTENT_RULES, assertIndonesianReady, indonesianChoiceCollisions, indonesianTextProblem } from './indonesian-content-rules.js';
@@ -365,6 +366,7 @@ async function main() {
     if (report) writeFileSync(report, JSON.stringify(problems), { flag: 'wx', mode: 0o600 });
     throw new Error(`${problems.length} invalid or incomplete localized rows including ${problems.slice(0, 8).map((p) => p.table + '/' + p.key).join(', ')}. No rows written.`);
   }
+  const allowTransaction = LOCALE === 'ar' ? arabicWriteBudget() : () => true;
   for (const plan of plans) {
     const { spec, snapshot, invalidKeys, accepted, invalid, planned } = plan;
     let { filled, updated, skipped } = plan;
@@ -372,6 +374,7 @@ async function main() {
     const snap = `scripts/.snapshots/game-content-${LOCALE}-${spec.table}-${Date.now()}.json`;
     if (snapshot.length) writeFileSync(snap, JSON.stringify(snapshot));
     for (const { row, before, changed } of planned) {
+      if (!allowTransaction()) return;
       const sets = [
         ...spec.columns.map((c) => sql`${sql(c)} = ${sql.json(row[c] as never)}`),
         ...(spec.passChainAliases ? [sql`aliases = ${row.aliases as string[]}`, sql`normalized_aliases = ${row.normalized_aliases as string[]}`] : []),

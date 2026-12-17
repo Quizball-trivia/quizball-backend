@@ -13,6 +13,7 @@
  *   npx tsx scripts/translate-goal-choreographies.ts cache --locales=pt|de|fr|el|it [--effort=xhigh] [--batch=60] [--concurrency=2]   # model calls, fills the cache only, no writes
  *   npx tsx scripts/translate-goal-choreographies.ts apply --locales=pt|de|fr|el|it [--dry-run] [--chunk-rows=50]                    # writes staging from the cache; never calls the model
  */
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -272,7 +273,10 @@ async function mainPt() {
   if (DRY_RUN) { console.log('dry run — nothing written'); return; }
   mkdirSync('scripts/.snapshots', { recursive: true });
   let filled = 0, updated = 0, skipped = 0;
+  if (LUNA === 'ar' && CHUNK_ROWS > 50) throw new Error('Arabic goal batches cannot exceed 50 rows');
+  const allowTransaction = LUNA === 'ar' ? arabicWriteBudget() : () => true;
   for (let c = 0; c < planned.length; c += CHUNK_ROWS) {
+    if (!allowTransaction()) return;
     // Re-read the chunk right before writing so a long run never writes back JSON that was edited meanwhile.
     const fresh = await readPtRows(planned.slice(c, c + CHUNK_ROWS).map((r) => r.id));
     const touched: Array<{ row: PtRow; columns: Set<(typeof PT_COLUMNS)[number]>; before: PtRow }> = [];
@@ -290,6 +294,7 @@ async function mainPt() {
     writeFileSync(snap, JSON.stringify(touched.map((t) => t.before)));
     await sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql; // the driver's own typings drop the call signature of a transaction handle
+      if (LUNA === 'ar') await tx`SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '15s', true)`;
       for (const { row, columns } of touched) {
         const sets = [tx`updated_at = now()`, ...PT_COLUMNS.filter((column) => columns.has(column)).map((column) => tx`${tx(column)} = ${tx.json(row[column] as never)}`)];
         // Optimistic: skip a goal someone edited while its chunk was being prepared.
@@ -297,6 +302,7 @@ async function mainPt() {
         if (done.count === 0) skipped += 1; else updated += 1;
       }
     });
+    if (LUNA === 'ar') await new Promise(resolve => setTimeout(resolve, 400));
     console.log(`goals ${Math.min(c + CHUNK_ROWS, planned.length)}/${planned.length} · updated ${updated} · skipped as edited meanwhile ${skipped} · snapshot ${snap}`);
   }
   console.log(`filled ${filled} slots in ${updated} goals (skipped as edited meanwhile: ${skipped})`);

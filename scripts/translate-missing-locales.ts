@@ -15,6 +15,7 @@
  * Each distinct English text is translated once and kept in scripts/.snapshots/translation-cache-<locale>-<model>.json,
  * so repeats and re-runs cost nothing.
  */
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
 import { INDONESIAN_CONTENT_RULES, assertIndonesianReady, indonesianChoiceCollisions, indonesianTextProblem } from './indonesian-content-rules.js';
@@ -360,7 +361,9 @@ async function main() {
   // Rows are written in chunks, each snapshotted + committed on its own, so a dropped connection loses at most
   // one chunk of writes (re-runs only fill empties, from the cache).
   const rowOrder = [...new Set(work.map((w) => w.row.id))];
+  const allowTransaction = ARABIC ? arabicWriteBudget() : () => true;
   for (let c = 0; c < rowOrder.length; c += CHUNK_ROWS) {
+    if (!allowTransaction()) return;
     const chunkIds = rowOrder.slice(c, c + CHUNK_ROWS);
     // A dropped pooler connection or a statement timeout rolls the chunk back: read it again and retry (only empty slots are filled).
     let snapFile = '';
@@ -445,7 +448,7 @@ async function main() {
         break;
       } catch (e) {
         const code = String((e as { code?: string }).code ?? '');
-        if (attempt >= 5 || !['CONNECTION_CLOSED', 'CONNECTION_ENDED', 'CONNECT_TIMEOUT', 'ECONNRESET', '57014', '55P03'].includes(code)) throw e;
+        if (ARABIC || attempt >= 5 || !['CONNECTION_CLOSED', 'CONNECTION_ENDED', 'CONNECT_TIMEOUT', 'ECONNRESET', '57014', '55P03'].includes(code)) throw e;
         console.error(`chunk at row ${c}: ${code}, retrying (${attempt}/4)`);
         await new Promise((resolve) => setTimeout(resolve, 10_000 * attempt));
       }

@@ -974,6 +974,19 @@ export const footballGridRepo = {
     });
   },
 
+  /** The earlier games of a match's series, in the order they were played. */
+  async getEarlierSeriesMatchIds(matchId: string): Promise<string[]> {
+    const rows = await sql<Array<{ match_id: string }>>`
+      SELECT earlier.match_id
+        FROM football_grid_matches gm
+        JOIN football_grid_matches earlier
+          ON earlier.series_id = gm.series_id AND earlier.rematch_index < gm.rematch_index
+       WHERE gm.match_id = ${matchId}
+       ORDER BY earlier.rematch_index
+    `;
+    return rows.map((row) => row.match_id);
+  },
+
   /** Series progress as the clients see it, keyed by the given match. */
   async getSeriesInfoForMatch(matchId: string): Promise<FootballGridSeriesInfo | null> {
     const rows = await sql<Array<{

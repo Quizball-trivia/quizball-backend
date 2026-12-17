@@ -1,6 +1,7 @@
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { releaseDay } from '../daily/daily.calendar.js';
-import { PLAY_GAME_SLUGS } from './play.games.js';
+import { GGT_DAILY_GOAL_LIMIT, GGT_DAY_TIMEZONE } from '../guess-the-goal/guess-the-goal.constants.js';
+import { GUESS_THE_GOAL_SLUG, PLAY_GAME_SLUGS } from './play.games.js';
 import { playRepo } from './play.repo.js';
 import type { DoneTodayResponse, FavouritesResponse } from './play.schemas.js';
 
@@ -21,6 +22,10 @@ export const playService = {
 
   async doneToday(userId: string, now: Date = new Date()): Promise<DoneTodayResponse> {
     const day = releaseDay(now);
-    return { day, games: await playRepo.doneOn(userId, day) };
+    const goalDay = new Intl.DateTimeFormat('en-CA', { timeZone: GGT_DAY_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+    const [games, goals] = await Promise.all([playRepo.doneOn(userId, day), playRepo.goalsOn(userId, goalDay, GGT_DAY_TIMEZONE)]);
+    // Done once the day's goals are used up and none of them is still open.
+    const goalsDone = goals.started >= GGT_DAILY_GOAL_LIMIT && goals.open === 0;
+    return { day, games, ...(goalsDone ? { ownDay: [{ game: GUESS_THE_GOAL_SLUG, day: goalDay }] } : {}) };
   },
 };

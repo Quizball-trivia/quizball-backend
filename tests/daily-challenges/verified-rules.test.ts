@@ -286,13 +286,19 @@ describe('Missing XI, Pass Chain, Stat Sniper, Card Detective', () => {
     expect(r.reveal(puzzle, out.state)).toMatchObject({ solution: puzzle.solution });
   });
 
-  it('stat sniper: value withheld; proximity points; a missing guess is the slider midpoint', () => {
+  it('stat sniper: value withheld; proximity points; a missing guess is no guess', () => {
     const r = rules('statSniper');
     const q = { id: 'n', prompt: 'Invented stat', value: 137, min: 0, max: 400, step: 1 };
     expect(r.view(q, r.initialState(q, 0, {}), {})).not.toHaveProperty('value');
     expect((r.act(q, r.initialState(q, 0, {}), { type: 'guess', value: 137 }, ctx()) as any).state.points).toBe(100);
     expect(sniperPoints(237, q)).toBe(0);
-    expect(r.close(q, r.initialState(q, 0, {}), 'timeout', {}, { index: 0, itemCount: 1 }).state.guess).toBe(200);
+    // The answer sits on the slider's middle: an untouched slider must not be paid for it.
+    const middle = { ...q, value: 200 };
+    const closed = r.close(middle, r.initialState(middle, 0, {}), 'timeout', {}, { index: 0, itemCount: 1 }).state;
+    expect(closed.answered).not.toBe(true);
+    expect(r.points(middle, closed)).toBe(0);
+    expect(r.reveal(middle, closed)).toEqual({ value: 200, guess: null, points: 0 });
+    expect(r.total([middle], [closed], {})).toBe(0);
   });
 
   it('card detective: only free and bought clues are served; a wrong name costs 15; a solve scores what is left', () => {

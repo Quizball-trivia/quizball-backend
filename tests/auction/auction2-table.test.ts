@@ -8,7 +8,8 @@ import {
 import {
   applyBid, applyClockExpiry, applyOut, createAuction2Match, openNextLotOrFinish,
 } from '../../src/modules/auction/v2/auction2.engine.js';
-import { isLiveBidder, maxBidFor, minBidFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
+import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
+import { emptySlotsOf, isLiveBidder, maxBidFor, minBidFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
 import type { Auction2CardPool, Auction2LotState, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 
 /**
@@ -198,5 +199,20 @@ describe('auction 2.0: whole auctions at a table of random managers', () => {
     expect(count('assigned')).toBeGreaterThan(1000);
     expect(count('unsold')).toBeGreaterThan(1000);
     expect(results.reduce((sum, { actions }) => sum + actions, 0)).toBeGreaterThan(10_000);
+  });
+});
+
+describe('auction 2.0: players left to sign', () => {
+  it('counts the manager every seat still needs', () => {
+    let id = 0;
+    const state = createAuction2Match({
+      matchId: 'to-sign',
+      managers: true,
+      humans: ['Ana', 'Beka', 'Gio', 'Lela'].map((displayName, index) => ({ userId: `user-${index}`, displayName })),
+      context: { now: () => new Date('2026-12-10T10:00:00.000Z'), random: seeded(4), createId: (kind) => `${kind}-${++id}` },
+    });
+    const shown = toPublicAuction2MatchState(state).lotsRemaining;
+    expect(shown).toBe(state.seats.reduce((sum, seat) => sum + emptySlotsOf(seat), 0));
+    expect(shown).toBe(state.seats.reduce((sum, seat) => sum + getEmptySlots(seat.team), 0) + state.seats.length);
   });
 });

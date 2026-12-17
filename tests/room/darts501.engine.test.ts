@@ -226,11 +226,33 @@ describe('idle, leaving and outages', () => {
     expect(t.idle[me]).toBe(0);
   });
 
-  it('a benched seat in a 1v1 ends the match like a leave', () => {
+  it('a benched seat in a 1v1 ends the match like a leave: the seat that threw wins, even before a leg is finished', () => {
     let s = begin(2);
     const idler = s.turn;
     for (let n = 0; n < IDLE_LIMIT; n += 1) { s = pass(s); if (s.phase === 'turn' && s.turn !== idler) s = play(s, pad(n)); }
-    expect(s.phase).toBe('cancelled');
+    expect(s.phase).toBe('over');
+    expect(standings(s).find((r) => r.place === 1)?.seat).toBe(1 - idler);
+  });
+
+  it('a seat that leaves after the first dart loses at once; before anybody threw, the match is cancelled', () => {
+    const s = begin(2);
+    const thrower = s.turn;
+    const one = play(s, 'Aro Bandel');
+    const left = seatsChanged(one, [{ seat: 1 - thrower, change: 'leave' }], clock);
+    expect(left.phase).toBe('over');
+    expect(standings(left).find((r) => r.place === 1)?.seat).toBe(thrower);
+    // The one who threw leaving: the other wins too.
+    expect(standings(seatsChanged(one, [{ seat: thrower, change: 'leave' }], clock)).find((r) => r.place === 1)?.seat).toBe(1 - thrower);
+    expect(seatsChanged(s, [{ seat: thrower, change: 'leave' }], clock).phase).toBe('cancelled');
+  });
+
+  it('each finished leg is kept with the score of every seat as it ended', () => {
+    const s0 = begin(3);
+    let s = at(s0, [60, 60, 60], s0.turn);
+    s = play(s, 'Gian Holt', 'Yan Zorr', 'Sami Tull');
+    expect(s.phase).toBe('legEnd');
+    expect(s.legLog).toEqual([{ left: s.remaining, winner: s0.turn }]);
+    expect([...s.legLog![0].left].sort((a, b) => a - b)).toEqual([0, 10, 55]);
   });
 
   it('a 1v1 seat that leaves before any leg ends cancels; after one, the other wins', () => {

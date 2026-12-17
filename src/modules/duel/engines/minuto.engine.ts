@@ -134,6 +134,8 @@ export const minutoDuelEngine: DuelEngine<MinutoDuelContent, MinutoDuelState, Mi
     };
   },
 
+  review: (s, content) => s.results.map((result, i) => ({ goal: publicGoal(content.rounds[i]), ...result })),
+
   outcome: (s): EngineOutcome | null => (s.phase === 'over' ? { scores: s.scores, idle: s.idleSeat } : null),
   scores: (s) => s.scores,
 };

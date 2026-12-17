@@ -70,4 +70,13 @@ export const playRepo = {
     const rows = await sql<Array<{ game: string }>>`${union}`;
     return [...new Set(rows.map((row) => row.game))].sort();
   },
+
+  /** Guess the Goal: the goals the member started on `day` in `zone`, and how many of them are still open. */
+  async goalsOn(userId: string, day: string, zone: string): Promise<{ started: number; open: number }> {
+    const [row] = await sql<Array<{ started: number; open: number }>>`
+      SELECT count(*)::int AS started, (count(*) FILTER (WHERE state IN ('active', 'guessed')))::int AS open
+      FROM guess_the_goal_sessions
+      WHERE user_id = ${userId} AND (started_at AT TIME ZONE ${zone})::date = ${day}::date`;
+    return row ?? { started: 0, open: 0 };
+  },
 };

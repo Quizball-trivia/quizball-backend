@@ -44,6 +44,10 @@ export const footballGridOptionsRequestSchema = z.object({
   cellIndex: z.number().int().min(0).max(8),
 });
 
+/** A finished board: the accepted answers of one cell, or the review of its whole series. */
+export const footballGridAnswersRequestSchema = footballGridOptionsRequestSchema;
+export const footballGridReviewRequestSchema = z.object({ matchId });
+
 export const footballGridDrawRespondSchema = footballGridVersionedCommandSchema.extend({
   accept: z.boolean(),
 });

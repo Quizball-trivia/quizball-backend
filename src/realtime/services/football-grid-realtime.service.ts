@@ -1062,6 +1062,26 @@ export const footballGridRealtimeService = {
     socket.emit('grid:options', { matchId: input.matchId, cellIndex: input.cellIndex, ...result });
   },
 
+  /** Asked on the result screen: a failure is an empty reply there, never an error over the result. */
+  async handleAnswersRequest(socket: QuizballSocket, input: { matchId: string; cellIndex: number }): Promise<void> {
+    try {
+      const result = await footballGridService.getFinishedCellAnswers({ ...input, userId: socket.data.user.id });
+      socket.emit('grid:answers', { ...input, ...result });
+    } catch (error) {
+      logger.warn({ err: error, ...input }, 'Football Grid finished-cell answers not served');
+      socket.emit('grid:answers', { ...input, total: 0, players: null });
+    }
+  },
+
+  async handleReviewRequest(socket: QuizballSocket, matchId: string): Promise<void> {
+    try {
+      socket.emit('grid:review', { matchId, boards: await footballGridService.getSeriesReview(matchId, socket.data.user.id) });
+    } catch (error) {
+      logger.warn({ err: error, matchId }, 'Football Grid series review not served');
+      socket.emit('grid:review', { matchId, boards: null });
+    }
+  },
+
   async handleReport(socket: QuizballSocket, attemptId: string): Promise<void> {
     const reportId = await footballGridService.reportMissingAnswer(attemptId, socket.data.user.id);
     const analyticsFacts = await footballGridRepo.getMissingAnswerAnalyticsFacts(

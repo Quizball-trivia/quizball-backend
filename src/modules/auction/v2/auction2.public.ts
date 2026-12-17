@@ -1,5 +1,4 @@
 import { auctionFriendAction } from '../auction-match-state.js';
-import { POSITION_GROUPS } from '../auction.constants.js';
 import { getEmptySlots } from '../auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, FormationName, PositionGroup } from '../auction.types.js';
 import {
@@ -10,7 +9,7 @@ import {
   AUCTION2_TOURNAMENT_TIMELINE,
 } from './auction2.constants.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
-import { maxBidFor, minBidFor } from './auction2.rules.js';
+import { emptySlotsOf, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2Fixture,
   Auction2LotResolution,
@@ -323,11 +322,10 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     })),
     currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
+    // Everything still to be signed, the managers included.
     lotsRemaining: state.seats
       .filter((seat) => !seat.forfeited)
-      .reduce((sum, seat) => sum + POSITION_GROUPS.reduce((empty, position) => (
-        empty + Math.max(0, seat.team.formation.required[position] - seat.team.slots[position].length)
-      ), 0), 0),
+      .reduce((sum, seat) => sum + emptySlotsOf(seat), 0),
     firstLotAt: state.firstLotAt ?? null,
     tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,
     tournament: publicTournament(state),

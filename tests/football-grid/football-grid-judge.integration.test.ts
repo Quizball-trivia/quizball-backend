@@ -291,6 +291,34 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(answers.n).toBe(0);
   });
 
+  it('extends a sealed version with new facts only: everything else is an exact copy, the base stays as it was', async (context) => {
+    if (!ready(context)) return;
+    const dir = mkdtempSync(join(tmpdir(), 'grid-judge-extend-'));
+    const write = (fact: object) => writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify(fact));
+    const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
+    const extend = (label: string) => m.builder.extend(db, { label, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    write({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country' });
+    const extended = await extend(`it-extend-${Date.now()}`);
+    const before = await m.judge.getJudgedBoard(BOARD_IDS[0], factVersion);
+    const after = await m.judge.getJudgedBoard(BOARD_IDS[0], extended);
+    expect(m.judge.resolveTyped(before, 1, 'Nova Quillfact', []).outcome).toBe('wrong');
+    expect(m.judge.resolveTyped(after, 1, 'Nova Quillfact', [])).toMatchObject({ outcome: 'correct', playerId: ADDED_PLAYER });
+    expect(after.validPlayerIdsByCell.get(0)).toEqual(before.validPlayerIdsByCell.get(0));
+    const refused = `it-extend-refused-${Date.now()}`;
+    write({ player_id: uuid(997_123), criterion_key: COL_KEYS[1], family: 'country' });
+    await expect(extend(refused)).rejects.toThrow(/not a footballer/);
+    write({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' });
+    await expect(extend(refused)).rejects.toThrow(/only adds facts/);
+    // Refused as a teammate fact before the binding is looked up (the message names the rule, not "is not bound"),
+    // whether the fact says so by its family or only by its key.
+    write({ player_id: ADDED_PLAYER, criterion_key: `teammate:${playerOf(0, 0)}`, family: 'teammate' });
+    await expect(extend(refused)).rejects.toThrow(/does not take teammate facts/);
+    write({ player_id: ADDED_PLAYER, criterion_key: `teammate:${playerOf(0, 0)}`, family: 'club' });
+    await expect(extend(refused)).rejects.toThrow(/does not take teammate facts/);
+    const [left] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM football_grid_judge_versions WHERE label = ${refused}`;
+    expect(left.n).toBe(0);
+  });
+
   it('pins the active version at match creation and keeps it across activation of a newer one and cache loss', async (context) => {
     if (!ready(context)) return;
     await m.builder.activate(db, (await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${compatVersion}`)[0].label);

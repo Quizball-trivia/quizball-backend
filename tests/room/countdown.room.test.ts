@@ -62,6 +62,7 @@ describe('Countdown duel', () => {
     const c = await content();
     let s = open(c);
     for (const w of WORDS.slice(0, 10)) s = name(s, c, 0, w).state;
+    expect((engine.view(s, c, 1, 'en') as { review?: unknown }).review).toBeUndefined();
     s = engine.tick(s, c, T + INTRO_MS + 2_000);
     expect(s.phase).toBe('reveal');
     while (!engine.terminal(s)) {
@@ -70,6 +71,11 @@ describe('Countdown duel', () => {
     }
     expect(engine.terminal(s)).toBe('completed');
     expect(engine.standings(s).map((r) => [r.points, r.place])).toEqual([[10, 1], [10, 1]]);
+    const review = (engine.view(s, c, 0, 'en') as { review: Array<{ claims: Array<{ seat: number }>; missed: string[] }> }).review;
+    expect(review).toHaveLength(3);
+    expect(review[0].claims.filter((x) => x.seat === 0)).toHaveLength(10);
+    expect(review[0].missed).toEqual([]);
+    expect(review[2].claims).toEqual([]);
   });
 
   it('an outage reopens the list; a walk-out gives the match to the one who stayed, online at once even if away', async () => {

@@ -30,7 +30,9 @@ describe('Football Minesweeper: ranked table (a duel engine on the room runtime)
     expect(LOBBY_ROOM_GAMES).not.toContain('buscaminas');
     const state = play(1, [0.5, 0.5]);
     expect(engine.terminal(state)).toBe('completed');
-    expect(engine.unitsPlayed!(state)).toBe(BM_ROUNDS);
+    // All ten categories, or fewer once nobody could catch up.
+    expect(engine.unitsPlayed!(state)).toBe(state.game.inner.results.length);
+    expect(state.game.inner.results.length).toBeGreaterThanOrEqual(BM_ROUNDS - 3);
     for (const p of engine.participation!(state)) { expect(p.total).toBeGreaterThan(5); expect(p.attempted).toBe(p.total); }
     expect(engine.forfeited!(state)).toEqual([false, false]);
   });

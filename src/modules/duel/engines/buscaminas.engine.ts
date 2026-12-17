@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   other, reject,
@@ -53,7 +54,14 @@ export const buscaminasCommandSchema = z.object({
 export type BuscaminasCommand = z.infer<typeof buscaminasCommandSchema>;
 
 export interface BuscaminasPick { card: string; seat: Seat; auto: boolean }
-export interface BuscaminasRoundResult { outcome: 'mine' | 'cleared'; by: Seat | null; points: Scores }
+/** `picks`: the round's cards in the order they were taken, kept for the review (absent on rounds stored before it). */
+export interface BuscaminasRoundResult { outcome: 'mine' | 'cleared'; by: Seat | null; points: Scores; picks?: BuscaminasPick[] }
+export interface BuscaminasReviewRound {
+  prompt: string; outcome: 'mine' | 'cleared'; by: Seat | null; points: Scores;
+  /** The cards that did not fit. */
+  impostors: string[];
+  picks: Array<{ name: string; seat: Seat; auto: boolean; fits: boolean }>;
+}
 
 export interface BuscaminasDuelState {
   v: 1;
@@ -67,6 +75,21 @@ export interface BuscaminasDuelState {
   results: BuscaminasRoundResult[];
   timeouts: [number, number];
   idle: Seat | null;
+  /** Where the cards lie, drawn once per match. Absent: a match that began before it, its cards stay as they were. */
+  mix?: string;
+}
+
+/** A round's cards as this match lays them out: the same for both seats and after a reload, another order next match. */
+export function cardsOf(s: Pick<BuscaminasDuelState, 'mix'>, round: BuscaminasDuelContent['rounds'][number]): BuscaminasDuelContent['rounds'][number]['cards'] {
+  if (!s.mix) return round.cards;
+  const place = new Map(round.cards.map((c) => [c.id, createHash('sha256').update(`${s.mix}:${round.id}:${c.id}`).digest('hex')]));
+  return [...round.cards].sort((a, b) => (place.get(a.id)! < place.get(b.id)! ? -1 : 1));
+}
+
+/** The rounds after the last settled one cannot change who wins: one seat leads by more than they are all worth. */
+export function buscaminasDecided(s: Pick<BuscaminasDuelState, 'scores' | 'results'>): boolean {
+  const left = BM_TIERS.slice(s.results.length).reduce((n, tier) => n + BM_POINTS[tier], 0);
+  return Math.abs(s.scores[0] - s.scores[1]) > left;
 }
 
 export const openerOf = (s: Pick<BuscaminasDuelState, 'first'>, round: number): Seat => (round % 2 === 0 ? s.first : other(s.first));
@@ -88,7 +111,7 @@ function pickCard(s: BuscaminasDuelState, content: BuscaminasDuelContent, seat: 
 
 function settle(s: BuscaminasDuelState, result: BuscaminasRoundResult): Step<BuscaminasDuelState> {
   return {
-    state: { ...s, phase: 'reveal', results: [...s.results, result], scores: [s.scores[0] + result.points[0], s.scores[1] + result.points[1]] },
+    state: { ...s, phase: 'reveal', results: [...s.results, { ...result, picks: s.picks }], scores: [s.scores[0] + result.points[0], s.scores[1] + result.points[1]] },
     phase: { ms: BM_REVEAL_MS },
   };
 }
@@ -103,8 +126,9 @@ export const buscaminasDuelEngine: DuelEngine<BuscaminasDuelContent, BuscaminasD
 
   start(_content, ctx: DuelCtx) {
     const first: Seat = ctx.rng() < 0.5 ? 0 : 1;
+    const mix = Math.floor(ctx.rng() * 0x100000000).toString(16);
     return {
-      state: { v: 1, phase: 'turn', r: 0, first, turn: first, picks: [], scores: [0, 0], results: [], timeouts: [0, 0], idle: null },
+      state: { v: 1, phase: 'turn', r: 0, first, turn: first, picks: [], scores: [0, 0], results: [], timeouts: [0, 0], idle: null, mix },
       phase: { ms: BM_TURN_MS },
     };
   },
@@ -125,7 +149,7 @@ export const buscaminasDuelEngine: DuelEngine<BuscaminasDuelContent, BuscaminasD
     if (s.phase === 'over') reject('game_over');
     if (s.phase === 'reveal') {
       const r = s.r + 1;
-      if (r >= BM_ROUNDS) return { state: { ...s, phase: 'over' }, phase: null };
+      if (r >= BM_ROUNDS || buscaminasDecided(s)) return { state: { ...s, phase: 'over' }, phase: null };
       return { state: { ...s, phase: 'turn', r, picks: [], turn: openerOf(s, r) }, phase: { ms: BM_TURN_MS } };
     }
     const seat = s.turn;
@@ -152,16 +176,26 @@ export const buscaminasDuelEngine: DuelEngine<BuscaminasDuelContent, BuscaminasD
       pickIndex: s.picks.length,
       found: s.picks.filter((p) => round.ok.includes(p.card)).length,
       needed: BM_TARGETS,
-      cards: round.cards.map((card) => {
+      cards: cardsOf(s, round).map((card) => {
         const pick = s.picks.find((p) => p.card === card.id);
         const fits = pick || revealAll ? round.ok.includes(card.id) : null;
         return { id: card.id, name: card.name, img: card.img, pick: pick ? { seat: pick.seat, auto: pick.auto } : null, fits };
       }),
-      results: s.results,
+      results: s.results.map(({ outcome, by, points }) => ({ outcome, by, points })),
+      decided: buscaminasDecided(s),
       scores: s.scores,
       timeouts: s.timeouts,
     };
   },
+
+  review: (s, content, locale): BuscaminasReviewRound[] => s.results.map((result, i) => {
+    const round = content.rounds[i];
+    return {
+      prompt: textFor(round.prompt, locale), outcome: result.outcome, by: result.by, points: result.points,
+      impostors: round.cards.filter((c) => !round.ok.includes(c.id)).map((c) => c.name),
+      picks: (result.picks ?? []).map((p) => ({ name: round.cards.find((c) => c.id === p.card)?.name ?? '', seat: p.seat, auto: p.auto, fits: round.ok.includes(p.card) })),
+    };
+  }),
 
   outcome: (s): EngineOutcome | null => (s.phase === 'over' ? { scores: s.scores, idle: s.idle } : null),
   scores: (s) => s.scores,

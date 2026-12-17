@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8000",
+      "url": "http://localhost:8001",
       "description": "Local development"
     }
   ],
@@ -3364,11 +3364,531 @@
             "items": {
               "type": "string"
             }
+          },
+          "ownDay": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "game": {
+                  "type": "string"
+                },
+                "day": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "game",
+                "day"
+              ]
+            }
           }
         },
         "required": [
           "day",
           "games"
+        ]
+      },
+      "PlayHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "game": {
+            "type": "string"
+          },
+          "supports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "solo",
+                "online",
+                "friends"
+              ]
+            }
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "solo",
+                "online",
+                "friends"
+              ]
+            }
+          },
+          "stat": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "better": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "low"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "better"
+            ]
+          },
+          "solo": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "plays": {
+                "type": "integer"
+              },
+              "average": {
+                "type": "number",
+                "nullable": true
+              },
+              "best": {
+                "type": "number",
+                "nullable": true
+              },
+              "max": {
+                "type": "number",
+                "nullable": true
+              },
+              "successes": {
+                "type": "integer",
+                "nullable": true
+              },
+              "bestStat": {
+                "type": "number",
+                "nullable": true
+              },
+              "last": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "nullable": true
+                }
+              },
+              "trend": {
+                "type": "number",
+                "nullable": true
+              },
+              "recent": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "day": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "value": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "max": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "stat": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "success": {
+                      "type": "boolean",
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "day",
+                    "value",
+                    "max",
+                    "stat",
+                    "success"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "plays",
+              "average",
+              "best",
+              "max",
+              "successes",
+              "bestStat",
+              "last",
+              "trend",
+              "recent"
+            ]
+          },
+          "online": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "plays": {
+                "type": "integer"
+              },
+              "wins": {
+                "type": "integer"
+              },
+              "draws": {
+                "type": "integer"
+              },
+              "losses": {
+                "type": "integer"
+              },
+              "winRate": {
+                "type": "integer",
+                "nullable": true
+              },
+              "currentStreak": {
+                "type": "integer"
+              },
+              "bestStreak": {
+                "type": "integer"
+              },
+              "last": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "nullable": true,
+                  "enum": [
+                    "W",
+                    "D",
+                    "L"
+                  ]
+                }
+              },
+              "recent": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "nullable": true,
+                      "enum": [
+                        "win",
+                        "loss",
+                        "draw"
+                      ]
+                    },
+                    "walkedOut": {
+                      "type": "boolean"
+                    },
+                    "place": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "seats": {
+                      "type": "integer"
+                    },
+                    "points": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "opponents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "deleted": {
+                            "type": "boolean"
+                          },
+                          "avatarUrl": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "avatarCustomization": {
+                            "nullable": true
+                          },
+                          "points": {
+                            "type": "integer",
+                            "nullable": true
+                          },
+                          "place": {
+                            "type": "integer",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "deleted",
+                          "avatarUrl",
+                          "points",
+                          "place"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "at",
+                    "outcome",
+                    "walkedOut",
+                    "place",
+                    "seats",
+                    "points",
+                    "opponents"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "plays",
+              "wins",
+              "draws",
+              "losses",
+              "winRate",
+              "currentStreak",
+              "bestStreak",
+              "last",
+              "recent"
+            ]
+          },
+          "friends": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "plays": {
+                "type": "integer"
+              },
+              "wins": {
+                "type": "integer"
+              },
+              "draws": {
+                "type": "integer"
+              },
+              "losses": {
+                "type": "integer"
+              },
+              "winRate": {
+                "type": "integer",
+                "nullable": true
+              },
+              "currentStreak": {
+                "type": "integer"
+              },
+              "bestStreak": {
+                "type": "integer"
+              },
+              "last": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "nullable": true,
+                  "enum": [
+                    "W",
+                    "D",
+                    "L"
+                  ]
+                }
+              },
+              "recent": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "nullable": true,
+                      "enum": [
+                        "win",
+                        "loss",
+                        "draw"
+                      ]
+                    },
+                    "walkedOut": {
+                      "type": "boolean"
+                    },
+                    "place": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "seats": {
+                      "type": "integer"
+                    },
+                    "points": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "opponents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "name": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "deleted": {
+                            "type": "boolean"
+                          },
+                          "avatarUrl": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "avatarCustomization": {
+                            "nullable": true
+                          },
+                          "points": {
+                            "type": "integer",
+                            "nullable": true
+                          },
+                          "place": {
+                            "type": "integer",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "deleted",
+                          "avatarUrl",
+                          "points",
+                          "place"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "at",
+                    "outcome",
+                    "walkedOut",
+                    "place",
+                    "seats",
+                    "points",
+                    "opponents"
+                  ]
+                }
+              },
+              "rival": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "player": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "name": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "deleted": {
+                        "type": "boolean"
+                      },
+                      "avatarUrl": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "avatarCustomization": {
+                        "nullable": true
+                      },
+                      "points": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "place": {
+                        "type": "integer",
+                        "nullable": true
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "deleted",
+                      "avatarUrl",
+                      "points",
+                      "place"
+                    ]
+                  },
+                  "wins": {
+                    "type": "integer"
+                  },
+                  "draws": {
+                    "type": "integer"
+                  },
+                  "losses": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "player",
+                  "wins",
+                  "draws",
+                  "losses"
+                ]
+              }
+            },
+            "required": [
+              "plays",
+              "wins",
+              "draws",
+              "losses",
+              "winRate",
+              "currentStreak",
+              "bestStreak",
+              "last",
+              "recent",
+              "rival"
+            ]
+          },
+          "capped": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "solo",
+                "online",
+                "friends"
+              ]
+            }
+          }
+        },
+        "required": [
+          "game",
+          "supports",
+          "modes",
+          "stat",
+          "solo",
+          "online",
+          "friends",
+          "capped"
         ]
       },
       "ZoneLockerResponse": {
@@ -17304,508 +17824,6 @@
         "required": [
           "ticked"
         ]
-      },
-      "PlayHistoryResponse": {
-        "type": "object",
-        "properties": {
-          "game": {
-            "type": "string"
-          },
-          "supports": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "solo",
-                "online",
-                "friends"
-              ]
-            }
-          },
-          "modes": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "solo",
-                "online",
-                "friends"
-              ]
-            }
-          },
-          "stat": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "key": {
-                "type": "string"
-              },
-              "better": {
-                "type": "string",
-                "enum": [
-                  "high",
-                  "low"
-                ]
-              }
-            },
-            "required": [
-              "key",
-              "better"
-            ]
-          },
-          "solo": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "plays": {
-                "type": "integer"
-              },
-              "average": {
-                "type": "number",
-                "nullable": true
-              },
-              "best": {
-                "type": "number",
-                "nullable": true
-              },
-              "max": {
-                "type": "number",
-                "nullable": true
-              },
-              "successes": {
-                "type": "integer",
-                "nullable": true
-              },
-              "bestStat": {
-                "type": "number",
-                "nullable": true
-              },
-              "last": {
-                "type": "array",
-                "items": {
-                  "type": "number",
-                  "nullable": true
-                }
-              },
-              "trend": {
-                "type": "number",
-                "nullable": true
-              },
-              "recent": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "at": {
-                      "type": "string"
-                    },
-                    "day": {
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "value": {
-                      "type": "number",
-                      "nullable": true
-                    },
-                    "max": {
-                      "type": "number",
-                      "nullable": true
-                    },
-                    "stat": {
-                      "type": "number",
-                      "nullable": true
-                    },
-                    "success": {
-                      "type": "boolean",
-                      "nullable": true
-                    }
-                  },
-                  "required": [
-                    "at",
-                    "day",
-                    "value",
-                    "max",
-                    "stat",
-                    "success"
-                  ]
-                }
-              }
-            },
-            "required": [
-              "plays",
-              "average",
-              "best",
-              "max",
-              "successes",
-              "bestStat",
-              "last",
-              "trend",
-              "recent"
-            ]
-          },
-          "online": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "plays": {
-                "type": "integer"
-              },
-              "wins": {
-                "type": "integer"
-              },
-              "draws": {
-                "type": "integer"
-              },
-              "losses": {
-                "type": "integer"
-              },
-              "winRate": {
-                "type": "integer",
-                "nullable": true
-              },
-              "currentStreak": {
-                "type": "integer"
-              },
-              "bestStreak": {
-                "type": "integer"
-              },
-              "last": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "nullable": true,
-                  "enum": [
-                    "W",
-                    "D",
-                    "L"
-                  ]
-                }
-              },
-              "recent": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "at": {
-                      "type": "string"
-                    },
-                    "outcome": {
-                      "type": "string",
-                      "nullable": true,
-                      "enum": [
-                        "win",
-                        "loss",
-                        "draw"
-                      ]
-                    },
-                    "walkedOut": {
-                      "type": "boolean"
-                    },
-                    "place": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "seats": {
-                      "type": "integer"
-                    },
-                    "points": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "opponents": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "name": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "deleted": {
-                            "type": "boolean"
-                          },
-                          "avatarUrl": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "avatarCustomization": {
-                            "nullable": true
-                          },
-                          "points": {
-                            "type": "integer",
-                            "nullable": true
-                          },
-                          "place": {
-                            "type": "integer",
-                            "nullable": true
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "name",
-                          "deleted",
-                          "avatarUrl",
-                          "points",
-                          "place"
-                        ]
-                      }
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "at",
-                    "outcome",
-                    "walkedOut",
-                    "place",
-                    "seats",
-                    "points",
-                    "opponents"
-                  ]
-                }
-              }
-            },
-            "required": [
-              "plays",
-              "wins",
-              "draws",
-              "losses",
-              "winRate",
-              "currentStreak",
-              "bestStreak",
-              "last",
-              "recent"
-            ]
-          },
-          "friends": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "plays": {
-                "type": "integer"
-              },
-              "wins": {
-                "type": "integer"
-              },
-              "draws": {
-                "type": "integer"
-              },
-              "losses": {
-                "type": "integer"
-              },
-              "winRate": {
-                "type": "integer",
-                "nullable": true
-              },
-              "currentStreak": {
-                "type": "integer"
-              },
-              "bestStreak": {
-                "type": "integer"
-              },
-              "last": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "nullable": true,
-                  "enum": [
-                    "W",
-                    "D",
-                    "L"
-                  ]
-                }
-              },
-              "recent": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "at": {
-                      "type": "string"
-                    },
-                    "outcome": {
-                      "type": "string",
-                      "nullable": true,
-                      "enum": [
-                        "win",
-                        "loss",
-                        "draw"
-                      ]
-                    },
-                    "walkedOut": {
-                      "type": "boolean"
-                    },
-                    "place": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "seats": {
-                      "type": "integer"
-                    },
-                    "points": {
-                      "type": "integer",
-                      "nullable": true
-                    },
-                    "opponents": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "name": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "deleted": {
-                            "type": "boolean"
-                          },
-                          "avatarUrl": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "avatarCustomization": {
-                            "nullable": true
-                          },
-                          "points": {
-                            "type": "integer",
-                            "nullable": true
-                          },
-                          "place": {
-                            "type": "integer",
-                            "nullable": true
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "name",
-                          "deleted",
-                          "avatarUrl",
-                          "points",
-                          "place"
-                        ]
-                      }
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "at",
-                    "outcome",
-                    "walkedOut",
-                    "place",
-                    "seats",
-                    "points",
-                    "opponents"
-                  ]
-                }
-              },
-              "rival": {
-                "type": "object",
-                "nullable": true,
-                "properties": {
-                  "player": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "name": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "deleted": {
-                        "type": "boolean"
-                      },
-                      "avatarUrl": {
-                        "type": "string",
-                        "nullable": true
-                      },
-                      "avatarCustomization": {
-                        "nullable": true
-                      },
-                      "points": {
-                        "type": "integer",
-                        "nullable": true
-                      },
-                      "place": {
-                        "type": "integer",
-                        "nullable": true
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "name",
-                      "deleted",
-                      "avatarUrl",
-                      "points",
-                      "place"
-                    ]
-                  },
-                  "wins": {
-                    "type": "integer"
-                  },
-                  "draws": {
-                    "type": "integer"
-                  },
-                  "losses": {
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "player",
-                  "wins",
-                  "draws",
-                  "losses"
-                ]
-              }
-            },
-            "required": [
-              "plays",
-              "wins",
-              "draws",
-              "losses",
-              "winRate",
-              "currentStreak",
-              "bestStreak",
-              "last",
-              "recent",
-              "rival"
-            ]
-          },
-          "capped": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "solo",
-                "online",
-                "friends"
-              ]
-            }
-          }
-        },
-        "required": [
-          "game",
-          "supports",
-          "modes",
-          "stat",
-          "solo",
-          "online",
-          "friends",
-          "capped"
-        ]
       }
     },
     "parameters": {}
@@ -28417,6 +28435,24 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "ownDay": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "game": {
+                            "type": "string"
+                          },
+                          "day": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "game",
+                          "day"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -28459,6 +28495,593 @@
           },
           "409": {
             "description": "X-Expected-User names another account (account_mismatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/play/history/{game}": {
+      "get": {
+        "summary": "The caller's record in one game by its Play card slug: solo runs, online (queue) and friend matches, the latest plays",
+        "tags": [
+          "Play"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9-]+$"
+            },
+            "required": true,
+            "name": "game",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record (null per mode never played)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "game": {
+                      "type": "string"
+                    },
+                    "supports": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "solo",
+                          "online",
+                          "friends"
+                        ]
+                      }
+                    },
+                    "modes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "solo",
+                          "online",
+                          "friends"
+                        ]
+                      }
+                    },
+                    "stat": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "better": {
+                          "type": "string",
+                          "enum": [
+                            "high",
+                            "low"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "better"
+                      ]
+                    },
+                    "solo": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "plays": {
+                          "type": "integer"
+                        },
+                        "average": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "best": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "max": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "successes": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "bestStat": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "last": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "nullable": true
+                          }
+                        },
+                        "trend": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "recent": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "string"
+                              },
+                              "day": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "value": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "max": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "stat": {
+                                "type": "number",
+                                "nullable": true
+                              },
+                              "success": {
+                                "type": "boolean",
+                                "nullable": true
+                              }
+                            },
+                            "required": [
+                              "at",
+                              "day",
+                              "value",
+                              "max",
+                              "stat",
+                              "success"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "plays",
+                        "average",
+                        "best",
+                        "max",
+                        "successes",
+                        "bestStat",
+                        "last",
+                        "trend",
+                        "recent"
+                      ]
+                    },
+                    "online": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "plays": {
+                          "type": "integer"
+                        },
+                        "wins": {
+                          "type": "integer"
+                        },
+                        "draws": {
+                          "type": "integer"
+                        },
+                        "losses": {
+                          "type": "integer"
+                        },
+                        "winRate": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "currentStreak": {
+                          "type": "integer"
+                        },
+                        "bestStreak": {
+                          "type": "integer"
+                        },
+                        "last": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "W",
+                              "D",
+                              "L"
+                            ]
+                          }
+                        },
+                        "recent": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "nullable": true,
+                                "enum": [
+                                  "win",
+                                  "loss",
+                                  "draw"
+                                ]
+                              },
+                              "walkedOut": {
+                                "type": "boolean"
+                              },
+                              "place": {
+                                "type": "integer",
+                                "nullable": true
+                              },
+                              "seats": {
+                                "type": "integer"
+                              },
+                              "points": {
+                                "type": "integer",
+                                "nullable": true
+                              },
+                              "opponents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "deleted": {
+                                      "type": "boolean"
+                                    },
+                                    "avatarUrl": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "avatarCustomization": {
+                                      "nullable": true
+                                    },
+                                    "points": {
+                                      "type": "integer",
+                                      "nullable": true
+                                    },
+                                    "place": {
+                                      "type": "integer",
+                                      "nullable": true
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "deleted",
+                                    "avatarUrl",
+                                    "points",
+                                    "place"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "at",
+                              "outcome",
+                              "walkedOut",
+                              "place",
+                              "seats",
+                              "points",
+                              "opponents"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "plays",
+                        "wins",
+                        "draws",
+                        "losses",
+                        "winRate",
+                        "currentStreak",
+                        "bestStreak",
+                        "last",
+                        "recent"
+                      ]
+                    },
+                    "friends": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "plays": {
+                          "type": "integer"
+                        },
+                        "wins": {
+                          "type": "integer"
+                        },
+                        "draws": {
+                          "type": "integer"
+                        },
+                        "losses": {
+                          "type": "integer"
+                        },
+                        "winRate": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "currentStreak": {
+                          "type": "integer"
+                        },
+                        "bestStreak": {
+                          "type": "integer"
+                        },
+                        "last": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "W",
+                              "D",
+                              "L"
+                            ]
+                          }
+                        },
+                        "recent": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "nullable": true,
+                                "enum": [
+                                  "win",
+                                  "loss",
+                                  "draw"
+                                ]
+                              },
+                              "walkedOut": {
+                                "type": "boolean"
+                              },
+                              "place": {
+                                "type": "integer",
+                                "nullable": true
+                              },
+                              "seats": {
+                                "type": "integer"
+                              },
+                              "points": {
+                                "type": "integer",
+                                "nullable": true
+                              },
+                              "opponents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "deleted": {
+                                      "type": "boolean"
+                                    },
+                                    "avatarUrl": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "avatarCustomization": {
+                                      "nullable": true
+                                    },
+                                    "points": {
+                                      "type": "integer",
+                                      "nullable": true
+                                    },
+                                    "place": {
+                                      "type": "integer",
+                                      "nullable": true
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "deleted",
+                                    "avatarUrl",
+                                    "points",
+                                    "place"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "at",
+                              "outcome",
+                              "walkedOut",
+                              "place",
+                              "seats",
+                              "points",
+                              "opponents"
+                            ]
+                          }
+                        },
+                        "rival": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "player": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "nullable": true
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "nullable": true
+                                },
+                                "deleted": {
+                                  "type": "boolean"
+                                },
+                                "avatarUrl": {
+                                  "type": "string",
+                                  "nullable": true
+                                },
+                                "avatarCustomization": {
+                                  "nullable": true
+                                },
+                                "points": {
+                                  "type": "integer",
+                                  "nullable": true
+                                },
+                                "place": {
+                                  "type": "integer",
+                                  "nullable": true
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "deleted",
+                                "avatarUrl",
+                                "points",
+                                "place"
+                              ]
+                            },
+                            "wins": {
+                              "type": "integer"
+                            },
+                            "draws": {
+                              "type": "integer"
+                            },
+                            "losses": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "player",
+                            "wins",
+                            "draws",
+                            "losses"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "plays",
+                        "wins",
+                        "draws",
+                        "losses",
+                        "winRate",
+                        "currentStreak",
+                        "bestStreak",
+                        "last",
+                        "recent",
+                        "rival"
+                      ]
+                    },
+                    "capped": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "solo",
+                          "online",
+                          "friends"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "game",
+                    "supports",
+                    "modes",
+                    "stat",
+                    "solo",
+                    "online",
+                    "friends",
+                    "capped"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guests keep favourites in their browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off (feature_disabled), or a game with no record (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "X-Expected-User names another account (account_mismatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A malformed game slug",
             "content": {
               "application/json": {
                 "schema": {
@@ -50287,593 +50910,6 @@
           },
           "422": {
             "description": "Query validation failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/play/history/{game}": {
-      "get": {
-        "summary": "The caller's record in one game by its Play card slug: solo runs, online (queue) and friend matches, the latest plays",
-        "tags": [
-          "Play"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64,
-              "pattern": "^[A-Za-z0-9-]+$"
-            },
-            "required": true,
-            "name": "game",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The record (null per mode never played)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "game": {
-                      "type": "string"
-                    },
-                    "supports": {
-                      "type": "array",
-                      "items": {
-                        "type": "string",
-                        "enum": [
-                          "solo",
-                          "online",
-                          "friends"
-                        ]
-                      }
-                    },
-                    "modes": {
-                      "type": "array",
-                      "items": {
-                        "type": "string",
-                        "enum": [
-                          "solo",
-                          "online",
-                          "friends"
-                        ]
-                      }
-                    },
-                    "stat": {
-                      "type": "object",
-                      "nullable": true,
-                      "properties": {
-                        "key": {
-                          "type": "string"
-                        },
-                        "better": {
-                          "type": "string",
-                          "enum": [
-                            "high",
-                            "low"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "key",
-                        "better"
-                      ]
-                    },
-                    "solo": {
-                      "type": "object",
-                      "nullable": true,
-                      "properties": {
-                        "plays": {
-                          "type": "integer"
-                        },
-                        "average": {
-                          "type": "number",
-                          "nullable": true
-                        },
-                        "best": {
-                          "type": "number",
-                          "nullable": true
-                        },
-                        "max": {
-                          "type": "number",
-                          "nullable": true
-                        },
-                        "successes": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "bestStat": {
-                          "type": "number",
-                          "nullable": true
-                        },
-                        "last": {
-                          "type": "array",
-                          "items": {
-                            "type": "number",
-                            "nullable": true
-                          }
-                        },
-                        "trend": {
-                          "type": "number",
-                          "nullable": true
-                        },
-                        "recent": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "at": {
-                                "type": "string"
-                              },
-                              "day": {
-                                "type": "string",
-                                "nullable": true
-                              },
-                              "value": {
-                                "type": "number",
-                                "nullable": true
-                              },
-                              "max": {
-                                "type": "number",
-                                "nullable": true
-                              },
-                              "stat": {
-                                "type": "number",
-                                "nullable": true
-                              },
-                              "success": {
-                                "type": "boolean",
-                                "nullable": true
-                              }
-                            },
-                            "required": [
-                              "at",
-                              "day",
-                              "value",
-                              "max",
-                              "stat",
-                              "success"
-                            ]
-                          }
-                        }
-                      },
-                      "required": [
-                        "plays",
-                        "average",
-                        "best",
-                        "max",
-                        "successes",
-                        "bestStat",
-                        "last",
-                        "trend",
-                        "recent"
-                      ]
-                    },
-                    "online": {
-                      "type": "object",
-                      "nullable": true,
-                      "properties": {
-                        "plays": {
-                          "type": "integer"
-                        },
-                        "wins": {
-                          "type": "integer"
-                        },
-                        "draws": {
-                          "type": "integer"
-                        },
-                        "losses": {
-                          "type": "integer"
-                        },
-                        "winRate": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "currentStreak": {
-                          "type": "integer"
-                        },
-                        "bestStreak": {
-                          "type": "integer"
-                        },
-                        "last": {
-                          "type": "array",
-                          "items": {
-                            "type": "string",
-                            "nullable": true,
-                            "enum": [
-                              "W",
-                              "D",
-                              "L"
-                            ]
-                          }
-                        },
-                        "recent": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "at": {
-                                "type": "string"
-                              },
-                              "outcome": {
-                                "type": "string",
-                                "nullable": true,
-                                "enum": [
-                                  "win",
-                                  "loss",
-                                  "draw"
-                                ]
-                              },
-                              "walkedOut": {
-                                "type": "boolean"
-                              },
-                              "place": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "seats": {
-                                "type": "integer"
-                              },
-                              "points": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "opponents": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "id": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "name": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "deleted": {
-                                      "type": "boolean"
-                                    },
-                                    "avatarUrl": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "avatarCustomization": {
-                                      "nullable": true
-                                    },
-                                    "points": {
-                                      "type": "integer",
-                                      "nullable": true
-                                    },
-                                    "place": {
-                                      "type": "integer",
-                                      "nullable": true
-                                    }
-                                  },
-                                  "required": [
-                                    "id",
-                                    "name",
-                                    "deleted",
-                                    "avatarUrl",
-                                    "points",
-                                    "place"
-                                  ]
-                                }
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "at",
-                              "outcome",
-                              "walkedOut",
-                              "place",
-                              "seats",
-                              "points",
-                              "opponents"
-                            ]
-                          }
-                        }
-                      },
-                      "required": [
-                        "plays",
-                        "wins",
-                        "draws",
-                        "losses",
-                        "winRate",
-                        "currentStreak",
-                        "bestStreak",
-                        "last",
-                        "recent"
-                      ]
-                    },
-                    "friends": {
-                      "type": "object",
-                      "nullable": true,
-                      "properties": {
-                        "plays": {
-                          "type": "integer"
-                        },
-                        "wins": {
-                          "type": "integer"
-                        },
-                        "draws": {
-                          "type": "integer"
-                        },
-                        "losses": {
-                          "type": "integer"
-                        },
-                        "winRate": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "currentStreak": {
-                          "type": "integer"
-                        },
-                        "bestStreak": {
-                          "type": "integer"
-                        },
-                        "last": {
-                          "type": "array",
-                          "items": {
-                            "type": "string",
-                            "nullable": true,
-                            "enum": [
-                              "W",
-                              "D",
-                              "L"
-                            ]
-                          }
-                        },
-                        "recent": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "at": {
-                                "type": "string"
-                              },
-                              "outcome": {
-                                "type": "string",
-                                "nullable": true,
-                                "enum": [
-                                  "win",
-                                  "loss",
-                                  "draw"
-                                ]
-                              },
-                              "walkedOut": {
-                                "type": "boolean"
-                              },
-                              "place": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "seats": {
-                                "type": "integer"
-                              },
-                              "points": {
-                                "type": "integer",
-                                "nullable": true
-                              },
-                              "opponents": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "id": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "name": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "deleted": {
-                                      "type": "boolean"
-                                    },
-                                    "avatarUrl": {
-                                      "type": "string",
-                                      "nullable": true
-                                    },
-                                    "avatarCustomization": {
-                                      "nullable": true
-                                    },
-                                    "points": {
-                                      "type": "integer",
-                                      "nullable": true
-                                    },
-                                    "place": {
-                                      "type": "integer",
-                                      "nullable": true
-                                    }
-                                  },
-                                  "required": [
-                                    "id",
-                                    "name",
-                                    "deleted",
-                                    "avatarUrl",
-                                    "points",
-                                    "place"
-                                  ]
-                                }
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "at",
-                              "outcome",
-                              "walkedOut",
-                              "place",
-                              "seats",
-                              "points",
-                              "opponents"
-                            ]
-                          }
-                        },
-                        "rival": {
-                          "type": "object",
-                          "nullable": true,
-                          "properties": {
-                            "player": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "name": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "deleted": {
-                                  "type": "boolean"
-                                },
-                                "avatarUrl": {
-                                  "type": "string",
-                                  "nullable": true
-                                },
-                                "avatarCustomization": {
-                                  "nullable": true
-                                },
-                                "points": {
-                                  "type": "integer",
-                                  "nullable": true
-                                },
-                                "place": {
-                                  "type": "integer",
-                                  "nullable": true
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name",
-                                "deleted",
-                                "avatarUrl",
-                                "points",
-                                "place"
-                              ]
-                            },
-                            "wins": {
-                              "type": "integer"
-                            },
-                            "draws": {
-                              "type": "integer"
-                            },
-                            "losses": {
-                              "type": "integer"
-                            }
-                          },
-                          "required": [
-                            "player",
-                            "wins",
-                            "draws",
-                            "losses"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "plays",
-                        "wins",
-                        "draws",
-                        "losses",
-                        "winRate",
-                        "currentStreak",
-                        "bestStreak",
-                        "last",
-                        "recent",
-                        "rival"
-                      ]
-                    },
-                    "capped": {
-                      "type": "array",
-                      "items": {
-                        "type": "string",
-                        "enum": [
-                          "solo",
-                          "online",
-                          "friends"
-                        ]
-                      }
-                    }
-                  },
-                  "required": [
-                    "game",
-                    "supports",
-                    "modes",
-                    "stat",
-                    "solo",
-                    "online",
-                    "friends",
-                    "capped"
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not signed in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Guests keep favourites in their browser",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Switched off (feature_disabled), or a game with no record (NOT_FOUND)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "A malformed game slug",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "X-Expected-User names another account (account_mismatch)",
             "content": {
               "application/json": {
                 "schema": {

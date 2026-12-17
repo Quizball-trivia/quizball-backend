@@ -153,6 +153,7 @@ export function duelAsRoom<Content, S, C>(engine: DuelEngine<Content, S, C>, spe
         over: over(state),
         standings: over(state) ? this.standings(state) : null,
         deadline: over(state) ? null : new Date(state.deadline).toISOString(),
+        ...(over(state) && engine.review ? { review: engine.review(state.inner, content, locale as DuelLocale) } : {}),
       };
     },
   };

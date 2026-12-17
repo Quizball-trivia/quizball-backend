@@ -76,6 +76,8 @@ export interface Darts501State extends RoomEngineState {
   idle: number[];
   /** Seats benched for idling: they throw no more and rank with the seats that left. */
   benched: boolean[];
+  /** Each finished leg as it ended, for the result screen: every seat's score and who took it. Absent: a match begun before it. */
+  legLog?: Array<{ left: number[]; winner: number | null }>;
   /** Legs finished so far (a report on a leg is allowed only once it is over). */
   revealed: number;
   /** Seats that left (or were taken out) while the match was open: they rank below everyone who stayed. */
@@ -132,7 +134,7 @@ export function startMatch(seats: number, content: Darts501Content, now: number)
   return {
     phase: 'intro', leg: 0, deadline: now + INTRO_MS, status: fill(seats, 'in'), remaining: fill(seats, D501.start), used: fill(seats, 0),
     legsWon: fill(seats, 0), leftTotal: fill(seats, 0), thrown: [], round: [], finishing: [], turn: order[0], epoch: 0, attempts: 0, order,
-    last: null, legEnd: null, idle: fill(seats, 0), benched: fill(seats, false), revealed: 0, quit: fill(seats, false), pro: false,
+    last: null, legEnd: null, idle: fill(seats, 0), benched: fill(seats, false), revealed: 0, quit: fill(seats, false), pro: false, legLog: [],
   };
 }
 
@@ -172,7 +174,7 @@ function beginLeg(s: Darts501State, leg: number, now: number): Darts501State {
 function endLeg(s: Darts501State, winner: number | null, reason: 'checkout' | 'darts', now: number): Darts501State {
   const live = s.liveLegs !== undefined ? { liveLegs: s.liveLegs + (s.thrown.some((d) => d.v === 'score' || d.v === 'checkout') ? 1 : 0) } : {};
   return {
-    ...s, ...live, phase: 'legEnd', legEnd: { winner, reason },
+    ...s, ...live, ...(s.legLog ? { legLog: [...s.legLog, { left: s.remaining, winner }] } : {}), phase: 'legEnd', legEnd: { winner, reason },
     legsWon: s.legsWon.map((n, seat) => n + (seat === winner ? 1 : 0)),
     leftTotal: s.leftTotal.map((n, seat) => n + Math.max(0, s.remaining[seat])),
     revealed: s.leg + 1, round: [], epoch: s.epoch + 1, attempts: 0, deadline: now + LEG_END_MS,
@@ -216,10 +218,14 @@ function record(s: Darts501State, dart: Omit<StoredDart, 'n'>, epoch: number, at
   };
 }
 
-/** Fewer than two seats left: a result once a leg was finished, otherwise nothing was played (cancelled). */
+/**
+ * Fewer than two seats left: the one who stayed wins, whether or not a leg was finished. Only a match nobody threw a
+ * dart in (or nobody is left in) is cancelled.
+ */
 function whenAlone(s: Darts501State): Darts501State {
   if (alive(s) >= 2) return s;
-  return { ...s, phase: alive(s) === 0 || s.revealed === 0 ? 'cancelled' : 'over' };
+  const played = s.revealed > 0 || s.thrown.some((d) => d.v !== 'time');
+  return { ...s, phase: alive(s) === 1 && played ? 'over' : 'cancelled' };
 }
 
 /**
@@ -348,6 +354,7 @@ export function viewOf(s: Darts501State, content: Darts501Content, seat: number,
     legEnd: atLegEnd && s.legEnd ? { ...s.legEnd, missed } : null,
     final: decided(s),
     standings: s.phase === 'over' ? standings(s) : null,
+    legLog: s.legLog ?? [],
     deadline: over ? null : new Date(s.deadline).toISOString(),
   };
 }

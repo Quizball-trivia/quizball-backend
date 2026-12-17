@@ -24,6 +24,8 @@ export const doneTodayResponseSchema = z.object({
   /** Today's Buenos Aires release day (YYYY-MM-DD), the day every daily run game resets on. */
   day: z.string(),
   games: z.array(z.string()),
+  /** Finished games that keep a day of their own, with that day; left out when there are none. */
+  ownDay: z.array(z.object({ game: z.string(), day: z.string() })).optional(),
 });
 export type DoneTodayResponse = z.infer<typeof doneTodayResponseSchema>;
 

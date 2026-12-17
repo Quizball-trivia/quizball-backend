@@ -54,7 +54,17 @@ export interface PistasSeatRound {
   wrong: string | null;
 }
 
-export interface PistasRoundResult { winner: Seat | null; clue: number; points: number }
+/** `wrong`: the name each seat missed with, kept for the review (absent on rounds stored before it). */
+export interface PistasRoundResult { winner: Seat | null; clue: number; points: number; wrong?: [string | null, string | null] }
+export interface PistasReviewRound {
+  answer: string; winner: Seat | null; clue: number; points: number; wrong: [string | null, string | null];
+  /** The clues the round opened, in order. */
+  clues: string[];
+}
+
+/** The rounds after the last settled one cannot change who wins: one seat leads by more than they could all bring. */
+export const pistasDecided = (s: Pick<PistasDuelState, 'scores' | 'results'>): boolean =>
+  Math.abs(s.scores[0] - s.scores[1]) > (PD_ROUNDS - s.results.length) * pointsAt(1);
 
 export interface PistasDuelState {
   v: 1;
@@ -91,7 +101,7 @@ function settle(s: PistasDuelState, winner: Seat | null): Step<PistasDuelState> 
   const result: PistasRoundResult = { winner, clue: s.n, points };
   const scores: Scores = [...s.scores];
   if (winner !== null) scores[winner] += points;
-  return { state: { ...s, phase: 'reveal', settled: result, results: [...s.results, result], scores }, phase: { ms: PD_REVEAL_MS } };
+  return { state: { ...s, phase: 'reveal', settled: result, results: [...s.results, { ...result, wrong: [s.seats[0].wrong, s.seats[1].wrong] }], scores }, phase: { ms: PD_REVEAL_MS } };
 }
 
 const eligible = (s: PistasDuelState): Seat[] => ([0, 1] as Seat[]).filter((seat) => !s.seats[seat].locked);
@@ -167,7 +177,7 @@ export const pistasDuelEngine: DuelEngine<PistasDuelContent, PistasDuelState, Pi
     if (s.phase === 'over') reject('game_over');
     if (s.phase === 'reveal') {
       const r = s.r + 1;
-      if (r >= PD_ROUNDS) return { state: { ...s, phase: 'over' }, phase: null };
+      if (r >= PD_ROUNDS || pistasDecided(s)) return { state: { ...s, phase: 'over' }, phase: null };
       return {
         state: { ...s, phase: 'clue', r, n: 1, ceiling: PD_CLUES, seats: [freshSeat(), freshSeat()], shortened: false, settled: null },
         phase: { ms: PD_WINDOW_MS },
@@ -207,11 +217,17 @@ export const pistasDuelEngine: DuelEngine<PistasDuelContent, PistasDuelState, Pi
       clues: round.clues.slice(0, s.n).map((c) => ({ kind: c.kind, icon: c.icon, text: textFor(c.text, locale) })),
       seats: s.seats.map((seat) => ({ locked: seat.locked, passed: seat.passed, wrong: seat.wrong })),
       settled: s.settled ? { ...s.settled, answer: textFor(round.answer.display, locale) } : null,
-      results: s.results,
+      results: s.results.map(({ winner, clue, points }) => ({ winner, clue, points })),
+      decided: pistasDecided(s),
       scores: s.scores,
       idle: s.idle,
     };
   },
+
+  review: (s, content, locale): PistasReviewRound[] => s.results.map((result, i) => ({
+    answer: textFor(content.rounds[i].answer.display, locale), winner: result.winner, clue: result.clue, points: result.points,
+    wrong: result.wrong ?? [null, null], clues: content.rounds[i].clues.slice(0, result.clue).map((c) => textFor(c.text, locale)),
+  })),
 
   outcome: (s): EngineOutcome | null => (s.phase === 'over' ? { scores: s.scores, idle: s.idleSeat } : null),
   scores: (s) => s.scores,

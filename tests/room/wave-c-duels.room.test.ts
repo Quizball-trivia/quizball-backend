@@ -36,7 +36,8 @@ describe('Clues: ranked table (a duel engine on the room runtime)', () => {
     for (let seed = 1; seed <= 30; seed += 1) {
       const state = run(clues, cluesContent, seed, [true, true], [0.5, 0.5]) as S;
       expect(clues.terminal(state)).toBe('completed');
-      expect(clues.unitsPlayed!(state)).toBe(PD_ROUNDS);
+      expect(clues.unitsPlayed!(state)).toBe(state.game.inner.results.length);
+      expect(state.game.inner.results.length).toBeGreaterThanOrEqual(PD_ROUNDS - 4);
       expect(clues.forfeited!(state)).toEqual([false, false]);
       const scores = state.game.inner.scores;
       clues.participation!(state).forEach((p, seat) => {
@@ -67,6 +68,7 @@ describe('Clues: ranked table (a duel engine on the room runtime)', () => {
   });
 
   it('a person asking for every clue at once neither takes the computer seat\'s finds away nor adds to them', () => {
+    // The first six rounds only: a match can end after them once nobody can catch up.
     const wins = (quick: boolean): number => {
       let total = 0;
       for (let seed = 1; seed <= 40; seed += 1) {
@@ -81,12 +83,12 @@ describe('Clues: ranked table (a duel engine on the room runtime)', () => {
           }
           state = clues.tick(state, cluesContent, state.deadline);
         }
-        total += state.game.inner.results.filter((r) => r.winner === 1).length;
+        total += state.game.inner.results.slice(0, 6).filter((r) => r.winner === 1).length;
       }
       return total;
     };
     const [slow, quick] = [wins(false), wins(true)];
-    expect(slow).toBeGreaterThan(40);
+    expect(slow).toBeGreaterThan(24);
     expect(Math.abs(quick - slow)).toBeLessThanOrEqual(slow * 0.15);
   });
 

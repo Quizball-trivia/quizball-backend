@@ -39,7 +39,7 @@ describe('Football Draft: ranked table', () => {
     // The rated outcome takes "points" as a sign of scoring: a draft reports none, only the places.
     expect(engine.standings(state).map((r) => r.points)).toEqual([0, 0]);
     // Every turn a seat had it took itself (an academy signing forced by the rules is no turn).
-    for (const p of engine.participation!(state)) { expect(p.attempted).toBe(p.total); expect(p.total).toBeGreaterThanOrEqual(9); expect(p.scored).toBe(false); }
+    for (const p of engine.participation!(state)) { expect(p.attempted).toBe(p.total); expect(p.total).toBeGreaterThanOrEqual(9); expect(p.scored).toBe(true); }
   });
 
   it('the same draft plays the same way again; nothing of the plans or the counters reaches a view', () => {
@@ -99,7 +99,7 @@ describe('Football Draft: ranked table', () => {
     }
     expect(byHand).toBeGreaterThan(0);
     expect(byClock).toBeGreaterThan(0);
-    expect(engine.participation!(state)[0]).toEqual({ attempted: byHand, total: byHand + byClock, scored: false });
+    expect(engine.participation!(state)[0]).toEqual({ attempted: byHand, total: byHand + byClock, scored: byHand / (byHand + byClock) >= 0.5 });
     // The computer seat cannot be played for.
     expect(engine.apply(state, c, 1, { type: 'pick', round: 0, turn: 0, playerId: 'x' }, 0).error).toBe('bot_seat');
     const left = engine.seatsChanged(state, [{ seat: 0, change: 'leave' }], state.deadline);
@@ -108,6 +108,17 @@ describe('Football Draft: ranked table', () => {
     expect(engine.unitsPlayed!(left)).toBe(4);
     // Someone only away keeps the match going.
     expect(engine.terminal(engine.seatsChanged(state, [{ seat: 0, change: 'away' }], state.deadline))).toBeNull();
+  });
+
+  it('a loss with one pick left to the clock still pays: half the picks made by hand count as having played', () => {
+    const game = RANKED_GAMES.draft;
+    const at = { byForfeit: false, playedMs: 200_000, units: 11, repeatFactor: 1 };
+    const scored = (made: number, had: number) => (engine.participation!({ ...stateFor(made, had) } as never)[0]).scored;
+    const loss = (made: number, had = 11) => coinsFor(game, { admittedAs: 'user', result: 'loss', forfeit: false, points: 0, turns: { attempted: made, total: had }, scored: scored(made, had) }, at);
+    expect(loss(10)).toEqual({ coins: 100, rule: 'paid' });
+    expect(loss(6)).toEqual({ coins: 100, rule: 'paid' });
+    expect(loss(5)).toEqual({ coins: 0, rule: 'participation' });
+    expect(loss(0)).toEqual({ coins: 0, rule: 'participation' });
   });
 
   it('pay: a full draft with half the picks by hand pays the winner; a loss pays only with every pick by hand; a walk-out win from six rounds on', () => {
@@ -122,3 +133,8 @@ describe('Football Draft: ranked table', () => {
     expect(coinsFor(game, side('win', 5, 5), at(5))).toEqual({ coins: 0, rule: 'participation' });
   });
 });
+
+/** A ranked draft's counters only (what the participation rule reads). */
+function stateFor(made: number, had: number) {
+  return { game: { status: ['in', 'in'], made: [made, had], had: [had, had] }, bots: null };
+}

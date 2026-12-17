@@ -69,6 +69,7 @@ import { draftRoutes } from './draft.routes.js';
 import { minutoRoutes } from './minuto.routes.js';
 import { footballRaceRoutes } from './football-race.routes.js';
 import { codenamesRoutes } from './codenames.routes.js';
+import { practiceQuestionsRoutes } from './practice-questions.routes.js';
 import { gridDailyRoutes } from './grid-daily.routes.js';
 
 import { squadSpinRoutes } from './squad-spin.routes.js';
@@ -171,6 +172,7 @@ router.use('/api/v1/draft', draftRoutes);
 router.use('/api/v1/minuto', minutoRoutes);
 router.use('/api/v1/football-race', footballRaceRoutes);
 router.use('/api/v1/codenames', codenamesRoutes);
+router.use('/api/v1/practice-questions', practiceQuestionsRoutes);
 router.use('/api/v1/grid-daily', gridDailyRoutes);
 
 router.use('/api/v1/squad-spin', squadSpinRoutes);

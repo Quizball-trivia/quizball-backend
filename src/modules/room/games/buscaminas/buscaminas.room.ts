@@ -1,4 +1,4 @@
-import { BM_ROUNDS, BM_TIERS, BM_TURN_MS, buscaminasDuelEngine, type BuscaminasCommand, type BuscaminasDuelContent, type BuscaminasDuelState } from '../../../duel/engines/buscaminas.engine.js';
+import { buscaminasDecided, BM_ROUNDS, BM_TIERS, BM_TURN_MS, buscaminasDuelEngine, type BuscaminasCommand, type BuscaminasDuelContent, type BuscaminasDuelState } from '../../../duel/engines/buscaminas.engine.js';
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
 import { duelAsRoom, type DuelRoomState } from '../../kit/duel-as-room.js';
@@ -25,7 +25,7 @@ const buscaminasRanked = duelAsRoom<BuscaminasDuelContent, BuscaminasDuelState, 
     return { itemIds: dealt.map((item) => item!.item_id), content: { rounds: dealt.map((item) => item!.payload) } };
   },
   unitsPlayed: (s) => s.results.length,
-  decided: (s) => s.phase === 'over' || (s.phase === 'reveal' && s.r >= BM_ROUNDS - 1),
+  decided: (s) => s.phase === 'over' || (s.phase === 'reveal' && (s.r >= BM_ROUNDS - 1 || buscaminasDecided(s))),
   counts: () => [[0, 0], [0, 0]],
   count(before, after, counts) {
     // One more card on the same round's table: that seat's turn, by hand or by the clock.

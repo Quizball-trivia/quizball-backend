@@ -6,7 +6,9 @@ import {
   footballGridRematchAcceptSchema,
   footballGridRematchDeclineSchema,
   footballGridDrawRespondSchema,
+  footballGridAnswersRequestSchema,
   footballGridOptionsRequestSchema,
+  footballGridReviewRequestSchema,
   footballGridResyncSchema,
   footballGridSearchStartSchema,
   footballGridPracticeBotStartSchema,
@@ -89,6 +91,16 @@ export function registerFootballGridHandlers(io: QuizballServer, socket: Quizbal
     const parsed = footballGridOptionsRequestSchema.safeParse(payload);
     if (!parsed.success) return invalid(socket, 'grid:options_request', parsed.error.flatten());
     runLimited(socket, 'grid:options_request', 'command', () => footballGridRealtimeService.handleOptionsRequest(socket, parsed.data));
+  });
+  socket.on('grid:answers_request', (payload) => {
+    const parsed = footballGridAnswersRequestSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:answers_request', parsed.error.flatten());
+    runLimited(socket, 'grid:answers_request', 'command', () => footballGridRealtimeService.handleAnswersRequest(socket, parsed.data));
+  });
+  socket.on('grid:review_request', (payload) => {
+    const parsed = footballGridReviewRequestSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:review_request', parsed.error.flatten());
+    runLimited(socket, 'grid:review_request', 'command', () => footballGridRealtimeService.handleReviewRequest(socket, parsed.data.matchId));
   });
   socket.on('grid:pass', (payload) => {
     const parsed = footballGridVersionedCommandSchema.safeParse(payload);

@@ -127,6 +127,8 @@ export interface CountdownView {
   results: number[][];
   standings: RoomEngineStanding[] | null;
   deadline: string | null;
+  /** Once the match is over: every closed list, with who named what and the answers nobody named. */
+  review?: Array<{ prompt: string; claims: Array<{ seat: number; name: string }>; missed: string[] }>;
 }
 
 /** What `seat` sees: an open list shows how many answers it has, never one nobody has named. */
@@ -152,5 +154,15 @@ export function viewOf(s: CountdownState, content: CountdownContent, seat: numbe
     results: closed.map((claims) => s.status.map((_, x) => claims.filter((c) => c.seat === x).length)),
     standings: ended ? standings(s) : null,
     deadline: ended ? null : new Date(s.deadline).toISOString(),
+    ...(ended ? {
+      review: closed.map((claims, i) => {
+        const { prompt, answers } = content.lists[i];
+        const said = new Set(claims.map((c) => c.answer));
+        return {
+          prompt: textIn(prompt, locale), claims: claims.map((c) => ({ seat: c.seat, name: textIn(answers[c.answer].display, locale) })),
+          missed: answers.flatMap((a, x) => (said.has(x) ? [] : [textIn(a.display, locale)])),
+        };
+      }),
+    } : {}),
   };
 }

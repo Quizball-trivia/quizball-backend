@@ -56,8 +56,14 @@ describe('Career Path duel', () => {
     const c = await content();
     let s = open(c);
     expect(engine.tick(s, c, s.deadline + 60_000).deadline).toBe(s.deadline + 60_000 + CAREER_MS);
+    s = guess(s, c, 0, 'Wrongly Named').state;
+    // Nothing of the review while the match runs.
+    expect((engine.view(s, c, 0, 'en') as { review?: unknown }).review).toBeUndefined();
     while (!engine.terminal(s)) s = engine.tick(s, c, s.deadline);
     expect(s.results).toHaveLength(CP_CAREERS);
+    const review = (engine.view(s, c, 1, 'en') as { review: Array<{ name: string; clubs: string[]; winner: number | null; guesses: string[][] }> }).review;
+    expect(review).toHaveLength(CP_CAREERS);
+    expect(review[0]).toMatchObject({ name: c.careers[0].answer.en, clubs: ['Club 0-0', 'Club 0-1', 'Club 0-2', 'Club 0-3'], winner: null, guesses: [['Wrongly Named'], []] });
     expect(engine.standings(s).map((r) => r.place)).toEqual([1, 1]);
   });
 

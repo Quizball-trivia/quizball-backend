@@ -1,3 +1,4 @@
+import { arabicSlugSchema } from './campaign-quizzes.schemas.js';
 import { importPKCS8, SignJWT } from 'jose';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
@@ -536,7 +537,7 @@ const HUB_FOLDERS: Record<string, string> = {
   it: 'quiz-calcio',
   el: 'kouiz-podosfairou',
 };
-const HUB_FOLDER_PATTERN = [...new Set(Object.values(HUB_FOLDERS))].join('|');
+export const HUB_FOLDER_PATTERN = [...new Set(Object.values(HUB_FOLDERS)), encodeURIComponent(HUB_FOLDERS.ar), encodeURIComponent(HUB_FOLDERS.ar).toLowerCase()].join('|');
 
 export function campaignQuizSlugFromPageUrl(
   value: string,
@@ -550,7 +551,7 @@ export function campaignQuizSlugFromPageUrl(
     if (url.pathname.startsWith('/ar/')) {
       const segments = url.pathname.replace(/\/$/, '').split('/').map((segment) => decodeURIComponent(segment));
       const slug = segments[3];
-      if (segments.length !== 4 || segments[2] !== HUB_FOLDERS.ar || !/^[a-z0-9ء-غف-ي]+(?:-[a-z0-9ء-غف-ي]+)*$/u.test(slug)) return null;
+      if (segments.length !== 4 || segments[2] !== HUB_FOLDERS.ar || !arabicSlugSchema.safeParse(slug).success) return null;
       return registry.get(`ar:${slug}`) ?? ARABIC_SOURCE_SLUGS[slug] ?? slug;
     }
     const page = url.pathname.match(/^\/([a-z]{2})\/([a-z-]+)\/([a-z0-9-]+)\/?$/);

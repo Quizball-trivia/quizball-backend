@@ -363,7 +363,6 @@ async function main() {
   const rowOrder = [...new Set(work.map((w) => w.row.id))];
   const allowTransaction = ARABIC ? arabicWriteBudget() : () => true;
   for (let c = 0; c < rowOrder.length; c += CHUNK_ROWS) {
-    if (!allowTransaction()) return;
     const chunkIds = rowOrder.slice(c, c + CHUNK_ROWS);
     // A dropped pooler connection or a statement timeout rolls the chunk back: read it again and retry (only empty slots are filled).
     let snapFile = '';
@@ -414,6 +413,7 @@ async function main() {
         attempted = new Map([...touched.values()].map((r) => [r.id, r.updated_at]));
         snapFile = `scripts/.snapshots/translate-${LOCALES.join('-')}-${Date.now()}.json`;
         writeFileSync(snapFile, JSON.stringify(snapshot));
+        if (!allowTransaction()) return;
         await sql.begin(async (transaction) => {
           const tx = transaction as unknown as typeof sql;
           await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;

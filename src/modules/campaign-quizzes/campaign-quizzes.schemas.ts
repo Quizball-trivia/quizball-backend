@@ -31,7 +31,7 @@ export const campaignQuizPreviewQuerySchema = z.object({
 });
 
 /** Locale-aware route lookup: `public` is the slug as it appears in that language's URL. */
-const arabicSlugSchema = z.string().min(1).max(80).regex(/^[a-z0-9ء-غف-ي]+(?:-[a-z0-9ء-غف-ي]+)*$/u);
+export const arabicSlugSchema = z.string().min(1).max(80).regex(/^(?:[a-z0-9]+(?:-[a-z0-9]+)*|[ء-غف-ي0-9]+(?:-[ء-غف-ي0-9]+)*)$/u);
 
 export const campaignQuizRouteQuerySchema = z.object({
   locale: z.enum(CAMPAIGN_QUIZ_LOCALES).optional(),

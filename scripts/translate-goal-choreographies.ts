@@ -276,9 +276,16 @@ async function mainPt() {
   if (LUNA === 'ar' && CHUNK_ROWS > 50) throw new Error('Arabic goal batches cannot exceed 50 rows');
   const allowTransaction = LUNA === 'ar' ? arabicWriteBudget() : () => true;
   for (let c = 0; c < planned.length; c += CHUNK_ROWS) {
-    if (!allowTransaction()) return;
     // Re-read the chunk right before writing so a long run never writes back JSON that was edited meanwhile.
     const fresh = await readPtRows(planned.slice(c, c + CHUNK_ROWS).map((r) => r.id));
+    if (LUNA === 'ar') {
+      assertArabicReady(fresh.flatMap(row => ptSlots(row).map(slot => slot.node.en as string)), ptCache);
+      for (const row of fresh) {
+        if (arabicChoiceCollisions(row, ptCache).length || arabicChoiceCollisions(row.bonus, ptCache).length) {
+          throw new Error('Duplicate Arabic goal choices after refresh: ' + row.id);
+        }
+      }
+    }
     const touched: Array<{ row: PtRow; columns: Set<(typeof PT_COLUMNS)[number]>; before: PtRow }> = [];
     for (const row of fresh) {
       const before = structuredClone(row);
@@ -292,6 +299,7 @@ async function mainPt() {
     if (touched.length === 0) continue;
     const snap = `scripts/.snapshots/goal-choreographies-${LUNA}-${Date.now()}.json`;
     writeFileSync(snap, JSON.stringify(touched.map((t) => t.before)));
+    if (!allowTransaction()) return;
     await sql.begin(async (transaction) => {
       const tx = transaction as unknown as typeof sql; // the driver's own typings drop the call signature of a transaction handle
       if (LUNA === 'ar') await tx`SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '15s', true)`;

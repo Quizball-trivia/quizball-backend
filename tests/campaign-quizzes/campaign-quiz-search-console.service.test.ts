@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HUB_FOLDER_PATTERN,
   campaignQuizSearchConsoleService,
   campaignQuizSlugFromPageUrl,
 } from '../../src/modules/campaign-quizzes/campaign-quiz-search-console.service.js';
@@ -70,4 +71,16 @@ describe('campaignQuizSearchConsoleService', () => {
       .toBeNull();
     expect(campaignQuizSlugFromPageUrl('https://quizball.io/es/store', origin)).toBeNull();
   });
+});
+
+it('attributes Arabic pages in raw and encoded Search Console results', () => {
+  const origin = 'https://quizball.io';
+  const folder = 'اختبار-كرة-القدم';
+  for (const hub of [folder, encodeURIComponent(folder), encodeURIComponent(folder).toLowerCase()]) {
+    const prefix = origin + '/ar/' + hub + '/';
+    expect(new RegExp('/(' + HUB_FOLDER_PATTERN + ')/').test(prefix)).toBe(true);
+    expect(campaignQuizSlugFromPageUrl(prefix + encodeURIComponent('اختبار-ميلان'), origin)).toBe('ac-milan');
+    expect(campaignQuizSlugFromPageUrl(prefix + 'اختبار-milan', origin)).toBeNull();
+    expect(campaignQuizSlugFromPageUrl(prefix + 'اختبار%2Fميلان', origin)).toBeNull();
+  }
 });

@@ -782,6 +782,32 @@ describe('auctionMatchmakingService', () => {
     expect(timerMock.scheduleRealtimeTimer).not.toHaveBeenCalled();
   });
 
+  it('a socket still holding a live match is put back in it; only a failed return is an error', async () => {
+    const { io } = createIo();
+    const matchId = 'live-match-2';
+    redisMock.client!.strings.set(`auction:match:${matchId}`, JSON.stringify({
+      matchId, version: 3, phase: 'bidding', seats: [{ seatId: 'seat-1', userId: 'u1', displayName: 'One', isBot: false }],
+    }));
+    const player = socket('u1', 'One');
+    player.data.matchId = matchId;
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(startMatchMock.rejoinAuctionMatch).toHaveBeenCalledWith(io, player, matchId);
+    expect(player.emit).not.toHaveBeenCalledWith('auction:error', expect.anything());
+
+    startMatchMock.rejoinAuctionMatch.mockResolvedValueOnce(false);
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked' }));
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+  });
+
+  it('says when it is a friend room that blocks the search', async () => {
+    const { io } = createIo();
+    const player = socket('u1', 'One');
+    player.data.lobbyId = 'room-1';
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'lobby' } }));
+  });
+
   it('cancels a queued search and prevents its fallback from starting a match', async () => {
     const { io } = createIo();
     const firstSocket = socket('u1', 'One');

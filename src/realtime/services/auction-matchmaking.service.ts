@@ -215,6 +215,7 @@ export const auctionMatchmakingService = {
       emitAuctionError(socket, {
         code: 'auction_search_blocked',
         message: 'You are already in a match or lobby',
+        meta: { reason: 'lobby' },
       });
       return;
     }
@@ -222,6 +223,8 @@ export const auctionMatchmakingService = {
       const staleMatchId = socket.data.matchId;
       const stillInLiveMatch = await isUserInLiveAuctionMatch(staleMatchId, user.id);
       if (stillInLiveMatch) {
+        // The player is still in that match: put this screen back in it, whatever made it ask for a new one.
+        if (await rejoinAuctionMatchAnyMode(io, socket, staleMatchId).catch(() => false)) return;
         emitAuctionError(socket, {
           code: 'auction_search_blocked',
           message: 'You are already in a match or lobby',

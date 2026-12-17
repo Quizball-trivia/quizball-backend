@@ -73,7 +73,7 @@ export interface AuctionFootballer {
   startingPriceOrigin?: AuctionStartingPriceOrigin;
   clues?: readonly string[];
   /** Same steps as `clues`, per content locale, so every seat reads the text hints in its own language. */
-  cluesByLocale?: Partial<Record<'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it', readonly string[]>>;
+  cluesByLocale?: Partial<Record<'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id', readonly string[]>>;
   imageUrl?: string | null;
   currentClub?: string | null;
   nationality?: string | null;

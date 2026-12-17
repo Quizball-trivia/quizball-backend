@@ -24,6 +24,15 @@ describe('campaignQuizSearchConsoleService', () => {
     expect(campaignQuizSlugFromPageUrl(origin + '/fr/quiz-calcio/quiz-inter', origin)).toBeNull();
   });
 
+  it('attributes Indonesian search URLs to source quizzes, prioritizing the live registry', () => {
+    const origin = 'https://quizball.io';
+    const url = origin + '/id/kuis-sepak-bola/kuis-inter-milan/';
+    expect(campaignQuizSlugFromPageUrl(url, origin)).toBe('inter-milan');
+    expect(campaignQuizSlugFromPageUrl(url, origin, new Map([['id:kuis-inter-milan', 'custom']]))).toBe('custom');
+    expect(campaignQuizSlugFromPageUrl(origin + '/id/kuis-sepak-bola/tebak-logo-klub', origin)).toBe('club-badges');
+    expect(campaignQuizSlugFromPageUrl(origin + '/fr/kuis-sepak-bola/kuis-inter-milan', origin)).toBeNull();
+  });
+
   it('maps English and localized Spanish campaign URLs to the CMS slug', () => {
     const origin = 'https://quizball.io';
 

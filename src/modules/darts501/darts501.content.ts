@@ -4,7 +4,7 @@ import { SUGGEST_LIMIT, SUGGEST_MAX, TENABLE_MATCHER_VERSION, type Directory } f
 import { ANSWER_MAX_LENGTH } from '../tenable/tenable.content.js';
 import { D501 } from './darts501.rules.js';
 
-export const D501_LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
+export const D501_LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
 export type D501Locale = (typeof D501_LOCALES)[number];
 export const asD501Locale = (value: unknown): D501Locale => ((D501_LOCALES as readonly unknown[]).includes(value) ? (value as D501Locale) : 'en');
 
@@ -26,10 +26,10 @@ export const D501_PAIR_CLASS: Record<D501Unit, 'count' | 'market_value_eur_m'> =
   apps: 'count', goals: 'count', assists: 'count', caps: 'count', apps_minus_goals: 'count', market_value_eur_m: 'market_value_eur_m',
 };
 
-/** French, Greek and Italian are optional until every category carries them: stored categories stay valid and read in English (`textIn`). */
+/** French, Greek, Italian and Indonesian are optional until every category carries them: stored categories stay valid and read in English (`textIn`). */
 const localized = (max: number) => {
   const text = z.string().trim().min(1).max(max);
-  return z.object({ es: text, en: text, ka: text, tr: text, ru: text, pt: text, de: text, it: text.optional(), fr: text.optional(), el: text.optional() }).strict();
+  return z.object({ es: text, en: text, ka: text, tr: text, ru: text, pt: text, de: text, id: text.optional(), it: text.optional(), fr: text.optional(), el: text.optional() }).strict();
 };
 
 /**

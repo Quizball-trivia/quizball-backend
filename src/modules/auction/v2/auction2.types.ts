@@ -279,7 +279,7 @@ export interface Auction2MatchCategory {
 export interface Auction2MatchState {
   matchId: string;
   version: number;
-  locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
+  locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
   origin?: AuctionMatchOrigin;
   sourceLobbyId?: string;
   /** The category every lot of this match is drawn from. */

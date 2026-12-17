@@ -6,7 +6,7 @@ const { roundsToOrder } = await import('../../src/modules/harness/harness.days.j
 const { parseDayFile, keysOf } = await import('../../src/modules/ultimo/ultimo.seed.js');
 const { dayNumber } = await import('../../src/modules/ultimo/ultimo.days.js');
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
 const every = (text: string) => Object.fromEntries(LOCALES.map((l) => [l, text])) as Record<(typeof LOCALES)[number], string>;
 const CLUBS = ['Arlan Rovers', 'Teo United', 'Bruck City', 'Selik Athletic', 'Dantas FC', 'Kless Town', 'Farn Wanderers', 'Tomin Albion', 'Onder County', 'Massen Vale'];
 const checked = (names = CLUBS, over: Record<string, unknown> = {}) => ({ title: 'Clubs Arlan Moss played for (to November 2026)', hint: 'Loans count; national teams do not.', answers: names.map((name) => ({ name, aliases: [name.split(' ')[0]!] })), ...over });
@@ -24,12 +24,12 @@ describe('day builder: Último', () => {
     expect(slug('!!!')).toBe('x');
     expect(slug('a'.repeat(90)).length).toBe(60);
   });
-  it('keeps queued rounds from before Italian and validates new Italian values', () => {
+  it.each(['it', 'id'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
     const data = localized();
     const row = data.title;
-    delete (row as Record<string, string>).it;
+    delete (row as Record<string, string>)[locale];
     expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(true);
-    (row as Record<string, string>).it = '   ';
+    (row as Record<string, string>)[locale] = '   ';
     expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
   });
 

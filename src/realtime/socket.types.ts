@@ -846,6 +846,20 @@ export interface FootballGridOptionsPayload {
   options: Array<{ playerId: string; name: string; nameKa: string | null; nameRu: string | null; imageUrl: string | null }> | null;
 }
 
+/** Accepted answers of one cell of a finished board, best known first (`total` can exceed the list); null: not available. */
+export interface FootballGridAnswersPayload {
+  matchId: string;
+  cellIndex: number;
+  total: number;
+  players: Array<{ playerId: string; name: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; imageUrl: string | null }> | null;
+}
+
+/** The finished boards of a series, in order; null: not available. */
+export interface FootballGridReviewPayload {
+  matchId: string;
+  boards: FootballGridState[] | null;
+}
+
 export interface FootballGridTurnResolvedPayload extends FootballGridStatePayload {
   actorUserId: string;
   outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout';
@@ -1640,6 +1654,8 @@ export interface ClientToServerEvents {
   'grid:completed_ack': (data: { matchId: string; terminalStateVersion: number; ackToken: string }) => void;
   'grid:forfeit': (data: FootballGridVersionedCommandPayload) => void;
   'grid:options_request': (data: { matchId: string; cellIndex: number }) => void;
+  'grid:answers_request': (data: { matchId: string; cellIndex: number }) => void;
+  'grid:review_request': (data: { matchId: string }) => void;
   'grid:report_missing_answer': (data: { attemptId: string }) => void;
   'grid:rematch_accept': (data: { matchId: string; commandId: string; expectedSeriesVersion: number }) => void;
   'grid:rematch_decline': (data: { matchId: string; expectedSeriesVersion: number }) => void;
@@ -1898,6 +1914,8 @@ export interface ServerToClientEvents {
   'grid:completed': (data: FootballGridCompletedPayload) => void;
   'grid:report_received': (data: { reportId: string; attemptId: string }) => void;
   'grid:options': (data: FootballGridOptionsPayload) => void;
+  'grid:answers': (data: FootballGridAnswersPayload) => void;
+  'grid:review': (data: FootballGridReviewPayload) => void;
   'grid:rematch_state': (data: FootballGridRematchStatePayload) => void;
   'warmup:state': (data: WarmupStatePayload) => void;
   'warmup:tapped': (data: WarmupTappedPayload) => void;

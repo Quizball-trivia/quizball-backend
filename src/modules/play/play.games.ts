@@ -43,3 +43,6 @@ export const DAILY_RUN_TABLES: Readonly<Record<string, string>> = {
   draft_runs_classic: 'football-draft',
   draft_runs_knowledge: 'football-draft',
 };
+
+/** Guess the Goal's card: not a run table but a number of goals a day, on its own day (Georgia's, `GGT_DAY_TIMEZONE`). */
+export const GUESS_THE_GOAL_SLUG = 'mini-guess-the-goal';

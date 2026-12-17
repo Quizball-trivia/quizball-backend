@@ -1,6 +1,8 @@
 import { isRankedAdmissionOn } from '../../modules/rank/rank.games.js';
 import { guestCountry } from '../../modules/guest/guest-country.js';
 import { config } from '../../core/config.js';
+import { DUEL_GAMES } from '../../modules/duel/duel.types.js';
+import { isDuelGameEnabled } from '../../modules/duel/duel.config.js';
 import { isRoomGameEnabled } from '../../modules/room/room.config.js';
 import { Router, type Request } from 'express';
 import { authMiddleware } from '../middleware/auth.js';
@@ -54,6 +56,7 @@ router.get('/mobile', guestIpLimiter, (req, res) => {
   res.set('Cache-Control', 'private, no-store').json({
     zoneBot, zoneRated: isRankedAdmissionOn('zone_match'), zoneQueue: zoneBot && config.ZONE_MATCH_QUEUE_ENABLED, isGeorgia,
     disabledRooms: config.ROOM_GAMES_DISABLED ?? [],
+    enabledDuels: DUEL_GAMES.filter(isDuelGameEnabled),
   });
 });
 // Counts per game for the Play page's order: the same for every visitor and for members' pages too, so it is not

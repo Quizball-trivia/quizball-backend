@@ -109,6 +109,23 @@ describe('/api/v1/guest Season 3 routes', () => {
     for (const fn of [get, open, act]) expect(fn).not.toHaveBeenCalled();
   };
 
+  it('advertises only playable friend duels to members and guests, including when none are enabled', async () => {
+    const saved = config.DUEL_GAMES_ENABLED;
+    config.GUEST_HTTP_ENABLED = false;
+    try {
+      config.DUEL_GAMES_ENABLED = ['pistas', 'unknown', 'pistas', 'minuto'];
+      const res = await request(app).get('/api/v1/guest/mobile').expect(200);
+      expect(res.headers['cache-control']).toBe('private, no-store');
+      expect(res.body.enabledDuels).toEqual(['pistas', 'minuto']);
+      config.DUEL_GAMES_ENABLED = [];
+      const disabled = await request(app).get('/api/v1/guest/mobile').expect(200);
+      expect(disabled.body.enabledDuels).toEqual([]);
+      expect(guestAuth.n).toBe(0);
+    } finally {
+      config.DUEL_GAMES_ENABLED = saved;
+    }
+  });
+
   describe('GET /zone-match/categories', () => {
     it('is public: no guest token, served from the shared copy for five minutes', async () => {
       categories.mockResolvedValue(catalog);

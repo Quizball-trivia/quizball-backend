@@ -108,7 +108,7 @@ export function missingPageTexts(page: Source, translation: Translation | null |
   return wanted - present;
 }
 
-/** A cached Italian page may have been edited after generation. Recheck its copy and block identities before use. */
+/** A cached page may have been edited after generation. Recheck its copy and block identities before use. */
 export function cachedPageProblems(
   rules: Pick<EditionRules, 'questionCount' | 'textProblem' | 'leads' | 'locale' | 'fixed'>,
   page: Source & { slug: string },
@@ -286,7 +286,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   const readPageSnapshot = (): PageSnapshot | null => (existsSync(PAGE_SNAPSHOT) ? JSON.parse(readFileSync(PAGE_SNAPSHOT, 'utf8')) as PageSnapshot : null);
   const snapshotMissing = (page: PageRow, entry: PageSnapshot['pages'][string] | undefined) => {
     const translation = entry && sameSource(entry.source, page) ? entry.translation : null;
-    if (locale === 'it' && translation) return cachedPageProblems(rules, page, translation).length;
+    if ((locale === 'it' || locale === 'id') && translation) return cachedPageProblems(rules, page, translation).length;
     return missingPageTexts(page, translation);
   };
 

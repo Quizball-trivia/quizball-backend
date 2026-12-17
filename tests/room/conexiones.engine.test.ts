@@ -4,7 +4,7 @@ import {
   type ConexionesCommand, type ConexionesContent, type ConexionesState,
 } from "../../src/modules/room/games/conexiones/conexiones.engine.js";
 import { conexionesRoomEngine } from "../../src/modules/room/games/conexiones/conexiones.room.js";
-import { cxBoardSchema, judge, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
+import { cxBoardSchema, judge, publicTile, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
 
 // Invented players and links only (the repo is public).
 const L = (s: string) => ({ en: s, es: `${s} (es)`, ka: `${s} (ka)`, tr: `${s} (tr)`, ru: `${s} (ru)` });
@@ -19,6 +19,26 @@ const board = (b: number, difficulty: CxBoard["difficulty"] = "easy"): CxBoard =
     members: [0, 1, 2, 3].map((m) => tid(b, g * 4 + m)),
   })),
 });
+it("displays Arabic tile names with legacy English fallback and preserves other locales", () => {
+  const input = board(1);
+  const first = input.tiles[0]!;
+  first.name.ar = "لاعب خيالي";
+  const parsed = cxBoardSchema.parse(input);
+  expect(publicTile(parsed.tiles[0]!, "ar").name).toBe(first.name.ar);
+  expect(publicTile(parsed.tiles[1]!, "ar").name).toBe(input.tiles[1]!.name.en);
+  expect(publicTile(parsed.tiles[0]!, "ru").name).toBe(first.name.ru);
+  expect(publicTile(parsed.tiles[0]!, "en").name).toBe(first.name.en);
+});
+
+it("rejects indistinguishable Arabic tiles and overlong names", () => {
+  const input = board(1);
+  input.tiles[0]!.name.ar = "أمين";
+  input.tiles[1]!.name.ar = "امين";
+  expect(cxBoardSchema.safeParse(input).success).toBe(false);
+  input.tiles[1]!.name.ar = "س".repeat(29);
+  expect(cxBoardSchema.safeParse(input).success).toBe(false);
+});
+
 const group = (b: number, g: number) => [0, 1, 2, 3].map((m) => tid(b, g * 4 + m));
 /** Three of group g and one of the next group: one away. */
 const near = (b: number, g: number) => [...group(b, g).slice(0, 3), tid(b, ((g + 1) % 4) * 4)];

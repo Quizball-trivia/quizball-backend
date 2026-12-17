@@ -1,3 +1,4 @@
+import { foldArabic } from '../../../../lib/arabic-fold.js';
 import { z } from 'zod';
 import { isClueBlocked } from './codenames.moderation.js';
 import { ROOM_LOCALES, type RoomLocale } from '../../room.types.js';
@@ -206,7 +207,7 @@ export const wordItemId = (lang: RoomLocale, word: string): string => `w-${lang}
 
 /** Case, accents, punctuation and spacing do not make a clue new ("Messi", "messi", "MESSİ"). */
 export const fold = (text: string): string =>
-  text.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ı/g, 'i').replace(/[^\p{L}\p{N}]+/gu, '');
+  foldArabic(text).normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ı/g, 'i').replace(/[^\p{L}\p{N}]+/gu, '');
 
 export const tidyClue = (text: string): string => text.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim();
 

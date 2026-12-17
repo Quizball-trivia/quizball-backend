@@ -77,7 +77,7 @@ interface QueuedGridSearch {
   searchId: string;
   userId: string;
   displayName: string;
-  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
+  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   theme: FootballGridTheme;
   queuedAt: number;
   fallbackAt: number;
@@ -219,7 +219,7 @@ function parseSearchSnapshot(value: Record<string, unknown> | null): QueuedGridS
     || typeof value.searchId !== 'string'
     || typeof value.userId !== 'string'
     || typeof value.displayName !== 'string'
-    || (value.locale !== 'en' && value.locale !== 'ka' && value.locale !== 'es' && value.locale !== 'tr' && value.locale !== 'ru' && value.locale !== 'pt' && value.locale !== 'de' && value.locale !== 'it' && value.locale !== 'id' && value.locale !== 'fr' && value.locale !== 'el')
+    || (value.locale !== 'en' && value.locale !== 'ka' && value.locale !== 'es' && value.locale !== 'tr' && value.locale !== 'ru' && value.locale !== 'pt' && value.locale !== 'de' && value.locale !== 'it' && value.locale !== 'id' && value.locale !== 'ar' && value.locale !== 'fr' && value.locale !== 'el')
     || typeof value.queuedAt !== 'number'
     || typeof value.fallbackAt !== 'number'
   ) return null;
@@ -918,7 +918,7 @@ export const footballGridMatchmakingService = {
    * (settlement rule) and see the bot under an anonymous guest-style name
    * (football-grid-realtime emitMatchFound).
    */
-  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id'; theme: FootballGridTheme }): Promise<void> {
+  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
     const user = socket.data.user;
     if (!isGuestUser(user)) {
       socket.emit('grid:error', { code: 'GRID_PRACTICE_GUEST_ONLY', message: 'Members play Football Tic Tac Toe through matchmaking' });
@@ -1037,7 +1037,7 @@ export const footballGridMatchmakingService = {
     }
   },
 
-  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id'; theme: FootballGridTheme }): Promise<void> {
+  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
     assertCapability(socket.data.user, 'queueEntry');
     const userId = socket.data.user.id;
     appMetrics.footballGridQueueJoins.add(1);

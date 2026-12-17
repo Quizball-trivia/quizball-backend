@@ -7,7 +7,7 @@ import { logger } from '../../core/logger.js';
  * SECURITY: Only these pre-defined SQL fragments can be used in queries.
  * This prevents SQL injection when using sql.unsafe() with locale-based accessors.
  */
-const ALLOWED_LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+const ALLOWED_LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 type AllowedLocale = typeof ALLOWED_LOCALES[number];
 
 const LOCALE_PROMPT_ACCESSORS: Record<AllowedLocale, string> = {
@@ -20,6 +20,7 @@ const LOCALE_PROMPT_ACCESSORS: Record<AllowedLocale, string> = {
   pt: `COALESCE(NULLIF(btrim(q.prompt->>'pt'), ''), q.prompt->>'en')`,
   de: `COALESCE(NULLIF(btrim(q.prompt->>'de'), ''), q.prompt->>'en')`,
   id: `COALESCE(NULLIF(btrim(q.prompt->>'id'), ''), q.prompt->>'en')`,
+  ar: `COALESCE(NULLIF(btrim(q.prompt->>'ar'), ''), q.prompt->>'en')`,
   it: `COALESCE(NULLIF(btrim(q.prompt->>'it'), ''), q.prompt->>'en')`,
   fr: `COALESCE(NULLIF(btrim(q.prompt->>'fr'), ''), q.prompt->>'en')`,
   el: `COALESCE(NULLIF(btrim(q.prompt->>'el'), ''), q.prompt->>'en')`,
@@ -419,7 +420,7 @@ export const questionsRepo = {
     // Normalize prompts for comparison (lowercase, trim)
     const normalizedPrompts = prompts.map(p => {
       const promptObj = p as I18nField;
-      const text = promptObj[locale]?.trim() || (locale === 'ru' || locale === 'pt' || locale === 'de' || locale === 'it' || locale === 'id' || locale === 'fr' || locale === 'el' ? promptObj.en : '') || '';
+      const text = promptObj[locale]?.trim() || (locale === 'ru' || locale === 'pt' || locale === 'de' || locale === 'it' || locale === 'id' || locale === 'ar' || locale === 'fr' || locale === 'el' ? promptObj.en : '') || '';
       return text.toLowerCase().trim();
     }).filter(Boolean);
 

@@ -36,7 +36,7 @@ export class FootballGridJudgeUnavailableError extends ExternalServiceError {
   }
 }
 
-type PlayerNames = { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null };
+type PlayerNames = { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null };
 
 interface VersionData {
   aliasesByPlayer: Map<string, FootballGridAliasRecord[]>;
@@ -170,9 +170,9 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
     const cell = validPlayerIdsByCell.get(row.cellIndex) ?? [];
     cell.push(row.playerId);
     validPlayerIdsByCell.set(row.cellIndex, cell);
-    playerNamesById.set(row.playerId, { nameEn: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl });
+    playerNamesById.set(row.playerId, { nameEn: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr });
     const shown = boardPlayers.get(row.cellIndex) ?? [];
-    shown.push({ cellIndex: row.cellIndex, playerId: row.playerId, name: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, imageUrl: row.imageUrl });
+    shown.push({ cellIndex: row.cellIndex, playerId: row.playerId, name: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr, imageUrl: row.imageUrl });
     boardPlayers.set(row.cellIndex, shown);
   }
   const boardPlayerIds = [...playerNamesById.keys()];
@@ -245,7 +245,7 @@ export async function footballGridJudgeAnswer(
     usedPlayerIds: used,
     validPlayerNames: cellPlayerIds.flatMap((playerId) => {
       const names = content.playerNamesById.get(playerId);
-      return names ? [{ playerId, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl }] : [];
+      return names ? [{ playerId, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];
     }),
     boardPlayerNames: content.boardPlayerNames,
     universe,

@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 export const CX_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export type CxDifficulty = (typeof CX_DIFFICULTIES)[number];
-export const CX_LOCALES = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+export const CX_LOCALES = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 export type CxLocale = (typeof CX_LOCALES)[number];
 export type CxTier = 1 | 2 | 3 | 4;
 
@@ -25,7 +25,7 @@ export const CX_LIMITS = { id: 64, name: 28, link: 64, note: 120 } as const;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** pt, de, fr, el and it are optional until every board carries them; `textIn` falls back to English. */
-const localized = (max: number) => z.object({ en: text(max), es: text(max), ka: text(max), tr: text(max), ru: text(max), pt: text(max).optional(), de: text(max).optional(), id: text(max).optional(), it: text(max).optional(), fr: text(max).optional(), el: text(max).optional() }).strict();
+const localized = (max: number) => z.object({ en: text(max), es: text(max), ka: text(max), tr: text(max), ru: text(max), pt: text(max).optional(), de: text(max).optional(), id: text(max).optional(), ar: text(max).optional(), it: text(max).optional(), fr: text(max).optional(), el: text(max).optional() }).strict();
 export type CxLocalized = z.infer<ReturnType<typeof localized>>;
 /** A footballer's name: Latin-script languages read the English spelling; Georgian and Russian have their own. */
 const playerName = z.object({ en: text(CX_LIMITS.name), ka: text(CX_LIMITS.name), ru: text(CX_LIMITS.name) }).strict();

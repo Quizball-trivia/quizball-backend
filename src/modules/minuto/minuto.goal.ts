@@ -1,3 +1,4 @@
+import { foldArabic } from '../../lib/arabic-fold.js';
 import { z } from 'zod';
 
 /**
@@ -20,7 +21,7 @@ export const MAX_MINUTE = 130;
 
 const text = z.string().trim().min(1).max(80);
 /** es/en/ka/tr are required; ru, pt, de, fr, el and it are optional until every goal carries them. */
-const localized = z.object({ es: text, en: text, ka: text, tr: text, ru: text.optional(), pt: text.optional(), de: text.optional(), id: text.optional(), it: text.optional(), fr: text.optional(), el: text.optional() });
+const localized = z.object({ es: text, en: text, ka: text, tr: text, ru: text.optional(), pt: text.optional(), de: text.optional(), id: text.optional(), ar: text.optional(), it: text.optional(), fr: text.optional(), el: text.optional() });
 export type LocalizedName = z.infer<typeof localized>;
 
 /** Paths in our own public bucket, one rule per field: never a URL, never markup, never a descriptive photo name. */
@@ -102,7 +103,7 @@ export function minuteLeaks(goal: MinutoGoal): string[] {
   const standalone = new RegExp(`(^|[^0-9])${value}([^0-9]|$)`);
   const added = goal.minute.added > 0 ? new RegExp(`(^|[^0-9])${goal.minute.base}\\s*\\+\\s*${goal.minute.added}([^0-9]|$)`) : null;
   const texts: Array<[string, string]> = [
-    ...(['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const).flatMap((l): Array<[string, string]> =>
+    ...(['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const).flatMap((l): Array<[string, string]> =>
       ([[`home.name.${l}`, goal.home.name[l]], [`away.name.${l}`, goal.away.name[l]], [`scorer.name.${l}`, goal.scorer.name[l]]] as Array<[string, string | undefined]>)
         .filter((entry): entry is [string, string] => entry[1] !== undefined)),
     ...(goal.image ? [['image.credit', goal.image.credit] as [string, string]] : []),
@@ -129,7 +130,7 @@ export function nameProblem(text: string): string | null {
     || /(^|[^\p{L}\p{N}])[A-Z0-9-]{2,}(\.[A-Z0-9-]{2,})*\.[A-Z]{2,24}(?=[\s,;:)]|$)/u.test(text)
     || /[\p{L}\p{N}-]{2,}\.(com|org|net|info|io|tv|co|uk|es|de|fr|it|pt|br|ar|mx|ru|ge|gr|nl|be|eu|tr|us|ch|at|pl|cl|uy)(?=[\s,;:)]|$)/iu.test(text)) return 'a web address';
   // A note about a minute ("67'", "min.", "soixante-septième minute") is never part of a name.
-  if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(text)) return 'a note about a minute';
+  if (/[′″]|\d\s*['’]/.test(asciiDigits(text)) || /(^|[^\p{L}])(minutes?|menit|menitnya|(?:ال)?دقيق(?:ة|ه|تين|تان)|(?:ال)?دقائق|minuto|minutos|min\.|minuten|минут\p{L}*|мин\.|λεπτ\p{L}*|dakika\p{L}*|dk\.|წუთ\p{L}*)(?![\p{L}])/iu.test(foldArabic(text))) return 'a note about a minute';
   return null;
 }
 
@@ -167,7 +168,7 @@ export interface PublicGoal {
   image: { src: string; credit: string; license: string } | null;
 }
 
-const copyName = (n: LocalizedName): LocalizedName => ({ es: n.es, en: n.en, ka: n.ka, tr: n.tr, ...(n.ru ? { ru: n.ru } : {}), ...(n.pt ? { pt: n.pt } : {}), ...(n.de ? { de: n.de } : {}), ...(n.id ? { id: n.id } : {}), ...(n.it ? { it: n.it } : {}), ...(n.fr ? { fr: n.fr } : {}), ...(n.el ? { el: n.el } : {}) });
+const copyName = (n: LocalizedName): LocalizedName => ({ es: n.es, en: n.en, ka: n.ka, tr: n.tr, ...(n.ru ? { ru: n.ru } : {}), ...(n.pt ? { pt: n.pt } : {}), ...(n.de ? { de: n.de } : {}), ...(n.id ? { id: n.id } : {}), ...(n.ar ? { ar: n.ar } : {}), ...(n.it ? { it: n.it } : {}), ...(n.fr ? { fr: n.fr } : {}), ...(n.el ? { el: n.el } : {}) });
 const copyTeam = (t: MinutoTeam): MinutoTeam =>
   (t.kind === 'nation' ? { kind: 'nation', flag: t.flag, name: copyName(t.name) } : { kind: 'club', crest: t.crest, name: copyName(t.name) });
 

@@ -7,7 +7,7 @@ export function newState(): RunState {
 }
 
 const copyCell = (cell: GridDailyCell | null): GridDailyCell | null =>
-  cell ? { playerId: cell.playerId, name: cell.name, nameKa: cell.nameKa, nameRu: cell.nameRu ?? null, nameEl: cell.nameEl ?? null, imageUrl: cell.imageUrl } : null;
+  cell ? { playerId: cell.playerId, name: cell.name, nameKa: cell.nameKa, nameRu: cell.nameRu ?? null, nameEl: cell.nameEl ?? null, nameAr: cell.nameAr ?? null, imageUrl: cell.imageUrl } : null;
 
 /** Only the known fields. */
 const pack = (s: RunState): RunState => ({

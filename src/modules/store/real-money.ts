@@ -35,7 +35,7 @@ export const REFERENCE_PACK_SLUG = 's3_coins_18000';
 
 /** Stripe Checkout's page language for ours (Stripe has no Georgian: it picks from the browser). */
 export const STRIPE_CHECKOUT_LOCALE: Record<CheckoutLocale, 'en' | 'de' | 'el' | 'es' | 'fr' | 'id' | 'it' | 'auto' | 'pt-BR' | 'ru' | 'tr'> = {
-  en: 'en', de: 'de', el: 'el', es: 'es', fr: 'fr', id: 'id', it: 'it', ka: 'auto', pt: 'pt-BR', ru: 'ru', tr: 'tr',
+  en: 'en', de: 'de', el: 'el', es: 'es', fr: 'fr', id: 'id', ar: 'auto', it: 'it', ka: 'auto', pt: 'pt-BR', ru: 'ru', tr: 'tr',
 };
 
 /**
@@ -49,6 +49,7 @@ export const WITHDRAWAL_WAIVER_TEXT: Record<CheckoutLocale, string> = {
   el: 'Πληρώνοντας, ζητάς την άμεση παράδοση της αγοράς σου και χάνεις το δικαίωμα υπαναχώρησης 14 ημερών μόλις παραδοθεί.',
   es: 'Al pagar, pides que te entreguemos la compra ahora y pierdes tu derecho de desistimiento de 14 días una vez entregada.',
   id: "Dengan membayar, kamu meminta kami segera menyerahkan produk yang kamu beli. Setelah produk diserahkan, kamu kehilangan hak untuk membatalkan pembelian dalam 14 hari.",
+  ar: "عند الدفع، تطلب منا تسليم مشترياتك الآن، وتفقد حقك في التراجع عن الشراء خلال 14 يومًا بمجرد تسليمها.",
   it: 'Con il pagamento richiedi la consegna immediata dell’acquisto e rinunci al diritto di recesso di 14 giorni una volta avvenuta la consegna.',
   fr: 'En payant, tu demandes la livraison immédiate de ton achat et tu perds ton droit de rétractation de 14 jours une fois livré.',
   ka: 'გადახდით ითხოვ შენაძენის ახლავე მიწოდებას და მიწოდების შემდეგ კარგავ უარის თქმის 14-დღიან უფლებას.',

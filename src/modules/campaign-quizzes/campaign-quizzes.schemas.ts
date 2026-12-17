@@ -31,10 +31,12 @@ export const campaignQuizPreviewQuerySchema = z.object({
 });
 
 /** Locale-aware route lookup: `public` is the slug as it appears in that language's URL. */
+const arabicSlugSchema = z.string().min(1).max(80).regex(/^[a-z0-9ء-غف-ي]+(?:-[a-z0-9ء-غف-ي]+)*$/u);
+
 export const campaignQuizRouteQuerySchema = z.object({
   locale: z.enum(CAMPAIGN_QUIZ_LOCALES).optional(),
-  public: z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
-});
+  public: arabicSlugSchema.optional(),
+}).refine(({ locale, public: slug }) => locale === 'ar' || !slug || /^[a-z0-9-]+$/.test(slug), { path: ['public'] });
 
 export const campaignQuizListQuerySchema = z.object({
   locale: z.enum(CAMPAIGN_QUIZ_LOCALES).default('en'),
@@ -78,7 +80,7 @@ export const campaignQuizEditionsSchema = z.object(
 ).strict();
 
 export const campaignQuizPublicSlugsSchema = z.object(
-  Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, publicSlugSchema.optional()])) as Record<
+  Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, (locale === 'ar' ? arabicSlugSchema : publicSlugSchema).optional()])) as Record<
     CampaignLocale,
     z.ZodOptional<typeof publicSlugSchema>
   >,
@@ -265,7 +267,7 @@ export const agentCampaignQuizCandidateSchema = z
       Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, AGENT_OPTIONAL_LOCALES.has(locale) ? agentCopySchema.optional() : agentCopySchema])) as Record<CampaignLocale, typeof agentCopySchema>,
     ).strict(),
     public_slugs: z.object(
-      Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, AGENT_OPTIONAL_LOCALES.has(locale) ? publicSlugSchema.optional() : publicSlugSchema])) as Record<CampaignLocale, typeof publicSlugSchema>,
+      Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, AGENT_OPTIONAL_LOCALES.has(locale) ? (locale === 'ar' ? arabicSlugSchema : publicSlugSchema).optional() : publicSlugSchema])) as Record<CampaignLocale, typeof publicSlugSchema>,
     ).strict(),
     hero_image_url: z.string().trim().min(1).max(2_000),
     og_image_url: z.string().trim().min(1).max(2_000).nullable().optional(),

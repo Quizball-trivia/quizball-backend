@@ -28,7 +28,7 @@ const mix = (n: { easy: number; medium: number; hard: number }, start = 0) => {
 };
 
 describe('day builder: Minuto', () => {
-  it.each(['it', 'id'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
     const goal = inventedGoal(3, 'easy');
     const data = localizedOf(goal);
     const row = data.away;

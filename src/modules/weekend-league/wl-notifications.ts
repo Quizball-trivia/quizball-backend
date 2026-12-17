@@ -34,6 +34,7 @@ export interface WlWaveContent {
   titleDe: string;
   titleFr: string;
   titleId: string;
+  titleAr: string;
   titleIt: string;
   titleEl: string;
   titleRu: string;
@@ -45,16 +46,17 @@ export interface WlWaveContent {
   bodyDe: string;
   bodyFr: string;
   bodyId: string;
+  bodyAr: string;
   bodyIt: string;
   bodyEl: string;
   bodyRu: string;
 }
 
-/** The stored {en, ka, es, tr, pt, de, fr, el, it, id, ru} fields; clients show field[locale] ?? field.en. */
+/** The stored {en, ka, es, tr, pt, de, fr, el, it, id, ar, ru} fields; clients show field[locale] ?? field.en. */
 export function wlLocalized(content: WlWaveContent) {
   return {
-    title: { en: content.titleEn, ka: content.titleKa, es: content.titleEs, tr: content.titleTr, pt: content.titlePt, de: content.titleDe, fr: content.titleFr, id: content.titleId, it: content.titleIt, el: content.titleEl, ru: content.titleRu },
-    body: { en: content.bodyEn, ka: content.bodyKa, es: content.bodyEs, tr: content.bodyTr, pt: content.bodyPt, de: content.bodyDe, fr: content.bodyFr, id: content.bodyId, it: content.bodyIt, el: content.bodyEl, ru: content.bodyRu },
+    title: { en: content.titleEn, ka: content.titleKa, es: content.titleEs, tr: content.titleTr, pt: content.titlePt, de: content.titleDe, fr: content.titleFr, id: content.titleId, ar: content.titleAr, it: content.titleIt, el: content.titleEl, ru: content.titleRu },
+    body: { en: content.bodyEn, ka: content.bodyKa, es: content.bodyEs, tr: content.bodyTr, pt: content.bodyPt, de: content.bodyDe, fr: content.bodyFr, id: content.bodyId, ar: content.bodyAr, it: content.bodyIt, el: content.bodyEl, ru: content.bodyRu },
   };
 }
 
@@ -69,6 +71,7 @@ export const ENTRY_OPEN_CONTENT: WlWaveContent = {
   titleDe: 'Du hast dich für die Weekend League qualifiziert!',
   titleFr: "Tu as décroché ta place en Weekend League !",
   titleId: "Kamu lolos ke Weekend League!",
+  titleAr: "تأهلت إلى دوري نهاية الأسبوع!",
   titleIt: 'Hai conquistato un posto in Weekend League!',
   titleEl: 'Προκρίθηκες στη Weekend League!',
   titleRu: 'Ты прошёл отбор в Weekend League!',
@@ -78,6 +81,7 @@ export const ENTRY_OPEN_CONTENT: WlWaveContent = {
   bodyDe: 'Du hast genug QP — die Anmeldung ist offen. Sichere dir jetzt deinen Platz für Samstag.',
   bodyFr: 'Tu as assez de QP et les inscriptions sont ouvertes. Réserve ta place pour samedi maintenant.',
   bodyId: "QP-mu cukup — pendaftaran sudah dibuka. Amankan tempatmu untuk hari Sabtu sekarang.",
+  bodyAr: "لديك ما يكفي من QP — باب المشاركة مفتوح. احجز مقعدك ليوم السبت الآن.",
   bodyIt: 'Hai abbastanza QP e le iscrizioni sono aperte. Prenota subito il tuo posto per sabato.',
   bodyEl: 'Έχεις αρκετά QP — οι εγγραφές είναι ανοιχτές. Κλείσε τώρα τη θέση σου για το Σάββατο.',
   bodyRu: 'У тебя достаточно QP, регистрация открыта. Займи место на субботу прямо сейчас.',
@@ -94,6 +98,7 @@ export const REMINDER_1H_CONTENT: WlWaveContent = {
   titleDe: 'Die Weekend League beginnt in 1 Stunde!',
   titleFr: 'La Weekend League commence dans 1 heure !',
   titleId: "Weekend League dimulai dalam 1 jam!",
+  titleAr: "ينطلق دوري نهاية الأسبوع خلال ساعة واحدة!",
   titleIt: 'La Weekend League inizia tra un’ora!',
   titleEl: 'Η Weekend League αρχίζει σε 1 ώρα!',
   titleRu: 'Weekend League начнётся через 1 час!',
@@ -103,6 +108,7 @@ export const REMINDER_1H_CONTENT: WlWaveContent = {
   bodyDe: 'Du bist angemeldet — der Check-in öffnet kurz vor Anpfiff. Mach dich bereit! 🏆',
   bodyFr: "Ton inscription est validée : le check-in ouvre peu avant le coup d’envoi. Prépare-toi ! 🏆",
   bodyId: "Kamu sudah terdaftar — check-in dibuka sesaat sebelum kick-off. Bersiaplah! 🏆",
+  bodyAr: "تم تسجيلك — يُفتح تأكيد الحضور قبل انطلاق المباريات بوقت قصير. استعد! 🏆",
   bodyIt: 'Iscrizione confermata! Il check-in apre poco prima del calcio d’inizio. Preparati! 🏆',
   bodyEl: 'Έχεις εγγραφεί — το check-in ανοίγει λίγο πριν από τη σέντρα. Ετοιμάσου! 🏆',
   bodyRu: 'Ты зарегистрирован: отметиться можно будет незадолго до начала. Готовься! 🏆',
@@ -119,6 +125,7 @@ export const REMINDER_30M_CONTENT: WlWaveContent = {
   titleDe: 'Die Weekend League beginnt in 30 Minuten!',
   titleFr: 'La Weekend League commence dans 30 minutes !',
   titleId: "Weekend League dimulai dalam 30 menit!",
+  titleAr: "ينطلق دوري نهاية الأسبوع خلال 30 دقيقة!",
   titleIt: 'La Weekend League inizia tra 30 minuti!',
   titleEl: 'Η Weekend League αρχίζει σε 30 λεπτά!',
   titleRu: 'Weekend League начнётся через 30 минут!',
@@ -128,6 +135,7 @@ export const REMINDER_30M_CONTENT: WlWaveContent = {
   bodyDe: 'Gleich geht’s los — verpass den Check-in nicht. Viel Erfolg! ⚽',
   bodyFr: "C’est presque l’heure : ne rate pas le check-in. Bonne chance ! ⚽",
   bodyId: "Sebentar lagi — jangan sampai melewatkan check-in. Semoga berhasil! ⚽",
+  bodyAr: "اقترب الموعد — لا تفوّت تأكيد الحضور. حظًا موفقًا! ⚽",
   bodyIt: 'Ci siamo quasi. Non dimenticare il check-in. In bocca al lupo! ⚽',
   bodyEl: 'Λίγο ακόμα — μην ξεχάσεις το check-in. Καλή επιτυχία! ⚽',
   bodyRu: 'Уже скоро: не пропусти отметку. Удачи! ⚽',
@@ -144,6 +152,7 @@ export const CHECKIN_OPEN_CONTENT: WlWaveContent = {
   titleDe: 'Der Check-in ist offen!',
   titleFr: 'Le check-in est ouvert !',
   titleId: "Check-in sudah dibuka!",
+  titleAr: "تأكيد الحضور مفتوح!",
   titleIt: 'Il check-in è aperto!',
   titleEl: 'Το check-in είναι ανοιχτό!',
   titleRu: 'Отметка открыта!',
@@ -153,6 +162,7 @@ export const CHECKIN_OPEN_CONTENT: WlWaveContent = {
   bodyDe: 'Bestätige deinen Platz — die Spiele beginnen bald.',
   bodyFr: 'Confirme ta place : les matchs commencent bientôt.',
   bodyId: "Konfirmasi tempatmu — pertandingan segera dimulai.",
+  bodyAr: "أكد مقعدك — تبدأ المباريات قريبًا.",
   bodyIt: 'Conferma il tuo posto. Le partite iniziano tra poco.',
   bodyEl: 'Επιβεβαίωσε τη συμμετοχή σου — οι αγώνες αρχίζουν σύντομα.',
   bodyRu: 'Подтверди своё место: игры скоро начнутся.',
@@ -167,6 +177,7 @@ const GE_DAY_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cu
 const GE_DAY_PT = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
 const GE_DAY_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 const GE_DAY_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const GE_DAY_AR = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const GE_DAY_IT = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
 const GE_DAY_FR = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 const GE_DAY_EL = ['Κυριακή', 'Δευτέρα', 'Τρίτη', 'Τετάρτη', 'Πέμπτη', 'Παρασκευή', 'Σάββατο'];
@@ -218,6 +229,7 @@ function geFinalWindow(finalStartsAtMs: number, checkinWindowMs: number) {
     dayPt: ptDay(GE_DAY_PT[startDay]),
     dayDe: GE_DAY_DE[startDay],
     dayId: GE_DAY_ID[startDay],
+    dayAr: GE_DAY_AR[startDay],
     dayIt: GE_DAY_IT[startDay],
     dayFr: GE_DAY_FR[startDay],
     dayEl: `την ${GE_DAY_EL[startDay]}`,
@@ -229,6 +241,7 @@ function geFinalWindow(finalStartsAtMs: number, checkinWindowMs: number) {
     windowPt,
     windowDe,
     windowId: window(GE_DAY_ID),
+    windowAr: window(GE_DAY_AR),
     windowIt: window(GE_DAY_IT),
     windowFr,
     windowEl,
@@ -260,6 +273,7 @@ export function qualifiedContent(finalStartsAtMs: number, checkinWindowMs: numbe
       titleDe: 'Du bist im Finale! Check-in erneut nötig',
       titleFr: 'Tu es en finale ! Tu dois refaire le check-in',
       titleId: "Kamu lolos ke final! Kamu harus check-in lagi",
+      titleAr: "تأهلت إلى النهائي! يجب عليك تأكيد حضورك مجددًا",
       titleIt: 'Sei in finale! Ripeti il check-in',
       titleEl: 'Προκρίθηκες στον τελικό! Πρέπει να κάνεις check-in ξανά',
       titleRu: 'Ты в финале! Нужно отметиться ещё раз',
@@ -269,12 +283,13 @@ export function qualifiedContent(finalStartsAtMs: number, checkinWindowMs: numbe
       bodyDe: 'Du musst kurz vor dem Finale ERNEUT einchecken. Die genaue Zeit findest du in der App. Komm nicht zu spät!',
       bodyFr: "Tu dois refaire le check-in juste avant le début de la finale. L’heure exacte est dans l’appli. Ne sois pas en retard !",
       bodyId: "Kamu harus check-in LAGI tepat sebelum final dimulai. Buka aplikasi untuk melihat waktu pastinya. Jangan terlambat!",
+      bodyAr: "يجب عليك تأكيد حضورك مجددًا قبل بدء النهائي مباشرة. افتح التطبيق لمعرفة الموعد المحدد. لا تتأخر!",
       bodyIt: 'Devi rifare il check-in poco prima dell’inizio della finale. Controlla l’orario esatto nell’app. Non fare tardi!',
       bodyEl: 'Πρέπει να κάνεις check-in ΞΑΝΑ λίγο πριν αρχίσει ο τελικός. Άνοιξε την εφαρμογή για την ακριβή ώρα. Μην αργήσεις!',
       bodyRu: 'Прямо перед финалом нужно отметиться ЕЩЁ РАЗ. Точное время смотри в приложении. Не опоздай!',
     };
   }
-  const { start, opens, startFr, opensFr, dayEn, dayKa, dayEs, dayTr, dayPt, dayDe, dayFr, dayId, dayIt, dayEl, dayRu, windowEn, windowKa, windowEs, windowTr, windowPt, windowDe, windowFr, windowId, windowIt, windowEl, windowRu } = geFinalWindow(finalStartsAtMs, checkinWindowMs);
+  const { start, opens, startFr, opensFr, dayEn, dayKa, dayEs, dayTr, dayPt, dayDe, dayFr, dayId, dayAr, dayIt, dayEl, dayRu, windowEn, windowKa, windowEs, windowTr, windowPt, windowDe, windowFr, windowId, windowAr, windowIt, windowEl, windowRu } = geFinalWindow(finalStartsAtMs, checkinWindowMs);
   return {
     titleEn: `You made the final! Check in again ${windowEn} Georgia time`,
     titleKa: `ფინალში გახვედი! ჩექინი ${windowKa}`,
@@ -286,6 +301,7 @@ export function qualifiedContent(finalStartsAtMs: number, checkinWindowMs: numbe
     titleDe: `Du bist im Finale! Checke ${windowDe} erneut ein (georgische Zeit)`,
     titleFr: `Tu es en finale ! Refais le check-in ${windowFr}, heure de Géorgie`,
     titleId: `Kamu lolos ke final! Check-in lagi ${windowId} waktu Georgia`,
+    titleAr: `تأهلت إلى النهائي! أكد حضورك مجددًا ${windowAr} بتوقيت جورجيا`,
     titleIt: `Sei in finale! Ripeti il check-in ${windowIt}, ora della Georgia`,
     titleEl: `Προκρίθηκες στον τελικό! Κάνε ξανά check-in ${windowEl}, ώρα Γεωργίας`,
     titleRu: `Ты в финале! Отметься ещё раз ${windowRu} по времени Грузии`,
@@ -295,6 +311,7 @@ export function qualifiedContent(finalStartsAtMs: number, checkinWindowMs: numbe
     bodyDe: `Das Finale beginnt am ${dayDe} um ${start} Uhr georgischer Zeit (GMT+4) — in der App siehst du deine Ortszeit. Du musst zwischen ${opens} und ${start} Uhr ERNEUT einchecken. Komm nicht zu spät!`,
     bodyFr: `La finale commence ${dayFr} à ${startFr}, heure de Géorgie (GMT+4) ; l’appli l’affiche à ton heure locale. Tu dois refaire le check-in entre ${opensFr} et ${startFr}. Ne sois pas en retard !`,
     bodyId: `Final dimulai ${dayId} pukul ${start} waktu Georgia (GMT+4) — aplikasi menampilkan waktunya sesuai waktu setempatmu. Kamu harus check-in LAGI antara ${opens} dan ${start}. Jangan terlambat!`,
+    bodyAr: `يبدأ النهائي ${dayAr} في ${start} بتوقيت جورجيا (GMT+4) — يعرض التطبيق الموعد حسب توقيتك المحلي. يجب عليك تأكيد حضورك مجددًا بين ${opens} و${start}. لا تتأخر!`,
     bodyIt: `La finale inizia ${dayIt} alle ${start}, ora della Georgia (GMT+4). Nell’app trovi l’ora locale. Devi rifare il check-in tra le ${opens} e le ${start}. Non fare tardi!`,
     bodyEl: `Ο τελικός αρχίζει ${dayEl} στις ${start}, ώρα Γεωργίας (GMT+4) — η εφαρμογή δείχνει την τοπική σου ώρα. Πρέπει να κάνεις check-in ΞΑΝΑ από τις ${opens} έως τις ${start}. Μην αργήσεις!`,
     bodyRu: `Финал начнётся ${dayRu} в ${start} по времени Грузии (GMT+4), в приложении время показано по твоему часовому поясу. Нужно отметиться ЕЩЁ РАЗ с ${opens} до ${start}. Не опоздай!`,
@@ -317,6 +334,7 @@ export function finalReminder30mContent(finalStartsAtMs: number, checkinWindowMs
     titleDe: `Das Finale beginnt um ${start} Uhr georgischer Zeit!`,
     titleFr: `La finale commence à ${startFr}, heure de Géorgie !`,
     titleId: `Final dimulai pukul ${start} waktu Georgia!`,
+    titleAr: `يبدأ النهائي في ${start} بتوقيت جورجيا!`,
     titleIt: `La finale inizia alle ${start}, ora della Georgia!`,
     titleEl: `Ο τελικός αρχίζει στις ${start}, ώρα Γεωργίας!`,
     titleRu: `Финал начнётся в ${start} по времени Грузии!`,
@@ -326,6 +344,7 @@ export function finalReminder30mContent(finalStartsAtMs: number, checkinWindowMs
     bodyDe: `Der Check-in öffnet um ${opens} Uhr georgischer Zeit (GMT+4). Öffne jetzt die App, damit du deinen Platz nicht verpasst. Viel Erfolg! 🍀`,
     bodyFr: `Le check-in ouvre à ${opensFr}, heure de Géorgie (GMT+4). Ouvre l’appli maintenant pour ne pas perdre ta place. Bonne chance ! 🍀`,
     bodyId: `Check-in dibuka pukul ${opens} waktu Georgia (GMT+4). Buka aplikasi sekarang agar kamu tidak kehilangan tempat. Semoga berhasil! 🍀`,
+    bodyAr: `يُفتح تأكيد الحضور في ${opens} بتوقيت جورجيا (GMT+4). افتح التطبيق الآن حتى لا يفوتك مقعدك. حظًا موفقًا! 🍀`,
     bodyIt: `Il check-in apre alle ${opens}, ora della Georgia (GMT+4). Apri subito l’app per non perdere il tuo posto. In bocca al lupo! 🍀`,
     bodyEl: `Το check-in ανοίγει στις ${opens}, ώρα Γεωργίας (GMT+4). Άνοιξε τώρα την εφαρμογή για να μη χάσεις τη θέση σου. Καλή επιτυχία! 🍀`,
     bodyRu: `Отметка откроется в ${opens} по времени Грузии (GMT+4). Открой приложение сейчас, чтобы не потерять место. Удачи! 🍀`,
@@ -343,6 +362,7 @@ export const FINAL_CHECKIN_CONTENT: WlWaveContent = {
   titleDe: 'Der Check-in fürs Finale ist offen!',
   titleFr: 'Le check-in de la finale est ouvert !',
   titleId: "Check-in final sudah dibuka!",
+  titleAr: "تأكيد الحضور للنهائي مفتوح!",
   titleIt: 'Il check-in per la finale è aperto!',
   titleEl: 'Το check-in του τελικού είναι ανοιχτό!',
   titleRu: 'Отметка на финал открыта!',
@@ -352,6 +372,7 @@ export const FINAL_CHECKIN_CONTENT: WlWaveContent = {
   bodyDe: 'Bestätige jetzt deinen Platz im Finale.',
   bodyFr: 'Confirme ta place en finale maintenant.',
   bodyId: "Konfirmasi tempatmu di final sekarang.",
+  bodyAr: "أكد مقعدك في النهائي الآن.",
   bodyIt: 'Conferma subito il tuo posto in finale.',
   bodyEl: 'Επιβεβαίωσε τώρα τη θέση σου στον τελικό.',
   bodyRu: 'Подтверди своё место в финале прямо сейчас.',
@@ -368,6 +389,7 @@ const STARTED_CONTENT: WlWaveContent = {
   titleDe: 'Die Weekend League beginnt!',
   titleFr: 'La Weekend League commence !',
   titleId: "Weekend League segera dimulai!",
+  titleAr: "دوري نهاية الأسبوع على وشك الانطلاق!",
   titleIt: 'La Weekend League sta per iniziare!',
   titleEl: 'Η Weekend League αρχίζει!',
   titleRu: 'Weekend League начинается!',
@@ -377,6 +399,7 @@ const STARTED_CONTENT: WlWaveContent = {
   bodyDe: 'Checke jetzt ein, wenn du angemeldet bist — oder verfolge die Spiele live.',
   bodyFr: 'Fais ton check-in maintenant si tu participes, ou regarde les matchs en direct.',
   bodyId: "Check-in sekarang jika kamu sudah terdaftar — atau tonton pertandingannya secara langsung.",
+  bodyAr: "أكد حضورك الآن إذا كنت مسجلًا — أو شاهد المباريات مباشرة.",
   bodyIt: 'Se partecipi, fai subito il check-in. Altrimenti segui le partite in diretta.',
   bodyEl: 'Κάνε τώρα check-in αν έχεις εγγραφεί — ή παρακολούθησε τους αγώνες ζωντανά.',
   bodyRu: 'Если ты зарегистрирован, отметься сейчас или смотри игры в прямом эфире.',
@@ -511,7 +534,7 @@ export function wlEmailFor(content: WlWaveContent, preferredLanguage: string | n
   return {
     subject: title[lang],
     html: `
-    <div style="font-family: sans-serif; max-width: 560px; margin: 0 auto; padding: 24px 16px;">
+    <div${lang === 'ar' ? ' lang="ar" dir="rtl"' : ''} style="font-family: sans-serif; max-width: 560px; margin: 0 auto; padding: 24px 16px;">
       <div style="font-size: 26px; margin-bottom: 8px;">🏆</div>
       <h2 style="margin: 0 0 6px; color: #111;">${title[lang]}</h2>
       <p style="margin: 0 0 20px; color: #444; line-height: 1.5;">${body[lang]}</p>

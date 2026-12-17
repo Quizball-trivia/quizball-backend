@@ -526,6 +526,13 @@ vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
   },
 }));
 
+// The queue reads priority separately from the mocked ticket wallet.
+// These fixtures are ordinary players with no paid membership.
+vi.mock('../../src/modules/store/premium.js', async (original) => ({
+  ...(await original<typeof import('../../src/modules/store/premium.js')>()),
+  membership: vi.fn(async () => undefined),
+}));
+
 vi.mock('../../src/modules/store/store.service.js', () => ({
   storeService: {
     getWallet: (...args: unknown[]) => mockGetWallet(...args),

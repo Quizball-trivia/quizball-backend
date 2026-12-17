@@ -47,6 +47,7 @@ const { createApp } = await import('../src/app.js');
 const { config } = await import('../src/core/config.js');
 const { guestService } = await import('../src/modules/guest/guest.service.js');
 const { storeService } = await import('../src/modules/store/store.service.js');
+const premium = await import('../src/modules/store/premium.js');
 const { storeRepo } = await import('../src/modules/store/store.repo.js');
 const { ticketRefillService } = await import('../src/modules/store/ticket-refill.service.js');
 const { RANKED_GAMES } = await import('../src/modules/rank/rank.games.js');
@@ -227,10 +228,14 @@ describe('every Season 3 flag at its default', () => {
     });
 
     it('GET /api/v1/store/wallet: exactly { coins, tickets, ticketPurchaseCooldown } (no coinDebt, no ticketsEnabled)', async () => {
+      // This wallet fixture predates the native ledger. Disabling new sales alone
+      // does not imply that the account has no paid term.
+      const membership = vi.spyOn(premium, 'membership').mockResolvedValueOnce(undefined);
       vi.spyOn(ticketRefillService, 'hydrateTickets').mockResolvedValue({ coins: 1200, coin_fraction_minor: null, coin_debt_minor: 0, tickets: 3 } as never);
       vi.spyOn(storeRepo, 'getTicketPackPurchaseWindow').mockResolvedValue({ ticketCount: 0, oldest_purchased_at: null });
       const res = await request(app).get('/api/v1/store/wallet').set(SIGNED_IN);
       expect(res.status).toBe(200);
+      expect(membership).toHaveBeenCalledWith(MEMBER_ID);
       expect(Object.keys(res.body).sort()).toEqual(['coins', 'ticketPurchaseCooldown', 'tickets']);
       expect(res.body).toMatchObject({ coins: 1200, tickets: 3, ticketPurchaseCooldown: { canBuy: false } });
       expect(db.calls).toEqual([]);

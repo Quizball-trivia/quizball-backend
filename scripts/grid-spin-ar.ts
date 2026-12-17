@@ -6,10 +6,12 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import postgres from 'postgres';
 import { z } from 'zod';
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { requireStagingTarget } from './staging-target.js';
 import { normalizeFootballGridAnswer } from '../src/modules/football-grid/football-grid.answer-resolver.js';
 
-const [action,path,confirm,...extra] = process.argv.slice(2);
+const [action,path,confirm,...extra] = process.argv.slice(2).filter(a => !a.startsWith('--max-transactions='));
+const mayWrite = arabicWriteBudget();
 assert(['check','verify','load'].includes(action) && path && !extra.length);
 const player = z.object({
   id:z.string().uuid(), name_en:z.string().min(1),
@@ -33,7 +35,7 @@ if (action === 'load') assert.equal(confirm,'--confirm='+fingerprint);
 const url = process.env.DATABASE_URL ?? '';
 requireStagingTarget(url);
 const sql = postgres(url,{prepare:false, ssl:'require', max:1});
-try {
+async function run() {
   for (const group of ['grid','spin']) {
     const entries = group === 'grid' ? grid : spin;
     for (let i = 0; i < entries.length; i += 50) {
@@ -42,8 +44,21 @@ try {
         await tx`SET LOCAL lock_timeout='2s'`;
         await tx`SET LOCAL statement_timeout='10s'`;
         const data = tx`jsonb_to_recordset(${tx.json(batch)}::jsonb) AS x(id uuid, release_id uuid, name_en text, name_ar text, normalized text)`;
+        const already = async () => {
+          const [n] = group === 'grid'
+            ? await tx`SELECT count(*)::int AS n FROM ${data}
+                JOIN football_grid_ar_names d ON d.football_player_id=x.id AND d.name_ar=x.name_ar
+                JOIN football_grid_player_aliases a ON a.release_id=x.release_id AND a.football_player_id=x.id
+                AND a.locale='ar' AND a.alias_type='transliteration' AND a.acceptance_policy='exact'
+                AND a.alias=x.name_ar AND a.normalized_alias=x.normalized`
+            : await tx`SELECT count(*)::int AS n FROM ${data}
+                JOIN squad_spin_players p ON p.id=x.id AND p.name_ar=x.name_ar`;
+          return n.n === batch.length;
+        };
+        const write = action === 'load' && !(await already());
+        if (write && !mayWrite()) return;
         if (group === 'grid') {
-          if (action === 'load') {
+          if (write) {
             await tx`INSERT INTO football_grid_ar_names(football_player_id,name_ar)
               SELECT DISTINCT x.id,x.name_ar FROM ${data} ON CONFLICT DO NOTHING`;
             await tx`INSERT INTO football_grid_player_aliases
@@ -62,15 +77,17 @@ try {
             AND a.alias=x.name_ar AND a.normalized_alias=x.normalized`;
           assert.equal(n.n,batch.length,'Grid content drift');
         } else {
-          if (action === 'load') await tx`UPDATE squad_spin_players p SET name_ar=x.name_ar FROM ${data}
+          if (write) await tx`UPDATE squad_spin_players p SET name_ar=x.name_ar FROM ${data}
             WHERE p.id=x.id AND p.name_en=x.name_en AND p.name_ar IS NULL`;
           const [n] = await tx`SELECT count(*)::int AS n FROM ${data}
             JOIN squad_spin_players p ON p.id=x.id AND p.name_en=x.name_en AND p.name_ar=x.name_ar`;
           assert.equal(n.n,batch.length,'Spin content drift');
         }
       });
+      if (process.exitCode === 2) return;
       if (action === 'load') await pause(400);
     }
     console.log('Verified',group,entries.length);
   }
-} finally { await sql.end(); }
+}
+try { await run(); } finally { await sql.end(); }

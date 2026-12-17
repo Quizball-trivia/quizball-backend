@@ -6,9 +6,11 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import postgres from 'postgres';
 import { z } from 'zod';
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { requireStagingTarget } from './staging-target.js';
 
-const [action, path, confirm, ...extra] = process.argv.slice(2);
+const [action, path, confirm, ...extra] = process.argv.slice(2).filter(a => !a.startsWith('--max-transactions='));
+const mayWrite = arabicWriteBudget();
 assert(['check', 'verify', 'load', 'activate'].includes(action) && path && !extra.length);
 const name = z.string().trim().min(1).max(80).regex(/[ء-غف-ي]/).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const versionId = z.string().regex(/^[a-z0-9][a-z0-9-]{2,39}$/);
@@ -34,8 +36,9 @@ if (action !== 'verify') assert.equal(confirm, '--confirm=' + fingerprint);
 const url = process.env.DATABASE_URL ?? '';
 requireStagingTarget(url);
 const sql = postgres(url, { prepare: false, ssl: 'require', max: 1 });
-try {
-  if (action === 'load') {
+async function run() {
+  if (action === 'load' && !(await sql`SELECT 1 FROM tenable_ar_name_sets WHERE version = ${version}`).length) {
+    if (!mayWrite()) return;
     await sql`INSERT INTO tenable_ar_name_sets (version, fingerprint, entities) VALUES (${version}, ${fingerprint}, ${names.length}) ON CONFLICT DO NOTHING`;
   }
   const [meta] = await sql`SELECT * FROM tenable_ar_name_sets WHERE version = ${version}`;
@@ -56,6 +59,7 @@ try {
     for (const p of names) if (existing.has(key(p))) assert.deepEqual(existing.get(key(p)), p);
     const pending = names.filter(p => !existing.has(key(p)));
     for (let i = 0; i < pending.length; i += 100) {
+      if (!mayWrite()) return;
       const chunk = pending.slice(i, i + 100);
       await sql.begin(async tx => {
         await tx`SET LOCAL lock_timeout='2s'`;
@@ -81,6 +85,7 @@ try {
     if (old) assert(kind === 'player' ? old.players_version === players_version : old.names_version === version, 'Conflicting release pin');
   }
   if (action === 'activate') {
+    if (!mayWrite()) return;
     const [people] = await sql`SELECT sealed FROM wordgame_ar_versions WHERE version=${players_version}`;
     if (releases.some(p => p.kind === 'player')) assert(people?.sealed);
     await sql.begin(async tx => {
@@ -101,4 +106,5 @@ try {
     });
   }
   console.log('Verified', version, 'sealed', action === 'activate' || meta.sealed);
-} finally { await sql.end(); }
+}
+try { await run(); } finally { await sql.end(); }

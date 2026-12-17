@@ -6,9 +6,11 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import postgres from 'postgres';
 import { z } from 'zod';
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { requireStagingTarget } from './staging-target.js';
 
-const [action, path, confirm, ...extra] = process.argv.slice(2);
+const [action, path, confirm, ...extra] = process.argv.slice(2).filter(a => !a.startsWith('--max-transactions='));
+const mayWrite = arabicWriteBudget();
 assert(['check', 'verify', 'load', 'activate'].includes(action) && path && !extra.length);
 const name = z.string().trim().min(1).max(80).regex(/[ء-غف-ي]/).regex(/^[ء-غف-يً-ٰٟٱ0-9 '.-]+$/u);
 const row = z.object({
@@ -29,8 +31,9 @@ if (action !== 'verify') assert.equal(confirm, '--confirm=' + fingerprint);
 const url = process.env.DATABASE_URL ?? '';
 requireStagingTarget(url);
 const sql = postgres(url, { prepare: false, ssl: 'require', max: 1 });
-try {
-  if (action === 'load') {
+async function run() {
+  if (action === 'load' && !(await sql`SELECT 1 FROM wordgame_ar_versions WHERE version = ${version}`).length) {
+    if (!mayWrite()) return;
     await sql`INSERT INTO wordgame_ar_versions (version, fingerprint, players) VALUES (${version}, ${fingerprint}, ${players.length}) ON CONFLICT DO NOTHING`;
   }
   const [meta] = await sql`SELECT * FROM wordgame_ar_versions WHERE version = ${version}`;
@@ -51,6 +54,7 @@ try {
     for (const p of players) if (existing.has(p.pid)) assert.deepEqual(existing.get(p.pid), p);
     const pending = players.filter(p => !existing.has(p.pid));
     for (let i = 0; i < pending.length; i += 100) {
+      if (!mayWrite()) return;
       const chunk = pending.slice(i, i + 100);
       await sql.begin(async tx => {
         await tx`SET LOCAL lock_timeout='2s'`;
@@ -65,6 +69,7 @@ try {
   }
   assert.equal(digest(await read()), fingerprint, 'Readback mismatch');
   if (action === 'activate') {
+    if (!mayWrite()) return;
     await sql.begin(async tx => {
       await tx`SET LOCAL lock_timeout='2s'`;
       await tx`SET LOCAL statement_timeout='10s'`;
@@ -77,4 +82,5 @@ try {
     });
   }
   console.log('Verified', version, 'active', action === 'activate' || meta.active);
-} finally { await sql.end(); }
+}
+try { await run(); } finally { await sql.end(); }

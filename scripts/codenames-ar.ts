@@ -13,9 +13,11 @@ import {
   boardMatcher, clueProblem, clueTerm, codenamesWordItemSchema, dealWordBoard,
   WORDS_BOARD, wordItemId, wordTag, wordsPackSchema,
 } from '../src/modules/room/games/codenames/codenames.rules.js';
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { requireStagingTarget } from './staging-target.js';
 
-const [mode, file, option, ...extra] = process.argv.slice(2);
+const [mode, file, option, ...extra] = process.argv.slice(2).filter(a => !a.startsWith('--max-transactions='));
+const mayWrite = arabicWriteBudget();
 assert(['check', 'package', 'load', 'verify'].includes(mode) && file && !extra.length);
 const text = z.string().min(1).regex(/[ء-غف-ي]/u).regex(/^[^\p{Cc}\p{Cf}\p{Script=Latin}ـ]+$/u);
 const deck = z.object({
@@ -60,7 +62,7 @@ if (mode === 'load') assert.equal(option,'--confirm='+fingerprint);
 const url = process.env.DATABASE_URL ?? '';
 requireStagingTarget(url);
 const sql = postgres(url,{max:1,prepare:false,ssl:'require',connect_timeout:15});
-try {
+async function run() {
   const byId = new Map(rows.map(r=>[r.item_id,r]));
   async function verify(complete:boolean) {
     const stored = await sql`SELECT item_id,difficulty,enabled,fingerprint,tags,payload FROM room_pool
@@ -85,6 +87,7 @@ try {
       console.log('Planned insert manifest',undo);
     }
     for (let i=0; i<pending.length; i+=WORDS_BOARD.size) {
+      if (!mayWrite()) return;
       const batch = pending.slice(i,i+WORDS_BOARD.size);
       await sql.begin(async tx=>{
         await tx`SET LOCAL lock_timeout='2s'`;
@@ -101,4 +104,5 @@ try {
   }
   await verify(true);
   console.log('Verified full staging deck');
-} finally { await sql.end(); }
+}
+try { await run(); } finally { await sql.end(); }

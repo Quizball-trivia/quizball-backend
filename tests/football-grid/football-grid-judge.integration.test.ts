@@ -309,6 +309,8 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await expect(extend(refused)).rejects.toThrow(/not a footballer/);
     write({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' });
     await expect(extend(refused)).rejects.toThrow(/only adds facts/);
+    write({ player_id: ADDED_PLAYER, criterion_key: `teammate:${ADDED_PLAYER}`, family: 'teammate' });
+    await expect(extend(refused)).rejects.toThrow(/teammate/);
     const [left] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM football_grid_judge_versions WHERE label = ${refused}`;
     expect(left.n).toBe(0);
   });

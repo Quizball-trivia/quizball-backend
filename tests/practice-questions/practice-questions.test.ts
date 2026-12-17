@@ -6,7 +6,7 @@ import '../setup.js';
 
 const db = vi.hoisted(() => {
   const state = { rows: [] as unknown[], text: '' };
-  const sql = Object.assign(async (strings: TemplateStringsArray) => { state.text = strings.join('?'); return state.rows; }, { array: (v: unknown) => v });
+  const sql = Object.assign(async (strings: TemplateStringsArray) => { state.text += `${strings.join('?')}\n`; return state.rows; }, { array: (v: unknown) => v });
   return { state, sql };
 });
 vi.mock('../../src/db/index.js', async (orig) => ({ ...(await orig<typeof import('../../src/db/index.js')>()), sql: db.sql }));
@@ -29,7 +29,7 @@ const bank = (n: number) => (['easy', 'medium', 'hard'] as const).flatMap((d) =>
 const options = (names: string[], right: number[]) => ({ options: names.map((name, i) => ({ text: { en: name }, is_correct: right.includes(i) })) });
 
 describe('practice questions', () => {
-  beforeEach(() => { db.state.rows = bank(50); });
+  beforeEach(() => { db.state.rows = bank(50); db.state.text = ''; });
 
   it('keeps the right answer through the shuffle, in the player\'s language', () => {
     const q = toPracticeQuestion(row('a'), 'es', () => 0)!;
@@ -71,7 +71,7 @@ describe('practice questions', () => {
     const res = await request(app).get('/p?game=chess&lang=en').expect(200);
     expect(res.body.questions).toHaveLength(24);
     expect(res.headers['cache-control']).toBe('no-store');
-    for (const rule of ["q.status = 'published'", "q.visibility = 'public'", "NOT LIKE 'daily-challenges%'", 'FROM wl_questions', 'wl_show_packs', 'md5(q.id::text)']) expect(db.state.text).toContain(rule);
+    for (const rule of ["q.status = 'published'", "q.visibility = 'public'", "NOT LIKE 'daily-challenges%'", 'FROM wl_questions', 'wl_show_packs', 'show_prompts', 'md5(q.id::text)']) expect(db.state.text).toContain(rule);
     await request(app).get('/p?game=other&lang=en').expect((r) => { if (r.status === 200) throw new Error('unknown game accepted'); });
   });
 

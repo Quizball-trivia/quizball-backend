@@ -12,7 +12,7 @@ import { ROOM_LOCALES, type RoomLocale } from '../room/room.types.js';
  * answers of the other three quarters, which ranked games keep using.
  *
  * Never dealt: anything not published and public (Weekend League's private questions), questions a Weekend League
- * game or show has used or holds, the dailies' own categories, campaign and market-only categories, picture questions.
+ * game or show has used or holds (by bank id, or by its prompt text in any language for show kinds that keep no id), the dailies' own categories, campaign and market-only categories, picture questions.
  */
 export const PRACTICE_GAMES = ['chess', 'treble'] as const;
 export type PracticeGame = (typeof PRACTICE_GAMES)[number];
@@ -90,13 +90,29 @@ export function dealPracticeSet(rows: PracticeRow[], game: PracticeGame, lang: R
   return questions && scouting ? { questions, scouting } : null;
 }
 
+/** Show drafts (harness.show_packs) exist where the HQ migrations ran; elsewhere only the loaded packs are read. */
+let draftsTable: Promise<boolean> | null = null;
+const hasShowDrafts = () => (draftsTable ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.show_packs') IS NOT NULL AS ok`
+  .then(([row]) => row?.ok === true, (error: unknown) => { draftsTable = null; throw error; }));
+
 export async function listPracticeRows(game: PracticeGame): Promise<PracticeRow[]> {
   const { questions, scouting } = PRACTICE_MIX[game];
   const want = (d: Difficulty) => questions[d] + scouting[d] + SPARE;
+  // Every pack a show holds or is drafting, loaded or not: a question copied into a show keeps no bank id for most kinds.
+  const packs = (await hasShowDrafts())
+    ? sql`SELECT pack AS doc FROM wl_show_packs UNION ALL SELECT pack FROM harness.show_packs UNION ALL SELECT questions FROM harness.show_packs`
+    : sql`SELECT pack AS doc FROM wl_show_packs`;
   return sql<PracticeRow[]>`
-    WITH show_questions AS (
+    WITH packs AS (${packs}),
+    show_questions AS (
       SELECT DISTINCT held.value #>> '{}' AS id
-      FROM wl_show_packs, jsonb_path_query(pack, '$.**.source_question_id') AS held(value)
+      FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
+    ),
+    -- Every prompt text a show holds (any language), compared case- and space-insensitively with the bank's prompts.
+    show_prompts AS (
+      SELECT DISTINCT lower(regexp_replace(btrim(held.value #>> '{}'), '[[:space:]]+', ' ', 'g')) AS text
+      FROM packs, jsonb_path_query(packs.doc, 'strict $.**.prompt.*') AS held(value)
+      WHERE jsonb_typeof(held.value) = 'string'
     ),
     eligible AS (
       SELECT q.id, q.difficulty, row_number() OVER (PARTITION BY q.difficulty ORDER BY random()) AS place
@@ -113,6 +129,10 @@ export async function listPracticeRows(game: PracticeGame): Promise<PracticeRow[
         AND left(md5(q.id::text), 1) IN ('0', '1', '2', '3')
         AND NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = q.id)
         AND NOT EXISTS (SELECT 1 FROM show_questions s WHERE s.id = q.id::text)
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(q.prompt) = 'object' THEN q.prompt ELSE '{}'::jsonb END) AS p(locale, text)
+          JOIN show_prompts sp ON sp.text = lower(regexp_replace(btrim(p.text), '[[:space:]]+', ' ', 'g'))
+        )
     )
     SELECT q.id, q.difficulty, q.prompt, qp.payload
     FROM eligible e

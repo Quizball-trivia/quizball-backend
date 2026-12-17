@@ -118,7 +118,11 @@ describe('buscaminas duel engine', () => {
     }
     const left = BM_TIERS.slice(s.results.length).reduce((n, t) => n + ({ easy: 1, medium: 2, hard: 3 } as const)[t], 0);
     expect(Math.abs(s.scores[0] - s.scores[1])).toBeGreaterThan(left);
-    expect(s.results.length).toBeLessThanOrEqual(10);
+    // It stopped early, and only then: one round earlier the lead could still be caught (or tied).
+    const worth = (tiers: typeof BM_TIERS) => tiers.reduce((n, t) => n + ({ easy: 1, medium: 2, hard: 3 } as const)[t], 0);
+    const n = s.results.length;
+    expect(n).toBeLessThan(10);
+    expect(worth(BM_TIERS.slice(0, n - 1))).toBeLessThanOrEqual(worth(BM_TIERS.slice(n - 1)));
   });
 
   it('the review names the impostors of each round and every pick, once the round is over', () => {

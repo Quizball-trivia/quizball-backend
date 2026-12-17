@@ -665,6 +665,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
   for (const fact of facts) {
     if (fact.op === 'retract') throw new Error('--extend only adds facts; a retraction needs a full build');
     if (fact.family === 'trophy_award') throw new Error('--extend does not take trophy facts (they need the appearance rule of a full build)');
+    if (fact.family === 'teammate' || fact.criterion_key.startsWith('teammate:')) throw new Error('--extend does not take teammate facts (a full build removes a footballer from his own teammate set after the identity fold)');
     if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
     if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);
   }

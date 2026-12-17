@@ -1595,7 +1595,7 @@ function searchKey(searchId: string): string {
 }
 
 function isAuctionLocale(value: string | undefined): value is AuctionContentLocale {
-  return value === 'en' || value === 'ka' || value === 'es' || value === 'tr' || value === 'ru' || value === 'pt' || value === 'de' || value === 'it' || value === 'fr' || value === 'el';
+  return value === 'en' || value === 'ka' || value === 'es' || value === 'tr' || value === 'ru' || value === 'pt' || value === 'de' || value === 'it' || value === 'id' || value === 'fr' || value === 'el';
 }
 
 function isFormationName(value: string | undefined): value is FormationName {

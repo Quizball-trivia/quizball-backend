@@ -413,7 +413,7 @@ export function trackPartyQuizStarted(params: {
 export function trackFootballGridQueueJoined(params: {
   userId: string;
   searchId: string;
-  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
+  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
   queuedAt: string | Date;
 }): void {
   trackEvent('football_grid_queue_joined', params.userId, {
@@ -659,7 +659,7 @@ export function trackAuctionMatchFound(params: {
   matchId: string;
   humanCount: number;
   botCount: number;
-  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
+  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
   formation: string;
   /** Queue vs guest practice table, so found→started funnels can be split like match_started. */
   origin: AuctionAnalyticsOrigin;
@@ -688,7 +688,7 @@ export function trackAuctionMatchStarted(params: {
   origin: AuctionAnalyticsOrigin;
   humanCount: number;
   botCount: number;
-  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
+  locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
   formation: string;
   occurredAt: string | Date;
 }): void {

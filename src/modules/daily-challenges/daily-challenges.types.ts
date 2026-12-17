@@ -35,7 +35,7 @@ export interface DailyChallengeLocalizedText {
   es?: string;
   ru?: string;
   pt?: string;
-  de?: string; it?: string; fr?: string; el?: string;
+  de?: string; id?: string; it?: string; fr?: string; el?: string;
 }
 
 export interface DailyChallengeDefinition {

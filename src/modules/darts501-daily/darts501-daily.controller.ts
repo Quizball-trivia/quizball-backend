@@ -4,7 +4,7 @@ import { answerSchema, playerOf, type DayQuery, type MoveRequest, type NameRepor
 import { dayEndsAt } from '../daily/daily.calendar.js';
 import { darts501DailyService } from './darts501-daily.service.js';
 
-export const daysQuerySchema = z.object({ locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it']).optional() }).strict();
+export const daysQuerySchema = z.object({ locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id']).optional() }).strict();
 type DaysQuery = z.infer<typeof daysQuerySchema>;
 
 /** Up to five minutes, never past the end of the day the body was built for; a body missing its cards or stats briefly. */

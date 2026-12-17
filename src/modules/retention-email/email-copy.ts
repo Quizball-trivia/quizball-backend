@@ -3,7 +3,7 @@
  * Georgian and English readers of the Weekend League and daily reminder emails keep the owner-approved two-language
  * layout (Georgian first, English in grey): see `singleLanguageEmail`.
  */
-export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it'] as const;
+export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
 export type EmailLanguage = (typeof EMAIL_LANGUAGES)[number];
 export type JourneyMilestone = 3 | 7 | 14 | 30 | 60;
 interface EmailBlock { subject: string; title: string; body: string; cta: string }
@@ -439,6 +439,66 @@ export const EMAIL_COPY: Record<EmailLanguage, EmailCopy> = {
     },
     wlEmailCta: 'Spielen',
   },
+  id: {
+    greetingNamed: "Hai {name}",
+    greeting: "Hai",
+    unsubscribe: "Berhenti berlangganan",
+    journey: {
+      3: {
+        subject: "Tantangan Quizball hari ini sudah menanti",
+        title: "Siap ikut tantangan singkat?",
+        body: "Kembali untuk tantangan hari ini dan lihat seberapa tinggi skor yang bisa kamu raih.",
+        cta: "Mainkan Tantangan Harian",
+      },
+      7: {
+        subject: "Weekend League hadir di Quizball",
+        title: "Kompetisi berikutnya siap dimulai",
+        body: "Lihat Weekend League saat ini, mainkan Ranked, dan raih QP yang kamu butuhkan.",
+        cta: "Lihat Weekend League",
+      },
+      14: {
+        subject: "Lelang Pemain kini hadir di Quizball",
+        title: "Coba mode baru Lelang Pemain",
+        body: "Bangun skuadmu lewat lelang dan hadapi pemain lain dalam mode baru.",
+        cta: "Mainkan Lelang Pemain",
+      },
+      30: {
+        subject: "Banyak hal berubah di Quizball",
+        title: "Lihat apa yang menantimu",
+        body: "Weekend League, Lelang Pemain, Tantangan Harian, dan pertandingan baru — pilih mode dan mainkan satu pertandingan.",
+        cta: "Kembali ke Quizball",
+      },
+      60: {
+        subject: "Siap untuk satu pertandingan?",
+        title: "Quizball ingin sekali kamu kembali",
+        body: "Akunmu sudah siap. Kembali, pilih mode, dan mainkan satu pertandingan.",
+        cta: "Main sekarang",
+      },
+    },
+    comeback: {
+      subject: "Pertandingan Quizball baru menantimu",
+      title: "Kembali ke permainan",
+      body: "Sudah lama sejak pertandingan terakhirmu. Kembali ke Quizball dan mainkan satu pertandingan hari ini.",
+      cta: "Main sekarang",
+    },
+    wl: {
+      subject: "Weekend League berakhir dalam {timeLeft}",
+      title: "Weekend League menantimu",
+      bodyQualified: "QP-mu sudah cukup. Ikuti Weekend League sebelum pendaftaran ditutup.",
+      bodyNeeds: "Kamu hanya perlu {qp} QP lagi. Mainkan Ranked dan lolos sebelum pendaftaran ditutup.",
+      ctaEnter: "Ikuti Weekend League",
+      ctaRanked: "Mainkan Ranked",
+      days: "{n} hari",
+      hours: "{n} jam",
+    },
+    daily: {
+      subject: "Tantangan Harianmu sudah siap",
+      title: "Tantangan Harianmu sudah siap",
+      body: "Jaga streak-mu tetap berjalan dengan tantangan hari ini.",
+      cta: "Main sekarang",
+    },
+    wlEmailCta: "Main",
+  },
   it: {
     greetingNamed: 'Ciao {name}',
     greeting: 'Ciao',
@@ -627,5 +687,5 @@ export const fillCopy = (text: string, values: Record<string, string | number>):
 /** A language that reads the email alone, in its own language. Georgian, English and unknown languages stay on the two-language layout. */
 export function singleLanguageEmail(preferred: string | null | undefined): Exclude<EmailLanguage, 'en' | 'ka'> | null {
   const lang = preferred?.trim().toLowerCase().slice(0, 2);
-  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'it' || lang === 'fr' || lang === 'el' ? lang : null;
+  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'it' || lang === 'id' || lang === 'fr' || lang === 'el' ? lang : null;
 }

@@ -2,6 +2,7 @@ import type { L10n } from './football-race.rules.js';
 import { RACE_RUSSIAN } from './football-race.ru.js';
 import { RACE_PORTUGUESE } from './football-race.pt.js';
 import { RACE_GERMAN } from './football-race.de.js';
+import { RACE_INDONESIAN } from './football-race.id.js';
 import { RACE_ITALIAN } from './football-race.it.js';
 import { RACE_FRENCH } from './football-race.fr.js';
 
@@ -395,11 +396,12 @@ const RACE_GREEK: { text: Readonly<Record<string, string>>; keywords: Readonly<R
 const MATCH_LINE = /^(-?\d+–-?\d+) vs (.+) · (\d{4})$/;
 const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 
-type DictionaryLocale = 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it';
+type DictionaryLocale = 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
 const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, string>>; keywords: Readonly<Record<string, string>>; versus: string }> = {
   ru: { ...RACE_RUSSIAN, versus: '—' },
   pt: { ...RACE_PORTUGUESE, versus: 'x' },
   de: { ...RACE_GERMAN, versus: 'gegen' },
+  id: { ...RACE_INDONESIAN, versus: 'melawan' },
   it: { ...RACE_ITALIAN, versus: 'contro' },
   fr: { ...RACE_FRENCH, versus: 'contre' },
   el: { ...RACE_GREEK, versus: 'με' },

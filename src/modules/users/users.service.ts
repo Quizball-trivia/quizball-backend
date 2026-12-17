@@ -355,7 +355,7 @@ async function notifyProgressionChange(
   try {
     await notificationsService.notify(userId, {
       type: 'points_adjustment',
-      title: { en: 'Your rewards were updated', es: 'Tus recompensas se actualizaron', tr: 'Ödüllerin güncellendi', ka: 'შენი ჯილდოები განახლდა', ru: 'Твои награды обновлены', pt: 'Suas recompensas foram atualizadas', de: 'Deine Belohnungen wurden aktualisiert', it: 'Le tue ricompense sono state aggiornate', fr: 'Tes récompenses ont été mises à jour', el: 'Οι ανταμοιβές σου ενημερώθηκαν' },
+      title: { en: 'Your rewards were updated', es: 'Tus recompensas se actualizaron', tr: 'Ödüllerin güncellendi', ka: 'შენი ჯილდოები განახლდა', ru: 'Твои награды обновлены', pt: 'Suas recompensas foram atualizadas', de: 'Deine Belohnungen wurden aktualisiert', id: "Hadiahmu telah diperbarui", it: 'Le tue ricompense sono state aggiornate', fr: 'Tes récompenses ont été mises à jour', el: 'Οι ανταμοιβές σου ενημερώθηκαν' },
       body: {
         en: `You received ${summary}.`,
         es: `Recibiste ${parts.join(' y ')}.`,
@@ -364,6 +364,7 @@ async function notifyProgressionChange(
         ru: `Изменение прогресса: ${parts.join(' и ')}.`,
         pt: `Você recebeu ${parts.join(' e ')}.`,
         de: `Du hast ${parts.join(' und ')} erhalten.`,
+        id: `Kamu menerima ${summary}.`,
         it: `Hai ricevuto ${parts.join(' e ')}.`,
         fr: `Tu as reçu ${parts.join(' et ')}.`,
         el: `Έλαβες ${parts.join(' και ')}.`,

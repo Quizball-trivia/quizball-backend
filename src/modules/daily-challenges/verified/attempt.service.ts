@@ -445,6 +445,9 @@ export const dailyChallengeAttempts = {
       if (row.state === 'finished') throw new DailyChallengeAlreadyCompletedError({ challengeType: type });
     }
     const view = await this.get(player, row.id);
+    // Reading a resumed attempt can itself settle an expired round. Never
+    // mount a game with an unopened item that the server can no longer serve.
+    if (view.attempt.state === 'finished') throw new DailyChallengeAlreadyCompletedError({ challengeType: type });
     return { ...row.header, attempt: view.attempt };
   },
 

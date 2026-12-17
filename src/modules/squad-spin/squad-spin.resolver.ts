@@ -38,7 +38,7 @@ const playerForms = (playerId: string, name: string | null | undefined): AnswerC
 export function resolveSquadSpinAnswer(
   submittedText: string,
   aliases: SquadSpinAliasRow[],
-  players: Array<{ id: string; name_en: string; name_ka?: string | null; name_ru?: string | null; name_el?: string | null }>,
+  players: Array<{ id: string; name_en: string; name_ka?: string | null; name_ru?: string | null; name_el?: string | null; name_ar?: string | null }>,
   names: FootballerNames | null = currentFootballerNames(),
 ): { playerId: string | null; normalizedInput: string } {
   const normalizedInput = normalizeFootballGridAnswer(submittedText);
@@ -51,6 +51,7 @@ export function resolveSquadSpinAnswer(
       ...playerForms(player.id, player.name_ka),
       ...playerForms(player.id, player.name_ru),
       ...playerForms(player.id, player.name_el),
+      ...playerForms(player.id, player.name_ar),
     ]),
   ];
   const valid = new Set(players.map((player) => player.id));

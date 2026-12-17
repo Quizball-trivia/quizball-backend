@@ -182,7 +182,7 @@ export interface CertificationInput {
   cells: string[][];
   /** Per cell, the footballers the board marks recognizable. */
   recognizable: string[][];
-  names: ReadonlyMap<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null }>;
+  names: ReadonlyMap<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>;
 }
 
 /** A board's published hint for one of a cell's footballers: a sample, or a recognizable rank. */
@@ -219,11 +219,11 @@ const CHOICE_CORRECT_POOL = 6;
 export function choiceAvailable(
   cells: readonly string[][],
   cellIndex: number,
-  names: ReadonlyMap<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null }>,
+  names: ReadonlyMap<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>,
 ): boolean {
   const players = new Map<number, FootballGridBoardPlayer[]>(cells.map((ids, index) => [index, ids.map((playerId) => {
     const player = names.get(playerId);
-    return { cellIndex: index, playerId, name: player?.nameEn ?? playerId, nameKa: player?.nameKa ?? null, nameRu: player?.nameRu ?? null, nameEl: player?.nameEl ?? null, imageUrl: null };
+    return { cellIndex: index, playerId, name: player?.nameEn ?? playerId, nameKa: player?.nameKa ?? null, nameRu: player?.nameRu ?? null, nameEl: player?.nameEl ?? null, nameAr: player?.nameAr ?? null, imageUrl: null };
   })]));
   const cell = cells[cellIndex] ?? [];
   if (cell.length === 0) return false;

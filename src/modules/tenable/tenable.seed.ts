@@ -7,8 +7,9 @@ import { CONTENT_START } from '../tenable-daily/tenable-daily.days.js';
 import { listProblems, tenableListSchema, type TenableList } from './tenable.content.js';
 import { russianPinOf, russianRows } from './tenable.russian.js';
 import { greekPinOf, greekRows } from './tenable.greek.js';
+import { arabicPinOf, arabicRows } from './tenable.arabic.js';
 import { aliasPinsOf, withAliases } from './tenable.aliases.js';
-import { buildDirectory, TENABLE_MATCHER_VERSION, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
+import { buildDirectory, TENABLE_MATCHER_VERSION, withArabic, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
 
 /**
  * Seeding of Football Tenable's lists: the solo days (tenable_days) and the room pool (room_pool, game 'tenable'),
@@ -78,7 +79,10 @@ async function loadDirectory(tx: Sql, kind: EntityKind, release: string): Promis
   const base = russian ? withRussian(latin, buildDirectory(kind, release, russian, 'cyrillic')) : latin;
   const greekPin = await greekPinOf(tx, kind, release);
   const greek = greekPin ? await greekRows(tx, kind, release, rows, greekPin) : null;
-  return greek ? withGreek(base, buildDirectory(kind, release, greek, 'greek')) : base;
+  const withGr = greek ? withGreek(base, buildDirectory(kind, release, greek, 'greek')) : base;
+  const arabicPin = await arabicPinOf(tx, kind, release);
+  const arabic = arabicPin ? await arabicRows(tx, kind, release, rows, arabicPin) : null;
+  return arabic ? withArabic(withGr, buildDirectory(kind, release, arabic, 'arabic')) : withGr;
 }
 
 /** Every list against its directory (reachable slots), in the target database's own releases. */
@@ -94,6 +98,7 @@ async function checkPlayable(tx: Sql, lists: readonly SeedList[]): Promise<void>
       ...listProblems(list, directory),
       ...(directory.russian ? listProblems(list, directory.russian).map((p) => `in Russian: ${p}`) : []),
       ...(directory.greek ? listProblems(list, directory.greek).map((p) => `in Greek: ${p}`) : []),
+      ...(directory.arabic ? listProblems(list, directory.arabic).map((p) => `in Arabic: ${p}`) : []),
     ];
     // Problems name slot numbers and entity ids, never names.
     if (problems.length > 0) failures.push(`${list.id}: ${problems.slice(0, 3).join('; ')}`);

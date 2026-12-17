@@ -1,5 +1,5 @@
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
-import { isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
+import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
  * Who a typed text means, decided against every entity of one kind and never against a hidden list: every verdict a
@@ -71,10 +71,11 @@ function typoReadable(key: string): boolean {
 }
 
 /** How names are compared: the Latin alphabet (every list's own names), Cyrillic (Russian names) or Greek (Greek names). */
-export type DirectoryAlphabet = 'latin' | 'cyrillic' | 'greek';
+export type DirectoryAlphabet = 'latin' | 'cyrillic' | 'greek' | 'arabic';
 const ALPHABETS = {
   latin: { normalize: normalizeLatin, surname: surnameOfLatin, particles: PARTICLES },
   cyrillic: { normalize: normalizeNameCyrillic, surname: surnameOfCyrillic, particles: PARTICLES_CYRILLIC },
+  arabic: { normalize: normalizeNameArabic, surname: (text: string) => normalizeNameArabic(text).split(' ').at(-1) ?? '', particles: new Set(['بن','ابن','ال','نادي','منتخب','دي','دو','دا','فان','فون']) },
   greek: { normalize: normalizeNameGreek, surname: surnameOfGreek, particles: PARTICLES_GREEK },
 } as const;
 const MIN_WORD = 3;
@@ -100,6 +101,7 @@ export interface Directory {
   russian?: Directory;
   /** The same under its Greek names. */
   greek?: Directory;
+  arabic?: Directory;
   /** Diagnostics only (never scoring): who an ambiguous text could be, best known first, at most 10. */
   candidates?(text: string): string[];
   /** Everyone who holds this exact name, word or compact form (not typos): the namesakes `onBoard` chooses between. */
@@ -513,6 +515,23 @@ export function withGreek(base: Directory, greek: Directory): Directory {
     tailHolders: (word) => (isGreekText(word) ? greek.tailHolders?.(word) ?? [] : base.tailHolders?.(word) ?? []),
     endingHolders: (word) => (isGreekText(word) ? greek.endingHolders?.(word) ?? [] : base.endingHolders?.(word) ?? []),
     greek,
+  };
+}
+
+export function withArabic(base: Directory, arabic: Directory): Directory {
+  if (arabic.kind !== base.kind || arabic.releaseId !== base.releaseId || arabic.size !== base.size) throw new Error('Arabic names do not match the release');
+  return {
+    ...base,
+    identify: (text) => (isArabicText(text) ? arabic.identify(text) : base.identify(text)),
+    suggest: (query, limit) => (isArabicText(query) ? arabic.suggest(query, limit) : base.suggest(query, limit)),
+    named: (text) => (isArabicText(text) ? arabic.named(text) : base.named(text)),
+    identifyingKeys: () => [...new Set([...base.identifyingKeys(), ...arabic.identifyingKeys()])],
+    candidates: (text) => (isArabicText(text) ? arabic.candidates?.(text) ?? [] : base.candidates?.(text) ?? []),
+    namesakes: (text) => (isArabicText(text) ? arabic.namesakes(text) : base.namesakes(text)),
+    nearby: (text) => (isArabicText(text) ? arabic.nearby(text) : base.nearby(text)),
+    tailHolders: (word) => (isArabicText(word) ? arabic.tailHolders?.(word) ?? [] : base.tailHolders?.(word) ?? []),
+    endingHolders: (word) => (isArabicText(word) ? arabic.endingHolders?.(word) ?? [] : base.endingHolders?.(word) ?? []),
+    arabic,
   };
 }
 

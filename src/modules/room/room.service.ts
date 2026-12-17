@@ -3,6 +3,7 @@ import type { TransactionSql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import type { AnyRoomEngine, RoomEngineState, RoomRefusal, RoomSeatCard, RoomSeatChange } from './room.engine.js';
 import { activeGreekVersion, greekIndex, heldGreekIndex, knownActiveGreekVersion } from '../footballers/footballers.greek.js';
+import { activeArabicVersion, arabicIndex, heldArabicIndex, knownActiveArabicVersion } from '../footballers/footballers.arabic.js';
 import { activeRussianVersion, heldRussianIndex, knownActiveRussianVersion, RoomContentUnavailable, russianIndex } from '../footballers/footballers.russian.js';
 import { clientCanPlay, currentRoomEngine, roomEngineFor } from './room.registry.js';
 import { isRoomGameEnabled } from './room.config.js';
@@ -327,12 +328,14 @@ async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise
   const active = knownActiveRussianVersion();
   const russianVersion = active && heldRussianIndex(active) ? active : null;
   const activeGreek = knownActiveGreekVersion();
+  const activeArabic = knownActiveArabicVersion();
   const greekVersion = activeGreek && heldGreekIndex(activeGreek) ? activeGreek : null;
+  const arabicVersion = activeArabic && admitted.some(a => localeOf.get(a.userId) === 'ar') && heldArabicIndex(activeArabic) ? activeArabic : null;
   const host = await roomRepo.lobbyHost(tx, l.row.lobby_id);
   const hostSeat = admitted.find((a) => a.userId === host)?.seat ?? null;
   // A ranked queue table's computer seat and its pinned strength (from the table's admission; nothing for other matches).
   const online = await onlineStartContext(tx, l.row.id, admitted);
-  let state = l.engine.start(admitted.length, l.content, nowMs, { locales: admitted.map((a) => localeOf.get(a.userId)!), russianVersion, greekVersion, hostSeat, ...online });
+  let state = l.engine.start(admitted.length, l.content, nowMs, { locales: admitted.map((a) => localeOf.get(a.userId)!), russianVersion, greekVersion, arabicVersion, hostSeat, ...online });
   // What the match froze (its Russian names) is attached before anything reads it.
   l = { ...l, content: await hydrated(l.engine, l.content, state, tx) };
   markHydrated(l.row.id, l.content);
@@ -518,6 +521,14 @@ export const roomService = {
 
   /** A seat's screen is up. When every seat is, the gate closes early and the match starts. */
   async ready(matchId: string, userId: string, locale: RoomLocale, clientGames?: readonly string[]): Promise<RoomEffects | null> {
+    // Arabic rosters are large. Only warm one for an Arabic seat in a word game, outside the lock.
+    if (locale === 'ar') {
+      const match = await roomRepo.getMatch(matchId);
+      if (match?.game === 'name_chain' || match?.game === 'shared_player') {
+        const version = await activeArabicVersion().catch(() => null);
+        if (version) await arabicIndex(version).catch(() => undefined);
+      }
+    }
     await prepare(matchId);
     return roomRepo.withTx(async (tx) => {
       const l = await load(tx, matchId);

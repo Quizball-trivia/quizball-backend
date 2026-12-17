@@ -47,8 +47,8 @@ export const footballerNamesOf = (
 /** Before the first load of a process that loads the names: every text is pending. */
 export const FOOTBALLER_NAMES_LOADING: FootballerNames = { holders: () => [], pending: () => true };
 
-/** The names this text is read with are not loaded yet: no typo may be forgiven on it. */
-export const namesPending = (names: FootballerNames | null | undefined, text: string): boolean => names?.pending?.(text) ?? false;
+/** The global veto index lacks Arabic names. Keep Arabic matches exact while avoiding guesses across namesakes. */
+export const namesPending = (names: FootballerNames | null | undefined, text: string): boolean => (names != null && /\p{Script=Arabic}/u.test(text)) || (names?.pending?.(text) ?? false);
 
 let installed: FootballerNames | null = null;
 let awaited = false;
@@ -147,7 +147,7 @@ export function namesSomeoneElse(names: FootballerNames | null | undefined, text
 }
 
 const GEORGIAN = /[\u10a0-\u10ff]/u;
-const scriptOf = (text: string): 'georgian' | 'greek' | 'latin' => (GEORGIAN.test(text) ? 'georgian' : GREEK_LETTER.test(text) ? 'greek' : 'latin');
+const scriptOf = (text: string): 'georgian' | 'greek' | 'arabic' | 'latin' => (/\p{Script=Arabic}/u.test(text) ? 'arabic' : GEORGIAN.test(text) ? 'georgian' : GREEK_LETTER.test(text) ? 'greek' : 'latin');
 /** A whole name: at least two words that are not initials ("T. Varnik" names every T. Varnik; "N'Daro Varnik" is whole). */
 const isWholeName = (form: string): boolean =>
   form.trim().split(/[\s.]+/u).filter((word) => [...word].length > 1).length > 1;

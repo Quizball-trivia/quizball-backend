@@ -1,3 +1,4 @@
+import { arabicSlugSchema } from './campaign-quizzes.schemas.js';
 import { importPKCS8, SignJWT } from 'jose';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
@@ -435,14 +436,108 @@ const INDONESIAN_SOURCE_SLUGS: Record<string, string> = {
   'tebak-pemain-dari-karier': 'career-path',
 };
 
+const ARABIC_SOURCE_SLUGS: Record<string, string> = {
+  'اختبار-أتلتيكو-مدريد': 'atletico-madrid',
+  'اختبار-أرسنال': 'arsenal',
+  'اختبار-أستون-فيلا': 'aston-villa',
+  'اختبار-أياكس': 'ajax',
+  'اختبار-إشبيلية': 'sevilla',
+  'اختبار-إنتر-ميلان': 'inter-milan',
+  'اختبار-إيبسويتش-تاون': 'ipswich-town',
+  'اختبار-إيفرتون': 'everton',
+  'اختبار-الدوري-الألماني': 'bundesliga',
+  'اختبار-الدوري-الأوروبي': 'uefa-europa-league',
+  'اختبار-الدوري-الإسباني': 'la-liga',
+  'اختبار-الدوري-الإنجليزي-الممتاز': 'premier-league',
+  'اختبار-الدوري-الإيطالي': 'serie-a',
+  'اختبار-الدوري-البرازيلي': 'brasileirao',
+  'اختبار-الدوري-التركي': 'super-lig',
+  'اختبار-الدوري-الفرنسي': 'ligue-1',
+  'اختبار-الدوري-المكسيكي': 'liga-mx',
+  'اختبار-الكرة-الذهبية': 'ballon-dor',
+  'اختبار-باريس-سان-جيرمان': 'psg',
+  'اختبار-بالميراس': 'palmeiras',
+  'اختبار-بايرن-ميونخ': 'bayern-munich',
+  'اختبار-برايتون': 'brighton',
+  'اختبار-برشلونة': 'barcelona',
+  'اختبار-برينتفورد': 'brentford',
+  'اختبار-بشكتاش': 'besiktas',
+  'اختبار-بطولة-أمم-أوروبا': 'uefa-european-championship',
+  'اختبار-بنفيكا': 'benfica',
+  'اختبار-بورتو': 'fc-porto',
+  'اختبار-بورنموث': 'bournemouth',
+  'اختبار-بوروسيا-دورتموند': 'borussia-dortmund',
+  'اختبار-بوكا-جونيورز': 'boca-juniors',
+  'اختبار-بوماس-أونام': 'pumas-unam',
+  'اختبار-تشيفاس': 'chivas',
+  'اختبار-تشيلسي': 'chelsea',
+  'اختبار-توتنهام': 'tottenham',
+  'اختبار-تيغريس': 'tigres',
+  'اختبار-خمن-اللاعب': 'guess-the-player',
+  'اختبار-دوري-أبطال-أوروبا': 'champions-league',
+  'اختبار-ريال-مدريد': 'real-madrid',
+  'اختبار-ريفر-بليت': 'river-plate',
+  'اختبار-رينجرز': 'rangers',
+  'اختبار-سانتوس': 'santos',
+  'اختبار-ساو-باولو': 'sao-paulo',
+  'اختبار-سبورتينغ-لشبونة': 'sporting-cp',
+  'اختبار-سلتيك': 'celtic',
+  'اختبار-سندرلاند': 'sunderland',
+  'اختبار-شالكه-04': 'schalke-04',
+  'اختبار-شعارات-الأندية': 'club-badges',
+  'اختبار-غريميو': 'gremio',
+  'اختبار-غلطة-سراي': 'galatasaray',
+  'اختبار-فاسكو-دا-غاما': 'vasco-da-gama',
+  'اختبار-فالنسيا': 'valencia',
+  'اختبار-فلامنغو': 'flamengo',
+  'اختبار-فنربخشة': 'fenerbahce',
+  'اختبار-فولهام': 'fulham',
+  'اختبار-كأس-الاتحاد-الإنجليزي': 'fa-cup',
+  'اختبار-كأس-العالم': 'world-cup',
+  'اختبار-كأس-العالم-للأندية': 'fifa-club-world-cup',
+  'اختبار-كروز-أزول': 'cruz-azul',
+  'اختبار-كروزيرو': 'cruzeiro',
+  'اختبار-كريستال-بالاس': 'crystal-palace',
+  'اختبار-كلوب-أمريكا': 'club-america',
+  'اختبار-كوبا-أمريكا': 'copa-america',
+  'اختبار-كوبا-ليبرتادوريس': 'copa-libertadores',
+  'اختبار-كورينثيانز': 'corinthians',
+  'اختبار-كوفنتري-سيتي': 'coventry-city',
+  'اختبار-ليدز-يونايتد': 'leeds-united',
+  'اختبار-ليفربول': 'liverpool',
+  'اختبار-ليون': 'olympique-lyonnais',
+  'اختبار-مارسيليا': 'marseille',
+  'اختبار-مانشستر-سيتي': 'manchester-city',
+  'اختبار-مانشستر-يونايتد': 'manchester-united',
+  'اختبار-مسيرة-اللاعب': 'career-path',
+  'اختبار-منتخب-ألمانيا': 'germany-national-team',
+  'اختبار-منتخب-إسبانيا': 'spain',
+  'اختبار-منتخب-إنجلترا': 'england-national-team',
+  'اختبار-منتخب-إيطاليا': 'italy-national-team',
+  'اختبار-منتخب-الأرجنتين': 'argentina',
+  'اختبار-منتخب-البرازيل': 'brazil-national-team',
+  'اختبار-منتخب-البرتغال': 'portugal-national-team',
+  'اختبار-منتخب-المكسيك': 'mexico-national-team',
+  'اختبار-منتخب-تركيا': 'turkey-national-team',
+  'اختبار-منتخب-فرنسا': 'france-national-team',
+  'اختبار-منتخب-هولندا': 'netherlands-national-team',
+  'اختبار-ميلان': 'ac-milan',
+  'اختبار-نابولي': 'napoli',
+  'اختبار-نوتنغهام-فورست': 'nottingham-forest',
+  'اختبار-نيوكاسل-يونايتد': 'newcastle-united',
+  'اختبار-هال-سيتي': 'hull-city',
+  'اختبار-يوفنتوس': 'juventus',
+};
+
 const HUB_FOLDERS: Record<string, string> = {
   en: 'football-quiz', ka: 'football-quiz', es: 'quiz-de-futbol', ru: 'futbolnaya-viktorina',
   pt: 'quiz-de-futebol', de: 'fussball-quiz', tr: 'futbol-bilgi-yarismasi', fr: 'quiz-foot',
+  ar: 'اختبار-كرة-القدم',
   id: 'kuis-sepak-bola',
   it: 'quiz-calcio',
   el: 'kouiz-podosfairou',
 };
-const HUB_FOLDER_PATTERN = [...new Set(Object.values(HUB_FOLDERS))].join('|');
+export const HUB_FOLDER_PATTERN = [...new Set(Object.values(HUB_FOLDERS)), encodeURIComponent(HUB_FOLDERS.ar), encodeURIComponent(HUB_FOLDERS.ar).toLowerCase()].join('|');
 
 export function campaignQuizSlugFromPageUrl(
   value: string,
@@ -453,6 +548,12 @@ export function campaignQuizSlugFromPageUrl(
     const url = new URL(value);
     if (url.origin !== new URL(siteOrigin).origin) return null;
 
+    if (url.pathname.startsWith('/ar/')) {
+      const segments = url.pathname.replace(/\/$/, '').split('/').map((segment) => decodeURIComponent(segment));
+      const slug = segments[3];
+      if (segments.length !== 4 || segments[2] !== HUB_FOLDERS.ar || !arabicSlugSchema.safeParse(slug).success) return null;
+      return registry.get(`ar:${slug}`) ?? ARABIC_SOURCE_SLUGS[slug] ?? slug;
+    }
     const page = url.pathname.match(/^\/([a-z]{2})\/([a-z-]+)\/([a-z0-9-]+)\/?$/);
     if (page && HUB_FOLDERS[page[1]] === page[2]) {
       const registered = registry.get(`${page[1]}:${page[3]}`);

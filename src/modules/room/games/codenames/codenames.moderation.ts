@@ -21,6 +21,8 @@ const EXACT: readonly string[] = [
   'ტრაკი', 'ყლე', 'ყლეო', 'მუტელი', 'ბოზი', 'ბოზო', 'პიდარასტი', 'ნაბოზარი', 'შენი დედა', 'yle', 'traki', 'bozi', 'muteli', 'nabozari',
   // id
   'bangsat', 'bajingan', 'kontol', 'memek', 'ngentot', 'jancuk', 'jancok', 'brengsek', 'goblok', 'keparat',
+  // ar
+  'كس', 'شرموط', 'شرموطة', 'منيوك', 'قحبة', 'عرص', 'كسمك',
   // it — exact words only, so football surnames remain playable.
   'cazzo', 'cazzi', 'cazzata', 'cazzate', 'vaffanculo', 'fanculo', 'stronzo', 'stronza', 'stronzi', 'stronze', 'coglione', 'coglioni', 'puttana', 'puttane', 'troia', 'troie', 'bastardo', 'bastarda', 'frocio', 'froci',
   // fr

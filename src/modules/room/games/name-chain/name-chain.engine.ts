@@ -26,7 +26,7 @@ const EXAMPLES = 5;
 export const nameChainPackSchema = z.object({ release: z.string().min(3).max(40), seed: z.number().int().min(0).max(0xffffffff) }).strict();
 export type NameChainPack = z.infer<typeof nameChainPackSchema>;
 /** The stored pack, plus (in memory only) the footballers of its release and, for a match that froze them, their Russian and Greek names. */
-export interface NameChainContent { pack: NameChainPack; universe: Universe | null; russian?: Universe | null; greek?: Universe | null }
+export interface NameChainContent { pack: NameChainPack; universe: Universe | null; russian?: Universe | null; greek?: Universe | null; arabic?: Universe | null }
 
 export const nameChainCommandSchema = z.discriminatedUnion('type', [
   z.object({
@@ -82,9 +82,9 @@ export interface NameChainState extends RoomEngineState {
   /** The Russian names frozen when the gate closed. Absent: no Cyrillic reading. */
   ov?: string;
   /** The Greek names frozen when the gate closed. Absent: no Greek reading. */
-  oe?: string;
+  oe?: string; oa?: string;
   /** Russian ('cy') or Greek ('gr') letters: every admitted player plays in that language. Absent: Latin letters. */
-  al?: 'cy' | 'gr';
+  al?: 'cy' | 'gr' | 'ar';
   /** Ranked tables only (the payout's participation rule): per seat, the turns it had and the turns it typed a name in. Absent on friend rooms. */
   had?: number[];
   tried?: number[];
@@ -104,8 +104,9 @@ const universeOf = (content: NameChainContent, s: NameChainState): Universe => {
   if (!content.universe) throw new Error('name_chain content is not hydrated');
   if (s.ov && !content.russian) throw new Error('name_chain Russian names are not hydrated');
   if (s.oe && !content.greek) throw new Error('name_chain Greek names are not hydrated');
+  if (s.oa && !content.arabic) throw new Error('name_chain Arabic names are not hydrated');
   return judgingUniverse(
-    content.universe, s.ov ? content.russian ?? null : null, s.al === 'cy' ? 'cyrillic' : s.al === 'gr' ? 'greek' : 'latin', s.oe ? content.greek ?? null : null,
+    content.universe, s.ov ? content.russian ?? null : null, s.al === 'cy' ? 'cyrillic' : s.al === 'gr' ? 'greek' : s.al === 'ar' ? 'arabic' : 'latin', s.oe ? content.greek ?? null : null, s.oa ? content.arabic ?? null : null,
   );
 };
 
@@ -118,13 +119,14 @@ export function startMatch(seats: number, now: number, context?: RoomStartContex
   if (seats < 2 || seats > 6) throw new Error('A room match needs 2 to 6 admitted seats');
   const ov = context?.russianVersion ?? undefined;
   const oe = context?.greekVersion ?? undefined;
+  const oa = context?.arabicVersion ?? undefined;
   const tableOf = (locale: string) => (context?.locales.length ?? 0) > 0 && context!.locales.every((l) => l === locale);
   const russianTable = ov !== undefined && tableOf('ru');
   const greekTable = oe !== undefined && tableOf('el');
   return {
     phase: 'intro', round: 0, deadline: now + INTRO_MS, status: fill(seats, 'in'), points: fill(seats, 0), alive: fill(seats, true), chain: [], used: [],
     letter: '', turn: 0, epoch: 0, attempts: 0, answers: fill(seats, 0), last: null, ended: null, roundWinner: null, draws: 0, roundsWon: 0, quit: fill(seats, false), closed: [],
-    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}), ...(russianTable ? { al: 'cy' as const } : greekTable ? { al: 'gr' as const } : {}),
+    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}), ...(oa ? { oa } : {}), ...(russianTable ? { al: 'cy' as const } : greekTable ? { al: 'gr' as const } : oa && tableOf('ar') ? { al: 'ar' as const } : {}),
   };
 }
 

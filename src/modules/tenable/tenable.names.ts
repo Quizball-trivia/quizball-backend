@@ -6,7 +6,7 @@ import { displayName, type Directory } from './tenable.identify.js';
 import { isGreekText } from '../footballers/footballers.text.js';
 
 /** Languages whose club and nation names live in tenable_display_names (Russian has its own directory). */
-export const NAME_LOCALES = ['pt', 'de', 'fr', 'el', 'it', 'id', 'es'] as const;
+export const NAME_LOCALES = ['pt', 'de', 'fr', 'el', 'it', 'id', 'ar', 'es'] as const;
 export type NameLocale = (typeof NAME_LOCALES)[number];
 export const isNameLocale = (locale: string | undefined): locale is NameLocale => (NAME_LOCALES as readonly string[]).includes(locale ?? '');
 
@@ -62,6 +62,7 @@ export function shows(directory: Directory, eid: string, name: string): boolean 
 export function shownName(directory: Directory, eid: string, locale: string | undefined, { greekNames = true }: { greekNames?: boolean } = {}): string | null {
   if (locale === 'ru') return displayName(directory, eid, true);
   const own = directory.entity(eid)?.name ?? null;
+  if (locale === 'ar' && directory.arabic) return directory.arabic.entity(eid)?.name ?? own;
   if (locale === 'el' && greekNames && directory.greek) return directory.greek.entity(eid)?.name ?? own;
   if (own === null || !isNameLocale(locale) || !ALIAS_KINDS.has(directory.kind)) return own;
   const local = loaded?.get(`${locale}:${directory.kind}:${eid}`);

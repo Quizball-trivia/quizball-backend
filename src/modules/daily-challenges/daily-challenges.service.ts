@@ -132,7 +132,7 @@ const dailyChallengeSettingsSchemas = {
   cardDetective: cardDetectiveSettingsSchema,
 } as const;
 
-const SUPPORTED_DAILY_CHALLENGE_LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+const SUPPORTED_DAILY_CHALLENGE_LOCALES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 const DAILY_CONTENT_CACHE_TTL_SECONDS = 30;
 
 type QuestionPayloadType = QuestionPayload['type'];
@@ -178,6 +178,7 @@ function normalizeDailyChallengeLocale(locale?: string): DailyChallengeLocale {
   if (normalized === 'de' || normalized.startsWith('de-')) {
     return 'de';
   }
+  if (normalized === 'ar' || normalized.startsWith('ar-')) return 'ar';
   if (normalized === 'id' || normalized.startsWith('id-')) {
     return 'id';
   }
@@ -851,7 +852,7 @@ function getQuestionPromptOrFallback(row: QuestionContentRow, fallback: string, 
 }
 
 // --- Pass Chain helpers -------------------------------------------------------
-type PassChainClub = { key: string; kind?: 'club' | 'manager'; en: string; ka?: string; es?: string; de?: string; id?: string; it?: string; fr?: string; el?: string };
+type PassChainClub = { key: string; kind?: 'club' | 'manager'; en: string; ka?: string; es?: string; de?: string; id?: string; ar?: string; it?: string; fr?: string; el?: string };
 const PASS_CHAIN_UNIVERSE_TTL_MS = 10 * 60 * 1000;
 let passChainUniverseCache: { loadedAt: number; players: PassChainPlayerRow[]; byId: Map<string, PassChainPlayerRow>; byTm: Map<number, PassChainPlayerRow> } | null = null;
 

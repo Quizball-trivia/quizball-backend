@@ -1,0 +1,111 @@
+-- Seed Arabic search URLs without replacing any editorial overrides.
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15s';
+
+ALTER TABLE public.campaign_quiz_slugs
+  DROP CONSTRAINT campaign_quiz_slugs_public_slug_check,
+  ADD CONSTRAINT campaign_quiz_slugs_public_slug_check CHECK (
+    char_length(public_slug) <= 80 AND (
+      public_slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+      OR (locale = 'ar' AND public_slug COLLATE "C" ~ '^[ء-غف-ي0-9]+(?:-[ء-غف-ي0-9]+)*$')
+    )
+  );
+
+WITH explicit (quiz_slug, locale, public_slug) AS (
+  VALUES
+  ('ac-milan', 'ar', 'اختبار-ميلان'),
+  ('ajax', 'ar', 'اختبار-أياكس'),
+  ('argentina', 'ar', 'اختبار-منتخب-الأرجنتين'),
+  ('arsenal', 'ar', 'اختبار-أرسنال'),
+  ('aston-villa', 'ar', 'اختبار-أستون-فيلا'),
+  ('atletico-madrid', 'ar', 'اختبار-أتلتيكو-مدريد'),
+  ('ballon-dor', 'ar', 'اختبار-الكرة-الذهبية'),
+  ('barcelona', 'ar', 'اختبار-برشلونة'),
+  ('bayern-munich', 'ar', 'اختبار-بايرن-ميونخ'),
+  ('benfica', 'ar', 'اختبار-بنفيكا'),
+  ('besiktas', 'ar', 'اختبار-بشكتاش'),
+  ('boca-juniors', 'ar', 'اختبار-بوكا-جونيورز'),
+  ('borussia-dortmund', 'ar', 'اختبار-بوروسيا-دورتموند'),
+  ('bournemouth', 'ar', 'اختبار-بورنموث'),
+  ('brasileirao', 'ar', 'اختبار-الدوري-البرازيلي'),
+  ('brazil-national-team', 'ar', 'اختبار-منتخب-البرازيل'),
+  ('brentford', 'ar', 'اختبار-برينتفورد'),
+  ('brighton', 'ar', 'اختبار-برايتون'),
+  ('bundesliga', 'ar', 'اختبار-الدوري-الألماني'),
+  ('career-path', 'ar', 'اختبار-مسيرة-اللاعب'),
+  ('celtic', 'ar', 'اختبار-سلتيك'),
+  ('champions-league', 'ar', 'اختبار-دوري-أبطال-أوروبا'),
+  ('chelsea', 'ar', 'اختبار-تشيلسي'),
+  ('chivas', 'ar', 'اختبار-تشيفاس'),
+  ('club-america', 'ar', 'اختبار-كلوب-أمريكا'),
+  ('club-badges', 'ar', 'اختبار-شعارات-الأندية'),
+  ('copa-america', 'ar', 'اختبار-كوبا-أمريكا'),
+  ('copa-libertadores', 'ar', 'اختبار-كوبا-ليبرتادوريس'),
+  ('corinthians', 'ar', 'اختبار-كورينثيانز'),
+  ('coventry-city', 'ar', 'اختبار-كوفنتري-سيتي'),
+  ('cruz-azul', 'ar', 'اختبار-كروز-أزول'),
+  ('cruzeiro', 'ar', 'اختبار-كروزيرو'),
+  ('crystal-palace', 'ar', 'اختبار-كريستال-بالاس'),
+  ('england-national-team', 'ar', 'اختبار-منتخب-إنجلترا'),
+  ('everton', 'ar', 'اختبار-إيفرتون'),
+  ('fa-cup', 'ar', 'اختبار-كأس-الاتحاد-الإنجليزي'),
+  ('fc-porto', 'ar', 'اختبار-بورتو'),
+  ('fenerbahce', 'ar', 'اختبار-فنربخشة'),
+  ('fifa-club-world-cup', 'ar', 'اختبار-كأس-العالم-للأندية'),
+  ('flamengo', 'ar', 'اختبار-فلامنغو'),
+  ('france-national-team', 'ar', 'اختبار-منتخب-فرنسا'),
+  ('fulham', 'ar', 'اختبار-فولهام'),
+  ('galatasaray', 'ar', 'اختبار-غلطة-سراي'),
+  ('germany-national-team', 'ar', 'اختبار-منتخب-ألمانيا'),
+  ('gremio', 'ar', 'اختبار-غريميو'),
+  ('guess-the-player', 'ar', 'اختبار-خمن-اللاعب'),
+  ('hull-city', 'ar', 'اختبار-هال-سيتي'),
+  ('inter-milan', 'ar', 'اختبار-إنتر-ميلان'),
+  ('ipswich-town', 'ar', 'اختبار-إيبسويتش-تاون'),
+  ('italy-national-team', 'ar', 'اختبار-منتخب-إيطاليا'),
+  ('juventus', 'ar', 'اختبار-يوفنتوس'),
+  ('la-liga', 'ar', 'اختبار-الدوري-الإسباني'),
+  ('leeds-united', 'ar', 'اختبار-ليدز-يونايتد'),
+  ('liga-mx', 'ar', 'اختبار-الدوري-المكسيكي'),
+  ('ligue-1', 'ar', 'اختبار-الدوري-الفرنسي'),
+  ('liverpool', 'ar', 'اختبار-ليفربول'),
+  ('manchester-city', 'ar', 'اختبار-مانشستر-سيتي'),
+  ('manchester-united', 'ar', 'اختبار-مانشستر-يونايتد'),
+  ('marseille', 'ar', 'اختبار-مارسيليا'),
+  ('mexico-national-team', 'ar', 'اختبار-منتخب-المكسيك'),
+  ('napoli', 'ar', 'اختبار-نابولي'),
+  ('netherlands-national-team', 'ar', 'اختبار-منتخب-هولندا'),
+  ('newcastle-united', 'ar', 'اختبار-نيوكاسل-يونايتد'),
+  ('nottingham-forest', 'ar', 'اختبار-نوتنغهام-فورست'),
+  ('olympique-lyonnais', 'ar', 'اختبار-ليون'),
+  ('palmeiras', 'ar', 'اختبار-بالميراس'),
+  ('portugal-national-team', 'ar', 'اختبار-منتخب-البرتغال'),
+  ('premier-league', 'ar', 'اختبار-الدوري-الإنجليزي-الممتاز'),
+  ('psg', 'ar', 'اختبار-باريس-سان-جيرمان'),
+  ('pumas-unam', 'ar', 'اختبار-بوماس-أونام'),
+  ('rangers', 'ar', 'اختبار-رينجرز'),
+  ('real-madrid', 'ar', 'اختبار-ريال-مدريد'),
+  ('river-plate', 'ar', 'اختبار-ريفر-بليت'),
+  ('santos', 'ar', 'اختبار-سانتوس'),
+  ('sao-paulo', 'ar', 'اختبار-ساو-باولو'),
+  ('schalke-04', 'ar', 'اختبار-شالكه-04'),
+  ('serie-a', 'ar', 'اختبار-الدوري-الإيطالي'),
+  ('sevilla', 'ar', 'اختبار-إشبيلية'),
+  ('spain', 'ar', 'اختبار-منتخب-إسبانيا'),
+  ('sporting-cp', 'ar', 'اختبار-سبورتينغ-لشبونة'),
+  ('sunderland', 'ar', 'اختبار-سندرلاند'),
+  ('super-lig', 'ar', 'اختبار-الدوري-التركي'),
+  ('tigres', 'ar', 'اختبار-تيغريس'),
+  ('tottenham', 'ar', 'اختبار-توتنهام'),
+  ('turkey-national-team', 'ar', 'اختبار-منتخب-تركيا'),
+  ('uefa-europa-league', 'ar', 'اختبار-الدوري-الأوروبي'),
+  ('uefa-european-championship', 'ar', 'اختبار-بطولة-أمم-أوروبا'),
+  ('valencia', 'ar', 'اختبار-فالنسيا'),
+  ('vasco-da-gama', 'ar', 'اختبار-فاسكو-دا-غاما'),
+  ('world-cup', 'ar', 'اختبار-كأس-العالم')
+)
+INSERT INTO public.campaign_quiz_slugs (quiz_slug, locale, public_slug)
+SELECT page.slug, 'ar', COALESCE(explicit.public_slug, page.slug)
+FROM public.campaign_quizzes page
+LEFT JOIN explicit ON explicit.quiz_slug = page.slug
+ON CONFLICT DO NOTHING;

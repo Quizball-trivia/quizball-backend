@@ -38,7 +38,7 @@ const [mode] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 if (!['titles', 'aliases', 'pin', 'names', 'recheck'].includes(mode)) { console.error('ABORT: mode must be titles | aliases | pin | names | recheck'); process.exit(1); }
 // The tables' locale CHECKs allow pt, de, fr, it and es (tenable_list_text: pt, de, fr, it and el only; Spanish titles are part of every list).
 // Greek (el) names are a Greek-script name set with release pins, like Russian (tenable-el-copy.ts), not an alias set.
-const LOCALE = requireLocale(['pt', 'de', 'fr', 'es', 'el', 'it', 'id']);
+const LOCALE = requireLocale(['pt', 'de', 'fr', 'es', 'el', 'it', 'id', 'ar']);
 if (mode === 'titles' && LOCALE === 'es') { console.error('ABORT: Spanish titles and notes are part of every list; there is nothing to copy'); process.exit(1); }
 const KINDS = ['club', 'nation'] as const;
 const { prod, staging } = connect();

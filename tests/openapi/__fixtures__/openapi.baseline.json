@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8001",
+      "url": "http://localhost:8000",
       "description": "Local development"
     }
   ],
@@ -17867,7 +17867,8 @@
                       "fr",
                       "el",
                       "it",
-                      "id"
+                      "id",
+                      "ar"
                     ]
                   }
                 },
@@ -23697,6 +23698,7 @@
                       "el",
                       "es",
                       "fr",
+                      "ar",
                       "id",
                       "it",
                       "ka",
@@ -41659,7 +41661,8 @@
                       "fr",
                       "el",
                       "it",
-                      "id"
+                      "id",
+                      "ar"
                     ],
                     "default": "en"
                   },
@@ -42344,6 +42347,16 @@
                         "minLength": 1,
                         "maxLength": 90
                       },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 90
+                      },
+                      "ar": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 90
+                      },
                       "it": {
                         "type": "string",
                         "minLength": 1,
@@ -42355,11 +42368,6 @@
                         "maxLength": 90
                       },
                       "el": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 90
-                      },
-                      "id": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 90
@@ -42411,6 +42419,16 @@
                         "minLength": 1,
                         "maxLength": 250
                       },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 250
+                      },
+                      "ar": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 250
+                      },
                       "it": {
                         "type": "string",
                         "minLength": 1,
@@ -42422,11 +42440,6 @@
                         "maxLength": 250
                       },
                       "el": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 250
-                      },
-                      "id": {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 250
@@ -48068,7 +48081,8 @@
                           "fr",
                           "el",
                           "it",
-                          "id"
+                          "id",
+                          "ar"
                         ]
                       },
                       "kind": {
@@ -48113,7 +48127,8 @@
                           "fr",
                           "el",
                           "it",
-                          "id"
+                          "id",
+                          "ar"
                         ]
                       },
                       "kind": {
@@ -49467,7 +49482,8 @@
                       "fr",
                       "el",
                       "it",
-                      "id"
+                      "id",
+                      "ar"
                     ]
                   },
                   "promptVersion": {
@@ -49573,7 +49589,8 @@
                       "fr",
                       "el",
                       "it",
-                      "id"
+                      "id",
+                      "ar"
                     ]
                   },
                   "promptVersion": {

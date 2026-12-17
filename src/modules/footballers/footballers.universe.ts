@@ -1,5 +1,5 @@
 import {
-  firstLetter, firstLetterCyrillic, firstLetterGreek, lastLetter, lastLetterCyrillic, lastLetterGreek, normalizeName, normalizeNameCyrillic, normalizeNameGreek,
+  firstLetter, firstLetterCyrillic, firstLetterGreek, lastLetter, lastLetterCyrillic, lastLetterGreek, normalizeName, normalizeNameCyrillic, normalizeNameGreek, normalizeNameArabic,
   surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, TYPO_MIN_LENGTH, withinEdits, withinOneEdit,
 } from './footballers.text.js';
 
@@ -55,6 +55,18 @@ interface Alphabet {
 const LATIN: Alphabet = { letters: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'], normalize: normalizeName, first: firstLetter, last: lastLetter, surname: surnameOf };
 const CYRILLIC: Alphabet = { letters: [...'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ'], normalize: normalizeNameCyrillic, first: firstLetterCyrillic, last: lastLetterCyrillic, surname: surnameOfCyrillic };
 const GREEK: Alphabet = { letters: [...'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'], normalize: normalizeNameGreek, first: firstLetterGreek, last: lastLetterGreek, surname: surnameOfGreek };
+
+const ARABIC: Alphabet = {
+  letters: [...'ابتثجحخدذرزسشصضطظعغفقكلمنهوي'],
+  normalize: normalizeNameArabic,
+  first: (name) => normalizeNameArabic(name).replace(/[^ء-غف-ي]/gu, '').charAt(0),
+  last: (name) => normalizeNameArabic(name).replace(/[^ء-غف-ي]/gu, '').slice(-1).replace('ة', 'ه'),
+  surname: (name) => normalizeNameArabic(name).split(' ').at(-1) ?? '',
+};
+
+export function buildArabicIndex(version: string, rows: readonly UniversePlayer[]): ScopableIndex {
+  return buildIndexed(version, rows, ARABIC);
+}
 
 export function buildUniverse(releaseId: string, rows: readonly UniversePlayer[]): Universe {
   return buildIndexed(releaseId, rows, LATIN);

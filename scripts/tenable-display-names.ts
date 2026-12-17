@@ -37,7 +37,7 @@ type Kind = (typeof KINDS)[number];
 const [mode] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const opt = (name: string, def: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? def;
 const LOCALE = opt('locale', '');
-if (LOCALE !== 'de' && LOCALE !== 'pt' && LOCALE !== 'fr' && LOCALE !== 'es' && LOCALE !== 'it' && LOCALE !== 'id') { console.error('--locale=de|pt|fr|es|it|id is required'); process.exit(1); }
+if (LOCALE !== 'de' && LOCALE !== 'pt' && LOCALE !== 'fr' && LOCALE !== 'es' && LOCALE !== 'it' && LOCALE !== 'id' && LOCALE !== 'ar') { console.error('--locale=de|pt|fr|es|it|id is required'); process.exit(1); }
 const EFFORT = opt('effort', 'high');
 const BATCH = Number(opt('batch', '150'));
 const PARALLEL = Number(opt('parallel', '3'));

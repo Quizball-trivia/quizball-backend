@@ -12,7 +12,7 @@ export type DfCategory = (typeof DF_CATEGORIES)[number];
 export const DF_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export type DfDifficulty = (typeof DF_DIFFICULTIES)[number];
 export type DfJoker = 'cut' | 'double';
-export const DF_LOCALES = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+export const DF_LOCALES = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 export type DfLocale = (typeof DF_LOCALES)[number];
 
 /** Both seeders (days and room pool) take this lock, so the daily / room overlap check cannot be raced. */
@@ -40,7 +40,7 @@ export const DF_PLAYER_GAP_DAYS = 7;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** pt, de, fr, el and it are optional until every card carries them; pick() falls back to English. */
-const localized = (max: number) => z.object({ en: text(max), es: text(max), ka: text(max), tr: text(max), ru: text(max), pt: text(max).optional(), de: text(max).optional(), id: text(max).optional(), it: text(max).optional(), fr: text(max).optional(), el: text(max).optional() }).strict();
+const localized = (max: number) => z.object({ en: text(max), es: text(max), ka: text(max), tr: text(max), ru: text(max), pt: text(max).optional(), de: text(max).optional(), id: text(max).optional(), ar: text(max).optional(), it: text(max).optional(), fr: text(max).optional(), el: text(max).optional() }).strict();
 export type DfLocalized = z.infer<ReturnType<typeof localized>>;
 
 const assetUrl = z.string().max(400).regex(/^(https:\/\/|\/assets\/)/, 'Expected an https URL or a /assets/ path');

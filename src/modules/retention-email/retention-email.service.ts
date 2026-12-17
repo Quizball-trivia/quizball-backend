@@ -87,13 +87,14 @@ export function buildRetentionEmail(
   unsubscribeUrl: string,
   now = new Date(),
 ): { subject: string; html: string } {
-  const copy = EMAIL_COPY[retentionEmailLanguage(assignment)];
+  const language = retentionEmailLanguage(assignment);
+  const copy = EMAIL_COPY[language];
   const nickname = assignment.nickname?.trim()
     ? escapeHtml(assignment.nickname.trim())
     : null;
-  const greeting = nickname ? fillCopy(copy.greetingNamed, { name: nickname }) : copy.greeting;
+  const greeting = nickname ? fillCopy(copy.greetingNamed, { name: language === 'ar' ? `<bdi>${nickname}</bdi>` : nickname }) : copy.greeting;
   const page = (icon: string, color: string, title: string, body: string, cta: string) => `
-        <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 16px;color:#111">
+        <div${language === 'ar' ? ' lang="ar" dir="rtl"' : ''} style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 16px;color:#111">
           <div style="font-size:28px;margin-bottom:8px">${icon}</div>
           <p style="margin:0 0 8px;color:#555">${greeting}</p>
           <h2 style="margin:0 0 10px">${title}</h2>

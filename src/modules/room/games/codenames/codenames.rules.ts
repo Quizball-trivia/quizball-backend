@@ -1,3 +1,4 @@
+import { foldArabic } from '../../../../lib/arabic-fold.js';
 import { z } from 'zod';
 import { isClueBlocked } from './codenames.moderation.js';
 import { ROOM_LOCALES, type RoomLocale } from '../../room.types.js';
@@ -24,7 +25,7 @@ export const MAX_WORD_CHARS = 16;
 
 // A name the bot says must fit the clue limit a Scout has.
 const label = z.string().trim().min(1).max(30);
-export const termLabelSchema = z.object({ en: label, es: label, tr: label, ru: label, ka: label, pt: label.optional(), de: label.optional(), id: label.optional(), it: label.optional(), fr: label.optional(), el: label.optional() }).strict();
+export const termLabelSchema = z.object({ en: label, es: label, tr: label, ru: label, ka: label, pt: label.optional(), de: label.optional(), id: label.optional(), ar: label.optional(), it: label.optional(), fr: label.optional(), el: label.optional() }).strict();
 export type TermLabel = z.infer<typeof termLabelSchema>;
 
 /** A football name a card points to (from the blind readings): what the bot Scout may say for it. */
@@ -206,7 +207,7 @@ export const wordItemId = (lang: RoomLocale, word: string): string => `w-${lang}
 
 /** Case, accents, punctuation and spacing do not make a clue new ("Messi", "messi", "MESSİ"). */
 export const fold = (text: string): string =>
-  text.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ı/g, 'i').replace(/[^\p{L}\p{N}]+/gu, '');
+  foldArabic(text).normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ı/g, 'i').replace(/[^\p{L}\p{N}]+/gu, '');
 
 export const tidyClue = (text: string): string => text.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim();
 

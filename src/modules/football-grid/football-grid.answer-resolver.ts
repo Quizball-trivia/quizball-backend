@@ -1,3 +1,4 @@
+import { foldArabic } from '../../lib/arabic-fold.js';
 import type {
   FootballGridAliasRecord,
   FootballGridResolvedAnswer,
@@ -5,8 +6,7 @@ import type {
 } from './football-grid.types.js';
 
 export function normalizeFootballGridAnswer(input: string): string {
-  return input
-    .normalize('NFKC')
+  return foldArabic(input.normalize('NFKC'))
     .toLocaleLowerCase('und')
     .replace(/[’'`´]/g, '')
     .replace(/[._,;:!?()[\]{}\-/\\]+/g, ' ')
@@ -54,7 +54,7 @@ export interface FootballGridPlayerNameRecord {
   nameEn: string;
   nameKa: string | null;
   nameRu?: string | null;
-  nameEl?: string | null;
+  nameEl?: string | null; nameAr?: string | null;
 }
 
 /** Suffix forms a name is reasonably typed as: the full normalised name plus
@@ -88,7 +88,7 @@ const NAME_FORM_TYPO_MIN_LENGTH = 5;
 export function footballGridNameFormCandidates(players: FootballGridPlayerNameRecord[]): FootballGridAliasRecord[] {
   const forms: FootballGridAliasRecord[] = [];
   for (const player of players) {
-    for (const [name, locale] of [[player.nameEn, 'en'], [player.nameKa, 'ka'], [player.nameRu ?? null, 'ru'], [player.nameEl ?? null, 'el']] as Array<[string | null, 'en' | 'ka' | 'ru' | 'el']>) {
+    for (const [name, locale] of [[player.nameEn, 'en'], [player.nameKa, 'ka'], [player.nameRu ?? null, 'ru'], [player.nameEl ?? null, 'el'], [player.nameAr ?? null, 'ar']] as Array<[string | null, 'en' | 'ka' | 'ru' | 'el' | 'ar']>) {
       if (!name) continue;
       for (const form of nameSuffixForms(name)) {
         forms.push({ id: '', playerId: player.playerId, alias: form, normalizedAlias: form, locale, acceptancePolicy: 'exact' });

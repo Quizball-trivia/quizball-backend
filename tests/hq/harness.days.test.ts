@@ -5,7 +5,7 @@ const { roundsToOrder, storedRound, PISTAS_PATTERN } = await import('../../src/m
 const { parseDayFile } = await import('../../src/modules/pistas/pistas.seed.js');
 const { dayNumber } = await import('../../src/modules/pistas/pistas.days.js');
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 const every = (text: string) => Object.fromEntries(LOCALES.map((l) => [l, `${text} (${l})`])) as Record<(typeof LOCALES)[number], string>;
 const chips = new Map([
   ['confed:UEFA', every("I'm European.")],
@@ -23,7 +23,7 @@ const localized = (name = 'Arlan Moss', over: Record<string, unknown> = {}) => (
 });
 
 describe('day builder', () => {
-  it.each(['it', 'id'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
     const data = localized();
     const row = data.display;
     delete (row as Record<string, string>)[locale];

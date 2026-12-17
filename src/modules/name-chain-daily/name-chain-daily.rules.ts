@@ -54,25 +54,26 @@ export interface RunState {
    * Played with Russian letters ('cy': the run started in Russian with Russian names on) or Greek letters ('gr': started
    * in Greek with Greek names on). Absent: Latin letters.
    */
-  al?: 'cy' | 'gr';
+  al?: 'cy' | 'gr' | 'ar';
   /** The Russian names version frozen at start: a name typed in Cyrillic is read with it. Absent: no Cyrillic reading. */
   ov?: string;
   /** The Greek names version frozen at start: a name typed in Greek is read with it. Absent: no Greek reading. */
-  oe?: string;
+  oe?: string; oa?: string;
 }
 
 /** The letters a run plays with. */
-export const alphabetOf = (s: Pick<RunState, 'al'>): ChainAlphabet => (s.al === 'cy' ? 'cyrillic' : s.al === 'gr' ? 'greek' : 'latin');
+export const alphabetOf = (s: Pick<RunState, 'al'>): ChainAlphabet => (s.al === 'cy' ? 'cyrillic' : s.al === 'gr' ? 'greek' : s.al === 'ar' ? 'arabic' : 'latin');
 
 export type AnswerResult = Verdict | 'late' | 'too_fast';
 
 export function newState(context?: DailyStartContext): RunState {
   const ov = context?.russianVersion ?? undefined;
   const oe = context?.greekVersion ?? undefined;
+  const oa = context?.arabicVersion ?? undefined;
   return {
     v: 1, c: 0, open: false, dl: null, letter: '', ch: [], used: [], att: 0, at: 0, last: null, end: null, n: [], d: 0, done: false,
-    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}),
-    ...(ov && context?.locale === 'ru' ? { al: 'cy' as const } : oe && context?.locale === 'el' ? { al: 'gr' as const } : {}),
+    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}), ...(oa ? { oa } : {}),
+    ...(ov && context?.locale === 'ru' ? { al: 'cy' as const } : oe && context?.locale === 'el' ? { al: 'gr' as const } : oa && context?.locale === 'ar' ? { al: 'ar' as const } : {}),
   };
 }
 
@@ -138,7 +139,7 @@ export function pass(s: RunState): RunState {
 }
 
 /** A correction moves an unfinished run onto new content from scratch (the kit also unranks it). */
-export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.ov ? { ov: s.ov } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.al ? { al: s.al } : {}) });
+export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.ov ? { ov: s.ov } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.oa ? { oa: s.oa } : {}), ...(s.al ? { al: s.al } : {}) });
 
 /** When `project` ended the chain by time: the instant its clock (with the grace) ran out. */
 export const settledAt = (stored: RunState, projected: RunState): number | null =>

@@ -21,6 +21,7 @@ export interface RoomStartContext {
   russianVersion: string | null;
   /** The Greek names switched on when the gate closed (absent: none). */
   greekVersion?: string | null;
+  arabicVersion?: string | null;
   /** The room host's seat when the gate admitted them (games with a host-only control, e.g. a kick-off); null otherwise. */
   hostSeat?: number | null;
   /** Which admitted seats are computer players (an online table's bot seat); absent or all false otherwise. */

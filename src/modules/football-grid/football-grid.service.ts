@@ -336,6 +336,10 @@ async function turnOptions(
   });
 }
 
+/** A cell can accept several hundred footballers: the reply stops at the best-known ones and says how many there are. */
+export const FINISHED_CELL_ANSWERS_MAX = 150;
+export interface FootballGridFinishedCellAnswers { total: number; players: FootballGridOption[] }
+
 export { resolvePickedOption } from './football-grid-judge.service.js';
 
 function commandPayloadHash(payload: Record<string, unknown>): string {
@@ -781,6 +785,33 @@ export const footballGridService = {
       stateVersion: state.stateVersion,
       options: await turnOptions(input.matchId, state.board.boardId, state.turnNumber, input.cellIndex),
     };
+  },
+
+  /** Every accepted answer of a cell, best known first: only once the board is over, and only to its players. */
+  async getFinishedCellAnswers(input: { matchId: string; userId: string; cellIndex: number }): Promise<FootballGridFinishedCellAnswers> {
+    const state = await this.getState(input.matchId, input.userId);
+    if (state.phase !== 'terminal') throw new ConflictError('This board is still being played', { gridCode: 'INVALID_STATE' });
+    const content = await getBoardAnswerContent(input.matchId);
+    const players = (content.boardPlayers ?? await getFootballGridBoardPlayers(state.board.boardId)).get(input.cellIndex) ?? [];
+    return {
+      total: players.length,
+      players: players.slice(0, FINISHED_CELL_ANSWERS_MAX).map((player) => ({
+        playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, imageUrl: player.imageUrl,
+      })),
+    };
+  },
+
+  /** The finished boards of a match's series up to and including this one, for the result's review. */
+  async getSeriesReview(matchId: string, userId: string): Promise<FootballGridState[]> {
+    const last = await this.getState(matchId, userId);
+    if (last.phase !== 'terminal') throw new ConflictError('This board is still being played', { gridCode: 'INVALID_STATE' });
+    const earlier = await footballGridRepo.getEarlierSeriesMatchIds(matchId);
+    const states = await Promise.all(earlier.map((id) => footballGridRepo.loadState(id)));
+    return [
+      ...states.filter((state): state is FootballGridState => state?.phase === 'terminal'
+        && state.players.some((player) => player.userId === userId)),
+      last,
+    ];
   },
 
   /** Proposes a draw; the offer lapses at the end of the current turn. */

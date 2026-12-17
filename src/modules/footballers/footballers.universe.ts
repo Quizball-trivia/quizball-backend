@@ -1,3 +1,4 @@
+import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import {
   firstLetter, firstLetterCyrillic, firstLetterGreek, lastLetter, lastLetterCyrillic, lastLetterGreek, normalizeName, normalizeNameCyrillic, normalizeNameGreek,
   surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, TYPO_MIN_LENGTH, withinEdits, withinOneEdit,
@@ -57,7 +58,7 @@ const CYRILLIC: Alphabet = { letters: [...'АБВГДЕЖЗИКЛМНОПРСТ�
 const GREEK: Alphabet = { letters: [...'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'], normalize: normalizeNameGreek, first: firstLetterGreek, last: lastLetterGreek, surname: surnameOfGreek };
 
 export function buildUniverse(releaseId: string, rows: readonly UniversePlayer[]): Universe {
-  return buildIndexed(releaseId, rows, LATIN);
+  return finishIndex(buildIndexed(releaseId, rows, LATIN));
 }
 
 /**
@@ -73,7 +74,7 @@ export interface ScopableIndex extends Universe {
  * Russian names, Cyrillic typo forgiveness. A release reads it through `scoped`.
  */
 export function buildRussianIndex(version: string, rows: readonly UniversePlayer[]): ScopableIndex {
-  return buildIndexed(version, rows, CYRILLIC);
+  return finishIndex(buildIndexed(version, rows, CYRILLIC));
 }
 
 /**
@@ -81,17 +82,20 @@ export function buildRussianIndex(version: string, rows: readonly UniversePlayer
  * spellings (as aliases), Greek typo forgiveness. A release reads it through `scoped`.
  */
 export function buildGreekIndex(version: string, rows: readonly UniversePlayer[]): ScopableIndex {
-  return buildIndexed(version, rows, GREEK);
+  return finishIndex(buildIndexed(version, rows, GREEK));
 }
 
-function buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alphabet: Alphabet): ScopableIndex {
+export function loadPlayerIndex(version: string, rows: readonly UniversePlayer[], alphabet: 'latin' | 'greek' | 'cyrillic') {
+  return loadIndex(buildIndexed(version, rows, { latin: LATIN, greek: GREEK, cyrillic: CYRILLIC }[alphabet]));
+}
+
+function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alphabet: Alphabet): Generator<void, ScopableIndex> {
   const { normalize: normalizeName, first: firstLetter, last: lastLetter, surname: surnameOf } = alphabet;
   // Best known first, ties by id: the order (and so every "best known" pick) depends only on the release.
-  const players = [...rows].sort((a, b) => b.fame - a.fame || (a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0));
-  const indexOf = new Map(players.map((p, i) => [p.pid, i]));
-  if (indexOf.size !== players.length) throw new Error('Duplicate footballer id in the release');
-  const starts = players.map((p) => [...new Set([firstLetter(p.name), firstLetter(p.game), firstLetter(surnameOf(p.name))])].filter(Boolean));
-  const lasts = players.map((p) => lastLetter(p.game));
+  const players = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0));
+  const indexOf = new Map<string, number>();
+  const starts: string[][] = [];
+  const lasts: string[] = [];
   const pidOf = (i: number) => players[i].pid;
 
   const exact = new Map<string, number[]>();
@@ -99,33 +103,30 @@ function buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alphab
     if (!key) return;
     const list = exact.get(key);
     if (!list) exact.set(key, [player]);
-    else if (list[list.length - 1] !== player && !list.includes(player)) list.push(player);
+    else if (list[list.length - 1] !== player) list.push(player);
   };
   // Indices rise with falling fame, so every list below is already best known first.
-  players.forEach((p, i) => {
-    add(normalizeName(p.name), i);
+  const byLetter = new Map<string, string[]>();
+  const fullByLength = new Map<number, Array<[string, number]>>();
+  for (const [i, p] of players.entries()) {
+    if (i % 256 === 0 && players.length > 256) yield;
+    if (indexOf.has(p.pid)) throw new Error('Duplicate footballer id in the release');
+    indexOf.set(p.pid, i);
+    starts.push([...new Set([firstLetter(p.name), firstLetter(p.game), firstLetter(surnameOf(p.name))])].filter(Boolean));
+    lasts.push(lastLetter(p.game));
+    const key = normalizeName(p.name);
+    add(key, i);
     add(normalizeName(p.game), i);
     for (const alias of p.aliases) add(normalizeName(alias), i);
-  });
-  exact.forEach((list) => list.sort((a, b) => a - b));
-
-  const byLetter = new Map<string, string[]>();
-  players.forEach((p, i) => {
     for (const letter of starts[i]) {
       const list = byLetter.get(letter);
       if (list) list.push(p.pid);
       else byLetter.set(letter, [p.pid]);
     }
-  });
-
-  // Typo search: full names only, bucketed by length so one lookup compares a few thousand keys.
-  const fullByLength = new Map<number, Array<[string, number]>>();
-  players.forEach((p, i) => {
-    const key = normalizeName(p.name);
     const bucket = fullByLength.get(key.length);
     if (bucket) bucket.push([key, i]);
     else fullByLength.set(key.length, [[key, i]]);
-  });
+  }
 
   type Member = ((pid: string) => boolean) | null;
   const isIn = (member: Member, i: number) => member === null || member(players[i].pid);

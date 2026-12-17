@@ -1,7 +1,7 @@
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { createDeadlineGuard } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
-import { buildDirectory, footballerTypoVeto, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
+import { loadDirectoryIndex, footballerTypoVeto, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
 import { russianPinOf, russianRows, type RussianPin } from './tenable.russian.js';
 import { greekPinOf, greekRows, type GreekPin } from './tenable.greek.js';
 import { aliasPinsOf, withAliases } from './tenable.aliases.js';
@@ -112,13 +112,13 @@ export const tenableDirectories = {
       // Managers were footballers: another footballer's own name is not a misspelt manager.
       const typoVeto = kind === 'manager' ? () => footballerTypoVeto(currentFootballerNames()) : undefined;
       const fetched = Date.now();
-      // Only count synchronous work, excluding database waits and other loaders.
+      // Elapsed times include yields to gameplay and, for players, the Darts tail index.
       const buildTimes: Record<string, number> = {};
-      function timed<T>(label: string, build: () => T): T {
+      async function timed<T>(label: string, build: () => Promise<T>): Promise<T> {
         const start = performance.now();
-        try { return build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
+        try { return await build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
       }
-      const latin = timed('latin', () => buildDirectory(kind, releaseId, entities, 'latin', typoVeto));
+      const latin = await timed('latin', () => loadDirectoryIndex(kind, releaseId, entities, 'latin', typoVeto));
       // The lookup itself is kept (two loads in flight share one answer); a failed one is not.
       let lookup = russianPins.get(key);
       if (!lookup) {
@@ -128,7 +128,7 @@ export const tenableDirectories = {
       }
       const pin = await lookup;
       const russian = pin ? await russianRows(sql, kind, releaseId, entities, pin) : null;
-      const cyrillic = russian ? timed('cyrillic', () => buildDirectory(kind, releaseId, russian, 'cyrillic', typoVeto)) : null;
+      const cyrillic = russian ? await timed('cyrillic', () => loadDirectoryIndex(kind, releaseId, russian, 'cyrillic', typoVeto)) : null;
       const base = cyrillic ? withRussian(latin, cyrillic) : latin;
       let greekLookup = greekPins.get(key);
       if (!greekLookup) {
@@ -138,14 +138,10 @@ export const tenableDirectories = {
       }
       const greekPin = await greekLookup;
       const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
-      const greekDirectory = greek ? timed('greek', () => buildDirectory(kind, releaseId, greek, 'greek', typoVeto)) : null;
+      const greekDirectory = greek ? await timed('greek', () => loadDirectoryIndex(kind, releaseId, greek, 'greek', typoVeto)) : null;
       const directory = greekDirectory ? withGreek(base, greekDirectory) : base;
-      // Darts reads shared player names against this index: built here, during the load, never on a player's answer.
-      if (kind === 'player') timed('tails', () => {
-        for (const part of [latin, cyrillic, greekDirectory]) part?.tailHolders?.('');
-      });
       const done = Date.now();
-      logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
+      logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
       return directory;
     });
     held.set(key, loading);

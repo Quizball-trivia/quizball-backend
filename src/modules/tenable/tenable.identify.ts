@@ -1,3 +1,4 @@
+import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
@@ -154,11 +155,20 @@ function visibleKeys(own: readonly string[], particles: ReadonlySet<string>): Se
  * reading was decided with, and a reading decided under another one is read again.
  */
 export function buildDirectory(kind: EntityKind, releaseId: string, rows: readonly TenableEntity[], alphabet: DirectoryAlphabet = 'latin', typoVeto?: () => TypoVeto | undefined): Directory {
+  return finishIndex(directorySteps(kind, releaseId, rows, alphabet, typoVeto, false));
+}
+
+export function loadDirectoryIndex(...args: Parameters<typeof buildDirectory>): Promise<Directory> {
+  const [kind, releaseId, rows, alphabet = 'latin', typoVeto] = args;
+  return loadIndex(directorySteps(kind, releaseId, rows, alphabet, typoVeto, kind === 'player'));
+}
+
+function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly TenableEntity[], alphabet: DirectoryAlphabet,
+  typoVeto: (() => TypoVeto | undefined) | undefined, warmTails: boolean): Generator<void, Directory> {
   const { normalize: normalizeName, surname: surnameOf, particles } = ALPHABETS[alphabet];
   // Best known first, ties by id: every "best known" decision depends on the release only.
-  const all = [...rows].sort((a, b) => b.fame - a.fame || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
-  const byEid = new Map(all.map((e, i) => [e.eid, i]));
-  if (byEid.size !== all.length) throw new Error('Duplicate entity id in the release');
+  const all = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
+  const byEid = new Map<string, number>();
 
   const names = new Map<string, number[]>();
   const words = new Map<string, number[]>();
@@ -186,10 +196,14 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
     else if (top.length < SUGGEST_LIMIT) top.push(i);
   };
   const other = new Set<string>();
-  all.forEach((e, i) => {
+  for (const [i, e] of all.entries()) {
+    if (i % 256 === 0 && all.length > 256) yield;
+    if (byEid.has(e.eid)) throw new Error('Duplicate entity id in the release');
+    byEid.set(e.eid, i);
     other.clear();
     const own = [normalizeName(e.name), normalizeName(e.known)];
-    const whole = new Set([...own, ...e.aliases.map(normalizeName)].filter(Boolean));
+    const aliases = e.aliases.map(normalizeName);
+    const whole = new Set([...own, ...aliases].filter(Boolean));
     for (const key of whole) {
       const joined = compact(key);
       typoKeys.push([joined, i]);
@@ -213,8 +227,7 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
     // first name. These keys are suggestions only: typed-answer identity and
     // the pinned matcher's ambiguity rules stay unchanged. A picked ID is
     // already judged by the normal, list-independent path.
-    for (const alias of e.aliases) {
-      const translated = normalizeName(alias);
+    for (const translated of aliases) {
       if (/[ა-ჰ]/u.test(translated)) {
         for (const word of translated.split(' ')) if (!particles.has(word)) visible.add(word);
       }
@@ -236,7 +249,7 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
         keepTop(shortOther, prefix, i);
       }
     }
-  });
+  }
   // Build-only state shares the scope the returned functions keep alive.
   lastShown.clear();
   lastOther.clear();
@@ -244,7 +257,8 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
   // Typo search is bucketed by first letter and length: a typo in the first letter is not forgiven (the suggestions
   // cover it), and one lookup compares a few thousand keys at most instead of the whole release.
   const typoBuckets = new Map<string, Array<[string, number]>>();
-  for (const entry of typoKeys) {
+  for (const [i, entry] of typoKeys.entries()) {
+    if (i && i % 4096 === 0) yield;
     const bucketKey = `${entry[0].charAt(0)}${entry[0].length}`;
     const bucket = typoBuckets.get(bucketKey);
     if (bucket) bucket.push(entry);
@@ -377,29 +391,38 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
   // Last words of every name, and every one-word name reversed and sorted (a word it ends with is a prefix there).
   let tails: { last: Map<string, number[]>; reversed: string[]; owner: Int32Array } | undefined;
   const reverse = (word: string) => [...word].reverse().join('');
-  const buildTails = () => {
+  function* buildTails() {
     const last = new Map<string, number[]>();
     const single: Array<[string, number]> = [];
-    all.forEach((e, i) => {
+    for (const [i, e] of all.entries()) {
+      if (i % 512 === 0 && all.length > 512) yield;
       for (const name of [e.name, e.known, ...e.aliases]) {
         const key = normalizeName(name);
         if (!key) continue;
         put(last, key.slice(key.lastIndexOf(' ') + 1), i);
         if (!key.includes(' ')) single.push([reverse(key), i]);
       }
-    });
-    single.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-    return { last, reversed: single.map(([r]) => r), owner: Int32Array.from(single, ([, i]) => i) };
-  };
+    }
+    const sorted = yield* sortedRuns(single, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+    const reversed: string[] = [];
+    const owner = new Int32Array(sorted.length);
+    for (let i = 0; i < sorted.length; i++) {
+      if (i && i % 4096 === 0) yield;
+      reversed.push(sorted[i][0]);
+      owner[i] = sorted[i][1];
+    }
+    return { last, reversed, owner };
+  }
+  if (warmTails) tails = yield* buildTails();
   /** Everyone with a name whose last word is this word. */
   const tailHolders = (word: string): readonly string[] => {
-    tails ??= buildTails();
+    tails ??= finishIndex(buildTails());
     const key = normalizeName(word);
     return key ? (tails.last.get(key) ?? []).map((i) => all[i].eid) : [];
   };
   /** Everyone with a one-word name longer than this word (4+ letters) that ends with it. */
   const endingHolders = (word: string): readonly string[] => {
-    tails ??= buildTails();
+    tails ??= finishIndex(buildTails());
     const key = normalizeName(word);
     const found = new Set<number>();
     if ([...key].length >= 4 && !key.includes(' ')) {
@@ -416,7 +439,16 @@ export function buildDirectory(kind: EntityKind, releaseId: string, rows: readon
   const namesakes = (text: string): readonly string[] => read(text).held;
 
   // Prefix search: every key (whole names, compact forms, identifying words, shown-only words), sorted once.
-  const prefixKeys = [...new Set([...names.keys(), ...words.keys(), ...shownOnly.keys()])].sort();
+  const keys = new Set<string>();
+  for (const map of [names, words, shownOnly]) {
+    let count = 0;
+    for (const key of map.keys()) {
+      if (++count % 4096 === 0) yield;
+      keys.add(key);
+    }
+  }
+  const prefixKeys = yield* sortedRuns([...keys], (a, b) => a < b ? -1 : a > b ? 1 : 0);
+  keys.clear();
   const holdersOf = (k: string) => [...(names.get(k) ?? []), ...(words.get(k) ?? []), ...(shownOnly.get(k) ?? [])];
   const rank = (q: string, max: number): number[] => {
     let lo = 0;

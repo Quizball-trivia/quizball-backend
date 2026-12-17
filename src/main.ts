@@ -45,6 +45,8 @@ import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
 import { warmFootballGridNamesakes } from './modules/football-grid/football-grid-namesakes.js';
 import { footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
+import { loadGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
+import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
 import { registerReadinessGate, registerWarmup } from './core/readiness.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
@@ -145,6 +147,11 @@ startUltimoReadinessCheck();
 registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
 registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
+registerWarmup('word-game-overlays', overlaysForStart().then(() => undefined));
+registerWarmup('grid-roster', loadGridRoster().then(
+  (roster) => logger.info({ players: roster?.players.length ?? 0 }, 'Football Grid search roster warmed'),
+  (err: unknown) => logger.warn({ err }, 'Football Grid search roster could not be loaded at boot'),
+));
 registerWarmup('tenable-daily', startTenableDailyReadinessCheck());
 registerWarmup('darts501-daily', startDarts501ReadinessCheck());
 startDraftReadinessCheck();

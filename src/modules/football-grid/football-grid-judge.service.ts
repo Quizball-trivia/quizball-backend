@@ -139,9 +139,11 @@ async function loadVersionData(versionId: string): Promise<VersionData> {
   // Fully loaded before any verdict: unlike the live index there is no "still loading" window that switches typos off.
   const namesakes: FootballGridNameUniverse = { holders: (key) => index.get(key) ?? [], pending: () => false };
   // Building it indexes every alias of the version: done here, in the (background) load, not on a first answer.
+  const indexStart = performance.now();
   const universe = footballGridNameUniverse([aliasesByPlayer], namesakes);
+  const indexMs = Math.round(performance.now() - indexStart);
   const canonicalOf = await footballGridEligibilityRepo.getPlayerIdentities(versionId);
-  logger.info({ versionId, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
+  logger.info({ versionId, indexMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
   return { aliasesByPlayer, namesakes, universe, canonicalOf };
 }
 

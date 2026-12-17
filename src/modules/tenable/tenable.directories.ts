@@ -112,7 +112,13 @@ export const tenableDirectories = {
       // Managers were footballers: another footballer's own name is not a misspelt manager.
       const typoVeto = kind === 'manager' ? () => footballerTypoVeto(currentFootballerNames()) : undefined;
       const fetched = Date.now();
-      const latin = buildDirectory(kind, releaseId, entities, 'latin', typoVeto);
+      // Only count synchronous work, excluding database waits and other loaders.
+      const buildTimes: Record<string, number> = {};
+      function timed<T>(label: string, build: () => T): T {
+        const start = performance.now();
+        try { return build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
+      }
+      const latin = timed('latin', () => buildDirectory(kind, releaseId, entities, 'latin', typoVeto));
       // The lookup itself is kept (two loads in flight share one answer); a failed one is not.
       let lookup = russianPins.get(key);
       if (!lookup) {
@@ -122,7 +128,7 @@ export const tenableDirectories = {
       }
       const pin = await lookup;
       const russian = pin ? await russianRows(sql, kind, releaseId, entities, pin) : null;
-      const cyrillic = russian ? buildDirectory(kind, releaseId, russian, 'cyrillic', typoVeto) : null;
+      const cyrillic = russian ? timed('cyrillic', () => buildDirectory(kind, releaseId, russian, 'cyrillic', typoVeto)) : null;
       const base = cyrillic ? withRussian(latin, cyrillic) : latin;
       let greekLookup = greekPins.get(key);
       if (!greekLookup) {
@@ -132,12 +138,14 @@ export const tenableDirectories = {
       }
       const greekPin = await greekLookup;
       const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
-      const greekDirectory = greek ? buildDirectory(kind, releaseId, greek, 'greek', typoVeto) : null;
+      const greekDirectory = greek ? timed('greek', () => buildDirectory(kind, releaseId, greek, 'greek', typoVeto)) : null;
       const directory = greekDirectory ? withGreek(base, greekDirectory) : base;
       // Darts reads shared player names against this index: built here, during the load, never on a player's answer.
-      if (kind === 'player') for (const part of [latin, cyrillic, greekDirectory]) part?.tailHolders?.('');
+      if (kind === 'player') timed('tails', () => {
+        for (const part of [latin, cyrillic, greekDirectory]) part?.tailHolders?.('');
+      });
       const done = Date.now();
-      logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, buildMs: done - fetched }, 'Tenable directory loaded');
+      logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
       return directory;
     });
     held.set(key, loading);

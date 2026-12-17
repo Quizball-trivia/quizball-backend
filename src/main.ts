@@ -1,3 +1,5 @@
+import { monitorReplicas } from './core/replica-monitor.js';
+import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
 import { startGuestJourneyWorker, stopGuestJourneyWorker } from './modules/guest/guest-journey.worker.js';
@@ -76,7 +78,7 @@ import {
   stopRetentionEmailWorker,
 } from './modules/retention-email/retention-email.worker.js';
 
-const app = createApp();
+const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);
 

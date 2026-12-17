@@ -687,6 +687,14 @@ const configSchema = z.object({
   SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
   SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
 
+  // No native sales until the provider credentials and an explicit SKU map are present.
+  NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  NATIVE_IAP_PRODUCTS: z.string().optional(),
+  APP_STORE_ISSUER_ID: z.string().optional(),
+  APP_STORE_KEY_ID: z.string().optional(),
+  APP_STORE_PRIVATE_KEY: z.string().optional(),
+  GOOGLE_PLAY_SERVICE_EMAIL: z.string().optional(),
+  GOOGLE_PLAY_PRIVATE_KEY: z.string().optional(),
   PREMIUM_LIVE_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   PREMIUM_TEST_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015").catch(""),

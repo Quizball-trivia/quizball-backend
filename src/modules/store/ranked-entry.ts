@@ -22,7 +22,9 @@ async function balances(q: TransactionSql | typeof sql, userIds: string[], lock:
         ? `EXISTS (SELECT 1 FROM ${subscriptionTable()} s
       WHERE s.user_id=u.id AND s.state='active' AND s.paid_until > now())`
         : 'false'
-    } AS premium
+    } ${config.NATIVE_IAP_ENABLED ? `OR EXISTS (SELECT 1 FROM native_store_intents n
+        WHERE n.user_id=u.id AND n.sandbox=${config.NODE_ENV === 'prod' ? 'false' : 'true'}
+          AND n.paid_until > now() AND n.reference IS NOT NULL)` : ''} AS premium
     FROM users u WHERE u.id=ANY($1::uuid[]) AND NOT u.is_ai AND NOT u.is_guest AND u.partner_slug IS NULL
     ORDER BY u.id ${lock ? 'FOR UPDATE OF u' : ''}`,
     [userIds]

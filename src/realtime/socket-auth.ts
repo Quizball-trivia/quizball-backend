@@ -1,3 +1,4 @@
+import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { GUEST_TOKEN_SHAPE } from '../modules/guest/guest.service.js';
 import { declaredGames } from './client-games.js';
 import type { Socket } from 'socket.io';
@@ -77,7 +78,7 @@ function extractToken(socket: Socket): string | null {
   if (typeof authToken === 'string' && authToken.trim()) {
     return authToken;
   }
-  const cookieHeader = socket.handshake.headers?.cookie;
+  const cookieHeader = socket.handshake.headers?.origin === NATIVE_ORIGIN ? undefined : socket.handshake.headers?.cookie;
   if (typeof cookieHeader === 'string') {
     const cookies = Object.fromEntries(
       cookieHeader.split(';').map((part) => {

@@ -86,6 +86,10 @@ export async function rejoinActiveDraftLobbyOnConnect(
   if (activeLobbies.length === 0) return;
 
   const newestLobby = activeLobbies[0];
+  // Auction keeps its source lobby active while bidding. Attaching it as
+  // a draft sets socket.data.lobbyId and prevents both auction reconnect
+  // handlers from restoring the seat and cancelling the forfeit timer.
+  if (newestLobby.game_mode === 'auction') return;
   if (!declares(socket.data, newestLobby.game_mode === 'room_game' ? newestLobby.room_game : null) || !declaresRoomOptions(socket.data, newestLobby)) {
     socket.emit('error', { code: NEEDS_RELOAD_CODE, message: NEEDS_RELOAD_MESSAGE });
     return;

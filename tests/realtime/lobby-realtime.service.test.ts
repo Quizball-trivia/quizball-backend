@@ -318,6 +318,19 @@ describe('lobbyRealtimeService.startDraft ranked tickets', () => {
     expect(pauseDraftForDisconnectedPlayerMock).not.toHaveBeenCalled();
   });
 
+  it('leaves active auction seats for the auction reconnect handlers', async () => {
+    const { io } = createIo();
+    const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
+    const socket = createSocket('u1');
+    socket.data.lobbyId = undefined;
+    listOpenLobbiesForUserMock.mockResolvedValue([
+      { id: 'table', mode: 'friendly', game_mode: 'auction', status: 'active', host_user_id: 'u1' },
+    ]);
+    await lobbyRealtimeService.rejoinActiveDraftLobbyOnConnect(io, socket as never);
+    expect(socket.data.lobbyId).toBeUndefined();
+    expect(socket.emit).not.toHaveBeenCalled();
+  });
+
   it('hydrates an active draft on socket connect without resuming disconnect grace', async () => {
     const { io } = createIo();
     const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');

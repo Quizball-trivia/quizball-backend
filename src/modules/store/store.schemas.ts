@@ -165,6 +165,7 @@ export const storeProductsResponseSchema = z.object({
 
 export const storeWalletResponseSchema = z.object({
   premium: z.object({
+    provider: z.enum(['ios', 'android']).optional(),
     mode: z.enum(['test', 'live']).optional(),
     checkoutEnabled: z.boolean().optional(),
     active: z.boolean(),

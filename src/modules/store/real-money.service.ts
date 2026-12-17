@@ -511,9 +511,9 @@ export const realMoneyService = {
   isSeason3RealMoneyRow,
 
   /** Every Season 3 pack and bundle with what it gives this user now (owned bundle items as coins), in one price tier. */
-  async listOffers(userId: string, pricing: PricingInput = { country: null }): Promise<{ tier: PriceTier; offers: RealMoneyOffer[] }> {
+  async listOffers(userId: string, pricing: PricingInput = { country: null }, nativeCatalogue = false): Promise<{ tier: PriceTier; offers: RealMoneyOffer[] }> {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
-    assertRealMoneyEnabled();
+    if (!nativeCatalogue || !config.REAL_MONEY_ENABLED || !config.NATIVE_IAP_ENABLED) assertRealMoneyEnabled();
     const tier = pricingTier(pricing);
     // One read: a claim and whether its purchase was refunded never disagree.
     const claims = await realMoneyRepo.claimStates(userId);
@@ -979,96 +979,7 @@ export const realMoneyService = {
         received: payment ? { status: payment.status, amount: payment.amountReceived, currency: payment.currency } : null,
       });
     }
-    const userId = purchase.user_id;
-    if (!(await storeRepo.getWalletForUpdateInTx(tx, userId))) throw new NotFoundError('User not found');
-
-    if (quote.kind === 'freeze_pack') {
-      const added = await changeFreezes(tx, userId, PACK_SIZE, `freeze-pack:${purchase.id}`, true);
-      if (added) await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
-      // A coin purchase or milestone during checkout can fill a slot. Refund rather than partially grant.
-      const result: RealMoneyGrantResult = { coins: 0, totalCoins: 0, items: [], converted: [], ...(added ? { freezes: added } : { nothingLeft: true }) };
-      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, result as unknown as Json);
-      return result;
-    }
-
-    if (quote.kind === 'auction_pack') {
-      // The wallet row lock above serializes a buyer's fulfilments: two payments for the same packs see each other.
-      const packs = quote.packs ?? [];
-      // Owned rows only, never "free right now": a switch turned off after payment must not turn the purchase into a refund.
-      const owned = await auctionPackEntitlementsRepo.heldByInTx(tx, userId);
-      if (packs.every((slug) => owned.has(slug))) {
-        logger.warn({ purchaseId: purchase.id, userId, packs }, 'Auction packs paid when every one was already held; refunding');
-        const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, nothingLeft: true, packs: [] };
-        await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
-        return empty;
-      }
-      // A row for every pack the quote names, held already or not: refunding another purchase never takes one away.
-      await auctionPackEntitlementsRepo.grantInTx(tx, userId, purchase.id, packs);
-      const granted: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, packs: [...packs] };
-      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, granted as unknown as Json);
-      await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
-      return granted;
-    }
-
-    if ((quote.kind === 'chest' || quote.kind === 'season_pass') && !(await realMoneyRepo.grantChestClaimInTx(tx, purchase.id))) {
-      // No claim reserved for this purchase: a lost Stripe response, or the bundle became once-only after the quote.
-      // It takes the claim unless another purchase was already granted it: then this one is a duplicate charge.
-      const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
-      const claimKey = product ? claimKeyOf(product) : null;
-      if (claimKey) {
-        const held = await realMoneyRepo.recordHonouredChestClaimInTx(tx, userId, claimKey, purchase.id);
-        if (held.purchase_id !== purchase.id) {
-          logger.error({ purchaseId: purchase.id, userId, claimedBy: held.purchase_id }, 'Once-only bundle paid twice; nothing granted, refunding');
-          const duplicate: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, duplicateOf: held.purchase_id };
-          await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, duplicate as unknown as Json);
-          return duplicate;
-        }
-      }
-    }
-
-    const passProduct = quote.kind === 'season_pass' ? await storeRepo.getProductByIdInTx(tx, purchase.product_id) : null;
-    const extras = passProduct ? await passExtrasInTx(tx, passProduct, quote.items.map((item) => item.productId)) : [];
-    const items = byProductId([...quote.items, ...extras]);
-    const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
-    if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
-      // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
-      logger.warn({ purchaseId: purchase.id, userId }, 'Season Pass paid with nothing left to unlock; refunding');
-      await realMoneyRepo.releaseGrantedClaimInTx(tx, purchase.id);
-      const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, skipped: items.map((item) => item.slug), nothingLeft: true };
-      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
-      return empty;
-    }
-    const result: RealMoneyGrantResult = {
-      coins: quote.coins,
-      items: [],
-      converted: quote.converted.map((entry) => ({ ...entry, late: false })),
-      totalCoins: 0,
-    };
-    for (const item of items) {
-      if (owned.has(item.productId) && quote.kind === 'season_pass') {
-        // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
-        result.skipped = [...(result.skipped ?? []), item.slug];
-        continue;
-      }
-      if (owned.has(item.productId)) {
-        result.converted.push({ slug: item.slug, productId: item.productId, coins: item.value, late: true });
-        continue;
-      }
-      await storeRepo.upsertInventoryInTx(tx, userId, item.productId, item.quantity);
-      result.items.push({ slug: item.slug, productId: item.productId, type: item.type, quantity: item.quantity });
-    }
-    result.totalCoins = result.coins + result.converted.reduce((sum, entry) => sum + entry.coins, 0);
-    if (result.totalCoins > 0 && !(await storeRepo.addCoinsInTx(tx, userId, result.totalCoins))) {
-      throw new AppError('Failed to apply coin fulfillment', 500, ErrorCode.INTERNAL_ERROR, { purchaseId: purchase.id });
-    }
-    await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, result as unknown as Json);
-    // Paid on Stripe's page, under the waiver line: the moment of consent is the completed payment.
-    await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
-    if (isCaptured(payment)) {
-      const check: TierCheck = { outcome: 'captured', cardCountry: payment.cardCountry };
-      await realMoneyRepo.setTierCheckInTx(tx, purchase.id, check as unknown as Json);
-    }
-    return result;
+    return deliverPaidQuote(tx, purchase, payment);
   },
 
   /**
@@ -1496,3 +1407,136 @@ export const realMoneyService = {
     };
   },
 };
+
+
+// The two providers verify purchases independently. Only delivery of the
+// already verified, immutable quote is shared. Stripe metadata stays Stripe-only.
+async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseRow, payment: PaymentReceived | CapturedPayment | null) {
+    const quote = parseQuote(purchase.grant_quote);
+    const userId = purchase.user_id;
+    if (!(await storeRepo.getWalletForUpdateInTx(tx, userId))) throw new NotFoundError('User not found');
+
+    if (quote.kind === 'freeze_pack') {
+      const added = await changeFreezes(tx, userId, PACK_SIZE, `freeze-pack:${purchase.id}`, true);
+      if (added && payment) await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
+      // A coin purchase or milestone during checkout can fill a slot. Refund rather than partially grant.
+      const result: RealMoneyGrantResult = { coins: 0, totalCoins: 0, items: [], converted: [], ...(added ? { freezes: added } : { nothingLeft: true }) };
+      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, result as unknown as Json);
+      return result;
+    }
+
+    if (quote.kind === 'auction_pack') {
+      // The wallet row lock above serializes a buyer's fulfilments: two payments for the same packs see each other.
+      const packs = quote.packs ?? [];
+      // Owned rows only, never "free right now": a switch turned off after payment must not turn the purchase into a refund.
+      const owned = await auctionPackEntitlementsRepo.heldByInTx(tx, userId);
+      if (packs.every((slug) => owned.has(slug))) {
+        logger.warn({ purchaseId: purchase.id, userId, packs }, 'Auction packs paid when every one was already held; refunding');
+        const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, nothingLeft: true, packs: [] };
+        await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
+        return empty;
+      }
+      // A row for every pack the quote names, held already or not: refunding another purchase never takes one away.
+      await auctionPackEntitlementsRepo.grantInTx(tx, userId, purchase.id, packs);
+      const granted: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, packs: [...packs] };
+      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, granted as unknown as Json);
+      if (payment) await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
+      return granted;
+    }
+
+    if ((quote.kind === 'chest' || quote.kind === 'season_pass') && !(await realMoneyRepo.grantChestClaimInTx(tx, purchase.id))) {
+      // No claim reserved for this purchase: a lost Stripe response, or the bundle became once-only after the quote.
+      // It takes the claim unless another purchase was already granted it: then this one is a duplicate charge.
+      const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
+      const claimKey = product ? claimKeyOf(product) : null;
+      if (claimKey) {
+        const held = await realMoneyRepo.recordHonouredChestClaimInTx(tx, userId, claimKey, purchase.id);
+        if (held.purchase_id !== purchase.id) {
+          logger.error({ purchaseId: purchase.id, userId, claimedBy: held.purchase_id }, 'Once-only bundle paid twice; nothing granted, refunding');
+          const duplicate: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, duplicateOf: held.purchase_id };
+          await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, duplicate as unknown as Json);
+          return duplicate;
+        }
+      }
+    }
+
+    const passProduct = quote.kind === 'season_pass' ? await storeRepo.getProductByIdInTx(tx, purchase.product_id) : null;
+    const extras = passProduct ? await passExtrasInTx(tx, passProduct, quote.items.map((item) => item.productId)) : [];
+    const items = byProductId([...quote.items, ...extras]);
+    const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
+    if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
+      // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
+      logger.warn({ purchaseId: purchase.id, userId }, 'Season Pass paid with nothing left to unlock; refunding');
+      await realMoneyRepo.releaseGrantedClaimInTx(tx, purchase.id);
+      const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, skipped: items.map((item) => item.slug), nothingLeft: true };
+      await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
+      return empty;
+    }
+    const result: RealMoneyGrantResult = {
+      coins: quote.coins,
+      items: [],
+      converted: quote.converted.map((entry) => ({ ...entry, late: false })),
+      totalCoins: 0,
+    };
+    for (const item of items) {
+      if (owned.has(item.productId) && quote.kind === 'season_pass') {
+        // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
+        result.skipped = [...(result.skipped ?? []), item.slug];
+        continue;
+      }
+      if (owned.has(item.productId)) {
+        result.converted.push({ slug: item.slug, productId: item.productId, coins: item.value, late: true });
+        continue;
+      }
+      await storeRepo.upsertInventoryInTx(tx, userId, item.productId, item.quantity);
+      result.items.push({ slug: item.slug, productId: item.productId, type: item.type, quantity: item.quantity });
+    }
+    result.totalCoins = result.coins + result.converted.reduce((sum, entry) => sum + entry.coins, 0);
+    if (result.totalCoins > 0 && !(await storeRepo.addCoinsInTx(tx, userId, result.totalCoins))) {
+      throw new AppError('Failed to apply coin fulfillment', 500, ErrorCode.INTERNAL_ERROR, { purchaseId: purchase.id });
+    }
+    await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, result as unknown as Json);
+    // Paid on Stripe's page, under the waiver line: the moment of consent is the completed payment.
+    if (payment) await realMoneyRepo.setWithdrawalWaiverInTx(tx, purchase.id);
+    if (isCaptured(payment)) {
+      const check: TierCheck = { outcome: 'captured', cardCountry: payment.cardCountry };
+      await realMoneyRepo.setTierCheckInTx(tx, purchase.id, check as unknown as Json);
+    }
+    return result;
+}
+
+export async function nativeQuote(tx: TransactionSql, userId: string, slug: string, choice: string | null) {
+  const product = await storeRepo.getProductBySlugInTx(tx, slug);
+  if (!product?.is_active || (isAuctionPackRow(product) ? !auctionPacksOnSale() : !isSeason3ItemsEnabled() || !isSeason3CashOffer(product))) {
+    throw new NotFoundError('Store product not found');
+  }
+  const key = claimKeyOf(product);
+  if (key && await realMoneyRepo.getChestClaimInTx(tx, userId, key)) throw alreadyClaimed(product);
+  const quote = await quoteInTx(tx, userId, product, 'standard', choice);
+  if (quote.kind === 'freeze_pack') {
+    const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
+    if (!room) throw new ConflictError('Freezes full');
+  }
+  if ((quote.kind === 'season_pass' && !quote.items.length) ||
+      (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.notForSaleToInTx(tx,userId)))) {
+    throw alreadyClaimed(product);
+  }
+  return {productId: product.id, quote, hash: quoteHash(quote)};
+}
+
+export async function deliverNativeIntent(tx: TransactionSql, intentId: string, owner: string) {
+  // A row only has a reference after provider verification in the same transaction.
+  const [intent] = await tx.unsafe<{product_id:string;quote:Json}[]>(
+    'SELECT product_id, quote FROM native_store_intents WHERE id=$1 AND user_id=$2 AND reference IS NOT NULL AND purchase_id IS NULL AND product_id IS NOT NULL FOR UPDATE',
+    [intentId, owner]);
+  if (!intent) throw new ConflictError('Missing verified intent');
+  const quote = parseQuote(intent.quote);
+  const purchase = await realMoneyRepo.createPendingPurchaseInTx(tx, {
+    userId:owner,productId:intent.product_id,amountCents:quote.priceCents,currency:quote.currency,quote:intent.quote,
+  });
+  await tx.unsafe("UPDATE store_purchases SET status='completed',fulfilled_at=now() WHERE id=$1", [purchase.id]);
+  await tx.unsafe('UPDATE native_store_intents SET purchase_id=$2 WHERE id=$1',[intentId,purchase.id]);
+  const grant = await deliverPaidQuote(tx,purchase,null);
+  if (grant.nothingLeft || grant.duplicateOf) throw new ConflictError('This purchase needs store support');
+  return purchase.id;
+}

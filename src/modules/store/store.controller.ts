@@ -1,3 +1,5 @@
+import { products as deviceProducts, platformSchema } from './native-receipts.js';
+import { config as deviceConfig } from '../../core/config.js';
 import { NotFoundError } from '../../core/errors.js';
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
@@ -21,9 +23,17 @@ import type {
   CrateHistoryQuery,
 } from './store.schemas.js';
 
+// This affects catalogue visibility only. Stripe's own checkout gate and
+// provider verification are independent of any client header.
+function nativeCatalogue(req: Request) {
+  const target = platformSchema.safeParse(req.headers['x-quizball-platform']);
+  return target.success && deviceConfig.REAL_MONEY_ENABLED && deviceProducts(target.data).some(p=>!p.subscription);
+}
+
 export const storeController = {
   async listProducts(_req: Request, res: Response): Promise<void> {
-    const result = await storeService.listProducts();
+    res.vary('x-quizball-platform');
+    const result = nativeCatalogue(_req) ? await storeService.listProducts(true) : await storeService.listProducts();
     res.json(result);
   },
 
@@ -44,6 +54,10 @@ export const storeController = {
   async listRealMoneyOffers(req: Request, res: Response): Promise<void> {
     // Switched off: refused before the country lookup, which can send the caller's address to the geo provider.
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    if (nativeCatalogue(req)) {
+      res.json(await realMoneyService.listOffers(req.user!.id,{country:null,standard:true},true));
+      return;
+    }
     assertRealMoneyEnabled();
     const query = req.validated.query as RealMoneyOffersQuery;
     const country = await pricingCountryForRequest(req, req.user!.id);

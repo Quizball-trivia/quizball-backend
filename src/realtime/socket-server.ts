@@ -1,3 +1,4 @@
+import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
@@ -699,7 +700,7 @@ export function stopPartnerRankedRealtime(): Promise<void> {
 export async function initSocketServer(httpServer: HttpServer): Promise<QuizballServer> {
   const io: QuizballServer = new Server(httpServer, {
     cors: {
-      origin: (config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
+      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)],
       credentials: true,
       // Only matters for the HTTP polling fallback (clients are websocket-only
       // today): cache preflight verdicts instead of the 5s browser default.

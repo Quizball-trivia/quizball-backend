@@ -35,6 +35,7 @@ export function premiumSalesOn() {
 }
 
 export type Membership = {
+  provider?: 'ios' | 'android';
   mode?: 'test' | 'live';
   checkoutEnabled?: boolean;
   active: boolean;
@@ -48,6 +49,15 @@ export async function membership(
   userId: string,
   q: TransactionSql | typeof sql = sql
 ): Promise<Membership | undefined> {
+  if (config.NATIVE_IAP_ENABLED) {
+    const [native] = await q.unsafe<Membership[]>(`
+      SELECT true AS active, 'active' AS state, platform AS provider, paid_until::text AS "paidUntil",
+             CASE WHEN slug='premium_year' THEN 'year' ELSE 'month' END AS plan,
+             NOT renewing AS "cancelAtEnd"
+      FROM native_store_intents WHERE user_id=$1 AND sandbox=$2 AND paid_until>now() AND reference IS NOT NULL
+      ORDER BY paid_until DESC LIMIT 1`, [userId, config.NODE_ENV !== 'prod']);
+    if (native) return {...native, mode: config.NODE_ENV==='prod'?'live':'test', checkoutEnabled:false};
+  }
   if (!premiumRecordsEnabled()) return undefined;
   const [row] = await q.unsafe<Omit<Membership, 'mode' | 'checkoutEnabled'>[]>(
     `

@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import compression from 'compression';
 import { constants as zlibConstants } from 'node:zlib';
 import cors from 'cors';
+import { NATIVE_ORIGIN } from './http/native-origin.js';
 import rateLimit from 'express-rate-limit';
 import { pinoHttp, type Options } from 'pino-http';
 import type { IncomingMessage } from 'node:http';
@@ -65,8 +66,8 @@ export function createApp(): Express {
   // only knew the old domain (2026-09-09). The env var still covers
   // non-quizball origins (local dev, preview deploys).
   const FIRST_PARTY_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)*quizball\.io$/;
-  app.use(
-    cors({
+  const nativeCors = cors({ origin: NATIVE_ORIGIN, credentials: false, maxAge: 7200 });
+  const browserCors = cors({
       origin: (origin, callback) => {
         // Allow requests with no origin (like mobile apps or curl)
         if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin)) {
@@ -80,8 +81,12 @@ export function createApp(): Express {
       // to the spec default of 5 seconds, so nearly every authorized API call
       // pays an extra OPTIONS round trip. 7200s is Chromium's hard cap.
       maxAge: 7200,
-    })
-  );
+    });
+  app.use((req, res, next) => {
+    if (req.headers.origin !== NATIVE_ORIGIN) return browserCors(req, res, next);
+    if (req.headers.cookie) return next(new AuthorizationError('Native requests cannot use cookies'));
+    return nativeCors(req, res, next);
+  });
 
   // Cookie parsing (for httpOnly auth cookies)
   app.use(cookieParser());

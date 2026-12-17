@@ -94,6 +94,7 @@ export async function syncPremium(id: string) {
 export async function startPremium(id: string, plan: Plan) {
   const client = billingClient();
   if (!premiumSalesOn()) throw new NotFoundError();
+  if (config.NATIVE_IAP_ENABLED && (await membership(id))?.provider) throw new ConflictError('Existing subscription');
   await verifyStripeAccount(client);
   const origin = new URL(live() ? config.STRIPE_SUCCESS_URL! : config.PREMIUM_TEST_RETURN_ORIGIN);
   let current = await account(id);

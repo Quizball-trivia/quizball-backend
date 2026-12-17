@@ -4,14 +4,38 @@ export const ARABIC_CONTENT_RULES = `Use natural, concise Modern Standard Arabic
 
 export const arabicChoiceCollisions = choiceCollisions.bind(null, 'ar');
 
+// A number can be part of a competition's name, or expressed by the Arabic dual.
+// Match whole phrases on BOTH sides, once per occurrence. Keep all other figures
+// (including years and score lines) subject to the normal exact checks.
+const equivalents: [RegExp, RegExp][] = [
+  [/\bLigue 1\b/i, /الدوري الفرنسي(?: (?:للدرجة|الدرجة) الأولى)?(?![\p{L}])/u],
+  [/\b1st leg\b/i, /(?:الذهاب|ذهاب)(?![\p{L}])/u],
+  [/\b2nd leg\b/i, /(?:الإياب|إياب)(?![\p{L}])/u],
+  [/\b2 goals\b/i, /(?<![\p{L}])هدف(?:ان|ين)(?![\p{L}])/u],
+  [/\b2 (?:games|matches)\b/i, /(?<![\p{L}])مبارات(?:ان|ين)(?![\p{L}])/u],
+  [/\b2 seasons\b/i, /(?<![\p{L}])موسم(?:ان|ين)(?![\p{L}])/u],
+  [/\b2 years\b/i, /(?<![\p{L}])(?:عام|سنت)(?:ان|ين)(?![\p{L}])/u],
+];
+
+function figuresMatch(en: string, text: string): boolean {
+  const numbers = (s: string) => (s.match(/\d+/g) ?? []).sort().join('|');
+  if (numbers(en) === numbers(text)) return true;
+  for (const [source, target] of equivalents) {
+    while (source.test(en) && target.test(text)) {
+      en = en.replace(source, ' ');
+      text = text.replace(target, ' ');
+    }
+  }
+  return numbers(en) === numbers(text);
+}
+
 export function arabicTextProblem(en: string, text: string): string | null {
   if (typeof text !== 'string' || !text.trim()) return 'empty';
   if (/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(text)) return 'bidi control';
   if (/[٠-٩۰-۹]/u.test(text)) return 'digits';
   const tokens = (s: string) => (s.match(/\{[^{}]+\}|<\/?[a-zA-Z][^>]*>|%\d*\$?[sdif]|[€£$]/g) ?? []).sort().join('|');
   if (tokens(en) !== tokens(text)) return 'placeholders or currency';
-  const numbers = (s: string) => (s.match(/\d+/g) ?? []).sort().join('|');
-  if (numbers(en) !== numbers(text)) return 'numbers';
+  if (!figuresMatch(en, text)) return 'numbers';
   const scores = (s: string) => (s.match(/\b\d{1,2}[-–:]\d{1,2}\b/g) ?? []).map(v => v.replace(/[–:]/, '-')).sort().join('|');
   if (scores(en) !== scores(text)) return 'scores';
   // Official proper names can contain an English competition name.

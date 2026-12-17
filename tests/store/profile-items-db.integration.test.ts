@@ -40,10 +40,18 @@ describe.skipIf(!url)('card animations on real Postgres', () => {
     Number((await db.sql<Array<{ n: string }>>`SELECT count(*)::text AS n FROM store_purchases WHERE user_id = ${userId}`)[0].n);
   const buy = (userId: string, slug: string, requestId: string = randomUUID()) => storeService.purchaseWithCoins(userId, slug, { requestId });
 
-  it('lists the catalogue as game items (10 animations + the bundle)', async () => {
+  it('lists the Season 3 card animations and bundle separately from frames and stadiums', async () => {
     const { items } = await storeService.listProducts();
-    const mine = items.filter((p) => (p.metadata as { game?: string }).game === 'profile');
-    expect(mine.filter((p) => p.type === 'cosmetic')).toHaveLength(10);
+    const mine = items.filter((p) => {
+      const meta = p.metadata as { game?: string; slot?: string };
+      return meta.game === 'profile' && meta.slot === 'card_animation';
+    });
+    const slugs = mine.filter((p) => p.type === 'cosmetic').map((p) => p.slug).sort();
+    expect(slugs).toEqual([
+      'big_wave', 'chest_trap', 'finger_spin', 'flex', 'groove', 'header_juggle', 'headphones',
+      'keepy_ups', 'knee_juggle', 'laces_stall', 'nod', 'rabona_lift', 'rainbow_flick',
+      'scorpion_kick', 'shoulder_roll', 'somersault',
+    ].map((suffix) => 'card_anim_' + suffix));
     expect(mine.filter((p) => p.type === 'cosmetic_bundle').map((p) => p.slug)).toEqual(['card_anim_bundle_ball_skills']);
   });
 

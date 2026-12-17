@@ -656,7 +656,6 @@ export function sniperPoints(guess: number, item: Pick<StatSniperItem, 'value' |
   if (span <= 0) return 0;
   return Math.max(0, Math.round(100 * (1 - (Math.abs(guess - item.value) / span) * 4)));
 }
-const sniperMidpoint = (item: StatSniperItem) => Math.round((item.min + item.max) / 2 / item.step) * item.step;
 /** Stat Sniper's "perfect": a day's mean accuracy at or above this. */
 export const STAT_SNIPER_PERFECT = 90;
 
@@ -673,11 +672,9 @@ const statSniperRules: AttemptRules<StatSniperItem, StatSniperState, { type: 'gu
     const points = sniperPoints(guess, item);
     return { state: { resolved: true, cause: 'answered', answered: true, guess, points }, feedback: { points, value: item.value, guess } };
   },
-  // A guess that never arrived is the slider where it starts (the middle), as the browser locks it in.
-  close(item, s, cause) {
-    const guess = sniperMidpoint(item);
-    return { state: { ...s, resolved: true, cause, guess, points: sniperPoints(guess, item) } };
-  },
+  // The clock ran out with no guess sent: that is no answer, not the middle of the slider. (A browser that still sends
+  // the slider's value at zero is sending a guess, and it is scored as one.)
+  close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause, points: 0 } }),
   reveal: (item, s) => ({ value: item.value, guess: s.guess ?? null, points: s.points ?? 0 }),
   points: (_item, s) => s.points ?? 0,
   total: (items, states) => (items.length === 0 ? 0 : Math.round(states.reduce((sum, s) => sum + (s?.points ?? 0), 0) / items.length)),

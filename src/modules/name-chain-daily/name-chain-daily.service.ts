@@ -237,9 +237,12 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
   };
 }
 
+// Warm the same hydrated days used by requests, including archived releases.
+const playableDays = withUniverses(() => nameChainDailyContent.get());
+
 export const nameChainDailyService = createNameChainDailyService({
   repo: nameChainDailyRepo,
-  content: withUniverses(() => nameChainDailyContent.get()),
+  content: playableDays,
   contentStale: () => nameChainDailyContent.invalidate(),
   now: () => new Date(),
   reports: wordgameReportsService,
@@ -262,9 +265,9 @@ export function startNameChainDailySweep(): void {
 }
 
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
-export function startNameChainDailyReadinessCheck(): void {
+export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
-  void nameChainDailyContent.get().then(
+  return playableDays().then(
     (index) => {
       if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
       else logger.info({ days: index.size }, 'Name chain days loaded');

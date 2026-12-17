@@ -11,6 +11,15 @@ export function registerReadinessGate(name: string, isReady: () => boolean): voi
   gates.set(name, isReady);
 }
 
+// Boot loaders log their own errors. A failed first attempt must not prevent
+// retry on demand. The same uptime cap applies to all warm-ups together.
+export function registerWarmup(name: string, first: Promise<void>): void {
+  let settled = false;
+  const done = () => { settled = true; };
+  registerReadinessGate(name, () => settled);
+  void first.then(done, done);
+}
+
 /** Gates must be cheap and synchronous; one that throws counts as pending (and the cap still applies). */
 export function readinessState(uptimeMs: number): { ready: boolean; waiting: string[] } {
   if (uptimeMs >= READINESS_CAP_MS) return { ready: true, waiting: [] };

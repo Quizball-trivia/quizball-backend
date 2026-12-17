@@ -373,7 +373,7 @@ const KEEPER_MS = 60_000;
  * every served day, enabled room category and live match names, then again every KEEPER_MS, so neither an answer nor a
  * room's deal waits on a cold load.
  */
-export function startDarts501ReadinessCheck(): void {
+export async function startDarts501ReadinessCheck(): Promise<void> {
   const keep = async () => {
     const index = await darts501DailyContent.get();
     const rooms = await darts501RoomPairs();
@@ -385,11 +385,12 @@ export function startDarts501ReadinessCheck(): void {
     return { days: index.size, roomPairs: rooms.length };
   };
   const run = oneAtATime(keep);
-  void run()
+  const first = run()
     ?.then(({ days, roomPairs }) => {
       if (days === 0) logger.warn('No Darts 501 days loaded (darts501_days is empty)');
       logger.info({ days, roomPairs }, 'Darts 501 content loaded');
     })
     .catch((error: unknown) => logger.warn({ err: error }, 'Darts 501 content could not be loaded at boot'));
   setInterval(() => { void run()?.catch((error: unknown) => logger.warn({ err: error }, 'Darts 501 keeper failed')); }, KEEPER_MS).unref();
+  return first;
 }

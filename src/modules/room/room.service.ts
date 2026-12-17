@@ -12,6 +12,7 @@ import { chargeSeat } from './room.charge.js';
 import { consumeSeatItem, restoreCancelledSpends, restoreOrphanedSpends, restoreUnspentItems } from './room.item-spends.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
+import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
 import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
 import { onlineStartContext } from '../online/online-start.js';
@@ -745,7 +746,9 @@ export const roomService = {
     const [cards, flair, items] = await Promise.all([
       engine?.seatCards ? engine.seatCards(row.id, seats) : null,
       flairForMatch(row.id, signedIn),
-      stageItemsForMatch(row.id, signedIn),
+      // Quiz Match deals its own celebration and tifo into the view (zone-match.loadouts): one source per match, or a bot's
+      // two sets could disagree.
+      row.game === ZONE_MATCH_GAME ? null : stageItemsForMatch(row.id, signedIn),
     ]);
     for (const userId of recipients) {
       const snapshot = projectSnapshot(row, seats, state, content, engine, userId, localeOverride, cards, flair, items);

@@ -378,13 +378,15 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
       const free = await user();
       const [bot] = await db.sql<Array<{ id: string }>>`
         INSERT INTO users (id, nickname, is_ai, ai_kind) VALUES (${randomUUID()}, ${`zi-bot-${randomUUID().slice(0, 8)}`}, true, 'persistent') RETURNING id`;
+      const [guest] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO users (id, nickname, is_guest) VALUES (${randomUUID()}, ${`zi-guest-${randomUUID().slice(0, 8)}`}, true) RETURNING id`;
       await grant(me, 'zm_ball_leather');
       await grant(me, 'zm_cel_zen');
       await grant(me, 'zm_tifo_inferno');
       await zoneItemsService.setLoadout(me, { ball: 'leather', celebration: 'zen', tifo: 'inferno' });
       await zoneItemsService.setLoadout(free, { celebration: 'classic' });
       const bots = botStageItems(bot.id);
-      expect(await stageItems([me, free, bot.id, 'guest'])).toEqual(new Map([
+      expect(await stageItems([me, free, bot.id, guest.id, 'not-a-uuid'])).toEqual(new Map([
         [me, { ball: 'leather', celebration: 'zen', tifo: 'inferno' }],
         ...(Object.keys(bots).length ? [[bot.id, bots] as const] : []),
       ]));

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
@@ -392,9 +393,12 @@ export interface StageItems {
 /**
  * A bot's set, the same on every replica and in every match for that bot: like an ordinary player's locker, the free
  * celebration and tifo about half the time, otherwise one of the cheaper ones (rarely a dear one), and the free ball.
+ * Keyed with a server secret where there is one: the code is public, so an unkeyed hash of the seat's id would let anyone
+ * work out which seats wear exactly a bot's set.
  */
 export function botStageItems(userId: string): StageItems {
-  const h = createHash('sha256').update(`bot-stage:${userId}`).digest();
+  const secret = config.GUEST_SIGNAL_HMAC_KEY ?? config.SUPABASE_SMS_HOOK_SECRET ?? config.SUPABASE_JWT_SECRET;
+  const h = (secret ? createHmac('sha256', secret) : createHash('sha256')).update(`bot-stage:v1:${userId}`).digest();
   const cheapish = (ids: readonly string[], byte: number) => ids[Math.min(ids.length - 1, Math.floor(ids.length * (h[byte]! / 256) ** 2))]!;
   return {
     ...(h[0]! < 128 ? {} : { celebration: cheapish(BOT_CELEBRATIONS, 1) }),
@@ -402,53 +406,83 @@ export function botStageItems(userId: string): StageItems {
   };
 }
 
+async function readStageItems(players: readonly string[]): Promise<Map<string, StageItems>> {
+  const rows = await sql<Array<{ id: string; is_ai: boolean; ball: string | null; celebration: string | null; tifo: string | null }>>`
+    SELECT u.id, u.is_ai, ${ownedBall()} AS ball, ${ownedCelebration()} AS celebration, ${ownedTifo()} AS tifo
+    FROM users u LEFT JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
+    WHERE u.id = ANY(${players as string[]}::uuid[]) AND (u.is_ai OR ${publicPlayer()})`;
+  const out = new Map<string, StageItems>();
+  for (const r of rows) {
+    const items: StageItems = r.is_ai
+      ? botStageItems(r.id)
+      : { ...(r.ball ? { ball: r.ball } : {}), ...(r.celebration ? { celebration: r.celebration } : {}), ...(r.tifo ? { tifo: r.tifo } : {}) };
+    if (Object.keys(items).length) out.set(r.id, items);
+  }
+  return out;
+}
+
+const stagePlayers = (ids: readonly string[]) => [...new Set(ids.filter(isUuid))];
+
 /** Each player's stage items (bots: botStageItems; guests, partner players and the free-only: none). Never throws. */
 export async function stageItems(ids: readonly string[]): Promise<Map<string, StageItems>> {
-  if (!isSeason3ItemsEnabled() || !ids.length) return new Map();
-  const players = [...new Set(ids.filter(isUuid))];
-  if (!players.length) return new Map();
+  const players = stagePlayers(ids);
+  if (!isSeason3ItemsEnabled() || !players.length) return new Map();
   try {
-    const rows = await sql<Array<{ id: string; is_ai: boolean; ball: string | null; celebration: string | null; tifo: string | null }>>`
-      SELECT u.id, u.is_ai, ${ownedBall()} AS ball, ${ownedCelebration()} AS celebration, ${ownedTifo()} AS tifo
-      FROM users u LEFT JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
-      WHERE u.id = ANY(${players}::uuid[]) AND (u.is_ai OR ${publicPlayer()})`;
-    const out = new Map<string, StageItems>();
-    for (const r of rows) {
-      const items: StageItems = r.is_ai
-        ? botStageItems(r.id)
-        : { ...(r.ball ? { ball: r.ball } : {}), ...(r.celebration ? { celebration: r.celebration } : {}), ...(r.tifo ? { tifo: r.tifo } : {}) };
-      if (Object.keys(items).length) out.set(r.id, items);
-    }
-    return out;
+    return await readStageItems(players);
   } catch (error) {
     logger.warn({ err: error }, 'Player stage items not loaded');
     return new Map();
   }
 }
 
-const MATCH_ITEMS_MAX = 500;
-const matchItems = new Map<string, Promise<Map<string, StageItems>>>();
+const MATCH_ITEMS_MAX = 2000;
+const MATCH_ITEMS_WAIT_MS = 300;
+interface MatchItemsEntry {
+  pending: Promise<Map<string, StageItems>>;
+  value: Map<string, StageItems> | null;
+}
+const matchItems = new Map<string, MatchItemsEntry>();
 
-/** A match's seats' stage items, read once per match and replica like flairForMatch (a seat not in yet goes without). */
-export async function stageItemsForMatch(matchId: string, userIds: readonly string[], waitMs = 300): Promise<Map<string, StageItems> | null> {
-  if (userIds.length === 0 || !isSeason3ItemsEnabled()) return null;
-  const key = `${matchId}|${[...new Set(userIds)].sort().join(',')}`;
-  let pending = matchItems.get(key);
-  if (!pending) {
-    pending = stageItems(userIds);
-    matchItems.set(key, pending);
-    if (matchItems.size > MATCH_ITEMS_MAX) matchItems.delete(matchItems.keys().next().value!);
+/**
+ * A match's seats' stage items, read once per match and replica (snapshots are built on every move) and fixed for the
+ * match, like flairForMatch. Only the snapshot that starts the read waits for it, and at most 300 ms; until it is in,
+ * snapshots go without (a later one carries it). A failed read is dropped, so the next snapshot tries again. Never throws.
+ */
+export async function stageItemsForMatch(matchId: string, userIds: readonly string[]): Promise<Map<string, StageItems> | null> {
+  const players = stagePlayers(userIds);
+  if (players.length === 0 || !isSeason3ItemsEnabled()) return null;
+  const key = `${matchId}|${players.sort().join(',')}`;
+  const known = matchItems.get(key);
+  if (known) {
+    // Most recently used last: the oldest entry is the one dropped when the cache is full.
+    matchItems.delete(key);
+    matchItems.set(key, known);
+    return known.value;
   }
+  const entry: MatchItemsEntry = { pending: Promise.resolve(new Map()), value: null };
+  entry.pending = readStageItems(players).then(
+    (value) => (entry.value = value),
+    (error: unknown) => {
+      logger.warn({ err: error, matchId }, 'Match stage items not loaded');
+      if (matchItems.get(key) === entry) matchItems.delete(key);
+      return new Map<string, StageItems>();
+    },
+  );
+  matchItems.set(key, entry);
+  if (matchItems.size > MATCH_ITEMS_MAX) matchItems.delete(matchItems.keys().next().value!);
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), waitMs);
+    timer = setTimeout(() => resolve(null), MATCH_ITEMS_WAIT_MS);
   });
   try {
-    return await Promise.race([pending, timeout]);
+    return await Promise.race([entry.pending, timeout]);
   } finally {
     clearTimeout(timer);
   }
 }
+
+/** Test hook: forget the cached match reads. */
+export const resetStageItemsCache = () => matchItems.clear();
 
 /** One player's flair for a "/me" row (null when switched off or on an error). */
 export async function flairOrNull(userId: string): Promise<Flair | null> {

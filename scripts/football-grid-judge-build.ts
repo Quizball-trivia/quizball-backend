@@ -3,12 +3,15 @@
  *
  *   npx tsx scripts/football-grid-judge-build.ts --target staging --label compat-20261118 --compat-only --report-dir <private dir>
  *   npx tsx scripts/football-grid-judge-build.ts --target staging --label facts-v1-20261118 --facts <private facts dir> --wordgame-ka --report-dir <dir>
+ *   npx tsx scripts/football-grid-judge-build.ts --target staging --label facts-v1-leagues --extend facts-v1-20261118 --facts <private facts dir>
  *   npx tsx scripts/football-grid-judge-build.ts --target staging --activate facts-v1-20261118
  *
  * Sources: (a) compatibility — every reviewed membership and alias of the published releases, each release criterion
  * bound to a shared definition only when it provably means the same thing (football-grid-judge-builder.ts);
  * (b) curated facts (--facts: facts.jsonl, players.jsonl, identity.jsonl, manifest.json — private files, never in
  * this repository). The version is written while 'building', certified board by board, then sealed 'ready'.
+ * --extend derives the new version from a sealed one: an exact copy plus the assertions of facts.jsonl (only that file),
+ * for footballers and criteria the base already holds. Use it when the base's own private inputs are not at hand.
  * Activation is a separate step. Nothing here contains or prints quiz content beyond counts.
  */
 import 'dotenv/config';
@@ -37,6 +40,8 @@ export interface Args {
   label?: string;
   activate?: string;
   discard?: string;
+  /** Label of the sealed version this one is copied from before its facts are added. */
+  extend?: string;
   facts?: string;
   compatOnly: boolean;
   wordgameKa: boolean;
@@ -65,6 +70,7 @@ export function parseArgs(argv: string[]): Args {
     } else if (flag === '--label') args.label = value();
     else if (flag === '--activate') args.activate = value();
     else if (flag === '--discard') args.discard = value();
+    else if (flag === '--extend') args.extend = value();
     else if (flag === '--facts') args.facts = value();
     else if (flag === '--report-dir') args.reportDir = value();
     else if (flag === '--binding-overrides') args.bindingOverrides = value();
@@ -119,6 +125,11 @@ async function main(): Promise<void> {
       return;
     }
     if (!args.label) throw new Error('--label is required');
+    if (args.extend) {
+      if (!args.facts || args.compatOnly) throw new Error('--extend needs --facts <dir> and no --compat-only');
+      await extend(sql, args);
+      return;
+    }
     if (!args.compatOnly && !args.facts) throw new Error('Pass --facts <dir>, or --compat-only for the compatibility snapshot alone');
     await build(sql, args);
   } finally {
@@ -583,7 +594,14 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
   log(`Board hints copied: ${hintCount} (${dealable.length} boards)`);
   const certification = await certifyBoards(sql, versionId, releaseIds, args.reportDir, log);
 
-  // 8. Seal: wait for every writer (share locks on the version row), then checksum what is there and mark it ready.
+  await seal(sql, versionId, certification);
+  log(`Sealed ${args.label}: ready. Activate with --activate ${args.label}`);
+  return versionId;
+}
+
+/** 8. Seal: checksums what the build wrote and marks the version ready (immutable from here on). */
+async function seal(sql: postgres.Sql, versionId: string, certification: Record<string, number>): Promise<void> {
+  // Wait for every writer (share locks on the version row), then checksum what is there and mark it ready.
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     await tx`SET LOCAL statement_timeout = '600s'`;
@@ -613,8 +631,79 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
        WHERE id = ${versionId}
     `;
   });
+}
+
+/**
+ * A new version copied row for row from a sealed one, plus the assertions of facts.jsonl. Only adds: a fact on a
+ * footballer or criterion the base does not hold, or a retraction, is refused before anything is written.
+ */
+export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
+  const bytes = readFileSync(join(args.facts!, 'facts.jsonl'));
+  const facts = parseJsonl<FactRecord>(bytes);
+  const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number }> } }>>`
+    SELECT id, status, source FROM football_grid_judge_versions WHERE label = ${args.extend!}
+  `;
+  if (!base) throw new Error(`No judge version ${args.extend}`);
+  if (base.status !== 'ready' && base.status !== 'active') throw new Error(`Judge version ${args.extend} is ${base.status}; only a sealed version can be extended`);
+  const releaseIds = (await sql<Array<{ id: string }>>`
+    SELECT id FROM football_grid_content_releases WHERE version = ANY(${(base.source.releases ?? []).map((release) => release.version)}::bigint[])
+  `).map((row) => row.id);
+  if (releaseIds.length === 0) throw new Error(`Judge version ${args.extend} names no releases`);
+
+  const definitionOf = new Map<string, string>();
+  for (const row of await sql<Array<{ criterion_key: string; definition_id: string }>>`
+    SELECT DISTINCT c.criterion_key, b.definition_id FROM football_grid_criterion_bindings b
+      JOIN football_grid_criteria c ON c.id = b.criterion_id
+     WHERE b.judge_version_id = ${base.id} AND b.status = 'bound' AND c.criterion_key = ANY(${[...new Set(facts.map((fact) => fact.criterion_key))]})
+  `) {
+    if (definitionOf.has(row.criterion_key)) throw new Error(`${row.criterion_key} means more than one thing in ${args.extend}`);
+    definitionOf.set(row.criterion_key, row.definition_id);
+  }
+  const known = new Set((await sql<Array<{ id: string }>>`
+    SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${base.id}
+  `).map((row) => row.id));
+  for (const fact of facts) {
+    if (fact.op === 'retract') throw new Error('--extend only adds facts; a retraction needs a full build');
+    if (fact.family === 'trophy_award') throw new Error('--extend does not take trophy facts (they need the appearance rule of a full build)');
+    if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
+    if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);
+  }
+
+  const [version] = await sql<Array<{ id: string }>>`
+    INSERT INTO football_grid_judge_versions (label, source)
+    VALUES (${args.label!}, ${sql.json({ ...base.source, kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes) } as postgres.JSONValue)})
+    RETURNING id
+  `;
+  const log = (message: string) => console.log(message);
+  log(`Version ${args.label} (${version.id}) building from ${args.extend}`);
+  const tables: Record<string, string> = {
+    football_grid_criterion_bindings: 'criterion_id, definition_id, status, reason',
+    football_grid_criterion_players: 'definition_id, football_player_id, proof_ref',
+    football_grid_judge_players: 'football_player_id, rank_score, name_en, name_ka, name_ru, name_el',
+    football_grid_judge_player_identities: 'stub_player_id, canonical_player_id',
+    football_grid_judge_aliases: 'football_player_id, alias, normalized_alias, locale, alias_type, acceptance_policy, source_ref',
+    football_grid_judge_namesakes: 'football_player_id, normalized_name',
+    football_grid_judge_board_hints: 'board_id, cell_index, football_player_id, is_sample, recognizable_rank',
+  };
+  for (const [table, columns] of Object.entries(tables)) {
+    const copied = await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as postgres.Sql;
+      await tx`SET LOCAL statement_timeout = '900s'`;
+      return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} WHERE judge_version_id = $2::uuid`, [version.id, base.id])).count;
+    });
+    log(`${table}: ${copied} copied`);
+  }
+  let added = 0;
+  for (let i = 0; i < facts.length; i += 2000) {
+    const chunk = facts.slice(i, i + 2000).map((fact) => ({
+      judge_version_id: version.id, definition_id: definitionOf.get(fact.criterion_key)!, football_player_id: fact.player_id, proof_ref: `f:${factId(fact)}`,
+    }));
+    added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
+  }
+  log(`Facts: ${facts.length} read, ${added} memberships added`);
+  await seal(sql, version.id, await certifyBoards(sql, version.id, releaseIds, args.reportDir, log));
   log(`Sealed ${args.label}: ready. Activate with --activate ${args.label}`);
-  return versionId;
+  return version.id;
 }
 
 async function upsertDefinitions(sql: postgres.Sql, definitions: DefinitionSpec[]): Promise<Map<string, string>> {

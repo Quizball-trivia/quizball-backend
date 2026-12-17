@@ -2,6 +2,7 @@ import { activeSeat, optionsFor, slotsOf } from '../../../draft/draft.engine.js'
 import { destination, PICK_SECONDS, pickOrder, priceOf, wallet, XI, type DraftPlayer } from '../../../draft/draft.rules.js';
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
+import { MIN_TURNS_SHARE } from '../../../rank/rank.games.js';
 import type { RoomEngine } from '../../room.engine.js';
 import { draftRoomEngine, thaw, type DraftRoomCommand, type DraftRoomContent, type DraftRoomOptions, type DraftRoomState } from './draft.room.js';
 
@@ -92,8 +93,12 @@ const rankedDraftEngine: RoomEngine<DraftRoomContent, DraftRoomState, DraftRoomC
   standings: (state) => draftRoomEngine.standings(state).map((row) => ({ ...row, points: 0 })),
   // A seat withdrawn when the match ended walked out of the draft (leaving after full time does not reach the state).
   forfeited: (state) => state.status.map((st) => st === 'withdrawn' && state.phase !== 'over'),
-  // Every pick is legal, so nothing here is "a right answer": a loss pays only when every pick was made by hand.
-  participation: (state) => state.status.map((_, seat) => ({ attempted: state.made?.[seat] ?? 0, total: state.had ? state.had[seat] : null, scored: false })),
+  // Every pick is legal, so nothing here is "a right answer": a loss pays a seat that made at least half of its picks by
+  // hand (one turn that ran out does not take the match away from it).
+  participation: (state) => state.status.map((_, seat) => {
+    const [attempted, total] = [state.made?.[seat] ?? 0, state.had ? state.had[seat] : null];
+    return { attempted, total, scored: attempted > 0 && total !== null && attempted / total >= MIN_TURNS_SHARE };
+  }),
   /** Rounds in which both seats signed. */
   unitsPlayed: (state) => Math.min(XI, ...state.picks.map((row) => row.filter(Boolean).length)),
 };

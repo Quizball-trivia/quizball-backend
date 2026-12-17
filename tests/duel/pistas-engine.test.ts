@@ -115,9 +115,27 @@ describe('pistas duel engine', () => {
     expect(s).toMatchObject({ phase: 'reveal', n: 4, idle: [0, 1], settled: { winner: null } });
     s = expire(s).state;
     expect(s).toMatchObject({ phase: 'clue', r: 1, n: 1, ceiling: 10, settled: null, seats: [{ locked: false }, { locked: false }] });
-    for (let r = 1; r < 10; r += 1) s = expire(guess(s, 0, `Número ${r}`).state).state;
-    expect(s.phase).toBe('over');
-    expect(engine.outcome(s)).toEqual({ scores: [90, 0], idle: null });
+    // Seat 0 takes every footballer at the first clue: once its lead is more than the rest could bring, the game ends.
+    for (let r = 1; s.phase !== 'over'; r += 1) s = expire(guess(s, 0, `Número ${r}`).state).state;
+    expect(s.results).toHaveLength(6);
+    expect(engine.outcome(s)).toEqual({ scores: [50, 0], idle: null });
+  });
+
+  it('a match that is still open plays all ten rounds', () => {
+    let s = start();
+    for (let r = 0; s.phase !== 'over'; r += 1) s = expire(guess(s, (r % 2) as Seat, `Número ${r}`).state).state;
+    expect(s.results).toHaveLength(10);
+    expect(engine.outcome(s)).toEqual({ scores: [50, 50], idle: null });
+  });
+
+  it('the review lists each settled round once the game is over: clues shown, the answer and the wrong names', () => {
+    let s = guess(start(), 0, 'Someone Else').state;
+    s = pass(s, 1).state;
+    s = guess(s, 1, 'Número 0').state;
+    const [round] = engine.review!(s, content, 'en') as Array<{ answer: string; winner: number; clue: number; wrong: unknown; clues: string[] }>;
+    expect(round).toEqual({ answer: 'Número 0 en', winner: 1, clue: 2, points: 9, wrong: ['Someone Else', null], clues: ['pista 0.1 en', 'pista 0.2 en'] });
+    // Never in the live view: only the round's own fields.
+    expect((engine.view(s, content, 0, 'en') as { results: unknown[] }).results).toEqual([{ winner: 1, clue: 2, points: 9 }]);
   });
 
   it('normalises accepted answers when the pack is parsed; refuses a pack without 10 clues', () => {

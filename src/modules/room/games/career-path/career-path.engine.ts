@@ -38,23 +38,26 @@ export const careerPathCommandSchema = z.discriminatedUnion('type', [
 export type CareerPathCommand = z.infer<typeof careerPathCommandSchema>;
 
 /** How a career ended: who named him (null: nobody) and each seat's tries and pass. */
-export interface CpResult { career: number; winner: number | null; tries: number[]; passed: boolean[] }
+/** `guesses`: what each seat typed, in order (absent on careers stored before it was kept). */
+export interface CpResult { career: number; winner: number | null; tries: number[]; passed: boolean[]; guesses?: string[][] }
 export interface CareerPathState extends ClaimState<'intro' | 'career' | 'reveal'> {
   career: number;
   tries: number[];
   passed: boolean[];
+  /** What each seat typed on the open career: shown to nobody before the match is over. */
+  guesses?: string[][];
   results: CpResult[];
 }
 
 export function startMatch(seats: number, nowMs: number): CareerPathState {
   if (seats !== 2) throw new Error('A Career Path duel needs 2 admitted seats');
-  return { phase: 'intro', career: 0, deadline: nowMs + INTRO_MS, status: ['in', 'in'], tries: [0, 0], passed: [false, false], results: [] };
+  return { phase: 'intro', career: 0, deadline: nowMs + INTRO_MS, status: ['in', 'in'], tries: [0, 0], passed: [false, false], guesses: [[], []], results: [] };
 }
 
 const open = (s: CareerPathState, index: number, nowMs: number): CareerPathState =>
-  ({ ...s, phase: 'career', career: index, deadline: nowMs + CAREER_MS, tries: [0, 0], passed: [false, false] });
+  ({ ...s, phase: 'career', career: index, deadline: nowMs + CAREER_MS, tries: [0, 0], passed: [false, false], guesses: [[], []] });
 const close = (s: CareerPathState, winner: number | null, nowMs: number): CareerPathState =>
-  ({ ...s, phase: 'reveal', deadline: nowMs + REVEAL_MS, results: [...s.results, { career: s.career, winner, tries: s.tries, passed: s.passed }] });
+  ({ ...s, phase: 'reveal', deadline: nowMs + REVEAL_MS, results: [...s.results, { career: s.career, winner, tries: s.tries, passed: s.passed, ...(s.guesses ? { guesses: s.guesses } : {}) }] });
 
 export const isOut = (s: CareerPathState, seat: number): boolean => s.status[seat] === 'withdrawn' || s.passed[seat] || s.tries[seat] >= CP_TRIES;
 export const totals = (s: CareerPathState): number[] => s.status.map((_, seat) => s.results.filter((r) => r.winner === seat).length);
@@ -83,7 +86,10 @@ export function applyCommand(s: CareerPathState, content: CareerPathContent, sea
   if (isOut(s, seat)) return { state: s, error: 'out_of_tries' };
   if (cmd.type === 'pass') return { state: { ...s, passed: s.passed.map((p, x) => p || x === seat) } };
   if (cmd.n !== s.tries[seat]) return { state: s, error: 'stale_guess' };
-  const next = { ...s, tries: s.tries.map((t, x) => (x === seat ? t + 1 : t)) };
+  const next = {
+    ...s, tries: s.tries.map((t, x) => (x === seat ? t + 1 : t)),
+    ...(s.guesses ? { guesses: s.guesses.map((said, x) => (x === seat ? [...said, cmd.text] : said)) } : {}),
+  };
   return { state: isRight(content.careers[s.career], cmd.text) ? close(next, seat, nowMs) : next };
 }
 
@@ -104,6 +110,8 @@ export interface CareerPathView {
   results: Array<{ career: number; name: string; winner: number | null }>;
   standings: RoomEngineStanding[] | null;
   deadline: string | null;
+  /** Once the match is over: every closed career, with its clubs and what each seat typed. */
+  review?: Array<{ name: string; clubs: string[]; winner: number | null; guesses: string[][]; passed: boolean[] }>;
 }
 
 /** What `seat` sees: the clubs of the open career, never the footballer (nor a wrong name the other player tried). */
@@ -126,5 +134,11 @@ export function viewOf(s: CareerPathState, content: CareerPathContent, seat: num
     results: told,
     standings: ended ? standings(s) : null,
     deadline: ended ? null : new Date(s.deadline).toISOString(),
+    ...(ended ? {
+      review: s.results.map((r) => ({
+        name: textIn(content.careers[r.career].answer, locale), clubs: content.careers[r.career].clubs.map((c) => textIn(c, locale)), winner: r.winner,
+        guesses: r.guesses ?? s.status.map(() => []), passed: r.passed,
+      })),
+    } : {}),
   };
 }

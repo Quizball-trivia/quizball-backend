@@ -1,4 +1,4 @@
-import { PD_ROUNDS, PD_WINDOW_MS, pistasDuelEngine, type PistasCommand, type PistasDuelContent, type PistasDuelState } from '../../../duel/engines/pistas.engine.js';
+import { PD_ROUNDS, PD_WINDOW_MS, pistasDecided, pistasDuelEngine, type PistasCommand, type PistasDuelContent, type PistasDuelState } from '../../../duel/engines/pistas.engine.js';
 import { seededRng } from '../../../duel/duel.rng.js';
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
@@ -31,7 +31,7 @@ const pistasRanked = duelAsRoom<PistasDuelContent, PistasDuelState, PistasComman
     return { itemIds: dealt.map((item) => item!.item_id), content: { rounds: dealt.map((item) => item!.payload) } };
   },
   unitsPlayed: (s) => s.results.length,
-  decided: (s) => s.phase === 'over' || (s.phase === 'reveal' && s.r >= PD_ROUNDS - 1),
+  decided: (s) => s.phase === 'over' || (s.phase === 'reveal' && (s.r >= PD_ROUNDS - 1 || pistasDecided(s))),
   counts: () => [[0, 0], [0, 0], [0, 0]],
   count(before, after, counts) {
     let [had, tried, now] = counts.map((row) => row.slice());

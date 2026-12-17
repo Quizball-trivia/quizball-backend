@@ -65,6 +65,11 @@ export interface DuelEngine<Content, State, Command> {
   view(state: State, content: Content, seat: Seat | null, locale: DuelLocale): unknown;
   outcome(state: State): EngineOutcome | null;
   scores(state: State): Scores;
+  /**
+   * Every finished round of a match that is over, for the result screen: what was asked, the right answer and what each
+   * seat gave. Called only once the match has ended; a round still open then (a walk-out) is never in it.
+   */
+  review?(state: State, content: Content, locale: DuelLocale): unknown;
   /** Diagnostics only, never state: content gaps the applied command revealed (recorded after it commits). */
   gaps?(before: State, after: State, content: Content, seat: Seat, command: Command): GapSeen[];
 }

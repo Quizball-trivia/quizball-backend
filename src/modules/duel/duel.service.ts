@@ -568,7 +568,9 @@ export const duelService = {
     const stored = engine ? await duelRepo.getContent(undefined, row.id) : null;
     const content = engine && stored ? parsedContent(engine, row.id, stored.content) : null;
     for (const { me, locale } of members) {
-      const view = engine && content ? engine.view(row.state, content, me.seat, locale) : null;
+      const shown = engine && content ? engine.view(row.state, content, me.seat, locale) : null;
+      const ended = row.status === 'completed' || row.status === 'cancelled';
+      const view = shown && ended && engine?.review ? { ...(shown as object), review: engine.review(row.state, content, locale) } : shown;
       snapshots.set(me.user_id, {
         matchId: row.id,
         lobbyId: row.lobby_id,

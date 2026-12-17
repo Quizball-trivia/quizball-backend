@@ -46,6 +46,9 @@ export interface ChainLink { pid: string; by: number | null }
 export interface Feedback { epoch: number; attempt: number; seat: number; kind: Verdict; text: string; pid: string | null }
 export type LostTurn = { seat: number; reason: 'time' | 'pass' | 'left' };
 
+/** A closed round, kept for the review: its chain, the letter it stopped on, who took it and how the last turn was lost. */
+export interface ClosedRound { chain: ChainLink[]; letter: string; winner: number | null; ended: LostTurn | null }
+
 export interface NameChainState extends RoomEngineState {
   phase: Phase;
   round: number;
@@ -81,6 +84,8 @@ export interface NameChainState extends RoomEngineState {
   /** Ranked tables only (the payout's participation rule): per seat, the turns it had and the turns it typed a name in. Absent on friend rooms. */
   had?: number[];
   tried?: number[];
+  /** The closed rounds, oldest first. Absent: a match that began before they were kept. */
+  closed?: ClosedRound[];
 }
 
 export type CommandError = 'stale_turn' | 'not_open' | 'not_your_turn' | 'withdrawn' | 'stale_attempt' | 'invalid';
@@ -114,7 +119,7 @@ export function startMatch(seats: number, now: number, context?: RoomStartContex
   const greekTable = oe !== undefined && tableOf('el');
   return {
     phase: 'intro', round: 0, deadline: now + INTRO_MS, status: fill(seats, 'in'), points: fill(seats, 0), alive: fill(seats, true), chain: [], used: [],
-    letter: '', turn: 0, epoch: 0, attempts: 0, answers: fill(seats, 0), last: null, ended: null, roundWinner: null, draws: 0, roundsWon: 0, quit: fill(seats, false),
+    letter: '', turn: 0, epoch: 0, attempts: 0, answers: fill(seats, 0), last: null, ended: null, roundWinner: null, draws: 0, roundsWon: 0, quit: fill(seats, false), closed: [],
     ...(ov ? { ov } : {}), ...(oe ? { oe } : {}), ...(russianTable ? { al: 'cy' as const } : greekTable ? { al: 'gr' as const } : {}),
   };
 }
@@ -150,8 +155,9 @@ function beginRound(s: NameChainState, content: NameChainContent, round: number,
 /** One seat is left in the round: it takes the point and the round closes. */
 function closeRound(s: NameChainState, alive: boolean[], now: number): NameChainState {
   const survivor = alive.indexOf(true);
+  const kept = s.closed ? { closed: [...s.closed, { chain: s.chain, letter: s.letter, winner: survivor >= 0 ? survivor : null, ended: s.ended }] } : {};
   return {
-    ...s, alive, phase: 'roundEnd', epoch: s.epoch + 1, deadline: now + ROUND_END_MS, roundWinner: survivor >= 0 ? survivor : null,
+    ...s, ...kept, alive, phase: 'roundEnd', epoch: s.epoch + 1, deadline: now + ROUND_END_MS, roundWinner: survivor >= 0 ? survivor : null,
     points: survivor >= 0 ? bump(s.points, survivor, 1) : s.points, roundsWon: s.roundsWon + (survivor >= 0 ? 1 : 0),
   };
 }
@@ -286,5 +292,12 @@ export function viewOf(s: NameChainState, content: NameChainContent, seat: numbe
     final: decided(s),
     standings: s.phase === 'over' ? standings(s) : null,
     deadline: over ? null : new Date(s.deadline).toISOString(),
+    // Once the match is over: every closed round, with a few names its last letter still had.
+    ...(over && s.closed ? {
+      review: s.closed.map((r) => ({
+        chain: r.chain.map((link) => ({ name: nameOf(link.pid) ?? '', by: link.by })), letter: r.letter, winner: r.winner, ended: r.ended,
+        could: r.letter ? examplesOn(universe, new Set(s.used), r.letter, EXAMPLES) : [],
+      })),
+    } : {}),
   };
 }

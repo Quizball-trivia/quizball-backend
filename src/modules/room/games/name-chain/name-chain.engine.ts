@@ -47,7 +47,11 @@ export interface Feedback { epoch: number; attempt: number; seat: number; kind: 
 export type LostTurn = { seat: number; reason: 'time' | 'pass' | 'left' };
 
 /** A closed round, kept for the review: its chain, the letter it stopped on, who took it and how the last turn was lost. */
-export interface ClosedRound { chain: ChainLink[]; letter: string; winner: number | null; ended: LostTurn | null }
+export interface ClosedRound {
+  chain: ChainLink[]; letter: string; winner: number | null; ended: LostTurn | null;
+  /** How many names `used` held when the round closed (it only grows): the names still open then are its review's. */
+  usedCount?: number;
+}
 
 export interface NameChainState extends RoomEngineState {
   phase: Phase;
@@ -155,7 +159,7 @@ function beginRound(s: NameChainState, content: NameChainContent, round: number,
 /** One seat is left in the round: it takes the point and the round closes. */
 function closeRound(s: NameChainState, alive: boolean[], now: number): NameChainState {
   const survivor = alive.indexOf(true);
-  const kept = s.closed ? { closed: [...s.closed, { chain: s.chain, letter: s.letter, winner: survivor >= 0 ? survivor : null, ended: s.ended }] } : {};
+  const kept = s.closed ? { closed: [...s.closed, { chain: s.chain, letter: s.letter, winner: survivor >= 0 ? survivor : null, ended: s.ended, usedCount: s.used.length }] } : {};
   return {
     ...s, ...kept, alive, phase: 'roundEnd', epoch: s.epoch + 1, deadline: now + ROUND_END_MS, roundWinner: survivor >= 0 ? survivor : null,
     points: survivor >= 0 ? bump(s.points, survivor, 1) : s.points, roundsWon: s.roundsWon + (survivor >= 0 ? 1 : 0),
@@ -296,7 +300,7 @@ export function viewOf(s: NameChainState, content: NameChainContent, seat: numbe
     ...(over && s.closed ? {
       review: s.closed.map((r) => ({
         chain: r.chain.map((link) => ({ name: nameOf(link.pid) ?? '', by: link.by })), letter: r.letter, winner: r.winner, ended: r.ended,
-        could: r.letter ? examplesOn(universe, new Set(s.used), r.letter, EXAMPLES) : [],
+        could: r.letter ? examplesOn(universe, new Set(s.used.slice(0, r.usedCount ?? s.used.length)), r.letter, EXAMPLES) : [],
       })),
     } : {}),
   };

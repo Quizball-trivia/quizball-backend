@@ -101,6 +101,8 @@ export async function listPracticeRows(game: PracticeGame): Promise<PracticeRow[
     eligible AS (
       SELECT q.id, q.difficulty, row_number() OVER (PARTITION BY q.difficulty ORDER BY random()) AS place
       FROM questions q
+      -- Picture questions leave before the sample is drawn, so they never take a place in it.
+      JOIN question_payloads qp ON qp.question_id = q.id AND NOT (qp.payload ? 'image')
       JOIN categories c ON c.id = q.category_id AND c.is_active AND NOT c.campaign_only AND NOT c.market_only
         AND c.slug NOT LIKE 'daily-challenges%'
       WHERE q.status = 'published'

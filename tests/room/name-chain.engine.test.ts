@@ -193,3 +193,21 @@ describe('name chain: what a seat is shown, and the pack', () => {
     expect(await nameChainRoomEngine.deal(async () => [], null)).toBeNull();
   });
 });
+
+describe('Name Chain review after the match', () => {
+  it('lists for each round the names still open when that round closed, not those taken in later rounds', () => {
+    // Round 1 stopped on O with Orlen used; Olbin, Onur Vex and Oran were open then and only taken in round 2.
+    const s: NameChainState = {
+      ...startMatch(2, 0), phase: 'over', ended: null,
+      used: ['p-bako', 'p-orlen', 'p-olbin', 'p-onur', 'p-oran'],
+      closed: [
+        { chain: [{ pid: 'p-bako', by: null }], letter: 'O', winner: 0, ended: { seat: 1, reason: 'time' }, usedCount: 2 },
+        { chain: [{ pid: 'p-olbin', by: null }], letter: 'O', winner: 1, ended: { seat: 0, reason: 'time' } },
+      ],
+    };
+    const review = (viewOf(s, content, 0) as { review: Array<{ could: string[] }> }).review;
+    expect(review[0].could.length).toBeGreaterThan(0);
+    // A round kept before the count existed falls back to every name used in the match.
+    expect(review[1].could).toEqual([]);
+  });
+});

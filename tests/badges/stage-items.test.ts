@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
+import { config } from '../../src/core/config.js';
 import { botStageItems } from '../../src/modules/badges/badges.flair.js';
 import { BOT_CELEBRATIONS, BOT_TIFOS } from '../../src/modules/room/games/zone-match/zone-match.loadouts.js';
 
@@ -23,5 +24,17 @@ describe('botStageItems', () => {
     expect(bought).toBeLessThan(0.65);
     const cheap = sets.filter((s) => s.tifo && BOT_TIFOS.indexOf(s.tifo) < BOT_TIFOS.length / 2).length;
     expect(cheap).toBeGreaterThan(sets.filter((s) => s.tifo).length / 2);
+  });
+
+  it('keys the set with the next secret when an optional key is set but empty', () => {
+    // Over many bots: a single set is too small to tell a keyed hash from an unkeyed one.
+    const keyed = ids.map(botStageItems);
+    const saved = config.GUEST_SIGNAL_HMAC_KEY;
+    config.GUEST_SIGNAL_HMAC_KEY = '';
+    try {
+      expect(ids.map(botStageItems)).toEqual(keyed);
+    } finally {
+      config.GUEST_SIGNAL_HMAC_KEY = saved;
+    }
   });
 });

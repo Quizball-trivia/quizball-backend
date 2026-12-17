@@ -397,7 +397,8 @@ export interface StageItems {
  * work out which seats wear exactly a bot's set.
  */
 export function botStageItems(userId: string): StageItems {
-  const secret = config.GUEST_SIGNAL_HMAC_KEY ?? config.SUPABASE_SMS_HOOK_SECRET ?? config.SUPABASE_JWT_SECRET;
+  // `||`: an optional key set to "" must fall through to the next secret, not to an unkeyed hash.
+  const secret = config.GUEST_SIGNAL_HMAC_KEY || config.SUPABASE_SMS_HOOK_SECRET || config.SUPABASE_JWT_SECRET;
   const h = (secret ? createHmac('sha256', secret) : createHash('sha256')).update(`bot-stage:v1:${userId}`).digest();
   const cheapish = (ids: readonly string[], byte: number) => ids[Math.min(ids.length - 1, Math.floor(ids.length * (h[byte]! / 256) ** 2))]!;
   return {

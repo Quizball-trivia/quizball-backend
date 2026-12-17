@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
+import { BOT_CELEBRATIONS, BOT_TIFOS } from '../room/games/zone-match/zone-match.loadouts.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { BADGE_BY_KEY, CLASSIC_IDS, badgesVisible, eventKindOf, type BadgeFamily } from './badges.definitions.js';
@@ -86,6 +87,19 @@ const ownedBall = () => sql`CASE WHEN g.ball IS NOT NULL AND g.ball <> 'classic'
                  AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'ball'
                  AND p.metadata->>'itemId' = g.ball
              ) THEN g.ball END`;
+// The free defaults are no products, so an equipped default reads as null (the screen draws its own free one).
+const ownedCelebration = () => sql`CASE WHEN g.celebration IS NOT NULL AND EXISTS (
+               SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+               WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
+                 AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'celebration'
+                 AND p.metadata->>'itemId' = g.celebration
+             ) THEN g.celebration END`;
+const ownedTifo = () => sql`CASE WHEN g.tifo IS NOT NULL AND EXISTS (
+               SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+               WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
+                 AND p.metadata->>'game' = g.game AND p.metadata->>'slot' = 'tifo'
+                 AND p.metadata->>'itemId' = g.tifo
+             ) THEN g.tifo END`;
 
 interface LoadoutRow {
   id: string;
@@ -365,6 +379,74 @@ export async function portraitBalls(ids: string[]): Promise<Map<string, string>>
   } catch (error) {
     logger.warn({ err: error }, 'Player balls not loaded');
     return new Map();
+  }
+}
+
+/** What a player brings onto a 3D set: only the bought items they equip and still own (a missing slot: the free one). */
+export interface StageItems {
+  ball?: string;
+  celebration?: string;
+  tifo?: string;
+}
+
+/**
+ * A bot's set, the same on every replica and in every match for that bot: like an ordinary player's locker, the free
+ * celebration and tifo about half the time, otherwise one of the cheaper ones (rarely a dear one), and the free ball.
+ */
+export function botStageItems(userId: string): StageItems {
+  const h = createHash('sha256').update(`bot-stage:${userId}`).digest();
+  const cheapish = (ids: readonly string[], byte: number) => ids[Math.min(ids.length - 1, Math.floor(ids.length * (h[byte]! / 256) ** 2))]!;
+  return {
+    ...(h[0]! < 128 ? {} : { celebration: cheapish(BOT_CELEBRATIONS, 1) }),
+    ...(h[2]! < 128 ? {} : { tifo: cheapish(BOT_TIFOS, 3) }),
+  };
+}
+
+/** Each player's stage items (bots: botStageItems; guests, partner players and the free-only: none). Never throws. */
+export async function stageItems(ids: readonly string[]): Promise<Map<string, StageItems>> {
+  if (!isSeason3ItemsEnabled() || !ids.length) return new Map();
+  const players = [...new Set(ids.filter(isUuid))];
+  if (!players.length) return new Map();
+  try {
+    const rows = await sql<Array<{ id: string; is_ai: boolean; ball: string | null; celebration: string | null; tifo: string | null }>>`
+      SELECT u.id, u.is_ai, ${ownedBall()} AS ball, ${ownedCelebration()} AS celebration, ${ownedTifo()} AS tifo
+      FROM users u LEFT JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
+      WHERE u.id = ANY(${players}::uuid[]) AND (u.is_ai OR ${publicPlayer()})`;
+    const out = new Map<string, StageItems>();
+    for (const r of rows) {
+      const items: StageItems = r.is_ai
+        ? botStageItems(r.id)
+        : { ...(r.ball ? { ball: r.ball } : {}), ...(r.celebration ? { celebration: r.celebration } : {}), ...(r.tifo ? { tifo: r.tifo } : {}) };
+      if (Object.keys(items).length) out.set(r.id, items);
+    }
+    return out;
+  } catch (error) {
+    logger.warn({ err: error }, 'Player stage items not loaded');
+    return new Map();
+  }
+}
+
+const MATCH_ITEMS_MAX = 500;
+const matchItems = new Map<string, Promise<Map<string, StageItems>>>();
+
+/** A match's seats' stage items, read once per match and replica like flairForMatch (a seat not in yet goes without). */
+export async function stageItemsForMatch(matchId: string, userIds: readonly string[], waitMs = 300): Promise<Map<string, StageItems> | null> {
+  if (userIds.length === 0 || !isSeason3ItemsEnabled()) return null;
+  const key = `${matchId}|${[...new Set(userIds)].sort().join(',')}`;
+  let pending = matchItems.get(key);
+  if (!pending) {
+    pending = stageItems(userIds);
+    matchItems.set(key, pending);
+    if (matchItems.size > MATCH_ITEMS_MAX) matchItems.delete(matchItems.keys().next().value!);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

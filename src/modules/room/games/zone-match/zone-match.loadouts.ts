@@ -81,8 +81,8 @@ export async function memberLoadout(userId: string, picks: readonly ZoneMatchHel
 
 /** Celebrations and tifos a player can own (web catalogues: locker.ts, zoneMatch.tifos.ts), cheapest first. */
 // Corner Flag (Legendary) is left out: it is the owner's earn-only candidate, and bots never wear earned items (R-6).
-const CELEBRATIONS = ['heart', 'aeroplane', 'shaka', 'phone', 'robot', 'samba', 'dab', 'zen', 'cradle', 'ear', 'sky', 'archer', 'siu'];
-const TIFOS = ['hoops', 'scarf-wall', 'torch-wave', 'twelfth-man', 'sinister-eyes', 'inferno', 'lookout', 'devil-reveal', 'roaring-lion', 'boxer-victory', 'cannon-goal', 'giant-scarf', 'matrix-save', 'power-hero', 'lions-cup'];
+export const BOT_CELEBRATIONS = ['heart', 'aeroplane', 'shaka', 'phone', 'robot', 'samba', 'dab', 'zen', 'cradle', 'ear', 'sky', 'archer', 'siu'];
+export const BOT_TIFOS = ['hoops', 'scarf-wall', 'torch-wave', 'twelfth-man', 'sinister-eyes', 'inferno', 'lookout', 'devil-reveal', 'roaring-lion', 'boxer-victory', 'cannon-goal', 'giant-scarf', 'matrix-save', 'power-hero', 'lions-cup'];
 
 /** Mostly the cheaper ones, now and then a rare one: what an ordinary player's locker looks like. */
 const cheapish = (ids: readonly string[]): string => ids[Math.min(ids.length - 1, Math.floor(ids.length * Math.random() ** 2))];
@@ -99,8 +99,8 @@ export function botLoadout(random: () => number = Math.random): ZoneSeatLoadout 
   while (helplines.length < count) helplines.push(pool.splice(randomInt(0, pool.length), 1)[0]);
   return {
     helplines,
-    celebration: random() < 0.5 ? ZONE_MATCH_FREE_DEFAULTS.celebration : cheapish(CELEBRATIONS),
-    tifo: random() < 0.5 ? ZONE_MATCH_FREE_DEFAULTS.tifo : cheapish(TIFOS),
+    celebration: random() < 0.5 ? ZONE_MATCH_FREE_DEFAULTS.celebration : cheapish(BOT_CELEBRATIONS),
+    tifo: random() < 0.5 ? ZONE_MATCH_FREE_DEFAULTS.tifo : cheapish(BOT_TIFOS),
   };
 }
 

@@ -372,6 +372,28 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
       expect(await portraitBalls([me])).toEqual(new Map());
     });
 
+    it('puts the bought ball, celebration and tifo a player equips and owns on a 3D set; bots a fixed set', async () => {
+      const { stageItems, botStageItems } = await import('../../src/modules/badges/badges.flair.js');
+      const me = await user();
+      const free = await user();
+      const [bot] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO users (id, nickname, is_ai, ai_kind) VALUES (${randomUUID()}, ${`zi-bot-${randomUUID().slice(0, 8)}`}, true, 'persistent') RETURNING id`;
+      await grant(me, 'zm_ball_leather');
+      await grant(me, 'zm_cel_zen');
+      await grant(me, 'zm_tifo_inferno');
+      await zoneItemsService.setLoadout(me, { ball: 'leather', celebration: 'zen', tifo: 'inferno' });
+      await zoneItemsService.setLoadout(free, { celebration: 'classic' });
+      const bots = botStageItems(bot.id);
+      expect(await stageItems([me, free, bot.id, 'guest'])).toEqual(new Map([
+        [me, { ball: 'leather', celebration: 'zen', tifo: 'inferno' }],
+        ...(Object.keys(bots).length ? [[bot.id, bots] as const] : []),
+      ]));
+      await db.sql`DELETE FROM user_inventory WHERE user_id = ${me} AND product_id = ${await productId('zm_cel_zen')}`;
+      expect((await stageItems([me])).get(me)).toEqual({ ball: 'leather', tifo: 'inferno' });
+      config.SEASON3_ITEMS_ENABLED = false;
+      expect(await stageItems([me])).toEqual(new Map());
+    });
+
     it('equips owned items and free defaults only; untouched slots keep their item', async () => {
       const me = await user();
       await grant(me, 'zm_ball_leather');

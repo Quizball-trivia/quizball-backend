@@ -34,7 +34,10 @@ const TD_SCHEMA = `
     stat_sniper_completed int, football_logic_attempts int, football_logic_completed int, put_in_order_attempts int,
     put_in_order_completed int, career_path_attempts int, career_path_completed int, practice_runs int)
   LANGUAGE sql AS $$
-    SELECT g::date, coalesce(d.n, 0), 0, coalesce(d.n, 0), 0, 0, 0, 0, 0, 0, 0, coalesce(d.n, 0)
+    -- A day with a detail gets n, n+1, … n+10 (each column its own value, so a swapped column shows); others 0.
+    SELECT g::date, coalesce(d.n, 0), coalesce(d.n + 1, 0), coalesce(d.n + 2, 0), coalesce(d.n + 3, 0), coalesce(d.n + 4, 0),
+           coalesce(d.n + 5, 0), coalesce(d.n + 6, 0), coalesce(d.n + 7, 0), coalesce(d.n + 8, 0), coalesce(d.n + 9, 0),
+           coalesce(d.n + 10, 0)
     FROM generate_series(p_from::timestamp, p_to::timestamp, interval '1 day') g
     LEFT JOIN td.detail d ON d.day = g::date ORDER BY 1
   $$;
@@ -152,8 +155,18 @@ describe.skipIf(!url)('Table Derby stats sync (real Postgres)', () => {
     await td`INSERT INTO detail VALUES (${TODAY}, 7)`;
     const snapshot = await syncTableDerbyStats(td, NOW);
     expect(snapshot.detail).toEqual({ written: SYNC_DAYS });
-    expect(await detailOf(TODAY)).toMatchObject({ matches_created: 7, practice_runs: 7 });
-    expect(await detailOf(FIRST)).toMatchObject({ matches_created: 0, practice_runs: 0 });
+    const all = (day: string) => db.sql`
+      SELECT matches_created, matches_voided, stat_sniper_attempts, stat_sniper_completed, football_logic_attempts,
+             football_logic_completed, put_in_order_attempts, put_in_order_completed, career_path_attempts,
+             career_path_completed, practice_runs
+      FROM partner_daily_stats WHERE day = ${day}`.then((r) => r[0]);
+    // Every column lands in its own place.
+    expect(await all(TODAY)).toEqual({
+      matches_created: 7, matches_voided: 8, stat_sniper_attempts: 9, stat_sniper_completed: 10, football_logic_attempts: 11,
+      football_logic_completed: 12, put_in_order_attempts: 13, put_in_order_completed: 14, career_path_attempts: 15,
+      career_path_completed: 16, practice_runs: 17,
+    });
+    expect(Object.values((await all(FIRST))!)).toEqual(Array(11).fill(0));
   });
 
   it('stores the counts even when the detail cannot be read, and keeps the last detail', async () => {

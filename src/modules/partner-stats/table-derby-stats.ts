@@ -546,13 +546,15 @@ export function startTableDerbyStatsSync(): void {
     logFailure(error);
     return;
   }
+  // The ticks count from the first run, not from the start: counted from the start, the first tick after the startup
+  // run could come under FRESH_MS after it and skip, leaving today up to two intervals old.
   startupTimer = setTimeout(() => {
     startupTimer = null;
     tick();
+    intervalTimer = setInterval(tick, INTERVAL_MS);
+    intervalTimer.unref?.();
   }, STARTUP_MIN_DELAY_MS + Math.floor(Math.random() * STARTUP_JITTER_MS));
   startupTimer.unref?.();
-  intervalTimer = setInterval(tick, INTERVAL_MS);
-  intervalTimer.unref?.();
 }
 
 export async function stopTableDerbyStatsSync(): Promise<void> {

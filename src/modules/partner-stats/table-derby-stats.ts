@@ -7,9 +7,10 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { TABLE_DERBY, addDays, tbilisiDay } from './partner-days.js';
 
 /**
- * Table Derby's players counted into Quizball's totals: every 30 minutes one
- * replica asks Table Derby's database, as its td_stats_reader role, for the
- * counts of the last SYNC_DAYS Tbilisi days and stores them in
+ * Table Derby's players counted into Quizball's totals and shown in HQ →
+ * Partners: every 5 minutes one replica asks Table Derby's database, as its
+ * td_stats_reader role, for the counts of yesterday and today (RECENT_DAYS),
+ * and every 30 minutes for the last SYNC_DAYS Tbilisi days, and stores them in
  * partner_daily_stats. The reader may only call td_partner_daily_stats(),
  * which returns integers per day: no player row or id ever reaches Quizball.
  * Re-reading the whole window each run fills days missed during an outage and
@@ -17,11 +18,16 @@ import { TABLE_DERBY, addDays, tbilisiDay } from './partner-days.js';
  * so the last numbers stay.
  */
 
-/** Days re-read each run, today included (Table Derby answers at most 41). */
+/** Days re-read by a full run, today included (Table Derby answers at most 41). */
 export const SYNC_DAYS = 35;
-const INTERVAL_MS = 30 * 60_000;
+/** Days re-read by the runs in between: yesterday too, which still changes after midnight (a daily finished late). */
+export const RECENT_DAYS = 2;
+const INTERVAL_MS = 5 * 60_000;
 /** A replica that finds today's row younger than this skips (every replica ticks; one sync per interval is enough). */
-const FRESH_MS = 25 * 60_000;
+const FRESH_MS = 4 * 60_000;
+/** A run is full when the oldest day of the window was last written longer ago than this (owner 2026-12-18: HQ figures
+ *  at most ~5 minutes old, the whole window every 30). */
+const FULL_FRESH_MS = 25 * 60_000;
 const STARTUP_MIN_DELAY_MS = 60_000;
 const STARTUP_JITTER_MS = 60_000;
 const LOCK_KEY = 'lock:partner_stats:table_derby';
@@ -251,16 +257,126 @@ export async function upsertPartnerDays(
   return written.length;
 }
 
-/** Read the last SYNC_DAYS days from Table Derby and store them. Throws (writing nothing) when Table Derby can't answer. */
+/** The rest of Table Derby's dashboard per day (td_partner_daily_stats_detail, Table Derby migration 0052). */
+export const DETAIL_KEYS = [
+  'matches_created',
+  'matches_voided',
+  'stat_sniper_attempts',
+  'stat_sniper_completed',
+  'football_logic_attempts',
+  'football_logic_completed',
+  'put_in_order_attempts',
+  'put_in_order_completed',
+  'career_path_attempts',
+  'career_path_completed',
+  'practice_runs',
+] as const;
+
+export type PartnerDayDetail = { day: string } & Record<(typeof DETAIL_KEYS)[number], number>;
+
+export interface TableDerbyDetailSnapshot {
+  rows: PartnerDayDetail[];
+  sourceAt: Date;
+}
+
+/** Each day's detail from `from` to `to`, checked like the counts: every day once, integers only. */
+export async function readTableDerbyDetail(td: TableDerbySql, from: string, to: string): Promise<TableDerbyDetailSnapshot> {
+  const result = await td.begin('read only', async (transaction) => {
+    const tx = transaction as unknown as TableDerbySql;
+    await tx.unsafe(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`);
+    const rows = await tx<(PartnerDayDetail & { source_at: Date })[]>`
+      SELECT to_char(s.day, 'YYYY-MM-DD') AS day, ${tx(DETAIL_KEYS as unknown as string[])},
+             statement_timestamp() AS source_at
+      FROM td_partner_daily_stats_detail(${from}::date, ${to}::date) AS s
+      ORDER BY s.day`;
+    const sourceAt = rows[0]?.source_at;
+    if (!sourceAt) throw new TableDerbyStatsError('read', 'missing_days');
+    return { rows: [...rows].map(({ source_at: _at, ...r }) => ({ ...r })), sourceAt };
+  });
+  let expected = from;
+  for (const r of result.rows) {
+    if (r.day !== expected) throw new TableDerbyStatsError('read', 'unexpected_day');
+    for (const k of DETAIL_KEYS) {
+      if (!Number.isInteger(r[k]) || r[k] < 0) throw new TableDerbyStatsError('read', 'not_a_count');
+    }
+    expected = addDays(expected, 1);
+  }
+  if (expected !== addDays(to, 1)) throw new TableDerbyStatsError('read', 'missing_days');
+  return result;
+}
+
+/**
+ * Attaches each day's detail to its row (written just before by the counts),
+ * all days in one statement; a detail counted earlier than the stored one is
+ * kept out.
+ */
+export async function upsertPartnerDetail(
+  partner: string,
+  snapshot: TableDerbyDetailSnapshot,
+  signal?: AbortSignal,
+): Promise<number> {
+  const { rows, sourceAt } = snapshot;
+  const days = rows.map((r) => r.day);
+  const column = (k: (typeof DETAIL_KEYS)[number]) => rows.map((r) => r[k]);
+  const written = await bounded((sql) => sql<{ day: string }[]>`
+    UPDATE partner_daily_stats s SET
+      matches_created = d.matches_created, matches_voided = d.matches_voided,
+      stat_sniper_attempts = d.stat_sniper_attempts, stat_sniper_completed = d.stat_sniper_completed,
+      football_logic_attempts = d.football_logic_attempts, football_logic_completed = d.football_logic_completed,
+      put_in_order_attempts = d.put_in_order_attempts, put_in_order_completed = d.put_in_order_completed,
+      career_path_attempts = d.career_path_attempts, career_path_completed = d.career_path_completed,
+      practice_runs = d.practice_runs,
+      detail_source_at = ${sourceAt}::timestamptz, detail_updated_at = now()
+    FROM unnest(
+      ${sql.array(days)}::date[],
+      ${sql.array(column('matches_created'))}::int[], ${sql.array(column('matches_voided'))}::int[],
+      ${sql.array(column('stat_sniper_attempts'))}::int[], ${sql.array(column('stat_sniper_completed'))}::int[],
+      ${sql.array(column('football_logic_attempts'))}::int[], ${sql.array(column('football_logic_completed'))}::int[],
+      ${sql.array(column('put_in_order_attempts'))}::int[], ${sql.array(column('put_in_order_completed'))}::int[],
+      ${sql.array(column('career_path_attempts'))}::int[], ${sql.array(column('career_path_completed'))}::int[],
+      ${sql.array(column('practice_runs'))}::int[]
+    ) AS d(day, matches_created, matches_voided, stat_sniper_attempts, stat_sniper_completed,
+           football_logic_attempts, football_logic_completed, put_in_order_attempts, put_in_order_completed,
+           career_path_attempts, career_path_completed, practice_runs)
+    WHERE s.partner = ${partner} AND s.day = d.day
+      AND (s.detail_source_at IS NULL OR s.detail_source_at < ${sourceAt}::timestamptz)
+    RETURNING to_char(s.day, 'YYYY-MM-DD') AS day
+  `, signal);
+  return written.length;
+}
+
+/** Read the last `days` days (SYNC_DAYS by default) from Table Derby and store them. Throws (writing nothing) when Table Derby can't answer. */
 export async function syncTableDerbyStats(
   td: TableDerbySql,
   now = new Date(),
   signal?: AbortSignal,
-): Promise<TableDerbySnapshot> {
+  days = SYNC_DAYS,
+): Promise<TableDerbySnapshot & { detail: DetailOutcome }> {
   const today = tbilisiDay(now);
-  const snapshot = await stage('read', () => readTableDerbyDays(td, addDays(today, -(SYNC_DAYS - 1)), today));
+  const first = addDays(today, -(days - 1));
+  const snapshot = await stage('read', () => readTableDerbyDays(td, first, today));
   await stage('write', () => upsertPartnerDays(TABLE_DERBY, snapshot, signal));
-  return snapshot;
+  return { ...snapshot, detail: await syncTableDerbyDetail(td, first, today, signal) };
+}
+
+export type DetailOutcome = { written: number } | { failed: SyncStage; code: string };
+
+/**
+ * The detail of the same days, after the counts and apart from them: when it
+ * fails (Table Derby without migration 0052 yet, a timeout) the counts are
+ * already stored and the stored detail stays, marked by its own time.
+ */
+async function syncTableDerbyDetail(td: TableDerbySql, first: string, today: string, signal?: AbortSignal): Promise<DetailOutcome> {
+  try {
+    if (signal?.aborted) throw new TableDerbyStatsError('deadline', 'timeout');
+    const detail = await stage('read', () => readTableDerbyDetail(td, first, today));
+    return { written: await stage('write', () => upsertPartnerDetail(TABLE_DERBY, detail, signal)) };
+  } catch (error) {
+    const failed = error instanceof TableDerbyStatsError ? error.stage : 'read';
+    const code = safeCode(error);
+    logger.warn({ partner: TABLE_DERBY, operation: failed, code }, 'Table Derby detail sync failed; the counts were stored');
+    return { failed, code };
+  }
 }
 
 /** Table Derby answers at most this many days per call. */
@@ -299,11 +415,28 @@ export function configuredTableDerbyClient(): TableDerbySql {
   return createTableDerbyClient(target, config.TD_STATS_DATABASE_CA);
 }
 
-async function todayIsFresh(now: Date, signal?: AbortSignal): Promise<boolean> {
-  const [row] = await bounded((sql) => sql<{ fresh: boolean }[]>`
-    SELECT COALESCE(max(updated_at) > now() - make_interval(secs => ${FRESH_MS / 1_000}), false) AS fresh
-    FROM partner_daily_stats WHERE partner = ${TABLE_DERBY} AND day = ${tbilisiDay(now)}::date`, signal);
-  return Boolean(row?.fresh);
+/** Set for FULL_FRESH_MS when a full run starts: a full run that fails (a timeout on the whole window) is not tried
+ *  again on every tick, and the runs in between keep today fresh. */
+const FULL_ATTEMPT_KEY = 'partner_stats:table_derby:full_attempt';
+
+/** What this run reads: nothing when today was written moments ago; the whole window when its oldest day's counts or
+ *  detail were not written in the last FULL_FRESH_MS and no full run started in that time; else yesterday and today. */
+export async function runScope(now: Date, signal?: AbortSignal): Promise<'skip' | 'recent' | 'full'> {
+  const today = tbilisiDay(now);
+  const oldest = addDays(today, -(SYNC_DAYS - 1));
+  const [row] = await bounded((sql) => sql<{ fresh: boolean; full_fresh: boolean }[]>`
+    SELECT COALESCE(bool_or(day = ${today}::date AND updated_at > now() - make_interval(secs => ${FRESH_MS / 1_000})), false) AS fresh,
+           COALESCE(bool_or(day = ${oldest}::date
+                            AND updated_at > now() - make_interval(secs => ${FULL_FRESH_MS / 1_000})
+                            AND detail_updated_at > now() - make_interval(secs => ${FULL_FRESH_MS / 1_000})), false) AS full_fresh
+    FROM partner_daily_stats
+    WHERE partner = ${TABLE_DERBY} AND day IN (${today}::date, ${oldest}::date)`, signal);
+  if (row?.fresh) return 'skip';
+  if (row?.full_fresh) return 'recent';
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return 'full';
+  const claimed = await redis.set(FULL_ATTEMPT_KEY, '1', { NX: true, PX: FULL_FRESH_MS });
+  return claimed === 'OK' ? 'full' : 'recent';
 }
 
 const allowLocalTarget = () => config.NODE_ENV === 'local';
@@ -349,14 +482,15 @@ export async function runTableDerbyStatsSync(
   const abort = new AbortController();
   let td: TableDerbySql | null = null;
   const work = (async (): Promise<'done' | 'skipped'> => {
-    if (await stage('freshness', () => todayIsFresh(now, abort.signal))) return 'skipped';
+    const scope = await stage('freshness', () => runScope(now, abort.signal));
+    if (scope === 'skip') return 'skipped';
     if (abort.signal.aborted) throw new TableDerbyStatsError('deadline', 'timeout');
     td = await stage('config', async () =>
       options.createClient ? options.createClient() : createTableDerbyClient(target, config.TD_STATS_DATABASE_CA));
     try {
-      const snapshot = await syncTableDerbyStats(td, now, abort.signal);
+      const snapshot = await syncTableDerbyStats(td, now, abort.signal, scope === 'full' ? SYNC_DAYS : RECENT_DAYS);
       const today = snapshot.rows[snapshot.rows.length - 1];
-      logger.info({ partner: TABLE_DERBY, days: snapshot.rows.length, today }, 'Partner daily stats synced');
+      logger.info({ partner: TABLE_DERBY, scope, days: snapshot.rows.length, today, detail: snapshot.detail }, 'Partner daily stats synced');
       return 'done';
     } finally {
       await (td as TableDerbySql).end({ timeout: 5 }).catch(() => undefined);
@@ -412,13 +546,15 @@ export function startTableDerbyStatsSync(): void {
     logFailure(error);
     return;
   }
+  // The ticks count from the first run, not from the start: counted from the start, the first tick after the startup
+  // run could come under FRESH_MS after it and skip, leaving today up to two intervals old.
   startupTimer = setTimeout(() => {
     startupTimer = null;
     tick();
+    intervalTimer = setInterval(tick, INTERVAL_MS);
+    intervalTimer.unref?.();
   }, STARTUP_MIN_DELAY_MS + Math.floor(Math.random() * STARTUP_JITTER_MS));
   startupTimer.unref?.();
-  intervalTimer = setInterval(tick, INTERVAL_MS);
-  intervalTimer.unref?.();
 }
 
 export async function stopTableDerbyStatsSync(): Promise<void> {

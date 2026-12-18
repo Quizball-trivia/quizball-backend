@@ -14,7 +14,7 @@ vi.mock('../../src/core/config.js', async (original) => {
   const actual = await original<typeof import('../../src/core/config.js')>();
   return { config: { ...actual.config, NODE_ENV: 'local', TD_STATS_DATABASE_URL: 'postgres://td_stats_reader:x@127.0.0.1:1/td' } };
 });
-vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => ({ isOpen: true }) }));
+vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => ({ isOpen: true, set: async () => 'OK' }) }));
 vi.mock('../../src/realtime/locks.js', () => ({
   acquireLock: async () => ({ acquired: true, token: 't' }),
   releaseLock: h.releaseLock,
@@ -37,6 +37,8 @@ describe.skipIf(!url)('Table Derby stats sync deadline (real Postgres)', () => {
       DO $$ BEGIN CREATE ROLE anon; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
       DO $$ BEGIN CREATE ROLE authenticated; EXCEPTION WHEN duplicate_object THEN NULL; END $$;`);
     await h.sql.unsafe(readFileSync(new URL('../../supabase/migrations/20261127060000_partner_daily_stats.sql', import.meta.url), 'utf8'));
+    await h.sql.begin((tx) =>
+      tx.unsafe(readFileSync(new URL('../../supabase/migrations/20261218100000_partner_daily_stats_detail.sql', import.meta.url), 'utf8')));
     await h.sql.unsafe(`CREATE SCHEMA td;
       CREATE FUNCTION td.td_partner_daily_stats(p_from date, p_to date)
       RETURNS TABLE (day date, total_users int, new_users int, active_users int, active_7d int, active_30d int, matches int)

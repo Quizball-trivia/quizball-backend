@@ -14,6 +14,7 @@ const repo = vi.hoisted(() => ({
 vi.mock('../../src/modules/auction/v2/auction2-content.repo.js', () => ({ auction2ContentRepo: repo }));
 vi.mock('../../src/modules/auction/auction-content.service.js', () => ({ displayLeagueName: (name: string) => name }));
 
+import { config } from '../../src/core/config.js';
 import { auction2ContentService } from '../../src/modules/auction/v2/auction2-content.service.js';
 
 function pack(slug: string, audience: Partial<Pick<Auction2Pack, 'audienceCountries' | 'audienceLanguages'>> = {}): Auction2Pack {
@@ -69,6 +70,17 @@ describe('auction 2.0: which pack a table draws', () => {
     repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('georgians', { audienceCountries: ['GE'] })]);
     expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars']));
     expect(await draws([{ country: 'GE', language: 'en' }])).toEqual(new Set(['all-stars', 'georgians']));
+  });
+
+  it('paid packs are in the ranked draw: only friendly rooms are gated', async () => {
+    const previous = { AUCTION_PACKS_PAID: config.AUCTION_PACKS_PAID, REAL_MONEY_ENABLED: config.REAL_MONEY_ENABLED, AUCTION_FREE_PACKS: config.AUCTION_FREE_PACKS };
+    Object.assign(config, { AUCTION_PACKS_PAID: true, REAL_MONEY_ENABLED: true, AUCTION_FREE_PACKS: ['all-stars'] });
+    try {
+      repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('la-liga')]);
+      expect(await draws([{ country: 'ES', language: 'es' }])).toEqual(new Set(['all-stars', 'premier-league', 'la-liga']));
+    } finally {
+      Object.assign(config, previous);
+    }
   });
 
   it('a profile that cannot be read counts as unknown instead of failing the match', async () => {

@@ -8,7 +8,7 @@ import { auctionPackMetadataSchema } from '../../store/real-money.js';
  * Who may play which Auction 2.0 pack (owner 2026-12-16). With the switch off every pack is free, as before. With it
  * on, only AUCTION_FREE_PACKS are free; any other pack is hosted only by a member holding it (an unrevoked row in
  * auction_pack_entitlements), and is sold only while an active `auction_pack` product names it. Fails closed: a pack no
- * product sells is locked, not free.
+ * product sells is locked, not free. This gates friendly rooms only: ranked, the queue and practice deal any pack.
  */
 
 type PacksChangedListener = (userId: string) => void;

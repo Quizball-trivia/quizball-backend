@@ -198,6 +198,37 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     expect(editions).toMatchObject({ ka: false, tr: false });
   });
 
+  it('shares a sitemap burst across languages while checking each edition separately', async () => {
+    const complete = { ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' };
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(complete)]);
+    const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
+    load.mockResolvedValue([{ ...untranslated('tr'), page_slug: 'northwick-rovers' }]);
+    const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      campaignQuizzesService.listPublished(i % 2 ? 'ka' : 'tr')));
+    expect(results.map(rows => rows.length)).toEqual([0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(campaignQuizzesRepo.listPublishedPages).toHaveBeenCalledTimes(1);
+    expect(campaignQuizzesRepo.listPublishedSlugs).toHaveBeenCalledTimes(1);
+
+    load.mockResolvedValue([{ ...question, page_slug: 'northwick-rovers' }]);
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the question scan if the requested locale has no publishable page', async () => {
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow({ ...editionCopy('tr'), tr_seo_title: null })]);
+    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
+    expect(campaignQuizzesRepo.listPublishedPageQuestions).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed shared catalog read on the next request', async () => {
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(editionCopy('tr'))]);
+    const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
+    load.mockRejectedValueOnce(new Error('temporary failure'));
+    await expect(campaignQuizzesService.listPublished('tr')).rejects.toThrow('temporary failure');
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+  });
+
   it('lists a page in the ka and tr catalogs only when its edition is complete', async () => {
     const complete = { ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' };
     vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(complete)]);

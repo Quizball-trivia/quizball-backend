@@ -133,7 +133,15 @@ export function toPublicQuestion(
   rows: CampaignQuizQuestionRow[],
   locale: CampaignLocale = 'en',
 ): CampaignQuizQuestionResponse {
-  const payload = parseCampaignQuestion(row);
+  return buildPublicQuestion(row, rows, locale, parseCampaignQuestion(row));
+}
+
+function buildPublicQuestion(
+  row: CampaignQuizQuestionRow,
+  rows: CampaignQuizQuestionRow[],
+  locale: CampaignLocale,
+  payload: CampaignPayload,
+): CampaignQuizQuestionResponse {
   const prompt = localizedText(row.prompt, locale);
   if (!prompt) throw new BadRequestError(`Campaign quiz question has no ${locale} prompt`);
 
@@ -181,6 +189,8 @@ const isTextMap = (node: Record<string, unknown>): boolean =>
 /** Every translations map under a JSON value: prompts, options, clues, display answers, explanations. */
 function localizedNodes(value: unknown, out: Array<Record<string, unknown>> = []): Array<Record<string, unknown>> {
   if (typeof value === 'string') {
+    // Plain option IDs and type names cannot contain translation maps.
+    if (!/^\s*(?:\{|\[|")/.test(value)) return out;
     try {
       return localizedNodes(JSON.parse(value), out);
     } catch {
@@ -235,22 +245,47 @@ export function questionLocaleProblem(
   rows: CampaignQuizQuestionRow[],
   locale: CampaignLocale,
 ): 'missing_texts' | 'bare_prompt' | 'does_not_build' | null {
+  return prepareQuestion(row, rows)?.(locale) ?? null;
+}
+
+// Parse and walk each question once per immutable result set. Never retain
+// these checks between requests: an editor may have changed a translation.
+function prepareQuestion(row: CampaignQuizQuestionRow, rows: CampaignQuizQuestionRow[]) {
+  let payload: CampaignPayload;
   try {
-    toPublicQuestion(row, rows, 'en');
+    payload = parseCampaignQuestion(row);
+    buildPublicQuestion(row, rows, 'en', payload);
   } catch (error) {
     if (error instanceof BadRequestError) return null;
     throw error;
   }
-  if (localizedNodes(row.prompt).length === 0) return 'bare_prompt';
-  if (missingLocaleSlots(row, locale) > 0) return 'missing_texts';
-  // Generated answers can collapse in translation (two English names, one translated form): the question must still build.
-  try {
-    toPublicQuestion(row, rows, locale);
-    return null;
-  } catch (error) {
-    if (error instanceof BadRequestError) return 'does_not_build';
-    throw error;
-  }
+  const prompts = localizedNodes(row.prompt);
+  const common = prompts.concat(localizedNodes(row.explanation));
+  const bareExplanation = isBareText(row.explanation);
+  let strictNodes: Record<string, unknown>[] | undefined;
+  let legacyNodes: Record<string, unknown>[] | undefined;
+  return (locale: CampaignLocale) => {
+    if (prompts.length === 0) return 'bare_prompt' as const;
+    const strict = isStrict(locale);
+    const texts = strict
+      ? (strictNodes ??= common.concat(localizedNodes(payload)))
+      : (legacyNodes ??= common.concat(localizedNodes(row.payload)));
+    if ((strict && bareExplanation) || texts.some(node => !hasLocale(node, locale))) return 'missing_texts' as const;
+    // Generated distractors may collapse in just one language.
+    try {
+      buildPublicQuestion(row, rows, locale, payload);
+      return null;
+    } catch (error) {
+      if (error instanceof BadRequestError) return 'does_not_build' as const;
+      throw error;
+    }
+  };
+}
+
+export function prepareEditionCheck(rows: CampaignQuizQuestionRow[]) {
+  const checks = rows.map(row => prepareQuestion(row, rows)).filter(check => check !== null);
+  return (locale: CampaignLocale) =>
+    (!isStrict(locale) || checks.length > 0) && checks.every(check => check(locale) === null);
 }
 
 /**
@@ -260,17 +295,7 @@ export function questionLocaleProblem(
  * locale keys) counts as English only. For ka and tr a set with nothing left to play has no edition either.
  */
 export function questionsHaveLocale(rows: CampaignQuizQuestionRow[], locale: CampaignLocale): boolean {
-  const playable = rows.some((row) => {
-    try {
-      toPublicQuestion(row, rows, 'en');
-      return true;
-    } catch (error) {
-      if (error instanceof BadRequestError) return false;
-      throw error;
-    }
-  });
-  if (isStrict(locale) && !playable) return false;
-  return rows.every((row) => questionLocaleProblem(row, rows, locale) === null);
+  return prepareEditionCheck(rows)(locale);
 }
 
 const textMap = (value: unknown): Record<string, unknown> | null => {

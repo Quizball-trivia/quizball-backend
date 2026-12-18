@@ -34,7 +34,7 @@ import {
   generatedOptions,
   localizedText,
   parseCampaignQuestion,
-  questionsHaveLocale,
+  prepareEditionCheck,
   selectRoundQuestions,
   toPublicQuestion,
 } from './campaign-quizzes.questions.js';
@@ -476,31 +476,67 @@ async function toAdminPage(page: AdminCampaignQuizListRow): Promise<AdminCampaig
   };
 }
 
+// A sitemap refresh requests every locale together. Share only outstanding reads:
+// the next refresh must see edits to publication windows, questions and slugs.
+function shareRead<T>(load: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () => pending ??= load().finally(() => { pending = undefined; });
+}
+
+const loadHub = shareRead(() => Promise.all([campaignQuizzesRepo.listPublishedPages(), slugsBySource()]));
+const loadHubQuestions = shareRead(async () => {
+  const bySlug = new Map<string, CampaignQuizQuestionRow[]>();
+  for (const row of await campaignQuizzesRepo.listPublishedPageQuestions()) {
+    const rows = bySlug.get(row.page_slug);
+    if (rows) rows.push(row);
+    else bySlug.set(row.page_slug, [row]);
+  }
+  const checks = new Map<string, ReturnType<typeof prepareEditionCheck>>();
+  return (slug: string, locale: CampaignLocale) => {
+    let check = checks.get(slug);
+    if (!check) {
+      check = prepareEditionCheck(bySlug.get(slug) ?? []);
+      checks.set(slug, check);
+    }
+    return check(locale);
+  };
+});
+
+async function publishedCatalog(locale: CampaignLocale): Promise<CampaignQuizHubPageResponse[]> {
+  const [pages, slugs] = await loadHub();
+  const editions = pages.filter(page => hasEdition(page, locale));
+  if (!editions.length) return [];
+  const questions = QUESTION_GATED_LOCALES.has(locale) ? await loadHubQuestions() : undefined;
+  const visible = [];
+  for (const [index, page] of editions.entries()) {
+    // Give live gameplay a turn between groups of CPU-heavy question checks.
+    if (questions && index && index % 3 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    if (!questions || questions(page.slug, locale)) visible.push(page);
+  }
+  return visible
+    .map((page) => ({
+      slug: page.slug,
+      category: page.page_category,
+      h1: editionText(page, locale, 'h1') ?? page.h1,
+      breadcrumb_label: editionText(page, locale, 'breadcrumb_label') ?? page.breadcrumb_label,
+      hero_image_url: publicCampaignQuizImageUrl(page.hero_image_url),
+      hero_image_alt: editionText(page, locale, 'hero_image_alt') ?? page.hero_image_alt ?? '',
+      locale_mode: page.locale_mode,
+      updated_at: page.updated_at,
+      content_modified_at: contentModifiedAt(page),
+      public_slugs: slugs.get(page.slug) ?? {},
+    }));
+}
+
+const catalogs = new Map<CampaignLocale, Promise<CampaignQuizHubPageResponse[]>>();
+
 export const campaignQuizzesService = {
   async listPublished(locale: CampaignLocale): Promise<CampaignQuizHubPageResponse[]> {
-    const [pages, slugs] = await Promise.all([campaignQuizzesRepo.listPublishedPages(), slugsBySource()]);
-    let questionsComplete = (_slug: string) => true;
-    if (QUESTION_GATED_LOCALES.has(locale)) {
-      const bySlug = new Map<string, CampaignQuizQuestionRow[]>();
-      for (const row of await campaignQuizzesRepo.listPublishedPageQuestions()) {
-        bySlug.set(row.page_slug, [...(bySlug.get(row.page_slug) ?? []), row]);
-      }
-      questionsComplete = (slug) => questionsHaveLocale(bySlug.get(slug) ?? [], locale);
-    }
-    return pages
-      .filter((page) => hasEdition(page, locale) && questionsComplete(page.slug))
-      .map((page) => ({
-        slug: page.slug,
-        category: page.page_category,
-        h1: editionText(page, locale, 'h1') ?? page.h1,
-        breadcrumb_label: editionText(page, locale, 'breadcrumb_label') ?? page.breadcrumb_label,
-        hero_image_url: publicCampaignQuizImageUrl(page.hero_image_url),
-        hero_image_alt: editionText(page, locale, 'hero_image_alt') ?? page.hero_image_alt ?? '',
-        locale_mode: page.locale_mode,
-        updated_at: page.updated_at,
-        content_modified_at: contentModifiedAt(page),
-        public_slugs: slugs.get(page.slug) ?? {},
-      }));
+    const active = catalogs.get(locale);
+    if (active) return active;
+    const request = publishedCatalog(locale).finally(() => { catalogs.delete(locale); });
+    catalogs.set(locale, request);
+    return request;
   },
 
   async listSlugs(): Promise<CampaignQuizSlugsResponse> {
@@ -552,6 +588,7 @@ export const campaignQuizzesService = {
     });
     const questions = selectRoundQuestions(availableQuestions);
 
+    const hasQuestions = prepareEditionCheck(rows);
     return {
       slug: quiz.slug,
       title: editionText(quiz, locale, 'title') ?? quiz.title,
@@ -566,7 +603,7 @@ export const campaignQuizzesService = {
       page: toPageContent(quiz, related, questions.length, locale),
       editions: Object.fromEntries(EDITION_LOCALES.map((edition) => [
         edition,
-        hasEdition(quiz, edition) && (!QUESTION_GATED_LOCALES.has(edition) || questionsHaveLocale(rows, edition)),
+        hasEdition(quiz, edition) && (!QUESTION_GATED_LOCALES.has(edition) || hasQuestions(edition)),
       ])) as Record<EditionLocale, boolean>,
       set_version: version,
       public_slugs: publicSlugs,

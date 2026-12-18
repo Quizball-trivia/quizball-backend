@@ -101,6 +101,7 @@ export function createGridDailyService(deps: GridDailyDeps) {
      * another. A name that could be several footballers is not a guess: nothing is spent.
      */
     async guess(player: Player, input: { day: string; runId: string; version: number; cellIndex: number; text: string }): Promise<GuessResponse> {
+      const started = performance.now();
       const current = await core.current(player, input.day);
       if (!current.run || !('state' in current) || current.run.id !== input.runId || current.run.version !== input.version) throw staleState();
       const state = current.state;
@@ -114,9 +115,12 @@ export function createGridDailyService(deps: GridDailyDeps) {
       const row = await deps.repo.getRun(player, input.day);
       if (!row || row.id !== input.runId || row.state_version !== input.version) throw staleState();
       const runState = row.state;
+      const read = performance.now();
       const offered = runState.jv === undefined && deps.pinJudgeVersion ? await deps.pinJudgeVersion({ boardId, runId: input.runId }) : null;
       const judgeVersionId = rules.judgeVersionFor(runState, offered);
+      const pinnedAt = performance.now();
       const verdict = await deps.judge({ boardId, cellIndex: input.cellIndex, text: input.text, usedPlayerIds, judgeVersionId });
+      const judged = performance.now();
       if (verdict.outcome === 'ambiguous') {
         noteGap(boardId, input.cellIndex, input.text, usedPlayerIds, judgeVersionId);
         return { ...(await withBoard(current)), outcome: 'ambiguous' };
@@ -128,7 +132,15 @@ export function createGridDailyService(deps: GridDailyDeps) {
         return { state: verdict.outcome === 'correct' ? rules.fill(pinned, input.cellIndex, verdict.player, now) : rules.miss(pinned, input.cellIndex, now) };
       });
       if (verdict.outcome === 'wrong') noteGap(boardId, input.cellIndex, input.text, usedPlayerIds, judgeVersionId);
-      return { ...(await withBoard(response)), outcome: verdict.outcome };
+      const saved = performance.now();
+      const result = await withBoard(response);
+      const end = performance.now();
+      if (end - started >= 400) logger.info({
+        first: runState.jv === undefined, readMs: Math.round(read - started),
+        pinMs: Math.round(pinnedAt - read), judgeMs: Math.round(judged - pinnedAt),
+        saveMs: Math.round(saved - judged), boardMs: Math.round(end - saved),
+      }, 'Slow Grid daily guess');
+      return { ...result, outcome: verdict.outcome };
     },
 
     /**

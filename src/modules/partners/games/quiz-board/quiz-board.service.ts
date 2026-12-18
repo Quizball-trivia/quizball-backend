@@ -450,13 +450,18 @@ async function bindStart(
  *  null (the caller reserves a new play in the same transaction). */
 async function decideStart(tx: ReturnType<typeof asSql>, partner: PartnerPrincipal, startId: string): Promise<string | null> {
   await lockStarts(tx, partner);
-  const bound = await boundPlay(tx, partner, startId);
-  if (bound) return bound;
-  const [open] = await tx<{ play_id: string }[]>`
-    SELECT play_id FROM partner_quiz_boards WHERE partner_player_id = ${partner.playerId} AND phase <> 'finished'`;
-  if (!open) return null;
-  await bindStart(tx, partner, startId, open.play_id);
-  return open.play_id;
+  // Read both candidates after taking the start lock. A retry of a
+  // finished board must win over a newer open board.
+  const [candidate] = await tx<{ bound: string | null; open_play: string | null }[]>`
+    SELECT
+      (SELECT play_id FROM partner_quiz_board_starts
+       WHERE partner_player_id = ${partner.playerId} AND start_id = ${startId}) AS bound,
+      (SELECT play_id FROM partner_quiz_boards
+       WHERE partner_player_id = ${partner.playerId} AND phase <> 'finished' LIMIT 1) AS open_play`;
+  if (candidate.bound) return candidate.bound;
+  if (!candidate.open_play) return null;
+  await bindStart(tx, partner, startId, candidate.open_play);
+  return candidate.open_play;
 }
 
 function decideStartAlone(partner: PartnerPrincipal, startId: string): Promise<string | null> {

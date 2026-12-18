@@ -352,11 +352,13 @@ function servedEntriesOf<T extends { row: { id: string }; payload: unknown }>(
  * Deterministic daily pick: every player gets the same questions on the same day
  * (a leaderboard needs identical papers) and restarting cannot reroll them.
  */
-function pickDaySeeded<T>(rows: T[], count: number, day: string, idOf: (row: T) => string, difficultyOf: (row: T) => string, quota: Record<string, number>): T[] {
-  const ordered = rows
-    .map((row) => ({ row, key: createHash('sha1').update(`${day}:${idOf(row)}`).digest('hex') }))
-    .sort((a, b) => (a.key < b.key ? -1 : 1))
-    .map((x) => x.row);
+async function pickDaySeeded<T>(rows: T[], count: number, day: string, idOf: (row: T) => string, difficultyOf: (row: T) => string, quota: Record<string, number>): Promise<T[]> {
+  const keyed = [];
+  for (const [index, row] of rows.entries()) {
+    if (index && index % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    keyed.push({ row, key: createHash('sha1').update(`${day}:${idOf(row)}`).digest('hex') });
+  }
+  const ordered = keyed.sort((a, b) => (a.key < b.key ? -1 : 1)).map(x => x.row);
   const picked: T[] = [];
   for (const [difficulty, wanted] of Object.entries(quota)) {
     for (const row of ordered) {
@@ -1339,7 +1341,11 @@ export const dailyChallengesService = {
       }
     }
 
-    const recentlyServed = options.guest ? { ids: new Set<string>(), answerKeys: new Set<string>() } : await loadRecentlyServed(userId);
+    // Seeded sets never consult player history. For the remaining games the
+    // history read can overlap loading settings and the first questions.
+    const history = options.guest || challengeType === 'statSniper' || challengeType === 'fifaCards' || challengeType === 'cardDetective'
+      ? Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>() })
+      : loadRecentlyServed(userId);
     const markQuestionsServed = options.guest
       ? async () => undefined
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
@@ -1363,6 +1369,7 @@ export const dailyChallengesService = {
         'mcq_single',
         { limit: settings.questionCount * 8, excludeImagePayloads: true }
       );
+      const recentlyServed = await history;
       const validQuestions = validRows.filter(
         ({ row, payload }) =>
           getOptionalQuestionPrompt(row, locale) !== null &&
@@ -1415,12 +1422,12 @@ export const dailyChallengesService = {
         'true_false',
         { limit: settings.questionCount * 5 }
       );
-      const availabilityDetails = await getContentAvailabilityDetails(
-        settings.categoryIds,
-        'true_false',
-        validRows
+      // Only a shortage needs the cross-category counts and full bank scan.
+      const trueFalsePool = validRows.length >= settings.questionCount ? validRows : ensureEnough(
+        validRows, settings.questionCount, challengeType,
+        await getContentAvailabilityDetails(settings.categoryIds, 'true_false', validRows),
       );
-      const trueFalsePool = ensureEnough(validRows, settings.questionCount, challengeType, availabilityDetails);
+      const recentlyServed = await history;
       // Never an all-true (or all-false) set: always pressing one side must not clear the round.
       const answerOf = ({ payload }: (typeof trueFalsePool)[number]) => payload.options[0].is_correct;
       const minEach = minimumPerAnswer(settings.questionCount);
@@ -1478,6 +1485,7 @@ export const dailyChallengesService = {
       };
     }
 
+    const recentlyServed = await history;
     if (challengeType === 'countdown') {
       const settings = countdownSettingsSchema.parse(config.settings);
       const personalBestPromise = options.guest ? Promise.resolve(undefined) : loadPersonalBest(userId, challengeType, day);
@@ -1859,17 +1867,28 @@ export const dailyChallengesService = {
       const settings = statSniperSettingsSchema.parse(config.settings);
       const personalBestPromise = options.guest ? Promise.resolve(undefined) : loadPersonalBest(userId, challengeType, day);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
-      // The whole pool, day-seeded: the leaderboard compares identical papers and a restart cannot reroll.
-      const validRows = await listTypedQuestionRows(settings.categoryIds, 'stat_sniper', { limit: 5000 });
-      const selected = pickDaySeeded(
-        ensureEnough(validRows, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
-        settings.questionCount,
-        // Guests get their own paper: the members' day-seeded set must not be readable without an account.
-        options.guest ? `${getDailyChallengeDay()}:guest` : getDailyChallengeDay(),
-        ({ row }) => row.id,
-        ({ row }) => row.difficulty,
-        footballLogicDifficultyQuota(settings.questionCount),
-      );
+      // Cache only the two small papers for the existing 30s window. Both
+      // are derived from the same validated pool, with distinct seeds. Localize
+      // after selection and never share a player's personal best.
+      const key = sharedDailyContentKey('rows', 'stat_sniper', settings.categoryIds, 5000);
+      const papers = await getOrLoadJson(`${key}:papers:${day}:${settings.questionCount}`, DAILY_CONTENT_CACHE_TTL_SECONDS, async () => {
+        const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
+          'stat_sniper', settings.categoryIds, { limit: 5000 },
+        );
+        const valid = [];
+        for (const [index, row] of rows.entries()) {
+          if (index && index % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+          const payload = parsePayloadOfType(row, 'stat_sniper');
+          if (payload) valid.push({ id: row.id, difficulty: row.difficulty, payload });
+        }
+        const pool = ensureEnough(valid, settings.questionCount, challengeType, { categoryIds: settings.categoryIds });
+        const select = (seed: string) => pickDaySeeded(
+          pool, settings.questionCount, seed, item => item.id, item => item.difficulty,
+          footballLogicDifficultyQuota(settings.questionCount),
+        );
+        return { member: await select(day), guest: await select(`${day}:guest`) };
+      });
+      const selected = options.guest ? papers.guest : papers.member;
       const personalBest = await personalBestPromise;
 
       return {
@@ -1879,9 +1898,9 @@ export const dailyChallengesService = {
         questionCount: settings.questionCount,
         secondsPerQuestion: settings.secondsPerQuestion,
         ...personalBestField(personalBest),
-        questions: selected.map(({ row, payload }) => ({
-          id: row.id,
-          difficulty: row.difficulty,
+        questions: selected.map(({ id, difficulty, payload }) => ({
+          id,
+          difficulty,
           kind: payload.kind,
           prompt: getLocalizedText(payload.prompt as Json, 'Stat', locale),
           unit: getLocalizedText(payload.unit as Json, '', locale),

@@ -215,11 +215,13 @@ export async function startPlay(principal: PartnerPrincipal, gameId: PartnerDail
   const open = await getOpenPlay(principal, gameId, locale);
   if (open?.state === 'playing') return open;
   const rules = rulesFor(gameId);
-  const excluded = await publicDailyQuestionIds(gameId);
-  const recent = await sql<{ id: string }[]>`
-    SELECT DISTINCT unnest(question_ids)::text AS id FROM partner_daily_plays
-    WHERE player_id = ${principal.playerId} AND game_id = ${gameId}
-      AND created_at > clock_timestamp() - make_interval(days => ${RECENT_DAYS})`;
+  const [excluded, recent] = await Promise.all([
+    publicDailyQuestionIds(gameId),
+    sql<{ id: string }[]>`
+      SELECT DISTINCT unnest(question_ids)::text AS id FROM partner_daily_plays
+      WHERE player_id = ${principal.playerId} AND game_id = ${gameId}
+        AND created_at > clock_timestamp() - make_interval(days => ${RECENT_DAYS})`,
+  ]);
   try {
     const { result } = await startPartnerPlay(principal, gameId, `daily:${startId}`, async (t, play) => {
       const tx = asSql(t);

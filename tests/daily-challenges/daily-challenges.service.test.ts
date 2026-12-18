@@ -1129,6 +1129,47 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     getBestCompletionScoreBeforeDayMock.mockResolvedValue(null);
   });
 
+  it('skips bank diagnostics for a healthy True/False session, but keeps shortage details', async () => {
+    getConfigMock.mockResolvedValue(configFor('trueFalse', { questionCount: 2, secondsPerQuestion: 12 }));
+    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([trueFalseRow('a', true), trueFalseRow('b', false)]);
+    await dailyChallengesService.getChallengeSession('user-1', 'trueFalse');
+    expect(countPublishedQuestionsByTypeAndCategoriesMock).not.toHaveBeenCalled();
+    expect(listPublishedQuestionsByTypeAndCategoriesMock).toHaveBeenCalledTimes(1);
+    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([]);
+    await expect(dailyChallengesService.getChallengeSession('user-2', 'trueFalse')).rejects.toMatchObject({
+      details: { needed: 2, available: 0, rawPublishedAcrossAllCategories: 100, validPublishedAcrossAllCategories: 0 },
+    });
+  });
+
+  it('keeps the Stat Sniper paper stable across locales with separate guest selection and player bests', async () => {
+    getConfigMock.mockResolvedValue(configFor('statSniper', { questionCount: 5, secondsPerQuestion: 20 }));
+    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+    const rows = Array.from({ length: 300 }, (_, i) => ({
+      id: String(i), category_id: categoryId, difficulty: ['easy','medium','hard'][i % 3],
+      payload: { type: 'stat_sniper', kind: 'goals', prompt: { en: 'Goals', es: 'Goles' },
+        unit: { en: 'goals', es: 'goles' }, value: 3, min: 0, max: 10, step: 1 },
+    }));
+    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue(rows);
+    getBestCompletionScoreBeforeDayMock.mockResolvedValueOnce(83).mockResolvedValueOnce(40);
+    const session = async (id: string, locale: string, guest = false) => {
+      const result = await dailyChallengesService.getChallengeSession(id, 'statSniper', locale, { guest });
+      if (result.challengeType !== 'statSniper') throw new Error('wrong session');
+      return result;
+    };
+    const a = await session('a', 'en');
+    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([...rows].reverse());
+    const b = await session('b', 'es');
+    const guest = await session('guest', 'en', true);
+    expect(a.questions.map(q => q.id)).toEqual(b.questions.map(q => q.id));
+    expect(a.questions.map(q => q.id)).not.toEqual(guest.questions.map(q => q.id));
+    expect(b.questions[0].prompt).toBe('Goles');
+    expect(a.personalBest).toBe(83);
+    expect(b.personalBest).toBe(40);
+    expect(guest).not.toHaveProperty('personalBest');
+    expect(listRecentlyServedQuestionsMock).not.toHaveBeenCalled();
+  });
+
   it('plays money drop easy → hard with a mix of tiers, and carries the earlier best bank', async () => {
     getConfigMock.mockResolvedValue(configFor('moneyDrop', { questionCount: 6, secondsPerQuestion: 30, startingMoney: 1000 }));
     listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([

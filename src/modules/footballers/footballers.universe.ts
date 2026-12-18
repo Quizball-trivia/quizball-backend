@@ -119,7 +119,11 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   };
   // Indices rise with falling fame, so every list below is already best known first.
   const byLetter = new Map<string, string[]>();
-  const fullByLength = new Map<number, Array<[string, number]>>();
+  // A typo-eligible query has at least six characters. A single edit, including
+  // an adjacent swap, leaves either its first two or its last two intact.
+  const fullNames: string[] = [];
+  const typoBuckets = new Map<string, number[]>();
+  const bucketKeys = (key: string, length: number) => [length + ':' + key.slice(0, 2), -length + ':' + key.slice(-2)];
   for (const [i, p] of players.entries()) {
     if (i % 256 === 0 && players.length > 256) yield;
     if (indexOf.has(p.pid)) throw new Error('Duplicate footballer id in the release');
@@ -135,9 +139,14 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       if (list) list.push(p.pid);
       else byLetter.set(letter, [p.pid]);
     }
-    const bucket = fullByLength.get(key.length);
-    if (bucket) bucket.push([key, i]);
-    else fullByLength.set(key.length, [[key, i]]);
+    fullNames.push(key);
+    if (key.length >= TYPO_MIN_LENGTH - 1) {
+      for (const id of bucketKeys(key, key.length)) {
+        const bucket = typoBuckets.get(id);
+        if (bucket) bucket.push(i);
+        else typoBuckets.set(id, [i]);
+      }
+    }
   }
 
   type Member = ((pid: string) => boolean) | null;
@@ -151,7 +160,11 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     if (key.length < TYPO_MIN_LENGTH) return [];
     const found = new Set<number>();
     for (const length of [key.length - 1, key.length, key.length + 1]) {
-      for (const [candidate, player] of fullByLength.get(length) ?? []) if (isIn(member, player) && withinOneEdit(key, candidate)) found.add(player);
+      for (const id of bucketKeys(key, length)) {
+        for (const player of typoBuckets.get(id) ?? []) {
+          if (withinOneEdit(key, fullNames[player]) && isIn(member, player)) found.add(player);
+        }
+      }
     }
     return [...found].sort((a, b) => a - b).map(pidOf);
   };

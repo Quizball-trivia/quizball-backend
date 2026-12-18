@@ -638,6 +638,7 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
         expectedStateVersion: runtime.stateVersion, cellIndex: 0, text, locale: uiLocale,
       });
       expect(answer).toMatchObject({ outcome: 'correct', resolvedPlayerId: PLAYER_IDS[0] });
+      expect(answer.state.claims).toEqual((await footballGridRepo.loadState(runtime.matchId))?.claims);
       const [saved] = await db`
         SELECT i.locale AS inbox_locale, a.locale AS attempt_locale, c.submitted_locale
         FROM football_grid_attempts a

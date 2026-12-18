@@ -53,3 +53,24 @@ it('uses a replacement published by a competing creator', async () => {
   expect(m.create).not.toHaveBeenCalled();
   expect(m.join).toHaveBeenCalledOnce();
 });
+it('waits for the original auction room to close before the first player creates the rematch', async () => {
+  m.load.mockResolvedValue({ phase: 'finished', origin: 'lobby', sourceLobbyId: 'original', seats: [{ userId: 'a' }] });
+  m.room.mockResolvedValueOnce({ status: 'active' }).mockResolvedValueOnce({ status: 'closed' });
+  expect(await play('a')).toBe('FRIEND');
+  expect(m.room).toHaveBeenNthCalledWith(2, 'original');
+  expect(m.create.mock.invocationCallOrder[0]).toBeGreaterThan(m.room.mock.invocationCallOrder[1]!);
+});
+it('leaves a still-active original room intact if teardown stalls', async () => {
+  m.load.mockResolvedValue({ phase: 'finished', origin: 'lobby', sourceLobbyId: 'original', seats: [{ userId: 'a' }] });
+  m.room.mockResolvedValue({ status: 'active' });
+  expect(await play('a')).toBeNull();
+  expect(m.create).not.toHaveBeenCalled();
+});
+it('retries a contended join against the same rematch room', async () => {
+  m.get.mockResolvedValue('one');
+  m.join.mockResolvedValueOnce({ ok: false, code: 'TRANSITION_IN_PROGRESS', retryable: true });
+  expect(await play('b')).toBe('FRIEND');
+  expect(m.join).toHaveBeenCalledTimes(2);
+  expect(m.join.mock.calls[0]?.[3]).toEqual(m.join.mock.calls[1]?.[3]);
+  expect(m.create).not.toHaveBeenCalled();
+});

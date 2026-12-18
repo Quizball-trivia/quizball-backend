@@ -427,11 +427,19 @@ describe('auction 2.0 engine', () => {
     expect(state.currentLot!.highestBidderSeatId).toBe(c);
   });
 
-  it.each([1, 2, 3, 4, 5, 6, 7, 8])('always completes four 11-player squads and a tournament (seed %i)', (seed) => {
+  function playTable(seed: number, count = 4, friendly = false) {
     const ctx = context(seed);
-    const cards = pool(30);
+    const cards = pool(Math.max(30, count * 6));
     const dice = seeded(seed * 97);
-    let state = newMatch(ctx);
+    let state = friendly ? createAuction2Match({
+      matchId: 'friendly-' + count,
+      origin: 'lobby',
+      seatCount: count,
+      humans: Array.from({ length: count }, (_, i) => ({ userId: 'u' + i, displayName: 'Player ' + i })),
+      context: ctx,
+    }) : newMatch(ctx);
+    expect(state.seats).toHaveLength(count);
+    expect(state.seats.every(seat => !seat.isBot)).toBe(true);
     let steps = 0;
 
     while (state.phase !== 'tournament') {
@@ -469,8 +477,9 @@ describe('auction 2.0 engine', () => {
       expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
     }
     const tournament = state.tournament!;
-    expect(tournament.league).toHaveLength(12);
-    expect(tournament.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
+    const games = (count - 1) * (count <= 4 ? 2 : 1);
+    expect(tournament.league).toHaveLength(count * games / 2);
+    expect(tournament.table.map((row) => row.played)).toEqual(Array(count).fill(games));
     expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
       tournament.table[0].seatId,
       tournament.table[1].seatId,
@@ -478,8 +487,16 @@ describe('auction 2.0 engine', () => {
 
     const finished = finishAuction2Match(state, ctx);
     expect(finished.phase).toBe('finished');
-    expect(finished.rankings!.map((ranking) => ranking.rank)).toEqual([1, 2, 3, 4]);
+    expect(finished.rankings!.map((ranking) => ranking.rank)).toEqual(Array.from({ length: count }, (_, i) => i + 1));
     expect(finished.rankings![0].seatId).toBe(tournament.championSeatId);
+  }
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('always completes four 11-player squads and a tournament (seed %i)', (seed) => {
+    playTable(seed);
+  });
+
+  it.each([2, 3, 4, 5, 6, 7, 8, 9, 10])('plays through bidding and the final with %i friends', count => {
+    playTable(100 + count, count, true);
   });
 
   it('fills a position with an academy player when the category runs out of cards', () => {

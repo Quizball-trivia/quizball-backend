@@ -182,6 +182,15 @@ describe('duel rooms — ready and start', () => {
     lobbiesRepo.countReadyMembers.mockResolvedValue(members.filter((m) => m.is_ready).length);
   };
 
+  it('keeps all seats ready and reports a temporary start limit to the host', async () => {
+    readyRoom([member('host', false, true), member('m2', false, true)]);
+    startDuelMatchFromLobby.mockRejectedValueOnce(Object.assign(new Error('rate_limited'), { code: 'rate_limited', status: 429 }));
+    const socket = socketFor('host', false, 'L');
+    await startFriendlyMatch(io as never, socket as never);
+    expect(errorCodes(socket)).toEqual(['RATE_LIMITED']);
+    expect(lobbiesRepo.setAllReady).not.toHaveBeenCalled();
+  });
+
   it('both ready waits for the host (no draft)', async () => {
     readyRoom([member('host', false, true), member('g', true, true)]);
     lobbiesRepo.updateMemberReady.mockResolvedValue(true);

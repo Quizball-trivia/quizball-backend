@@ -941,6 +941,13 @@ export async function updateSettings(
   }
 }
 
+// Start limits are checked before a match is created. The roster and settings are still valid.
+function reportStartLimit(socket: QuizballSocket, error: unknown): boolean {
+  if (!(error instanceof Error) || !('code' in error) || error.code !== 'rate_limited') return false;
+  socket.emit('error', { code: 'RATE_LIMITED', message: 'Please wait before starting another match.' });
+  return true;
+}
+
 export async function startFriendlyMatch(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -1116,6 +1123,7 @@ export async function startFriendlyMatch(
       try {
         await startDuelMatchFromLobby(io, socket, { lobbyId, duelGame });
       } catch (error) {
+        if (reportStartLimit(socket, error)) return;
         logger.warn({ lobbyId, duelGame, error }, 'Failed to create friend duel');
         await lobbiesRepo.setAllReady(lobbyId, false);
         await emitLobbyState(io, lobbyId);
@@ -1136,6 +1144,7 @@ export async function startFriendlyMatch(
       try {
         await startRoomMatchFromLobby(io, socket, { lobbyId, roomGame, options: currentLobby.room_options ?? null });
       } catch (error) {
+        if (reportStartLimit(socket, error)) return;
         logger.warn({ lobbyId, roomGame, error }, 'Failed to create room match');
         await lobbiesRepo.setAllReady(lobbyId, false);
         await emitLobbyState(io, lobbyId);

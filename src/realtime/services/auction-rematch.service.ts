@@ -25,17 +25,29 @@ export async function auctionRematch(io: QuizballServer, socket: QuizballSocket,
 
   // A previous rematch may already have started or closed. Recheck the pointer under
   // the same lock as initial creation so late players still get a single table.
-  for (let attempt = 0; attempt <= 20; attempt++) {
+  // Reserve part of the client's 10-second acknowledgement window for the lobby join.
+  const started = Date.now();
+  for (let attempt = 0; attempt <= 50 && Date.now() - started < 5_000; attempt++) {
     let code = await waitingCode(await redis.get(key));
     if (!code) {
       const lock = await acquireLock(lockKey, 15000);
       if (!lock.acquired || !lock.token) {
-        if (attempt < 20) await delay(100);
+        if (attempt < 50) await delay(100);
         continue;
       }
       try {
         code = await waitingCode(await redis.get(key));
         if (!code) {
+          // The final state reaches clients before rewards persist and the old lobby closes.
+          // Only the creator waits here. Other players follow the published room pointer.
+          if (match.sourceLobbyId) {
+            for (let poll = 0; ; poll++) {
+              const source = await lobbiesRepo.getById(match.sourceLobbyId);
+              if (!source || source.status === 'closed') break;
+              if (poll >= 30 || Date.now() - started >= 3_000) return null;
+              await delay(100);
+            }
+          }
           const created = await createLobby(io, socket, {
             mode: 'friendly', gameMode: 'auction', isPublic: false, correlationId: randomUUID(),
           });
@@ -47,7 +59,12 @@ export async function auctionRematch(io: QuizballServer, socket: QuizballSocket,
         await releaseLock(lockKey, lock.token);
       }
     }
-    const joined = await joinByCode(io, socket, code, randomUUID());
+    const correlationId = randomUUID();
+    let joined = await joinByCode(io, socket, code, correlationId);
+    if (!joined.ok && joined.retryable && joined.code === 'TRANSITION_IN_PROGRESS' && Date.now() - started < 5_000) {
+      await delay(100);
+      joined = await joinByCode(io, socket, code, correlationId);
+    }
     return joined.ok ? joined.inviteCode : null;
   }
   return null;

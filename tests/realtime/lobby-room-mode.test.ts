@@ -129,6 +129,15 @@ describe('room games — start', () => {
     lobbiesRepo.countReadyMembers.mockResolvedValue(members.filter((m) => m.is_ready).length);
   };
 
+  it('keeps all seats ready and reports a temporary start limit to the host', async () => {
+    readyRoom([member('host', false, true), member('m2', false, true)]);
+    startRoomMatchFromLobby.mockRejectedValueOnce(Object.assign(new Error('rate_limited'), { code: 'rate_limited', status: 429 }));
+    const socket = socketFor('host', false, 'L');
+    await startFriendlyMatch(io as never, socket as never);
+    expect(errorCodes(socket)).toEqual(['RATE_LIMITED']);
+    expect(lobbiesRepo.setAllReady).not.toHaveBeenCalled();
+  });
+
   it('the host start with six ready members (guests included) dispatches to the room runtime with the stored game', async () => {
     readyRoom([member('host', false, true), ...['a', 'b', 'c', 'd', 'e'].map((id) => member(id, true, true))]);
     const socket = socketFor('host', false, 'L');

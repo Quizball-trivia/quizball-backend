@@ -42,7 +42,7 @@ describe.skipIf(!url)('Football Codenames room on real Postgres', () => {
     await db.sql.end();
   });
   beforeEach(async () => {
-    await db.sql`TRUNCATE room_commands, room_seats, room_match_content, room_matches`;
+    await db.sql`TRUNCATE user_category_stat_receipts, zone_item_spends, room_commands, room_seats, room_match_content, room_matches`;
   });
 
   const user = async () => {

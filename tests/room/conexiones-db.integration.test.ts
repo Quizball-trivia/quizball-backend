@@ -52,7 +52,7 @@ describe.skipIf(!url)('Conexiones room on real Postgres', () => {
     await db.sql.end();
   });
   beforeEach(async () => {
-    await db.sql`TRUNCATE room_commands, room_seats, room_match_content, room_matches`;
+    await db.sql`TRUNCATE user_category_stat_receipts, zone_item_spends, room_commands, room_seats, room_match_content, room_matches`;
     await db.sql`DELETE FROM lobby_members WHERE lobby_id IN (SELECT id FROM lobbies WHERE room_game = 'conexiones')`;
     await db.sql`DELETE FROM lobbies WHERE room_game = 'conexiones'`;
   });

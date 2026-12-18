@@ -21,7 +21,7 @@ export function soloZoneBotStart(roomGame: unknown, memberCount: number): boolea
 
 /**
  * Host start of a room game (game mode 'room_game'). The lobby command layer dispatches here after its generic
- * host/ready/guest checks. Throws on failure; the caller resets readiness and reports MATCH_CREATE_FAILED.
+ * host/ready/guest checks. Start limits preserve readiness. Other failures reset readiness and report MATCH_CREATE_FAILED.
  * Everything after the commit is delivery only: a lost emit is repaired by the room screen's resync and the
  * reconnect pointer.
  */

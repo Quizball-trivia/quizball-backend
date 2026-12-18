@@ -92,7 +92,7 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([question]);
     vi.mocked(campaignQuizzesRepo.getRelatedPages).mockResolvedValue([]);
     vi.mocked(campaignQuizzesRepo.getRating).mockResolvedValue({ average: null, count: 0 });
-    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue([{ ...question, page_slug: 'northwick-rovers' }]);
+    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue({ revision: 'test', rows: [{ ...question, page_slug: 'northwick-rovers' }] });
   });
 
   it('accepts ka and tr as locales and still refuses an unknown one', () => {
@@ -202,7 +202,7 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     const complete = { ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' };
     vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(complete)]);
     const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
-    load.mockResolvedValue([{ ...untranslated('tr'), page_slug: 'northwick-rovers' }]);
+    load.mockResolvedValue({ revision: 'test', rows: [{ ...untranslated('tr'), page_slug: 'northwick-rovers' }] });
     const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
       campaignQuizzesService.listPublished(i % 2 ? 'ka' : 'tr')));
     expect(results.map(rows => rows.length)).toEqual([0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
@@ -210,9 +210,27 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     expect(campaignQuizzesRepo.listPublishedPages).toHaveBeenCalledTimes(1);
     expect(campaignQuizzesRepo.listPublishedSlugs).toHaveBeenCalledTimes(1);
 
-    load.mockResolvedValue([{ ...question, page_slug: 'northwick-rovers' }]);
+    load.mockResolvedValue({ revision: 'test', rows: [{ ...question, page_slug: 'northwick-rovers' }] });
     expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates cached flags, drops removed questions and still checks page edits', async () => {
+    const pages = vi.mocked(campaignQuizzesRepo.listPublishedPages);
+    pages.mockResolvedValue([hubRow(editionCopy('tr'))]);
+    const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
+    load.mockResolvedValueOnce({ revision: 'one', rows: [{ ...question, page_slug: 'northwick-rovers' }] });
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+    load.mockResolvedValueOnce({ revision: 'one', rows: null });
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+    expect(load).toHaveBeenLastCalledWith('one');
+    pages.mockResolvedValueOnce([]);
+    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
+    load.mockResolvedValueOnce({ revision: 'two', rows: [] });
+    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
+    load.mockResolvedValueOnce({ revision: 'two', rows: null });
+    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
+    expect(load).toHaveBeenLastCalledWith('two');
   });
 
   it('skips the question scan if the requested locale has no publishable page', async () => {
@@ -235,10 +253,10 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     expect(await campaignQuizzesService.listPublished('tr')).toEqual([expect.objectContaining({ slug: 'northwick-rovers', h1: 'tr h1', breadcrumb_label: 'tr label', hero_image_alt: 'tr alt' })]);
     expect(await campaignQuizzesService.listPublished('ka')).toEqual([expect.objectContaining({ slug: 'northwick-rovers', h1: 'ka h1' })]);
 
-    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue([{ ...untranslated('tr'), page_slug: 'northwick-rovers' }]);
+    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue({ revision: 'test', rows: [{ ...untranslated('tr'), page_slug: 'northwick-rovers' }] });
     expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
 
-    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue([{ ...question, page_slug: 'northwick-rovers' }]);
+    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue({ revision: 'test', rows: [{ ...question, page_slug: 'northwick-rovers' }] });
     vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow({ ...complete, locale_mode: 'en_only' })]);
     expect(await campaignQuizzesService.listPublished('ka')).toEqual([]);
   });

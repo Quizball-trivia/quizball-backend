@@ -524,6 +524,7 @@ export const usersService = {
     identity: AuthIdentity,
     detectedCountry?: string | null,
     opts?: {
+      resolveCountry?: () => Promise<string | null>;
       onUserCreated?: (user: User) => void;
       accountCreation?: {
         clientPlatform?: import('../../core/client-platform.js').ClientPlatform;
@@ -534,14 +535,16 @@ export const usersService = {
       };
     },
   ): Promise<User> {
-    const detectedCountryCode = normalizeSupportedCountryCode(detectedCountry);
+    const countryIfMissing = async (user?: User) => user?.country
+      ? null
+      : normalizeSupportedCountryCode(detectedCountry ?? await opts?.resolveCountry?.());
     // 1. Check cache first
     const cached = await getCachedUser(identity.provider, identity.subject);
     if (cached) {
       assertUserAccountActive(cached);
 
       // Backfill missing fields for existing users
-      const backfill = await buildIdentityBackfill(cached, identity, detectedCountryCode);
+      const backfill = await buildIdentityBackfill(cached, identity, await countryIfMissing(cached));
 
       if (Object.keys(backfill).length > 0) {
         const updated = await usersRepo.update(cached.id, backfill);
@@ -569,7 +572,7 @@ export const usersService = {
       assertUserAccountActive(existingUser);
 
       // Backfill missing fields for existing users
-      const backfill = await buildIdentityBackfill(existingUser, identity, detectedCountryCode);
+      const backfill = await buildIdentityBackfill(existingUser, identity, await countryIfMissing(existingUser));
 
       if (Object.keys(backfill).length > 0) {
         const updated = await usersRepo.update(existingUser.id, backfill);
@@ -616,6 +619,7 @@ export const usersService = {
       );
     }
 
+    const detectedCountryCode = await countryIfMissing();
     const creation = await usersRepo.createWithIdentity(
       {
         email: identity.email,

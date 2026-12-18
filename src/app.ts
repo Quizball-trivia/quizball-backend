@@ -31,7 +31,7 @@ export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
 /**
  * Create and configure the Express application.
  */
-export function createApp(): Express {
+export function createApp(observe?: import("express").RequestHandler): Express {
   const app = express();
 
   // Trust exactly the ingress hop in front of the app. `true` trusts arbitrary
@@ -41,6 +41,7 @@ export function createApp(): Express {
   app.set('trust proxy', 1);
 
   // Security headers
+  if (observe) app.use(observe);
   app.use(helmet());
 
   // Railway's edge served our JSON uncompressed to gzip/br-accepting clients

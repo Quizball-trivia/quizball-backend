@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 
@@ -18,15 +19,21 @@ interface TypeaheadPayload {
   players: FootballGridTypeaheadPlayer[];
 }
 
-// One payload per release, refreshed lazily: the roster only changes when a
+// One payload per release, refreshed before expiry: the roster only changes when a
 // new content release is published, so a short in-process TTL just bounds how
 // long a freshly published release takes to reach clients.
 const CACHE_TTL_MS = 5 * 60 * 1000;
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 let cached: { payload: TypeaheadPayload; expiresAt: number } | null = null;
+
+let pending: Promise<TypeaheadPayload | null> | null = null;
 
 /** Admin renames drop this replica's roster at once; others refresh within the TTL. */
 export function resetFootballGridTypeaheadCache(): void {
+  clearTimeout(refreshTimer);
+  refreshTimer = undefined;
   cached = null;
+  pending = null;
 }
 
 // Pinned matches can use older published releases, so keep their players in
@@ -114,6 +121,35 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
   return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${rosterHash}`, players };
 }
 
+// One query per replica, even when the first players arrive during warm-up.
+// An admin rename detaches the old promise so it cannot repopulate the cache.
+export function loadGridRoster(): Promise<TypeaheadPayload | null> {
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.payload);
+  return refreshRoster();
+}
+
+function refreshRoster(): Promise<TypeaheadPayload | null> {
+  if (pending) return pending;
+  const loading = loadTypeaheadPayload().then((payload) => {
+    if (pending !== loading) return payload;
+    clearTimeout(refreshTimer);
+    cached = payload ? { payload, expiresAt: Date.now() + CACHE_TTL_MS } : null;
+    if (payload) {
+      // Leave at least 30s for the query. Jitter spreads replicas after a deploy.
+      // On failure the original expiry stands and the next cold read retries.
+      refreshTimer = setTimeout(() => {
+        void refreshRoster().catch((err: unknown) => logger.warn({ err }, 'Grid roster refresh failed'));
+      }, CACHE_TTL_MS - 30_000 - Math.random() * 15_000);
+      refreshTimer.unref();
+    }
+    return payload;
+  }).finally(() => {
+    if (pending === loading) pending = null;
+  });
+  pending = loading;
+  return loading;
+}
+
 export const footballGridTypeaheadController = {
   /**
    * The full searchable roster for the active content release: every player
@@ -123,22 +159,18 @@ export const footballGridTypeaheadController = {
    * valid for a given cell, so the list leaks nothing about the live board.
    */
   async getPlayers(req: Request, res: Response): Promise<void> {
-    const now = Date.now();
-    if (!cached || cached.expiresAt <= now) {
-      const payload = await loadTypeaheadPayload();
-      if (!payload) {
-        res.json({ releaseId: null, players: [] });
-        return;
-      }
-      cached = { payload, expiresAt: now + CACHE_TTL_MS };
+    const payload = await loadGridRoster();
+    if (!payload) {
+      res.json({ releaseId: null, players: [] });
+      return;
     }
-    const etag = `"grid-typeahead-${createHash('sha1').update(cached.payload.releaseKey).digest('hex').slice(0, 16)}"`;
+    const etag = `"grid-typeahead-${createHash('sha1').update(payload.releaseKey).digest('hex').slice(0, 16)}"`;
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
       return;
     }
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.json(cached.payload);
+    res.json(payload);
   },
 };

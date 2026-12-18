@@ -1,3 +1,5 @@
+import { monitorReplicas } from './core/replica-monitor.js';
+import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
 import { startGuestJourneyWorker, stopGuestJourneyWorker } from './modules/guest/guest-journey.worker.js';
@@ -43,7 +45,9 @@ import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
 import { warmFootballGridNamesakes } from './modules/football-grid/football-grid-namesakes.js';
 import { footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
-import { registerReadinessGate } from './core/readiness.js';
+import { loadGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
+import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
+import { registerReadinessGate, registerWarmup } from './core/readiness.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
 import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
@@ -76,7 +80,7 @@ import {
   stopRetentionEmailWorker,
 } from './modules/retention-email/retention-email.worker.js';
 
-const app = createApp();
+const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);
 
@@ -140,11 +144,16 @@ startBuscaminasReadinessCheck();
 // Same for the Pistas futboleras days.
 startPistasReadinessCheck();
 startUltimoReadinessCheck();
-startSharedPlayerDailyReadinessCheck();
-startNameChainDailyReadinessCheck();
+registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
+registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
-startTenableDailyReadinessCheck();
-startDarts501ReadinessCheck();
+registerWarmup('word-game-overlays', overlaysForStart().then(() => undefined));
+registerWarmup('grid-roster', loadGridRoster().then(
+  (roster) => logger.info({ players: roster?.players.length ?? 0 }, 'Football Grid search roster warmed'),
+  (err: unknown) => logger.warn({ err }, 'Football Grid search roster could not be loaded at boot'),
+));
+registerWarmup('tenable-daily', startTenableDailyReadinessCheck());
+registerWarmup('darts501-daily', startDarts501ReadinessCheck());
 startDraftReadinessCheck();
 startMinutoReadinessCheck();
 startFootballRaceReadinessCheck();

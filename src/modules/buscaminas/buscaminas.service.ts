@@ -1,3 +1,4 @@
+import { markGameplay } from '../../core/request-context.js';
 import { createLeaderboardCache } from '../daily/leaderboard-cache.js';
 import { randomUUID } from 'node:crypto';
 import { NotFoundError, type AppError } from '../../core/errors.js';
@@ -137,11 +138,13 @@ export function createBuscaminasService(deps: BuscaminasDeps) {
   }
 
   async function mutate(player: Player, runId: string, version: number, step: Step): Promise<RunResponse & { ok?: boolean }> {
+    markGameplay('move');
     const content = await deps.content();
     // Read before waiting on the row lock; the UPDATE itself re-checks the ranked cutoff at statement time.
     const today = rankedDay(deps.now());
     const { response, boarded } = await deps.repo.withTx(async (tx) => {
       const move = await deps.repo.lockMove(tx, runId);
+      markGameplay('locked');
       if (!move) throw new NotFoundError('Run not found');
       const { row } = move;
       if (!owns(row, player)) throw notYourRun();
@@ -156,13 +159,18 @@ export function createBuscaminasService(deps: BuscaminasDeps) {
       if (day.contentVersion !== move.dayVersion) throw otherContent();
       const out = step(row.state, day);
       // The board holds the daily run's result from the moment it ends; the extended rounds never change it.
+      markGameplay('computed');
       const completion = rules.boardResult(out.state, row.day);
+      markGameplay('saving');
       const saved = await deps.repo.saveState(tx, row.id, {
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion, closesAt: dayEndsAt(row.day),
       });
+      markGameplay('saved');
       if (!saved) throw await rejectedWrite(tx, row.day, row.content_version);
+      markGameplay('returning');
       return { response: { ...(await respond(saved, day, tx)), ...out.extra }, boarded: saved.ranked && saved.done && !row.done };
     });
+    markGameplay('committed');
     // Only the move that ends the daily run changes the board; extended rounds never do.
     if (boarded) leaderboards.delete(response.state.day);
     return response;

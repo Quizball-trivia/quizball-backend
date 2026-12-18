@@ -1,3 +1,4 @@
+import { markGameplay } from '../core/request-context.js';
 import postgres from 'postgres';
 import { config } from '../core/config.js';
 import { logger } from '../core/logger.js';
@@ -80,10 +81,13 @@ function setLocalTimeouts(
 const rawBegin = rawSql.begin.bind(rawSql);
 
 function gatedBegin(...args: unknown[]): Promise<unknown> {
+  markGameplay('begin');
   const fn = args.pop() as (tx: postgres.TransactionSql) => unknown;
   const options = args;
   const wrapped = async (tx: postgres.TransactionSql) => {
+    markGameplay('txOpen');
     await setLocalTimeouts(tx, STATEMENT_TIMEOUT_MS, IDLE_IN_TX_MS);
+    markGameplay('txReady');
     return fn(tx);
   };
   return runWithAdmission(

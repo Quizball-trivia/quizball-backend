@@ -1,3 +1,4 @@
+import { markGameplay } from '../../core/request-context.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { NotFoundError } from '../../core/errors.js';
 import { rejected, notYourRun, staleState, signInForToday } from '../daily/daily.errors.js';
@@ -34,8 +35,10 @@ function respond(ctx: RunContext, row: FreeRunRow): FreeRunResponse {
 async function move(player: DailyPlayer, runId: string, version: number, step: (ctx: RunContext, s: RunState) => { state: RunState; coinsSpent?: number }, opts: { paid?: boolean } = {}): Promise<FreeRunResponse> {
   // Warm moves need only the locked row. A cold release must finish loading
   // outside the transaction, then repeat all checks against the latest row.
+  markGameplay('move');
   const attempt = (loaded?: RunContext) => draftRepo.withTx(async (tx) => {
     const row = await draftRepo.lockFreeRun(tx, runId);
+    markGameplay('locked');
     if (!row) throw new NotFoundError('Run not found');
     if (!owns(row, player)) throw notYourRun();
     if (row.state_version !== version) throw staleState();
@@ -48,6 +51,7 @@ async function move(player: DailyPlayer, runId: string, version: number, step: (
     const wallet = (opts.paid || finishing) && player.kind === 'member' ? await storeRepo.getWalletForUpdateInTx(tx, player.userId) : null;
     const ctx: RunContext = { u, setup: row.setup, mode: row.kind === 'free' ? 'free' : 'challenge', coins: Math.floor(Number(wallet?.coins ?? 0)) };
     const out = step(ctx, row.state);
+    markGameplay('computed');
     if (out.coinsSpent && out.coinsSpent > 0) {
       if (player.kind !== 'member') throw rejected('no_coins');
       // Conditional in the database too: a wallet that fell short meanwhile refuses the whole move.
@@ -68,12 +72,20 @@ async function move(player: DailyPlayer, runId: string, version: number, step: (
     } else if (completion && !row.done && state.result && (row.kind !== 'free' || player.kind !== 'member')) {
       state = { ...state, result: { ...state.result, coinsEarned: 0 } };
     }
+    markGameplay('saving');
     const saved = await draftRepo.saveFreeRun(tx, runId, { state, version: row.state_version + 1, done: !!completion, score: completion?.score ?? null, coinsEarned: earned });
+    markGameplay('saved');
+    markGameplay('returning');
     return { result: respond(ctx, saved) };
   });
   const first = await attempt();
-  if (first.result) return first.result;
+  if (first.result) {
+    markGameplay('committed');
+    return first.result;
+  }
+  markGameplay('cold');
   const second = await attempt(await ctxOf(first.cold));
+  markGameplay('committed');
   if (!second.result) throw staleState();
   return second.result;
 }

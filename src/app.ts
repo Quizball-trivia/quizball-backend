@@ -9,6 +9,7 @@ import { pinoHttp, type Options } from 'pino-http';
 import type { IncomingMessage } from 'node:http';
 import cookieParser from 'cookie-parser';
 
+import { observeGameplay, gameplayParsed } from './http/middleware/gameplay-timing.js';
 import { config } from './core/config.js';
 import { logger } from './core/logger.js';
 import { AuthorizationError } from './core/errors.js';
@@ -82,6 +83,7 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   app.use(cookieParser());
 
   app.use(requestIdMiddleware);
+  app.use(observeGameplay);
 
   // Request Logging (pino-http with our logger)
   const httpLoggerOptions: Options = {
@@ -225,6 +227,7 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
   // Routes
+  app.use(gameplayParsed);
   app.use(routes);
 
   app.use(notFoundHandler);

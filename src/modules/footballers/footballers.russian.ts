@@ -1,7 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { createActiveVersion, createVersionCache, overlayView, roomOverlayView } from './footballers.overlay.js';
-import { buildRussianIndex, type ScopableIndex, type Universe, type UniversePlayer } from './footballers.universe.js';
+import { loadPlayerIndex, type ScopableIndex, type Universe, type UniversePlayer } from './footballers.universe.js';
 
 export { judgingUniverse, RoomContentUnavailable, type ChainAlphabet } from './footballers.overlay.js';
 
@@ -36,7 +36,7 @@ async function load(version: string): Promise<ScopableIndex> {
   if (!meta) throw new Error('wordgame_ru_version_missing');
   const rows = await loadRows(version);
   if (rows.length !== meta.players) throw new Error('wordgame_ru_version_incomplete');
-  const index = buildRussianIndex(version, rows);
+  const index = await loadPlayerIndex(version, rows, 'cyrillic');
   logger.info({ version, players: rows.length, ms: Date.now() - started }, 'Word game Russian names loaded');
   return index;
 }

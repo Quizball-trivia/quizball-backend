@@ -1,3 +1,5 @@
+import { monitorReplicas } from './core/replica-monitor.js';
+import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
 import { startGuestJourneyWorker, stopGuestJourneyWorker } from './modules/guest/guest-journey.worker.js';
@@ -39,11 +41,15 @@ import { startDatoFalsoReadinessCheck } from './modules/dato-falso/index.js';
 import { startConexionesReadinessCheck } from './modules/conexiones/index.js';
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
+import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
+import { gridDailyContent } from './modules/grid-daily/grid-daily.service.js';
 import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
 import { warmFootballGridNamesakes } from './modules/football-grid/football-grid-namesakes.js';
-import { footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
-import { registerReadinessGate } from './core/readiness.js';
+import { footballGridJudge, footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
+import { warmGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
+import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
+import { registerReadinessGate, registerWarmup } from './core/readiness.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
 import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
@@ -76,7 +82,7 @@ import {
   stopRetentionEmailWorker,
 } from './modules/retention-email/retention-email.worker.js';
 
-const app = createApp();
+const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);
 
@@ -140,11 +146,12 @@ startBuscaminasReadinessCheck();
 // Same for the Pistas futboleras days.
 startPistasReadinessCheck();
 startUltimoReadinessCheck();
-startSharedPlayerDailyReadinessCheck();
-startNameChainDailyReadinessCheck();
+registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
+registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
-startTenableDailyReadinessCheck();
-startDarts501ReadinessCheck();
+registerWarmup('word-game-overlays', overlaysForStart('ar').then(() => undefined));
+registerWarmup('tenable-daily', startTenableDailyReadinessCheck());
+registerWarmup('darts501-daily', startDarts501ReadinessCheck());
 startDraftReadinessCheck();
 startMinutoReadinessCheck();
 startFootballRaceReadinessCheck();
@@ -164,8 +171,21 @@ warmFootballGridNamesakes();
 // The active shared judge version too, and whichever version is activated later (polled): the first answer after a
 // deploy or an activation must not pay a multi-second load. In the background; answers work cold meanwhile.
 footballGridJudgeWarmer.start();
+// Join the existing first check before starting another large Grid query.
+const warmBoards = dailyBoardWarmer({
+  version: footballGridJudgeWarmer.warmedVersion,
+  days: () => gridDailyContent.get(),
+  load: (id, version) => footballGridJudge.getJudgedBoard(id, version),
+  failed: (err) => logger.warn({ err }, 'Grid daily board prefetch failed'),
+});
+registerWarmup('grid-roster', footballGridJudgeWarmer.check().then(warmGridRoster).then(async () => {
+  const started = performance.now();
+  await warmBoards();
+  logger.info({ ms: Math.round(performance.now() - started) }, 'Grid daily board prefetch finished');
+  setInterval(() => { void warmBoards(); }, 300_000).unref();
+}));
 // Startup readiness: a new deployment takes traffic once that first warm-up settled (warm, nothing active or failed),
-// at most 45 s after start, so players do not pay the load after a deploy (Railway checks it at deploy time only).
+// within the shared readiness cap, so players do not pay the load after a deploy (Railway checks it at deploy time only).
 registerReadinessGate('football-grid-judge', () => footballGridJudgeWarmer.isFirstCheckSettled());
 
 const dbWatchdog = new DbWatchdog({

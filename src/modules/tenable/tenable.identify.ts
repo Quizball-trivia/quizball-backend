@@ -1,3 +1,4 @@
+import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
@@ -172,18 +173,29 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const all = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
   const byEid = new Map<string, number>();
 
-  const names = new Map<string, number[]>();
-  const words = new Map<string, number[]>();
-  // Words of the shown name that identify no one (a first name, a middle word): found by suggestions only.
-  const shownOnly = new Map<string, number[]>();
-  // Entities are added in index order, so a repeat of the same key for one entity is always the last holder.
-  const put = (map: Map<string, number[]>, key: string, i: number) => {
-    if (!key) return;
-    const list = map.get(key);
-    if (!list) map.set(key, [i]);
-    else if (list[list.length - 1] !== i) list.push(i);
-  };
-  const typoKeys: Array<[string, number]> = [];
+  const names = new NameHolders();
+  const words = new NameHolders();
+  const shownOnly = new NameHolders();
+  // Parallel arrays avoid a tuple object per spelling. Only keys of length
+  // five or more can ever pass the typo test below.
+  const typoBuckets = new Map<string, { keys: string[]; owners: number[] }>();
+  const reverse = (word: string) => [...word].reverse().join('');
+  function tailBuilder() {
+    const last = new NameHolders();
+    const single: Array<[string, number]> = [];
+    return {
+      last, single,
+      add(key: string, i: number) {
+        if (!key) return;
+        const space = key.lastIndexOf(' ');
+        last.add(key.slice(space + 1), i);
+        if (space === -1) single.push([reverse(key), i]);
+      },
+    };
+  }
+  // Reuse the normalized names for Darts while they're in hand. Offline
+  // callers that don't need tails can still skip the entire index.
+  const eager = warmTails ? tailBuilder() : undefined;
   // Suggestions matching the shown name come before ones found only through an alias or another spelling ("sp":
   // Sporting before Tottenham's "Spurs"). The best known holders of every short prefix, the two kinds apart: entities
   // arrive best known first, so the first few of each are the answer (the same as rank() below, built in one pass).
@@ -208,20 +220,27 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const whole = new Set([...own, ...aliases].filter(Boolean));
     for (const key of whole) {
       const joined = compact(key);
-      typoKeys.push([joined, i]);
+      eager?.add(key, i);
+      if (joined.length >= 5) {
+        const bucketKey = joined.charAt(0) + joined.length;
+        let bucket = typoBuckets.get(bucketKey);
+        if (!bucket) typoBuckets.set(bucketKey, (bucket = { keys: [], owners: [] }));
+        bucket.keys.push(joined);
+        bucket.owners.push(i);
+      }
       // A name of several words identifies outright; a single word (a known name like "Vega", an alias, a surname)
       // always goes through the dominance rule, whichever way the release happened to classify it.
       if (key.includes(' ')) {
         other.add(key).add(joined);
-        put(names, key, i);
-        put(names, joined, i);
+        names.add(key, i);
+        names.add(joined, i);
       }
     }
     // One word identifies only as a surname or a one-word name, never as a first name or a particle.
     for (const word of new Set([surnameOf(own[0]), ...[...whole].filter((k) => !k.includes(' '))])) {
       if (word.length >= MIN_WORD && !particles.has(word)) {
         other.add(word);
-        put(words, word, i);
+        words.add(word, i);
       }
     }
     const visible = visibleKeys(own, particles);
@@ -235,7 +254,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
     for (const key of visible) {
-      if (!other.has(key)) put(shownOnly, key, i);
+      if (!other.has(key)) shownOnly.add(key, i);
       for (let n = SUGGEST_MIN; n <= Math.min(SHORT_PREFIX, key.length); n += 1) {
         const prefix = key.slice(0, n);
         if (lastShown.get(prefix) === i) continue;
@@ -256,18 +275,6 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   lastShown.clear();
   lastOther.clear();
   other.clear();
-  // Typo search is bucketed by first letter and length: a typo in the first letter is not forgiven (the suggestions
-  // cover it), and one lookup compares a few thousand keys at most instead of the whole release.
-  const typoBuckets = new Map<string, Array<[string, number]>>();
-  for (const [i, entry] of typoKeys.entries()) {
-    if (i && i % 4096 === 0) yield;
-    const bucketKey = `${entry[0].charAt(0)}${entry[0].length}`;
-    const bucket = typoBuckets.get(bucketKey);
-    if (bucket) bucket.push(entry);
-    else typoBuckets.set(bucketKey, [entry]);
-  }
-  typoKeys.length = 0;
-
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
     const sorted = [...new Set(holders)].sort((a, b) => a - b);
@@ -307,8 +314,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     if (budget === 0) return null;
     const near = new Set<number>();
     for (let length = target.length - budget; length <= target.length + budget; length += 1) {
-      for (const [candidate, i] of typoBuckets.get(`${target.charAt(0)}${length}`) ?? []) {
-        if (candidate.length >= 5 && withinEdits(target, candidate, budget)) near.add(i);
+      const bucket = typoBuckets.get(target.charAt(0) + length);
+      if (!bucket) continue;
+      for (let j = 0; j < bucket.keys.length; j++) {
+        if (withinEdits(target, bucket.keys[j], budget)) near.add(bucket.owners[j]);
       }
     }
     if (veto) for (const i of [...near]) if (veto(text, all[i])) near.delete(i);
@@ -391,20 +400,15 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     return found;
   };
   // Last words of every name, and every one-word name reversed and sorted (a word it ends with is a prefix there).
-  let tails: { last: Map<string, number[]>; reversed: string[]; owner: Int32Array } | undefined;
-  const reverse = (word: string) => [...word].reverse().join('');
+  let tails: { last: NameHolders; reversed: string[]; owner: Int32Array } | undefined;
   function* buildTails() {
-    const last = new Map<string, number[]>();
-    const single: Array<[string, number]> = [];
-    for (const [i, e] of all.entries()) {
-      if (i % 512 === 0 && all.length > 512) yield;
-      for (const name of [e.name, e.known, ...e.aliases]) {
-        const key = normalizeName(name);
-        if (!key) continue;
-        put(last, key.slice(key.lastIndexOf(' ') + 1), i);
-        if (!key.includes(' ')) single.push([reverse(key), i]);
+    const builder = eager ?? tailBuilder();
+    if (!eager) {
+      for (const [i, e] of all.entries()) {
+        for (const name of [e.name, e.known, ...e.aliases]) builder.add(normalizeName(name), i);
       }
     }
+    const { last, single } = builder;
     const sorted = yield* sortedRuns(single, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
     const reversed: string[] = [];
     const owner = new Int32Array(sorted.length);
@@ -413,6 +417,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       reversed.push(sorted[i][0]);
       owner[i] = sorted[i][1];
     }
+    single.length = 0;
     return { last, reversed, owner };
   }
   if (warmTails) tails = yield* buildTails();

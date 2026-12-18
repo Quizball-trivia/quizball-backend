@@ -34,6 +34,7 @@ import type {
   CancelBuildBody,
   DirectorChatQuery,
 } from './hq.schemas.js';
+import { getTableDerbyDashboard } from '../partner-stats/index.js';
 
 // Admin controller for the CMS "HQ" section. Thin HTTP ↔ service layer.
 const id = (req: Request) => (req.validated.params as IdParam).id;
@@ -107,6 +108,10 @@ export const hqController = {
   async mainNumbers(req: Request, res: Response): Promise<void> {
     const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
     res.json(await hqMainNumbers.get(fresh ? { fresh: true } : undefined));
+  },
+  /** Table Derby's dashboard for HQ → Partners: integers per Tbilisi day only, read from partner_daily_stats. */
+  async tableDerby(_req: Request, res: Response): Promise<void> {
+    res.json(await getTableDerbyDashboard());
   },
   async posthog(req: Request, res: Response): Promise<void> {
     const { days, fresh } = req.validated.query as AnalyticsQuery;

@@ -5,7 +5,7 @@ vi.mock('../../src/modules/football-grid/football-grid-eligibility.repo.js', () 
   footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [] },
 }));
 import { sql } from '../../src/db/index.js';
-import { loadGridRoster, resetFootballGridTypeaheadCache } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
+import { loadGridRoster, resetFootballGridTypeaheadCache, warmGridRoster } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
 
 const query = sql as unknown as ReturnType<typeof vi.fn>;
 const rows = (name: string) => [{ release_id: 'a', release_key: 'v1', id: '1', name_en: name }];
@@ -79,4 +79,14 @@ it('cancels the scheduled query on admin invalidation', async () => {
   resetFootballGridTypeaheadCache();
   await vi.advanceTimersByTimeAsync(310_000);
   expect(query).toHaveBeenCalledTimes(1);
+});
+
+it('retries a startup timeout once and reuses the result for the first search', async () => {
+  vi.useFakeTimers();
+  query.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(rows('New'));
+  const warm = warmGridRoster();
+  await vi.advanceTimersByTimeAsync(5000);
+  await warm;
+  expect((await loadGridRoster())?.players[0].nameEn).toBe('New');
+  expect(query).toHaveBeenCalledTimes(2);
 });

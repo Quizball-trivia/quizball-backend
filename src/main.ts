@@ -45,7 +45,7 @@ import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
 import { warmFootballGridNamesakes } from './modules/football-grid/football-grid-namesakes.js';
 import { footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
-import { loadGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
+import { warmGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
 import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
 import { registerReadinessGate, registerWarmup } from './core/readiness.js';
 import { createServer } from 'http';
@@ -148,10 +148,6 @@ registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
 registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
 registerWarmup('word-game-overlays', overlaysForStart('ar').then(() => undefined));
-registerWarmup('grid-roster', loadGridRoster().then(
-  (roster) => logger.info({ players: roster?.players.length ?? 0 }, 'Football Grid search roster warmed'),
-  (err: unknown) => logger.warn({ err }, 'Football Grid search roster could not be loaded at boot'),
-));
 registerWarmup('tenable-daily', startTenableDailyReadinessCheck());
 registerWarmup('darts501-daily', startDarts501ReadinessCheck());
 startDraftReadinessCheck();
@@ -173,8 +169,10 @@ warmFootballGridNamesakes();
 // The active shared judge version too, and whichever version is activated later (polled): the first answer after a
 // deploy or an activation must not pay a multi-second load. In the background; answers work cold meanwhile.
 footballGridJudgeWarmer.start();
+// Join the existing first check before starting another large Grid query.
+registerWarmup('grid-roster', footballGridJudgeWarmer.check().then(warmGridRoster));
 // Startup readiness: a new deployment takes traffic once that first warm-up settled (warm, nothing active or failed),
-// at most 45 s after start, so players do not pay the load after a deploy (Railway checks it at deploy time only).
+// within the shared readiness cap, so players do not pay the load after a deploy (Railway checks it at deploy time only).
 registerReadinessGate('football-grid-judge', () => footballGridJudgeWarmer.isFirstCheckSettled());
 
 const dbWatchdog = new DbWatchdog({

@@ -39,6 +39,14 @@ describe.skipIf(!hasTestDb)('Freecroco Card Detective on real Postgres', { timeo
         pac, sho, pas, dri, def, phy, difficulty FROM fifa_cards WHERE id = ${publicIds[0]}
       RETURNING id`;
     publicIds.push(twin.id);
+    // Each alternative matches exactly one exclusion rule.
+    const [folded, alias, face] = await env.seedCards(3, 'Duplicate');
+    await env.sql`UPDATE fifa_cards SET name = (SELECT upper(name) || '!' FROM fifa_cards WHERE id = ${publicIds[0]})
+      WHERE id = ${folded}`;
+    await env.sql`UPDATE fifa_cards SET accepted = (SELECT accepted FROM fifa_cards WHERE id = ${publicIds[1]})
+      WHERE id = ${alias}`;
+    await env.sql`UPDATE fifa_cards SET photo_id = 77 WHERE id IN (${face}, ${publicIds[2]})`;
+    publicIds.push(folded, alias, face);
     await env.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids)
       VALUES ((now() AT TIME ZONE 'UTC')::date, ${env.sql.array(publicIds.slice(0, 3))}::uuid[])`;
     // FIFA Cards is live but nobody has opened it today: partner deals must not create its set.

@@ -45,6 +45,7 @@ export function getRequestContext(): RequestContext | undefined {
 export function markGameplay(phase:
   | 'verified' | 'identified' | 'guestResolved' | 'catalogChecked' | 'catalogBuilt'
   | 'parsed' | 'firstDb' | 'begin' | 'txOpen' | 'txReady' | 'move' | 'locked'
+  | 'reserved' | 'drawStarted' | 'drawFinished' | 'playStored'
   | 'computed' | 'saving' | 'saved' | 'cold' | 'returning' | 'committed'
 ): void {
   const timing = getRequestContext()?.gameplay;

@@ -20,7 +20,7 @@ import {
   footballGridAddNames,
   footballGridNameUniverse,
   normalizeFootballGridAnswer,
-  type FootballGridNameIndex,
+  FootballGridNameIndex,
   type FootballGridNameUniverse,
 } from '../src/modules/football-grid/football-grid.answer-resolver.js';
 import { certifyBoard, decideBindings, orderCell, routeFact, type BindingOverride, type CellHint, type CriterionRow, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
@@ -344,8 +344,8 @@ async function main(): Promise<void> {
         }
       }
     }
-    const namesakeIndex: FootballGridNameIndex = new Map();
-    const rawNamesakeIndex: FootballGridNameIndex = new Map();
+    const namesakeIndex = new FootballGridNameIndex();
+    const rawNamesakeIndex = new FootballGridNameIndex();
     for (let after: string | null = null; ;) {
       const page: Array<{ id: string; name: string }> = await read((tx) => tx<Array<{ id: string; name: string }>>`
         SELECT id::text, name FROM football_players WHERE name <> '' AND (${after}::uuid IS NULL OR id > ${after}::uuid) ORDER BY id LIMIT 20000

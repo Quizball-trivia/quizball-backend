@@ -1,4 +1,5 @@
 import { freeKicksService } from './free-kicks.service.js';
+import { startSweepInterval } from '../../core/sweep-interval.js';
 import { logger } from '../../core/logger.js';
 
 /**
@@ -13,12 +14,12 @@ import { logger } from '../../core/logger.js';
 
 const SWEEP_INTERVAL_MS = 15_000;
 
-let timer: NodeJS.Timeout | null = null;
+let stopTimer: (() => void) | null = null;
 let inFlight = false;
 
 export function startFreeKicksSweeper(): void {
-  if (timer) return;
-  timer = setInterval(() => {
+  if (stopTimer) return;
+  stopTimer = startSweepInterval(() => {
     if (inFlight) return;
     inFlight = true;
     void freeKicksService
@@ -33,16 +34,13 @@ export function startFreeKicksSweeper(): void {
         inFlight = false;
       });
   }, SWEEP_INTERVAL_MS);
-  timer.unref?.();
 }
 
 /** Stops the interval AND waits (bounded) for an in-flight sweep to finish,
  *  so a settlement transaction is never cut off by DB pool shutdown. */
 export async function stopFreeKicksSweeper(): Promise<void> {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
+  stopTimer?.();
+  stopTimer = null;
   const deadline = Date.now() + 5_000;
   while (inFlight && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));

@@ -1,3 +1,4 @@
+import { startSweepInterval } from '../../core/sweep-interval.js';
 import { logger } from '../../core/logger.js';
 import { config } from '../../core/config.js';
 import { roadToGoalService } from './road-to-goal.service.js';
@@ -5,7 +6,7 @@ import { roadToGoalService } from './road-to-goal.service.js';
 const SWEEP_INTERVAL_MS = 15_000;
 const CALIBRATION_INTERVAL_MS = 60 * 60_000;
 
-let timer: NodeJS.Timeout | null = null;
+let stopTimer: (() => void) | null = null;
 let calibrationTimer: NodeJS.Timeout | null = null;
 let inFlight = false;
 let calibrationInFlight = false;
@@ -13,8 +14,8 @@ let calibrationInFlight = false;
 /** Runs even while new rounds are disabled so an existing coin liability is
  * always either auto-cashed at a decision point or lost on question timeout. */
 export function startRoadToGoalSweeper(): void {
-  if (timer) return;
-  timer = setInterval(() => {
+  if (stopTimer) return;
+  stopTimer = startSweepInterval(() => {
     if (inFlight) return;
     inFlight = true;
     void roadToGoalService
@@ -27,7 +28,6 @@ export function startRoadToGoalSweeper(): void {
         inFlight = false;
       });
   }, SWEEP_INTERVAL_MS);
-  timer.unref?.();
 
   const publishCalibration = () => {
     if (calibrationInFlight) return;
@@ -47,10 +47,8 @@ export function startRoadToGoalSweeper(): void {
 }
 
 export async function stopRoadToGoalSweeper(): Promise<void> {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
+  stopTimer?.();
+  stopTimer = null;
   if (calibrationTimer) {
     clearInterval(calibrationTimer);
     calibrationTimer = null;

@@ -317,3 +317,14 @@ describe('Russian names with a patronymic or a middle name', () => {
     expect(resolve('Зорин Иванович Кеттл')).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell' } });
   });
 });
+
+it('retains distinct namesakes across pages without duplicating the same player and spelling', () => {
+  const index = footballGridNameIndex([{ playerId: 'first', normalized: 'alex' }]);
+  expect(index.get('alex')).toEqual([{ playerId: 'first', raw: 'alex' }]);
+  index.add('first', 'alex');
+  index.add('second', 'alex');
+  index.add('second', 'alex');
+  index.add('third', 'alex');
+  expect(index.get('alex')?.map(h => h.playerId)).toEqual(['first', 'second', 'third']);
+  expect(index.get('absent')).toBeUndefined();
+});

@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import {
   footballGridAddNames,
   normalizeFootballGridAnswer,
-  type FootballGridNameIndex,
+  FootballGridNameIndex,
   type FootballGridNameUniverse,
 } from './football-grid.answer-resolver.js';
 import { footballGridRepo } from './football-grid.repo.js';
@@ -24,7 +24,7 @@ let warmedAt = 0;
 
 async function load(): Promise<void> {
   const started = Date.now();
-  const next: FootballGridNameIndex = new Map();
+  const next = new FootballGridNameIndex();
   let after: string | null = null;
   for (;;) {
     const page = await footballGridRepo.getFootballerNamesPage(after, PAGE);

@@ -54,7 +54,7 @@ describe('Road to Goal sweeper flag gating', () => {
     const setIntervalSpy = vi.spyOn(global, 'setInterval');
 
     startRoadToGoalSweeper();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(15_000);
 
     expect(setIntervalSpy).toHaveBeenCalledTimes(2);
     expect(serviceMocks.publishDailyCalibration).toHaveBeenCalledTimes(1);

@@ -44,7 +44,6 @@ const CATEGORY_CANDIDATES = 8;
 interface CandidateRow {
   category_id: string;
   category_name: unknown;
-  category_rank: number;
   id: string;
   difficulty: QuizBoardDifficulty;
   prompt: unknown;
@@ -104,51 +103,44 @@ export function parseQuestion(row: Pick<CandidateRow, 'id' | 'difficulty' | 'pro
   return { questionId: row.id, difficulty: row.difficulty, prompt, options, correctIndex, image: image ?? null };
 }
 
-async function candidates(tx: TransactionSql, partnerPlayerId: string, excludeSeen: boolean): Promise<CandidateRow[]> {
-  return asSql(tx)<CandidateRow[]>`
-    WITH eligible AS MATERIALIZED (
-      SELECT q.id, q.category_id, q.difficulty
-      FROM questions q
-      JOIN categories c
-        ON c.id = q.category_id AND c.is_active AND NOT c.campaign_only AND NOT c.market_only
-          AND c.slug NOT LIKE 'daily-challenges%'
-      WHERE q.status = 'published'
-        AND q.type = 'mcq_single'
-        AND q.ranked_eligible = true
-        AND q.visibility = 'public'
-        AND (${!excludeSeen} OR NOT EXISTS (
-          SELECT 1
-          FROM partner_quiz_board_tiles seen
-          JOIN partner_quiz_boards b ON b.id = seen.board_id
-          WHERE b.partner_player_id = ${partnerPlayerId} AND seen.question_id = q.id
-        ))
-    ),
-    ranked_categories AS (
-      SELECT category_id, row_number() OVER (ORDER BY random())::int AS category_rank
-      FROM eligible
-      GROUP BY category_id
-      HAVING count(*) FILTER (WHERE difficulty = 'easy') > 0
-         AND count(*) FILTER (WHERE difficulty = 'medium') > 0
-         AND count(*) FILTER (WHERE difficulty = 'hard') > 0
-         AND count(*) >= ${MIN_CATEGORY_QUESTIONS}
-    ),
-    picked_categories AS (
-      SELECT category_id, category_rank FROM ranked_categories WHERE category_rank <= ${CATEGORY_CANDIDATES}
-    ),
-    slots AS (
-      SELECT e.id, e.category_id, e.difficulty,
-             row_number() OVER (PARTITION BY e.category_id, e.difficulty ORDER BY random()) AS slot_rank
-      FROM eligible e
-      JOIN picked_categories pc ON pc.category_id = e.category_id
+// Walk a random order of categories until enough qualify. Only hydrate the
+// chosen slots. A malformed payload can still use the wider draw below.
+async function candidates(tx: TransactionSql, partnerPlayerId: string, excludeSeen: boolean, spares: boolean): Promise<CandidateRow[]> {
+  const db = asSql(tx);
+  return db<CandidateRow[]>`
+    WITH seen AS MATERIALIZED (
+      SELECT t.question_id FROM partner_quiz_boards b
+      JOIN partner_quiz_board_tiles t ON t.board_id = b.id
+      WHERE b.partner_player_id = ${partnerPlayerId} AND ${excludeSeen}
+    ), picked AS MATERIALIZED (
+      SELECT c.id, c.name, c.ord, draw.ids
+      FROM (
+        SELECT id, name, random() AS ord FROM categories
+        WHERE is_active AND NOT campaign_only AND NOT market_only AND slug NOT LIKE 'daily-challenges%'
+        ORDER BY ord
+      ) c
+      CROSS JOIN LATERAL (
+        SELECT array_agg(slot.id ORDER BY slot.rn) FILTER (WHERE slot.rn <= ${spares ? CANDIDATES_PER_SLOT : 1}) AS ids
+        FROM (
+          SELECT q.id, q.difficulty, row_number() OVER (PARTITION BY q.difficulty ORDER BY random()) AS rn
+          FROM questions q
+          WHERE q.category_id = c.id AND q.status = 'published' AND q.type = 'mcq_single'
+            AND q.ranked_eligible AND q.visibility = 'public'
+            AND NOT EXISTS (SELECT 1 FROM seen WHERE seen.question_id = q.id)
+        ) slot
+        HAVING count(*) >= ${MIN_CATEGORY_QUESTIONS}
+           AND bool_or(slot.difficulty = 'easy')
+           AND bool_or(slot.difficulty = 'medium')
+           AND bool_or(slot.difficulty = 'hard')
+      ) draw
+      ORDER BY c.ord LIMIT ${spares ? CATEGORY_CANDIDATES : 3}
     )
-    SELECT s.category_id, c.name AS category_name, pc.category_rank, q.id, q.difficulty, q.prompt, qp.payload
-    FROM slots s
-    JOIN picked_categories pc ON pc.category_id = s.category_id
-    JOIN categories c ON c.id = s.category_id
-    JOIN questions q ON q.id = s.id
-    JOIN question_payloads qp ON qp.question_id = q.id
-    WHERE s.slot_rank <= ${CANDIDATES_PER_SLOT}
-    ORDER BY pc.category_rank, s.slot_rank`;
+    SELECT c.id AS category_id, c.name AS category_name, q.id, q.difficulty, q.prompt, qp.payload
+    FROM picked c
+    CROSS JOIN LATERAL unnest(c.ids) WITH ORDINALITY AS pick(id, pos)
+    JOIN questions q ON q.id = pick.id
+    JOIN question_payloads qp ON qp.question_id = pick.id
+    ORDER BY c.ord, pick.pos`;
 }
 
 function assemble(rows: CandidateRow[]): DrawnCategory[] {
@@ -174,9 +166,11 @@ function assemble(rows: CandidateRow[]): DrawnCategory[] {
 }
 
 export async function drawBoard(tx: TransactionSql, partnerPlayerId: string): Promise<DrawnCategory[]> {
-  let drawn = assemble(await candidates(tx, partnerPlayerId, true));
+  let drawn = assemble(await candidates(tx, partnerPlayerId, true, false));
+  // Exhaust spare unseen options before considering a repeat.
+  if (drawn.length < 3) drawn = assemble(await candidates(tx, partnerPlayerId, true, true));
   // A regular who has seen most of the bank still gets a board, with repeats.
-  if (drawn.length < 3) drawn = assemble(await candidates(tx, partnerPlayerId, false));
+  if (drawn.length < 3) drawn = assemble(await candidates(tx, partnerPlayerId, false, true));
   if (drawn.length < 3) throw new PartnerError('game_not_available', 'Not enough questions for a board');
   return drawn;
 }

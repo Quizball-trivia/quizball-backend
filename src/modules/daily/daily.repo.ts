@@ -10,6 +10,35 @@ const LEADERBOARD_STATEMENT_MS = 4_000;
 
 const exec = (tx: TransactionSql): typeof sql => tx as unknown as typeof sql;
 
+/**
+ * One round trip for daily moves. Table names and the projection are fixed repo constants.
+ * The day lock feeds the join, so FOR UPDATE can only lock the run after the day (seed order).
+ * A missing day returns a null version. The outer projection reads time after any lock wait.
+ */
+export function createDailyMoveLock<Raw, Row>(
+  RUNS: string, DAYS: string, RUN_COLUMNS: string, toRow: (row: Raw) => Row | null,
+) {
+  return async (tx: TransactionSql, id: string) => {
+    const q = exec(tx);
+    const [result] = await q<Array<Raw & { day_version: string | null; move_ms: number }>>`
+      WITH locked_day AS MATERIALIZED (
+        SELECT content_version AS day_version FROM ${q.unsafe(DAYS)}
+        WHERE day = (SELECT day FROM ${q.unsafe(RUNS)} WHERE id = ${id})
+        FOR SHARE
+      ), locked_run AS MATERIALIZED (
+        SELECT r.*, d.day_version FROM ${q.unsafe(RUNS)} r
+        LEFT JOIN locked_day d ON true
+        WHERE r.id = ${id} FOR UPDATE OF r
+      )
+      SELECT ${q.unsafe(RUN_COLUMNS)}, day_version, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS move_ms
+      FROM locked_run
+    `;
+    if (!result) return null;
+    const { day_version, move_ms } = result;
+    return { row: toRow(result)!, dayVersion: day_version === null ? null : Number(day_version), at: Number(move_ms) };
+  };
+}
+
 /** Who is playing: a signed-in member or a guest session. */
 export type DailyPlayer = { kind: 'member'; userId: string } | { kind: 'guest'; guestId: string };
 
@@ -139,31 +168,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       return row?.day ?? null;
     },
 
-    /**
-     * One round trip for database-timed moves. The day lock is an input to the join, so Postgres
-     * must acquire it before FOR UPDATE can lock the joined run (the seed correction's order).
-     * A missing day still returns the run with a null version. Evaluate both clocks outside
-     * locked_run so even a request that waited for the previous move sees post-lock time.
-     */
-    async lockMove(tx: TransactionSql, id: string) {
-      const q = exec(tx);
-      const [result] = await q<Array<RawRow & { day_version: string | null; move_ms: number }>>`
-        WITH locked_day AS MATERIALIZED (
-          SELECT content_version AS day_version FROM ${q.unsafe(DAYS)}
-          WHERE day = (SELECT day FROM ${q.unsafe(RUNS)} WHERE id = ${id})
-          FOR SHARE
-        ), locked_run AS MATERIALIZED (
-          SELECT r.*, d.day_version FROM ${q.unsafe(RUNS)} r
-          LEFT JOIN locked_day d ON true
-          WHERE r.id = ${id} FOR UPDATE OF r
-        )
-        SELECT ${q.unsafe(RUN_COLUMNS)}, day_version, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS move_ms
-        FROM locked_run
-      `;
-      if (!result) return null;
-      const { day_version, move_ms } = result;
-      return { row: toRow(result)!, dayVersion: day_version === null ? null : Number(day_version), at: Number(move_ms) };
-    },
+    lockMove: createDailyMoveLock<RawRow, Row>(RUNS, DAYS, RUN_COLUMNS, toRow),
 
     async lockRun(tx: TransactionSql, id: string): Promise<Row | null> {
       const q = exec(tx);

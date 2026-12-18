@@ -12,7 +12,7 @@ const NOW = new Date('2026-10-20T15:00:00Z');
 const tx = {} as TransactionSql;
 const finished = (s: State) => s.moves > 0 || s.expired === true;
 
-function setup(initial: State = { moves: 0, until: null }) {
+function setup(initial: State = { moves: 0, until: null }, source: 'app' | 'database' = 'app') {
   let row: Row | null = null;
   let boardLoads = 0;
   let clock = NOW.getTime();
@@ -51,9 +51,9 @@ function setup(initial: State = { moves: 0, until: null }) {
       completion: (s) => (finished(s) ? { score: 1, stat: 1 } : null),
       publicState: (s, run) => ({ day: run.day, done: finished(s), ranked: row?.ranked ?? false }),
     },
-    { calendar: createDailyCalendar({ contentStart: '2026-10-01', rankedStart: '2026-10-01', publishedDays: 60 }), rankedFrom: '2026-10-01', leaderboardTop: 20, leaderboardCacheMs: 15_000 },
+    { clock: source, calendar: createDailyCalendar({ contentStart: '2026-10-01', rankedStart: '2026-10-01', publishedDays: 60 }), rankedFrom: '2026-10-01', leaderboardTop: 20, leaderboardCacheMs: 15_000 },
   );
-  return { svc, boardLoads: () => boardLoads, advance: (ms: number) => { clock += ms; } };
+  return { svc, repo, boardLoads: () => boardLoads, advance: (ms: number) => { clock += ms; } };
 }
 
 const member = { kind: 'member' as const, userId: 'user-a' };
@@ -81,5 +81,36 @@ describe('daily kit board cache', () => {
     expect((await svc.start(DAY, member)).state.done).toBe(true);
     await svc.leaderboard(DAY, null);
     expect(boardLoads()).toBe(2);
+  });
+});
+
+describe('combined daily move lock', () => {
+  for (const source of ['app', 'database'] as const) {
+    it(`preserves the ${source} clock and avoids separate day, run and time reads`, async () => {
+      const { svc, repo } = setup(undefined, source);
+      const { run } = await svc.start(DAY, member);
+      const row = (await repo.getRun(member, DAY))!;
+      const at = NOW.getTime() + 3000;
+      const unexpected = async (): Promise<never> => { throw new Error('unexpected round trip'); };
+      repo.lockMove = async () => ({ row, dayVersion: 1, at });
+      repo.runDay = repo.lockDay = repo.lockRun = repo.clock = unexpected;
+      await svc.mutate(member, run.id, run.version, (state, _day, time) => {
+        expect(time).toBe(source === 'database' ? at : NOW.getTime());
+        return { state };
+      });
+    });
+  }
+
+  it('uses the post-lock clock for timeout settlement and skips stale content', async () => {
+    const { svc, repo } = setup({ moves: 0, until: NOW.getTime() + 1000 }, 'database');
+    const { run } = await svc.start(DAY, member);
+    const row = (await repo.getRun(member, DAY))!;
+    let dayVersion = 2;
+    repo.lockMove = async () => ({ row, dayVersion, at: NOW.getTime() + 3000 });
+    await expect(svc.settleExpired(run.id)).rejects.toMatchObject({ message: 'content_changed' });
+    expect((await repo.getRun(member, DAY))?.done).toBe(false);
+    dayVersion = 1;
+    await svc.settleExpired(run.id);
+    expect((await repo.getRun(member, DAY))?.done).toBe(true);
   });
 });

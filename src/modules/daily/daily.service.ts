@@ -33,6 +33,7 @@ export interface DailyServiceRepo<State, Row extends DailyRunRowBase<State>, Ent
   dayVersion(tx: TransactionSql, day: string): Promise<number | null>;
   insertRun(tx: TransactionSql, data: { id: string; player: DailyPlayer; day: string; ranked: boolean; contentVersion: number; state: State; closesAt: Date }): Promise<Row | null>;
   lockOwnRun(tx: TransactionSql, player: DailyPlayer, day: string): Promise<Row | null>;
+  lockMove?(tx: TransactionSql, id: string): Promise<{ row: Row; dayVersion: number | null; at: number } | null>;
   runDay(tx: TransactionSql, id: string): Promise<string | null>;
   lockRun(tx: TransactionSql, id: string): Promise<Row | null>;
   getRun(player: DailyPlayer, day: string): Promise<Row | null>;
@@ -107,8 +108,6 @@ export interface DailyRules<State, Day, Public> {
 
 export interface DailyDeps<State, Row extends DailyRunRowBase<State>, Entry, Day> {
   repo: DailyServiceRepo<State, Row, Entry>;
-  /** Opt in to fetching the share-locked day version, locked run and database time together. */
-  lockMove?(tx: TransactionSql, id: string): Promise<{ row: Row; dayVersion: number | null; at: number } | null>;
   content: () => Promise<ReadonlyMap<string, Day>>;
   /** The served content turned out older than the database (a correction): re-check it on the next read. */
   contentStale: () => void;
@@ -307,35 +306,35 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     return finishedHere ? settled(response) : response;
   }
 
+  /** Moves, timeout sweeps and reads that settle a clock all use the same lock order.
+   * Adapters without the combined query keep the separate day and run reads. */
+  async function lockMove(tx: Tx, runId: string, content: ReadonlyMap<string, Day>, knownDay?: Day) {
+    if (deps.repo.lockMove) {
+      const move = await deps.repo.lockMove(tx, runId);
+      if (!move) return null;
+      const day = content.get(move.row.day);
+      if (day && day.contentVersion !== move.dayVersion) throw otherContent();
+      return { row: move.row, day, at: config.clock === 'database' ? move.at : undefined };
+    }
+    const dayId = knownDay?.day ?? await deps.repo.runDay(tx, runId);
+    if (!dayId) return null;
+    const day = content.get(dayId);
+    if (!day) return { day: undefined, row: null, at: undefined };
+    await lockServedDay(tx, day);
+    return { row: await deps.repo.lockRun(tx, runId), day, at: undefined };
+  }
+
   async function mutate<Extra extends object = object>(player: DailyPlayer, runId: string, version: number, step: DailyStep<State, Day, Extra>): Promise<RunResponse<Public> & Partial<Extra>> {
     const content = await deps.content();
     // Read before waiting on the row lock; the UPDATE itself re-checks the ranked cutoff at statement time.
     const now = deps.now();
     const today = calendar.rankedDay(now);
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
-      let row: Row;
-      let day: Day;
-      let lockedAt: number | undefined;
-      if (config.clock === 'database' && deps.lockMove) {
-        const move = await deps.lockMove(tx, runId);
-        if (!move) throw new NotFoundError('Run not found');
-        const served = content.get(move.row.day);
-        if (!served || served.contentVersion !== move.dayVersion) throw otherContent();
-        day = served;
-        row = move.row;
-        lockedAt = move.at;
-      } else {
-        const dayId = await deps.repo.runDay(tx, runId);
-        if (!dayId) throw new NotFoundError('Run not found');
-        const served = content.get(dayId);
-        if (!served) throw otherContent();
-        // Day before run, the seed's order: a correction holding the day never waits on a run this move holds.
-        await lockServedDay(tx, served);
-        const locked = await deps.repo.lockRun(tx, runId);
-        if (!locked) throw new NotFoundError('Run not found');
-        day = served;
-        row = locked;
-      }
+      const move = await lockMove(tx, runId, content);
+      if (!move) throw new NotFoundError('Run not found');
+      const { row, day } = move;
+      if (!day) throw otherContent();
+      if (!row) throw new NotFoundError('Run not found');
       if (!owns(row, player)) throw notYourRun();
       if (player.kind === 'guest' && !config.guestPracticeToday && !(calendar.isClosedDay(row.day, now) && row.closed)) throw signInForToday();
       if (row.ranked && row.day !== today) throw dayOver();
@@ -343,7 +342,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
       if (row.state_version !== version) throw staleState();
       if (day.contentVersion !== row.content_version) throw otherContent();
       // A game clock is read after the row lock: a move judged is a move timed.
-      const at = lockedAt ?? await nowMs(tx);
+      const at = move.at ?? await nowMs(tx);
       const out = step(rules.project(row.state, at), rules.dayFor ? await rules.dayFor(day, row.state) : day, at, row.state);
       const saved = await deps.repo.saveState(tx, row.id, {
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion: rules.completion(out.state),
@@ -368,10 +367,10 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     // The clock settled something since the last write: record it (locked like a move), so what this read shows
     // (a finished run included) is what the board has.
     return deps.repo.withTx(async (tx) => {
-      await lockServedDay(tx, day);
-      const locked = await deps.repo.lockRun(tx, row.id);
+      const move = await lockMove(tx, row.id, content, day);
+      const locked = move?.row;
       if (!locked) return respond(row, day, at);
-      const saved = await recordOrUnrank(tx, locked, await nowMs(tx));
+      const saved = await recordOrUnrank(tx, locked, move.at ?? await nowMs(tx));
       if (saved !== locked && rules.completion(saved.state) && saved.ranked) forgetBoard(saved.day, saved.state);
       return respond(saved, day, await nowMs(tx), tx);
     });
@@ -393,13 +392,11 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     async settleExpired(runId: string): Promise<void> {
       const content = await deps.content();
       await deps.repo.withTx(async (tx) => {
-        const dayId = await deps.repo.runDay(tx, runId);
-        const day = dayId ? content.get(dayId) : undefined;
-        if (!day) return;
-        await lockServedDay(tx, day);
-        const row = await deps.repo.lockRun(tx, runId);
+        const move = await lockMove(tx, runId, content);
+        if (!move?.day) return;
+        const { row, day } = move;
         if (!row || row.done || row.content_version !== day.contentVersion) return;
-        const saved = await recordProjection(tx, row, await nowMs(tx));
+        const saved = await recordProjection(tx, row, move.at ?? await nowMs(tx));
         if (saved !== row && rules.completion(saved.state) && saved.ranked) forgetBoard(saved.day, saved.state);
       });
     },

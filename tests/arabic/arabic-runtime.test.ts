@@ -1,3 +1,5 @@
+import { normalizeAnswer as dailyAnswer } from '../../src/modules/daily-challenges/verified/answer-matching.js';
+import { normalizeAnswer as possessionAnswer } from '../../src/realtime/possession-answer-matching.js';
 import { describe, expect, it } from 'vitest';
 import {
   CAMPAIGN_QUIZ_LOCALES, QUESTION_GATED_LOCALES, hasEdition, judgedLocales,
@@ -54,8 +56,9 @@ describe('Arabic locale', () => {
     expect(termLabelSchema.parse({ ...base, ar: 'إيطاليا' }).ar).toBe('إيطاليا');
   });
   it('normalizes keyboard variants without losing distinguishing consonants', () => {
-    for (const normalize of [normalizeAnswerString, normalizeFootballGridAnswer]) {
+    for (const normalize of [normalizeAnswerString, normalizeFootballGridAnswer, dailyAnswer, possessionAnswer]) {
       expect(normalize('إِبْرَاهِيـم ١۲')).toBe('ابراهيم 12');
+      expect(normalize('کریم')).toBe(normalize('كريم'));
       expect(normalize('نادي')).not.toBe(normalize('بادي'));
     }
     const player = { id: '1', name_en: 'Mohamed Salah', name_ar: 'محمد صلاح' };

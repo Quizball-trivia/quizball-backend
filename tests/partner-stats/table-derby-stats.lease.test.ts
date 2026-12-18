@@ -110,6 +110,26 @@ describe('Table Derby stats sync lease', () => {
     await expect(runTableDerbyStatsSync()).rejects.toMatchObject({ stage: 'read', code: 'ECONNREFUSED' });
     expect(h.releaseLock).toHaveBeenCalledWith('lock:partner_stats:table_derby', 't');
   });
+
+  it('ticks every 5 minutes counted from its first run', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // first run 90 s after the start
+    try {
+      startTableDerbyStatsSync();
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(h.acquireLock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1); // not at 5 minutes from the start
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(2); // 5 minutes after the first run
+    } finally {
+      await stopTableDerbyStatsSync();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('Table Derby connection target', () => {
@@ -155,26 +175,6 @@ describe('Table Derby connection target', () => {
     const client = createTableDerbyClient(target, pem);
     expect(client.options.ssl).toEqual({ ca: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----', rejectUnauthorized: true });
     void client.end({ timeout: 0 });
-  });
-
-  it('ticks every 5 minutes counted from its first run', async () => {
-    vi.useFakeTimers();
-    vi.spyOn(Math, 'random').mockReturnValue(0.5); // first run 90 s after the start
-    try {
-      startTableDerbyStatsSync();
-      await vi.advanceTimersByTimeAsync(89_000);
-      expect(h.acquireLock).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(h.acquireLock).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
-      expect(h.acquireLock).toHaveBeenCalledTimes(1); // not at 5 minutes from the start
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(h.acquireLock).toHaveBeenCalledTimes(2); // 5 minutes after the first run
-    } finally {
-      await stopTableDerbyStatsSync();
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    }
   });
 
   it('does not start, and logs only a code, when the URL is not allowed', () => {

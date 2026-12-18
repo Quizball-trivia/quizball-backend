@@ -68,6 +68,17 @@ it('ignores fast requests and unknown paths, records a cancelled request only on
   expect(info.mock.calls[0][0]).toMatchObject({ aborted: true, elapsedMs: 450, edgeId: undefined });
 });
 
+it('names only known partner starts without private path segments', () => {
+  simulate(450, '/partner/v1/games/quiz-board/start');
+  simulate(450, '/partner/v1/games/card-detective/start');
+  simulate(450, '/partner/v1/games/fake-fact/start');
+  simulate(450, '/partner/v1/games/quiz-board/secret/start');
+  expect(info.mock.calls.map(([row]) => row.operation)).toEqual([
+    'partner/quiz-board/start', 'partner/card-detective/start', 'partner/fake-fact/start', 'partner-game',
+  ]);
+  expect(JSON.stringify(info.mock.calls)).not.toContain('secret');
+});
+
 it('bounds logging separately for severe delays and survives a logger failure', () => {
   info.mockImplementationOnce(() => { throw new Error('logger down'); });
   for (let i = 0; i < 60; i++) simulate(500);

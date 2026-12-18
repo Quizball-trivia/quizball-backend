@@ -197,20 +197,37 @@ export interface FootballGridNameUniverse {
   pending?(): boolean;
 }
 
-export type FootballGridNameIndex = Map<string, FootballGridNamesake[]>;
+/** Most keys have one holder. Keep arrays only for genuine collisions. */
+export class FootballGridNameIndex {
+  private readonly byKey = new Map<string, FootballGridNamesake | FootballGridNamesake[]>();
+
+  get size(): number { return this.byKey.size; }
+
+  get(key: string): readonly FootballGridNamesake[] | undefined {
+    const value = this.byKey.get(key);
+    return !value || Array.isArray(value) ? value : [value];
+  }
+
+  add(playerId: string, raw: string): void {
+    const key = footballGridMatchKey(raw);
+    if (!key) return;
+    const existing = this.byKey.get(key);
+    if (!existing) {
+      this.byKey.set(key, { playerId, raw });
+    } else if (Array.isArray(existing)) {
+      if (!existing.some(h => h.playerId === playerId && h.raw === raw)) existing.push({ playerId, raw });
+    } else if (existing.playerId !== playerId || existing.raw !== raw) {
+      this.byKey.set(key, [existing, { playerId, raw }]);
+    }
+  }
+}
 
 export function footballGridNameIndex(names: Iterable<{ playerId: string; normalized: string }>): FootballGridNameIndex {
-  return footballGridAddNames(new Map(), names);
+  return footballGridAddNames(new FootballGridNameIndex(), names);
 }
 
 export function footballGridAddNames(index: FootballGridNameIndex, names: Iterable<{ playerId: string; normalized: string }>): FootballGridNameIndex {
-  for (const { playerId, normalized } of names) {
-    const key = footballGridMatchKey(normalized);
-    if (!key) continue;
-    const holders = index.get(key);
-    if (!holders) index.set(key, [{ playerId, raw: normalized }]);
-    else if (!holders.some((holder) => holder.playerId === playerId && holder.raw === normalized)) holders.push({ playerId, raw: normalized });
-  }
+  for (const { playerId, normalized } of names) index.add(playerId, normalized);
   return index;
 }
 
@@ -220,8 +237,10 @@ const releaseIndexes = new WeakMap<AliasesByPlayer, FootballGridNameIndex>();
 function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameIndex {
   let index = releaseIndexes.get(aliasesByPlayer);
   if (!index) {
-    index = footballGridNameIndex([...aliasesByPlayer].flatMap(([playerId, aliases]) =>
-      aliases.map((alias) => ({ playerId, normalized: alias.normalizedAlias }))));
+    index = new FootballGridNameIndex();
+    for (const [playerId, aliases] of aliasesByPlayer) {
+      for (const alias of aliases) index.add(playerId, alias.normalizedAlias);
+    }
     releaseIndexes.set(aliasesByPlayer, index);
   }
   return index;

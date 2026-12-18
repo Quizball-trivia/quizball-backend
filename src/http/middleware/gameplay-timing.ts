@@ -9,6 +9,8 @@ function operation(path: string) {
   if (challenge) return `daily-session/${challenge[1]}`;
   if (path === '/api/v1/campaign-quizzes') return 'campaign-list';
   if (path.startsWith('/api/v1/campaign-quizzes/')) return 'campaign';
+  const start = /^\/partner\/v1\/games\/(quiz-board|card-detective|fake-fact)\/start\/?$/.exec(path);
+  if (start) return `partner/${start[1]}/start`;
   if (path.startsWith('/partner/v1/games/')) return 'partner-game';
   return daily.exec(path)?.[1];
 }

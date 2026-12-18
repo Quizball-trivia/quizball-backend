@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type TransactionSql } from '../../../../db/index.js';
 import { partnerBegin } from '../../partner-analytics.js';
+import { markGameplay } from '../../../../core/request-context.js';
 import { logger } from '../../../../core/logger.js';
 import { asSql } from '../../partner-db.js';
 import { PartnerError } from '../../partner-errors.js';
@@ -338,7 +339,9 @@ async function createBoard(
   partnerPlayerId: string,
 ): Promise<{ loaded: LoadedBoard; state: QuizBoardState; now: Date }> {
   const db = asSql(tx);
+  markGameplay('drawStarted');
   const drawn = await drawBoard(tx, partnerPlayerId);
+  markGameplay('drawFinished');
   const seed = randomBytes(32).toString('hex');
   const slots = drawn.flatMap((category, c) => category.questions.map((question, row) => ({ tile: c * 3 + row, question })));
   const now = await dbNow(tx);
@@ -500,8 +503,10 @@ export async function startBoard(partner: PartnerPrincipal, startId: string): Pr
         gameId: QUIZ_BOARD_GAME_ID,
         sourceRef: startId,
       });
+      markGameplay('reserved');
       if (play.state !== 'started') throw new PartnerError('play_not_active');
       const created = await createBoard(t, play.id, partner.playerId);
+      markGameplay('playStored');
       if (!(await bindStart(tx, partner, startId, play.id))) {
         const bound = await boundPlay(tx, partner, startId);
         if (bound && bound !== play.id) throw new StartBoundElsewhere(bound);

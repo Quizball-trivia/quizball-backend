@@ -515,6 +515,33 @@ export const dailyChallengesRepo = {
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
       : sql``;
 
+    if (options?.excludeImagePayloads && options.limit != null && options.firstOptionCorrect === undefined) {
+      // Money Drop shuffles narrow ids first. The lateral lookup inspects
+      // payloads in that order until LIMIT usable questions survive, even
+      // when most of a category contains images. No fixed-size oversample.
+      return sql<QuestionContentRow[]>`
+        SELECT detail.* FROM (
+          SELECT q.id, random() AS ord
+          FROM questions q
+          JOIN categories c ON c.id = q.category_id
+          WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+            AND q.type = ${questionType} AND c.is_active = true AND c.market_only = false
+            AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = q.category_id)
+            ${categoryFilter}
+          ORDER BY ord
+        ) candidate
+        CROSS JOIN LATERAL (
+          SELECT q.id, q.category_id, q.difficulty, q.prompt, q.explanation, qp.payload, c.name AS category_name
+          FROM questions q
+          JOIN question_payloads qp ON qp.question_id = q.id
+          JOIN categories c ON c.id = q.category_id
+          WHERE q.id = candidate.id AND NOT (qp.payload ? 'image')
+          LIMIT 1
+        ) detail
+        ORDER BY candidate.ord LIMIT ${options.limit}
+      `;
+    }
+
     // Must be filtered in SQL, before LIMIT: a post-limit filter could leave a
     // random sample with too few usable rows in image-heavy categories.
     const imageFilter = options?.excludeImagePayloads

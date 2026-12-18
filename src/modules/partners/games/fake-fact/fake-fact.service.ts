@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
+import { markGameplay } from '../../../../core/request-context.js';
 import { logger } from '../../../../core/logger.js';
 import { partnerBegin } from '../../partner-analytics.js';
 import { asSql, type Db } from '../../partner-db.js';
@@ -200,7 +201,9 @@ async function act<T>(partner: PartnerPrincipal, fn: (tx: Db) => Promise<{ value
  *  once a day, so the history scanned stays small. */
 async function pickCard(tx: Db, playerId: string, tiers: DfDifficulty[], avoid: DfCard | null): Promise<DfCard | null> {
   const avoidKeys = avoid ? dfPlayerKeys(avoid) : null;
-  const BATCH = 50;
+  // Only one valid card is used. Fetch a few spares, then continue the
+  // same shuffled sequence if every candidate was invalid or a duplicate.
+  const BATCH = 6;
   // One random order for the whole scan: a fresh random() per page could move a card into an already skipped page.
   const shuffle = randomUUID();
   for (let offset = 0; ; offset += BATCH) {
@@ -277,6 +280,7 @@ export const partnerFakeFactService = {
       if (open.play && !open.play.finished) return open.play;
     }
     const { result } = await startPartnerPlay(partner, 'fake-fact', `${partner.playerId}:${clientNonce}`, async (t, play) => {
+      markGameplay('reserved');
       const tx = asSql(t);
       const now = await dbNow(tx);
       const [existing] = await tx<PlayRow[]>`SELECT ${tx(ROW_COLUMNS)} FROM partner_fake_fact_plays WHERE play_id = ${play.id}`;
@@ -287,8 +291,10 @@ export const partnerFakeFactService = {
       const [racing] = await tx<{ play_id: string }[]>`
         SELECT play_id FROM partner_fake_fact_plays WHERE player_id = ${partner.playerId} AND settled_at IS NULL`;
       if (racing) throw new PartnerError('request_conflict', 'A play is already in progress');
+      markGameplay('drawStarted');
       const main = await pickCard(tx, partner.playerId, MAIN_TIERS, null);
       const bonus = main ? await pickCard(tx, partner.playerId, BONUS_TIERS, main) : null;
+      markGameplay('drawFinished');
       // Rolls the reservation back with it: no cards, no play used.
       if (!main || !bonus) throw new PartnerError('game_not_available');
       const [row] = await tx<PlayRow[]>`
@@ -296,6 +302,7 @@ export const partnerFakeFactService = {
         VALUES (${play.id}, ${partner.playerId}, ${tx.json([main, bonus] as never)}, ${tx.array([main.id, bonus.id])}::text[],
                 ${tx.array([main.id])}::text[], ${new Date(now + FAKE_FACT_CARD_SECONDS * 1000)})
         RETURNING ${tx(ROW_COLUMNS)}`;
+      markGameplay('playStored');
       return toState(row, { parent: play, cancelled: false }, now);
     });
     return result;

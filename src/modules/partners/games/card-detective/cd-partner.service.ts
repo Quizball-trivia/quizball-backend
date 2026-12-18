@@ -6,6 +6,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
+import { markGameplay } from '../../../../core/request-context.js';
 import { logger } from '../../../../core/logger.js';
 import { partnerBegin } from '../../partner-analytics.js';
 import { asSql, type Db } from '../../partner-db.js';
@@ -242,8 +243,8 @@ function snapshotOf(row: FifaCardRow): CardSnapshot {
  */
 async function dealCards(tx: Db, playerId: string): Promise<CardState[]> {
   const candidates = await tx<(Omit<FifaCardCandidate, 'last_served_day'>)[]>`
-    WITH public_cards AS (
-      SELECT pc.name, pc.accepted, pc.photo_id
+    WITH public_cards AS MATERIALIZED (
+      SELECT regexp_replace(lower(pc.name), '[^a-z0-9]', '', 'g') AS folded_name, pc.accepted, pc.photo_id
       FROM fifa_cards pc
       WHERE pc.id IN (
         SELECT unnest(card_ids) FROM daily_card_detective_sets
@@ -256,13 +257,15 @@ async function dealCards(tx: Db, playerId: string): Promise<CardState[]> {
     SELECT c.id::text AS id, c.difficulty, c.edition, c.name
     FROM fifa_cards c
     WHERE c.is_active
-      AND NOT EXISTS (
-        SELECT 1 FROM public_cards o
-        WHERE o.name = c.name
-           OR regexp_replace(lower(o.name), '[^a-z0-9]', '', 'g') = regexp_replace(lower(c.name), '[^a-z0-9]', '', 'g')
-           OR o.accepted && c.accepted
-           OR (o.photo_id IS NOT NULL AND o.photo_id = c.photo_id)
-      )`;
+      -- A raw name match also has the same folded name. Build each exclusion
+      -- list once instead of folding both names for every pair of cards.
+      AND NOT (regexp_replace(lower(c.name), '[^a-z0-9]', '', 'g') = ANY(ARRAY(
+        SELECT folded_name FROM public_cards WHERE folded_name IS NOT NULL
+      )))
+      AND NOT (c.accepted && ARRAY(SELECT unnest(accepted) FROM public_cards))
+      AND (c.photo_id IS NULL OR NOT (c.photo_id = ANY(ARRAY(
+        SELECT photo_id FROM public_cards WHERE photo_id IS NOT NULL
+      ))))`;
   const seen = await tx<{ card_id: string; day: string }[]>`
     SELECT e->>'cardId' AS card_id, max(p.created_at)::date::text AS day
     FROM partner_card_detective_plays p, jsonb_array_elements(p.cards) e
@@ -403,6 +406,7 @@ export const partnerCardDetectiveService = {
       if (open.play) return open.play;
     }
     const { result } = await startPartnerPlay(partner, 'card-detective', `${partner.playerId}:${clientNonce}`, async (t, play) => {
+      markGameplay('reserved');
       const tx = asSql(t);
       const [existing] = await tx<PlayRow[]>`
         SELECT ${tx(ROW_COLUMNS)} FROM partner_card_detective_plays WHERE play_id = ${play.id}`;
@@ -413,7 +417,9 @@ export const partnerCardDetectiveService = {
       const [racing] = await tx<{ play_id: string }[]>`
         SELECT play_id FROM partner_card_detective_plays WHERE player_id = ${partner.playerId} AND settled_at IS NULL`;
       if (racing) throw new PartnerError('request_conflict', 'A play is already in progress');
+      markGameplay('drawStarted');
       const cards = await dealCards(tx, partner.playerId);
+      markGameplay('drawFinished');
       // Rolls the reservation back with it: no cards, no play used.
       if (cards.length < CD_CARD_COUNT) throw new PartnerError('game_not_available');
       const [row] = await tx<PlayRow[]>`
@@ -421,6 +427,7 @@ export const partnerCardDetectiveService = {
         VALUES (${play.id}, ${partner.playerId}, ${tx.json(cards as never)},
                 clock_timestamp() + make_interval(secs => ${CD_IDLE_SECONDS}))
         RETURNING ${tx(ROW_COLUMNS)}`;
+      markGameplay('playStored');
       return toState(row, partner.language, { parent: play, cancelled: false });
     });
     return result;

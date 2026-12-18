@@ -1,15 +1,16 @@
+import { startSweepInterval } from '../../../../core/sweep-interval.js';
 import { logger } from '../../../../core/logger.js';
 import { partnerCardDetectiveService } from './cd-partner.service.js';
 
 const SWEEP_INTERVAL_MS = 30_000;
 
-let timer: NodeJS.Timeout | null = null;
+let stopTimer: (() => void) | null = null;
 let inFlight: Promise<void> | null = null;
 
 /** Settles Freecroco Card Detective plays left idle (every replica; settlement is row-locked and once-only). */
 export function startPartnerCardDetectiveSweeper(): void {
-  if (timer) return;
-  timer = setInterval(() => {
+  if (stopTimer) return;
+  stopTimer = startSweepInterval(() => {
     if (inFlight) return;
     inFlight = partnerCardDetectiveService
       .sweepIdle()
@@ -21,11 +22,10 @@ export function startPartnerCardDetectiveSweeper(): void {
         inFlight = null;
       });
   }, SWEEP_INTERVAL_MS);
-  timer.unref();
 }
 
 export async function stopPartnerCardDetectiveSweeper(): Promise<void> {
-  if (timer) clearInterval(timer);
-  timer = null;
+  stopTimer?.();
+  stopTimer = null;
   await inFlight;
 }

@@ -8,7 +8,7 @@ import {
   footballGridUniverseSnapshot,
   normalizeFootballGridAnswer,
   resolveFootballGridAnswer,
-  type FootballGridNameIndex,
+  FootballGridNameIndex,
   type FootballGridNameUniverse,
   type FootballGridPlayerNameRecord,
 } from './football-grid.answer-resolver.js';
@@ -128,7 +128,7 @@ async function loadVersionData(versionId: string): Promise<VersionData> {
     if (page.length < ALIAS_PAGE) break;
     after = page[page.length - 1].id;
   }
-  const index: FootballGridNameIndex = new Map();
+  const index = new FootballGridNameIndex();
   for (let after: { playerId: string; name: string } | null = null; ;) {
     const page = await footballGridEligibilityRepo.getNamesakesPage(versionId, after, NAMESAKE_PAGE);
     footballGridAddNames(index, page);

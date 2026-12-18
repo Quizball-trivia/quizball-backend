@@ -189,6 +189,11 @@ export const squadSpinRepo = {
   },
 
   // Calibration ----------------------------------------------------------
+  async getDatabaseDay(tx: TransactionSql): Promise<string> {
+    const [row] = await exec(tx)<Array<{ day: string }>>`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day`;
+    return row.day;
+  },
+
   async lockCalibrationPublisher(tx: TransactionSql): Promise<void> {
     await exec(tx)`SELECT pg_advisory_xact_lock(hashtext('squad_spin_calibration'))`;
   },

@@ -1441,11 +1441,23 @@ export const campaignQuizzesRepo = {
     return sql<CampaignQuizSlugRow[]>`SELECT quiz_slug, locale, public_slug FROM campaign_quiz_slugs`;
   },
 
-  async findSlugByPublic(locale: CampaignLocale, publicSlug: string): Promise<string | null> {
-    const [row] = await sql<{ quiz_slug: string }[]>`
-      SELECT quiz_slug FROM campaign_quiz_slugs WHERE locale = ${locale} AND public_slug = ${publicSlug}
+  // Resolve a localized URL and its current publication window in one snapshot.
+  // A missing page still needs its resolved source for redirects and tombstones.
+  async lookupPage(slug: string, locale?: CampaignLocale, publicSlug?: string) {
+    const [row] = await sql<Array<{ source: string; published: boolean; localized: string | null }>>`
+      WITH requested AS (
+        SELECT COALESCE((
+          SELECT quiz_slug FROM campaign_quiz_slugs
+          WHERE locale = ${locale ?? null} AND public_slug = ${publicSlug ?? null}
+        ), ${slug}::text) AS source
+      )
+      SELECT requested.source,
+        EXISTS (SELECT 1 FROM campaign_quizzes WHERE slug = requested.source AND ${publicWindowSql()}) AS published,
+        s.public_slug AS localized
+      FROM requested LEFT JOIN campaign_quiz_slugs s
+        ON s.quiz_slug = requested.source AND s.locale = ${locale ?? null}
     `;
-    return row?.quiz_slug ?? null;
+    return row;
   },
 
   async getPageSlugs(slug: string): Promise<Partial<Record<CampaignLocale, string>>> {

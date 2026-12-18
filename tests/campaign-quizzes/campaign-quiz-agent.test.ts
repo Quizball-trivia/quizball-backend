@@ -28,7 +28,7 @@ vi.mock('../../src/modules/campaign-quizzes/campaign-quizzes.repo.js', () => ({
     createRevision: vi.fn().mockResolvedValue(undefined),
     listManualQuestions: vi.fn().mockResolvedValue([]),
     publish: vi.fn().mockResolvedValue(undefined),
-    findSlugByPublic: vi.fn().mockResolvedValue(null),
+    lookupPage: vi.fn(),
     resolveRoute: vi.fn().mockResolvedValue(null),
   },
 }));
@@ -300,20 +300,23 @@ describe('CMS saves of agent pages', () => {
 
 describe('locale-aware route lookup', () => {
   it('resolves a localized URL through the registry and answers with the public slug to use in that language', async () => {
-    repo.findSlugByPublic.mockResolvedValueOnce('northwick-fc');
-    repo.getPublishedQuiz.mockImplementation(async (slug: string) => (slug === 'northwick-fc' ? {} as CampaignQuizRow : null));
-    repo.getPageSlugs.mockResolvedValueOnce({ fr: 'quiz-northwick' });
+    repo.lookupPage.mockResolvedValueOnce({ source: 'northwick-fc', published: true, localized: 'quiz-northwick' });
     expect(await campaignQuizzesService.resolveRoute('northwick', 'fr', 'quiz-northwick'))
       .toEqual({ kind: 'page', slug: 'northwick-fc', target_slug: null, public_slug: 'quiz-northwick' });
 
+    expect(repo.lookupPage).toHaveBeenCalledWith('northwick', 'fr', 'quiz-northwick');
+    repo.lookupPage.mockResolvedValueOnce({ source: 'northwick', published: false, localized: null });
     repo.resolveRoute.mockResolvedValueOnce({ status_code: 301, target_slug: 'northwick-fc' });
     repo.getPageSlugs.mockResolvedValueOnce({ fr: 'quiz-northwick' });
     expect(await campaignQuizzesService.resolveRoute('northwick', 'fr', 'northwick'))
       .toEqual({ kind: 'redirect', slug: 'northwick', target_slug: 'northwick-fc', public_slug: 'quiz-northwick' });
 
+    repo.lookupPage.mockResolvedValueOnce({ source: 'southby', published: false, localized: null });
     repo.resolveRoute.mockResolvedValueOnce({ status_code: 410, target_slug: null });
     expect(await campaignQuizzesService.resolveRoute('southby')).toEqual({ kind: 'gone', slug: 'southby', target_slug: null });
-    repo.getPublishedQuiz.mockResolvedValue({} as CampaignQuizRow);
+    repo.lookupPage.mockResolvedValueOnce({ source: 'other', published: true, localized: null });
+    expect(await campaignQuizzesService.resolveRoute('other', 'fr'))
+      .toEqual({ kind: 'page', slug: 'other', target_slug: null, public_slug: 'other' });
   });
 });
 

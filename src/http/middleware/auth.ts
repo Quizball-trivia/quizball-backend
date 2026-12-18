@@ -74,7 +74,7 @@ export async function authenticateRequest(req: Request, token: string): Promise<
   // Only call geo detection if the user doesn't have a country yet — avoids blocking
   // third-party HTTP call on every authenticated request
   const cached = await getCachedUser(identity.provider, identity.subject);
-  const detectedCountry = cached?.country ? null : await detectCountryFromRequest(req);
+  const detectedCountry = cached?.country ? null : await detectCountryFromRequest(req, 'backfill');
   const attribution = parseCampaignAttribution(
     req.headers[CAMPAIGN_ATTRIBUTION_HEADER],
   );

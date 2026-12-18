@@ -6,8 +6,9 @@ import { socketIpBucket } from '../socket-auth.js';
 import { logger } from '../../core/logger.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { dealFor, seatTable } from '../../modules/online/online-formation.js';
+import { seatOnlineTable } from '../../modules/online/online-tables.js';
 import { onlineQueueRepo, type Bucket, type RoomSearchRow } from '../../modules/online/online-queue.repo.js';
-import { BOT_RETRY_MS, humanOnlyMs, onlineGame, sampleBotJoinMs, SEARCH_OFFLINE_GRACE_MS, type OnlineGame } from '../../modules/online/online.registry.js';
+import { BOT_RETRY_MS, humanOnlyMs, onlineGame, onlineTable, sampleBotJoinMs, SEARCH_OFFLINE_GRACE_MS, TABLE_QUEUE, type OnlineGame, type OnlineTable } from '../../modules/online/online.registry.js';
 import { isRankedAdmissionOn } from '../../modules/rank/rank.games.js';
 import { rankLayerKnown, rankLayerReady } from '../../modules/rank/rank.db.js';
 import { rankRepo } from '../../modules/rank/rank.repo.js';
@@ -51,7 +52,8 @@ function ipHashOf(socket: QuizballSocket): string | null {
 }
 const HINT_CLEAR_SCRIPT = `if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0`;
 const bucketOf = (cfg: OnlineGame, engineVersion: number): Bucket => ({ game: cfg.game, queue: QUEUE, engineVersion, optionsKey: cfg.optionsKey });
-const engineVersionOf = (cfg: OnlineGame): number => cfg.engine.versionFor?.(cfg.engine.parseOptions(cfg.options ?? null) as never) ?? cfg.engine.version;
+const tableBucketOf = (cfg: OnlineTable, engineVersion: number): Bucket => ({ game: cfg.game, queue: TABLE_QUEUE, engineVersion, optionsKey: cfg.optionsKey });
+const engineVersionOf = (cfg: Pick<OnlineGame, 'engine' | 'options'>): number => cfg.engine.versionFor?.(cfg.engine.parseOptions(cfg.options ?? null) as never) ?? cfg.engine.version;
 
 /** The session guard reads a player's open search from this Redis hint (one hash read on its hot path, like every
  *  other queue); Postgres stays the truth, so a lost entry only means the guard sees one search less. */
@@ -96,21 +98,25 @@ const emit = (io: QuizballServer, userId: string, payload: RoomSearchStatePayloa
  * The other seat for the found moment, and (Season 3) both seats' flair. Read for the match's member seats, the same
  * set (and so the same cached read) as the match's first snapshot; a slow or failed read shows none.
  */
-async function foundSeats(matchId: string, self: Pick<RoomSearchRow, 'user_id' | 'is_guest'>): Promise<Pick<RoomSearchStatePayload, 'opponent' | 'selfFlair'>> {
-  const opponent = await onlineQueueRepo.opponentOf(matchId, self.user_id).catch(() => null);
-  if (!opponent) return {};
-  const members = [...(self.is_guest ? [] : [self.user_id]), ...(opponent.isGuest ? [] : [opponent.userId])];
+async function foundSeats(matchId: string, self: Pick<RoomSearchRow, 'user_id' | 'is_guest' | 'queue'>): Promise<Pick<RoomSearchStatePayload, 'opponent' | 'opponents' | 'selfFlair'>> {
+  const table = self.queue === TABLE_QUEUE;
+  const others = table
+    ? await onlineQueueRepo.opponentsOf(matchId, self.user_id).catch(() => [])
+    : await onlineQueueRepo.opponentOf(matchId, self.user_id).then((o) => (o ? [o] : []), () => []);
+  if (others.length === 0) return {};
+  const members = [...(self.is_guest ? [] : [self.user_id]), ...others.filter((o) => !o.isGuest).map((o) => o.userId)];
   const flair = await flairForMatch(matchId, members).catch(() => null);
-  if (!flair) return { opponent };
   // No pins here (the VS draws frame and title only): computer seats never have any, so they would set one apart.
-  const shown = (userId: string) => ({ ...flair.get(userId)!, pins: [] });
+  const shown = (userId: string) => ({ ...flair!.get(userId)!, pins: [] });
+  const withFlair = others.map((o) => (flair?.has(o.userId) ? { ...o, flair: shown(o.userId) } : o));
   return {
-    opponent: flair.has(opponent.userId) ? { ...opponent, flair: shown(opponent.userId) } : opponent,
-    ...(flair.has(self.user_id) ? { selfFlair: shown(self.user_id) } : {}),
+    opponent: withFlair[0],
+    ...(table ? { opponents: withFlair } : {}),
+    ...(flair?.has(self.user_id) ? { selfFlair: shown(self.user_id) } : {}),
   };
 }
 
-async function emitFound(io: QuizballServer, row: Pick<RoomSearchRow, 'id' | 'user_id' | 'game' | 'is_guest'>, matchId: string): Promise<void> {
+async function emitFound(io: QuizballServer, row: Pick<RoomSearchRow, 'id' | 'user_id' | 'game' | 'is_guest' | 'queue'>, matchId: string): Promise<void> {
   const seats = await foundSeats(matchId, row);
   emit(io, row.user_id, { state: 'found', searchId: row.id, game: row.game, matchId, serverNow: iso(new Date()), ...seats });
 }
@@ -209,10 +215,8 @@ async function form(io: QuizballServer, cfg: OnlineGame, bucket: Bucket, searche
   return outcome ?? 'retry';
 }
 
-/** One queue: end what ran out or whose player left, pair people oldest first, then a bot for whoever is due one. */
-async function formBucket(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): Promise<void> {
-  const startedAt = Date.now();
-  const inBudget = () => Date.now() - startedAt < PASS_BUDGET_MS;
+/** A queue's searches still waiting with a screen open; those past their time or long without a screen end here. */
+async function sweepBucket(io: QuizballServer, game: string, bucket: Bucket): Promise<{ live: RoomSearchRow[]; now: Date }> {
   const { rows, now } = await onlineQueueRepo.bucket(bucket);
   const live: RoomSearchRow[] = [];
   const expired: string[] = [];
@@ -229,19 +233,32 @@ async function formBucket(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): 
   for (const [ids, reason] of [[expired, 'no_opponent'], [offline, 'offline']] as const) {
     for (const e of await onlineQueueRepo.expire(ids, reason)) {
       await hintClear(e.user_id, e.id);
-      emit(io, e.user_id, { state: 'idle', searchId: e.id, game: cfg.game, reason, serverNow: iso(now) });
+      emit(io, e.user_id, { state: 'idle', searchId: e.id, game, reason, serverNow: iso(now) });
     }
   }
+  return { live, now };
+}
+
+/** Switched off with people waiting: searches older than any wait for an opponent end instead of waiting for nothing. */
+async function endStale(io: QuizballServer, game: string, live: RoomSearchRow[], now: Date): Promise<void> {
+  // Only searches older than the longest wait: while a switch is rolling out, a replica that already has it off leaves
+  // fresh searches to the replicas that still serve them.
+  const stale = live.filter((r) => now.getTime() - r.created_at.getTime() > closedGraceMs()).map((r) => r.id);
+  for (const e of await onlineQueueRepo.expire(stale, 'unavailable')) {
+    await hintClear(e.user_id, e.id);
+    emit(io, e.user_id, { state: 'idle', searchId: e.id, game, reason: 'unavailable', serverNow: iso(now) });
+  }
+}
+
+/** One queue: end what ran out or whose player left, pair people oldest first, then a bot for whoever is due one. */
+async function formBucket(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): Promise<void> {
+  const startedAt = Date.now();
+  const inBudget = () => Date.now() - startedAt < PASS_BUDGET_MS;
+  const { live, now } = await sweepBucket(io, cfg.game, bucket);
   const open = !(await rankRepo.openSeason()) || !isRankedAdmissionOn(cfg.rankKey) || !isRoomGameEnabled(cfg.game) ? [] : live;
   if (open.length === 0 && live.length > 0) {
-    // Switched off (or the season closed) with people waiting: their searches end instead of waiting for nothing. Only
-    // searches older than the longest wait for an opponent: while a switch is rolling out, a replica that already has
-    // it off leaves fresh searches to the replicas that still serve them.
-    const stale = live.filter((r) => now.getTime() - r.created_at.getTime() > closedGraceMs()).map((r) => r.id);
-    for (const e of await onlineQueueRepo.expire(stale, 'unavailable')) {
-      await hintClear(e.user_id, e.id);
-      emit(io, e.user_id, { state: 'idle', searchId: e.id, game: cfg.game, reason: 'unavailable', serverNow: iso(now) });
-    }
+    // Switched off (or the season closed) with people waiting.
+    await endStale(io, cfg.game, live, now);
     return;
   }
   const done = new Set<string>();
@@ -277,6 +294,157 @@ async function formBucket(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): 
   }
 }
 
+const endSearches = async (io: QuizballServer, game: string, ids: string[], reason: 'unavailable'): Promise<void> => {
+  for (const ended of await onlineQueueRepo.expire(ids, reason)) {
+    await hintClear(ended.user_id, ended.id);
+    emit(io, ended.user_id, { state: 'idle', searchId: ended.id, game, reason, serverNow: iso(new Date()) });
+  }
+};
+
+/**
+ * One table of several seats: the group re-checked under its people's session locks (someone busy elsewhere drops out
+ * and the rest sit down), the content dealt, then the seating transaction (see seatOnlineTable). `fill`: the oldest
+ * search's wait is over, so computer players take the empty seats.
+ */
+async function formTable(io: QuizballServer, cfg: OnlineTable, bucket: Bucket, group: RoomSearchRow[], fill: boolean): Promise<Formed> {
+  let announce: (() => Promise<void>) | null = null;
+  const outcome = await userSessionGuardService.withUserSessionLocks(group.map((s) => s.user_id), async (): Promise<Formed> => {
+    const free: RoomSearchRow[] = [];
+    for (const s of group) {
+      const st = await userSessionGuardService.resolveState(s.user_id);
+      const elsewhere = st.state === 'CORRUPT_MULTI_STATE' || st.activeMatchId || st.activeDuel || st.primaryLobbyStatus === 'active' || (st.queueSearchId !== null && st.queueSearchId !== s.id);
+      if (elsewhere || (await userSessionGuardService.pairingInFlight(s.user_id))) await endSearches(io, cfg.game, [s.id], 'unavailable');
+      else free.push(s);
+    }
+    if (free.length === 0 || (free.length < cfg.seats && !fill)) return 'retry';
+    try {
+      const engineVersion = engineVersionOf(cfg);
+      const dealt = await dealFor(cfg, free.map((s) => ({ userId: s.user_id, isGuest: s.is_guest, locale: s.locale })), cfg.seats, false);
+      const seated = await seatOnlineTable({ cfg, bucket, searchIds: free.map((s) => s.id), fill, dealt, engineVersion: dealt.engineVersion ?? engineVersion });
+      if ('refused' in seated) {
+        if (seated.refused === 'no_bot') await onlineQueueRepo.deferBot(free[0].id, BOT_RETRY_MS);
+        if (seated.refused === 'closed') await endSearches(io, cfg.game, free.map((s) => s.id), 'unavailable');
+        return 'retry';
+      }
+      const sat = free.filter((s) => seated.seatedIds.includes(s.id));
+      for (const s of sat) await hintClear(s.user_id, s.id);
+      logger.info({ game: cfg.game, matchId: seated.effects.matchId, humans: sat.length, seats: cfg.seats }, 'Online table formed');
+      const effects = seated.effects;
+      announce = async () => {
+        try {
+          await Promise.all(sat.map((s) => emitFound(io, s, effects.matchId)));
+          roomRealtimeService.markChanged(effects.userIds);
+          await roomRealtimeService.announce(io, effects, cfg.game, effects.engineVersion);
+          // Once the last computer seat is ready the gate is looked at again (lost with a restart: the gate's own
+          // deadline then starts the match).
+          if (seated.botReadyInMs !== null) {
+            setTimeout(() => {
+              void roomService.recheckGate(effects.matchId)
+                .then((next) => roomRealtimeService.deliver(io, next ?? { ...effects, timer: null }))
+                .catch(() => undefined);
+            }, seated.botReadyInMs + 60).unref?.();
+          }
+        } catch (error) {
+          logger.warn({ err: error, matchId: effects.matchId }, 'Online table delivery hiccup (resync and sync repair it)');
+        }
+      };
+      return 'formed';
+    } catch (error) {
+      if (error instanceof RoomError && error.code === 'room_pool_short') return 'no_content';
+      for (const ended of await onlineQueueRepo.strike(free.map((s) => s.id))) {
+        if (ended.status !== 'expired') continue;
+        await hintClear(ended.user_id, ended.id);
+        emit(io, ended.user_id, { state: 'idle', searchId: ended.id, game: cfg.game, reason: 'unavailable', serverNow: iso(new Date()) });
+      }
+      logger.warn({ err: error instanceof RoomError ? error.message : error, game: cfg.game }, 'Online table could not form');
+      return 'failed';
+    }
+  }, { waitMs: 1_200 });
+  if (announce) await (announce as () => Promise<void>)();
+  return outcome ?? 'retry';
+}
+
+/**
+ * A table queue: people oldest first, a table at a time. A full table of people sits down at once; otherwise, once the
+ * oldest search's wait is over (its human-only window and its own random further wait), whoever is waiting sits down
+ * with computer players in the empty seats.
+ */
+async function formTableBucket(io: QuizballServer, cfg: OnlineTable, bucket: Bucket): Promise<void> {
+  const startedAt = Date.now();
+  const { live, now } = await sweepBucket(io, cfg.game, bucket);
+  if (!isRoomGameEnabled(cfg.game)) {
+    await endStale(io, cfg.game, live, now);
+    return;
+  }
+  let queue = live;
+  for (let guard = 0; guard < 20 && queue.length > 0 && Date.now() - startedAt < PASS_BUDGET_MS; guard += 1) {
+    const group = queue.slice(0, cfg.seats);
+    const fill = now >= group[0].bot_join_at;
+    if (group.length < cfg.seats && !fill) break;
+    const result = await formTable(io, cfg, bucket, group, fill);
+    if (result === 'no_content') {
+      // Nothing in the pool for these players: their searches end rather than waiting for their time limit.
+      await endSearches(io, cfg.game, group.map((s) => s.id), 'unavailable');
+    }
+    if (result === 'retry' || result === 'failed') break;
+    queue = queue.slice(group.length);
+  }
+}
+
+/**
+ * Queues the player's search in `spec`'s queue (a reload re-attaches to its own search; a search of another queue is
+ * replaced) and tells the screen where it stands. True when a search is waiting or seated: the caller runs a pass.
+ */
+async function queueSearch(io: QuizballServer, socket: QuizballSocket, data: { searchId: string; locale?: string }, spec: { bucket: Bucket; optionsKey: string; ttlMs: number }): Promise<boolean> {
+  const userId = socket.data.user.id;
+  const isGuest = socket.data.user.is_guest === true;
+  const refuse = (code: string) => socket.emit('room:error', { code, message: code });
+  const result = await userSessionGuardService.withUserSessionLock(userId, async () => {
+    // A table this player was seated at and that is still live: the screen is told where it is (reload, race).
+    const seated = await onlineQueueRepo.liveSeated(userId);
+    if (seated) return { row: seated };
+    if (await roomService.liveMatchFor(userId)) return { blocked: 'room_already_playing' as const };
+    const existing = await onlineQueueRepo.openSearch(userId);
+    // A reload re-attaches to its own search; a search of another game is replaced.
+    if (existing && existing.game === spec.bucket.game && existing.options_key === spec.optionsKey && existing.engine_version === spec.bucket.engineVersion && existing.queue === spec.bucket.queue) {
+      await hintSet(userId, existing.id);
+      return { row: existing };
+    }
+    const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'room', { explicitJoin: true });
+    if (!prepared.ok) {
+      userSessionGuardService.emitBlocked(socket, { reason: prepared.reason ?? 'ACTIVE_MATCH', message: prepared.message ?? 'You are already in an active session', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
+      return { blocked: 'session' as const };
+    }
+    if (existing) { await onlineQueueRepo.cancel(userId, existing.id, 'cancelled'); await hintClear(userId, existing.id); }
+    // Cancelled while it waited for the lock (the screen is gone): it never queues.
+    if (await wasCancelled(userId, data.searchId)) return { blocked: 'cancelled' as const };
+    // Budgets on rated starts: a guest's are counted per guest (session minting is limited per IP elsewhere).
+    if (isGuest && !(await allowGuestOperation(userId, 'rated_search'))) return { blocked: 'room_queue_rate_limited' as const };
+    const row = await onlineQueueRepo.insert({
+      id: data.searchId, userId, bucket: spec.bucket, isGuest, locale: asRoomLocale(data.locale) ?? null, ipHash: ipHashOf(socket),
+      humanOnlyMs: humanOnlyMs(), botJoinMs: sampleBotJoinMs(), ttlMs: spec.ttlMs,
+    });
+    // Cancelled while it was being queued (the cancel could not see the row yet): it ends here, before anyone is seated with it.
+    if (row && (await wasCancelled(userId, data.searchId))) {
+      await onlineQueueRepo.cancel(userId, row.id);
+      return { blocked: 'cancelled' as const };
+    }
+    if (row) await hintSet(userId, row.id);
+    return row ? { row } : { blocked: 'search_id_taken' as const };
+  }, { waitMs: 1_200 });
+  if (result === null) { refuse('room_search_busy'); return false; }
+  if (!('row' in result) || !result.row) {
+    if (result.blocked === 'cancelled') emit(io, userId, { state: 'idle', searchId: data.searchId, game: spec.bucket.game, reason: 'cancelled', serverNow: iso(new Date()) });
+    else if (result.blocked !== 'session') refuse(result.blocked);
+    return false;
+  }
+  const now = await onlineQueueRepo.dbNow();
+  if (result.row.status === 'seated' && result.row.match_id) await emitFound(io, result.row, result.row.match_id);
+  else emit(io, userId, stateOf(result.row, now));
+  await userSessionGuardService.emitState(io, userId).catch(() => undefined);
+  return true;
+}
+
 let passTimer: NodeJS.Timeout | null = null;
 let passRunning = false;
 let unsubscribe: (() => void) | null = null;
@@ -285,58 +453,25 @@ export const onlineQueueService = {
   async handleStart(io: QuizballServer, socket: QuizballSocket, data: { game: string; searchId: string; locale?: string }): Promise<void> {
     const userId = socket.data.user.id;
     const isGuest = socket.data.user.is_guest === true;
-    const cfg = onlineGame(data.game);
     const refuse = (code: string) => socket.emit('room:error', { code, message: code });
+    const table = onlineTable(data.game);
+    if (table) {
+      // An unranked table needs the queue's tables (the rank layer's migrations), not an open season or ranked admission.
+      if (!isRoomGameEnabled(table.game) || !(await rankLayerReady())) return void refuse('room_queue_unavailable');
+      if (isGuest && !table.guests) return void refuse('room_queue_members_only');
+      const engineVersion = engineVersionOf(table);
+      const bucket = tableBucketOf(table, engineVersion);
+      if (await queueSearch(io, socket, data, { bucket, optionsKey: table.optionsKey, ttlMs: table.searchTtlMs })) await this.formTableGame(io, table, bucket);
+      return;
+    }
+    const cfg = onlineGame(data.game);
     if (!cfg || !isRoomGameEnabled(cfg.game) || !isRankedAdmissionOn(cfg.rankKey) || !(await rankLayerReady()) || !(await rankRepo.openSeason())) return void refuse('room_queue_unavailable');
     if (isGuest && !cfg.guests) return void refuse('room_queue_members_only');
     // A guest whose rank an account has claimed plays on as that account, not as the guest.
     if (isGuest && (await rankRepo.claimState(undefined, userId))) return void refuse('room_queue_signed_up');
     const engineVersion = engineVersionOf(cfg);
     const bucket = bucketOf(cfg, engineVersion);
-    const result = await userSessionGuardService.withUserSessionLock(userId, async () => {
-      // A table this player was seated at and that is still live: the screen is told where it is (reload, race).
-      const seated = await onlineQueueRepo.liveSeated(userId);
-      if (seated) return { row: seated };
-      if (await roomService.liveMatchFor(userId)) return { blocked: 'room_already_playing' as const };
-      const existing = await onlineQueueRepo.openSearch(userId);
-      // A reload re-attaches to its own search; a search of another game is replaced.
-      if (existing && existing.game === cfg.game && existing.options_key === cfg.optionsKey && existing.engine_version === engineVersion && existing.queue === QUEUE) {
-        await hintSet(userId, existing.id);
-        return { row: existing };
-      }
-      const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'room', { explicitJoin: true });
-      if (!prepared.ok) {
-        userSessionGuardService.emitBlocked(socket, { reason: prepared.reason ?? 'ACTIVE_MATCH', message: prepared.message ?? 'You are already in an active session', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
-        return { blocked: 'session' as const };
-      }
-      if (existing) { await onlineQueueRepo.cancel(userId, existing.id, 'cancelled'); await hintClear(userId, existing.id); }
-      // Cancelled while it waited for the lock (the screen is gone): it never queues.
-      if (await wasCancelled(userId, data.searchId)) return { blocked: 'cancelled' as const };
-      // Budgets on rated starts: a guest's are counted per guest (session minting is limited per IP elsewhere).
-      if (isGuest && !(await allowGuestOperation(userId, 'rated_search'))) return { blocked: 'room_queue_rate_limited' as const };
-      const row = await onlineQueueRepo.insert({
-        id: data.searchId, userId, bucket, isGuest, locale: asRoomLocale(data.locale) ?? null, ipHash: ipHashOf(socket),
-        humanOnlyMs: humanOnlyMs(), botJoinMs: sampleBotJoinMs(), ttlMs: cfg.searchTtlMs,
-      });
-      // Cancelled while it was being queued (the cancel could not see the row yet): it ends here, before anyone is seated with it.
-      if (row && (await wasCancelled(userId, data.searchId))) {
-        await onlineQueueRepo.cancel(userId, row.id);
-        return { blocked: 'cancelled' as const };
-      }
-      if (row) await hintSet(userId, row.id);
-      return row ? { row } : { blocked: 'search_id_taken' as const };
-    }, { waitMs: 1_200 });
-    if (result === null) return void refuse('room_search_busy');
-    if (!('row' in result) || !result.row) {
-      if (result.blocked === 'cancelled') emit(io, userId, { state: 'idle', searchId: data.searchId, game: cfg.game, reason: 'cancelled', serverNow: iso(new Date()) });
-      else if (result.blocked !== 'session') refuse(result.blocked);
-      return;
-    }
-    const now = await onlineQueueRepo.dbNow();
-    if (result.row.status === 'seated' && result.row.match_id) await emitFound(io, result.row, result.row.match_id);
-    else emit(io, userId, stateOf(result.row, now));
-    await userSessionGuardService.emitState(io, userId).catch(() => undefined);
-    await this.formGame(io, cfg, bucket);
+    if (await queueSearch(io, socket, data, { bucket, optionsKey: cfg.optionsKey, ttlMs: cfg.searchTtlMs })) await this.formGame(io, cfg, bucket);
   },
 
   async handleCancel(io: QuizballServer, socket: QuizballSocket, data: { searchId: string | null }): Promise<void> {
@@ -404,6 +539,19 @@ export const onlineQueueService = {
     }
   },
 
+  async formTableGame(io: QuizballServer, cfg: OnlineTable, bucket: Bucket): Promise<void> {
+    const key = `room:mm:form:${bucket.game}:${bucket.queue}`;
+    const lock = await acquireLock(key, FORM_LOCK_MS);
+    if (!lock.acquired || !lock.token) return;
+    try {
+      await formTableBucket(io, cfg, bucket);
+    } catch (error) {
+      logger.warn({ err: error, game: bucket.game }, 'Online table pass failed');
+    } finally {
+      await releaseLock(key, lock.token).catch(() => undefined);
+    }
+  },
+
   /** Every queue with someone waiting (a restart rebuilds everything from Postgres). */
   async pass(io: QuizballServer): Promise<void> {
     if (passRunning) return;
@@ -416,6 +564,11 @@ export const onlineQueueService = {
         emit(io, e.user_id, { state: 'idle', searchId: e.id, game: e.game, reason: 'no_opponent', serverNow: iso(new Date()) });
       }
       for (const b of await onlineQueueRepo.busyBuckets()) {
+        if (b.queue === TABLE_QUEUE) {
+          const table = onlineTable(b.game);
+          if (table && engineVersionOf(table) === b.engineVersion && b.optionsKey === table.optionsKey) await this.formTableGame(io, table, b);
+          continue;
+        }
         const cfg = onlineGame(b.game);
         // A replica that cannot run this engine version leaves the queue to one that can.
         // (Nor a table this replica is not configured for: a queue's options can change with a deploy.)

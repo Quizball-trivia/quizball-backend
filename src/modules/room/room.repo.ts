@@ -1,3 +1,4 @@
+import { hasShowDrafts, showPacksSql } from '../practice-questions/practice-questions.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
 import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
@@ -61,7 +62,8 @@ const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_
  * Countdown and Career Path play the published questions themselves, under the rules the daily challenges use: public
  * only (never the Weekend League's private ones), rated content, and no market-only or featured category.
  */
-function poolOf(game: RoomGameId) {
+function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDrafts = false) {
+  if (source === 'questions') return mcqPool(game, showDrafts);
   const type = QUESTION_ROOM_GAMES[game];
   if (type) {
     return sql`(
@@ -75,6 +77,41 @@ function poolOf(game: RoomGameId) {
   return isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, '{}'::text[] AS tags FROM duel_pool)` : sql`room_pool`;
 }
 
+/**
+ * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
+ * the payload. Never the quarter of the bank the practice games send to browsers with their answers (md5 first digit
+ * 0–3, see practice-questions), the Weekend League's questions, a question a show holds (by id, or by its prompt in
+ * any language), picture questions, or the dailies', campaign, market-only and featured categories.
+ */
+function mcqPool(game: RoomGameId, showDrafts: boolean) {
+  const packs = showPacksSql(showDrafts);
+  return sql`(
+    WITH packs AS (${packs}),
+    show_questions AS (
+      SELECT DISTINCT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
+    ),
+    show_prompts AS (
+      SELECT DISTINCT lower(regexp_replace(btrim(held.value #>> '{}'), '[[:space:]]+', ' ', 'g')) AS text
+      FROM packs, jsonb_path_query(packs.doc, 'strict $.**.prompt.*') AS held(value)
+      WHERE jsonb_typeof(held.value) = 'string'
+    )
+    SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty,
+      qp.payload || jsonb_build_object('prompt', q.prompt) AS payload, true AS enabled, '{}'::text[] AS tags
+    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id AND NOT (qp.payload ? 'image')
+    JOIN categories c ON c.id = q.category_id
+    WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+      AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
+      AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
+      AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = q.id)
+      AND NOT EXISTS (SELECT 1 FROM show_questions s WHERE s.id = q.id::text)
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(q.prompt) = 'object' THEN q.prompt ELSE '{}'::jsonb END) AS p(locale, text)
+        JOIN show_prompts sp ON sp.text = lower(regexp_replace(btrim(p.text), '[[:space:]]+', ' ', 'g'))
+      )
+  )`;
+}
+
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
     return sql.begin((tx) => fn(tx)) as Promise<T>;
@@ -85,10 +122,10 @@ export const roomRepo = {
    * room matches of the game, then the ones met longest ago (a player who has seen the whole pool never gets the last
    * match's items back first).
    */
-  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null): Promise<RoomPoolItem[]> {
+  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool'): Promise<RoomPoolItem[]> {
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
-    const pool = poolOf(game); // (The history below is the room's own, whatever the pool.)
+    const pool = poolOf(game, source, source === 'questions' && (await hasShowDrafts())); // (The history below is the room's own, whatever the pool.)
     return sql<RoomPoolItem[]>`
       WITH recent_matches AS (
         -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only

@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+import { roomEngineFor } from '../../src/modules/room/room.registry.js';
+import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
+import { AWAY_DECIDE_MS, tableLang, toCard, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
+import { botMove } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
+import { canAct, indexPack, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
+
+// Invented universe only: the repository is public.
+const LEAGUES = ['ENG', 'ESP', 'ITA', 'GER', 'FRA', 'BRA', 'ARG', 'SAU', 'LEG'];
+const card = (id: string, answer: number): Challenge => ({
+  id, kind: 'choice', prompt: { en: `Invented question ${id}?` }, options: [0, 1, 2, 3].map((i) => ({ en: `Option ${id}-${i}` })), answer,
+});
+function pack(): BoardPack {
+  return {
+    leagues: LEAGUES.map((id) => ({ id, name: { en: `League ${id}` }, short: id })),
+    players: LEAGUES.flatMap((league) => Array.from({ length: 6 }, (_, i) => ({ id: `${league}-${i}`, name: `Player ${league} ${i}`, club: `Club ${league}${i % 3}`, league, points: 3 + i * 2 }))),
+    challenges: Array.from({ length: 60 }, (_, i) => card(`q${i}`, i % 4)),
+    scouting: Array.from({ length: 24 }, (_, i) => card(`s${i}`, (i + 1) % 4)),
+  };
+}
+const content = (options: TrebleOptions = { length: 'normal', extras: false }, seed = 7): TrebleContent => ({ pack: pack(), lang: 'en', seed, options });
+
+type Online = ReturnType<typeof trebleOnlineEngine.start>;
+
+/** A whole online table: seat 0 is a person playing like a bot, the rest are computer seats. */
+function playOnline(seats: number, seed: number, watch?: (state: Online, c: TrebleContent) => void) {
+  const c = content({ length: 'quick', extras: false }, seed);
+  const idx = indexPack(c.pack);
+  let now = 1_000_000 + seed;
+  let state = trebleOnlineEngine.start(seats, c, now, { locales: [], russianVersion: null, bots: Array.from({ length: seats }, (_, i) => i > 0), botSkill: Array.from({ length: seats }, (_, i) => (i > 0 ? 0.6 : null)) });
+  let r = seed;
+  const rand = () => { r = (r * 1664525 + 1013904223) >>> 0; return r / 4294967296; };
+  for (let step = 0; step < 20_000 && !trebleOnlineEngine.terminal(state); step += 1) {
+    watch?.(state, c);
+    const g = state.game.game;
+    if (canAct(g, 0)) {
+      const move = botMove(g, idx, 0, 0.6, rand, 'smart');
+      if (move) {
+        now = Math.max(now, g.opensAt);
+        const applied = trebleOnlineEngine.apply(state, c, 0, { ...move, window: g.window } as never, now);
+        if (!applied.error) { state = applied.state; continue; }
+      }
+    }
+    now = Math.max(now, state.deadline);
+    const next = trebleOnlineEngine.tick(state, c, now);
+    if (next === state) throw new Error(`stuck in ${g.phase.k}`);
+    state = next;
+  }
+  return state;
+}
+
+describe('Football Treble room engine', () => {
+  it('is registered: friend rooms version 1, the online table version 2', () => {
+    expect(roomEngineFor('football_treble', 1)).toBe(trebleRoomEngine);
+    expect(roomEngineFor('football_treble', TREBLE_ONLINE_VERSION)).toBe(trebleOnlineEngine);
+  });
+
+  it('reads its options and content strictly', () => {
+    expect(trebleRoomEngine.parseOptions(null)).toEqual({ length: 'normal', extras: false });
+    expect(trebleRoomEngine.parseOptions({ length: 'long', extras: true })).toEqual({ length: 'long', extras: true });
+    expect(trebleRoomEngine.parseOptions({ length: 'forever', extras: true })).toBeUndefined();
+    expect(trebleRoomEngine.parseContent(content())).not.toBeNull();
+    const broken = content();
+    broken.pack.players = broken.pack.players.filter((p) => p.league !== 'ARG');
+    expect(trebleRoomEngine.parseContent(broken)).toBeNull();
+  });
+
+  it.each([2, 3, 4, 5, 6])('plays a whole %i-seat online table to a result with shared places only on ties', (seats) => {
+    const state = playOnline(seats, 100 + seats);
+    expect(trebleOnlineEngine.terminal(state)).toBe('completed');
+    const standings = trebleOnlineEngine.standings(state);
+    const g = state.game.game;
+    // A real game: several rounds, footballers signed, trophies won.
+    expect(g.round).toBeGreaterThan(3);
+    expect(g.seats.some((s) => s.trophies > 0)).toBe(true);
+    expect(g.seats.reduce((n, s) => n + s.owned.length, 0)).toBeGreaterThan(seats);
+    expect(standings).toHaveLength(seats);
+    expect(standings[0].place).toBe(1);
+  });
+
+  it('the same table plays the same way again', () => {
+    expect(playOnline(4, 9)).toEqual(playOnline(4, 9));
+  });
+
+  it('no view shows an open question\'s answer, the decks, the RNG or anything about computer seats', () => {
+    let checked = 0;
+    playOnline(4, 21, (state, c) => {
+      const g = state.game.game;
+      const open = g.phase.k === 'challenge' || g.phase.k === 'scout' ? g.phase.card : null;
+      for (let seat = 0; seat < 4; seat += 1) {
+        const view = trebleOnlineEngine.view(state, c, seat, 'en') as { cards: Record<string, { solution?: unknown }> };
+        const text = JSON.stringify(view);
+        expect(text).not.toMatch(/"bots"|"plans"|"rng"|"skill"|"isBot"|"deck"|"scoutDeck"|"answers"|"accepted"/);
+        if (open) { expect(view.cards[open]?.solution).toBeUndefined(); checked += 1; }
+      }
+    });
+    expect(checked).toBeGreaterThan(20);
+  });
+
+  it('refuses a move from an old window and a move from a computer seat', () => {
+    const c = content();
+    const state = trebleOnlineEngine.start(2, c, 1_000, { locales: [], russianVersion: null, bots: [false, true] });
+    const g = state.game.game;
+    const human = g.turn === 0 ? 0 : 1;
+    if (human === 0) expect(trebleOnlineEngine.apply(state, c, 0, { k: 'roll', window: g.window - 1 }, 1_500).error).toBe('stale_action');
+    expect(trebleOnlineEngine.apply(state, c, 1, { k: 'roll', window: g.window }, 1_500).error).toBe('bot_seat');
+  });
+
+  it('a seat that is away decides by the board\'s default after a short clock; back, it has the whole window', () => {
+    const c = content();
+    let state = trebleRoomEngine.start(2, c, 10_000);
+    const turn = state.game.turn;
+    const full = state.game.deadline;
+    state = trebleRoomEngine.seatsChanged(state, [{ seat: turn, change: 'away' }], 10_500);
+    expect(state.deadline).toBe(Math.max(10_500, state.game.opensAt) + AWAY_DECIDE_MS);
+    const back = trebleRoomEngine.seatsChanged(state, [{ seat: turn, change: 'back' }], 11_000);
+    expect(back.deadline).toBe(full);
+    const ticked = trebleRoomEngine.tick(state, c, state.deadline);
+    expect(ticked.game.window).toBeGreaterThan(state.game.window);
+    expect(ticked.game.seats[turn].idle).toBe(1);
+  });
+
+  it('a seat dropping mid-window gets the short clock from then, kept for the rest of the window', () => {
+    const c = content();
+    let state = trebleRoomEngine.start(2, c, 10_000);
+    const turn = state.game.turn;
+    const late = state.game.opensAt + AWAY_DECIDE_MS + 3_000;
+    state = trebleRoomEngine.seatsChanged(state, [{ seat: turn, change: 'away' }], late);
+    expect(state.deadline).toBe(Math.min(state.game.deadline, late + AWAY_DECIDE_MS));
+    expect(trebleRoomEngine.tick(state, c, late + 1).game.window).toBe(state.game.window);
+    const later = trebleRoomEngine.seatsChanged(state, [{ seat: 1 - turn, change: 'away' }], late + 2_000);
+    expect(later.deadline).toBe(state.deadline);
+  });
+
+  it('a seat leaving passes its turn; the last person leaving a table of computer seats cancels it', () => {
+    const c = content();
+    let state = trebleOnlineEngine.start(3, c, 1_000, { locales: [], russianVersion: null, bots: [false, true, true] });
+    expect(trebleOnlineEngine.terminal(state)).toBeNull();
+    state = trebleOnlineEngine.seatsChanged(state, [{ seat: 0, change: 'leave' }], 2_000);
+    expect(onlyBotsPlaying(state.game.game, state.game.status, state.bots.isBot)).toBe(true);
+    expect(trebleOnlineEngine.terminal(state)).toBe('cancelled');
+  });
+
+  it('a friend room keeps playing when one of three leaves, and ends when one is left', () => {
+    const c = content();
+    let state = trebleRoomEngine.start(3, c, 1_000);
+    state = trebleRoomEngine.seatsChanged(state, [{ seat: 1, change: 'leave' }], 2_000);
+    expect(trebleRoomEngine.terminal(state)).toBeNull();
+    state = trebleRoomEngine.seatsChanged(state, [{ seat: 2, change: 'leave' }], 3_000);
+    expect(trebleRoomEngine.terminal(state)).toBe('completed');
+    expect(trebleRoomEngine.standings(state)[0].seat).toBe(0);
+  });
+
+  it('after an outage the open window starts again from now', () => {
+    const c = content();
+    const state = trebleRoomEngine.start(2, c, 1_000);
+    const length = state.game.deadline - state.game.opensAt;
+    const after = trebleRoomEngine.afterOutage(state, c, 500_000);
+    expect(after.game.opensAt).toBe(500_000);
+    expect(after.game.deadline).toBe(500_000 + length);
+  });
+
+  it('turns a bank question into a card in one language, or nothing', () => {
+    const item = (payload: unknown) => ({ item_id: 'x1', difficulty: 'easy', payload });
+    const options = (texts: string[], right: number) => texts.map((t, i) => ({ text: { en: t, es: `${t} es` }, is_correct: i === right }));
+    const ok = toCard(item({ prompt: { en: 'Invented?', es: 'Inventada?' }, options: options(['A', 'B', 'C', 'D'], 2) }), 'es', () => 0);
+    expect(ok?.kind === 'choice' && ok.prompt.en).toBe('Inventada?');
+    expect(ok?.kind === 'choice' && ok.options[ok.answer].en).toBe('C es');
+    expect(toCard(item({ prompt: { en: 'Invented?' }, options: options(['A', 'B', 'C', 'D'], 1) }), 'ka')).toBeNull();
+    expect(toCard(item({ prompt: { en: 'Invented?' }, options: options(['A', 'A', 'C', 'D'], 1) }), 'en')).toBeNull();
+    expect(toCard(item({ prompt: { en: 'Invented?' }, image: 'x.png', options: options(['A', 'B', 'C', 'D'], 1) }), 'en')).toBeNull();
+  });
+
+  it('a table shares one language only when every seat does', () => {
+    expect(tableLang(['es', 'es'], false)).toBe('es');
+    expect(tableLang(['es', 'ka'], false)).toBe('en');
+    expect(tableLang(['es'], true)).toBe('en');
+  });
+});

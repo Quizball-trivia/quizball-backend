@@ -51,7 +51,7 @@ describe.skipIf(!url)('Dato falso room on real Postgres', () => {
     await db.sql.end();
   });
   beforeEach(async () => {
-    await db.sql`TRUNCATE user_category_stat_receipts, zone_item_spends, room_commands, room_seats, room_match_content, room_matches`;
+    await db.sql`TRUNCATE user_category_stat_receipts, zone_item_spends, room_commands, room_seats, room_match_content, room_online_payouts, room_online_tables, room_matches`;
     // Earlier runs' rooms would fill the janitor's oldest-first batch.
     await db.sql`DELETE FROM lobby_members WHERE lobby_id IN (SELECT id FROM lobbies WHERE room_game = 'dato_falso')`;
     await db.sql`DELETE FROM lobbies WHERE room_game = 'dato_falso'`;

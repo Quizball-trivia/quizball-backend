@@ -16,6 +16,7 @@ import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
 import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
+import { finishOnlineTable } from '../online/online-tables.js';
 import { onlineStartContext } from '../online/online-start.js';
 import type { GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { ROOM_GAMES, ROOM_LOCALES, RoomError, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus, roomGameSeats } from './room.types.js';
@@ -189,7 +190,9 @@ const cancelledResult = (): RoomResult => ({ reason: 'cancelled', standings: [] 
  * Ends a match. A cancelled one gives back every item its seats used (Season 3 helplines), in this same transaction,
  * exactly once; a completed one keeps them.
  */
-async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'lobby_id'>, data: Parameters<typeof roomRepo.finish>[2]): Promise<void> {
+async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'lobby_id'>, data: Parameters<typeof roomRepo.finish>[2], forfeited: readonly boolean[] | null = null, rewarded = true): Promise<void> {
+  // An online table frees its bots and pays its places here, in the transaction that ends it (its result carries the coins).
+  data = { ...data, result: await finishOnlineTable(tx, row.id, data.status, data.result, forfeited, rewarded) };
   await roomRepo.finish(tx, row, data);
   if (data.status === 'cancelled') await restoreCancelledSpends(tx, row.id);
   // A rated table (one with an admission) gets its outcome here, in the transaction that ends it; others: nothing.
@@ -234,7 +237,7 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
   const status = l.engine.terminal(state);
   if (status) {
     contentCache.delete(l.row.id);
-    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() });
+    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() }, l.engine.forfeited?.(state) ?? null, l.engine.rewarded?.(state) ?? true);
     if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
     if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
     if (status === 'completed' && l.engine.unspent) {
@@ -246,6 +249,14 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
       if (items.length > 0) await restoreUnspentItems(tx, l.row.id, items);
     }
     return effectsOf(l.row, seats, status, null);
+  }
+  // A seat the board took out (missed turns) at a queue match is given up at once, as a leave is: its player can search
+  // again while the others finish, instead of being sent back to a game they no longer play.
+  const out = l.row.lobby_id === null ? l.engine.takenOut?.(state) ?? null : null;
+  if (out) {
+    for (const s of admittedSeats(seats)) {
+      if (s.active && out[s.seat!]) await roomRepo.deactivate(tx, l.row.id, s.user_id);
+    }
   }
   const absences = admittedSeats(seats)
     .filter((s) => state.status[s.seat!] === 'away' && s.absence_deadline_at)
@@ -428,7 +439,8 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     // A seat whose card is still being read goes without it (a later snapshot carries it).
     ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId } : {}),
     // Season 3 frame + stamp, title and pin 1 (a seat whose flair isn't read yet goes without).
-    ...(flair?.has(s.user_id) ? { flair: flair.get(s.user_id) } : {}),
+    // No pins at a queue match (as at its found moment): computer seats never have any, so they would set one apart.
+    ...(flair?.has(s.user_id) ? { flair: row.lobby_id === null ? { ...flair.get(s.user_id)!, pins: [] } : flair.get(s.user_id) } : {}),
     // Season 3: the bought ball, celebration and tifo the seat wears on a 3D set (absent: the free ones).
     ...(items?.has(s.user_id) ? { items: items.get(s.user_id) } : {}),
   });
@@ -448,7 +460,8 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     me: { userId, admitted: me.admitted, active: me.active, left: me.left_at !== null, seat: me.seat, slot: me.slot, ready: me.ready_at !== null },
     seats: seats.map(seatView),
     view,
-    result: row.result,
+    // Coins are the viewer's own: another seat's 0 would tell a computer seat (or a capped day) apart.
+    result: row.result ? { ...row.result, standings: row.result.standings.map(({ coins, ...s }) => (s.userId === userId && coins !== undefined ? { ...s, coins } : s)) } : null,
   };
 }
 
@@ -482,7 +495,7 @@ export const roomService = {
     const locales = [...new Set(humans.flatMap((p) => (p.locale ? [p.locale] : [])))];
     const unknownLocale = humans.some((p) => !p.locale);
     const dealt = await engine.deal(
-      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null),
+      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool'),
       options, input.players.length, {
         locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot })),
         ...(input.maxVersion !== undefined ? { maxVersion: input.maxVersion } : {}),

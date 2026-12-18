@@ -92,16 +92,18 @@ export function dealPracticeSet(rows: PracticeRow[], game: PracticeGame, lang: R
 
 /** Show drafts (harness.show_packs) exist where the HQ migrations ran; elsewhere only the loaded packs are read. */
 let draftsTable: Promise<boolean> | null = null;
-const hasShowDrafts = () => (draftsTable ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.show_packs') IS NOT NULL AS ok`
+export const hasShowDrafts = (): Promise<boolean> => (draftsTable ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.show_packs') IS NOT NULL AS ok`
   .then(([row]) => row?.ok === true, (error: unknown) => { draftsTable = null; throw error; }));
+
+/** Every pack a show holds or is drafting, loaded or not (a question copied into a show keeps no bank id for most kinds). */
+export const showPacksSql = (drafts: boolean) => (drafts
+  ? sql`SELECT pack AS doc FROM wl_show_packs UNION ALL SELECT pack FROM harness.show_packs UNION ALL SELECT questions FROM harness.show_packs`
+  : sql`SELECT pack AS doc FROM wl_show_packs`);
 
 export async function listPracticeRows(game: PracticeGame): Promise<PracticeRow[]> {
   const { questions, scouting } = PRACTICE_MIX[game];
   const want = (d: Difficulty) => questions[d] + scouting[d] + SPARE;
-  // Every pack a show holds or is drafting, loaded or not: a question copied into a show keeps no bank id for most kinds.
-  const packs = (await hasShowDrafts())
-    ? sql`SELECT pack AS doc FROM wl_show_packs UNION ALL SELECT pack FROM harness.show_packs UNION ALL SELECT questions FROM harness.show_packs`
-    : sql`SELECT pack AS doc FROM wl_show_packs`;
+  const packs = showPacksSql(await hasShowDrafts());
   return sql<PracticeRow[]>`
     WITH packs AS (${packs}),
     show_questions AS (

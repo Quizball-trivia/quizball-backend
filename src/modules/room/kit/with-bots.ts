@@ -183,6 +183,8 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
 
     publicDeadline: (state) => (engine.publicDeadline ? engine.publicDeadline(state.game) : state.game.deadline),
     forfeited: engine.forfeited ? (state) => engine.forfeited!(state.game) : undefined,
+    rewarded: engine.rewarded ? (state) => engine.rewarded!(state.game) : undefined,
+    takenOut: engine.takenOut ? (state) => engine.takenOut!(state.game) : undefined,
     participation: engine.participation ? (state) => engine.participation!(state.game) : undefined,
     unitsPlayed: engine.unitsPlayed ? (state) => engine.unitsPlayed!(state.game) : undefined,
     terminal: (state) => engine.terminal(state.game),

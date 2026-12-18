@@ -85,7 +85,7 @@ export interface TenableDailyDeps {
 
 export function createTenableDailyService(deps: TenableDailyDeps) {
   const core = createDailyService<rules.RunState, TenableRunRow, LeaderboardEntry, ServedDay, rules.PublicRunState>(
-    deps,
+    { ...deps, lockMove: deps.repo.lockMove },
     {
       newState: rules.newState,
       project: rules.project,
@@ -103,12 +103,24 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
     async say(player: DailyPlayer, runId: string, version: number, text: string, pick: string | null): Promise<RunResponse> {
       // What this answer revealed, kept from the step that committed (a retried step replaces it) and recorded after.
       const seen: { gap: GapSeen | null; locale: string | null } = { gap: null, locale: null };
+      const start = performance.now();
+      let judging = start;
+      let judged = start;
       const response = await core.mutate(player, runId, version, (s, day) => {
+        judging = performance.now();
         const next = rules.say(s, day.list, day.directory, text, pick);
         seen.gap = safeGap(() => (next.k > s.k && next.last ? tenableGap(next.last.kind, next.last.text, next.last.eid, day.list, day.directory) : null));
         seen.locale = next.ru ? 'ru' : next.el ? 'el' : next.lc ?? null;
+        judged = performance.now();
         return { state: next };
       });
+      const end = performance.now();
+      if (end - start >= 350) {
+        logger.info({
+          beforeJudgeMs: Math.round(judging - start), judgeMs: Math.round(judged - judging),
+          afterJudgeMs: Math.round(end - judged),
+        }, 'Slow Tenable daily answer');
+      }
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale: seen.locale });
       return response;
     },

@@ -107,6 +107,8 @@ export interface DailyRules<State, Day, Public> {
 
 export interface DailyDeps<State, Row extends DailyRunRowBase<State>, Entry, Day> {
   repo: DailyServiceRepo<State, Row, Entry>;
+  /** Opt in to fetching the share-locked day version, locked run and database time together. */
+  lockMove?(tx: TransactionSql, id: string): Promise<{ row: Row; dayVersion: number | null; at: number } | null>;
   content: () => Promise<ReadonlyMap<string, Day>>;
   /** The served content turned out older than the database (a correction): re-check it on the next read. */
   contentStale: () => void;
@@ -311,14 +313,29 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     const now = deps.now();
     const today = calendar.rankedDay(now);
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
-      const dayId = await deps.repo.runDay(tx, runId);
-      if (!dayId) throw new NotFoundError('Run not found');
-      const day = content.get(dayId);
-      if (!day) throw otherContent();
-      // Day before run, the seed's order: a correction holding the day never waits on a run this move holds.
-      await lockServedDay(tx, day);
-      const row = await deps.repo.lockRun(tx, runId);
-      if (!row) throw new NotFoundError('Run not found');
+      let row: Row;
+      let day: Day;
+      let lockedAt: number | undefined;
+      if (config.clock === 'database' && deps.lockMove) {
+        const move = await deps.lockMove(tx, runId);
+        if (!move) throw new NotFoundError('Run not found');
+        const served = content.get(move.row.day);
+        if (!served || served.contentVersion !== move.dayVersion) throw otherContent();
+        day = served;
+        row = move.row;
+        lockedAt = move.at;
+      } else {
+        const dayId = await deps.repo.runDay(tx, runId);
+        if (!dayId) throw new NotFoundError('Run not found');
+        const served = content.get(dayId);
+        if (!served) throw otherContent();
+        // Day before run, the seed's order: a correction holding the day never waits on a run this move holds.
+        await lockServedDay(tx, served);
+        const locked = await deps.repo.lockRun(tx, runId);
+        if (!locked) throw new NotFoundError('Run not found');
+        day = served;
+        row = locked;
+      }
       if (!owns(row, player)) throw notYourRun();
       if (player.kind === 'guest' && !config.guestPracticeToday && !(calendar.isClosedDay(row.day, now) && row.closed)) throw signInForToday();
       if (row.ranked && row.day !== today) throw dayOver();
@@ -326,7 +343,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
       if (row.state_version !== version) throw staleState();
       if (day.contentVersion !== row.content_version) throw otherContent();
       // A game clock is read after the row lock: a move judged is a move timed.
-      const at = await nowMs(tx);
+      const at = lockedAt ?? await nowMs(tx);
       const out = step(rules.project(row.state, at), rules.dayFor ? await rules.dayFor(day, row.state) : day, at, row.state);
       const saved = await deps.repo.saveState(tx, row.id, {
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion: rules.completion(out.state),

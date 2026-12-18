@@ -518,11 +518,6 @@ async function processInbox(
         resolutionDiagnostics: resolution?.diagnostics ?? null,
         eventType: outcome === 'correct' ? 'cell_claimed' : `turn_${outcome}`,
       });
-      // The engine only knows the footballer id; the broadcast must carry the
-      // name and photo the board renders, so re-read the persisted claims.
-      if (outcome === 'correct') {
-        next = (await footballGridRepo.loadStateForUpdate(tx, leased.match_id)) ?? next;
-      }
       return { outcome, state: next, resolvedPlayerId: resolution?.playerId ?? null, attemptId, duplicate: false };
     });
     if (result.state.phase === 'terminal') invalidateBoardAnswerContent(inbox.match_id);

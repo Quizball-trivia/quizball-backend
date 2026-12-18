@@ -68,7 +68,7 @@ export async function ensureDailyCalibration(tx: TransactionSql): Promise<SquadS
   await squadSpinRepo.lockCalibrationPublisher(tx);
   const raced = await squadSpinRepo.getCalibration(tx);
   if (raced) return raced;
-  const [{ day }] = await tx<{ day: string }[]>`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day`;
+  const day = await squadSpinRepo.getDatabaseDay(tx);
   const previous = await squadSpinRepo.getLatestCalibrationBefore(tx, day);
   const observations = await squadSpinRepo.getHumanTierObservations(tx);
   const computed = computeCalibration(observations, previous);

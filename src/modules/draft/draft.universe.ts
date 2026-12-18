@@ -87,9 +87,25 @@ export function universeOf(pack: DraftPack): ServerUniverse {
   const byLeague = new Map<string, RawClub[]>();
   const byId = new Map<string, RawClub>();
   for (const c of pack.clubs) {
-    byLeague.set(c.league, [...(byLeague.get(c.league) ?? []), c]);
+    const league = byLeague.get(c.league);
+    if (league) league.push(c);
+    else byLeague.set(c.league, [c]);
     byId.set(`${c.clubId}-${c.year}`, c);
   }
+  // Thaw replays eleven spins per deal. Keep the era lists in pack order
+  // and reuse only the matching indices for the duration of a synchronous draw.
+  const eras = new Map<RawClub[], { modern: RawClub[]; legends: RawClub[] }>();
+  const eligible = (clubs: RawClub[], era: Era) => {
+    if (era === 'all') return clubs;
+    let split = eras.get(clubs);
+    if (!split) {
+      split = { modern: [], legends: [] };
+      for (const c of clubs) (inEra(c.year, 'modern') ? split.modern : split.legends).push(c);
+      eras.set(clubs, split);
+    }
+    return split[era];
+  };
+  const freshIndices = new Uint32Array(pack.clubs.length);
   const rivals = new Map<string, Opponent[]>();
   return {
     leagues: pack.leagues,
@@ -97,10 +113,13 @@ export function universeOf(pack: DraftPack): ServerUniverse {
     clubSeason: (id) => { const raw = byId.get(id); return raw ? toClubSeason(raw) : null; },
     spin: (leagueId, era, seed, used) => {
       const r = rng(seed);
-      const pool = (byLeague.get(leagueId) ?? pack.clubs).filter((c) => inEra(c.year, era));
-      const fresh = pool.filter((c) => !used.includes(c.clubId));
-      const from = fresh.length ? fresh : pool;
-      return toClubSeason(from[Math.floor(r() * from.length)]);
+      const pool = eligible(byLeague.get(leagueId) ?? pack.clubs, era);
+      let count = 0;
+      for (let i = 0; i < pool.length; i++) {
+        if (!used.includes(pool[i].clubId)) freshIndices[count++] = i;
+      }
+      const draw = Math.floor(r() * (count || pool.length));
+      return toClubSeason(pool[count ? freshIndices[draw] : draw]);
     },
     otherClub: (club, era, seed, used) => {
       const pool = (byLeague.get(club.leagueId) ?? []).filter((c) => c.clubId !== club.clubId && inEra(c.year, era));

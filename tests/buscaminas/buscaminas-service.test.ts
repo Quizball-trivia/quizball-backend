@@ -60,10 +60,10 @@ function memoryRepo(now: () => Date, dayVersions: Map<string, number>) {
       const r = find(p, day);
       return r ? clone(r) : null;
     },
-    async lockRun(_tx, id) {
+    async lockMove(tx, id) {
       hooks.onLock?.();
       const r = rows.get(id);
-      return r ? clone(r) : null;
+      return r ? { row: clone(r), dayVersion: await repo.lockDay(tx, r.day), at: clock } : null;
     },
     async getRun(p, day) {
       const r = find(p, day);

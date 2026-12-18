@@ -87,13 +87,31 @@ export function generatedAnswer(payload: CampaignPayload, locale: CampaignLocale
 
 // Keep parsing local to this query result. One set can be checked in every
 // language while the published text and answer keys stay editable between reads.
+// Hub, page and answer requests independently read the same JSONB payloads.
+// Only reuse successful payload validation, never visibility, locale checks,
+// options or responses. Compare the entire stored value on every read so edits
+// take effect even when the row ID and set version have not changed.
+const validated = new Map<string, { source: string; payload: CampaignPayload }>();
+const MAX_VALIDATED = 768;
+const MAX_SOURCE_CHARS = 8_192;
+function validatedPayload(row: CampaignQuizQuestionRow): CampaignPayload {
+  const source = JSON.stringify(row.payload);
+  if (!source || source.length > MAX_SOURCE_CHARS) return parseCampaignQuestion(row);
+  const prior = validated.get(row.id);
+  if (prior?.source === source) return prior.payload;
+  const payload = parseCampaignQuestion(row);
+  validated.set(row.id, { source, payload });
+  if (validated.size > MAX_VALIDATED) validated.delete(validated.keys().next().value!);
+  return payload;
+}
+
 function answerPool(rows: CampaignQuizQuestionRow[]) {
   const parsed = new Map<CampaignQuizQuestionRow, CampaignPayload | null>();
   const answers = new Map<CampaignLocale, Array<{ id: string; text: string }>>();
   function parse(row: CampaignQuizQuestionRow) {
     if (!parsed.has(row)) {
       try {
-        parsed.set(row, parseCampaignQuestion(row));
+        parsed.set(row, validatedPayload(row));
       } catch (error) {
         if (!(error instanceof BadRequestError)) throw error;
         parsed.set(row, null);

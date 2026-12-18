@@ -771,26 +771,26 @@ export const campaignQuizzesRepo = {
 
   /** The question sets of every published page, filtered as getQuestionSet filters one set. */
   async listPublishedPageQuestions(): Promise<CampaignQuizPageQuestionRow[]> {
-    return sql<CampaignQuizPageQuestionRow[]>`
-      SELECT
-        page.slug AS page_slug,
-        q.id,
-        cqq.display_order,
-        cqq.difficulty,
-        q.prompt,
-        q.explanation,
-        qp.payload
-      FROM campaign_quizzes page
-      JOIN campaign_quiz_questions cqq ON cqq.quiz_slug = page.question_set_slug
+    // Multiple pages can publish the same set. Transfer the large translated
+    // JSON once per set, then project each page in display order as before.
+    const rows = await sql<(CampaignQuizQuestionRow & { slugs: string[] })[]>`
+      WITH published AS (
+        SELECT question_set_slug, array_agg(slug::text ORDER BY slug) AS slugs
+        FROM campaign_quizzes
+        WHERE ${publicWindowSql()}
+        GROUP BY question_set_slug
+      )
+      SELECT p.slugs, q.id, cqq.display_order, cqq.difficulty, q.prompt, q.explanation, qp.payload
+      FROM published p
+      JOIN campaign_quiz_questions cqq ON cqq.quiz_slug = p.question_set_slug
       JOIN questions q ON q.id = cqq.question_id
       JOIN question_payloads qp ON qp.question_id = q.id
-      WHERE page.status = 'published'
-        AND COALESCE(page.scheduled_publish_at, page.published_at, '-infinity'::timestamptz) <= NOW()
-        AND q.status = 'published'
+      WHERE q.status = 'published'
         AND q.visibility = 'public'
         AND q.ranked_eligible = false
-      ORDER BY page.slug, cqq.display_order ASC
+      ORDER BY p.question_set_slug, cqq.display_order ASC
     `;
+    return rows.flatMap(({ slugs, ...question }) => slugs.map(page_slug => ({ ...question, page_slug })));
   },
 
   async getPublishedQuestions(slug: string): Promise<CampaignQuizQuestionRow[]> {

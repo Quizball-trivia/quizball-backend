@@ -198,10 +198,10 @@ export const squadSpinRepo = {
     await exec(tx)`SELECT pg_advisory_xact_lock(hashtext('squad_spin_calibration'))`;
   },
 
-  async getCalibration(tx: TransactionSql, day: string): Promise<SquadSpinCalibrationRow | null> {
+  async getCalibration(tx: TransactionSql): Promise<SquadSpinCalibrationRow | null> {
     const [row] = await exec(tx)<SquadSpinCalibrationRow[]>`
       SELECT publication_day::text AS publication_day, accuracy_bp, steps_bp, samples, rules_version, created_at
-      FROM squad_spin_calibrations WHERE publication_day = ${day}::date
+      FROM squad_spin_calibrations WHERE publication_day = (now() AT TIME ZONE 'UTC')::date
     `;
     return row ?? null;
   },

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const repo = vi.hoisted(() => ({ rows: new Map<string, { id: string; token_hash: string; locale: string | null; linked_user_id: string | null; created_at: string; last_seen_at: string }>() }));
+const repo = vi.hoisted(() => ({ touch: vi.fn(async (_id: string) => undefined), rows: new Map<string, { id: string; token_hash: string; locale: string | null; linked_user_id: string | null; created_at: string; last_seen_at: string }>() }));
 vi.mock('../../src/modules/guest/guest.repo.js', () => ({
   guestRepo: {
     insert: async (data: { tokenHash: string; locale: string | null }) => {
@@ -9,7 +9,7 @@ vi.mock('../../src/modules/guest/guest.repo.js', () => ({
       return row;
     },
     findByTokenHash: async (hash: string) => repo.rows.get(hash) ?? null,
-    touch: async () => undefined,
+    touch: repo.touch,
   },
 }));
 
@@ -28,4 +28,20 @@ describe('guest sessions', () => {
     await expect(guestService.resolve('not-a-token')).rejects.toThrow('Missing guest token');
     await expect(guestService.resolve('f'.repeat(64))).rejects.toThrow('Unknown guest token');
   });
+});
+
+
+it('skips recent guest writes, touches older sessions and still rejects expiry', async () => {
+  const { token, guestId } = await guestService.createSession({ locale: 'en', ip: null, deviceId: null });
+  const row = [...repo.rows.values()].find(entry => entry.id === guestId)!;
+  repo.touch.mockClear();
+  row.last_seen_at = new Date(Date.now() - 5_000).toISOString();
+  await guestService.resolve(token);
+  expect(repo.touch).not.toHaveBeenCalled();
+  row.last_seen_at = new Date(Date.now() - 61_000).toISOString();
+  await guestService.resolve(token);
+  expect(repo.touch).toHaveBeenCalledWith(guestId);
+  row.last_seen_at = new Date(0).toISOString();
+  await expect(guestService.resolve(token)).rejects.toThrow('expired');
+  expect(repo.touch).toHaveBeenCalledTimes(1);
 });

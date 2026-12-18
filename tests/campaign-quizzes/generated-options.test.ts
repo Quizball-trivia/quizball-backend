@@ -22,13 +22,17 @@ it('checks all editions with one parse per row, including collapsed translations
     expect(parse).toHaveBeenCalledTimes(rows.length);
     parse.mockClear();
     const questions = rows.map(publicQuestionBuilder(rows, 'tr'));
-    expect(parse).toHaveBeenCalledTimes(rows.length);
+    expect(parse).not.toHaveBeenCalled();
     for (const [i, question] of questions.entries()) {
       const options = generatedOptions(rows[i], rows, 'tr');
       expect(question.options).toEqual(options.map(({ id, text }) => ({ id, text })));
       expect(options.find(o => o.isCorrect)?.text).toBe(rows[i].payload.display_answer.tr);
     }
+    parse.mockClear();
     rows[1].payload.display_answer.de = 'Bea';
     expect(prepareEditionCheck(rows)('de')).toBe(true);
+    expect(parse).toHaveBeenCalledTimes(1);
+    rows[1].payload.clues = [];
+    expect(() => publicQuestionBuilder(rows, 'tr')(rows[1])).toThrow('invalid');
   } finally { parse.mockRestore(); }
 });

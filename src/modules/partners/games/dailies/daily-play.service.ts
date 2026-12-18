@@ -224,22 +224,28 @@ export async function startPlay(principal: PartnerPrincipal, gameId: PartnerDail
     const { result } = await startPartnerPlay(principal, gameId, `daily:${startId}`, async (t, play) => {
       const tx = asSql(t);
       const [existing] = await tx<PlayRow[]>`SELECT * FROM partner_daily_plays WHERE play_id = ${play.id}`;
-      if (existing) return existing;
+      if (existing) return { playId: existing.play_id };
       if (play.state !== 'started') throw new PartnerError('play_not_active');
       const items = await drawPlayItems(tx, rules, principal.slug, { excluded, recent: recent.map((r) => r.id) });
       if (!items) {
         logger.error({ gameId }, 'Partner dailies: not enough content in the partner pool');
         throw new PartnerError('game_not_available', 'This game has no content right now');
       }
-      const [row] = await tx<PlayRow[]>`
+      const issued = performance.now();
+      const [row] = await tx<(PlayRow & { db_now: Date })[]>`
         INSERT INTO partner_daily_plays (play_id, game_id, player_id, question_ids, items, item_states, item_deadline)
         VALUES (${play.id}, ${gameId}, ${principal.playerId}, ${items.map((i) => i.qid)}::uuid[],
                 ${tx.json(items as never)}, ${tx.json(items.map((i) => rules.initialState(i)) as never)},
                 clock_timestamp() + make_interval(secs => ${rules.secondsPerItem}))
-        RETURNING *`;
-      return row;
+        RETURNING *, clock_timestamp() AS db_now`;
+      return { playId: row.play_id, fresh: row, issued };
     });
-    return getPlay(principal, gameId, result.play_id, locale);
+    // Only the transaction that inserted the play can return its initial
+    // snapshot. A retry or delayed commit needs the normal timeout checks.
+    if (result.fresh && performance.now() - result.issued < 500) {
+      return toView(result.fresh, result.fresh.db_now, locale);
+    }
+    return getPlay(principal, gameId, result.playId, locale);
   } catch (error) {
     // A concurrent start with another id won the one open play (or used the day's last play): show that one.
     const lostRace = (error as { constraint_name?: string }).constraint_name === 'uq_partner_daily_plays_open'

@@ -1,3 +1,4 @@
+import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import {
   firstLetter, firstLetterCyrillic, firstLetterGreek, lastLetter, lastLetterCyrillic, lastLetterGreek, normalizeName, normalizeNameCyrillic, normalizeNameGreek, normalizeNameArabic,
@@ -110,13 +111,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const lasts: string[] = [];
   const pidOf = (i: number) => players[i].pid;
 
-  const exact = new Map<string, number[]>();
-  const add = (key: string, player: number) => {
-    if (!key) return;
-    const list = exact.get(key);
-    if (!list) exact.set(key, [player]);
-    else if (list[list.length - 1] !== player) list.push(player);
-  };
+  const exact = new NameHolders();
   // Indices rise with falling fame, so every list below is already best known first.
   const byLetter = new Map<string, string[]>();
   // A typo-eligible query has at least six characters. A single edit, including
@@ -131,9 +126,9 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     starts.push([...new Set([firstLetter(p.name), firstLetter(p.game), firstLetter(surnameOf(p.name))])].filter(Boolean));
     lasts.push(lastLetter(p.game));
     const key = normalizeName(p.name);
-    add(key, i);
-    add(normalizeName(p.game), i);
-    for (const alias of p.aliases) add(normalizeName(alias), i);
+    exact.add(key, i);
+    exact.add(normalizeName(p.game), i);
+    for (const alias of p.aliases) exact.add(normalizeName(alias), i);
     for (const letter of starts[i]) {
       const list = byLetter.get(letter);
       if (list) list.push(p.pid);

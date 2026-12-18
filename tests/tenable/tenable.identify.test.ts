@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDirectory, judge, type TenableEntity, type Verdict } from '../../src/modules/tenable/tenable.identify.js';
+import { buildDirectory, loadDirectoryIndex, judge, type TenableEntity, type Verdict } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public.
 const E = (eid: string, name: string, known: string, fame: number, aliases: string[] = [], qualifier: string | null = null): TenableEntity =>
@@ -123,4 +123,13 @@ describe('suggest', () => {
   it('refuses a release with a duplicate id', () => {
     expect(() => buildDirectory('player', 'r', [ROWS[0], ROWS[0]])).toThrow();
   });
+});
+
+it('keeps warm Darts suffixes identical to lazy ones for repeated spellings and namesakes', async () => {
+  const warm = await loadDirectoryIndex('player', 'rel-1', ROWS);
+  for (const key of ['Bako', 'Orlen', 'Perel', 'Ronda', 'ndolini', 'ilter', 'unknown']) {
+    expect(warm.tailHolders(key)).toEqual(dir.tailHolders(key));
+    expect(warm.endingHolders(key)).toEqual(dir.endingHolders(key));
+    expect(warm.namesakes(key)).toEqual(dir.namesakes(key));
+  }
 });

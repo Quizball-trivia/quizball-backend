@@ -1,5 +1,4 @@
 import { logger } from '../../../core/logger.js';
-import { isFreeAuctionPack } from './auction2.pack-access.js';
 import type { Auction2ManagerCard } from './auction2.managers.js';
 import { displayLeagueName } from '../auction-content.service.js';
 import { auction2ContentRepo } from './auction2-content.repo.js';
@@ -125,9 +124,9 @@ export const auction2ContentService = {
     // The audience is read from the pack as just loaded, not from the cached pool: an edit to who a pack is for must not wait out the cache.
     const loadedPacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
       .filter(({ entry }) => isPackPlayable(entry.pool));
-    // With paid packs on, ranked and practice deal only the free ones, never a paid pack as a fallback.
-    const playablePacks = loadedPacks.filter(({ pack }) => isFreeAuctionPack(pack.slug));
-    if (playablePacks.length === 0 && loadedPacks.length > 0) logger.error('No free Auction pack can be played; ranked falls back to categories');
+    // Paid packs gate only what a host puts on a friendly table (owner 2026-12-18): ranked, the queue and practice draw
+    // every pack in the rotation, bought or not.
+    const playablePacks = loadedPacks;
     const open = playablePacks.filter(({ pack }) => isPackOpenTo(pack, members));
     const packPools = (open.length > 0 ? open : playablePacks).map(({ entry }) => entry);
     if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];

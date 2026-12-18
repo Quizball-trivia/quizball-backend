@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { draftPackSchema } from '../../src/modules/draft/draft.universe.js';
+import { rng } from '../../src/modules/draft/draft.rules.js';
+import { universeOf, draftPackSchema } from '../../src/modules/draft/draft.universe.js';
 import { inventedPack } from './draft.fixture.js';
 
 const issues = (pack: unknown): string[] => { const r = draftPackSchema.safeParse(pack); return r.success ? [] : r.error.issues.map((i) => i.message); };
@@ -24,4 +25,22 @@ describe('a pack', () => {
     pack.clubs.push({ ...pack.clubs[0] });
     expect(issues(pack).some((m) => m.endsWith('appears twice'))).toBe(true);
   });
+});
+
+it('keeps the original seeded draw order across eras and exhausted pools', () => {
+  const pack = inventedPack();
+  const universe = universeOf(pack);
+  for (const era of ['all', 'modern', 'legends'] as const) {
+    const pool = pack.clubs.filter(c => era === 'all' || (era === 'modern' ? c.year >= 2004 : c.year < 2004));
+    for (const n of [0, 5, 11, 12, 2]) {
+      const used = Array.from({ length: n }, (_, i) => 'sol-' + i);
+      const fresh = pool.filter(c => !used.includes(c.clubId));
+      const from = fresh.length ? fresh : pool;
+      for (let i = 0; i < 20; i++) {
+        const seed = 'deal-' + i;
+        const expected = from[Math.floor(rng(seed)() * from.length)];
+        expect(universe.spin('sol', era, seed, used).id).toBe(expected.clubId + '-' + expected.year);
+      }
+    }
+  }
 });

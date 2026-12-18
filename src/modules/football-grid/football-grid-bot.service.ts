@@ -366,7 +366,7 @@ export const footballGridBotService = {
         : null;
       const passes = !accurate
         && seededUnit(runtime.rngSeed, previous.turnNumber, 0xa53c9e) <= policy.passOnMiss;
-      let next = passes
+      const next = passes
         ? passTurn(previous, runtime.botUserId, previous.stateVersion, nowMs)
         : applyResolvedAnswer(previous, {
             userId: runtime.botUserId,
@@ -396,9 +396,6 @@ export const footballGridBotService = {
         } : {}),
       });
       const outcome: 'correct' | 'wrong' | 'pass' = accurate ? 'correct' : passes ? 'pass' : 'wrong';
-      // Same as the human path: a claim broadcast must include the player's
-      // name and photo, which only the persisted rows carry.
-      if (accurate) next = (await footballGridRepo.loadStateForUpdate(tx, input.matchId)) ?? next;
       if (runtime.modelVersion === 2 && runtime.configVersion === 1) {
         await footballGridBotGovernorService.recordActionInTx(tx, {
           matchId: input.matchId,

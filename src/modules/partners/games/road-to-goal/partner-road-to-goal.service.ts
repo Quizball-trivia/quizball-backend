@@ -311,6 +311,7 @@ export const partnerRoadToGoalService = {
    * or a retried start resumes instead of spending another play. `startId` makes a retried start idempotent.
    */
   async start(partner: PartnerPrincipal, startId: string): Promise<PartnerRoadToGoalState> {
+    const inserted: { row?: RunRow; issued?: number } = {};
     const runId = await startPartnerRun(partner, PARTNER_RTG_GAME_ID, startId, {
       async resumeOpen(tx) {
         const [open] = await asSql(tx)<{ id: string }[]>`
@@ -325,15 +326,23 @@ export const partnerRoadToGoalService = {
       async create(tx, play) {
         const db = asSql(tx);
         const questions = await dealQuestions(tx, partner.userId, partner.playerId);
-        const [run] = await db<{ id: string }[]>`
+        inserted.issued = performance.now();
+        const [run] = await db<RunRow[]>`
           INSERT INTO partner_rtg_runs (play_id, player_id, questions, question_ids, question_deadline_at)
           VALUES (${play.id}, ${partner.playerId}, ${db.json(questions as never)},
                   ${questions.map((q) => q.question_id)}::uuid[],
                   clock_timestamp() + make_interval(secs => ${SERVER_WINDOW_SECONDS}))
-          RETURNING id`;
+          RETURNING *, clock_timestamp() AS db_now, 'started' AS play_state,
+                    false AS question_expired, false AS decision_expired`;
+        inserted.row = run;
         return run.id;
       },
     });
+    // A new run is already fully populated. Retries, resumes and slow
+    // commits still recheck expiry and cancellation against the database.
+    if (inserted.row?.id === runId && inserted.issued !== undefined && performance.now() - inserted.issued < 500) {
+      return toPublicState(inserted.row);
+    }
     return this.get(partner, runId);
   },
 

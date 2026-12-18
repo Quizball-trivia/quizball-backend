@@ -2465,8 +2465,18 @@ export const footballGridRepo = {
       );
     }
     if (input.acceptedClaim) {
-      await tx.unsafe(
-        `INSERT INTO football_grid_claims (
+      // The engine appends a new claim to a cloned state. Enrich only that
+      // claim for broadcast without reloading the entire match under lock.
+      const claim = next.claims.at(-1);
+      if (!claim || claim.cellIndex !== input.acceptedClaim.cellIndex
+        || claim.footballPlayerId !== input.acceptedClaim.footballPlayerId
+        || claim.claimantUserId !== input.acceptedClaim.claimantUserId
+        || claim.turnNumber !== input.acceptedClaim.turnNumber) {
+        throw new Error('Grid claim does not match the resolved turn');
+      }
+      const [player] = await tx.unsafe<Array<{ name: string; image_url: string | null }>>(
+        `WITH claimed AS (
+         INSERT INTO football_grid_claims (
            match_id, cell_index, football_player_id, claimant_user_id,
            turn_number, accepted_alias_id, accepted_alias_release_id, submitted_locale, accepted_judge_alias_id
          ) SELECT $1, $2, $3, $4, $5,
@@ -2474,7 +2484,11 @@ export const footballGridRepo = {
                   CASE WHEN $6::uuid IS NULL OR gm.judge_version_id IS NOT NULL THEN NULL ELSE gm.alias_release_id END, $7,
                   -- A versioned match's alias is one of its judge version's, not a release alias.
                   CASE WHEN gm.judge_version_id IS NOT NULL THEN $6::uuid END
-             FROM football_grid_matches gm WHERE gm.match_id = $1`,
+             FROM football_grid_matches gm WHERE gm.match_id = $1
+         RETURNING football_player_id
+         )
+         SELECT fp.name, fp.image_url
+           FROM claimed c JOIN football_players fp ON fp.id = c.football_player_id`,
         [
           next.matchId,
           input.acceptedClaim.cellIndex,
@@ -2485,6 +2499,9 @@ export const footballGridRepo = {
           input.acceptedClaim.locale,
         ],
       );
+      if (!player) throw new Error('Missing player for persisted Grid claim');
+      claim.displayName = player.name;
+      claim.imageUrl = player.image_url;
     }
     const terminal = next.phase === 'terminal';
     if (

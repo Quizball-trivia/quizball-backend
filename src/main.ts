@@ -147,7 +147,7 @@ startUltimoReadinessCheck();
 registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
 registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
-registerWarmup('word-game-overlays', overlaysForStart().then(() => undefined));
+registerWarmup('word-game-overlays', overlaysForStart('ar').then(() => undefined));
 registerWarmup('grid-roster', loadGridRoster().then(
   (roster) => logger.info({ players: roster?.players.length ?? 0 }, 'Football Grid search roster warmed'),
   (err: unknown) => logger.warn({ err }, 'Football Grid search roster could not be loaded at boot'),

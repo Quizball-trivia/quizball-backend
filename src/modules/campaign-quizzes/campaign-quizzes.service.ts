@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { markGameplay } from '../../core/request-context.js';
 import { config } from '../../core/config.js';
 import {
   BadRequestError,
@@ -484,35 +485,45 @@ function shareRead<T>(load: () => Promise<T>): () => Promise<T> {
 }
 
 const loadHub = shareRead(() => Promise.all([campaignQuizzesRepo.listPublishedPages(), slugsBySource()]));
+// Only one revision of boolean decisions survives a read. No page, question,
+// payload or prepared closure is retained. Each request revalidates in Postgres.
+interface EditionSnapshot {
+  revision: string;
+  ready: Map<string, Set<CampaignLocale>>;
+}
+let lastEditions: EditionSnapshot | undefined;
 const loadHubQuestions = shareRead(async () => {
+  const previous = lastEditions;
+  const { revision, rows } = await campaignQuizzesRepo.listPublishedPageQuestions(previous?.revision);
+  markGameplay('catalogChecked');
+  if (rows === null) {
+    if (!previous || revision !== previous.revision) throw new Error('Missing campaign edition snapshot');
+    return previous.ready;
+  }
   const bySlug = new Map<string, CampaignQuizQuestionRow[]>();
-  for (const row of await campaignQuizzesRepo.listPublishedPageQuestions()) {
-    const rows = bySlug.get(row.page_slug);
-    if (rows) rows.push(row);
+  for (const row of rows) {
+    const group = bySlug.get(row.page_slug);
+    if (group) group.push(row);
     else bySlug.set(row.page_slug, [row]);
   }
-  const checks = new Map<string, ReturnType<typeof prepareEditionCheck>>();
-  return (slug: string, locale: CampaignLocale) => {
-    let check = checks.get(slug);
-    if (!check) {
-      check = prepareEditionCheck(bySlug.get(slug) ?? []);
-      checks.set(slug, check);
-    }
-    return check(locale);
-  };
+  const ready = new Map<string, Set<CampaignLocale>>();
+  for (const [slug, group] of bySlug) {
+    const check = prepareEditionCheck(group);
+    ready.set(slug, new Set([...QUESTION_GATED_LOCALES].filter(check)));
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  markGameplay('catalogBuilt');
+  lastEditions = { revision, ready };
+  return ready;
 });
+const emptyEdition = prepareEditionCheck([]);
 
 async function publishedCatalog(locale: CampaignLocale): Promise<CampaignQuizHubPageResponse[]> {
   const [pages, slugs] = await loadHub();
   const editions = pages.filter(page => hasEdition(page, locale));
   if (!editions.length) return [];
   const questions = QUESTION_GATED_LOCALES.has(locale) ? await loadHubQuestions() : undefined;
-  const visible = [];
-  for (const [index, page] of editions.entries()) {
-    // Give live gameplay a turn between groups of CPU-heavy question checks.
-    if (questions && index && index % 3 === 0) await new Promise<void>(resolve => setImmediate(resolve));
-    if (!questions || questions(page.slug, locale)) visible.push(page);
-  }
+  const visible = editions.filter(page => !questions || (questions.get(page.slug)?.has(locale) ?? emptyEdition(locale)));
   return visible
     .map((page) => ({
       slug: page.slug,

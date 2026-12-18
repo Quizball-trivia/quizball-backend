@@ -769,28 +769,48 @@ export const campaignQuizzesRepo = {
     `;
   },
 
-  /** The question sets of every published page, filtered as getQuestionSet filters one set. */
-  async listPublishedPageQuestions(): Promise<CampaignQuizPageQuestionRow[]> {
-    // Multiple pages can publish the same set. Transfer the large translated
-    // JSON once per set, then project each page in display order as before.
-    const rows = await sql<(CampaignQuizQuestionRow & { slugs: string[] })[]>`
+  /** Validate the previous edition checks and fetch changes in one statement snapshot. */
+  async listPublishedPageQuestions(previous?: string): Promise<{ revision: string; rows: CampaignQuizPageQuestionRow[] | null }> {
+    // xmin changes even for direct translation imports that leave updated_at alone.
+    // The signature also covers membership, visibility, order, difficulty and page aliases.
+    // Keep the large translated fields out of the materialized set.
+    type Detail = CampaignQuizQuestionRow & { slugs: string[]; revision: string };
+    const rows = await sql<(Detail | { revision: string; id: null })[]>`
       WITH published AS (
         SELECT question_set_slug, array_agg(slug::text ORDER BY slug) AS slugs
         FROM campaign_quizzes
         WHERE ${publicWindowSql()}
         GROUP BY question_set_slug
+      ), members AS MATERIALIZED (
+        SELECT p.question_set_slug, p.slugs, q.id, cqq.display_order, cqq.difficulty,
+               q.xmin::text AS question_version, qp.xmin::text AS payload_version
+        FROM published p
+        JOIN campaign_quiz_questions cqq ON cqq.quiz_slug = p.question_set_slug
+        JOIN questions q ON q.id = cqq.question_id
+        JOIN question_payloads qp ON qp.question_id = q.id
+        WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = false
+      ), snapshot AS (
+        SELECT md5(COALESCE(string_agg(row_to_json(m)::text, E'\\n'
+                     ORDER BY m.question_set_slug, m.display_order, m.id), '')) AS revision
+        FROM members m
       )
-      SELECT p.slugs, q.id, cqq.display_order, cqq.difficulty, q.prompt, q.explanation, qp.payload
-      FROM published p
-      JOIN campaign_quiz_questions cqq ON cqq.quiz_slug = p.question_set_slug
-      JOIN questions q ON q.id = cqq.question_id
-      JOIN question_payloads qp ON qp.question_id = q.id
-      WHERE q.status = 'published'
-        AND q.visibility = 'public'
-        AND q.ranked_eligible = false
-      ORDER BY p.question_set_slug, cqq.display_order ASC
+      SELECT s.revision, m.slugs, m.id, m.display_order, m.difficulty, q.prompt, q.explanation, qp.payload
+      FROM snapshot s
+      LEFT JOIN members m ON s.revision IS DISTINCT FROM ${previous ?? null}::text
+      LEFT JOIN questions q ON q.id = m.id
+      LEFT JOIN question_payloads qp ON qp.question_id = m.id
+      ORDER BY m.question_set_slug, m.display_order, m.id
     `;
-    return rows.flatMap(({ slugs, ...question }) => slugs.map(page_slug => ({ ...question, page_slug })));
+    // The aggregate and left joins always return one marker, even for an empty catalog.
+    const revision = rows[0].revision;
+    if (revision === previous) return { revision, rows: null };
+    const questions: CampaignQuizPageQuestionRow[] = [];
+    for (const row of rows) {
+      if (row.id === null) continue;
+      const { revision: _revision, slugs, ...question } = row;
+      for (const page_slug of slugs) questions.push({ ...question, page_slug });
+    }
+    return { revision, rows: questions };
   },
 
   async getPublishedQuestions(slug: string): Promise<CampaignQuizQuestionRow[]> {

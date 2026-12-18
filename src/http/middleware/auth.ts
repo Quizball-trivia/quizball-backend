@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { detectCountryFromRequest } from '../../core/geo.js';
 import { getAuthProvider } from '../../modules/auth/index.js';
 import { usersService } from '../../modules/users/index.js';
-import { getCachedUser } from '../../modules/users/user-cache.js';
+import { markGameplay } from '../../core/request-context.js';
 import { isPartnerToken } from '../../modules/partners/partner-token.js';
 import {
   CAMPAIGN_ATTRIBUTION_HEADER,
@@ -71,15 +71,14 @@ export async function authenticateRequest(req: Request, token: string): Promise<
     'Token verified'
   );
 
-  // Only call geo detection if the user doesn't have a country yet — avoids blocking
-  // third-party HTTP call on every authenticated request
-  const cached = await getCachedUser(identity.provider, identity.subject);
-  const detectedCountry = cached?.country ? null : await detectCountryFromRequest(req, 'backfill');
+  markGameplay('verified');
   const attribution = parseCampaignAttribution(
     req.headers[CAMPAIGN_ATTRIBUTION_HEADER],
   );
   const utm = parseUtmAttribution(req.headers[UTM_ATTRIBUTION_HEADER]);
-  const user = await usersService.getOrCreateFromIdentity(identity, detectedCountry, {
+  const user = await usersService.getOrCreateFromIdentity(identity, undefined, {
+    // The service already reads the account. Resolve geo only if it still needs a country.
+    resolveCountry: () => detectCountryFromRequest(req, 'backfill'),
     accountCreation: {
       clientPlatform: parseClientPlatform(req.headers[CLIENT_PLATFORM_HEADER]),
       ...(typeof req.headers['x-guest-token'] === 'string' ? { guestToken: req.headers['x-guest-token'] } : {}),
@@ -88,6 +87,7 @@ export async function authenticateRequest(req: Request, token: string): Promise<
     },
   });
 
+  markGameplay('identified');
   req.identity = identity;
   req.user = user;
 }

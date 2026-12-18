@@ -76,7 +76,7 @@ CREATE TABLE game_feedback (id uuid DEFAULT gen_random_uuid(), user_id uuid, gam
   locale text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
 CREATE TABLE daily_challenge_completions (user_id uuid, challenge_type text, completed_at timestamptz, score int);
 CREATE TABLE guest_daily_completions (guest_id text, challenge_type text, completed_at timestamptz, created_at timestamptz);
-CREATE TABLE wl_tournaments (id uuid, is_test boolean DEFAULT false, starts_at timestamptz);
+CREATE TABLE wl_tournaments (id uuid, config jsonb, is_test boolean DEFAULT false, starts_at timestamptz);
 CREATE TABLE wl_answers (tournament_id uuid, user_id uuid, answered_at timestamptz, created_at timestamptz);
 CREATE TABLE duel_matches (id uuid, started_at timestamptz, created_at timestamptz);
 CREATE TABLE duel_participants (match_id uuid, user_id uuid);
@@ -194,6 +194,32 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
 
   afterAll(async () => {
     await db?.end();
+  });
+
+  it('sends hub details only on changes, including direct translation writes, eligibility and scheduled pages', async () => {
+    const load = campaignQuizzesRepo.listPublishedPageQuestions;
+    await db`INSERT INTO campaign_quizzes (slug, title, status, internal_name, question_set_slug, h1, seo_title, breadcrumb_label)
+      VALUES ('northwick', 'Club', 'published', 'Club', 'northwick', 'Club', 'Club', 'Club')`;
+    await db`UPDATE questions SET ranked_eligible = false`;
+    await db`INSERT INTO campaign_quiz_questions (quiz_slug, question_id, difficulty, display_order)
+      SELECT 'northwick', id, 'easy', row_number() OVER (ORDER BY id) FROM questions ORDER BY id LIMIT 10`;
+    const first = await load();
+    expect(first.rows).toHaveLength(10);
+    expect(await load(first.revision)).toEqual({ revision: first.revision, rows: null });
+    const questionId = first.rows![0].id;
+    await db`UPDATE question_payloads SET payload = payload || '{"updated":true}'::jsonb WHERE question_id = ${questionId}`;
+    const edited = await load(first.revision);
+    expect(edited.rows?.[0].payload).toMatchObject({ updated: true });
+    await db`UPDATE questions SET prompt = '{"en":"Edited"}'::jsonb WHERE id = ${questionId}`;
+    const changed = await load(edited.revision);
+    expect(changed.rows?.[0].prompt).toEqual({ en: 'Edited' });
+    await db`UPDATE questions SET ranked_eligible = true WHERE id = ${questionId}`;
+    const reduced = await load(changed.revision);
+    expect(reduced.rows).toHaveLength(9);
+    await db`UPDATE campaign_quizzes SET scheduled_publish_at = now() + interval '1 day'`;
+    const hidden = await load(reduced.revision);
+    expect(hidden.rows).toEqual([]);
+    expect((await load(hidden.revision)).rows).toBeNull();
   });
 
   it('creates a page with every language, URL, question, version, revision and ledger entry in one go', async () => {

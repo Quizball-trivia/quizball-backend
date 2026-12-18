@@ -181,12 +181,12 @@ describe('Brazilian Portuguese campaign quiz edition', () => {
       hubRow('arsenal', ptPage),
       hubRow('chelsea', { pt_h1: 'Quiz do Chelsea' }),
     ]);
-    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue([
+    vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue({ revision: 'test', rows: [
       { ...question, page_slug: 'liverpool' },
       { ...question, page_slug: 'arsenal' },
       { ...question, id: '6c6b8d10-8b8e-4d12-9a10-000000000103', prompt: { en: 'Who won?' }, page_slug: 'arsenal' },
       { ...question, page_slug: 'chelsea' },
-    ]);
+    ] });
 
     await expect(campaignQuizzesService.listPublished('pt')).resolves.toEqual([
       expect.objectContaining({ slug: 'liverpool', h1: 'Quiz do Liverpool: teste seus conhecimentos', breadcrumb_label: 'Quiz do Liverpool' }),

@@ -43,6 +43,7 @@ export function getRequestContext(): RequestContext | undefined {
 /** Cumulative ms since middleware entry. Keep the slowest admission wait and
  * last transaction landmarks (a cold Draft move may make a second attempt). */
 export function markGameplay(phase:
+  | 'verified' | 'identified' | 'guestResolved' | 'catalogChecked' | 'catalogBuilt'
   | 'parsed' | 'firstDb' | 'begin' | 'txOpen' | 'txReady' | 'move' | 'locked'
   | 'computed' | 'saving' | 'saved' | 'cold' | 'returning' | 'committed'
 ): void {

@@ -578,6 +578,32 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     vi.clearAllMocks();
   });
 
+  it('looks up an authenticated player once and skips geo for a known country even on a cache miss', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const user = { ...MOCK_USER, country: 'GE' };
+    const identity = { provider: 'supabase' as const, subject: 'provider-sub', claims: {} };
+    const resolveCountry = vi.fn(async () => 'BR');
+    getCachedUserMock.mockResolvedValueOnce(user).mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce({ user });
+    for (let i = 1; i <= 2; i++) {
+      await usersService.getOrCreateFromIdentity(identity, undefined, { resolveCountry });
+      expect(getCachedUserMock).toHaveBeenCalledTimes(i);
+    }
+    expect(resolveCountry).not.toHaveBeenCalled();
+  });
+
+  it('still resolves and saves a missing country', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const resolveCountry = vi.fn(async () => 'GE');
+    getCachedUserMock.mockResolvedValueOnce({ ...MOCK_USER, country: null });
+    updateMock.mockResolvedValueOnce({ ...MOCK_USER, country: 'GE' });
+    await usersService.getOrCreateFromIdentity(
+      { provider: 'supabase', subject: 'provider-sub', claims: {} }, undefined, { resolveCountry },
+    );
+    expect(resolveCountry).toHaveBeenCalledTimes(1);
+    expect(updateMock).toHaveBeenCalledWith(MOCK_USER.id, expect.objectContaining({ country: 'GE' }));
+  });
+
   it('normalizes blank identity phone numbers before creating a new user', async () => {
     getCachedUserMock.mockReturnValue(null);
     getByProviderSubjectMock.mockResolvedValue(null);

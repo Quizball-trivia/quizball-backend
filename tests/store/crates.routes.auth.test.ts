@@ -23,7 +23,9 @@ vi.mock('../../src/modules/users/user-cache.js', async (orig) => ({
 }));
 vi.mock('../../src/modules/users/index.js', async (orig) => {
   const real = await orig<typeof import('../../src/modules/users/index.js')>();
-  return { ...real, usersService: { ...real.usersService, getOrCreateFromIdentity: vi.fn(async () => ({ id: 'crate-user', role: 'user', is_guest: false, country: null })) } };
+  return { ...real, usersService: { ...real.usersService, getOrCreateFromIdentity: vi.fn(async (_identity, _country, opts) => ({
+    id: 'crate-user', role: 'user', is_guest: false, country: await opts?.resolveCountry?.(),
+  })) } };
 });
 vi.mock('../../src/core/geo.js', () => ({ detectCountryFromRequest: m.geo, detectCountryFromHeaders: m.geoHeaders }));
 

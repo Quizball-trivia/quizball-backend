@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  */
 interface RequestContext {
   requestId: string;
+  gameplay?: { start: number; offsets: Record<string, number> };
 }
 
 /**
@@ -37,4 +38,15 @@ export function getRequestId(): string | null {
  */
 export function getRequestContext(): RequestContext | undefined {
   return asyncLocalStorage.getStore();
+}
+
+/** Cumulative ms since middleware entry. Keep the slowest admission wait and
+ * last transaction landmarks (a cold Draft move may make a second attempt). */
+export function markGameplay(phase:
+  | 'parsed' | 'firstDb' | 'begin' | 'txOpen' | 'txReady' | 'move' | 'locked'
+  | 'computed' | 'saving' | 'saved' | 'cold' | 'returning' | 'committed'
+): void {
+  const timing = getRequestContext()?.gameplay;
+  if (!timing || (phase === 'firstDb' && timing.offsets.firstDb !== undefined)) return;
+  timing.offsets[phase] = Math.round(performance.now() - timing.start);
 }

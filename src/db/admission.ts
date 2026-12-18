@@ -1,3 +1,4 @@
+import { getRequestContext, markGameplay } from '../core/request-context.js';
 import { AppError, ErrorCode } from '../core/errors.js';
 
 export interface DbAdmissionStats {
@@ -81,11 +82,29 @@ export class DbAdmissionController {
   }
 
   async run<T>(operation: () => PromiseLike<T> | T): Promise<T> {
-    const release = await this.acquire();
+    const timing = getRequestContext()?.gameplay;
+    const start = timing ? performance.now() : 0;
+    if (timing) markGameplay('firstDb');
+    let release: () => void;
+    let acquired = 0;
+    try {
+      release = await this.acquire();
+    } finally {
+      if (timing) {
+        acquired = performance.now();
+        const wait = Math.round(acquired - start);
+        timing.offsets.maxQueueMs = Math.max(timing.offsets.maxQueueMs ?? 0, wait);
+      }
+    }
     try {
       return await operation();
     } finally {
       release();
+      if (timing) {
+        // A slot can cover a complete transaction including work in Node.
+        const held = Math.round(performance.now() - acquired);
+        timing.offsets.maxSlotMs = Math.max(timing.offsets.maxSlotMs ?? 0, held);
+      }
     }
   }
 

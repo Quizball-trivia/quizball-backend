@@ -57,6 +57,9 @@ router.get('/mobile', guestIpLimiter, (req, res) => {
     zoneBot, zoneRated: isRankedAdmissionOn('zone_match'), zoneQueue: zoneBot && config.ZONE_MATCH_QUEUE_ENABLED, isGeorgia,
     disabledRooms: config.ROOM_GAMES_DISABLED ?? [],
     enabledDuels: DUEL_GAMES.filter(isDuelGameEnabled),
+    guestRooms: !config.GUEST_HTTP_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED
+      ? 'closed'
+      : config.GUEST_LOBBIES_PROVISIONING_ENABLED ? 'open' : 'rejoin',
   });
 });
 // Counts per game for the Play page's order: the same for every visitor and for members' pages too, so it is not

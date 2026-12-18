@@ -126,6 +126,24 @@ describe('/api/v1/guest Season 3 routes', () => {
     }
   });
 
+  it.each([
+    [false, true, true, 'closed'],
+    [true, false, true, 'closed'],
+    [true, true, false, 'rejoin'],
+    [true, true, true, 'open'],
+  ] as const)('reports guest room access for HTTP %s, reconnect %s, provisioning %s', async (http, reconnect, provision, access) => {
+    const previous = [config.GUEST_LOBBIES_RECONNECT_ENABLED, config.GUEST_LOBBIES_PROVISIONING_ENABLED];
+    try {
+      config.GUEST_HTTP_ENABLED = http;
+      config.GUEST_LOBBIES_RECONNECT_ENABLED = reconnect;
+      config.GUEST_LOBBIES_PROVISIONING_ENABLED = provision;
+      const res = await request(app).get('/api/v1/guest/mobile').expect(200);
+      expect(res.body.guestRooms).toBe(access);
+    } finally {
+      [config.GUEST_LOBBIES_RECONNECT_ENABLED, config.GUEST_LOBBIES_PROVISIONING_ENABLED] = previous;
+    }
+  });
+
   describe('GET /zone-match/categories', () => {
     it('is public: no guest token, served from the shared copy for five minutes', async () => {
       categories.mockResolvedValue(catalog);

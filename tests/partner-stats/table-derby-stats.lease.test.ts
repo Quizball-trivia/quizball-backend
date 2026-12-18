@@ -98,6 +98,26 @@ describe('Table Derby stats sync lease', () => {
       vi.useRealTimers();
     }
   });
+
+  it('ticks every 5 minutes counted from its first run', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // first run 90 s after the start
+    try {
+      startTableDerbyStatsSync();
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(h.acquireLock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1); // not at 5 minutes from the start
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(2); // 5 minutes after the first run
+    } finally {
+      await stopTableDerbyStatsSync();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('Table Derby connection target', () => {

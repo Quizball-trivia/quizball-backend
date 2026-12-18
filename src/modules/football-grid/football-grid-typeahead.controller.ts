@@ -150,6 +150,19 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
   return loading;
 }
 
+export async function warmGridRoster(): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const roster = await loadGridRoster();
+      logger.info({ players: roster?.players.length ?? 0, attempt }, 'Football Grid search roster warmed');
+      return;
+    } catch (err) {
+      logger.warn({ err, attempt }, 'Football Grid search roster could not be loaded at boot');
+      if (attempt === 1) await new Promise<void>(resolve => setTimeout(resolve, 5000).unref());
+    }
+  }
+}
+
 export const footballGridTypeaheadController = {
   /**
    * The full searchable roster for the active content release: every player

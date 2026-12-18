@@ -72,7 +72,7 @@ export const LOBBY_MODES: Readonly<Record<LobbyGameMode, LobbyModeCapabilities>>
     hostStart: { min: FRIENDLY_AUCTION_MIN_START, max: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS },
     needsCategories: false,
     promotesToPartyQuiz: false,
-    unavailable: alwaysAvailable,
+    unavailable: () => config.AUCTION_ENABLED ? null : { code: 'ROOM_GAME_UNAVAILABLE', message: 'Auction is unavailable' },
   },
   ranked_sim: {
     capacity: FRIENDLY_LOBBY_MAX_MEMBERS,

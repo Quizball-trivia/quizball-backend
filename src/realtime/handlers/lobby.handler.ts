@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import { emitLobbyState } from '../lobby-utils.js';
+import { auctionRematch } from '../services/auction-rematch.service.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import {
   lobbyCreateSchema,
@@ -29,6 +31,30 @@ function normalizeCorrelationId(payload: unknown): string {
 }
 
 export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket): void {
+  socket.on('lobby:resync', async () => {
+    const lobbyId = socket.data.lobbyId;
+    if (!lobbyId) return;
+    try {
+      if (await allowDuelOperation(socket.data.user.id + ':lobby-resync', 'sync', 'friends')) {
+        await emitLobbyState(io, lobbyId, { operation: 'resync' });
+      }
+    } catch (error) {
+      logger.warn({ error, lobbyId }, 'Lobby refresh failed');
+    }
+  });
+
+  socket.on('lobby:auction_rematch', async (matchId, ack) => {
+    if (typeof ack !== 'function') return;
+    try {
+      if (typeof matchId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(matchId)
+        || !await allowDuelOperation(socket.data.user.id + ':auction-rematch', 'sync', 'friends')) return ack(null);
+      ack(await auctionRematch(io, socket, matchId));
+    } catch (error) {
+      logger.warn({ error, userId: socket.data.user.id }, 'Could not rejoin auction table');
+      ack(null);
+    }
+  });
+
   socket.on('lobby:create', async (payload, ack) => {
     const correlationId = normalizeCorrelationId(payload);
     const parsed = lobbyCreateSchema.safeParse(payload);

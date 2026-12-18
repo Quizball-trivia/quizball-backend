@@ -62,7 +62,7 @@ describe('lobby mode capability map', () => {
     expect(lobbyModeUnavailable('duel', null)).toMatchObject({ code: 'DUEL_UNAVAILABLE' });
     flags.DUEL_GAMES_ENABLED = [];
     expect(lobbyModeUnavailable('duel', 'buscaminas')).toMatchObject({ code: 'DUEL_UNAVAILABLE' });
-    expect(lobbyModeUnavailable('auction')).toBeNull();
+    expect(lobbyModeUnavailable('auction')).toEqual(config.AUCTION_ENABLED ? null : expect.objectContaining({ code: 'ROOM_GAME_UNAVAILABLE' }));
   });
 });
 
@@ -74,4 +74,14 @@ describe('duel payload schemas', () => {
     expect(lobbyCreateSchema.safeParse({ mode: 'friendly', gameMode: 'auction', duelGame: 'pistas' }).success).toBe(false);
     expect(lobbyCreateSchema.safeParse({ mode: 'friendly', gameMode: 'auction' }).success).toBe(true);
   });
+});
+
+it('respects the auction kill switch in friend rooms', () => {
+  const old = config.AUCTION_ENABLED;
+  try {
+    config.AUCTION_ENABLED = false;
+    expect(lobbyModeUnavailable('auction')).toMatchObject({ code: 'ROOM_GAME_UNAVAILABLE' });
+    config.AUCTION_ENABLED = true;
+    expect(lobbyModeUnavailable('auction')).toBeNull();
+  } finally { config.AUCTION_ENABLED = old; }
 });

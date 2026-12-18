@@ -2,7 +2,7 @@
  * Room-game rooms (game mode 'room_game', 2–6 players) through the real lobby command service: create, settings
  * switches, the host start that dispatches to the room runtime, and leaving an active room while sitting out.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -102,6 +102,9 @@ describe('room games — create and settings', () => {
   });
 
   it('a room of four (two guests) switches into the room game and readiness resets; leaving it clears the game', async () => {
+    const saved = config.AUCTION_ENABLED;
+    config.AUCTION_ENABLED = true;
+    onTestFinished(() => { config.AUCTION_ENABLED = saved; });
     lobbiesRepo.getById.mockResolvedValue(lobby('friendly_party_quiz'));
     lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('m2', false, true), member('g1', true), member('g2', true)]);
     lobbiesRepo.countReadyMembers.mockResolvedValue(1);

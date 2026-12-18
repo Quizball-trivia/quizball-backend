@@ -592,7 +592,7 @@ vi.mock('../../src/modules/lobbies/lobbies.service.js', () => ({
       },
       members: listMembers(lobby.id).map((member) => ({
         userId: member.user_id,
-        ready: member.is_ready,
+        isReady: member.is_ready,
         isHost: member.user_id === lobby.host_user_id,
         user: {
           id: member.user_id,
@@ -685,6 +685,19 @@ describe('lobby realtime socket integration', () => {
     const entries = socket.emitted.filter((entry) => entry.event === event);
     return entries.at(-1)?.payload as T | undefined;
   }
+
+  it('refreshes Ready from the bound lobby and ignores an unbound caller', async () => {
+    const host = createSocket('host-u');
+    const stranger = createSocket('stranger-u');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    await host.trigger('lobby:ready', { ready: true });
+    host.emitted.length = 0;
+    await stranger.trigger('lobby:resync', { lobbyId: host.data.lobbyId });
+    expect(lastEmittedPayload(stranger, 'lobby:state')).toBeUndefined();
+    expect(lastEmittedPayload(host, 'lobby:state')).toBeUndefined();
+    await host.trigger('lobby:resync');
+    expect(lastEmittedPayload(host, 'lobby:state')).toMatchObject({ members: [{ userId: 'host-u', isReady: true }] });
+  });
 
   it('creates friendly lobby, joins by code, and transfers host when host leaves (S02/S09)', async () => {
     const host = createSocket('host-u');

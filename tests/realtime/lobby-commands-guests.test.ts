@@ -3,7 +3,7 @@
  * a playable mode and is budgeted, the join path validates the room the join
  * would leave behind (final normalized mode + guest cap) under the lobby lock.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -163,6 +163,9 @@ describe('guest rooms — settings', () => {
   });
 
   it('the host cannot switch a guest room to Friendly match; switching to Auction works', async () => {
+    const saved = config.AUCTION_ENABLED;
+    config.AUCTION_ENABLED = true;
+    onTestFinished(() => { config.AUCTION_ENABLED = saved; });
     lobbiesRepo.getById.mockResolvedValue(lobby('football_grid'));
     lobbiesRepo.listMembersWithUser.mockResolvedValue([member('host'), member('g', true)]);
     const host = socketFor('host', false, 'L');

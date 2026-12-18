@@ -96,6 +96,9 @@ export async function createLobby(
   const unavailable = payload.mode === 'friendly' && payload.gameMode
     ? lobbyModeUnavailable(payload.gameMode, payload.gameMode === 'room_game' ? payload.roomGame : payload.duelGame)
     : null;
+  if (payload.mode === 'friendly' && !payload.gameMode && socket.data.user.is_guest && !config.AUCTION_ENABLED && !config.FOOTBALL_GRID_LOBBY_ENABLED) {
+    return { ok: false, code: 'ROOM_GAME_UNAVAILABLE', message: 'No guest default is available', retryable: false, correlationId };
+  }
   if (unavailable) {
     return { ok: false, code: unavailable.code, message: unavailable.message, retryable: false, correlationId };
   }
@@ -1068,6 +1071,11 @@ export async function startFriendlyMatch(
     // Auction runs on the auction state store, not the `matches` engine — it
     // needs no categories and creates no match row here.
     if (currentFriendlyMode === 'auction') {
+      const unavailable = lobbyModeUnavailable('auction');
+      if (unavailable) {
+        socket.emit('error', unavailable);
+        return;
+      }
       await startAuctionMatchFromLobby(io, socket, {
         lobbyId,
         lobbyLockToken: lock.token,

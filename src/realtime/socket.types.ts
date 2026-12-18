@@ -1548,6 +1548,8 @@ export interface ClientToServerEvents {
       | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
+  'lobby:resync': () => void;
+  'lobby:auction_rematch': (matchId: string, ack: (inviteCode: string | null) => void) => void;
   'lobby:create': (
     data: {
       mode: MatchMode;

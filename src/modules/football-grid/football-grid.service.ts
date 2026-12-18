@@ -76,7 +76,7 @@ type FootballGridBoardAnswerContent = {
   aliases: FootballGridAliasRecord[];
   validPlayerIdsByCell: Map<number, string[]>;
   boardPlayerIds: string[];
-  playerNamesById: Map<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null }>;
+  playerNamesById: Map<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>;
   boardPlayerNames: FootballGridPlayerNameRecord[];
   universe: FootballGridNameUniverse;
   /** Set when the match pinned a shared judge version: the cells come from it, not the board's answer list. */
@@ -225,9 +225,9 @@ async function legacyAnswerContent(matchId: string): Promise<FootballGridBoardAn
     current.push(answer.footballPlayerId);
     validPlayerIdsByCell.set(answer.cellIndex, current);
   }
-  const playerNamesById = new Map<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null }>();
+  const playerNamesById = new Map<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>();
   for (const answer of context.answers) {
-    playerNamesById.set(answer.footballPlayerId, { nameEn: answer.playerNameEn, nameKa: answer.playerNameKa, nameRu: answer.playerNameRu, nameEl: answer.playerNameEl });
+    playerNamesById.set(answer.footballPlayerId, { nameEn: answer.playerNameEn, nameKa: answer.playerNameKa, nameRu: answer.playerNameRu, nameEl: answer.playerNameEl, nameAr: answer.playerNameAr });
   }
   return {
     boardId: context.boardId,
@@ -698,7 +698,7 @@ export const footballGridService = {
     expectedStateVersion: number;
     cellIndex: number;
     text: string;
-    locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id';
+    locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
     optionPlayerId?: string;
   }): Promise<FootballGridCommandResult> {
     try {

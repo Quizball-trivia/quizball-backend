@@ -1,3 +1,4 @@
+import { foldArabic } from '../../lib/arabic-fold.js';
 /**
  * Name handling shared by the word games (name chain, played for both). One accent-insensitive Latin alphabet, so a
  * game never depends on the player's keyboard: a name in Ö starts with O, and Turkish I / İ / ı / i are one letter. Georgian
@@ -39,9 +40,16 @@ export function normalizeNameGreek(raw: string): string {
 /** True when the text is written in Greek (any Greek letter): it is then read with the Greek names. */
 export const isGreekText = (text: string): boolean => /\p{Script=Greek}/u.test(text);
 
+export const isArabicText = (text: string): boolean => /[ء-غف-يٱیک]/u.test(text);
+export function normalizeNameArabic(raw: string): string {
+  const text = foldArabic(raw.normalize('NFKC'));
+  if (/[^\P{L}\p{Script=Arabic}]/u.test(text)) return '';
+  return text.replace(/[^ء-غف-ي0-9]+/gu, ' ').trim();
+}
+
 /** The compared form of a typed name in the alphabet it was typed in (reports keep Russian and Greek text too). */
 export const normalizeTyped = (text: string): string =>
-  (isCyrillicText(text) ? normalizeNameCyrillic(text) : isGreekText(text) ? normalizeNameGreek(text) : normalizeName(text));
+  (isCyrillicText(text) ? normalizeNameCyrillic(text) : isGreekText(text) ? normalizeNameGreek(text) : isArabicText(text) ? normalizeNameArabic(text) : normalizeName(text));
 
 const greekLettersOf = (name: string): string => normalizeNameGreek(name).replace(/[^α-ω]/g, '');
 

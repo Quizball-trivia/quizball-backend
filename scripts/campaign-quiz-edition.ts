@@ -15,6 +15,7 @@
  *       Staging by default, from the snapshot (never calls the model). Writes <locale>_* where the English source still matches
  *       the snapshot; a different non-empty column is kept unless --overwrite. A language with `activateLocaleMode` also
  *       sets locale_mode='en_ka' on pages whose copy and served questions are complete, and on no others.
+ *       Writes require --slugs with 1 to 5 pages per invocation. Check replica and DB health between batches.
  *       Requires the corresponding locale migration. Italian and Indonesian also accept --production --dry-run
  *       or --production --write after the production question job. Uses the production snapshot only,
  *       rejects overwrites and aborts the transaction for missing, changed or incomplete pages.
@@ -33,6 +34,8 @@ import { POOLER_SAFE, PROD_REF, requireStagingTarget, STAGING_REF } from './stag
 import { EDITION_TEXT_FIELDS, hasEdition, missingEditionCopy, type EditionLocale, type EditionTextField } from '../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { missingLocaleSlots, questionLocaleProblem, questionsHaveLocale } from '../src/modules/campaign-quizzes/campaign-quizzes.questions.js';
 import type { CampaignQuizQuestionRow } from '../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
+
+import { campaignPageBatch } from './campaign-page-batch.js';
 
 export interface EditionRules {
   locale: EditionLocale;
@@ -286,7 +289,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   const readPageSnapshot = (): PageSnapshot | null => (existsSync(PAGE_SNAPSHOT) ? JSON.parse(readFileSync(PAGE_SNAPSHOT, 'utf8')) as PageSnapshot : null);
   const snapshotMissing = (page: PageRow, entry: PageSnapshot['pages'][string] | undefined) => {
     const translation = entry && sameSource(entry.source, page) ? entry.translation : null;
-    if ((locale === 'it' || locale === 'id') && translation) return cachedPageProblems(rules, page, translation).length;
+    if ((locale === 'it' || locale === 'id' || locale === 'ar') && translation) return cachedPageProblems(rules, page, translation).length;
     return missingPageTexts(page, translation);
   };
 
@@ -408,6 +411,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
 
   async function apply() {
     if (local) { console.error('ABORT: apply is disabled for local databases'); process.exit(1); }
+    const batch = campaignPageBatch(ONLY, DRY_RUN);
     const snapshot = readPageSnapshot();
     if (!snapshot) throw new Error(`no snapshot at ${PAGE_SNAPSHOT}; run cache first`);
     const absent = await sql.begin('read only', (t) => columnsPresent(t as unknown as Tx));
@@ -427,10 +431,12 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
         FROM campaign_quizzes
         WHERE status = 'published'
           AND COALESCE(scheduled_publish_at, published_at, '-infinity'::timestamptz) <= NOW()
+          ${batch.predicate}
         ORDER BY page_category, hub_order, slug
-        ${DRY_RUN ? '' : 'FOR UPDATE'}
-      `) as unknown as Array<PageRow & Record<string, unknown>>;
-      const pages = rows.filter((p) => !ONLY.size || ONLY.has(p.slug));
+        ${batch.lock}
+      `, batch.parameters as never[]) as unknown as Array<PageRow & Record<string, unknown>>;
+      const pages = rows;
+      if (ONLY.size && pages.length !== ONLY.size) throw new Error('Requested pages changed or unavailable. No writes.');
       // The Questions editor does not take the page lock: share-lock the assigned questions so none loses its text before this commits.
       const sets = await readQuestionSets(tx, [...new Set(pages.map((p) => p.question_set_slug))], !DRY_RUN);
       const preimage = new Map<string, Record<string, unknown>>();

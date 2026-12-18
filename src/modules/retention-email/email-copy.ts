@@ -3,7 +3,7 @@
  * Georgian and English readers of the Weekend League and daily reminder emails keep the owner-approved two-language
  * layout (Georgian first, English in grey): see `singleLanguageEmail`.
  */
-export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id'] as const;
+export const EMAIL_LANGUAGES = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 export type EmailLanguage = (typeof EMAIL_LANGUAGES)[number];
 export type JourneyMilestone = 3 | 7 | 14 | 30 | 60;
 interface EmailBlock { subject: string; title: string; body: string; cta: string }
@@ -499,6 +499,66 @@ export const EMAIL_COPY: Record<EmailLanguage, EmailCopy> = {
     },
     wlEmailCta: "Main",
   },
+  ar: {
+    greetingNamed: "مرحبًا {name}",
+    greeting: "مرحبًا",
+    unsubscribe: "إلغاء الاشتراك",
+    journey: {
+      3: {
+        subject: "تحدي Quizball اليوم في انتظارك",
+        title: "هل أنت مستعد لتحدٍّ سريع؟",
+        body: "عُد لخوض تحدي اليوم واكتشف أعلى نتيجة يمكنك تحقيقها.",
+        cta: "العب التحدي اليومي",
+      },
+      7: {
+        subject: "دوري نهاية الأسبوع في Quizball",
+        title: "منافستك التالية جاهزة",
+        body: "اطّلع على دوري نهاية الأسبوع الحالي، والعب مباريات مصنفة واكسب نقاط QP التي تحتاج إليها.",
+        cta: "عرض دوري نهاية الأسبوع",
+      },
+      14: {
+        subject: "وضع مزاد اللاعبين متاح الآن في Quizball",
+        title: "جرّب مباراة جديدة في مزاد اللاعبين",
+        body: "كوّن تشكيلتك عبر المزاد وتنافس مع لاعبين آخرين في وضع جديد.",
+        cta: "العب مزاد اللاعبين",
+      },
+      30: {
+        subject: "تغيّر الكثير في Quizball",
+        title: "اكتشف ما ينتظرك",
+        body: "دوري نهاية الأسبوع، ومزاد اللاعبين، والتحدي اليومي، ومباريات جديدة — اختر وضعًا والعب مباراة.",
+        cta: "عُد إلى Quizball",
+      },
+      60: {
+        subject: "هل أنت مستعد لمباراة واحدة؟",
+        title: "يسعد Quizball بعودتك",
+        body: "حسابك جاهز. عُد، واختر نمطًا والعب مباراة واحدة.",
+        cta: "العب الآن",
+      },
+    },
+    comeback: {
+      subject: "هناك مباراة جديدة في Quizball بانتظارك",
+      title: "عُد إلى اللعبة",
+      body: "مضى وقت منذ مباراتك الأخيرة. عُد إلى Quizball والعب مباراة اليوم.",
+      cta: "العب الآن",
+    },
+    wl: {
+      subject: "يُغلق باب التسجيل في دوري نهاية الأسبوع خلال {timeLeft}",
+      title: "دوري نهاية الأسبوع بانتظارك",
+      bodyQualified: "لديك ما يكفي من QP بالفعل. شارك في دوري نهاية الأسبوع قبل إغلاق التسجيل.",
+      bodyNeeds: "تحتاج إلى {qp} من QP إضافية فقط. العب في التصنيف وتأكد من التأهل قبل إغلاق باب المشاركة.",
+      ctaEnter: "شارك في دوري نهاية الأسبوع",
+      ctaRanked: "العب في التصنيف",
+      days: "{n} يوم",
+      hours: "{n} ساعة",
+    },
+    daily: {
+      subject: "تحديك اليومي جاهز",
+      title: "تحديك اليومي جاهز",
+      body: "حافظ على استمرار سلسلتك بخوض تحدي اليوم.",
+      cta: "العب الآن",
+    },
+    wlEmailCta: "العب",
+  },
   it: {
     greetingNamed: 'Ciao {name}',
     greeting: 'Ciao',
@@ -687,5 +747,5 @@ export const fillCopy = (text: string, values: Record<string, string | number>):
 /** A language that reads the email alone, in its own language. Georgian, English and unknown languages stay on the two-language layout. */
 export function singleLanguageEmail(preferred: string | null | undefined): Exclude<EmailLanguage, 'en' | 'ka'> | null {
   const lang = preferred?.trim().toLowerCase().slice(0, 2);
-  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'it' || lang === 'id' || lang === 'fr' || lang === 'el' ? lang : null;
+  return lang === 'es' || lang === 'tr' || lang === 'ru' || lang === 'pt' || lang === 'de' || lang === 'it' || lang === 'id' || lang === 'ar' || lang === 'fr' || lang === 'el' ? lang : null;
 }

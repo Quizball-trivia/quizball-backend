@@ -1,3 +1,4 @@
+import { foldArabic } from '../../lib/arabic-fold.js';
 import { foldLatin } from '../../lib/latin-fold.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { withinEdits } from '../footballers/footballers.text.js';
@@ -10,7 +11,7 @@ const MARKS = /\p{M}+/gu;
  * "Dé Lorén", "de loren" and "DE-LORÉN" all become "de loren".
  */
 export function normalizeAnswer(value: string): string {
-  const lowered = value
+  const lowered = foldArabic(value)
     .normalize('NFD')
     .replace(MARKS, '')
     .toLowerCase()

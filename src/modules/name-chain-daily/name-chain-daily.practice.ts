@@ -18,7 +18,7 @@ const PRACTICE_START_BUCKET = 1;
 export const PRACTICE_USED_MAX = 300;
 const EXAMPLES = 5;
 
-const localeSchema = z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id']).optional();
+const localeSchema = z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']).optional();
 const pidSchema = z.string().min(1).max(64);
 const usedSchema = z.array(pidSchema).max(PRACTICE_USED_MAX).default([]);
 const versionSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{2,39}$/);
@@ -26,8 +26,8 @@ const versionSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{2,39}$/);
  * The names and letters a chain froze at its start (echoed from the start's response): the rest of the chain is judged
  * with exactly them, so switching a version cannot change the letter mid-chain. Absent (older clients): today's.
  */
-const frozenSchema = z.object({ ov: versionSchema.optional(), oe: versionSchema.optional(), al: z.enum(['cy', 'gr']).optional() }).strict()
-  .refine((f) => (f.al === 'cy' ? !!f.ov : f.al === 'gr' ? !!f.oe : true), 'letters need their names')
+const frozenSchema = z.object({ ov: versionSchema.optional(), oe: versionSchema.optional(), oa: versionSchema.optional(), al: z.enum(['cy', 'gr', 'ar']).optional() }).strict()
+  .refine((f) => (f.al === 'cy' ? !!f.ov : f.al === 'gr' ? !!f.oe : f.al === 'ar' ? !!f.oa : true), 'letters need their names')
   .optional();
 export type PracticeFrozen = NonNullable<z.infer<typeof frozenSchema>>;
 export const practiceSchema = z.discriminatedUnion('op', [

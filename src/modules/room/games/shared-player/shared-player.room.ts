@@ -3,6 +3,7 @@ import { sharedPlayerGap } from '../../../footballers/footballers.gaps.js';
 import { isCyrillicText, isGreekText } from '../../../footballers/footballers.text.js';
 import { refuseMissingOverlays } from '../../../footballers/footballers.frozen.js';
 import { roomGreekView } from '../../../footballers/footballers.greek.js';
+import { roomArabicView } from '../../../footballers/footballers.arabic.js';
 import { roomRussianView } from '../../../footballers/footballers.russian.js';
 import { footballersService } from '../../../footballers/footballers.service.js';
 import type { RoomEngine, RoomPoolPick } from '../../room.engine.js';
@@ -99,7 +100,8 @@ export const sharedPlayerRoomEngine: RoomEngine<SharedPlayerContent, SharedPlaye
     // A match that froze Russian or Greek names is judged with exactly them.
     const russian = state?.ov ? await roomRussianView(universe, content.russian, state.ov, tx !== undefined) : null;
     const greek = state?.oe ? await roomGreekView(universe, content.greek, state.oe, tx !== undefined) : null;
-    return { pack: content.pack, universe, russian, greek };
+    const arabic = state?.oa ? await roomArabicView(universe, content.arabic, state.oa, tx !== undefined) : null;
+    return { pack: content.pack, universe, russian, greek, arabic };
   },
 
   start: (seats, _content, nowMs, context) => startMatch(seats, nowMs, context),
@@ -116,7 +118,7 @@ export const sharedPlayerRoomEngine: RoomEngine<SharedPlayerContent, SharedPlaye
     const last = after.last[seat];
     if (!last || last === before.last[seat] || last.kind !== 'wrong') return [];
     const alphabet = isCyrillicText(command.text) ? 'cyrillic' : isGreekText(command.text) ? 'greek' : 'latin';
-    const gap = sharedPlayerGap(judgingOf(before, content, alphabet), content.pack.pairs[before.round], command.text.trim(), before.ov, before.oe);
+    const gap = sharedPlayerGap(judgingOf(before, content, alphabet), content.pack.pairs[before.round], command.text.trim(), before.ov, before.oe, before.oa);
     return gap ? [gap] : [];
   },
 

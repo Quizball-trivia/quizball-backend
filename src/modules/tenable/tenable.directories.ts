@@ -1,9 +1,10 @@
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { createDeadlineGuard } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
-import { buildDirectory, footballerTypoVeto, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
+import { buildDirectory, footballerTypoVeto, withArabic, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
 import { russianPinOf, russianRows, type RussianPin } from './tenable.russian.js';
 import { greekPinOf, greekRows, type GreekPin } from './tenable.greek.js';
+import { arabicPinOf, arabicRows, type ArabicPin } from './tenable.arabic.js';
 import { aliasPinsOf, withAliases } from './tenable.aliases.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 
@@ -72,6 +73,7 @@ const loads = createDeadlineGuard((key) => new Error(`tenable_directory_load_tim
 const russianPins = new Map<string, Promise<RussianPin | null>>();
 /** The same for the Greek pins. */
 const greekPins = new Map<string, Promise<GreekPin | null>>();
+const arabicPins = new Map<string, Promise<ArabicPin | null>>();
 /** The same for the alias pins (Portuguese spellings): read once per (kind, release) for the process lifetime. */
 const aliasPins = new Map<string, Promise<string[]>>();
 
@@ -133,7 +135,17 @@ export const tenableDirectories = {
       const greekPin = await greekLookup;
       const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
       const greekDirectory = greek ? buildDirectory(kind, releaseId, greek, 'greek', typoVeto) : null;
-      const directory = greekDirectory ? withGreek(base, greekDirectory) : base;
+      const withGr = greekDirectory ? withGreek(base, greekDirectory) : base;
+      let arabicLookup = arabicPins.get(key);
+      if (!arabicLookup) {
+        const asked = boundedLookup((db) => arabicPinOf(db, kind, releaseId));
+        arabicPins.set(key, (arabicLookup = asked));
+        asked.catch(() => { if (arabicPins.get(key) === asked) arabicPins.delete(key); });
+      }
+      const arabicPin = await arabicLookup;
+      const arabic = arabicPin ? await arabicRows(sql, kind, releaseId, entities, arabicPin) : null;
+      const arabicDirectory = arabic ? buildDirectory(kind, releaseId, arabic, 'arabic', typoVeto) : null;
+      const directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
       // Darts reads shared player names against this index: built here, during the load, never on a player's answer.
       if (kind === 'player') for (const part of [latin, cyrillic, greekDirectory]) part?.tailHolders?.('');
       const done = Date.now();

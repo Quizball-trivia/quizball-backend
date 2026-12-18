@@ -9,6 +9,7 @@ import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion, greekIndex, heldGreekIndex } from '../footballers/footballers.greek.js';
+import { activeArabicVersion, arabicIndex, heldArabicIndex } from '../footballers/footballers.arabic.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footballers/footballers.russian.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
@@ -47,7 +48,7 @@ export const nameChainDailyRepo = createDailyRunsRepo<rules.RunState, NameChainR
 
 /** The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with. */
 async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe) return day;
+  if (!s.ov && !s.oe && !s.oa) return day;
   return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
 }
 
@@ -63,13 +64,14 @@ async function practiceVersion(version: string | undefined, held: (v: string) =>
 /** The run state a practice chain is judged as: frozen at its start, else (a chain from an older client) today's names. */
 async function practiceState(input: PracticeRequest): Promise<rules.RunState> {
   const frozen = input.op === 'start' ? undefined : input.frozen;
-  if (!frozen) return rules.newState({ locale: input.locale, ...(await overlaysForStart()) });
+  if (!frozen) return rules.newState({ locale: input.locale, ...(await overlaysForStart(input.locale)) });
   await practiceVersion(frozen.ov, heldRussianIndex, () => activeRussianVersion(), russianIndex);
   await practiceVersion(frozen.oe, heldGreekIndex, () => activeGreekVersion(), greekIndex);
+  await practiceVersion(frozen.oa, heldArabicIndex, () => activeArabicVersion(), arabicIndex);
   return { ...rules.newState(), ...frozen };
 }
 
-const frozenOf = (s: rules.RunState): PracticeFrozen => ({ ...(s.ov ? { ov: s.ov } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.al ? { al: s.al } : {}) });
+const frozenOf = (s: rules.RunState): PracticeFrozen => ({ ...(s.ov ? { ov: s.ov } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.oa ? { oa: s.oa } : {}), ...(s.al ? { al: s.al } : {}) });
 
 /** A stored day in serving form; null when the row is malformed. */
 export function indexDay(row: NameChainDayRow): IndexedDay | null {
@@ -112,14 +114,15 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
   );
 
   /** Whether a day has Greek-letter runs, re-read at most once a minute per day (a guest's board needs no run lookup). */
-  const greekBoards = new Map<string, { partition: string; at: number }>();
-  async function greekBoardOf(day: string): Promise<string> {
+  const alphabetBoards = new Map<string, { partition: string; at: number }>();
+  async function alphabetBoardOf(day: string, locale: 'ar' | 'el'): Promise<string> {
     const now = Date.now();
-    const known = greekBoards.get(day);
+    const key = day + '|' + locale;
+    const known = alphabetBoards.get(key);
     if (known && now - known.at < GREEK_BOARD_TTL_MS) return known.partition;
-    const partition = (await deps.repo.commonStateValue(day, 'oe', { key: 'al', value: 'gr' }).catch(() => null)) ? 'gr' : '';
-    if (greekBoards.size > 64) greekBoards.clear();
-    greekBoards.set(day, { partition, at: now });
+    const partition = (await deps.repo.commonStateValue(day, locale === 'ar' ? 'oa' : 'oe', { key: 'al', value: locale === 'ar' ? 'ar' : 'gr' }).catch(() => null)) ? (locale === 'ar' ? 'ar' : 'gr') : '';
+    if (alphabetBoards.size > 64) alphabetBoards.clear();
+    alphabetBoards.set(key, { partition, at: now });
     return partition;
   }
 
@@ -127,7 +130,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
     /** A run freezes the Russian and Greek names switched on now (Latin runs too: a name typed in Cyrillic or Greek is read with them). */
     async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
       // Loaded here, before the run's transaction; a version that cannot be loaded now is not frozen.
-      return core.start(dayId, player, clientContentVersion, { locale, ...(await overlaysForStart()) });
+      return core.start(dayId, player, clientContentVersion, { locale, ...(await overlaysForStart(locale)) });
     },
 
     /** Starts the first chain, or the next one after a chain ended. */
@@ -144,7 +147,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
         // The clock ran out before this answer arrived: the chain is over (written now) and the answer does not count.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const out = rules.answer(s, day.universe, day.seed, text, now);
-        if (out.result === 'unknown') seen.gap = safeGap(() => nameChainGap(day.universe, text, s.ov, s.oe));
+        if (out.result === 'unknown') seen.gap = safeGap(() => nameChainGap(day.universe, text, s.ov, s.oe, s.oa));
         return { state: out.state, extra: { result: out.result } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });
@@ -210,7 +213,10 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       const greekVersion = locale === 'el'
         ? await deps.repo.commonStateValue(dayId, 'oe', { key: 'al', value: 'gr' }).catch(() => null)
         : null;
-      const day = version || greekVersion ? await dayForRun(closed, rules.newState({ locale, russianVersion: version, greekVersion }), true) : closed;
+      const arabicVersion = locale === 'ar'
+        ? await deps.repo.commonStateValue(dayId, 'oa', { key: 'al', value: 'ar' }).catch(() => null)
+        : null;
+      const day = version || greekVersion || arabicVersion ? await dayForRun(closed, rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }), true) : closed;
       const pid = pickStart(day.universe, new Set<string>(), 0, draw(day.seed, 0));
       const name = pid ? day.universe.player(pid)?.name ?? null : null;
       return { day: dayId, starts: name ? [name] : [] };
@@ -222,10 +228,10 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
      * Greek-letter runs, else the Latin one.
      */
     async leaderboard(dayId: string | undefined, userId: string | null, locale?: string): Promise<LeaderboardResponse> {
-      if (locale !== 'el') return core.leaderboard(dayId, userId, locale === 'ru' ? 'cy' : '');
+      if (locale !== 'el' && locale !== 'ar') return core.leaderboard(dayId, userId, locale === 'ru' ? 'cy' : '');
       const day = dayId ?? nameChainCalendar.boardDay(deps.now());
       const own = userId ? await deps.repo.getRun({ kind: 'member', userId }, day).catch(() => null) : null;
-      return core.leaderboard(day, userId, own ? own.state.al ?? '' : await greekBoardOf(day));
+      return core.leaderboard(day, userId, own ? own.state.al ?? '' : await alphabetBoardOf(day, locale));
     },
 
     /** One pass of the settling sweep: chains whose clock ran out with nobody coming back are ended (and the run finished, on the last one). */

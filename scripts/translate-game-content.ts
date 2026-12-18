@@ -16,7 +16,9 @@
  *   npx tsx scripts/translate-game-content.ts apply  [--tables=…] [--batch=100] [--concurrency=4]
  *   npx tsx scripts/translate-game-content.ts verify [--tables=…]                        # full content validation of the stored rows, no writes
  */
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
+import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
 import { INDONESIAN_CONTENT_RULES, assertIndonesianReady, indonesianChoiceCollisions, indonesianTextProblem } from './indonesian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -64,13 +66,13 @@ for (const [name, value] of Object.entries({ batch: BATCH, concurrency: CONCURRE
 }
 const MODEL = 'gpt-6-luna';
 const LOCALE = opt('locale', 'ru');
-if (!['ru', 'pt', 'de', 'fr', 'es', 'tr', 'ka', 'el', 'it', 'id'].includes(LOCALE)) { console.error('ABORT: --locale must be ru, pt, de, fr, es, tr, ka, el, it or id'); process.exit(1); }
+if (!['ru', 'pt', 'de', 'fr', 'es', 'tr', 'ka', 'el', 'it', 'id', 'ar'].includes(LOCALE)) { console.error('ABORT: --locale must be ru, pt, de, fr, es, tr, ka, el, it, id or ar'); process.exit(1); }
 const DRY_RUN = process.argv.includes('--dry-run');
-const strict = LOCALE === 'it' || LOCALE === 'id';
-const textProblem = LOCALE === 'id' ? indonesianTextProblem : italianTextProblem;
-const collisions = LOCALE === 'id' ? indonesianChoiceCollisions : italianChoiceCollisions;
+const strict = LOCALE === 'it' || LOCALE === 'id' || LOCALE === 'ar';
+const textProblem = LOCALE === 'ar' ? arabicTextProblem : LOCALE === 'id' ? indonesianTextProblem : italianTextProblem;
+const collisions = LOCALE === 'ar' ? arabicChoiceCollisions : LOCALE === 'id' ? indonesianChoiceCollisions : italianChoiceCollisions;
 if (DRY_RUN && (mode !== 'apply' || !strict || process.argv.includes('--write'))) {
-  throw new Error('--dry-run requires apply --locale=it or --locale=id without --write');
+  throw new Error('--dry-run requires apply --locale=it, --locale=id or --locale=ar without --write');
 }
 const EFFORT = opt('effort', 'high');
 if (!['low', 'medium', 'high', 'xhigh'].includes(EFFORT)) { console.error('ABORT: --effort must be low, medium, high or xhigh'); process.exit(1); }
@@ -82,6 +84,7 @@ const dbUrl = env.match(/^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m)?.[1] ?? '';
 // user, and apply also needs --write.
 const PRODUCTION = process.argv.includes('--production');
 const PRODUCTION_TABLES = ['codenames_days', 'goal_choreographies', 'buscaminas_days'];
+if (PRODUCTION && LOCALE === 'ar' && mode === 'apply' && !DRY_RUN) throw new Error('Arabic production writes disabled');
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
@@ -146,7 +149,7 @@ const TABLES: TableSpec[] = [
   { table: 'store_products', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'categories', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'goal_choreographies', key: ['id'], columns: ['title', 'options', 'fun_fact', 'bonus'], where: "status = 'published'", validate: () => true },
-  { table: 'pass_chain_players', key: ['id'], columns: ['name', 'clubs', 'managers'], extra: ['aliases', 'normalized_aliases'], validate: () => true, passChainAliases: !strict, frenchVerbatim: ['name'] },
+  { table: 'pass_chain_players', key: ['id'], columns: ['name', 'clubs', 'managers'], extra: ['aliases', 'normalized_aliases'], validate: () => true, passChainAliases: !strict || LOCALE === 'ar', frenchVerbatim: LOCALE === 'ar' ? [] : ['name'] },
 ];
 /** Pool tables only: limit to these games (a pool also holds games with no validator here, which are never written). */
 const GAMES = opt('games', '').split(',').filter(Boolean);
@@ -185,7 +188,7 @@ const SYSTEM_FR = `You translate football (soccer) game content from English to 
 // Greek: people's names in Greek letters belong to the shared entity-name pass (one spelling per player across games), so
 // verbatim name columns are left empty here and read English until then.
 const SYSTEM_EL = `You translate football (soccer) game content from English to Greek for football fans in Greece and Cyprus: daily-game clues, answer names, categories, club labels, goal cards, quiz prompts and store item names. Rules: modern standard Greek, monotonic accents, informal εσύ. Write player, coach and person names in Greek letters the way Greek sports media (Gazzetta, SDNA, Sport24) do (Messi → Μέσι, Haaland → Χάαλαντ, Mbappé → Εμπαπέ); clubs in Greek letters as Greek media write them (Real Madrid → Ρεάλ Μαδρίτης, Barcelona → Μπαρτσελόνα, Bayern Munich → Μπάγερν Μονάχου, Manchester United → Μάντσεστερ Γιουνάιτεντ, Olympiacos → Ολυμπιακός, PAOK → ΠΑΟΚ, AEK Athens → ΑΕΚ); countries and national teams in Greek (Germany → Γερμανία, England → Αγγλία, Netherlands → Ολλανδία, USA → ΗΠΑ). Competitions as Greek media write them: Champions League, Europa League, Conference League, Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Super League, FA Cup, Copa América and Euro stay in Latin letters; World Cup → Μουντιάλ; Ballon d'Or → Χρυσή Μπάλα. Abbreviations like UEFA, FIFA, PSG, VAR stay Latin. A value that is only a name stays only a name (no quotes, no extra words). Greek typography: a question ends with ";", quotes « », decimal comma; words in all capitals carry no accent marks. Never use betting words (στοίχημα, απόδοση, ποντάρισμα); coins are νομίσματα. Never longer than 60 characters for a name or label and 200 for a sentence. ${OUTPUT_RULES}`;
-const SYSTEMS: Record<string, string> = { ru: SYSTEM_RU, pt: SYSTEM_PT, de: SYSTEM_DE, fr: SYSTEM_FR, tr: SYSTEM_TR, es: SYSTEM_ES, ka: SYSTEM_KA, el: SYSTEM_EL, id: INDONESIAN_CONTENT_RULES, it: ITALIAN_CONTENT_RULES };
+const SYSTEMS: Record<string, string> = { ru: SYSTEM_RU, pt: SYSTEM_PT, de: SYSTEM_DE, fr: SYSTEM_FR, tr: SYSTEM_TR, es: SYSTEM_ES, ka: SYSTEM_KA, el: SYSTEM_EL, ar: ARABIC_CONTENT_RULES, id: INDONESIAN_CONTENT_RULES, it: ITALIAN_CONTENT_RULES };
 const SYSTEM = SYSTEMS[LOCALE];
 /** A bare name comes back without the quotes a model sometimes puts around it: «…» for Russian and French, „…“ for German. */
 const unquote = (t: string) => (LOCALE === 'ru' || strict || LOCALE === 'fr' || LOCALE === 'el' ? t.replace(/^«\s*([^«»]+?)\s*»$/, '$1') : LOCALE === 'de' ? t.replace(/^„([^„“]+)“$/, '$1') : t);
@@ -280,6 +283,7 @@ async function main() {
   const allNeeded = fromFile ?? [...new Set(loaded.flatMap(({ spec, rows }) => rows.flatMap((r) => modelColumns(spec).flatMap((c) => textNodes(spec, r, r[c])))).filter((n) => !isText(n[LOCALE])).map((n) => n.en as string))]
   if (textsFile && !fromFile) writeFileSync(textsFile, JSON.stringify(allNeeded));
   if (extractOnly) { console.log(`Extracted ${allNeeded.length} texts; no model calls or database writes`); return; }
+  if (mode === 'apply' && LOCALE === 'ar') assertArabicReady(allNeeded, cache);
   if (mode === 'apply' && LOCALE === 'id') assertIndonesianReady(allNeeded, cache);
   if (mode === 'apply' && LOCALE === 'it') assertItalianReady(allNeeded, cache);
   const need = allNeeded
@@ -361,6 +365,7 @@ async function main() {
     if (report) writeFileSync(report, JSON.stringify(problems), { flag: 'wx', mode: 0o600 });
     throw new Error(`${problems.length} invalid or incomplete localized rows including ${problems.slice(0, 8).map((p) => p.table + '/' + p.key).join(', ')}. No rows written.`);
   }
+  const allowTransaction = LOCALE === 'ar' ? arabicWriteBudget() : () => true;
   for (const plan of plans) {
     const { spec, snapshot, invalidKeys, accepted, invalid, planned } = plan;
     let { filled, updated, skipped } = plan;
@@ -368,6 +373,7 @@ async function main() {
     const snap = `scripts/.snapshots/game-content-${LOCALE}-${spec.table}-${Date.now()}.json`;
     if (snapshot.length) writeFileSync(snap, JSON.stringify(snapshot));
     for (const { row, before, changed } of planned) {
+      if (!allowTransaction()) return;
       const sets = [
         ...spec.columns.map((c) => sql`${sql(c)} = ${sql.json(row[c] as never)}`),
         ...(spec.passChainAliases ? [sql`aliases = ${row.aliases as string[]}`, sql`normalized_aliases = ${row.normalized_aliases as string[]}`] : []),
@@ -379,13 +385,14 @@ async function main() {
         : sql`updated_at::text = ${row.updated_text}`;
       const setList = sets.reduce((a, b) => sql`${a}, ${b}`);
       const keyList = keyMatch.reduce((a, b) => sql`${a} AND ${b}`);
-      const res = PRODUCTION
+      const res = PRODUCTION || LOCALE === 'ar'
         ? await sql.begin(async (transaction) => {
           const tx = transaction as unknown as typeof sql;
           await tx`SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '15s', true)`;
           return tx`UPDATE ${sql(spec.table)} SET ${setList} WHERE ${keyList} AND ${guard}`;
         })
         : await sql`UPDATE ${sql(spec.table)} SET ${setList} WHERE ${keyList} AND ${guard}`;
+      if (LOCALE === 'ar') await new Promise(resolve => setTimeout(resolve, 100));
       if (res.count === 1) { updated += 1; filled += changed; } else skipped += 1;
     }
     console.log(`${spec.table}: ${mode === 'cache' || DRY_RUN ? 'would fill' : 'filled'} ${filled} slots in ${updated} rows (pistas accepted +${accepted}, skipped as edited meanwhile: ${skipped}, left unchanged as invalid: ${invalid}${invalid ? ` (${invalidKeys.slice(0, 8).join(', ')})` : ''})${snapshot.length ? `; snapshot ${snap}` : ''}`);

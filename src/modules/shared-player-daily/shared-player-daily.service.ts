@@ -8,6 +8,7 @@ import { contentChanged } from '../daily/daily.errors.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion } from '../footballers/footballers.greek.js';
+import { activeArabicVersion } from '../footballers/footballers.arabic.js';
 import { activeRussianVersion } from '../footballers/footballers.russian.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { sharedPlayerPackSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
@@ -35,8 +36,8 @@ type ServedDay = IndexedDay & { universe: Universe };
  * The day as one run sees it: Cyrillic (Greek) answers read with the Russian (Greek) names it froze, shown in Russian
  * (Greek) when it started in that language.
  */
-async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; gr?: true }, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe) return day;
+async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; oa?: string; ar?: true; gr?: true }, outsideTx = false): Promise<ServedDay> {
+  if (!s.ov && !s.oe && !s.oa) return day;
   return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
 }
 
@@ -91,7 +92,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
   return {
     async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
       // Loaded here, before the run's transaction; a version that cannot be loaded now is not frozen.
-      return core.start(dayId, player, clientContentVersion, { locale, ...(await overlaysForStart()) });
+      return core.start(dayId, player, clientContentVersion, { locale, ...(await overlaysForStart(locale)) });
     },
 
     /** Opens the first pair, or the next one after a settled pair. */
@@ -110,8 +111,8 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         const pair = day.pairs[s.r];
         if (!pair) throw contentChanged();
         const out = rules.answer(s, pair, day.universe, text, now, rules.raceMsFor(day.day));
-        if (out.result === 'wrong') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe));
-        seen.locale = s.ru ? 'ru' : s.gr ? 'el' : null;
+        if (out.result === 'wrong') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe, s.oa));
+        seen.locale = s.ru ? 'ru' : s.gr ? 'el' : s.ar ? 'ar' : null;
         return { state: out.state, extra: { result: out.result } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale: seen.locale });
@@ -148,10 +149,14 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
       const version = locale === 'ru'
         ? (await deps.repo.commonStateValue(dayId, 'ov', { key: 'ru', value: 'true' }).catch(() => null)) ?? (await activeRussianVersion().catch(() => null))
         : null;
+      const arabicVersion = locale === 'ar'
+        ? (await deps.repo.commonStateValue(dayId, 'oa', { key: 'ar', value: 'true' }).catch(() => null)) ?? (await activeArabicVersion().catch(() => null))
+        : null;
       const greekVersion = locale === 'el'
         ? (await deps.repo.commonStateValue(dayId, 'oe', { key: 'gr', value: 'true' }).catch(() => null)) ?? (await activeGreekVersion().catch(() => null))
         : null;
       const day = version ? await dayForRun(closed, { ov: version, ru: true }, true)
+        : arabicVersion ? await dayForRun(closed, { oa: arabicVersion, ar: true }, true)
         : greekVersion ? await dayForRun(closed, { oe: greekVersion, gr: true }, true) : closed;
       const shown = rules.publicState({ ...rules.newState(), res: day.pairs.map(() => ({ pid: null, left: 0 })), done: true }, dayId, day.pairs, day.universe, 0, { ranked: false, disclose: true });
       return { day: dayId, pairs: shown.results };

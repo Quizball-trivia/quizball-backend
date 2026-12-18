@@ -1,4 +1,4 @@
-import { isCyrillicText, isGreekText } from './footballers.text.js';
+import { isCyrillicText, isGreekText, isArabicText } from './footballers.text.js';
 import type { ScopableIndex, Universe } from './footballers.universe.js';
 
 /**
@@ -8,7 +8,7 @@ import type { ScopableIndex, Universe } from './footballers.universe.js';
  */
 
 /** The letters a run or room plays with. Absent on runs from before the overlays: Latin. */
-export type ChainAlphabet = 'latin' | 'cyrillic' | 'greek';
+export type ChainAlphabet = 'latin' | 'cyrillic' | 'greek' | 'arabic';
 
 /** Thrown by a room's hydrator under the match lock; the room service answers it as a retryable 503. */
 export class RoomContentUnavailable extends Error {
@@ -109,25 +109,28 @@ export async function roomOverlayView(universe: Universe, held: Universe | null 
   return overlayView(universe, index);
 }
 
-const combined = new WeakMap<Universe, WeakMap<Universe, Partial<Record<ChainAlphabet, Universe>>>>();
+const combined = new WeakMap<Universe, WeakMap<Universe, WeakMap<Universe, Partial<Record<ChainAlphabet, Universe>>>>>();
 /**
  * What a run or room is judged with: a typed name is read in the alphabet it was typed in (Cyrillic through the Russian
  * view, Greek through the Greek view, everything else exactly as before), while letters, starts and the names shown
  * follow the frozen alphabet. Without an overlay this is the release itself, unchanged.
  */
-export function judgingUniverse(universe: Universe, russian: Universe | null, alphabet: ChainAlphabet, greek: Universe | null = null): Universe {
-  if (!russian && !greek) return universe;
+export function judgingUniverse(universe: Universe, russian: Universe | null, alphabet: ChainAlphabet, greek: Universe | null = null, arabic: Universe | null = null): Universe {
+  if (!russian && !greek && !arabic) return universe;
   // Each overlay view is memoised per (release, version), so the pair of them identifies the combination.
-  const first = (russian ?? greek)!;
-  const second = greek ?? first;
+  const first = russian ?? universe;
+  const second = greek ?? universe;
   let bySecond = combined.get(first);
   if (!bySecond) combined.set(first, (bySecond = new WeakMap()));
-  let byAlphabet = bySecond.get(second);
-  if (!byAlphabet) bySecond.set(second, (byAlphabet = {}));
+  let byThird = bySecond.get(second);
+  if (!byThird) bySecond.set(second, (byThird = new WeakMap()));
+  const third = arabic ?? universe;
+  let byAlphabet = byThird.get(third);
+  if (!byAlphabet) byThird.set(third, (byAlphabet = {}));
   const cached = byAlphabet[alphabet];
   if (cached) return cached;
-  const letters = (alphabet === 'cyrillic' ? russian : alphabet === 'greek' ? greek : null) ?? universe;
-  const readerOf = (text: string): Universe => (isCyrillicText(text) ? russian ?? universe : isGreekText(text) ? greek ?? universe : universe);
+  const letters = (alphabet === 'cyrillic' ? russian : alphabet === 'greek' ? greek : alphabet === 'arabic' ? arabic : null) ?? universe;
+  const readerOf = (text: string): Universe => (isCyrillicText(text) ? russian ?? universe : isGreekText(text) ? greek ?? universe : isArabicText(text) ? arabic ?? universe : universe);
   const view: Universe = {
     releaseId: universe.releaseId,
     size: letters.size,

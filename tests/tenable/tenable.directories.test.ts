@@ -8,9 +8,10 @@ vi.mock('../../src/db/index.js', () => {
   return { ...mocked, withStatementTimeout: (run: (tx: unknown) => Promise<unknown>) => run(mocked.sql) };
 });
 
-// Releases without Russian or Greek names here: the counts are of entity reads (tenable.directories-russian.test.ts covers the rest).
+// Releases without Russian, Greek or Arabic names here: the counts are of entity reads (tenable.directories-russian.test.ts covers the rest).
 vi.mock('../../src/modules/tenable/tenable.russian.js', () => ({ russianPinOf: async () => null, russianRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.greek.js', () => ({ greekPinOf: async () => null, greekRows: async () => null }));
+vi.mock('../../src/modules/tenable/tenable.arabic.js', () => ({ arabicPinOf: async () => null, arabicRows: async () => null }));
 // No alias sets here either (tenable.aliases.test.ts covers the merge).
 vi.mock('../../src/modules/tenable/tenable.aliases.js', () => ({ ALIAS_KINDS: new Set(), aliasPinsOf: async () => [], withAliases: async (_db: unknown, _kind: unknown, entities: unknown[]) => [...entities] }));
 

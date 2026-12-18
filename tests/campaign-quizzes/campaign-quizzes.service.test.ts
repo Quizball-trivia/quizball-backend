@@ -483,9 +483,39 @@ describe('campaignQuizzesService', () => {
   });
 
   it('says which language editions the page has: a missing edition is served in English, never as its own page', async () => {
-    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ru')).editions).toEqual({ ka: false, es: true, ru: true, pt: false, de: false, fr: false, el: false, it: false, id: false, tr: false });
+    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ru')).editions).toEqual({ ka: false, es: true, ru: true, pt: false, de: false, fr: false, el: false, it: false, id: false, ar: false, tr: false });
     vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue({ ...quizRow, ru_seo_title: null });
-    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ru')).editions).toEqual({ ka: false, es: true, ru: false, pt: false, de: false, fr: false, el: false, it: false, id: false, tr: false });
+    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ru')).editions).toEqual({ ka: false, es: true, ru: false, pt: false, de: false, fr: false, el: false, it: false, id: false, ar: false, tr: false });
+  });
+
+  it('advertises the Arabic edition only when both the page and its questions are translated', async () => {
+    const arabic = {
+      ...quizRow,
+      ar_title: 'اختبار ليفربول',
+      ar_h1: 'اختبار ليفربول',
+      ar_seo_title: 'اختبار ليفربول | Quizball',
+      ar_meta_description: 'اختبر معلوماتك عن ليفربول مجانًا.',
+      ar_breadcrumb_label: 'اختبار ليفربول',
+      ar_footer_button_label: 'العب في التصنيف',
+    };
+    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(arabic);
+    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ar')).editions.ar).toBe(false);
+
+    const names = ['رافاييل بينيتيز', 'يورغن كلوب', 'بريندان رودجرز', 'ستيفن جيرارد'];
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([{
+      ...question,
+      prompt: { ...question.prompt, ar: 'من درّب ليفربول؟' },
+      explanation: { ...question.explanation, ar: 'درّب يورغن كلوب ليفربول.' },
+      payload: {
+        ...question.payload,
+        options: question.payload.options.map((option, i) => ({
+          ...option, text: { ...option.text, ar: names[i] },
+        })),
+      },
+    }]);
+    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ar')).editions.ar).toBe(true);
+    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue({ ...arabic, ar_seo_title: null });
+    expect((await campaignQuizzesService.getQuiz('liverpool', undefined, 'ar')).editions.ar).toBe(false);
   });
 
   it('lists only campaign pages with publishable Spanish SEO content', async () => {

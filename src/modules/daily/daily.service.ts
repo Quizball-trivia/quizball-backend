@@ -49,6 +49,7 @@ export interface DailyStartContext {
   locale?: string;
   russianVersion?: string | null;
   greekVersion?: string | null;
+  arabicVersion?: string | null;
 }
 
 /**

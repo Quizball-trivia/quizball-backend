@@ -15,7 +15,9 @@
  * Each distinct English text is translated once and kept in scripts/.snapshots/translation-cache-<locale>-<model>.json,
  * so repeats and re-runs cost nothing.
  */
+import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
+import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
 import { INDONESIAN_CONTENT_RULES, assertIndonesianReady, indonesianChoiceCollisions, indonesianTextProblem } from './indonesian-content-rules.js';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
@@ -33,8 +35,8 @@ const mode = modeArg as (typeof MODES)[number];
 const opt = (name: string, def: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? def;
 const LOCALES = opt('locales', 'tr,es,ka').split(',');
 const DRY_RUN = process.argv.includes('--dry-run');
-if (DRY_RUN && (mode !== 'apply' || !['it', 'id'].includes(LOCALES.join(',')) || process.argv.includes('--write'))) {
-  throw new Error('--dry-run is a cache-only preflight for apply --locales=it or --locales=id without --write');
+if (DRY_RUN && (mode !== 'apply' || !['it', 'id', 'ar'].includes(LOCALES.join(',')) || process.argv.includes('--write'))) {
+  throw new Error('--dry-run is a cache-only preflight for apply --locales=it, --locales=id or --locales=ar without --write');
 }
 const TYPES = opt('types', '').split(',').filter(Boolean);
 const LIMIT = Number(opt('limit', '0'));
@@ -45,7 +47,11 @@ if (PROVIDER !== 'openrouter' && PROVIDER !== 'codex') { console.error('ABORT: -
 const EFFORT = opt('effort', '');
 const BATCH = Number(opt('batch', '40'));
 const CONCURRENCY = Number(opt('concurrency', '1'));
-const CHUNK_ROWS = Number(opt('chunk-rows', '300'));
+const ARABIC = LOCALES.includes('ar');
+const CHUNK_ROWS = Number(opt('chunk-rows', ARABIC ? '50' : '300'));
+if (ARABIC && (LOCALES.length !== 1 || CHUNK_ROWS > 50 || mode === 'recheck-copies')) {
+  throw new Error('Arabic requires a separate import of at most 50 rows per transaction, without recheck-copies');
+}
 /** Rows per read page; smaller pages survive a slow or flaky link to the pooler. */
 const READ_PAGE = Number(opt('read-page', '2000'));
 for (const [name, value] of Object.entries({ batch: BATCH, concurrency: CONCURRENCY, 'chunk-rows': CHUNK_ROWS, 'read-page': READ_PAGE })) {
@@ -65,6 +71,7 @@ const dbUrl = envVar('DATABASE_URL') ?? '';
 // --production: the explicit opt-in for a reviewed locale release; the URL must then be production's pooler user, one
 // locale at a time, and only rows that do not have it in their prompt yet are read (the rest came from staging).
 const PRODUCTION = process.argv.includes('--production');
+if (PRODUCTION && LOCALES.includes('ar') && mode === 'apply' && !DRY_RUN) throw new Error('Arabic production writes disabled');
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
@@ -80,7 +87,7 @@ const MODEL = opt('model', '') || (PROVIDER === 'codex' ? 'gpt-6-luna' : envVar(
 // Model calls can run for an hour with no queries: drop the idle connection ourselves rather than write to one the pooler closed.
 const sql = postgres(dbUrl, { prepare: false, ssl: 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
-const LANG: Record<string, string> = { tr: 'Turkish', es: 'Spanish', ka: 'Georgian', ru: 'Russian', pt: 'Brazilian Portuguese', de: 'German', fr: 'French', el: 'Greek', it: 'Italian', id: 'Indonesian' };
+const LANG: Record<string, string> = { tr: 'Turkish', es: 'Spanish', ka: 'Georgian', ru: 'Russian', pt: 'Brazilian Portuguese', de: 'German', fr: 'French', el: 'Greek', it: 'Italian', id: 'Indonesian', ar: 'Arabic' };
 for (const l of LOCALES) if (!LANG[l]) { console.error(`ABORT: unsupported locale ${l}`); process.exit(1); }
 type Json = unknown;
 type Node = Record<string, unknown>;
@@ -102,6 +109,8 @@ const plausible = (en: string, t: string) => t.trim().length <= en.length * 3 + 
 const systemPrompts = (locale: string): string[] => locale === 'el'
   ? [`You translate football (soccer) trivia UI strings from English to Greek for football fans in Greece and Cyprus. Rules: modern standard Greek, monotonic accents; address the player informally (εσύ). Write player, coach and person names in Greek letters the way Greek sports media (Gazzetta, SDNA, Sport24) do (Messi → Μέσι, Cristiano Ronaldo → Κριστιάνο Ρονάλντο, Haaland → Χάαλαντ, Mbappé → Εμπαπέ, Pep Guardiola → Πεπ Γκουαρδιόλα); Greek players keep their Greek names (Karagounis → Καραγκούνης). Clubs in Greek letters as Greek media write them (Real Madrid → Ρεάλ Μαδρίτης, Barcelona → Μπαρτσελόνα, Bayern Munich → Μπάγερν Μονάχου, Manchester United → Μάντσεστερ Γιουνάιτεντ, Liverpool → Λίβερπουλ, Juventus → Γιουβέντους, Olympiacos → Ολυμπιακός, Panathinaikos → Παναθηναϊκός, PAOK → ΠΑΟΚ, AEK Athens → ΑΕΚ); stadiums in Greek letters (Camp Nou → Καμπ Νου, Old Trafford → Ολντ Τράφορντ). Countries and national teams in Greek (Germany → Γερμανία, England → Αγγλία, Spain → Ισπανία, Netherlands → Ολλανδία, Brazil → Βραζιλία, USA → ΗΠΑ, Ivory Coast → Ακτή Ελεφαντοστού, Wales → Ουαλία, Scotland → Σκωτία). Competitions the way Greek media write them: Champions League, Europa League, Conference League, Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Super League, FA Cup, Copa América and Euro stay in Latin letters; World Cup → Μουντιάλ; European Cup → Κύπελλο Πρωταθλητριών; Ballon d'Or → Χρυσή Μπάλα; Golden Boot → Χρυσό Παπούτσι. Keep abbreviations like UEFA, FIFA, PSG, MLS, VAR in Latin. Football terms keep their meaning (clean sheet → μηδέν παθητικό, hat-trick → χατ-τρικ, extra time → παράταση, stoppage time → καθυστερήσεις, free kick → φάουλ, penalty → πέναλτι, goalkeeper → τερματοφύλακας, top scorer → πρώτος σκόρερ, assist → ασίστ, loan → δανεισμός, cap → συμμετοχή με την εθνική, manager → προπονητής, transfer → μεταγραφή). These are quiz questions, clues and true/false statements, so keep every fact exactly as stated: do not add, drop or reinterpret anything. Keep numbers, seasons like 18/19, arrows (→), currency symbols and placeholders; Greek typography: a question ends with ";" (the Greek question mark), quotes are « », decimal comma, and 1.000 for thousands only when the English number has a thousands separator; words written in all capitals carry no accent marks. Keep each translation about as short as the English; no explanations. Return ONLY a JSON object mapping each input key to its translation.`,
     'Some inputs are just proper nouns (players, clubs, stadiums): write those in Greek letters as Greek sports media do, except the competitions and abbreviations listed above, which stay in Latin letters. Translate everything else, including short labels such as positions, body parts, outcomes and units.']
+  : locale === 'ar'
+  ? [ARABIC_CONTENT_RULES]
   : locale === 'id'
   ? [INDONESIAN_CONTENT_RULES]
   : locale === 'it'
@@ -192,7 +201,7 @@ async function translateBatch(locale: string, texts: string[]): Promise<Map<stri
 }
 
 /** pt and de carry a prompt version: a cache built under one set of naming rules is never mixed with another. */
-const CACHE_TAG: Record<string, string> = { pt: '-v1', de: '-v1', es: '-v2', tr: '-v2', fr: '-v1', el: '-v1', it: '-v1', id: '-v1' };
+const CACHE_TAG: Record<string, string> = { pt: '-v1', de: '-v1', es: '-v2', tr: '-v2', fr: '-v1', el: '-v1', it: '-v1', id: '-v1', ar: '-v1' };
 const cacheFile = (locale: string) => `scripts/.snapshots/translation-cache-${locale}${CACHE_TAG[locale] ?? ''}-${MODEL.replace(/[^a-z0-9.-]+/gi, '_')}.json`;
 const loadCache = (locale: string) => new Map<string, string>(existsSync(cacheFile(locale)) ? Object.entries(JSON.parse(readFileSync(cacheFile(locale), 'utf8')) as Record<string, string>) : []);
 
@@ -273,6 +282,20 @@ async function main() {
       }
     }
   }
+  const arabic = cache.get('ar');
+  if (arabic) {
+    if (mode === 'apply') {
+      const planned = work.filter((w) => w.locale === 'ar');
+      assertArabicReady(planned.map((w) => w.en), arabic);
+      const affected = new Set(planned.map((w) => w.row));
+      const clashes = [...affected].flatMap((row) => arabicChoiceCollisions(row.payload, arabic).map((choices) => ({ id: row.id, choices })));
+      if (clashes.length) throw new Error(`${clashes.length} Arabic choice collisions, e.g. ${JSON.stringify(clashes.slice(0, 10))}. No rows written.`);
+      if (DRY_RUN) {
+        console.log(`Arabic dry run: ${planned.length} slots across ${affected.size} rows ready. No rows written.`);
+        return;
+      }
+    }
+  }
   const indonesian = cache.get('id');
   if (indonesian) {
     if (mode === 'apply') {
@@ -337,6 +360,7 @@ async function main() {
   // Rows are written in chunks, each snapshotted + committed on its own, so a dropped connection loses at most
   // one chunk of writes (re-runs only fill empties, from the cache).
   const rowOrder = [...new Set(work.map((w) => w.row.id))];
+  const allowTransaction = ARABIC ? arabicWriteBudget() : () => true;
   for (let c = 0; c < rowOrder.length; c += CHUNK_ROWS) {
     const chunkIds = rowOrder.slice(c, c + CHUNK_ROWS);
     // A dropped pooler connection or a statement timeout rolls the chunk back: read it again and retry (only empty slots are filled).
@@ -365,12 +389,19 @@ async function main() {
         const snapshot: Array<{ id: string; prompt: Json; payload: Json; explanation: Json }> = [];
         for (const b of chunk) {
           const t = cache.get(b.locale)!.get(b.en);
-          if (!t || (b.locale === 'id' && indonesianTextProblem(b.en, t)) || (b.locale === 'it' && italianTextProblem(b.en, t))) { chunkFailed += 1; continue; }
+          if (!t || (b.locale === 'ar' && arabicTextProblem(b.en, t)) || (b.locale === 'id' && indonesianTextProblem(b.en, t)) || (b.locale === 'it' && italianTextProblem(b.en, t))) { chunkFailed += 1; continue; }
           if (!touched.has(b.row.id)) { touched.set(b.row.id, b.row); snapshot.push({ id: b.row.id, prompt: JSON.parse(JSON.stringify(b.row.prompt)), payload: JSON.parse(JSON.stringify(b.row.payload)), explanation: JSON.parse(JSON.stringify(b.row.explanation ?? null)) }); }
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }
         if (touched.size === 0) { failed += chunkFailed; skipped += chunkSkipped; break; }
         // An editor may have filled a choice since preflight. Validate the merged payload before locking it.
+        if (arabic) {
+          for (const row of touched.values()) {
+            if (arabicChoiceCollisions(row.payload, arabic).length) {
+              throw new Error(`Arabic choice collision on refreshed question ${row.id}. Chunk not written.`);
+            }
+          }
+        }
         if (indonesian) {
           for (const row of touched.values()) {
             if (indonesianChoiceCollisions(row.payload, indonesian).length) {
@@ -382,11 +413,12 @@ async function main() {
         attempted = new Map([...touched.values()].map((r) => [r.id, r.updated_at]));
         snapFile = `scripts/.snapshots/translate-${LOCALES.join('-')}-${Date.now()}.json`;
         writeFileSync(snapFile, JSON.stringify(snapshot));
+        if (!allowTransaction()) return;
         await sql.begin(async (transaction) => {
           const tx = transaction as unknown as typeof sql;
           await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;
           // Production: the release limits (its role also ends a transaction idle for 15 s).
-          await tx`SELECT set_config('lock_timeout', ${PRODUCTION ? '2s' : '10s'}, true), set_config('statement_timeout', ${PRODUCTION ? '15s' : '60s'}, true)`;
+          await tx`SELECT set_config('lock_timeout', ${PRODUCTION || ARABIC ? '2s' : '10s'}, true), set_config('statement_timeout', ${PRODUCTION || ARABIC ? '15s' : '60s'}, true)`;
           // One statement per table for the whole chunk (a round trip per row made a full run take hours).
           // Optimistic: a row someone edited while its chunk was being prepared keeps its content.
           // Both rows locked and checked under the lock: an edit to either (a payload-only one too) keeps its content.
@@ -416,11 +448,12 @@ async function main() {
         break;
       } catch (e) {
         const code = String((e as { code?: string }).code ?? '');
-        if (attempt >= 5 || !['CONNECTION_CLOSED', 'CONNECTION_ENDED', 'CONNECT_TIMEOUT', 'ECONNRESET', '57014', '55P03'].includes(code)) throw e;
+        if (ARABIC || attempt >= 5 || !['CONNECTION_CLOSED', 'CONNECTION_ENDED', 'CONNECT_TIMEOUT', 'ECONNRESET', '57014', '55P03'].includes(code)) throw e;
         console.error(`chunk at row ${c}: ${code}, retrying (${attempt}/4)`);
         await new Promise((resolve) => setTimeout(resolve, 10_000 * attempt));
       }
     }
+    if (ARABIC) await new Promise(resolve => setTimeout(resolve, 400));
     console.log(`rows ${Math.min(c + CHUNK_ROWS, rowOrder.length)}/${rowOrder.length} · filled ${filled} · failed ${failed} · snapshot ${snapFile}`);
   }
   console.log(`filled ${filled} slots in ${updated} rows (failed: ${failed}, rows skipped as edited meanwhile: ${skipped})`);

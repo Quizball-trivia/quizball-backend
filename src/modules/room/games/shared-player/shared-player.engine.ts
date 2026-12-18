@@ -28,7 +28,7 @@ export const PACK_PAIRS = 10;
 const EXAMPLES = 6;
 const MAX_TEXT = 60;
 
-const localized = z.object({ es: z.string().min(1).max(60), en: z.string().min(1).max(60), ka: z.string().min(1).max(60), tr: z.string().min(1).max(60), ru: z.string().min(1).max(60).optional(), pt: z.string().min(1).max(60).optional(), de: z.string().min(1).max(60).optional(), id: z.string().min(1).max(60).optional(), it: z.string().min(1).max(60).optional(), fr: z.string().min(1).max(60).optional(), el: z.string().min(1).max(60).optional() }).strict();
+const localized = z.object({ es: z.string().min(1).max(60), en: z.string().min(1).max(60), ka: z.string().min(1).max(60), tr: z.string().min(1).max(60), ru: z.string().min(1).max(60).optional(), pt: z.string().min(1).max(60).optional(), de: z.string().min(1).max(60).optional(), id: z.string().min(1).max(60).optional(), ar: z.string().min(1).max(60).optional(), it: z.string().min(1).max(60).optional(), fr: z.string().min(1).max(60).optional(), el: z.string().min(1).max(60).optional() }).strict();
 const clubSchema = z.object({ key: z.string().min(1).max(64), label: localized, crest: z.string().min(1).max(200) }).strict();
 
 /** One private pool pair. `accepted` (footballer ids, the reviewed examples first) never reaches a client before the reveal. */
@@ -47,18 +47,19 @@ export const sharedPlayerPackSchema = z.object({ release: z.string().min(3).max(
 export type SharedPlayerPack = z.infer<typeof sharedPlayerPackSchema>;
 
 /** The stored pack, plus (in memory only) the footballers of its release and, for a match that froze them, their Russian and Greek names. */
-export interface SharedPlayerContent { pack: SharedPlayerPack; universe: Universe | null; russian?: Universe | null; greek?: Universe | null }
+export interface SharedPlayerContent { pack: SharedPlayerPack; universe: Universe | null; russian?: Universe | null; greek?: Universe | null; arabic?: Universe | null }
 
 /** What a match judges with: a name typed in Cyrillic (Greek) is read with the Russian (Greek) names it froze; names shown follow `alphabet`. */
 export function judgingOf(s: SharedPlayerState, content: SharedPlayerContent, alphabet: ChainAlphabet = 'latin'): Universe {
   if (!content.universe) throw new Error('shared_player content is not hydrated');
   if (s.ov && !content.russian) throw new Error('shared_player Russian names are not hydrated');
   if (s.oe && !content.greek) throw new Error('shared_player Greek names are not hydrated');
-  return judgingUniverse(content.universe, s.ov ? content.russian ?? null : null, alphabet, s.oe ? content.greek ?? null : null);
+  if (s.oa && !content.arabic) throw new Error('shared_player Arabic names are not hydrated');
+  return judgingUniverse(content.universe, s.ov ? content.russian ?? null : null, alphabet, s.oe ? content.greek ?? null : null, s.oa ? content.arabic ?? null : null);
 }
 
 /** The names a seat playing in `locale` sees (and the alphabet a typed text is read in, for diagnostics). */
-export const alphabetForLocale = (locale: string): ChainAlphabet => (locale === 'ru' ? 'cyrillic' : locale === 'el' ? 'greek' : 'latin');
+export const alphabetForLocale = (locale: string): ChainAlphabet => (locale === 'ru' ? 'cyrillic' : locale === 'el' ? 'greek' : locale === 'ar' ? 'arabic' : 'latin');
 
 export const sharedPlayerCommandSchema = z.object({
   type: z.literal('answer'),
@@ -95,7 +96,7 @@ export interface SharedPlayerState extends RoomEngineState {
   /** The Russian names frozen when the gate closed. Absent: no Cyrillic reading. */
   ov?: string;
   /** The Greek names frozen when the gate closed. Absent: no Greek reading. */
-  oe?: string;
+  oe?: string; oa?: string;
 }
 
 export type AnswerError = 'stale_round' | 'not_open' | 'withdrawn' | 'already_answered' | 'stale_attempt' | 'locked' | 'invalid';
@@ -111,10 +112,11 @@ export function startMatch(seats: number, now: number, context?: RoomStartContex
   if (seats < 2 || seats > 6) throw new Error('A room match needs 2 to 6 admitted seats');
   const ov = context?.russianVersion ?? undefined;
   const oe = context?.greekVersion ?? undefined;
+  const oa = context?.arabicVersion ?? undefined;
   return {
     phase: 'countdown', round: 0, deadline: now + COUNTDOWN_MS, status: fill(seats, 'in'), scores: fill(seats, 0), hits: fill(seats, null), order: [],
     lockedUntil: fill(seats, 0), attempts: fill(seats, 0), last: fill(seats, null), results: [], quit: fill(seats, false),
-    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}),
+    ...(ov ? { ov } : {}), ...(oe ? { oe } : {}), ...(oa ? { oa } : {}),
   };
 }
 

@@ -17,7 +17,7 @@ export interface FootballGridJudgeCellRow {
   nameEn: string;
   nameKa: string | null;
   nameRu: string | null;
-  nameEl: string | null;
+  nameEl: string | null; nameAr?: string | null;
   imageUrl: string | null;
 }
 
@@ -106,7 +106,7 @@ export const footballGridEligibilityRepo = {
   async getBoardCells(boardId: string, versionId: string, rowDefinitions: string[], columnDefinitions: string[]): Promise<FootballGridJudgeCellRow[]> {
     const rows = await sql<Array<{
       cell_index: number; football_player_id: string; name_en: string; name_ka: string | null;
-      name_ru: string | null; name_el: string | null; image_url: string | null;
+      name_ru: string | null; name_el: string | null; name_ar?: string | null; image_url: string | null;
     }>>`
       WITH cells AS (
         SELECT r.i * 3 + c.i AS cell_index,
@@ -114,7 +114,7 @@ export const footballGridEligibilityRepo = {
                (${columnDefinitions}::uuid[])[c.i + 1] AS col_def
           FROM generate_series(0, 2) AS r(i) CROSS JOIN generate_series(0, 2) AS c(i)
       )
-      SELECT cells.cell_index, rp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, fp.image_url
+      SELECT cells.cell_index, rp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar, fp.image_url
         FROM cells
         JOIN football_grid_criterion_players rp
           ON rp.judge_version_id = ${versionId} AND rp.definition_id = cells.row_def
@@ -123,6 +123,7 @@ export const footballGridEligibilityRepo = {
          AND cp.football_player_id = rp.football_player_id
         JOIN football_grid_judge_players jp
           ON jp.judge_version_id = ${versionId} AND jp.football_player_id = rp.football_player_id
+        LEFT JOIN football_grid_ar_names arabic ON arabic.football_player_id = jp.football_player_id
         JOIN football_players fp ON fp.id = rp.football_player_id
         -- The board's hints (its samples and ranked answers) as the version copied them while building lead; everyone
         -- else by the version's frozen rank. Never the live board rows: they still accept inserts.
@@ -138,7 +139,7 @@ export const footballGridEligibilityRepo = {
       nameEn: row.name_en,
       nameKa: row.name_ka,
       nameRu: row.name_ru,
-      nameEl: row.name_el,
+      nameEl: row.name_el, nameAr: row.name_ar,
       imageUrl: row.image_url,
     }));
   },
@@ -189,14 +190,15 @@ export const footballGridEligibilityRepo = {
    * the typeahead roster, which stays general (never cell-filtered). Older ready versions are included because a match
    * or solo ticket may still be pinned to them.
    */
-  async getUsableRosterPlayers(): Promise<Array<{ id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null }>> {
-    const rows = await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null }>>`
-      SELECT DISTINCT ON (jp.football_player_id) jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el
+  async getUsableRosterPlayers(): Promise<Array<{ id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>> {
+    const rows = await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar?: string | null }>>`
+      SELECT DISTINCT ON (jp.football_player_id) jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
         FROM football_grid_judge_players jp
+        LEFT JOIN football_grid_ar_names arabic ON arabic.football_player_id = jp.football_player_id
         JOIN football_grid_judge_versions v ON v.id = jp.judge_version_id AND v.status IN ('ready', 'active')
        ORDER BY jp.football_player_id, (v.status = 'active') DESC, v.ready_at DESC
     `;
-    return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el }));
+    return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));
   },
 
   async insertShadowVerdict(input: {

@@ -385,13 +385,13 @@ const configSchema = z.object({
   /**
    * Auction packs (owner 2026-12-16): with this and REAL_MONEY_ENABLED on, every Auction 2.0 pack outside
    * AUCTION_FREE_PACKS is hosted only by someone who bought it (sold as `auction_pack` store products). Off: every pack
-   * is free, as before. Ranked, the online queue and practice draw only free packs while it is on.
+   * is free, as before. Only friendly rooms are gated: ranked, the online queue and practice draw every pack in the rotation.
    */
   AUCTION_PACKS_PAID: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
-  /** Comma-separated Auction pack slugs everyone may play while AUCTION_PACKS_PAID is on. */
+  /** Comma-separated Auction pack slugs every host may put on a friendly table while AUCTION_PACKS_PAID is on. */
   AUCTION_FREE_PACKS: z
     .string()
     .default("all-stars")

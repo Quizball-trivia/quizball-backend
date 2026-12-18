@@ -24,9 +24,12 @@ interface TypeaheadPayload {
 const CACHE_TTL_MS = 5 * 60 * 1000;
 let cached: { payload: TypeaheadPayload; expiresAt: number } | null = null;
 
+let loading: Promise<TypeaheadPayload | null> | null = null;
+
 /** Admin renames drop this replica's roster at once; others refresh within the TTL. */
 export function resetFootballGridTypeaheadCache(): void {
   cached = null;
+  loading = null;
 }
 
 // Pinned matches can use older published releases, so keep their players in
@@ -123,22 +126,28 @@ export const footballGridTypeaheadController = {
    * valid for a given cell, so the list leaks nothing about the live board.
    */
   async getPlayers(req: Request, res: Response): Promise<void> {
-    const now = Date.now();
-    if (!cached || cached.expiresAt <= now) {
-      const payload = await loadTypeaheadPayload();
-      if (!payload) {
-        res.json({ releaseId: null, players: [] });
-        return;
+    let payload = cached && cached.expiresAt > Date.now() ? cached.payload : null;
+    if (!payload) {
+      // Share a cold load. A rename can invalidate it while the query is running.
+      const request = loading ??= loadTypeaheadPayload();
+      try {
+        payload = await request;
+        if (!payload) {
+          res.json({ releaseId: null, players: [] });
+          return;
+        }
+        if (loading === request) cached = { payload, expiresAt: Date.now() + CACHE_TTL_MS };
+      } finally {
+        if (loading === request) loading = null;
       }
-      cached = { payload, expiresAt: now + CACHE_TTL_MS };
     }
-    const etag = `"grid-typeahead-${createHash('sha1').update(cached.payload.releaseKey).digest('hex').slice(0, 16)}"`;
+    const etag = `"grid-typeahead-${createHash('sha1').update(payload.releaseKey).digest('hex').slice(0, 16)}"`;
     if (req.headers['if-none-match'] === etag) {
       res.status(304).end();
       return;
     }
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.json(cached.payload);
+    res.json(payload);
   },
 };

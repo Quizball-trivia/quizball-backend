@@ -54,3 +54,17 @@ it('shares backfills, stops waiting at 250 ms, and keeps phone availability inde
     fetch.mockRestore();
   }
 });
+
+it('resolves the Railway edge IP locally on both phone and game paths', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected external lookup'));
+  try {
+    const headers = { 'x-real-ip': '31.146.0.1', 'x-forwarded-for': '8.8.8.8' };
+    expect(await detectCountryFromHeaders(headers, undefined)).toBe('GE');
+    expect(await detectCountryFromHeaders(headers, undefined, 'backfill')).toBe('GE');
+    expect(await detectCountryFromHeaders({ 'x-real-ip': '::ffff:8.8.8.8' }, undefined)).toBe('US');
+    expect(await detectCountryFromHeaders({ ...headers, 'cf-ipcountry': 'fr' }, undefined)).toBe('FR');
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});

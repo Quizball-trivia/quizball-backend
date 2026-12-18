@@ -32,8 +32,11 @@ export const guestService = {
     if (!token || !GUEST_TOKEN_SHAPE.test(token)) throw new AuthenticationError('Missing guest token');
     const row = await guestRepo.findByTokenHash(hashToken(token));
     if (!row) throw new AuthenticationError('Unknown guest token');
-    if (Date.now() - new Date(row.last_seen_at).getTime() > GUEST_IDLE_EXPIRY_MS) throw new AuthenticationError('Guest session expired');
-    void guestRepo.touch(row.id).catch(() => undefined);
+    const idleMs = Date.now() - new Date(row.last_seen_at).getTime();
+    if (idleMs > GUEST_IDLE_EXPIRY_MS) throw new AuthenticationError('Guest session expired');
+    // The conditional UPDATE cannot change a recently touched row. Keep
+    // its SQL guard for concurrent callers crossing the minute together.
+    if (idleMs >= 60_000) void guestRepo.touch(row.id).catch(() => undefined);
     return row;
   },
 };

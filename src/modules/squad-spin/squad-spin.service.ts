@@ -301,12 +301,17 @@ export const squadSpinService = {
         questionDealtAt: dealtAt.toISOString(), questionDeadlineAt: new Date(dealtAt.getTime() + QUESTION_WINDOW_MS).toISOString(),
         stepsBp: calibration.steps_bp, calibrationDay: calibration.publication_day, serverSeed, commitHash: commitmentFor(serverSeed), clientNonce: input.clientNonce,
       });
-      await storeRepo.insertTransactionLogInTx(tx, {
-        eventType: SQUAD_SPIN_STAKE_EVENT, outcome: 'success', userId, coinsDelta: -input.stakeCoins, reason: 'squad_spin_stake', idempotencyKey: stakeIdempotencyKey(round.id),
-      });
-      await squadSpinRepo.insertEvent(tx, { roundId: round.id, userId, stateVersion: round.state_version, eventType: 'start', commitHash: round.commit_hash, clientNonce: input.clientNonce, potBefore: round.pot_milli, potAfter: round.pot_milli });
-      await squadSpinRepo.insertEvent(tx, { roundId: round.id, userId, stateVersion: round.state_version, eventType: 'spin_dealt', spinIndex: 1, comboId: combo.id, tier: combo.tier });
-      return toPublicState(round, { combo, tx });
+      // Queue independent writes and the reel read on this same transaction.
+      // All must succeed before commit. Preserve the start → deal event order.
+      const [, , , state] = await Promise.all([
+        storeRepo.insertTransactionLogInTx(tx, {
+          eventType: SQUAD_SPIN_STAKE_EVENT, outcome: 'success', userId, coinsDelta: -input.stakeCoins, reason: 'squad_spin_stake', idempotencyKey: stakeIdempotencyKey(round.id),
+        }),
+        squadSpinRepo.insertEvent(tx, { roundId: round.id, userId, stateVersion: round.state_version, eventType: 'start', commitHash: round.commit_hash, clientNonce: input.clientNonce, potBefore: round.pot_milli, potAfter: round.pot_milli }),
+        squadSpinRepo.insertEvent(tx, { roundId: round.id, userId, stateVersion: round.state_version, eventType: 'spin_dealt', spinIndex: 1, comboId: combo.id, tier: combo.tier }),
+        toPublicState(round, { combo, tx }),
+      ]);
+      return state;
     });
     try {
       return await run();

@@ -1,3 +1,4 @@
+import { localCountry } from './local-country.js';
 import { isIP } from 'node:net';
 import type { Request } from 'express';
 import { logger } from './logger.js';
@@ -56,7 +57,13 @@ export async function detectCountryFromHeaders(
     return normalizedCfCountry;
   }
 
-  // 2. Fallback: ip-api.com
+  // Railway supplies the same edge address used for guest play. Avoid a
+  // third-party round trip for both sign-in visibility and profile backfill.
+  const edgeIp = normalizeIp(getHeader(headers, 'x-real-ip'));
+  const country = edgeIp && isIP(edgeIp) ? localCountry(edgeIp) : null;
+  if (country) return country;
+
+  // Unknown or uncovered addresses retain the existing fallback.
   const clientIp = resolveClientIp(headers, ip);
   if (!clientIp || isLocalIp(clientIp)) {
     // On localhost, try Accept-Language header as last resort (e.g. "en-US,en" → "US")
@@ -107,7 +114,8 @@ async function lookupCountry(clientIp: string, budgetMs: number): Promise<string
  *
  * Priority:
  * 1. CF-IPCountry header (Cloudflare)
- * 2. ip-api.com free lookup (non-commercial, no key needed)
+ * 2. Bundled country database for the edge address
+ * 3. External lookup on a miss
  *
  * Returns ISO 3166-1 alpha-2 code (e.g. "GE", "US") or null on failure.
  */

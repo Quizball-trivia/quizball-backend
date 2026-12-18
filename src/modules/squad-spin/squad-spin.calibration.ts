@@ -62,12 +62,13 @@ export function computeCalibration(
  * replicas cannot publish twice.
  */
 export async function ensureDailyCalibration(tx: TransactionSql): Promise<SquadSpinCalibrationRow> {
-  const day = await squadSpinRepo.getDatabaseDay(tx);
-  const existing = await squadSpinRepo.getCalibration(tx, day);
+  // now() is fixed for the transaction, even when publication crosses midnight.
+  const existing = await squadSpinRepo.getCalibration(tx);
   if (existing) return existing;
   await squadSpinRepo.lockCalibrationPublisher(tx);
-  const raced = await squadSpinRepo.getCalibration(tx, day);
+  const raced = await squadSpinRepo.getCalibration(tx);
   if (raced) return raced;
+  const [{ day }] = await tx<{ day: string }[]>`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day`;
   const previous = await squadSpinRepo.getLatestCalibrationBefore(tx, day);
   const observations = await squadSpinRepo.getHumanTierObservations(tx);
   const computed = computeCalibration(observations, previous);

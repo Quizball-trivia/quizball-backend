@@ -506,19 +506,47 @@ export const dailyChallengesRepo = {
     return row;
   },
 
+  // One extra row detects when we must preserve the existing random 5,000-row sample.
+  async listStatSniperCandidates(categoryIds: string[]): Promise<Pick<QuestionContentRow, 'id' | 'difficulty'>[]> {
+    const categoryFilter = categoryIds.length > 0
+      ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
+      : sql``;
+    return sql<Pick<QuestionContentRow, 'id' | 'difficulty'>[]>`
+      SELECT q.id, q.difficulty
+      FROM questions q JOIN categories c ON c.id = q.category_id
+      WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+        AND q.type = 'stat_sniper' AND c.is_active = true AND c.market_only = false
+        AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = q.category_id)
+        ${categoryFilter}
+      LIMIT 5001
+    `;
+  },
+
   async listPublishedQuestionsByTypeAndCategories(
     questionType: string,
     categoryIds: string[],
-    options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean }
+    options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean; questionIds?: string[] }
   ): Promise<QuestionContentRow[]> {
     const categoryFilter = categoryIds.length > 0
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
       : sql``;
 
-    if (options?.excludeImagePayloads && options.limit != null && options.firstOptionCorrect === undefined) {
-      // Money Drop shuffles narrow ids first. The lateral lookup inspects
-      // payloads in that order until LIMIT usable questions survive, even
-      // when most of a category contains images. No fixed-size oversample.
+    // Must be filtered in SQL, before LIMIT: a post-limit filter could leave a
+    // random sample with too few usable rows in image-heavy categories.
+    const imageFilter = options?.excludeImagePayloads
+      ? sql`AND NOT (qp.payload ? 'image')`
+      : sql``;
+
+    // True or False: only statements whose answer is True (first option correct) or False.
+    // Text comparison, so a malformed payload is skipped instead of failing a boolean cast.
+    const answerFilter = options?.firstOptionCorrect !== undefined
+      ? sql`AND qp.payload->'options'->0->>'is_correct' = ${options.firstOptionCorrect ? 'true' : 'false'}`
+      : sql``;
+
+    // Walk randomly ordered candidate IDs. Check the payload before LIMIT,
+    // including missing rows, image exclusions and True/False refill draws.
+    if (options?.limit != null && !options.questionIds &&
+        (options.excludeImagePayloads || questionType === 'true_false' || questionType === 'missing_xi')) {
       return sql<QuestionContentRow[]>`
         SELECT detail.* FROM (
           SELECT q.id, random() AS ord
@@ -535,25 +563,16 @@ export const dailyChallengesRepo = {
           FROM questions q
           JOIN question_payloads qp ON qp.question_id = q.id
           JOIN categories c ON c.id = q.category_id
-          WHERE q.id = candidate.id AND NOT (qp.payload ? 'image')
+          WHERE q.id = candidate.id ${imageFilter} ${answerFilter}
           LIMIT 1
         ) detail
         ORDER BY candidate.ord LIMIT ${options.limit}
       `;
     }
 
-    // Must be filtered in SQL, before LIMIT: a post-limit filter could leave a
-    // random sample with too few usable rows in image-heavy categories.
-    const imageFilter = options?.excludeImagePayloads
-      ? sql`AND NOT (qp.payload ? 'image')`
+    const idFilter = options?.questionIds
+      ? sql`AND q.id = ANY(${sql.array(options.questionIds)}::uuid[])`
       : sql``;
-
-    // True or False: only statements whose answer is True (first option correct) or False.
-    // Text comparison, so a malformed payload is skipped instead of failing a boolean cast.
-    const answerFilter = options?.firstOptionCorrect !== undefined
-      ? sql`AND qp.payload->'options'->0->>'is_correct' = ${options.firstOptionCorrect ? 'true' : 'false'}`
-      : sql``;
-
     const limitClause = options?.limit != null
       ? sql`ORDER BY RANDOM() LIMIT ${options.limit}`
       : sql``;
@@ -578,6 +597,7 @@ export const dailyChallengesRepo = {
         AND c.market_only = false
         AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
         ${categoryFilter}
+        ${idFilter}
         ${imageFilter}
         ${answerFilter}
       ${limitClause}

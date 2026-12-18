@@ -35,4 +35,26 @@ it.skipIf(!process.env.MIGRATION_TEST_DATABASE_URL)('draws through images and mi
   expect(all.map(q => q.category_name).sort()).toEqual(['1', '1', '2', '2']);
   expect(new Set(all.map(q => q.id)).size).toBe(4);
   expect(await draw([], 1)).toHaveLength(1);
+
+  await sql.unsafe(`
+    UPDATE questions SET type = 'true_false';
+    UPDATE question_payloads SET payload = '{"options":[{"is_correct":true}]}'
+      WHERE question_id IN (SELECT id FROM questions WHERE prompt = '79');
+  `);
+  const refill = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
+    'true_false', [category.id], { limit: 2, firstOptionCorrect: true },
+  );
+  expect(refill.map(q => q.prompt)).toEqual(['79']);
+
+  await sql.unsafe("UPDATE questions SET type = 'stat_sniper'");
+  const pool = await dailyChallengesRepo.listStatSniperCandidates([category.id]);
+  expect(pool).toHaveLength(80);
+  const selected = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
+    'stat_sniper', [category.id], { questionIds: [refill[0].id] },
+  );
+  expect(selected.map(row => row.id)).toEqual([refill[0].id]);
+  await sql.unsafe("UPDATE questions SET status = 'draft'");
+  expect(await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
+    'stat_sniper', [category.id], { questionIds: [refill[0].id] },
+  )).toEqual([]);
 });

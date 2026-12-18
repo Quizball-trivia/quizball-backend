@@ -157,7 +157,7 @@ export async function socketAuthMiddleware(
       const authProvider = isGuestToken ? getGuestAuthProvider() : getAuthProvider();
       const identity = await authProvider.verifyToken(token);
       const cached = await getCachedUser(identity.provider, identity.subject);
-      // Only hit the (potentially 3s, external ip-api.com) geo lookup when we
+      // Only hit the bounded geo lookup when we
       // don't already know the user's country. On every socket RECONNECT for a
       // known user this used to fire unconditionally — under a reconnect storm
       // (e.g. token-refresh churn) that floods outbound geo fetches and holds
@@ -167,7 +167,7 @@ export async function socketAuthMiddleware(
         ? null
         : isGuestToken
           ? guestCountry(socketClientIp(socket))
-          : await detectCountryFromHeaders(socket.handshake.headers, socket.handshake.address);
+          : await detectCountryFromHeaders(socket.handshake.headers, socket.handshake.address, 'backfill');
       let user: DbUser;
       if (isGuestToken) {
         const guest = await usersService.getOrCreateGuest(identity, detectedCountry, {

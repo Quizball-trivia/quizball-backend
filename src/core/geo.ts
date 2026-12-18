@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type { Request } from 'express';
 import { logger } from './logger.js';
 
@@ -39,9 +40,14 @@ function isLocalIp(ip: string): boolean {
   return ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
 }
 
+// Country backfill is optional on ordinary authenticated traffic. The separate
+// phone-availability check retains its longer timeout and its own lookup.
+const pendingBackfills = new Map<string, Promise<string | null>>();
+
 export async function detectCountryFromHeaders(
   headers: HeaderBag,
   ip: string | null | undefined,
+  purpose: 'availability' | 'backfill' = 'availability',
 ): Promise<string | null> {
   // 1. Cloudflare header (instant, no network call)
   const cfCountry = getHeader(headers, 'cf-ipcountry');
@@ -62,8 +68,19 @@ export async function detectCountryFromHeaders(
     return null;
   }
 
+  if (!isIP(clientIp)) return null;
+  if (purpose === 'availability') return lookupCountry(clientIp, 3000);
+  const pending = pendingBackfills.get(clientIp);
+  if (pending) return pending;
+  if (pendingBackfills.size >= 128) return null;
+  const lookup = lookupCountry(clientIp, 250).finally(() => pendingBackfills.delete(clientIp));
+  pendingBackfills.set(clientIp, lookup);
+  return lookup;
+}
+
+async function lookupCountry(clientIp: string, budgetMs: number): Promise<string | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), budgetMs);
   try {
     // ip-api.com free tier only supports HTTP; HTTPS requires a paid plan
     const res = await fetch(`http://ip-api.com/json/${clientIp}?fields=status,country,countryCode`, {
@@ -94,6 +111,6 @@ export async function detectCountryFromHeaders(
  *
  * Returns ISO 3166-1 alpha-2 code (e.g. "GE", "US") or null on failure.
  */
-export async function detectCountryFromRequest(req: Request): Promise<string | null> {
-  return detectCountryFromHeaders(req.headers, req.ip);
+export async function detectCountryFromRequest(req: Request, purpose?: 'availability' | 'backfill'): Promise<string | null> {
+  return detectCountryFromHeaders(req.headers, req.ip, purpose);
 }

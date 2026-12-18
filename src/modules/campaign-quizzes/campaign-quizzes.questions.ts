@@ -85,47 +85,74 @@ export function generatedAnswer(payload: CampaignPayload, locale: CampaignLocale
   return localizedText(payload.display_answer, locale);
 }
 
+// Keep parsing local to this query result. One set can be checked in every
+// language while the published text and answer keys stay editable between reads.
+function answerPool(rows: CampaignQuizQuestionRow[]) {
+  const parsed = new Map<CampaignQuizQuestionRow, CampaignPayload | null>();
+  const answers = new Map<CampaignLocale, Array<{ id: string; text: string }>>();
+  function parse(row: CampaignQuizQuestionRow) {
+    if (!parsed.has(row)) {
+      try {
+        parsed.set(row, parseCampaignQuestion(row));
+      } catch (error) {
+        if (!(error instanceof BadRequestError)) throw error;
+        parsed.set(row, null);
+      }
+    }
+    return parsed.get(row) ?? null;
+  }
+  function choices(row: CampaignQuizQuestionRow, payload: CampaignPayload, locale: CampaignLocale) {
+    const correct = generatedAnswer(payload, locale);
+    if (!correct) throw new BadRequestError('Campaign quiz question has no display answer');
+    let pool = answers.get(locale);
+    if (!pool) {
+      pool = [];
+      for (const other of rows) {
+        const candidate = parse(other);
+        const value = candidate && generatedAnswer(candidate, locale);
+        if (value) pool.push({ id: other.id, text: value });
+      }
+      answers.set(locale, pool);
+    }
+    const distractors = new Set<string>();
+    for (const { text, id } of pool) if (text !== correct && id !== row.id) distractors.add(text);
+    if (distractors.size < 3) throw new BadRequestError('Campaign quiz question needs three answer distractors');
+    return { correct, distractors };
+  }
+  return { parse, choices };
+}
+
+type AnswerPool = ReturnType<typeof answerPool>;
+
+function ordered(texts: string[], prefix: string) {
+  return texts.map(text => ({ text, key: stableHash(prefix + text) }))
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ text }) => text);
+}
+
+function optionsFor(row: CampaignQuizQuestionRow, payload: CampaignPayload, locale: CampaignLocale, pool: AnswerPool) {
+  const { correct, distractors } = pool.choices(row, payload, locale);
+  const selected = ordered([...distractors], `${row.id}:distractor:`).slice(0, 3);
+  return ordered([correct, ...selected], `${row.id}:option:`).map((text, index) => ({
+    id: String.fromCharCode(97 + index), text, isCorrect: text === correct,
+  }));
+}
+
 export function generatedOptions(
   row: CampaignQuizQuestionRow,
   rows: CampaignQuizQuestionRow[],
   locale: CampaignLocale = 'en',
 ) {
-  const payload = parseCampaignQuestion(row);
-  const correctAnswer = generatedAnswer(payload, locale);
-  if (!correctAnswer) throw new BadRequestError('Campaign quiz question has no display answer');
+  return optionsFor(row, parseCampaignQuestion(row), locale, answerPool(rows));
+}
 
-  const distractors = rows
-    .filter((candidate) => candidate.id !== row.id)
-    .map((candidate) => {
-      try {
-        return generatedAnswer(parseCampaignQuestion(candidate), locale);
-      } catch (error) {
-        if (error instanceof BadRequestError) return null;
-        throw error;
-      }
-    })
-    .filter((answer): answer is string => Boolean(answer && answer !== correctAnswer))
-    .filter((answer, index, answers) => answers.indexOf(answer) === index)
-    .sort((left, right) =>
-      stableHash(`${row.id}:distractor:${left}`)
-        .localeCompare(stableHash(`${row.id}:distractor:${right}`)),
-    )
-    .slice(0, 3);
-
-  if (distractors.length < 3) {
-    throw new BadRequestError('Campaign quiz question needs three answer distractors');
-  }
-
-  return [correctAnswer, ...distractors]
-    .sort((left, right) =>
-      stableHash(`${row.id}:option:${left}`)
-        .localeCompare(stableHash(`${row.id}:option:${right}`)),
-    )
-    .map((text, index) => ({
-      id: String.fromCharCode(97 + index),
-      text,
-      isCorrect: text === correctAnswer,
-    }));
+export function publicQuestionBuilder(rows: CampaignQuizQuestionRow[], locale: CampaignLocale) {
+  const pool = answerPool(rows);
+  return (row: CampaignQuizQuestionRow) => {
+    const payload = pool.parse(row);
+    if (!payload) throw new BadRequestError('Campaign quiz question payload is invalid');
+    return buildPublicQuestion(row, pool, locale, payload);
+  };
 }
 
 export function toPublicQuestion(
@@ -133,12 +160,12 @@ export function toPublicQuestion(
   rows: CampaignQuizQuestionRow[],
   locale: CampaignLocale = 'en',
 ): CampaignQuizQuestionResponse {
-  return buildPublicQuestion(row, rows, locale, parseCampaignQuestion(row));
+  return buildPublicQuestion(row, answerPool(rows), locale, parseCampaignQuestion(row));
 }
 
 function buildPublicQuestion(
   row: CampaignQuizQuestionRow,
-  rows: CampaignQuizQuestionRow[],
+  pool: AnswerPool,
   locale: CampaignLocale,
   payload: CampaignPayload,
 ): CampaignQuizQuestionResponse {
@@ -161,7 +188,7 @@ function buildPublicQuestion(
     };
   }
 
-  const options = generatedOptions(row, rows, locale);
+  const options = optionsFor(row, payload, locale, pool);
   return {
     id: row.id,
     position: row.display_order,
@@ -245,20 +272,28 @@ export function questionLocaleProblem(
   rows: CampaignQuizQuestionRow[],
   locale: CampaignLocale,
 ): 'missing_texts' | 'bare_prompt' | 'does_not_build' | null {
-  return prepareQuestion(row, rows)?.(locale) ?? null;
+  return prepareQuestion(row, answerPool(rows))?.(locale) ?? null;
 }
 
 // Parse and walk each question once per immutable result set. Never retain
 // these checks between requests: an editor may have changed a translation.
-function prepareQuestion(row: CampaignQuizQuestionRow, rows: CampaignQuizQuestionRow[]) {
-  let payload: CampaignPayload;
-  try {
-    payload = parseCampaignQuestion(row);
-    buildPublicQuestion(row, rows, 'en', payload);
-  } catch (error) {
-    if (error instanceof BadRequestError) return null;
-    throw error;
-  }
+function prepareQuestion(row: CampaignQuizQuestionRow, pool: AnswerPool) {
+  const payload = pool.parse(row);
+  if (!payload) return null;
+  // A validated MCQ needs a prompt. Generated questions additionally
+  // need four distinct answers, but only the served language needs sorting.
+  const builds = (locale: CampaignLocale) => {
+    if (!localizedText(row.prompt, locale)) return false;
+    if (payload.type === 'mcq_single' || payload.type === 'true_false') return true;
+    try {
+      pool.choices(row, payload, locale);
+      return true;
+    } catch (error) {
+      if (error instanceof BadRequestError) return false;
+      throw error;
+    }
+  };
+  if (!builds('en')) return null;
   const prompts = localizedNodes(row.prompt);
   const common = prompts.concat(localizedNodes(row.explanation));
   const bareExplanation = isBareText(row.explanation);
@@ -271,19 +306,13 @@ function prepareQuestion(row: CampaignQuizQuestionRow, rows: CampaignQuizQuestio
       ? (strictNodes ??= common.concat(localizedNodes(payload)))
       : (legacyNodes ??= common.concat(localizedNodes(row.payload)));
     if ((strict && bareExplanation) || texts.some(node => !hasLocale(node, locale))) return 'missing_texts' as const;
-    // Generated distractors may collapse in just one language.
-    try {
-      buildPublicQuestion(row, rows, locale, payload);
-      return null;
-    } catch (error) {
-      if (error instanceof BadRequestError) return 'does_not_build' as const;
-      throw error;
-    }
+    return builds(locale) ? null : 'does_not_build' as const;
   };
 }
 
 export function prepareEditionCheck(rows: CampaignQuizQuestionRow[]) {
-  const checks = rows.map(row => prepareQuestion(row, rows)).filter(check => check !== null);
+  const pool = answerPool(rows);
+  const checks = rows.map(row => prepareQuestion(row, pool)).filter(check => check !== null);
   return (locale: CampaignLocale) =>
     (!isStrict(locale) || checks.length > 0) && checks.every(check => check(locale) === null);
 }

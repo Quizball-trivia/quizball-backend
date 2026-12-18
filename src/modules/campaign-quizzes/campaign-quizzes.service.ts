@@ -35,8 +35,8 @@ import {
   localizedText,
   parseCampaignQuestion,
   prepareEditionCheck,
+  publicQuestionBuilder,
   selectRoundQuestions,
-  toPublicQuestion,
 } from './campaign-quizzes.questions.js';
 import {
   campaignQuizzesRepo,
@@ -549,16 +549,16 @@ export const campaignQuizzesService = {
    * without a web release, renamed pages keeping a localized URL) and the answer carries the public slug to use there.
    */
   async resolveRoute(slug: string, locale?: CampaignLocale, publicSlug?: string): Promise<CampaignQuizRouteResponse> {
-    const registered = locale && publicSlug ? await campaignQuizzesRepo.findSlugByPublic(locale, publicSlug) : null;
-    const source = registered ?? slug;
-    const publicIn = async (target: string) => (locale ? (await campaignQuizzesRepo.getPageSlugs(target))[locale] ?? target : undefined);
-    if (await campaignQuizzesRepo.getPublishedQuiz(source)) {
-      return { kind: 'page', slug: source, target_slug: null, ...(locale ? { public_slug: await publicIn(source) } : {}) };
+    const { source, published, localized } = await campaignQuizzesRepo.lookupPage(slug, locale, publicSlug);
+    if (published) {
+      return { kind: 'page', slug: source, target_slug: null, ...(locale ? { public_slug: localized ?? source } : {}) };
     }
     const route = await campaignQuizzesRepo.resolveRoute(source);
     if (!route) return { kind: 'missing', slug: source, target_slug: null };
     if (route.status_code === 301 && route.target_slug) {
-      return { kind: 'redirect', slug: source, target_slug: route.target_slug, ...(locale ? { public_slug: await publicIn(route.target_slug) } : {}) };
+      const target = route.target_slug;
+      const localizedTarget = locale ? (await campaignQuizzesRepo.getPageSlugs(target))[locale] : undefined;
+      return { kind: 'redirect', slug: source, target_slug: target, ...(locale ? { public_slug: localizedTarget ?? target } : {}) };
     }
     return { kind: route.status_code === 301 ? 'redirect' : 'gone', slug: source, target_slug: route.target_slug };
   },
@@ -577,9 +577,10 @@ export const campaignQuizzesService = {
       campaignQuizzesRepo.getRelatedPages(slug),
       campaignQuizzesRepo.getPageSlugs(slug),
     ]);
+    const build = publicQuestionBuilder(rows, locale);
     const availableQuestions = rows.flatMap((row) => {
       try {
-        return [toPublicQuestion(row, rows, locale)];
+        return [build(row)];
       } catch (error) {
         if (!(error instanceof BadRequestError)) throw error;
         logger.warn({ quizSlug: slug, questionId: row.id, errorMessage: error.message }, 'Skipping invalid campaign quiz question');

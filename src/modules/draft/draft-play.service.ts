@@ -32,21 +32,21 @@ function respond(ctx: RunContext, row: FreeRunRow): FreeRunResponse {
 }
 
 async function move(player: DailyPlayer, runId: string, version: number, step: (ctx: RunContext, s: RunState) => { state: RunState; coinsSpent?: number }, opts: { paid?: boolean } = {}): Promise<FreeRunResponse> {
-  // Squads load before the lock: nothing waits on a cold read while holding a run.
-  const preview = await draftRepo.getFreeRun(runId);
-  if (!preview) throw new NotFoundError('Run not found');
-  const base = await ctxOf(preview);
-  return draftRepo.withTx(async (tx) => {
+  // Warm moves need only the locked row. A cold release must finish loading
+  // outside the transaction, then repeat all checks against the latest row.
+  const attempt = (loaded?: RunContext) => draftRepo.withTx(async (tx) => {
     const row = await draftRepo.lockFreeRun(tx, runId);
     if (!row) throw new NotFoundError('Run not found');
     if (!owns(row, player)) throw notYourRun();
     if (row.state_version !== version) throw staleState();
+    const u = loaded?.setup.release === row.setup.release ? loaded.u : draftPacks.ready(row.setup.release);
+    if (!u) return { cold: { setup: row.setup, kind: row.kind } };
     // Locked for the whole re-spin, so two tabs cannot spend the same coins.
     // Judged on what the player can see, so a finish the hidden squads forced takes no lock it could be timed by.
     const finishing = veiled(row.state).phase === 'ready';
     // Also for a finish: the wallet lock is what makes the daily reward count and the award one step across this member's runs.
     const wallet = (opts.paid || finishing) && player.kind === 'member' ? await storeRepo.getWalletForUpdateInTx(tx, player.userId) : null;
-    const ctx: RunContext = { ...base, coins: Math.floor(Number(wallet?.coins ?? 0)) };
+    const ctx: RunContext = { u, setup: row.setup, mode: row.kind === 'free' ? 'free' : 'challenge', coins: Math.floor(Number(wallet?.coins ?? 0)) };
     const out = step(ctx, row.state);
     if (out.coinsSpent && out.coinsSpent > 0) {
       if (player.kind !== 'member') throw rejected('no_coins');
@@ -69,8 +69,13 @@ async function move(player: DailyPlayer, runId: string, version: number, step: (
       state = { ...state, result: { ...state.result, coinsEarned: 0 } };
     }
     const saved = await draftRepo.saveFreeRun(tx, runId, { state, version: row.state_version + 1, done: !!completion, score: completion?.score ?? null, coinsEarned: earned });
-    return respond(ctx, saved);
+    return { result: respond(ctx, saved) };
   });
+  const first = await attempt();
+  if (first.result) return first.result;
+  const second = await attempt(await ctxOf(first.cold));
+  if (!second.result) throw staleState();
+  return second.result;
 }
 
 export const draftFree = {

@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { footballersRepo } from './footballers.repo.js';
-import { buildUniverse, MATCHER_VERSION, type Universe } from './footballers.universe.js';
+import { loadPlayerIndex, MATCHER_VERSION, type Universe } from './footballers.universe.js';
 
 export class FootballersError extends Error {
   constructor(readonly code: string) {
@@ -20,7 +20,7 @@ async function load(releaseId: string): Promise<Universe> {
   if (release.matcher_version !== MATCHER_VERSION) throw new FootballersError('wordgame_release_matcher');
   const players = await footballersRepo.players(releaseId);
   if (players.length !== release.players) throw new FootballersError('wordgame_release_incomplete');
-  const universe = buildUniverse(releaseId, players);
+  const universe = await loadPlayerIndex(releaseId, players, 'latin');
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
 }

@@ -199,7 +199,7 @@ export function oneAtATime<T>(fn: () => Promise<T>): () => Promise<T> | null {
  * list or a live match names, then again every KEEPER_MS: neither a daily answer nor a room's deal (inside the lobby
  * lock) waits on a cold load, and nothing in use is ever evicted.
  */
-export function startTenableDailyReadinessCheck(): void {
+export async function startTenableDailyReadinessCheck(): Promise<void> {
   void refreshTranslatedText();
   // Views read the names from memory only: they are read here, at boot and then on a timer.
   void refreshDisplayNames();
@@ -217,11 +217,12 @@ export function startTenableDailyReadinessCheck(): void {
   };
   // One run at a time: a slow run finishing after a newer one would pin what was in use before it.
   const run = oneAtATime(keep);
-  void run()
+  const first = run()
     ?.then(({ days, roomReleases }) => {
       if (days === 0) logger.warn('No Tenable days loaded (tenable_days is empty)');
       logger.info({ days, roomReleases }, 'Tenable content loaded');
     })
     .catch((error: unknown) => logger.warn({ err: error }, 'Tenable content could not be loaded at boot'));
   setInterval(() => { void run()?.catch((error: unknown) => logger.warn({ err: error }, 'Tenable directory keeper failed')); }, KEEPER_MS).unref();
+  return first;
 }

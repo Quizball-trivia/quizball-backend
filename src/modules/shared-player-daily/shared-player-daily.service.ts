@@ -173,9 +173,12 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
   };
 }
 
+// Warm the same hydrated days used by requests, including archived releases.
+const playableDays = withUniverses(() => sharedPlayerDailyContent.get());
+
 export const sharedPlayerDailyService = createSharedPlayerDailyService({
   repo: sharedPlayerDailyRepo,
-  content: withUniverses(() => sharedPlayerDailyContent.get()),
+  content: playableDays,
   contentStale: () => sharedPlayerDailyContent.invalidate(),
   now: () => new Date(),
   reports: wordgameReportsService,
@@ -198,9 +201,9 @@ export function startSharedPlayerDailySweep(): void {
 }
 
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
-export function startSharedPlayerDailyReadinessCheck(): void {
+export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
   startSharedPlayerDailySweep();
-  void sharedPlayerDailyContent.get().then(
+  return playableDays().then(
     (index) => {
       if (index.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
       else logger.info({ days: index.size }, 'Played for both days loaded');

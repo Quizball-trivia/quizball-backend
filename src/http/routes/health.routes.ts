@@ -1,3 +1,4 @@
+import { replicaSnapshot } from '../../core/replica-monitor.js';
 import { Router, Request, Response } from 'express';
 import { hostname } from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -109,6 +110,7 @@ router.get('/health/db', async (_req: Request, res: Response) => {
       postConnectDbTasks: postConnectDbTaskLimiter.stats(),
       sockets: socketRuntimeTracker.stats(),
       runtime: runtimeStats(),
+      replicas: replicaSnapshot(),
     });
   } catch (error) {
     const stats = dbPoolStats();
@@ -124,6 +126,7 @@ router.get('/health/db', async (_req: Request, res: Response) => {
       postConnectDbTasks: postConnectDbTaskLimiter.stats(),
       sockets: socketRuntimeTracker.stats(),
       runtime: runtimeStats(),
+      replicas: replicaSnapshot(),
     });
   }
 });

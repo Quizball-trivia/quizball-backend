@@ -1,3 +1,4 @@
+import { createDailyMoveLock } from '../daily/daily.repo.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { parseStoredAvatarCustomization } from '../users/avatar-customization.js';
@@ -53,11 +54,7 @@ export const buscaminasRepo = {
     return toRow(row);
   },
 
-  async lockRun(tx: TransactionSql, id: string): Promise<BuscaminasRunRow | null> {
-    const q = exec(tx);
-    const [row] = await q<RawRow[]>`SELECT ${q.unsafe(RUN_COLUMNS)} FROM buscaminas_runs WHERE id = ${id} FOR UPDATE`;
-    return toRow(row);
-  },
+  lockMove: createDailyMoveLock<RawRow, BuscaminasRunRow>('buscaminas_runs', 'buscaminas_days', RUN_COLUMNS, toRow),
 
   async getRun(player: Player, day: string): Promise<BuscaminasRunRow | null> {
     const [row] = await sql<RawRow[]>`

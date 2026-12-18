@@ -28,7 +28,7 @@ export interface LeaderboardResponse {
   me: LeaderboardEntry | null;
 }
 
-type Repo = Pick<BuscaminasRepo, 'withTx' | 'lockDay' | 'dayVersion' | 'insertRun' | 'lockOwnRun' | 'lockRun' | 'getRun' | 'saveState' | 'unrankClosedRun' | 'rankOf' | 'leaderboard'>;
+type Repo = Pick<BuscaminasRepo, 'withTx' | 'lockDay' | 'dayVersion' | 'insertRun' | 'lockOwnRun' | 'lockMove' | 'getRun' | 'saveState' | 'unrankClosedRun' | 'rankOf' | 'leaderboard'>;
 type Tx = Parameters<Parameters<Repo['withTx']>[0]>[0];
 
 export interface BuscaminasDeps {
@@ -141,8 +141,9 @@ export function createBuscaminasService(deps: BuscaminasDeps) {
     // Read before waiting on the row lock; the UPDATE itself re-checks the ranked cutoff at statement time.
     const today = rankedDay(deps.now());
     const { response, boarded } = await deps.repo.withTx(async (tx) => {
-      const row = await deps.repo.lockRun(tx, runId);
-      if (!row) throw new NotFoundError('Run not found');
+      const move = await deps.repo.lockMove(tx, runId);
+      if (!move) throw new NotFoundError('Run not found');
+      const { row } = move;
       if (!owns(row, player)) throw notYourRun();
       // Only a pre-launch preview run can be an unranked run of the live day; its guest may not carry it on.
       if (!row.ranked && player.kind === 'guest' && row.day === today) throw signInForToday();
@@ -152,7 +153,7 @@ export function createBuscaminasService(deps: BuscaminasDeps) {
       if (row.state_version !== version) throw staleState();
       const day = content.get(row.day);
       if (!day || day.contentVersion !== row.content_version) throw otherContent();
-      await lockServedDay(tx, day);
+      if (day.contentVersion !== move.dayVersion) throw otherContent();
       const out = step(row.state, day);
       // The board holds the daily run's result from the moment it ends; the extended rounds never change it.
       const completion = rules.boardResult(out.state, row.day);

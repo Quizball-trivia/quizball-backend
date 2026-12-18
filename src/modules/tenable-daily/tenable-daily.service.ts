@@ -85,7 +85,7 @@ export interface TenableDailyDeps {
 
 export function createTenableDailyService(deps: TenableDailyDeps) {
   const core = createDailyService<rules.RunState, TenableRunRow, LeaderboardEntry, ServedDay, rules.PublicRunState>(
-    { ...deps, lockMove: deps.repo.lockMove },
+    deps,
     {
       newState: rules.newState,
       project: rules.project,

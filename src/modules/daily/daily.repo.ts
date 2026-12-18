@@ -135,6 +135,32 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       return row?.day ?? null;
     },
 
+    /**
+     * One round trip for database-timed moves. The day lock is an input to the join, so Postgres
+     * must acquire it before FOR UPDATE can lock the joined run (the seed correction's order).
+     * A missing day still returns the run with a null version. Evaluate both clocks outside
+     * locked_run so even a request that waited for the previous move sees post-lock time.
+     */
+    async lockMove(tx: TransactionSql, id: string) {
+      const q = exec(tx);
+      const [result] = await q<Array<RawRow & { day_version: string | null; move_ms: number }>>`
+        WITH locked_day AS MATERIALIZED (
+          SELECT content_version AS day_version FROM ${q.unsafe(DAYS)}
+          WHERE day = (SELECT day FROM ${q.unsafe(RUNS)} WHERE id = ${id})
+          FOR SHARE
+        ), locked_run AS MATERIALIZED (
+          SELECT r.*, d.day_version FROM ${q.unsafe(RUNS)} r
+          LEFT JOIN locked_day d ON true
+          WHERE r.id = ${id} FOR UPDATE OF r
+        )
+        SELECT ${q.unsafe(RUN_COLUMNS)}, day_version, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS move_ms
+        FROM locked_run
+      `;
+      if (!result) return null;
+      const { day_version, move_ms } = result;
+      return { row: toRow(result)!, dayVersion: day_version === null ? null : Number(day_version), at: Number(move_ms) };
+    },
+
     async lockRun(tx: TransactionSql, id: string): Promise<Row | null> {
       const q = exec(tx);
       const [row] = await q<RawRow[]>`SELECT ${q.unsafe(RUN_COLUMNS)} FROM ${q.unsafe(RUNS)} WHERE id = ${id} FOR UPDATE`;

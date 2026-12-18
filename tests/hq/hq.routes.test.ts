@@ -6,6 +6,7 @@ import { requestIdMiddleware, errorHandler } from '../../src/http/middleware/ind
 import '../setup.js';
 
 vi.mock('../../src/modules/hq/hq.main-numbers.js', () => ({ hqMainNumbers: { get: vi.fn() } }));
+vi.mock('../../src/modules/partner-stats/index.js', () => ({ getTableDerbyDashboard: vi.fn() }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({
   assertValidCron: vi.fn(),
   assertValidTimezone: vi.fn(),
@@ -258,6 +259,14 @@ describe('admin HQ routes', () => {
     const res = await request(app).get('/api/v1/admin/hq/tasks?status=todo,nope');
     expect(res.status).toBe(422);
     expect(svc.listTasks).not.toHaveBeenCalled();
+  });
+
+  it('GET /partners/table-derby returns Table Derby\'s dashboard', async () => {
+    const { getTableDerbyDashboard } = await import('../../src/modules/partner-stats/index.js');
+    (getTableDerbyDashboard as Mock).mockResolvedValue({ day: '2026-12-17', totalUsers: 2000 });
+    const res = await request(app).get('/api/v1/admin/hq/partners/table-derby');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ day: '2026-12-17', totalUsers: 2000 });
   });
 
   it('POST /tasks validates and returns 201', async () => {

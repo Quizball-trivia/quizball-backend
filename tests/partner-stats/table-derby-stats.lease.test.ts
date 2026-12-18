@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   query: vi.fn(async () => [{ fresh: true }]),
   warn: vi.fn(),
   heartbeatStop: vi.fn(),
+  redisSet: vi.fn(async () => 'OK' as string | null),
 }));
 vi.mock('../../src/core/config.js', () => ({ config: h.config }));
 vi.mock('../../src/core/logger.js', () => ({ logger: { info: vi.fn(), warn: h.warn } }));
@@ -20,7 +21,9 @@ vi.mock('../../src/db/index.js', () => {
   const sql = Object.assign(() => h.query(), { unsafe: async () => [] });
   return { sql: Object.assign(sql, { begin: async (fn: (tx: typeof sql) => unknown) => fn(sql) }) };
 });
-vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => (h.redisOpen ? { isOpen: true } : null) }));
+vi.mock('../../src/realtime/redis.js', () => ({
+  getRedisClient: () => (h.redisOpen ? { isOpen: true, set: h.redisSet } : null),
+}));
 vi.mock('../../src/realtime/locks.js', () => ({
   acquireLock: h.acquireLock,
   releaseLock: h.releaseLock,
@@ -66,10 +69,24 @@ describe('Table Derby stats sync lease', () => {
     expect(h.query).not.toHaveBeenCalled();
   });
 
-  it('skips, and releases the lease, when another replica synced today in the last 25 minutes', async () => {
+  it('skips, and releases the lease, when another replica synced today in the last 4 minutes', async () => {
     expect(await runTableDerbyStatsSync()).toBe('skipped');
     expect(h.acquireLock).toHaveBeenCalledWith('lock:partner_stats:table_derby', 60_000);
     expect(h.releaseLock).toHaveBeenCalledWith('lock:partner_stats:table_derby', 't');
+  });
+
+  it('re-reads the whole window only when it is due and no full run started in the last 25 minutes', async () => {
+    const { runScope } = await import('../../src/modules/partner-stats/table-derby-stats.js');
+    h.query.mockResolvedValue([{ fresh: false, full_fresh: true }]);
+    expect(await runScope(new Date())).toBe('recent');
+    expect(h.redisSet).not.toHaveBeenCalled();
+    h.query.mockResolvedValue([{ fresh: false, full_fresh: false }]);
+    h.redisSet.mockResolvedValueOnce('OK');
+    expect(await runScope(new Date())).toBe('full');
+    expect(h.redisSet).toHaveBeenCalledWith('partner_stats:table_derby:full_attempt', '1', { NX: true, PX: 25 * 60_000 });
+    // That full run failed (the window timed out): the next ticks keep today fresh instead of retrying it.
+    h.redisSet.mockResolvedValueOnce(null);
+    expect(await runScope(new Date())).toBe('recent');
   });
 
   it('at the deadline stops renewing the lease and releases it within the cleanup grace, even if Quizball hangs', async () => {

@@ -122,6 +122,69 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     expect(quiz.page).toMatchObject({ h1: 'ka h1', breadcrumb_label: 'ka label', ka_h1: 'ka h1', locale_mode: 'en_ka' });
   });
 
+  it('counts legacy string options and a plain string explanation as English, not as complete', async () => {
+    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row(editionCopy('tr')));
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([{ ...question, explanation: 'Ada Quill manages Northwick Rovers.' }]);
+    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(false);
+
+    const legacyOptions = question.payload.options.map((option) => ({ id: option.id, text: option.text.en, is_correct: option.is_correct }));
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([{ ...question, payload: { type: 'mcq_single', options: legacyOptions } }]);
+    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(false);
+  });
+
+  it('leaves the older pt rule as it was: plain string explanations, legacy options and empty sets stay open', async () => {
+    const ptCopy = { pt_h1: 'pt h1', pt_seo_title: 'pt seo', pt_meta_description: 'pt meta' };
+    const pt = (node: { en: string }) => ({ ...node, pt: 'pt' });
+    const ptQuestion = { ...question, prompt: pt(question.prompt), explanation: pt(question.explanation), payload: { ...question.payload, options: question.payload.options.map((option) => ({ ...option, text: pt(option.text) })) } };
+    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row(ptCopy));
+    const edition = async () => (await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'pt')).editions.pt;
+
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([{ ...ptQuestion, explanation: 'Plain English.' }]);
+    expect(await edition()).toBe(true);
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([{ ...ptQuestion, payload: { type: 'mcq_single', options: question.payload.options.map((option) => ({ id: option.id, text: option.text.en, is_correct: option.is_correct })) } }]);
+    expect(await edition()).toBe(true);
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([]);
+    expect(await edition()).toBe(true);
+  });
+
+  it('keeps the editions off for a set with nothing to play', async () => {
+    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row({ ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' }));
+    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([]);
+    const { editions } = await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr');
+    expect(editions).toMatchObject({ ka: false, tr: false });
+  });
+
+  it('shares a sitemap burst across languages while checking each edition separately', async () => {
+    const complete = { ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' };
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(complete)]);
+    const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
+    load.mockResolvedValue([{ ...untranslated('tr'), page_slug: 'northwick-rovers' }]);
+    const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      campaignQuizzesService.listPublished(i % 2 ? 'ka' : 'tr')));
+    expect(results.map(rows => rows.length)).toEqual([0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(campaignQuizzesRepo.listPublishedPages).toHaveBeenCalledTimes(1);
+    expect(campaignQuizzesRepo.listPublishedSlugs).toHaveBeenCalledTimes(1);
+
+    load.mockResolvedValue([{ ...question, page_slug: 'northwick-rovers' }]);
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the question scan if the requested locale has no publishable page', async () => {
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow({ ...editionCopy('tr'), tr_seo_title: null })]);
+    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
+    expect(campaignQuizzesRepo.listPublishedPageQuestions).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed shared catalog read on the next request', async () => {
+    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(editionCopy('tr'))]);
+    const load = vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions);
+    load.mockRejectedValueOnce(new Error('temporary failure'));
+    await expect(campaignQuizzesService.listPublished('tr')).rejects.toThrow('temporary failure');
+    expect(await campaignQuizzesService.listPublished('tr')).toHaveLength(1);
+  });
+
   it('lists a page in the ka and tr catalogs only when its edition is complete', async () => {
     const complete = { ...editionCopy('ka'), ...editionCopy('tr'), locale_mode: 'en_ka' };
     vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow(complete)]);

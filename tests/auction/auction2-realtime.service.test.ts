@@ -12,6 +12,9 @@ vi.mock('../../src/modules/store/ranked-entry.js', async (importOriginal) => ({
   saveRankedAuction: (_id: string, _players: string[], save: () => Promise<unknown>) => save(),
 }));
 
+const closeTable = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('../../src/realtime/services/auction-lobby-teardown.service.js', () => ({ teardownFinishedLobbyAuction: closeTable }));
+
 const store = vi.hoisted(() => {
   const states = new Map<string, unknown>();
   const userIndex = new Map<string, string>();
@@ -205,6 +208,17 @@ afterEach(() => {
 });
 
 describe('auction 2.0 realtime', () => {
+  it('begins closing a friendly table before slow reward writes can block Play Again', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const state = store.states.get(started.matchId) as Auction2MatchState;
+    store.states.set(started.matchId, { ...state, origin: 'lobby', sourceLobbyId: 'table' });
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, state => state?.phase === 'finished');
+    expect(closeTable).toHaveBeenCalledWith(io, expect.objectContaining({ sourceLobbyId: 'table', phase: 'finished' }));
+    expect(closeTable.mock.invocationCallOrder[0]).toBeLessThan(persist.fn.mock.invocationCallOrder[0]!);
+  });
+
   it('plays a whole match on timers alone: four full squads, a league, a final, rewards', async () => {
     const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
     const { io, emitted } = makeIo(connected);

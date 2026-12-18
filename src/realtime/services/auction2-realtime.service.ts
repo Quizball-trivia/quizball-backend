@@ -277,6 +277,13 @@ async function afterSave(
 }
 
 async function onFinished(io: QuizballServer, state: Auction2MatchState): Promise<void> {
+  // The final state has already enabled Play Again. Release the old room while rewards
+  // persist so ten players do not all wait for one another's account writes.
+  const closingTable = state.origin === 'lobby' && state.sourceLobbyId
+    ? teardownFinishedLobbyAuction(io, state).catch((error) => {
+        logger.warn({ error, matchId: state.matchId, lobbyId: state.sourceLobbyId }, 'Failed to close the room of a finished friendly auction 2.0');
+      })
+    : undefined;
   const rewards = await persistFinishedAuction2Match(state);
   for (const ranking of state.rankings ?? []) {
     if (ranking.isBot || !ranking.userId) continue;
@@ -288,12 +295,7 @@ async function onFinished(io: QuizballServer, state: Auction2MatchState): Promis
     });
   }
   await releaseAuctionReservations(state.matchId, 'finish');
-  // A friendly table: the room it started from closes with the match, as the legacy auction's does.
-  if (state.origin === 'lobby' && state.sourceLobbyId) {
-    await teardownFinishedLobbyAuction(io, state).catch((error) => {
-      logger.warn({ error, matchId: state.matchId, lobbyId: state.sourceLobbyId }, 'Failed to close the room of a finished friendly auction 2.0');
-    });
-  }
+  await closingTable;
   await detachRoom(io, state.matchId);
 }
 

@@ -28,3 +28,16 @@ it.each(['latin', 'greek', 'cyrillic', 'arabic'] as const)('yields to sockets an
   expect(u.named(game)).toEqual(original.named(game));
   expect(u.starting(u.starts('5')[0])).toEqual(original.starting(original.starts('5')[0]));
 });
+
+it('keeps both ends, adjacent swaps, minimum length and fame order in typo lookup', () => {
+  const rows = ['abcdef', 'abcdef', 'abcde'].map((name, i) => ({
+    pid: String(i), name, game: name, fame: i, aliases: [],
+  }));
+  const u = buildUniverse('test', rows);
+  for (const typo of ['xbcdef', 'bacdef', 'abcedf', 'abcxef', 'xabcdef', 'abcdefx']) {
+    expect(u.resolve(typo)).toEqual(['1', '0']);
+  }
+  expect(u.resolve('abcdex')).toEqual(['2', '1', '0']);
+  expect(u.resolve('abcdf')).toEqual([]);
+  expect(u.resolve('xbcdez')).toEqual([]);
+});

@@ -11,6 +11,7 @@ import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import { squadSpinRepo } from './squad-spin.repo.js';
 import { ensureDailyCalibration } from './squad-spin.calibration.js';
 import { resolveSquadSpinAnswer } from './squad-spin.resolver.js';
+import { markGameplay } from '../../core/request-context.js';
 import { comboOffsetFromSeed, commitmentFor, newServerSeed, roundHmacInput } from './squad-spin.fairness.js';
 import {
   COMBO_PICK_ATTEMPTS,
@@ -287,13 +288,17 @@ export const squadSpinService = {
         const resolved = await resolveExpired(tx, existing);
         if (resolved.status === 'active') throw new ConflictError('An active round already exists');
       }
+      markGameplay('locked');
       const calibration = await ensureDailyCalibration(tx);
+      markGameplay('calibrated');
       const wallet = await storeRepo.adjustWalletInTx(tx, userId, -input.stakeCoins, 0);
       if (!wallet) throw new BadRequestError('Not enough coins');
       await assertRosterBotMayStartInTx(tx, userId);
       const roundId = randomUUID();
       const serverSeed = newServerSeed();
+      markGameplay('drawStarted');
       const combo = await pickCombo(tx, { roundId, userId, clientNonce: input.clientNonce, serverSeed, reels: input.reels, spinIndex: 1, seen: [] });
+      markGameplay('drawFinished');
       // One clock for the deal: the row's dealt_at and the deadline must not straddle the lock/calibration waits.
       const dealtAt = new Date();
       const round = await squadSpinRepo.insertRound(tx, {

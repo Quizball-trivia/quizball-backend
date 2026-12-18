@@ -79,6 +79,12 @@ it('names only known partner starts without private path segments', () => {
   expect(JSON.stringify(info.mock.calls)).not.toContain('secret');
 });
 
+it('attributes only the known Missing XI route', () => {
+  simulate(450, '/api/v1/daily-challenges/missingXi/session');
+  simulate(450, '/api/v1/daily-challenges/private/session');
+  expect(info.mock.calls.map(([row]) => row.operation)).toEqual(['daily-session/missingXi']);
+});
+
 it('bounds logging separately for severe delays and survives a logger failure', () => {
   info.mockImplementationOnce(() => { throw new Error('logger down'); });
   for (let i = 0; i < 60; i++) simulate(500);

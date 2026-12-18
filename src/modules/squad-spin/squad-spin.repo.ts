@@ -117,18 +117,23 @@ export const squadSpinRepo = {
     return Number(row?.count ?? 0);
   },
 
-  /** The n-th eligible combo in a stable (id) order, so a derived offset is reproducible inside the transaction. */
+  // Walk the active (reels, id) index in seed order. Fetch the answer array
+  // only for the chosen id, including when the player has seen the entire pool.
   async getEligibleComboAtOffset(tx: TransactionSql, userId: string, reels: number, offset: number): Promise<SquadSpinComboRow | null> {
     const [row] = await exec(tx)<SquadSpinComboRow[]>`
       SELECT c.id, c.reels, c.club_id, c.nation_id, c.position_group, c.extra_ids, c.answer_ids, c.n_answers, c.tier
       FROM squad_spin_combos c
-      WHERE c.reels = ${reels} AND c.active
-        AND NOT EXISTS (
-          SELECT 1 FROM squad_spin_seen_combos s
-          WHERE s.user_id = ${userId} AND s.combo_id = c.id
-            AND s.seen_at > now() - make_interval(days => ${SEEN_COMBO_WINDOW_DAYS})
-        )
-      ORDER BY c.id OFFSET ${offset} LIMIT 1
+      WHERE c.id = (
+        SELECT c.id
+        FROM squad_spin_combos c
+        WHERE c.reels = ${reels} AND c.active
+          AND NOT EXISTS (
+            SELECT 1 FROM squad_spin_seen_combos s
+            WHERE s.user_id = ${userId} AND s.combo_id = c.id
+              AND s.seen_at > now() - make_interval(days => ${SEEN_COMBO_WINDOW_DAYS})
+          )
+        ORDER BY c.id OFFSET ${offset} LIMIT 1
+      )
     `;
     return row ?? null;
   },
@@ -143,8 +148,11 @@ export const squadSpinRepo = {
   async getComboAtOffset(tx: TransactionSql, reels: number, offset: number): Promise<SquadSpinComboRow | null> {
     const [row] = await exec(tx)<SquadSpinComboRow[]>`
       SELECT id, reels, club_id, nation_id, position_group, extra_ids, answer_ids, n_answers, tier
-      FROM squad_spin_combos WHERE reels = ${reels} AND active
-      ORDER BY id OFFSET ${offset} LIMIT 1
+      FROM squad_spin_combos
+      WHERE id = (
+        SELECT id FROM squad_spin_combos WHERE reels = ${reels} AND active
+        ORDER BY id OFFSET ${offset} LIMIT 1
+      )
     `;
     return row ?? null;
   },

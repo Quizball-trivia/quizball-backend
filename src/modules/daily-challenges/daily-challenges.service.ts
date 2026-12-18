@@ -12,6 +12,7 @@ import {
   NotFoundError,
   ValidationError,
 } from '../../core/errors.js';
+import { markGameplay } from '../../core/request-context.js';
 import { logger } from '../../core/logger.js';
 import { config } from '../../core/config.js';
 import { emailEnabled } from '../../core/email.js';
@@ -1485,6 +1486,69 @@ export const dailyChallengesService = {
       };
     }
 
+    if (challengeType === 'missingXi') {
+      const settings = missingXiSettingsSchema.parse(config.settings);
+      await ensureActiveCategories(config.challenge_type, settings.categoryIds);
+      const validRows = (await listTypedQuestionRows(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
+        // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
+        .filter(({ payload }) => Boolean(payload.verified));
+      markGameplay('poolLoaded');
+      const recentlyServed = await history;
+      const selected = pickChallengeQuestions(
+        ensureEnough(validRows, settings.squadCount, challengeType, { categoryIds: settings.categoryIds }),
+        settings.squadCount,
+        {
+          idOf: ({ row }) => row.id,
+          recentlyServedIds: recentlyServed.ids,
+          recentlyServedAnswerKeys: recentlyServed.answerKeys,
+          answerKeysOf: ({ payload }) => answerKeysOf(payload.team as Json),
+          // Two famous squads and one harder one per day; soft, like Football Logic.
+          difficultyQuota: { easy: Math.max(1, settings.squadCount - 1), medium: 1, hard: 0 },
+          difficultyOf: ({ row }) => row.difficulty,
+        }
+      );
+      const [faceUrls] = await Promise.all([
+        dailyChallengesRepo.listPlayerImagesByTransfermarktIds(
+          Array.from(new Set(
+            selected.flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
+              .filter((id): id is number => typeof id === 'number')
+              .map(String)
+          ))
+        ),
+        markQuestionsServed(userId, servedEntriesOf(selected, ({ payload }) => answerKeysOf(payload.team as Json))),
+      ]);
+      markGameplay('facesLoaded');
+
+      return {
+        challengeType,
+        title: getDefinitionTitle(challengeType, locale),
+        description: getDefinitionDescription(challengeType, locale),
+        squadCount: settings.squadCount,
+        secondsPerSquad: settings.secondsPerSquad,
+        squads: selected.map(({ row, payload }) => ({
+          id: row.id,
+          difficulty: row.difficulty,
+          team: getLocalizedText(payload.team as Json, 'Team', locale),
+          opponent: getLocalizedText(payload.opponent as Json, 'Opponent', locale),
+          matchLabel: getLocalizedText(payload.match_label as Json, 'Match', locale),
+          score: payload.score ?? null,
+          formation: payload.formation,
+          // UEFA-sourced line-ups were stored mirrored left/right; served corrected.
+          slots: missingXiServedSlots(payload).map((slot) => ({
+            id: slot.id,
+            position: slot.position,
+            number: slot.number ?? null,
+            x: slot.x,
+            y: slot.y,
+            name: getLocalizedText(slot.name as Json, 'Player', locale),
+            acceptedAnswers: mergeLocalizedAcceptedAnswers(slot.accepted_answers, slot.name as Json),
+            imageUrl: (typeof slot.tm_id === 'number' && faceUrls.get(String(slot.tm_id))) || null,
+          })),
+        })),
+      };
+    }
+
+
     const recentlyServed = await history;
     if (challengeType === 'countdown') {
       const settings = countdownSettingsSchema.parse(config.settings);
@@ -1763,63 +1827,6 @@ export const dailyChallengesService = {
       };
     }
 
-    if (challengeType === 'missingXi') {
-      const settings = missingXiSettingsSchema.parse(config.settings);
-      await ensureActiveCategories(config.challenge_type, settings.categoryIds);
-      const validRows = (await listTypedQuestionRows(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
-        // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
-        .filter(({ payload }) => Boolean(payload.verified));
-      const selected = pickChallengeQuestions(
-        ensureEnough(validRows, settings.squadCount, challengeType, { categoryIds: settings.categoryIds }),
-        settings.squadCount,
-        {
-          idOf: ({ row }) => row.id,
-          recentlyServedIds: recentlyServed.ids,
-          recentlyServedAnswerKeys: recentlyServed.answerKeys,
-          answerKeysOf: ({ payload }) => answerKeysOf(payload.team as Json),
-          // Two famous squads and one harder one per day; soft, like Football Logic.
-          difficultyQuota: { easy: Math.max(1, settings.squadCount - 1), medium: 1, hard: 0 },
-          difficultyOf: ({ row }) => row.difficulty,
-        }
-      );
-      await markQuestionsServed(userId, servedEntriesOf(selected, ({ payload }) => answerKeysOf(payload.team as Json)));
-      const faceUrls = await dailyChallengesRepo.listPlayerImagesByTransfermarktIds(
-        Array.from(new Set(
-          selected.flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
-            .filter((id): id is number => typeof id === 'number')
-            .map(String)
-        ))
-      );
-
-      return {
-        challengeType,
-        title: getDefinitionTitle(challengeType, locale),
-        description: getDefinitionDescription(challengeType, locale),
-        squadCount: settings.squadCount,
-        secondsPerSquad: settings.secondsPerSquad,
-        squads: selected.map(({ row, payload }) => ({
-          id: row.id,
-          difficulty: row.difficulty,
-          team: getLocalizedText(payload.team as Json, 'Team', locale),
-          opponent: getLocalizedText(payload.opponent as Json, 'Opponent', locale),
-          matchLabel: getLocalizedText(payload.match_label as Json, 'Match', locale),
-          score: payload.score ?? null,
-          formation: payload.formation,
-          // UEFA-sourced line-ups were stored mirrored left/right; served corrected.
-          slots: missingXiServedSlots(payload).map((slot) => ({
-            id: slot.id,
-            position: slot.position,
-            number: slot.number ?? null,
-            x: slot.x,
-            y: slot.y,
-            name: getLocalizedText(slot.name as Json, 'Player', locale),
-            acceptedAnswers: mergeLocalizedAcceptedAnswers(slot.accepted_answers, slot.name as Json),
-            imageUrl: (typeof slot.tm_id === 'number' && faceUrls.get(String(slot.tm_id))) || null,
-          })),
-        })),
-      };
-    }
-
     if (challengeType === 'passChain') {
       const settings = passChainSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
@@ -1872,6 +1879,34 @@ export const dailyChallengesService = {
       // after selection and never share a player's personal best.
       const key = sharedDailyContentKey('rows', 'stat_sniper', settings.categoryIds, 5000);
       const papers = await getOrLoadJson(`${key}:papers:${day}:${settings.questionCount}`, DAILY_CONTENT_CACHE_TTL_SECONDS, async () => {
+        const select = <T extends Pick<QuestionContentRow, 'id' | 'difficulty'>>(pool: T[], seed: string) =>
+          pickDaySeeded(pool, settings.questionCount, seed, item => item.id, item => item.difficulty,
+            footballLogicDifficultyQuota(settings.questionCount));
+
+        // Both seeds depend only on id and difficulty. Recheck publication and
+        // validate the chosen payloads before returning either paper.
+        const candidates = await dailyChallengesRepo.listStatSniperCandidates(settings.categoryIds);
+        if (candidates.length >= settings.questionCount && candidates.length <= 5000) {
+          const member = await select(candidates, day);
+          const guest = await select(candidates, `${day}:guest`);
+          const questionIds = [...new Set([...member, ...guest].map(item => item.id))];
+          const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
+            'stat_sniper', settings.categoryIds, { questionIds },
+          );
+          const byId = new Map(rows.map(row => [row.id, row]));
+          const hydrate = (items: typeof candidates) => items.flatMap(({ id, difficulty }) => {
+            const row = byId.get(id);
+            const payload = row && row.difficulty === difficulty && parsePayloadOfType(row, 'stat_sniper');
+            return payload ? [{ id, difficulty, payload }] : [];
+          });
+          const papers = { member: hydrate(member), guest: hydrate(guest) };
+          if (papers.member.length === settings.questionCount && papers.guest.length === settings.questionCount) {
+            return papers;
+          }
+        }
+
+        // Missing, invalid or edited choice, or an oversized pool: reproduce
+        // the full validated draw, including its original 5,000-row cap.
         const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
           'stat_sniper', settings.categoryIds, { limit: 5000 },
         );
@@ -1882,11 +1917,7 @@ export const dailyChallengesService = {
           if (payload) valid.push({ id: row.id, difficulty: row.difficulty, payload });
         }
         const pool = ensureEnough(valid, settings.questionCount, challengeType, { categoryIds: settings.categoryIds });
-        const select = (seed: string) => pickDaySeeded(
-          pool, settings.questionCount, seed, item => item.id, item => item.difficulty,
-          footballLogicDifficultyQuota(settings.questionCount),
-        );
-        return { member: await select(day), guest: await select(`${day}:guest`) };
+        return { member: await select(pool, day), guest: await select(pool, `${day}:guest`) };
       });
       const selected = options.guest ? papers.guest : papers.member;
       const personalBest = await personalBestPromise;

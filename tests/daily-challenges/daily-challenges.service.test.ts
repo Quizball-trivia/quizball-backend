@@ -7,6 +7,7 @@ const listConfigsMock = vi.fn();
 const listCompletionsForUserOnDayMock = vi.fn();
 const getConfigMock = vi.fn();
 const getCompletionForUserOnDayMock = vi.fn();
+const listStatSniperCandidatesMock = vi.fn();
 const listPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
 const countPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
 const createCompletionMock = vi.fn();
@@ -37,6 +38,7 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({
     listCompletionsForUserOnDay: (...args: unknown[]) => listCompletionsForUserOnDayMock(...args),
     getConfig: (...args: unknown[]) => getConfigMock(...args),
     getCompletionForUserOnDay: (...args: unknown[]) => getCompletionForUserOnDayMock(...args),
+    listStatSniperCandidates: (...args: unknown[]) => listStatSniperCandidatesMock(...args),
     listPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => listPublishedQuestionsByTypeAndCategoriesMock(...args),
     countPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => countPublishedQuestionsByTypeAndCategoriesMock(...args),
     upsertConfig: (...args: unknown[]) => upsertConfigMock(...args),
@@ -1150,7 +1152,9 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
       payload: { type: 'stat_sniper', kind: 'goals', prompt: { en: 'Goals', es: 'Goles' },
         unit: { en: 'goals', es: 'goles' }, value: 3, min: 0, max: 10, step: 1 },
     }));
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue(rows);
+    listStatSniperCandidatesMock.mockResolvedValue(rows.map(({ id, difficulty }) => ({ id, difficulty })));
+    listPublishedQuestionsByTypeAndCategoriesMock.mockImplementation((_type, _categories, { questionIds }) =>
+      rows.filter(r => questionIds.includes(r.id)));
     getBestCompletionScoreBeforeDayMock.mockResolvedValueOnce(83).mockResolvedValueOnce(40);
     const session = async (id: string, locale: string, guest = false) => {
       const result = await dailyChallengesService.getChallengeSession(id, 'statSniper', locale, { guest });
@@ -1158,8 +1162,13 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
       return result;
     };
     const a = await session('a', 'en');
-    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValue([...rows].reverse());
+    expect(listPublishedQuestionsByTypeAndCategoriesMock.mock.calls[0][2].questionIds.length).toBeLessThanOrEqual(10);
+    // The selected payload disappears between reads. The full valid draw
+    // must yield the same paper, irrespective of the database row order.
+    listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValueOnce([]).mockResolvedValue([...rows].reverse());
     const b = await session('b', 'es');
+    expect(listPublishedQuestionsByTypeAndCategoriesMock).toHaveBeenLastCalledWith('stat_sniper', expect.any(Array), { limit: 5000 });
+    listStatSniperCandidatesMock.mockResolvedValueOnce(Array(5001).fill(rows[0]));
     const guest = await session('guest', 'en', true);
     expect(a.questions.map(q => q.id)).toEqual(b.questions.map(q => q.id));
     expect(a.questions.map(q => q.id)).not.toEqual(guest.questions.map(q => q.id));

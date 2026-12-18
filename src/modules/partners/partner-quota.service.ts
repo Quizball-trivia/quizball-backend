@@ -91,19 +91,24 @@ export async function reservePlay(t: TransactionSql, input: ReservePlayInput): P
     SELECT partner_slug, environment, status, user_id FROM partner_players WHERE id = ${input.playerId} FOR SHARE`;
   if (!player) throw new PartnerError('unknown_player');
   if (player.status !== 'active') throw new PartnerError('player_blocked');
-  // Session liveness always uses the real DB clock. The optional test
-  // instant affects only the play and its partner day.
-  const [clock] = await tx<{ state: string; live: boolean; started_at: Date; day: string }[]>`
-    SELECT state, session_expires_at > clock_timestamp() AS live,
-           t AS started_at, to_char((t AT TIME ZONE 'Asia/Tbilisi')::date, 'YYYY-MM-DD') AS day
-    FROM partner_sessions
-    CROSS JOIN (SELECT COALESCE(${input.at ?? null}::timestamptz, clock_timestamp()) AS t) c
-    WHERE id = ${input.sessionId} AND player_id = ${input.playerId}`;
-  if (!clock || clock.state !== 'redeemed' || !clock.live) throw new PartnerError('session_ended');
+  // Lock only for a live session, with start time fixed before any wait.
+  // The test instant never changes the real-clock expiry check.
+  const ref = `partner-play:${player.partner_slug}:${player.environment}:${input.gameId}:${input.sourceRef}`;
+  const [clock] = await tx<{ started_at: Date; day: string }[]>`
+    WITH live AS MATERIALIZED (
+      SELECT COALESCE(${input.at ?? null}::timestamptz, clock_timestamp()) AS t
+      FROM partner_sessions
+      WHERE id = ${input.sessionId} AND player_id = ${input.playerId}
+        AND state = 'redeemed' AND session_expires_at > clock_timestamp()
+    )
+    SELECT t AS started_at, to_char((t AT TIME ZONE 'Asia/Tbilisi')::date, 'YYYY-MM-DD') AS day,
+           pg_advisory_xact_lock(hashtextextended(${ref}, 0))
+    FROM live`;
+  if (!clock) throw new PartnerError('session_ended');
   const day = clock.day;
 
-  // A retried start finds its play whatever day it lands on: the source ref is serialised on its own.
-  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`partner-play:${player.partner_slug}:${player.environment}:${input.gameId}:${input.sourceRef}`}, 0))`;
+  // Separate statement after the lock: a retry must see the winner's commit,
+  // even across midnight.
   const [existing] = await tx<PlayRow[]>`
     SELECT * FROM partner_plays
     WHERE partner_slug = ${player.partner_slug} AND environment = ${player.environment}
@@ -119,36 +124,39 @@ export async function reservePlay(t: TransactionSql, input: ReservePlayInput): P
     SELECT 1 FROM partner_config_versions
     WHERE partner_slug = ${player.partner_slug} AND environment = ${player.environment}
     FOR SHARE`;
-  const [rule] = await tx<{ enabled: boolean; ready: boolean; default_limit: number; override_limit: number | null }[]>`
-    SELECT g.enabled, g.ready, g.default_limit, o.plays_limit AS override_limit
-    FROM partner_games g
-    LEFT JOIN partner_limit_overrides o
-      ON o.partner_slug = g.partner_slug AND o.environment = g.environment AND o.game_id = g.game_id
-     AND o.date = ${day}::date
-    WHERE g.partner_slug = ${player.partner_slug} AND g.environment = ${player.environment} AND g.game_id = ${input.gameId}`;
-  if (!rule || !rule.enabled || !rule.ready) throw new PartnerError('game_not_available');
-  const limit = rule.override_limit ?? rule.default_limit;
-
-  // The conflict path locks the counter row and re-checks the limit on its latest version, so concurrent starts
-  // can never exceed it; no row back means the day is used up (a zero limit never creates one).
+  // Read the effective rule *after* acquiring the version lock. Count and
+  // insert in this snapshot. ON CONFLICT rechecks the latest counter row.
   const [play] = await tx<(PlayRow & { plays_used: number })[]>`
-    WITH counted AS (
+    WITH rule AS MATERIALIZED (
+      SELECT COALESCE(o.plays_limit, g.default_limit) AS allowed
+      FROM partner_games g
+      LEFT JOIN partner_limit_overrides o
+        ON o.partner_slug = g.partner_slug AND o.environment = g.environment AND o.game_id = g.game_id
+       AND o.date = ${day}::date
+      WHERE g.partner_slug = ${player.partner_slug} AND g.environment = ${player.environment}
+        AND g.game_id = ${input.gameId} AND g.enabled AND g.ready
+    ), counted AS (
       INSERT INTO partner_quota_days (partner_slug, environment, player_id, game_id, partner_day, plays_used, updated_at)
       SELECT ${player.partner_slug}, ${player.environment}, ${input.playerId}::uuid, ${input.gameId}, ${day}::date, 1,
              clock_timestamp()
-      WHERE ${limit}::int > 0
+      FROM rule WHERE allowed > 0
       ON CONFLICT (partner_slug, environment, player_id, game_id, partner_day)
       DO UPDATE SET plays_used = partner_quota_days.plays_used + 1, updated_at = clock_timestamp()
-      WHERE partner_quota_days.plays_used < ${limit}::int
+      WHERE partner_quota_days.plays_used < (SELECT allowed FROM rule)
       RETURNING plays_used
+    ), created AS (
+      INSERT INTO partner_plays
+        (partner_slug, environment, player_id, session_id, game_id, partner_day, limit_snapshot, source_ref, started_at)
+      SELECT ${player.partner_slug}, ${player.environment}, ${input.playerId}, ${input.sessionId}, ${input.gameId},
+             ${day}::date, rule.allowed, ${input.sourceRef}, ${clock.started_at}
+      FROM counted CROSS JOIN rule
+      RETURNING *
     )
-    INSERT INTO partner_plays
-      (partner_slug, environment, player_id, session_id, game_id, partner_day, limit_snapshot, source_ref, started_at)
-    SELECT ${player.partner_slug}, ${player.environment}, ${input.playerId}, ${input.sessionId}, ${input.gameId},
-           ${day}::date, ${limit}, ${input.sourceRef}, ${clock.started_at}
-    FROM counted
-    RETURNING *, (SELECT plays_used FROM counted) AS plays_used`;
-  if (!play) throw new PartnerError('quota_exhausted');
+    SELECT created.*, counted.plays_used FROM rule
+    LEFT JOIN counted ON true LEFT JOIN created ON true`;
+  // No rule means unavailable. A rule without an inserted play means exhausted.
+  if (!play) throw new PartnerError('game_not_available');
+  if (!play.id) throw new PartnerError('quota_exhausted');
   const reserved = toPlay(play);
   if (player.user_id) {
     recordPartnerEvent(t, {
@@ -158,7 +166,7 @@ export async function reservePlay(t: TransactionSql, input: ReservePlayInput): P
       partnerEnvironment: reserved.environment,
       key: reserved.id,
       occurredAt: reserved.startedAt,
-      properties: { game_id: reserved.gameId, partner_day: day, plays_used_today: play.plays_used, plays_limit: limit },
+      properties: { game_id: reserved.gameId, partner_day: day, plays_used_today: play.plays_used, plays_limit: reserved.limitSnapshot },
     });
   }
   return reserved;

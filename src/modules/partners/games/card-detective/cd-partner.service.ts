@@ -393,8 +393,15 @@ export const partnerCardDetectiveService = {
 
   /** Deals today's play, or returns the open one (a retried or second start never reserves twice). */
   async start(partner: PartnerPrincipal, clientNonce: string): Promise<CdPlayState> {
-    const open = await this.current(partner);
-    if (open.play) return open.play;
+    // Avoid a cancellation sweep and a second transaction for a fresh start.
+    // This read is only a hint. The locked race check and quota still decide
+    // whether a new play may commit, including when another tab just started.
+    const [pending] = await sql`SELECT 1 FROM partner_card_detective_plays
+      WHERE player_id = ${partner.playerId} AND settled_at IS NULL LIMIT 1`;
+    if (pending) {
+      const open = await this.current(partner);
+      if (open.play) return open.play;
+    }
     const { result } = await startPartnerPlay(partner, 'card-detective', `${partner.playerId}:${clientNonce}`, async (t, play) => {
       const tx = asSql(t);
       const [existing] = await tx<PlayRow[]>`

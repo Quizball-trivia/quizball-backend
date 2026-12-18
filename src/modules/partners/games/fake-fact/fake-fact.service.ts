@@ -267,8 +267,15 @@ export const partnerFakeFactService = {
 
   /** Deals today's play and opens card 1, or returns the open play (a retried or second start never reserves twice). */
   async start(partner: PartnerPrincipal, clientNonce: string): Promise<FakeFactState> {
-    const open = await this.current(partner);
-    if (open.play && !open.play.finished) return open.play;
+    // Avoid a cancellation sweep and a second transaction for a fresh start.
+    // This read is only a hint. The locked race check and quota still decide
+    // whether a new play may commit, including when another tab just started.
+    const [pending] = await sql`SELECT 1 FROM partner_fake_fact_plays
+      WHERE player_id = ${partner.playerId} AND settled_at IS NULL LIMIT 1`;
+    if (pending) {
+      const open = await this.current(partner);
+      if (open.play && !open.play.finished) return open.play;
+    }
     const { result } = await startPartnerPlay(partner, 'fake-fact', `${partner.playerId}:${clientNonce}`, async (t, play) => {
       const tx = asSql(t);
       const now = await dbNow(tx);

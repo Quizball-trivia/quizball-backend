@@ -136,10 +136,10 @@ describe('Ready names the game it was pressed on', () => {
 
   it('a busy room lock does not lose the Ready of a current page: the game is still checked', async () => {
     acquireLobbyLockWithRetry.mockResolvedValue({ acquired: false });
-    const socket = socketFor('guest', ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'countdown', 'career_path']);
+    const socket = socketFor('guest', ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'countdown', 'career_path', 'football_treble']);
     await setReady(io as never, socket as never, true, { gameMode: 'duel', duelGame: 'pistas' });
     expect(lobbiesRepo.updateMemberReady).toHaveBeenCalledWith('L', 'guest', true, null);
-    const stale = socketFor('guest', ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'countdown', 'career_path']);
+    const stale = socketFor('guest', ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'countdown', 'career_path', 'football_treble']);
     await setReady(io as never, stale as never, true, { gameMode: 'auction' });
     expect(errorCodes(stale)).toEqual(['LOBBY_SETTINGS_CHANGED']);
     expect(releaseLock).not.toHaveBeenCalledWith('lock:lobby:L', 'guard');

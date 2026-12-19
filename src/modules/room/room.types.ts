@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const ROOM_GAMES = ['aproximado', 'shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path'] as const;
+export const ROOM_GAMES = ['aproximado', 'shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path', 'football_treble'] as const;
 export type RoomGameId = (typeof ROOM_GAMES)[number];
 /** Seats of a room game without its own cap (the runtime holds up to eight; only Football Codenames uses them). */
 export const ROOM_GAME_DEFAULT_SEATS = 6;
@@ -34,7 +34,7 @@ export const asRoomLocale = (value: unknown): RoomLocale | undefined =>
 export type RoomStatus = 'ready' | 'active' | 'completed' | 'cancelled';
 export const LIVE_ROOM_STATUSES: readonly RoomStatus[] = ['ready', 'active'];
 
-export interface RoomStanding { seat: number; userId: string; points: number; roundWins: number; place: number; withdrawn: boolean }
+export interface RoomStanding { seat: number; userId: string; points: number; roundWins: number; place: number; withdrawn: boolean; /** An online table's coins for this seat (absent elsewhere). */ coins?: number }
 export interface RoomResult { reason: 'score' | 'cancelled'; standings: RoomStanding[] }
 
 /** es/en/ka/tr are required; ru is optional until every pool item carries it. */

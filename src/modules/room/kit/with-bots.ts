@@ -13,7 +13,7 @@ export interface BotPolicy<S, Content, C> {
   /** What this seat must decide now, as a stable id; null when it has nothing to do. A new id means a new plan. */
   decisionKey(state: S, seat: number): string | null;
   /** The command for that decision and how long the bot "thinks"; null = let the game's clock decide. Pure; randomness only from `rand`. */
-  decide(state: S, content: Content, seat: number, rand: () => number, skill: number | null): { thinkMs: number; command: C } | null;
+  decide(state: S, content: Content, seat: number, rand: () => number, skill: number | null, seed?: number | null): { thinkMs: number; command: C } | null;
   /** The earliest moment the bot may act on this decision (an answer window that opens after an animation). */
   earliest?(state: S, seat: number): number;
 }
@@ -25,6 +25,8 @@ export interface BotKit<C> {
   isBot: boolean[];
   /** Each computer seat's strength as pinned when the table formed (the game's own scale); null = the game's default. */
   skill?: Array<number | null>;
+  /** Each computer seat's personality seed as pinned when the table formed; null (or absent, older tables) = none. */
+  seed?: Array<number | null>;
   /** One plan per seat; null when the seat has nothing to do or is not a bot. */
   plans: Array<BotPlan<C> | null>;
   /** The bots' own random stream (mulberry32 state), apart from the game's. */
@@ -90,7 +92,7 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
         continue;
       }
       rng ??= stream(kit.rng);
-      const decided = policy.decide(game, content, seat, rng.next, kit.skill?.[seat] ?? null);
+      const decided = policy.decide(game, content, seat, rng.next, kit.skill?.[seat] ?? null, kit.seed?.[seat] ?? null);
       if (!decided) {
         done[seat] = key;
         if (current !== null) plans[seat] = null;
@@ -124,7 +126,8 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
       // Seeded from the game's first deadline and the seat mix: fixed for this match, stored from here on.
       const seed = (Math.floor(nowMs) ^ Math.imul(seats, SEED_MIX) ^ isBot.reduce((m, b, i) => (b ? m | (1 << i) : m), 0)) >>> 0;
       const skill = isBot.map((bot, seat) => (bot ? context?.botSkill?.[seat] ?? null : null));
-      const kit: BotKit<C> = { isBot, skill, plans: isBot.map(() => null), done: isBot.map(() => null), rng: seed };
+      const botSeed = isBot.map((bot, seat) => (bot ? context?.botSeed?.[seat] ?? null : null));
+      const kit: BotKit<C> = { isBot, skill, ...(botSeed.some((x) => x !== null) ? { seed: botSeed } : {}), plans: isBot.map(() => null), done: isBot.map(() => null), rng: seed };
       const nextKit = replan(game, content, kit, nowMs);
       return { game, bots: nextKit, status: game.status, deadline: Math.min(game.deadline, earliestPlan(nextKit.plans)) };
     },
@@ -183,6 +186,8 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
 
     publicDeadline: (state) => (engine.publicDeadline ? engine.publicDeadline(state.game) : state.game.deadline),
     forfeited: engine.forfeited ? (state) => engine.forfeited!(state.game) : undefined,
+    rewarded: engine.rewarded ? (state) => engine.rewarded!(state.game) : undefined,
+    takenOut: engine.takenOut ? (state) => engine.takenOut!(state.game) : undefined,
     participation: engine.participation ? (state) => engine.participation!(state.game) : undefined,
     unitsPlayed: engine.unitsPlayed ? (state) => engine.unitsPlayed!(state.game) : undefined,
     terminal: (state) => engine.terminal(state.game),

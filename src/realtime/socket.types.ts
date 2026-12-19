@@ -746,6 +746,10 @@ export interface RoomSearchStatePayload {
   opponent?: { userId: string; username: string; avatarUrl: string | null; avatarCustomization: unknown; country: string | null; isGuest: boolean; flair?: Flair | null };
   /** Season 3, with `opponent`: the searcher's own flair, from the same read. */
   selfFlair?: Flair | null;
+  /** A table of several seats (Football Treble): every other seat in seat order (`opponent` is the first of them). */
+  opponents?: Array<{ userId: string; username: string; avatarUrl: string | null; avatarCustomization: unknown; country: string | null; isGuest: boolean; flair?: Flair | null }>;
+  /** An online table while searching: how many people (this player included) would sit at its table now. A count only. */
+  seated?: number;
   reason?: 'expired' | 'cancelled' | 'unavailable' | 'no_opponent' | 'offline' | 'claimed' | 'other_queue';
 }
 

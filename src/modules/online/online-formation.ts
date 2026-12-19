@@ -168,15 +168,29 @@ export async function seatTable(input: {
   return outcome;
 }
 
+/** Questions need this many answers before their own hit rate counts (the bots' calibration uses the same bar). */
+const MIN_ANSWERS_FOR_ACCURACY = 30;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** How often people answer these bank questions right, for the ones with enough answers (by primary key: cheap). */
+async function bankAccuracy(itemIds: readonly string[]): Promise<Record<string, number>> {
+  const ids = itemIds.filter((id) => UUID.test(id));
+  if (ids.length === 0) return {};
+  const rows = await sql<Array<{ id: string; accuracy: number }>>`
+    SELECT question_id::text AS id, smoothed_accuracy AS accuracy FROM question_stats
+    WHERE question_id = ANY(${ids}::uuid[]) AND answers_count >= ${MIN_ANSWERS_FOR_ACCURACY} AND smoothed_accuracy IS NOT NULL`;
+  return Object.fromEntries(rows.map((r) => [r.id, Number(r.accuracy)]));
+}
+
 /** Deals a table's content outside any transaction; throws `room_pool_short` when the pool has none for these players. */
-export async function dealFor(cfg: OnlineGame, humans: Array<{ userId: string; isGuest: boolean; locale: string | null }>, seats: number): Promise<{ itemIds: string[]; content: unknown; engineVersion: number }> {
+export async function dealFor(cfg: Pick<OnlineGame, 'engine' | 'options' | 'game'>, humans: Array<{ userId: string; isGuest: boolean; locale: string | null }>, seats: number, ranked = true): Promise<{ itemIds: string[]; content: unknown; engineVersion: number }> {
   const engine = cfg.engine;
   const options = engine.parseOptions(cfg.options ?? null);
   if (options === undefined) throw new RoomError('room_options_invalid');
   const locales = [...new Set(humans.flatMap((p) => (p.locale ? [p.locale] : [])))];
   const dealt = await engine.deal(
-    (wanted, tag, opts) => roomRepo.pickPool(cfg.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null),
-    options, seats, { locales, unknownLocale: humans.some((p) => !p.locale), origin: 'queue', ranked: true },
+    (wanted, tag, opts) => roomRepo.pickPool(cfg.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool'),
+    options, seats, { locales, unknownLocale: humans.some((p) => !p.locale), origin: 'queue', ranked, accuracy: bankAccuracy },
   );
   if (!dealt) throw new RoomError('room_pool_short', 503);
   const parsed = engine.parseContent(dealt.content);

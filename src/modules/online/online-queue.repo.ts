@@ -150,6 +150,14 @@ export const onlineQueueRepo = {
     return row ? { userId: row.user_id, username: row.nickname ?? 'Player', avatarUrl: row.avatar_url, avatarCustomization: row.avatar_customization ?? null, country: row.country, isGuest: row.is_guest } : null;
   },
 
+  /** Every other seat of a queue match, in seat order, as the found moment shows them. Never says what kind of player. */
+  async opponentsOf(matchId: string, userId: string): Promise<Array<{ userId: string; username: string; avatarUrl: string | null; avatarCustomization: unknown; country: string | null; isGuest: boolean }>> {
+    const rows = await sql<Array<{ user_id: string; nickname: string | null; avatar_url: string | null; avatar_customization: unknown; country: string | null; is_guest: boolean }>>`
+      SELECT s.user_id, u.nickname, u.avatar_url, u.avatar_customization, u.country, s.is_guest FROM room_seats s JOIN users u ON u.id = s.user_id
+      WHERE s.match_id = ${matchId} AND s.user_id <> ${userId} ORDER BY s.slot`;
+    return rows.map((row) => ({ userId: row.user_id, username: row.nickname ?? 'Player', avatarUrl: row.avatar_url, avatarCustomization: row.avatar_customization ?? null, country: row.country, isGuest: row.is_guest }));
+  },
+
   async purge(days: number): Promise<number> {
     const result = await sql`DELETE FROM room_searches WHERE status <> 'searching' AND updated_at < now() - make_interval(days => ${days})`;
     return result.count;

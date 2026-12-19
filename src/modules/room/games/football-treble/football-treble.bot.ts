@@ -1,14 +1,15 @@
 import type { RoomSeatStatus } from '../../room.engine.js';
 import { withBots, type BotPolicy, type WithBotsState } from '../../kit/with-bots.js';
-import { botMove } from './engine/board.bots.js';
-import { canAct, indexPack, type Action, type BoardPack, type PackIndex } from './engine/board.rules.js';
+import { botDecide, botThinkMs, type BotPersona } from './engine/board.bots.js';
+import { canAct, indexPack, type BoardPack, type PackIndex } from './engine/board.rules.js';
 import { trebleRoomEngine, type TrebleCommand, type TrebleContent, type TrebleState } from './football-treble.room.js';
 
 /**
- * Computer seats for Football Treble's online table: the local game's "smart" bot, playing one move at a time like a
- * person, after the die, the walk and the cards on screen (the window's `opensAt`), with a person's thinking time.
+ * Computer seats for Football Treble's online table: the local game's "smart" bot with the roster bot's own skill and
+ * habits (its personality seed), right as often as people are on each card given its skill, playing one move at a time
+ * like a person, after the die, the walk and the cards on screen (the window's `opensAt`), with a person's thinking time.
  */
-export const TREBLE_BOT_MODEL = 'treble-bot-v1';
+export const TREBLE_BOT_MODEL = 'treble-bot-v2';
 export const TREBLE_BOT_DEFAULT_SKILL = 0.6;
 
 const indexCache = new WeakMap<BoardPack, PackIndex>();
@@ -17,18 +18,6 @@ const idxOf = (pack: BoardPack): PackIndex => {
   if (!idx) { idx = indexPack(pack); indexCache.set(pack, idx); }
   return idx;
 };
-
-/** Thinking time per move (ms): rolling is quick, a question takes reading, a signing a look at the offers. */
-function thinkMs(command: Action, rand: () => number): number {
-  const span = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo));
-  switch (command.k) {
-    case 'roll': return span(1_200, 2_600);
-    case 'answer': return span(3_000, 8_000);
-    case 'guess': return span(2_500, 6_000);
-    case 'buy': return span(2_000, 4_500);
-    default: return span(1_500, 3_500);
-  }
-}
 
 export const trebleBotPolicy: BotPolicy<TrebleState, TrebleContent, TrebleCommand> = {
   // One plan per window; a list card adds the seat's guess count, so each typed guess is its own decision. A seat
@@ -42,11 +31,12 @@ export const trebleBotPolicy: BotPolicy<TrebleState, TrebleContent, TrebleComman
     return `${g.window}:${guesses}:${choices}`;
   },
 
-  decide(state, content, seat, rand, skill) {
+  decide(state, content, seat, rand, skill, seed) {
     const g = state.game;
-    const move = botMove(g, idxOf(content.pack), seat, skill ?? TREBLE_BOT_DEFAULT_SKILL, rand, 'smart');
-    if (!move) return null;
-    return { thinkMs: thinkMs(move, rand), command: { ...move, window: g.window } as TrebleCommand };
+    const persona: BotPersona = { skill: skill ?? TREBLE_BOT_DEFAULT_SKILL, ...(seed != null ? { seed } : {}) };
+    const decided = botDecide(g, idxOf(content.pack), seat, persona, rand, 'smart', content.odds);
+    if (!decided) return null;
+    return { thinkMs: botThinkMs(decided, persona, rand), command: { ...decided.move, window: g.window } as TrebleCommand };
   },
 
   earliest: (state) => state.game.opensAt,

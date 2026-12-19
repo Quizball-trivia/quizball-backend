@@ -28,6 +28,12 @@ export function languageGroup(country: string | null | undefined): string | null
   return LANGUAGE_GROUP[country.toUpperCase()] ?? null;
 }
 
+/** Every country of the same language group (the country itself included); none for a country outside the groups. */
+export function sameLanguageCountries(country: string | null | undefined): string[] {
+  const group = languageGroup(country);
+  return group ? Object.keys(LANGUAGE_GROUP).filter((c) => LANGUAGE_GROUP[c] === group) : [];
+}
+
 /** Which preference this pairing uses, from one uniform draw in [0, 1). */
 export function drawPreference(roll: number, shares: { sameCountryShare: number; sameLanguageShare: number }): AffinityPreference {
   if (roll < shares.sameCountryShare) return 'country';

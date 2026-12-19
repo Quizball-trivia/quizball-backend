@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleBotPolicy, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
 import { AWAY_DECIDE_MS, tableLang, toCard, TREBLE_QUESTIONS, TREBLE_SCOUTING, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
-import { botMove } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
+import { botMove, rightChance } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
 import { canAct, indexPack, leave, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
 
 // Invented universe only: the repository is public.
@@ -18,7 +18,12 @@ function pack(): BoardPack {
     scouting: Array.from({ length: 24 }, (_, i) => card(`s${i}`, (i + 1) % 4)),
   };
 }
-const content = (options: TrebleOptions = { length: 'normal', extras: false }, seed = 7): TrebleContent => ({ pack: pack(), lang: 'en', seed, options });
+/** How often people get each card right (invented rates): the computer seats' only view of how hard a card is. */
+const oddsFor = (p: BoardPack) => Object.fromEntries([...p.challenges, ...p.scouting].map((c, i) => [c.id, [0.7, 0.54, 0.42][i % 3]]));
+const content = (options: TrebleOptions = { length: 'normal', extras: false }, seed = 7): TrebleContent => {
+  const p = pack();
+  return { pack: p, lang: 'en', seed, options, odds: oddsFor(p) };
+};
 
 type Online = ReturnType<typeof trebleOnlineEngine.start>;
 
@@ -90,7 +95,7 @@ describe('Football Treble room engine', () => {
       for (let seat = 0; seat < 4; seat += 1) {
         const view = trebleOnlineEngine.view(state, c, seat, 'en') as { cards: Record<string, { solution?: unknown }> };
         const text = JSON.stringify(view);
-        expect(text).not.toMatch(/"bots"|"plans"|"rng"|"skill"|"isBot"|"deck"|"scoutDeck"|"answers"|"accepted"/);
+        expect(text).not.toMatch(/"bots"|"plans"|"rng"|"skill"|"isBot"|"deck"|"scoutDeck"|"answers"|"accepted"|"odds"|"seed"|"persona"/);
         if (open) { expect(view.cards[open]?.solution).toBeUndefined(); checked += 1; }
       }
     });
@@ -204,6 +209,67 @@ describe('Football Treble room engine', () => {
     buying.seats = buying.seats.map((x, i) => (i === 2 ? { ...x, owned: [p.players[0].id] } : x));
     expect(key(leave(buying, 2, 1_000_000))).not.toBe(key(buying));
     expect(key(leave(buying, 3, 1_000_000))).toBe(key(buying));
+  });
+
+  it('a queue table knows how hard each card is (the bank\'s rate, else its difficulty\'s) by its own ids only; a friend room does not', async () => {
+    const p = pack();
+    const roster = { item_id: 'r1', difficulty: 'easy', payload: { leagues: p.leagues, players: p.players } };
+    const row = (id: string, difficulty: string) => ({
+      item_id: id, difficulty,
+      payload: { prompt: { en: `Invented ${id}?` }, options: [0, 1, 2, 3].map((i) => ({ text: { en: `O${id}${i}` }, is_correct: i === 0 })) },
+    });
+    const need: Record<string, number> = { easy: TREBLE_QUESTIONS.easy + TREBLE_SCOUTING.easy, medium: TREBLE_QUESTIONS.medium, hard: TREBLE_QUESTIONS.hard };
+    const rows = Object.entries(need).flatMap(([d, n]) => Array.from({ length: n }, (_, i) => row(`${d}${i}`, d)));
+    const pick = (async (_mix: unknown, tag?: string) => (tag ? [roster] : rows)) as never;
+    const asked: string[][] = [];
+    const dealt = await trebleRoomEngine.deal(pick, { length: 'normal', extras: false }, 4, {
+      locales: ['en'], unknownLocale: false, accuracy: async (ids) => { asked.push([...ids]); return { medium3: 0.91 }; },
+    });
+    const c = dealt!.content as TrebleContent;
+    const cards = [...c.pack.challenges, ...c.pack.scouting];
+    expect(Object.keys(c.odds!).sort()).toEqual(cards.map((x) => x.id).sort());
+    expect(asked).toEqual([dealt!.itemIds.slice(1)]);
+    const bankOf = (id: string) => dealt!.itemIds[1 + cards.findIndex((x) => x.id === id)];
+    for (const x of cards) {
+      const bank = bankOf(x.id);
+      expect(c.odds![x.id]).toBe(bank === 'medium3' ? 0.91 : { easy: 0.702, medium: 0.537, hard: 0.42 }[bank.replace(/[0-9]+$/, '') as 'easy']);
+    }
+    expect(trebleRoomEngine.parseContent(c)?.odds).toEqual(c.odds);
+    const friends = await trebleRoomEngine.deal(pick, { length: 'normal', extras: false }, 4, { locales: ['en'], unknownLocale: false });
+    expect((friends!.content as TrebleContent).odds).toBeUndefined();
+  });
+
+  it('a computer seat plays its own persona: the seed pinned at the start, the card\'s odds, the same plan again', () => {
+    const c = content();
+    const plain = trebleOnlineEngine.start(4, c, 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true, true], botSkill: [null, 0.6, 0.6, 0.6] });
+    expect(plain.bots).not.toHaveProperty('seed');
+    const state = trebleOnlineEngine.start(4, c, 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true, true], botSkill: [null, 0.6, 0.6, 0.6], botSeed: [null, 11, 22, 33] });
+    expect(state.bots.seed).toEqual([null, 11, 22, 33]);
+
+    const g = state.game.game;
+    const lcg = (n: number) => { let a = n; return () => { a = (a * 1664525 + 1013904223) >>> 0; return a / 4294967296; }; };
+    const on = (card: string) => ({ ...state.game, game: { ...g, turn: 1, opensAt: 1_000_000, deadline: 1_020_000, phase: { k: 'challenge' as const, card, reason: 'square' as const, rival: null, all: false, answers: [null, null, null, null] } } });
+    const easy = Object.keys(c.odds!).find((id) => c.odds![id] === 0.7)!;
+    const hard = Object.keys(c.odds!).find((id) => c.odds![id] === 0.42)!;
+    const rate = (card: string) => {
+      const rand = lcg(5);
+      let right = 0;
+      for (let i = 0; i < 3000; i += 1) {
+        const plan = trebleBotPolicy.decide(on(card), c, 1, rand, 0.6, 11)!;
+        const answer = (plan.command as { answer: { value: number } }).answer.value;
+        if (answer === (c.pack.challenges.find((x) => x.id === card) ?? c.pack.scouting.find((x) => x.id === card))!.answer) right += 1;
+      }
+      return right / 3000;
+    };
+    expect(rate(easy)).toBeCloseTo(rightChance(0.6, 0.7), 1);
+    expect(rate(hard)).toBeCloseTo(rightChance(0.6, 0.42), 1);
+    const once = () => trebleBotPolicy.decide(on(easy), c, 1, lcg(9), 0.55, 22);
+    expect(once()).toEqual(once());
+    // Rival choice differs by persona: across seeds, not every bot picks the leader.
+    const picking = { ...state.game, game: { ...g, turn: 1, phase: { k: 'pick' as const, why: 'duel' as const }, seats: g.seats.map((x, i) => ({ ...x, points: [30, 5, 10, 20][i] })) } };
+    const targets = new Set(Array.from({ length: 60 }, (_, n) => (trebleBotPolicy.decide(picking, c, 1, lcg(Math.imul(n + 1, 2654435761) >>> 0), 0.6, n * 977)!.command as { seat: number }).seat));
+    expect(targets.size).toBeGreaterThan(1);
+    expect(new Set(Array.from({ length: 30 }, (_, n) => (trebleBotPolicy.decide(picking, c, 1, lcg(n), 0.6, null)!.command as { seat: number }).seat))).toEqual(new Set([0]));
   });
 
   it('a table shares one language only when every seat does', () => {

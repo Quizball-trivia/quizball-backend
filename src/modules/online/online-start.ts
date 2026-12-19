@@ -7,7 +7,7 @@ import { tableStartContext } from './online-tables.js';
  * What a rated table's start needs from its admission: which admitted seats are computer players and their pinned
  * strength. Read by the runtime when the ready gate closes; a match without an admission has neither.
  */
-export async function onlineStartContext(tx: TransactionSql, matchId: string, admitted: ReadonlyArray<{ userId: string }>): Promise<{ bots?: boolean[]; botSkill?: Array<number | null> }> {
+export async function onlineStartContext(tx: TransactionSql, matchId: string, admitted: ReadonlyArray<{ userId: string }>): Promise<{ bots?: boolean[]; botSkill?: Array<number | null>; botSeed?: Array<number | null> }> {
   // An unranked online table keeps its computer seats on its own row (no admission, no rank layer needed).
   const table = await tableStartContext(tx, matchId, admitted);
   if (table) return table;

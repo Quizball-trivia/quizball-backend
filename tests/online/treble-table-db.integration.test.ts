@@ -13,6 +13,13 @@ const db = await vi.hoisted(async () => {
 });
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (run: (tx: unknown) => Promise<unknown>) => run(db.sql) }));
 
+/** Bot tuning as an operator would set it (empty: the code's defaults, whatever a local Redis holds). */
+const tuned = vi.hoisted(() => ({ now: {} as Record<string, number> }));
+vi.mock('../../src/modules/bots/tuning/tuning-config.service.js', async (original) => {
+  const real = await original<typeof import('../../src/modules/bots/tuning/tuning-config.service.js')>();
+  return { ...real, loadBotTuning: async () => ({ ...real.DEFAULT_RESOLVED_TUNING, ...tuned.now }) };
+});
+
 const url = process.env.ONLINE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
@@ -98,6 +105,7 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     await db.sql`DELETE FROM users WHERE nickname LIKE 'tt-%' OR nickname LIKE 'Tavo %'`;
     online.clear();
     emitted.length = 0;
+    tuned.now = {};
   });
 
   const user = async (opts: { guest?: boolean } = {}) => {
@@ -163,6 +171,22 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     await pass();
     const rows = await Promise.all(searches.map((s) => row(s.id)));
     expect(rows.every((r) => r.status === 'seated' && r.match_id === rows[0].match_id)).toBe(true);
+  });
+
+  it('people still waiting are told how many people their table would seat, a count only, sent when it changes', async () => {
+    const people = [await user(), await user()];
+    const searches = [await search(people[0]), await search(people[1])];
+    const counts = () => emitted.filter((e) => e.event === 'room:search_state' && e.payload.state === 'searching').map((e) => ({ to: e.to, seated: e.payload.seated, keys: Object.keys(e.payload).sort() }));
+    await pass();
+    expect(counts()).toEqual(people.map((p) => ({ to: `user:${p}`, seated: 2, keys: ['createdAt', 'game', 'searchId', 'seated', 'serverNow', 'state'] })));
+    emitted.length = 0;
+    await pass();
+    expect(counts()).toEqual([]);
+    const third = await user();
+    searches.push(await search(third));
+    await pass();
+    expect(counts().map((c) => [c.to, c.seated])).toEqual([...people, third].map((p) => [`user:${p}`, 3]));
+    expect((await Promise.all(searches.map((s) => row(s.id)))).every((r) => r.status === 'searching')).toBe(true);
   });
 
   it('one person and three computer seats: each bot booked under its seat key, hidden from the screen, cancelled once only bots are left', async () => {
@@ -382,6 +406,103 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     expect(await coins(people[0])).toBe(TABLE_DAILY_COINS);
     const [receipt] = await db.sql<Array<{ coins: number; due: number }>>`SELECT coins, due FROM room_online_payouts WHERE match_id = ${tables[3]} AND user_id = ${people[0]}`;
     expect(receipt).toEqual({ coins: 0, due: 500 });
+  });
+
+  it('computer seats are picked like Auction picks: near the level, on duty, under the daily cap, not met lately; each pick is counted', async () => {
+    const tbilisiDay = db.sql`(now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date`;
+    const hour = db.sql`extract(hour FROM now() AT TIME ZONE 'Asia/Tbilisi')::int`;
+    let seed = 1000;
+    const rosterBot = async (opts: { skill?: number; offDuty?: boolean; capped?: boolean } = {}) => {
+      const id = await bot();
+      seed += 1;
+      await db.sql`UPDATE synthetic_player_profiles SET base_skill = ${opts.skill ?? 0.45}, consistency = 0.6, personality_seed = ${seed}, daily_cap = 3,
+        matches_today = ${opts.capped ? 3 : 0}, matches_day = ${opts.capped ? tbilisiDay : null},
+        schedule = ${opts.offDuty ? db.sql`jsonb_build_object('startHour', (${hour} + 2) % 24, 'endHour', (${hour} + 3) % 24)` : db.sql`'{}'::jsonb`}
+        WHERE user_id = ${id}`;
+      return id;
+    };
+    const fresh = [await rosterBot(), await rosterBot(), await rosterBot({ skill: 0.4 })];
+    const others = [await rosterBot(), await rosterBot({ skill: 0.5 }), await rosterBot()];
+    const avoid = [await rosterBot({ offDuty: true }), await rosterBot({ capped: true }), await rosterBot({ skill: 0.9 }), await rosterBot({ skill: 0.05 })];
+    const person = await user();
+    const seatedBots = async (matchId: string) => (await db.sql<Array<{ seats: Array<{ userId: string; kind: string; botSkill: number | null; botSeed?: number | null }> }>>`
+      SELECT seats FROM room_online_tables WHERE match_id = ${matchId}`)[0].seats.filter((x) => x.kind === 'bot');
+
+    // First table: three of the six bots that pass every rule; never one off duty, capped or far from the level.
+    const first = await search(person, true);
+    await db.sql`UPDATE room_searches SET locale = 'es' WHERE id = ${first.id}`;
+    await pass();
+    const firstMatch = (await row(first.id)).match_id!;
+    const met = (await seatedBots(firstMatch)).map((x) => x.userId);
+    expect(met).toHaveLength(3);
+    expect(met.every((id) => [...fresh, ...others].includes(id))).toBe(true);
+    const counted = await db.sql<Array<{ user_id: string; matches_today: number; today: boolean; session: boolean; personality_seed: string }>>`
+      SELECT user_id, matches_today, matches_day = ${tbilisiDay} AS today, schedule ? 'last_session_at' AS session, personality_seed::text
+      FROM synthetic_player_profiles WHERE user_id = ANY(${met}::uuid[])`;
+    expect(counted.every((x) => x.matches_today === 1 && x.today && x.session)).toBe(true);
+    for (const b of await seatedBots(firstMatch)) {
+      expect(b.botSeed).toBe(Number(counted.find((x) => x.user_id === b.userId)!.personality_seed));
+      expect(b.botSkill).toBeGreaterThan(0.45);
+      expect(b.botSkill).toBeLessThanOrEqual(0.6);
+    }
+    // The bots' seats speak the person's language; the table is played in it.
+    const locales = await db.sql<Array<{ locale: string }>>`SELECT locale FROM room_seats WHERE match_id = ${firstMatch} AND user_id = ANY(${met}::uuid[])`;
+    expect(locales.map((x) => x.locale)).toEqual(['es', 'es', 'es']);
+    // The seeds reach the engine when the table starts.
+    await startAll(firstMatch, [person]);
+    const [{ state }] = await db.sql<Array<{ state: { bots: { seed?: Array<number | null> } } }>>`SELECT state FROM room_matches WHERE id = ${firstMatch}`;
+    const slots = await db.sql<Array<{ user_id: string }>>`SELECT user_id FROM room_seats WHERE match_id = ${firstMatch} AND admitted ORDER BY seat`;
+    expect(state.bots.seed).toEqual(slots.map((x) => (x.user_id === person ? null : Number(counted.find((c) => c.user_id === x.user_id)!.personality_seed))));
+    await roomService.leave(firstMatch, person);
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations`).toHaveLength(0);
+
+    // Next table: the three it has not met yet, ahead of the ones it just played with.
+    const second = await search(person, true);
+    await pass();
+    const again = (await seatedBots((await row(second.id)).match_id!)).map((x) => x.userId);
+    expect(new Set(again)).toEqual(new Set([...fresh, ...others].filter((id) => !met.includes(id))));
+    expect(again.some((id) => avoid.includes(id))).toBe(false);
+  });
+
+  it('computer seats sit near a placed player\'s RP, then by country or language; a throttled roster seats nobody', async () => {
+    const at = async (rp: number, country: string) => {
+      const id = await bot();
+      await db.sql`UPDATE users SET country = ${country} WHERE id = ${id}`;
+      await db.sql`INSERT INTO ranked_profiles (user_id, rp, tier, placement_status, placement_played) VALUES (${id}, ${rp}, 'Reserve', 'placed', 3)`;
+      return id;
+    };
+    const group = async (rp: number, country: string) => [await at(rp, country), await at(rp, country), await at(rp, country)];
+    const home = await group(2_050, 'AR');
+    const language = await group(1_950, 'CL');
+    const abroad = await group(2_000, 'TR');
+    const far = await group(900, 'AR');
+    const sitting = async (country: string) => {
+      const person = await user();
+      await db.sql`UPDATE users SET country = ${country} WHERE id = ${person}`;
+      await db.sql`INSERT INTO ranked_profiles (user_id, rp, tier, placement_status, placement_played) VALUES (${person}, 2000, 'Reserve', 'placed', 3)`;
+      const s = await search(person, true);
+      await pass();
+      const found = await row(s.id);
+      if (!found.match_id) return null;
+      const bots = (await db.sql<Array<{ bot_user_id: string }>>`SELECT bot_user_id FROM synthetic_bot_reservations`).map((r) => r.bot_user_id);
+      await roomService.leave(found.match_id, person);
+      // The next person meets the roster as it was: no session, no count.
+      await db.sql`DELETE FROM synthetic_bot_reservations`;
+      await db.sql`UPDATE synthetic_player_profiles SET schedule = '{}', matches_today = 0`;
+      return new Set(bots);
+    };
+    tuned.now = { sameCountryShare: 1, sameLanguageShare: 0 };
+    expect(await sitting('AR')).toEqual(new Set(home));
+    tuned.now = { sameCountryShare: 0, sameLanguageShare: 1 };
+    // The language group holds the country too: never the Turkish bots, never the far ones from home.
+    const spanish = (await sitting('CL'))!;
+    expect([...spanish].every((id) => [...home, ...language].includes(id))).toBe(true);
+    tuned.now = { sameCountryShare: 0, sameLanguageShare: 0 };
+    const anyone = (await sitting('AR'))!;
+    expect([...anyone].every((id) => [...home, ...language, ...abroad].includes(id) && !far.includes(id))).toBe(true);
+    tuned.now = { activityScale: 0 };
+    expect(await sitting('AR')).toBeNull();
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations`).toHaveLength(0);
   });
 
   it('a cancelled table pays nothing and frees its bots; the sweeper frees a booking whose table is over', async () => {

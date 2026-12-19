@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { RoomEngine, RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../room.engine.js';
 import type { RoomPoolItem } from '../../room.repo.js';
 import { ROOM_LOCALES, type RoomLocale } from '../../room.types.js';
+import { humanAccuracyPrior } from '../../../bots/calibration/human-accuracy-priors.js';
 import {
   act, BoardError, BOARD, createGame, GAME_LENGTHS, indexPack, lengthConfig, leave, PARTY_RULES, rankSeats, rebase, STANDARD_RULES, tick,
   type Action, type BoardPack, type BoardState, type Challenge, type GameLength, type PackIndex,
@@ -17,8 +18,11 @@ import { buildView } from './engine/board.view.js';
 export interface TrebleOptions { length: GameLength; extras: boolean }
 export const TREBLE_DEFAULT_OPTIONS: TrebleOptions = { length: 'normal', extras: false };
 
-/** One language per table: its questions are in it (or all in English), league names carry every language. */
-export interface TrebleContent { pack: BoardPack; lang: RoomLocale; seed: number; options: TrebleOptions }
+/**
+ * One language per table: its questions are in it (or all in English), league names carry every language. `odds`: how
+ * often people get each card right (by the card's id here), for the computer seats only; never in a view.
+ */
+export interface TrebleContent { pack: BoardPack; lang: RoomLocale; seed: number; options: TrebleOptions; odds?: Record<string, number> }
 
 export interface TrebleState { game: BoardState; status: RoomSeatStatus[]; deadline: number }
 
@@ -63,6 +67,7 @@ const contentSchema = z.object({
   lang: z.enum(ROOM_LOCALES),
   seed: z.number().int().min(0),
   options: optionsSchema,
+  odds: z.record(z.string(), z.number().min(0).max(1)).optional(),
 });
 
 /** Every league square of the board needs footballers on sale, and every footballer a league of the board. */
@@ -218,10 +223,20 @@ export const trebleRoomEngine: RoomEngine<TrebleContent, TrebleState, TrebleComm
     // Cards go by ids of this match only: a revealed answer cannot be matched to the same bank question elsewhere.
     const opaque = (cards: Challenge[], prefix: string) => cards.map((c, i) => ({ ...c, id: `${prefix}${i + 1}` }));
     const pack: BoardPack = { leagues: parsedRoster.data.leagues, players: parsedRoster.data.players, challenges: opaque(challenges, 'c'), scouting: opaque(scouting, 's') };
-    return {
-      itemIds: [roster!.item_id, ...challenges.map((c) => c.id), ...scouting.map((c) => c.id)],
-      content: { pack, lang, seed: randomInt(0, 0x7fffffff), options },
-    };
+    const content: TrebleContent = { pack, lang, seed: randomInt(0, 0x7fffffff), options };
+    const bankIds = [...challenges, ...scouting].map((c) => c.id);
+    // Only a table with computer seats needs to know how hard each card is: the bank's rate, else its difficulty's.
+    if (ctx?.accuracy) {
+      const measured = await ctx.accuracy(bankIds).catch(() => ({} as Record<string, number>));
+      const difficulty = new Map(rows.map((r) => [r.item_id, r.difficulty]));
+      const odds: Record<string, number> = {};
+      [...pack.challenges, ...pack.scouting].forEach((c, i) => {
+        const rate = measured[bankIds[i]] ?? humanAccuracyPrior(difficulty.get(bankIds[i]));
+        odds[c.id] = Math.round(Math.min(1, Math.max(0, rate)) * 1000) / 1000;
+      });
+      content.odds = odds;
+    }
+    return { itemIds: [roster!.item_id, ...bankIds], content };
   },
 
   start(seats, content, nowMs) {

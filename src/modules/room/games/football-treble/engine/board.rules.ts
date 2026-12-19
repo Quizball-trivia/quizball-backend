@@ -901,9 +901,10 @@ function answer(s: BoardState, idx: PackIndex, seatNo: number, given: Answer, no
   throw new BoardError("wrong_phase");
 }
 
-/** An answer of the open card's kind (an option it has, a whole year); a list is answered guess by guess, a timeout always fits. */
+/** An answer of the open card's kind (an option it has, a whole year, names for a list); a timeout always fits. */
 function fitsCard(card: Challenge, given: Answer): boolean {
-  if (given.kind === "timeout" || given.kind === "list") return true;
+  if (given.kind === "timeout") return true;
+  if (given.kind === "list") return card.kind === "list";
   if (card.kind === "choice" || card.kind === "false") return given.kind === "index" && Number.isInteger(given.value) && given.value >= 0 && given.value < card.options.length;
   return card.kind === "year" && given.kind === "year" && Number.isInteger(given.value);
 }

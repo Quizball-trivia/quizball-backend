@@ -15,6 +15,7 @@ import { CAREER_PATH_BOT_MODEL, careerPathOnlineEngine } from '../room/games/car
 import { SHARED_PLAYER_BOT_MODEL, sharedPlayerOnlineEngine } from '../room/games/shared-player/shared-player.bot.js';
 import { TENABLE_BOT_MODEL, tenableOnlineEngine } from '../room/games/tenable/tenable.bot.js';
 import { TREBLE_BOT_MODEL, trebleOnlineEngine } from '../room/games/football-treble/football-treble.bot.js';
+import { tableSkill } from '../room/games/football-treble/engine/board.bots.js';
 import type { AnyRoomEngine } from '../room/room.engine.js';
 import type { RoomGameId } from '../room/room.types.js';
 
@@ -214,8 +215,8 @@ export interface OnlineTable {
   rewards: readonly number[];
   bot: {
     model: string;
-    /** A computer seat's strength, drawn once per seat when the table forms. */
-    skill(rand: () => number): number;
+    /** A computer seat's strength from its roster profile, drawn once per seat when the table forms. */
+    skill(profile: { baseSkill: number; consistency: number }, rand: () => number): number;
   };
 }
 
@@ -231,8 +232,7 @@ export const ONLINE_TABLES: Readonly<Partial<Record<RoomGameId, OnlineTable>>> =
     guests: true,
     // Owner 2026-11-12: 1st 500, 2nd 300.
     rewards: [500, 300],
-    // The local game's bots play at 0.6; a table's seats spread around it so they do not all play alike.
-    bot: { model: TREBLE_BOT_MODEL, skill: (rand) => Math.round((0.5 + rand() * 0.2) * 100) / 100 },
+    bot: { model: TREBLE_BOT_MODEL, skill: tableSkill },
   },
 };
 

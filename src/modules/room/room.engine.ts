@@ -28,6 +28,8 @@ export interface RoomStartContext {
   bots?: readonly boolean[];
   /** Each computer seat's strength as pinned when the table formed (null: the game's default). */
   botSkill?: ReadonlyArray<number | null>;
+  /** Each computer seat's personality seed (its roster profile's), for a game whose bots have habits; null: none. */
+  botSeed?: ReadonlyArray<number | null>;
 }
 
 /**
@@ -65,6 +67,8 @@ export interface RoomDealContext {
   origin?: 'queue' | null;
   /** A ranked table: content must suit every person at it (a game never relaxes its audience rule for one). */
   ranked?: boolean;
+  /** How often people answer these bank questions right, where the bank has enough answers (a table with computer seats). */
+  accuracy?(itemIds: readonly string[]): Promise<Record<string, number>>;
 }
 
 export interface RoomEngine<Content, State extends RoomEngineState, Command, Options = null> {

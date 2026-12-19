@@ -389,7 +389,31 @@ async function formTableBucket(io: QuizballServer, cfg: OnlineTable, bucket: Buc
     if (result === 'retry' || result === 'failed') break;
     queue = queue.slice(group.length);
   }
+  announceSeated(io, bucket, queue, cfg.seats, now);
 }
+
+/**
+ * Searches still waiting, told how many people their table would seat now (theirs, in arrival order, `seats` at a
+ * time): the screen fills its chairs as people join. A count only, sent when it changes; a computer seat never counts.
+ * Kept per bucket and replaced every pass, so ended searches drop out.
+ */
+const lastSeated = new Map<string, Map<string, number>>();
+function announceSeated(io: QuizballServer, bucket: Bucket, waiting: RoomSearchRow[], seats: number, now: Date): void {
+  const key = `${bucket.game}:${bucket.queue}:${bucket.engineVersion}:${bucket.optionsKey}`;
+  const before = lastSeated.get(key);
+  const after = new Map<string, number>();
+  waiting.forEach((row, i) => {
+    const seated = Math.min(seats, waiting.length - Math.floor(i / seats) * seats);
+    after.set(row.id, seated);
+    if (before?.get(row.id) !== seated) emit(io, row.user_id, { ...stateOf(row, now), seated });
+  });
+  if (after.size > 0) lastSeated.set(key, after);
+  else lastSeated.delete(key);
+}
+const seatedOf = (searchId: string): number | undefined => {
+  for (const seated of lastSeated.values()) if (seated.has(searchId)) return seated.get(searchId);
+  return undefined;
+};
 
 /**
  * Queues the player's search in `spec`'s queue (a reload re-attaches to its own search; a search of another queue is
@@ -511,7 +535,8 @@ export const onlineQueueService = {
     if (!row) { socket.emit('room:search_state', { state: 'idle', searchId: null, serverNow: iso(now) }); return; }
     if (row.status === 'searching') await onlineQueueRepo.touch([row.id]);
     const seats = row.status === 'seated' && row.match_id ? await foundSeats(row.match_id, row) : {};
-    socket.emit('room:search_state', { ...stateOf(row, now), ...seats });
+    const seated = row.status === 'searching' && row.queue === TABLE_QUEUE ? seatedOf(row.id) : undefined;
+    socket.emit('room:search_state', { ...stateOf(row, now), ...seats, ...(seated !== undefined ? { seated } : {}) });
   },
 
   /** The asker's own standing in a game (a guest's provisional one too: guests have no HTTP identity for it). */

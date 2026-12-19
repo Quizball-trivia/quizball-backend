@@ -20,6 +20,8 @@ import type {
 } from './football-grid.types.js';
 import {
   FOOTBALL_GRID_HANDOFF_MS,
+  FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS,
+  FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   FOOTBALL_GRID_INITIAL_PAUSE_BUDGET_MS,
   FOOTBALL_GRID_SERVICE_INTERRUPTION_MS,
 } from './football-grid.engine.js';
@@ -695,7 +697,16 @@ export const footballGridRepo = {
     }));
   },
 
-  async listPendingHandoffMatchIds(limit = 100, afterMatchId: string | null = null): Promise<string[]> {
+  /**
+   * Matches whose handoff a human has not acknowledged yet, for redelivery. The next game of a running series is
+   * left out until its announcement is due (the game before it ended `seriesHoldMs` ago): it exists from the moment
+   * that game ended, and redelivering it at once would replace the finished board before anyone saw how it was won.
+   */
+  async listPendingHandoffMatchIds(
+    limit = 100,
+    afterMatchId: string | null = null,
+    seriesHoldMs = FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS + FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS,
+  ): Promise<string[]> {
     const rows = await sql.unsafe<Array<{ match_id: string }>>(
       `SELECT gm.match_id
          FROM football_grid_matches gm
@@ -706,9 +717,15 @@ export const footballGridRepo = {
             SELECT 1 FROM football_grid_participants p
              WHERE p.match_id = gm.match_id AND NOT p.is_bot AND p.handoff_ack_at IS NULL
           )
+          AND NOT EXISTS (
+            SELECT 1 FROM football_grid_matches previous
+             WHERE previous.match_id = gm.rematch_of_match_id
+               AND previous.series_id = gm.series_id
+               AND previous.ended_at > clock_timestamp() - ($3::int * interval '1 millisecond')
+          )
         ORDER BY gm.match_id
         LIMIT $1`,
-      [limit, afterMatchId],
+      [limit, afterMatchId, seriesHoldMs],
     );
     return rows.map((row) => row.match_id);
   },

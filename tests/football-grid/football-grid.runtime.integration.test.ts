@@ -2302,6 +2302,40 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(await footballGridRepo.advanceSeriesAfterGame(game2.matchId)).toMatchObject({ kind: 'closed', alreadyRecorded: true });
   });
 
+  it('best of 3: the next game is not redelivered while the finished board is still being shown', async (context) => {
+    if (!hasRuntimeDb(context)) return;
+    const game1 = await playWinningLine('random', undefined, undefined, undefined, 'bo3');
+    const advance = await footballGridRepo.advanceSeriesAfterGame(game1.matchId);
+    if (advance.kind !== 'continued') throw new Error('expected the series to continue');
+    await footballGridRepo.createPairing({
+      pairingToken: advance.pairingToken!,
+      searchAId: advance.seriesId,
+      searchBId: advance.seriesId,
+      userAId: game1.playerA,
+      userBId: game1.playerB,
+      opponentType: 'human',
+    });
+    const game2 = (await footballGridService.createMatch({
+      pairingToken: advance.pairingToken!,
+      lobbyId: null,
+      origin: 'random',
+      theme: advance.theme,
+      players: advance.players.map((player) => ({ userId: player.userId, seat: player.seat })),
+      openerUserId: advance.players.find((player) => player.seat === advance.openerSeat)!.userId,
+      seriesId: advance.seriesId,
+      rematchOfMatchId: game1.matchId,
+      rematchIndex: advance.rematchIndex,
+    })).state;
+    runtimeMatchIds.push(game2.matchId);
+    expect(game2.phase).toBe('handoff');
+
+    // Game 1 ended a moment ago: its winning line and score are on screen, so game 2 waits.
+    expect(await footballGridRepo.listPendingHandoffMatchIds(1_000)).not.toContain(game2.matchId);
+    // Once the announcement is due, an unacknowledged handoff is redelivered as before.
+    expect(await footballGridRepo.listPendingHandoffMatchIds(1_000, null, 0)).toContain(game2.matchId);
+    await db`UPDATE football_grid_matches SET ended_at = now() - interval '1 minute' WHERE match_id = ${game1.matchId}`;
+    expect(await footballGridRepo.listPendingHandoffMatchIds(1_000)).toContain(game2.matchId);
+  });
 
 
   it('rejoins a fresh socket with an explicit handoff and series metadata', async (context) => {

@@ -3,6 +3,8 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CAMPAIGN_QUIZ_LOCALES, EDITION_LOCALES, EDITION_TEXT_FIELDS } from '../../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { campaignQuizzesRepo, type CampaignQuizAgentCommitInput } from '../../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
+import { campaignQuizRouteParamsSchema } from '../../src/modules/campaign-quizzes/campaign-quizzes.schemas.js';
+import { campaignQuizzesService } from '../../src/modules/campaign-quizzes/campaign-quizzes.service.js';
 
 const target = process.env.CAMPAIGN_AGENT_TEST_DATABASE_URL;
 const suite = target ? describe : describe.skip;
@@ -11,7 +13,9 @@ const USER = '00000000-0000-0000-0000-00000000a6e1';
 const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 const DIFFICULTIES = ['easy', 'easy', 'easy', 'easy', 'medium', 'medium', 'medium', 'hard', 'hard', 'hard'] as const;
 const questions = (from: number) => DIFFICULTIES.map((difficulty, index) => ({ id: id(from + index), difficulty }));
-const slugs = (base: string) => Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, locale === 'en' || locale === 'ka' ? base : `${locale}-${base}`])) as Record<(typeof CAMPAIGN_QUIZ_LOCALES)[number], string>;
+/** An invented Arabic-script slug: each Latin letter as an Arabic one. */
+const arabicSlug = (base: string) => `اختبار-${base.replace(/[a-z]/g, (letter) => 'ابتثجحخدذرزسشصضطظعغفقكلمنه'[letter.charCodeAt(0) - 97]!)}`;
+const slugs = (base: string) => Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, locale === 'en' || locale === 'ka' ? base : locale === 'ar' ? arabicSlug(base) : `${locale}-${base}`])) as Record<(typeof CAMPAIGN_QUIZ_LOCALES)[number], string>;
 
 const localeColumns = EDITION_LOCALES.flatMap((locale) => [
   ...EDITION_TEXT_FIELDS.map((field) => `${locale}_${field} text`),
@@ -52,7 +56,7 @@ CREATE TRIGGER trg_reserve_campaign_quiz_question AFTER INSERT OR UPDATE OF ques
   FOR EACH ROW EXECUTE FUNCTION reserve_campaign_quiz_question();
 CREATE TABLE campaign_quiz_revisions (id bigserial PRIMARY KEY, quiz_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE, revision_number integer NOT NULL,
   action text NOT NULL, snapshot jsonb NOT NULL, created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE campaign_quiz_routes (old_slug text PRIMARY KEY, status_code smallint NOT NULL, target_slug text, created_by uuid,
+CREATE TABLE campaign_quiz_routes (old_slug text PRIMARY KEY CONSTRAINT chk_campaign_quiz_route_slug CHECK (old_slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'), status_code smallint NOT NULL, target_slug text, created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE campaign_quiz_related_pages (quiz_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE,
   related_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE, display_order smallint NOT NULL);
@@ -121,19 +125,21 @@ function commitInput(overrides: Partial<CampaignQuizAgentCommitInput> = {}): Cam
 suite('quiz-page agent writes (isolated local Postgres)', () => {
   let db: ReturnType<typeof postgres>;
 
+  async function claimFor(input: CampaignQuizAgentCommitInput) {
+    if (input.action !== 'create' || input.claim) return input.claim;
+    const [item] = await db`
+      INSERT INTO campaign_quiz_backlog (page_slug, name, kind, status, lease_owner, lease_token, lease_expires_at)
+      VALUES (${input.slug}, ${input.internalName}, 'team', 'building', 'test', gen_random_uuid(), now() + interval '10 minutes')
+      ON CONFLICT (page_slug) DO UPDATE SET status = 'building', lease_owner = 'test', lease_token = gen_random_uuid(),
+        lease_expires_at = now() + interval '10 minutes'
+      RETURNING id, lease_token
+    `;
+    return { backlogId: item.id, leaseToken: item.lease_token };
+  }
+
   /** As the agent does it: a create runs under a work-list claim, and every write is journaled before it is sent. */
   async function commit(input: CampaignQuizAgentCommitInput) {
-    let claim = input.claim;
-    if (input.action === 'create' && !claim) {
-      const [item] = await db`
-        INSERT INTO campaign_quiz_backlog (page_slug, name, kind, status, lease_owner, lease_token, lease_expires_at)
-        VALUES (${input.slug}, ${input.internalName}, 'team', 'building', 'test', gen_random_uuid(), now() + interval '10 minutes')
-        ON CONFLICT (page_slug) DO UPDATE SET status = 'building', lease_owner = 'test', lease_token = gen_random_uuid(),
-          lease_expires_at = now() + interval '10 minutes'
-        RETURNING id, lease_token
-      `;
-      claim = { backlogId: item.id, leaseToken: item.lease_token };
-    }
+    const claim = await claimFor(input);
     // The runner settles a refused request before it sends the next one for the same item.
     if (claim) {
       await db`UPDATE campaign_quiz_agent_ops SET status = 'failed'
@@ -170,7 +176,8 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     // tests don't have are only compiled when called.
     const dir = new URL('../../supabase/migrations/', import.meta.url);
     const files = (await readdir(dir))
-      .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name))
+      .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name)
+        || /^\d+_(?:\w+_locale_check_campaign_quiz_slugs|campaign_quiz_(?:slugs|routes)_ar(?:_validate)?)\.sql$/.test(name))
       .sort();
     await db.begin(async (tx) => {
       await tx.unsafe('SET LOCAL check_function_bodies = off');
@@ -227,7 +234,7 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     const [page] = await db`SELECT status, managed_by, version, fr_lede, locale_mode, next_refresh_at, content_modified_at FROM campaign_quizzes`;
     expect(page).toMatchObject({ status: 'published', managed_by: 'agent', fr_lede: 'fr lede', locale_mode: 'en_ka' });
     expect(page.content_modified_at).not.toBeNull();
-    expect(await db`SELECT locale, public_slug FROM campaign_quiz_slugs ORDER BY locale`).toHaveLength(8);
+    expect(await db`SELECT locale, public_slug FROM campaign_quiz_slugs ORDER BY locale`).toHaveLength(CAMPAIGN_QUIZ_LOCALES.length);
     const [set] = await db`SELECT version, jsonb_array_length(questions) AS count FROM campaign_quiz_set_versions`;
     expect(set).toMatchObject({ version: 1, count: 10 });
     expect((await db`SELECT count(*)::int AS n FROM questions WHERE ranked_eligible = false`)[0].n).toBe(10);
@@ -271,7 +278,8 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
       .rejects.toMatchObject({ statusCode: 422 });
     expect((await db`SELECT count(*)::int AS n FROM campaign_quizzes`)[0].n).toBe(0);
 
-    const input = commitInput();
+    const created = commitInput();
+    const input = { ...created, claim: await claimFor(created) };
     const results = await Promise.all([commit(input), commit(input)]);
     expect(results.map((result) => result.kind).sort()).toEqual(['committed', 'replayed']);
     const [{ version }] = await db`SELECT version FROM campaign_quizzes`;
@@ -351,8 +359,10 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     await db`DELETE FROM campaign_quiz_related_pages`;
     await campaignQuizzesRepo.retire('southby', { route_mode: 'gone' } as never, USER, true);
     const routes = await db`SELECT old_slug, status_code FROM campaign_quiz_routes ORDER BY old_slug`;
-    expect(routes.map((route) => route.old_slug)).toEqual(expect.arrayContaining(['southby', 'fr-southby', 'tr-southby']));
+    expect(routes.map((route) => route.old_slug)).toEqual(expect.arrayContaining(['southby', 'fr-southby', 'tr-southby', arabicSlug('southby')]));
     expect(routes.every((route) => route.status_code === 410)).toBe(true);
+    const old = campaignQuizRouteParamsSchema.parse({ slug: arabicSlug('southby') }).slug;
+    expect(await campaignQuizzesService.resolveRoute(old, 'ar', old)).toMatchObject({ kind: 'gone' });
   });
 
   it('a CMS rename carries the set, its versions and its default URLs; localized URLs stay', async () => {

@@ -191,13 +191,19 @@ describe('Football Treble room engine', () => {
     expect([...mixed!.content.pack.challenges, ...mixed!.content.pack.scouting].filter((c) => !c.prompt.en.startsWith('Inventada'))).toHaveLength(1);
   });
 
-  it('a computer seat decides again when a seat leaves (its rival or its offer may be gone)', () => {
-    const state = trebleOnlineEngine.start(3, content(), 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true], botSkill: [null, 0.6, 0.6] });
-    const g = { ...state.game.game, turn: 1 };
-    const before = trebleBotPolicy.decisionKey({ ...state.game, game: g }, 1);
-    const after = trebleBotPolicy.decisionKey({ ...state.game, game: leave(g, 2, 1_000_000) }, 1);
-    expect(before).not.toBeNull();
-    expect(after).not.toBe(before);
+  it('a computer seat decides again when a departure changes its pick or its offers, and only then', () => {
+    const state = trebleOnlineEngine.start(4, content(), 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true, true], botSkill: [null, 0.6, 0.6, 0.6] });
+    const key = (game: typeof state.game.game) => trebleBotPolicy.decisionKey({ ...state.game, game }, 1);
+    const rolling = { ...state.game.game, turn: 1 };
+    expect(key(rolling)).not.toBeNull();
+    expect(key(leave(rolling, 2, 1_000_000))).toBe(key(rolling));
+    const picking = { ...rolling, phase: { k: 'pick' as const, why: 'duel' as const } };
+    expect(key(leave(picking, 2, 1_000_000))).not.toBe(key(picking));
+    const p = pack();
+    const buying = { ...rolling, phase: { k: 'buy' as const, square: 1, offers: [{ playerId: p.players[0].id, price: 100, from: 2 }, { playerId: p.players[1].id, price: 50 }], note: 'market' as const } };
+    buying.seats = buying.seats.map((x, i) => (i === 2 ? { ...x, owned: [p.players[0].id] } : x));
+    expect(key(leave(buying, 2, 1_000_000))).not.toBe(key(buying));
+    expect(key(leave(buying, 3, 1_000_000))).toBe(key(buying));
   });
 
   it('a table shares one language only when every seat does', () => {

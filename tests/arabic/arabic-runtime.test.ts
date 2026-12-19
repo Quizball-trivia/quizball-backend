@@ -87,7 +87,7 @@ describe('Arabic locale', () => {
   });
 
   it('catches both written and numeric minute spoilers', () => {
-    for (const text of ['ميسي في الدَّقيقة الرابعة', 'ميسي ٤′', 'Messi menit keempat']) expect(nameProblem(text)).not.toBeNull();
+    for (const text of ['ميسي في الدَّقيقة الرابعة', 'ميسي بالدقيقة الرابعة', 'ميسي للدقيقة 4', 'ميسي في دقيقته الأولى', 'ميسي ٤′', 'Messi menit keempat']) expect(nameProblem(text)).not.toBeNull();
     expect(nameProblem('ليونيل ميسي')).toBeNull();
   });
 

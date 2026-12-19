@@ -121,19 +121,21 @@ function commitInput(overrides: Partial<CampaignQuizAgentCommitInput> = {}): Cam
 suite('quiz-page agent writes (isolated local Postgres)', () => {
   let db: ReturnType<typeof postgres>;
 
+  async function claimFor(input: CampaignQuizAgentCommitInput) {
+    if (input.action !== 'create' || input.claim) return input.claim;
+    const [item] = await db`
+      INSERT INTO campaign_quiz_backlog (page_slug, name, kind, status, lease_owner, lease_token, lease_expires_at)
+      VALUES (${input.slug}, ${input.internalName}, 'team', 'building', 'test', gen_random_uuid(), now() + interval '10 minutes')
+      ON CONFLICT (page_slug) DO UPDATE SET status = 'building', lease_owner = 'test', lease_token = gen_random_uuid(),
+        lease_expires_at = now() + interval '10 minutes'
+      RETURNING id, lease_token
+    `;
+    return { backlogId: item.id, leaseToken: item.lease_token };
+  }
+
   /** As the agent does it: a create runs under a work-list claim, and every write is journaled before it is sent. */
   async function commit(input: CampaignQuizAgentCommitInput) {
-    let claim = input.claim;
-    if (input.action === 'create' && !claim) {
-      const [item] = await db`
-        INSERT INTO campaign_quiz_backlog (page_slug, name, kind, status, lease_owner, lease_token, lease_expires_at)
-        VALUES (${input.slug}, ${input.internalName}, 'team', 'building', 'test', gen_random_uuid(), now() + interval '10 minutes')
-        ON CONFLICT (page_slug) DO UPDATE SET status = 'building', lease_owner = 'test', lease_token = gen_random_uuid(),
-          lease_expires_at = now() + interval '10 minutes'
-        RETURNING id, lease_token
-      `;
-      claim = { backlogId: item.id, leaseToken: item.lease_token };
-    }
+    const claim = await claimFor(input);
     // The runner settles a refused request before it sends the next one for the same item.
     if (claim) {
       await db`UPDATE campaign_quiz_agent_ops SET status = 'failed'
@@ -170,7 +172,8 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     // tests don't have are only compiled when called.
     const dir = new URL('../../supabase/migrations/', import.meta.url);
     const files = (await readdir(dir))
-      .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name))
+      .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name)
+        || /^\d+_\w+_locale_check_campaign_quiz_slugs\.sql$/.test(name))
       .sort();
     await db.begin(async (tx) => {
       await tx.unsafe('SET LOCAL check_function_bodies = off');
@@ -227,7 +230,7 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     const [page] = await db`SELECT status, managed_by, version, fr_lede, locale_mode, next_refresh_at, content_modified_at FROM campaign_quizzes`;
     expect(page).toMatchObject({ status: 'published', managed_by: 'agent', fr_lede: 'fr lede', locale_mode: 'en_ka' });
     expect(page.content_modified_at).not.toBeNull();
-    expect(await db`SELECT locale, public_slug FROM campaign_quiz_slugs ORDER BY locale`).toHaveLength(8);
+    expect(await db`SELECT locale, public_slug FROM campaign_quiz_slugs ORDER BY locale`).toHaveLength(CAMPAIGN_QUIZ_LOCALES.length);
     const [set] = await db`SELECT version, jsonb_array_length(questions) AS count FROM campaign_quiz_set_versions`;
     expect(set).toMatchObject({ version: 1, count: 10 });
     expect((await db`SELECT count(*)::int AS n FROM questions WHERE ranked_eligible = false`)[0].n).toBe(10);
@@ -271,7 +274,8 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
       .rejects.toMatchObject({ statusCode: 422 });
     expect((await db`SELECT count(*)::int AS n FROM campaign_quizzes`)[0].n).toBe(0);
 
-    const input = commitInput();
+    const created = commitInput();
+    const input = { ...created, claim: await claimFor(created) };
     const results = await Promise.all([commit(input), commit(input)]);
     expect(results.map((result) => result.kind).sort()).toEqual(['committed', 'replayed']);
     const [{ version }] = await db`SELECT version FROM campaign_quizzes`;

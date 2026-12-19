@@ -204,12 +204,16 @@ describe('auction 2.0 balance (owner 2026-12-20)', () => {
 
   it('gives title chances that add up to 100, favour the better squad and never touch the real result', () => {
     const seats = four([84, 80, 80, 76]);
+    // The real result, taken before any estimate runs.
+    const before = playTournament(seats, 'real-seed');
     const chances = titleChances(seats, 'invented-seed', 300);
     expect(Object.values(chances).reduce((sum, chance) => sum + chance, 0)).toBe(100);
     expect(chances['seat-1']).toBeGreaterThan(chances['seat-2']);
     expect(chances['seat-2'] + chances['seat-3']).toBeGreaterThan(chances['seat-4'] * 2);
     // Same squads and seed, same chances; the real tournament on its own seed is the same with or without them.
     expect(titleChances(seats, 'invented-seed', 300)).toEqual(chances);
-    expect(playTournament(seats, 'real-seed').championSeatId).toBe(playTournament(seats, 'real-seed').championSeatId);
+    const after = playTournament(seats, 'real-seed');
+    expect(after.championSeatId).toBe(before.championSeatId);
+    expect(after.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals])).toEqual(before.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals]));
   });
 });

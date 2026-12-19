@@ -18,7 +18,8 @@ let failedAt: number | null = null;
 
 export function warmTransferMarket(now = Date.now()): void {
   if (loading || (market && now - market.at < REFRESH_MS)) return;
-  if (!market && failedAt !== null && now - failedAt < RETRY_MS) return;
+  // A failed load (first or refresh) waits before the next try; a stale market keeps serving meanwhile.
+  if (failedAt !== null && now - failedAt < RETRY_MS) return;
   loading = activeRelease()
     .then((release) => draftPacks.get(release))
     .then((universe) => {

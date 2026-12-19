@@ -208,6 +208,12 @@ function paidBySeat(state: Auction2MatchState): Map<string, Record<string, numbe
     entry[lot.footballer.id] = lot.winningBid;
     paid.set(lot.winnerSeatId, entry);
   }
+  // A January signing cost its fee: keyed by the id he plays under in the squad.
+  for (const deal of state.transferWindow?.deals ?? []) {
+    const entry = paid.get(deal.seatId) ?? {};
+    entry[deal.in.id] = deal.fee;
+    paid.set(deal.seatId, entry);
+  }
   return paid;
 }
 

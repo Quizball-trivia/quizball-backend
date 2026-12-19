@@ -9,6 +9,10 @@ import {
   auction2TransferMatchday,
 } from '../../src/modules/auction/v2/auction2.constants.js';
 import { reviseTournament } from '../../src/modules/auction/v2/auction2.engine.js';
+import { fieldLineup } from '../../src/modules/auction/v2/auction2.positions.js';
+import type { Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
+
+const POSITION_ORDER: PositionGroup[] = ['GK', 'DEF', 'MID', 'FWD'];
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import { playTournament, teamStrengthOf, titleChanceRuns } from '../../src/modules/auction/v2/auction2.tournament.js';
 import { prepareTransferWindow } from '../../src/realtime/services/auction2-transfer-market.js';
@@ -183,6 +187,23 @@ describe('Auction 2.0 January transfer window', () => {
     expect(closeTransferWindow(closed)).toBe(closed);
     expect(() => chooseTransfer(closed, 'seat-2', null, inside)).toThrow(/closed/);
     expect(toPublicAuction2MatchState(closed).transferWindow!.deals).toHaveLength(2);
+  });
+
+  it('puts the newcomer in the saved lineup where the man who made way stood, and counts his fee as paid', () => {
+    const state = atWindow();
+    const inside = STARTED + windowMs(3).opensMs + 1000;
+    const one = state.seats[0];
+    const order = POSITION_ORDER.flatMap((line) => one.team.slots[line].map((footballer) => footballer.id));
+    const withLineup: Auction2MatchState = { ...state, seats: state.seats.map((seat, index) => (index === 0 ? { ...seat, lineup: { formation: one.team.formation.name, order } } : seat)) };
+    const closed = closeTransferWindow(chooseTransfer(withLineup, 'seat-1', { inId: 'p-mid', outId: 'seat-1-FWD-2' }, inside));
+    const lineup = closed.seats[0].lineup!;
+    expect(lineup.order).not.toContain('seat-1-FWD-2');
+    expect(lineup.order[order.indexOf('seat-1-FWD-2')]).toBe('transfer:p-mid');
+    // The saved lineup still fields the whole squad, one per slot.
+    expect(fieldLineup(closed.seats[0].team, closed.seats[0].team.formation, lineup.order)).not.toBeNull();
+    // A seat with no saved lineup keeps none.
+    expect(closed.seats[3].lineup).toBeUndefined();
+    expect(toPublicAuction2MatchState(closed).seats[0].paid['transfer:p-mid']).toBe(transferFee(84));
   });
 
   it('never puts the same club on two lists, nor the same person (another season of him, or a man already at the table)', () => {

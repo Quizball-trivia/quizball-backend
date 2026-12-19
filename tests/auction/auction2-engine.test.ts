@@ -546,7 +546,15 @@ describe('auction 2.0 engine', () => {
       // The test clock moves 250 ms on every read.
       expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeGreaterThanOrEqual(6_000);
       expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeLessThanOrEqual(6_500);
-      expect(opened).toBeGreaterThan(0);
+      // The lot opened on the ten-second clock.
+      expect(opened - Date.parse(lot.startedAt)).toBeGreaterThanOrEqual(10_000);
+      expect(opened - Date.parse(lot.startedAt)).toBeLessThanOrEqual(10_500);
+      // A second bid restarts the six-second clock, never the opening ten.
+      const rival = state.currentLot!.eligibleSeatIds.find((seatId) => seatId !== bidder)!;
+      state = applyBid(state, rival, minBidFor(state.currentLot!), ctx);
+      const raisedAt = Date.parse(state.currentLot!.updatedAt);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - raisedAt).toBeGreaterThanOrEqual(6_000);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - raisedAt).toBeLessThanOrEqual(6_500);
       expect(toPublicAuction2MatchState(state).rules).toMatchObject({ bidClockMs: 10_000, raiseClockMs: 6_000 });
       // A match without one (a friendly table, or one from before) keeps its single clock.
       let plain = openContested(createAuction2Match({ matchId: 'match-plain', humans: [{ userId: 'u1', displayName: 'A' }, { userId: 'u2', displayName: 'B' }], bidClockMs: 10_000, context: ctx }), cards, ctx);

@@ -283,7 +283,16 @@ export function closeTransferWindow(state: Auction2MatchState): Auction2MatchSta
       out: { id: own.footballer.id, name: own.footballer.name, rating: own.footballer.rating ?? null },
       fee: incoming.fee,
     });
-    return { ...seat, budget: seat.budget - incoming.fee, team: { ...seat.team, slots: { ...seat.team.slots, [own.line]: line } } };
+    // A saved lineup names the man who made way: the newcomer takes his place in it too.
+    const lineup = seat.lineup
+      ? { ...seat.lineup, order: seat.lineup.order.map((id) => (id === own.footballer.id ? `transfer:${incoming.id}` : id)) }
+      : seat.lineup;
+    return {
+      ...seat,
+      budget: seat.budget - incoming.fee,
+      ...(lineup ? { lineup } : {}),
+      team: { ...seat.team, slots: { ...seat.team.slots, [own.line]: line } },
+    };
   });
   return { ...state, seats, transferWindow: { ...window, deals } };
 }

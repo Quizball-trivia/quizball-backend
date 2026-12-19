@@ -19,6 +19,7 @@ import {
 import { AUCTION2_BOT_TIMING, decideAuction2Bot } from '../../modules/auction/v2/auction2.bot.js';
 import {
   AUCTION2_BID_CLOCK_MS,
+  AUCTION2_RAISE_CLOCK_MS,
   AUCTION2_FIRST_LOT_DELAY_MS,
   AUCTION2_FORMATION_PICK_MS,
   AUCTION2_FORMATION_READY_LEAD_MS,
@@ -56,14 +57,19 @@ import {
   type RealtimeTimerPayload,
 } from '../realtime-timer-scheduler.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
+import { prepareTransferWindow, warmTransferMarket } from './auction2-transfer-market.js';
+import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../../modules/auction/v2/auction2.transfers.js';
 import type {
   Auction2BidPayload,
   Auction2FormationPayload,
   Auction2LotActionPayload,
   Auction2LineupPayload,
   Auction2TacticPayload,
+  Auction2TransferPayload,
+  Auction2StatePayload,
   Auction2StateEvent,
 } from '../socket.types.js';
+import type { AuctionPlayer } from '../../modules/auction/auction.types.js';
 import { releaseAuctionReservations } from './auction-bot-reservation.service.js';
 import { reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
 import {
@@ -107,6 +113,7 @@ const BID_GRACE_MS = FAST ? 40 : 350;
 /** How long a manager may be disconnected before his seat forfeits. */
 const DISCONNECT_GRACE_MS = FAST ? 300 : 60_000;
 const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
+const RAISE_CLOCK_MS = harnessDelayMs(AUCTION2_RAISE_CLOCK_MS, 300);
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
@@ -121,7 +128,7 @@ const lotResultMs = (resolution: 'sold' | 'assigned' | 'unsold' | null): number 
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
-  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties));
+  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null);
 };
 
 export class Auction2ActionError extends Error {
@@ -173,7 +180,7 @@ function emitError(socket: QuizballSocket, error: unknown): void {
 const revisionDue = (state: Auction2MatchState): boolean => nextChangeMatchday(state) !== null;
 /** When the next talk closes, after the replay started. In the harness the talks close a few milliseconds apart, all inside the replay. */
 const changeWindowEndMs = (state: Auction2MatchState): number => (
-  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday).closesMs
+  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday, state.transferWindow?.matchday ?? null).closesMs
 );
 
 /** What the table should be told after a transition, read off the state it produced. */
@@ -252,6 +259,8 @@ export async function scheduleAuction2Timers(
       await advanceAt(Date.parse(state.currentLot?.updatedAt ?? state.updatedAt) + lotResultMs(state.currentLot?.resolution ?? null));
       return;
     case 'tactics':
+      // The league is next: have the transfer window's squads in memory by the time it starts.
+      warmTransferMarket();
       await advanceAt(tacticsEndAtMs(state));
       return;
     case 'tournament':
@@ -342,6 +351,7 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
 
 export async function runAuction2AdvanceTimer(io: QuizballServer, payload: AdvanceTimer): Promise<void> {
   const context = engineContext();
+  warmTransferMarket();
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
@@ -362,13 +372,17 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     }
     if (current.phase === 'tactics') {
       if (nowMs + slack < tacticsEndAtMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
-      return saveAuction2(beginTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+      return saveAuction2(prepareTransferWindow(beginTournament(current, context), context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
     if (current.phase === 'tournament') {
       const startedAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt);
       if (revisionDue(current)) {
         if (nowMs + slack < startedAt + changeWindowEndMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
-        return saveAuction2(reviseTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+        // The January window closes with its talk: the signings are made before the rest of the league is played again.
+        // A window whose spins were never dealt before it closed signs nobody, bots included: none are dealt now.
+        const window = current.transferWindow;
+        const closing = window && nextChangeMatchday(current) === window.matchday ? closeTransferWindow(current) : prepareTransferWindow(current, context);
+        return saveAuction2(reviseTournament(closing, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
       }
       const dueAt = startedAt + tournamentMs(current);
       if (nowMs + slack < dueAt) return skipAuction2({ kind: 'early' as const, state: current });
@@ -489,7 +503,8 @@ export async function startAuction2MatchForHumans(
       managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
       seatCount,
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
-      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : {}),
+      // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
+      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
@@ -656,12 +671,49 @@ export async function handleAuction2Tactic(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyTactic(current, seat.seatId, input.tactic, input.ready, context), (saved) => ({ before: current, saved }));
+      return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
     });
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
+/** January transfer window: a manager's signing (or none). He may change it until the window closes. */
+export async function handleAuction2Transfer(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2TransferPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      let next: Auction2MatchState;
+      try {
+        next = chooseTransfer(current, seat.seatId, input.choice, context.now().getTime());
+      } catch (error) {
+        if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
+        throw error;
+      }
+      return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+    // The pick as the server now holds it, to him alone (the table learns nothing until the window closes).
+    const seat = result.saved.seats.find((entry) => entry.seatId === result.seatId);
+    if (seat) {
+      socket.emit('auction2:state', {
+        matchId: result.saved.matchId, state: toPublicAuction2MatchState(result.saved), stateVersion: result.saved.version,
+        serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(result.saved, seat),
+      });
+    }
   } catch (error) {
     emitError(socket, error);
   }
@@ -690,6 +742,16 @@ export async function handleAuction2Out(
   }
 }
 
+/** A manager's own choices, sent to him alone: the shared state keeps them from the table until they are revealed. */
+export function ownChoices(state: Auction2MatchState, seat: AuctionPlayer): NonNullable<Auction2StatePayload['own']> {
+  const choices = state.transferWindow?.choices;
+  return {
+    formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null,
+    tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null,
+    ...(choices && seat.seatId in choices ? { transfer: choices[seat.seatId] } : {}),
+  };
+}
+
 /** Seat the socket in its match room and send it the current state. False when there is nothing to rejoin. */
 export async function syncAuction2Socket(
   io: QuizballServer,
@@ -714,7 +776,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null },
+    own: ownChoices(state, seat),
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {

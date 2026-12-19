@@ -8,7 +8,10 @@ import {
   withTactic,
   rankTournament,
   teamStrengthOf,
+  titleChances,
 } from '../../src/modules/auction/v2/auction2.tournament.js';
+import { AUCTION2_MANAGER_STYLES } from '../../src/modules/auction/v2/auction2.managers.js';
+import { attackPower, defencePower } from '../../src/modules/draft/draft.rules.js';
 
 function squad(seatId: string, rating: number, overrides: Partial<AuctionPlayer> = {}): AuctionPlayer {
   const team = createEmptyTeam(AUCTION2_FORMATION);
@@ -144,16 +147,23 @@ describe('auction 2.0 tournament', () => {
 
   it('gives each tactic the better of one match-up and makes aggressive games higher-scoring', () => {
     const lines = { att: 80, def: 80 };
+    const near = (got: Record<string, number>, want: Record<string, number>) => {
+      expect(Object.keys(got).sort()).toEqual(Object.keys(want).sort());
+      for (const key of Object.keys(want)) expect(got[key]).toBeCloseTo(want[key], 6);
+    };
     expect(withTactic(lines)).toEqual(lines);
-    expect(withTactic(lines, 'aggressive', 'counter')).toEqual({ att: 83, def: 77 });
-    expect(withTactic(lines, 'aggressive', 'balanced')).toEqual({ att: 85, def: 78 });
-    expect(withTactic(lines, 'counter', 'aggressive')).toEqual({ att: 79, def: 84 });
-    expect(withTactic(lines, 'balanced', 'counter')).toEqual({ att: 82, def: 81 });
+    // Read: +1 attack, +0.6 defence. Read by the other side: the same off.
+    near(withTactic(lines, 'aggressive', 'counter'), { att: 82, def: 76.15 });
+    near(withTactic(lines, 'aggressive', 'balanced'), { att: 84, def: 77.35 });
+    near(withTactic(lines, 'counter', 'aggressive'), { att: 78, def: 83.85 });
+    near(withTactic(lines, 'balanced', 'counter'), { att: 81, def: 80.6 });
+    near(withTactic(lines, 'balanced', 'aggressive'), { att: 79, def: 79.4 });
+    near(withTactic(lines, 'counter', 'counter'), { att: 77, def: 83.25 });
 
     // A manager's style moves the lines and has no match-up either way.
     const full = { gk: 80, def: 80, mid: 80, att: 80 };
-    expect(withTactic(full, 'manager', 'balanced', 'park_the_bus')).toEqual({ gk: 81, def: 85, mid: 80, att: 78 });
-    expect(withTactic(full, 'aggressive', 'manager')).toEqual({ gk: 80, def: 77, mid: 80, att: 83 });
+    near(withTactic(full, 'manager', 'balanced', 'park_the_bus'), { gk: 81.2, def: 85, mid: 80, att: 78 });
+    near(withTactic(full, 'aggressive', 'manager'), { gk: 80, def: 76.75, mid: 80, att: 83 });
     expect(withTactic(full, 'manager', 'balanced', 'no-such-style')).toEqual(full);
 
     const goalsWith = (tactic: 'aggressive' | 'counter') => {
@@ -174,5 +184,36 @@ describe('auction 2.0 tournament', () => {
       points += playTournament(seats, `edge-${index}`, [], `edge-${index}`, { computeOdds: false, computeStory: false }).table.find((row) => row.seatId === 'seat-1')!.points;
     }
     expect(points / 300).toBeGreaterThan(4.6);
+  });
+});
+
+describe('auction 2.0 balance (owner 2026-12-20)', () => {
+  it('makes every manager style worth the same as the match reads the lines, and as much as reading a tactic right', () => {
+    const base = { gk: 80, def: 80, mid: 80, att: 80 };
+    const value = (lines: typeof base) => attackPower(lines) - attackPower(base) + defencePower(lines) - defencePower(base);
+    for (const style of Object.keys(AUCTION2_MANAGER_STYLES)) {
+      expect(value(withTactic(base, 'manager', 'balanced', style))).toBeCloseTo(2, 1);
+    }
+    // A tactic's lean alone is worth nothing; reading the other side is worth about 2 points against him.
+    expect(Math.abs(value(withTactic(base, 'aggressive', 'manager')))).toBeLessThan(0.01);
+    expect(Math.abs(value(withTactic(base, 'counter', 'manager')))).toBeLessThan(0.01);
+    const read = value(withTactic(base, 'counter', 'aggressive')) - value(withTactic(base, 'aggressive', 'counter'));
+    expect(read).toBeGreaterThan(1.9);
+    expect(read).toBeLessThan(2.2);
+  });
+
+  it('gives title chances that add up to 100, favour the better squad and never touch the real result', () => {
+    const seats = four([84, 80, 80, 76]);
+    // The real result, taken before any estimate runs.
+    const before = playTournament(seats, 'real-seed');
+    const chances = titleChances(seats, 'invented-seed', 300);
+    expect(Object.values(chances).reduce((sum, chance) => sum + chance, 0)).toBe(100);
+    expect(chances['seat-1']).toBeGreaterThan(chances['seat-2']);
+    expect(chances['seat-2'] + chances['seat-3']).toBeGreaterThan(chances['seat-4'] * 2);
+    // Same squads and seed, same chances; the real tournament on its own seed is the same with or without them.
+    expect(titleChances(seats, 'invented-seed', 300)).toEqual(chances);
+    const after = playTournament(seats, 'real-seed');
+    expect(after.championSeatId).toBe(before.championSeatId);
+    expect(after.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals])).toEqual(before.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals]));
   });
 });

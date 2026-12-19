@@ -253,6 +253,8 @@ export interface Auction2Tournament {
   final: Auction2Fixture;
   championSeatId: string;
   awards?: Auction2Awards;
+  /** Each seat's chance to win the title, in whole percent, from simulations run when the league started (never a result). */
+  titleChances?: Record<string, number>;
 }
 
 export interface Auction2Ranking {
@@ -302,6 +304,8 @@ export interface Auction2MatchState {
   cannotPassOrder?: string[];
   /** A friendly table's own bid clock (the host's setting). Absent: the default clock. */
   bidClockMs?: number;
+  /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
+  raiseClockMs?: number;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;
@@ -313,6 +317,8 @@ export interface Auction2MatchState {
   tournamentRevised?: boolean;
   /** How many team talks have closed so far. After each, the matches still to come were played again. */
   tournamentRevisions?: number;
+  /** The January transfer window between the two rounds of a home-and-away league (auction2.transfers.ts). */
+  transferWindow?: import('./auction2.transfers.js').Auction2TransferWindow;
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;

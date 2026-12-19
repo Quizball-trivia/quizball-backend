@@ -19,6 +19,8 @@ export const AUCTION2_MIN_PLAYER_COST = 3_000_000;
 export const AUCTION2_BID_STEP = 1_000_000;
 /** Open clock: every accepted bid resets it. */
 export const AUCTION2_BID_CLOCK_MS = 10_000;
+/** Ranked: once a lot has a bid, every accepted bid gives the table this much (owner 2026-12-20), not the full opening clock. */
+export const AUCTION2_RAISE_CLOCK_MS = 6_000;
 /** A squad slot nobody could be bought for plays as a youth player. */
 export const AUCTION2_ACADEMY_RATING = 55;
 /** Used when a card reaches a match without a rating (content gap, never the norm). */
@@ -54,6 +56,8 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
   changeEvery: true,
   /** How long each talk stays open. */
   changeMs: 7_000,
+  /** The January transfer window: the talk between the two rounds of a home-and-away league lasts this long instead. */
+  transferMs: 30_000,
   /** The final. */
   finalMs: 60_000,
   /** Added only when the final goes to penalties. */
@@ -62,11 +66,19 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
   awardsMs: 14_000,
 } as const;
 
-/** Start of the replay to the end of the awards. */
-export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false): number {
+/** What the transfer window adds to the talk it replaces (none when the league has no window). */
+const transferExtraMs = (transferAfter: number | null | undefined): number => (
+  transferAfter ? AUCTION2_TOURNAMENT_TIMELINE.transferMs - AUCTION2_TOURNAMENT_TIMELINE.changeMs : 0
+);
+
+/**
+ * Start of the replay to the end of the awards. `transferAfter`: the matchday whose talk is the transfer window
+ * (auction2TransferMatchday), or null.
+ */
+export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null): number {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
   return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays) * t.changeMs + t.finalMs
-    + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs;
+    + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs + transferExtraMs(transferAfter);
 }
 
 /** How many team talks a league of this many matchdays has: one after every matchday's table from the first one named. */
@@ -75,11 +87,27 @@ export function auction2ChangeWindows(leagueMatchdays: number): number {
 }
 
 /** When the talk after this matchday's table opens and closes, in milliseconds after the replay started. */
-export function auction2ChangeWindowMs(matchday: number = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday): { opensMs: number; closesMs: number } {
+export function auction2ChangeWindowMs(
+  matchday: number = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday,
+  transferAfter: number | null = null
+): { opensMs: number; closesMs: number } {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
-  const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * matchday + t.changeMs * (matchday - t.changeAfterMatchday);
-  return { opensMs, closesMs: opensMs + t.changeMs };
+  // A talk after the transfer window opens that much later; the window itself stays open longer.
+  const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * matchday + t.changeMs * (matchday - t.changeAfterMatchday)
+    + (transferAfter && matchday > transferAfter ? transferExtraMs(transferAfter) : 0);
+  return { opensMs, closesMs: opensMs + (transferAfter === matchday ? t.transferMs : t.changeMs) };
 }
+
+/**
+ * The January transfer window: after the last matchday of the first round of a home-and-away league (four managers
+ * or fewer: everyone meets twice). Null for a single round, which has no halfway point.
+ */
+export function auction2TransferMatchday(seatCount: number): number | null {
+  // An odd table sits one squad out each matchday, so its first round has as many matchdays as squads.
+  return seatCount >= 2 && seatCount <= AUCTION2_DOUBLE_LEAGUE_SEATS ? (seatCount % 2 === 0 ? seatCount - 1 : seatCount) : null;
+}
+/** Up to this many squads play everyone home and away (auction2.tournament.ts keeps the same number). */
+const AUCTION2_DOUBLE_LEAGUE_SEATS = 4;
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;
@@ -139,4 +167,13 @@ export const AUCTION2_DRAMA = {
  */
 export const AUCTION2_RED = { chance: 0.05, secondYellowShare: 0.4, points: 5, fromMinute: 20, toMinute: 85 } as const;
 
-export const AUCTION2_TACTIC_EFFECT = { shift: 3, matchupAttack: 2, matchupDefence: 1 } as const;
+/**
+ * Tactics (owner 2026-12-20). The lean alone is worth nothing either way: aggressive +3 attack and −3.25 defence (counter
+ * the reverse) is level in attack power plus defence power. The match-up is the trade-off: the side whose tactic beats the
+ * other's gains `matchup` (+1 attack, +0.6 defence, about 1 point), the beaten side loses as much, so reading the
+ * opponent right is worth about 2 points against him, as much as a manager's style.
+ */
+export const AUCTION2_TACTIC_EFFECT = { shift: 3, shiftDefence: 3.25, matchupAttack: 1, matchupDefence: 0.6 } as const;
+
+/** Auction 2.0's luck: the per-match swing in rating points (owner 2026-12-20: 7 → 6; Draft keeps its own). */
+export const AUCTION2_SWING = 6;

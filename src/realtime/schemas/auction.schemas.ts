@@ -98,6 +98,12 @@ export const auction2TacticSchema = z.object({
   ready: z.boolean().default(false),
 });
 
+/** January transfer window: one signing (the offered player and the man who makes way), or none. */
+export const auction2TransferSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  choice: z.object({ inId: z.string().min(1).max(128), outId: z.string().min(1).max(128) }).nullable(),
+});
+
 /** "Am I in a match?": with no id the server answers for the caller's own live match, or stays silent. */
 export const auction2SyncSchema = z.object({
   matchId: z.string().min(1).max(64).optional(),

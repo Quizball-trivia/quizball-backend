@@ -11,7 +11,9 @@ const USER = '00000000-0000-0000-0000-00000000a6e1';
 const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 const DIFFICULTIES = ['easy', 'easy', 'easy', 'easy', 'medium', 'medium', 'medium', 'hard', 'hard', 'hard'] as const;
 const questions = (from: number) => DIFFICULTIES.map((difficulty, index) => ({ id: id(from + index), difficulty }));
-const slugs = (base: string) => Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, locale === 'en' || locale === 'ka' ? base : `${locale}-${base}`])) as Record<(typeof CAMPAIGN_QUIZ_LOCALES)[number], string>;
+/** An invented Arabic-script slug: each Latin letter as an Arabic one. */
+const arabicSlug = (base: string) => `اختبار-${base.replace(/[a-z]/g, (letter) => 'ابتثجحخدذرزسشصضطظعغفقكلمنه'[letter.charCodeAt(0) - 97]!)}`;
+const slugs = (base: string) => Object.fromEntries(CAMPAIGN_QUIZ_LOCALES.map((locale) => [locale, locale === 'en' || locale === 'ka' ? base : locale === 'ar' ? arabicSlug(base) : `${locale}-${base}`])) as Record<(typeof CAMPAIGN_QUIZ_LOCALES)[number], string>;
 
 const localeColumns = EDITION_LOCALES.flatMap((locale) => [
   ...EDITION_TEXT_FIELDS.map((field) => `${locale}_${field} text`),
@@ -52,7 +54,7 @@ CREATE TRIGGER trg_reserve_campaign_quiz_question AFTER INSERT OR UPDATE OF ques
   FOR EACH ROW EXECUTE FUNCTION reserve_campaign_quiz_question();
 CREATE TABLE campaign_quiz_revisions (id bigserial PRIMARY KEY, quiz_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE, revision_number integer NOT NULL,
   action text NOT NULL, snapshot jsonb NOT NULL, created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE campaign_quiz_routes (old_slug text PRIMARY KEY, status_code smallint NOT NULL, target_slug text, created_by uuid,
+CREATE TABLE campaign_quiz_routes (old_slug text PRIMARY KEY CONSTRAINT chk_campaign_quiz_route_slug CHECK (old_slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'), status_code smallint NOT NULL, target_slug text, created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE campaign_quiz_related_pages (quiz_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE,
   related_slug text NOT NULL REFERENCES campaign_quizzes(slug) ON UPDATE CASCADE ON DELETE CASCADE, display_order smallint NOT NULL);
@@ -173,7 +175,7 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     const dir = new URL('../../supabase/migrations/', import.meta.url);
     const files = (await readdir(dir))
       .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name)
-        || /^\d+_\w+_locale_check_campaign_quiz_slugs\.sql$/.test(name))
+        || /^\d+_(?:\w+_locale_check_campaign_quiz_slugs|campaign_quiz_(?:slugs|routes)_ar)\.sql$/.test(name))
       .sort();
     await db.begin(async (tx) => {
       await tx.unsafe('SET LOCAL check_function_bodies = off');
@@ -355,7 +357,7 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     await db`DELETE FROM campaign_quiz_related_pages`;
     await campaignQuizzesRepo.retire('southby', { route_mode: 'gone' } as never, USER, true);
     const routes = await db`SELECT old_slug, status_code FROM campaign_quiz_routes ORDER BY old_slug`;
-    expect(routes.map((route) => route.old_slug)).toEqual(expect.arrayContaining(['southby', 'fr-southby', 'tr-southby']));
+    expect(routes.map((route) => route.old_slug)).toEqual(expect.arrayContaining(['southby', 'fr-southby', 'tr-southby', arabicSlug('southby')]));
     expect(routes.every((route) => route.status_code === 410)).toBe(true);
   });
 

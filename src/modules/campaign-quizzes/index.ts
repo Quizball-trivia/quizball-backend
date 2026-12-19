@@ -14,6 +14,7 @@ export {
   campaignQuizListQuerySchema,
   campaignQuizPreviewQuerySchema,
   campaignQuizRouteQuerySchema,
+  campaignQuizRouteParamsSchema,
   campaignQuizSlugParamsSchema,
   campaignQuizLocaleQuerySchema,
   campaignQuizAnswerBodySchema,

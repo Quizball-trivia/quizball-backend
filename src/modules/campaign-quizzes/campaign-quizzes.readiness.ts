@@ -15,9 +15,7 @@ import {
   toPublicQuestion,
 } from './campaign-quizzes.questions.js';
 import type { CampaignQuizQuestionRow } from './campaign-quizzes.repo.js';
-import type { CampaignQuizAboutBlock, CampaignQuizQuestionResponse } from './campaign-quizzes.schemas.js';
-
-export const CAMPAIGN_PUBLIC_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+import { arabicSlugSchema, publicSlugSchema, type CampaignQuizAboutBlock, type CampaignQuizQuestionResponse } from './campaign-quizzes.schemas.js';
 
 /** Fields a page needs in English before any language can be ready. */
 const REQUIRED_ENGLISH: readonly EditionTextField[] = [
@@ -190,7 +188,7 @@ export function pageReadiness(
       ...questionProblems(rows, locale),
     ];
     const slug = publicSlugs[locale];
-    if (!slug || slug.length > 80 || !CAMPAIGN_PUBLIC_SLUG_PATTERN.test(slug)) problems.push('slug: missing or invalid');
+    if (!(locale === 'ar' ? arabicSlugSchema : publicSlugSchema).safeParse(slug).success) problems.push('slug: missing or invalid');
     if (locale === 'ka' && page.locale_mode !== 'en_ka') problems.push('copy: Georgian is switched off (locale_mode)');
     return { locale, ready: problems.length === 0, problems };
   });

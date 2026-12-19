@@ -52,7 +52,7 @@ export const campaignQuizAboutBlockSchema = z.object({
   text: z.string().trim().min(1).max(4_000),
 });
 
-const publicSlugSchema = z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+export const publicSlugSchema = z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
 
 /** One language of a page: the same fields as the English form. A language sent replaces that language. */

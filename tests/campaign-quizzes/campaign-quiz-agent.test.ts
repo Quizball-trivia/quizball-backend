@@ -143,6 +143,15 @@ describe('pageReadiness', () => {
     expect(pageReadiness(readinessPage(), rows(), { ...slugs, fr: 'Bad Slug' }).find((locale) => locale.locale === 'fr')?.problems)
       .toContain('slug: missing or invalid');
   });
+
+  it('accepts an Arabic-script URL for Arabic only', () => {
+    const problems = (locale: string, slug: string) =>
+      pageReadiness(readinessPage(), rows(), { ...slugs, [locale]: slug }).find((one) => one.locale === locale)?.problems;
+    expect(problems('ar', 'اختبار-نورثويك')).toEqual([]);
+    expect(problems('ar', 'ar-northwick')).toEqual([]);
+    expect(problems('ar', 'اختبار نورثويك')).toContain('slug: missing or invalid');
+    expect(problems('it', 'اختبار-نورثويك')).toContain('slug: missing or invalid');
+  });
 });
 
 describe('agent candidate schema', () => {

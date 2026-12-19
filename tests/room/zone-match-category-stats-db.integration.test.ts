@@ -71,7 +71,7 @@ describe.skipIf(!url)('zone match category stats on real Postgres', () => {
   beforeAll(() => { db.sql = postgres(url!, { max: 4, onnotice: () => undefined }); });
   afterAll(async () => { await db.sql?.end(); });
   beforeEach(async () => {
-    await db.sql`TRUNCATE user_category_stat_receipts, user_category_stats, zone_item_spends, room_commands, room_seats, room_match_content, room_matches`;
+    await db.sql`TRUNCATE user_category_stat_receipts, user_category_stats, zone_item_spends, room_commands, room_seats, room_match_content, room_online_payouts, room_online_tables, room_matches`;
   });
 
   const user = async (flags: { guest?: boolean; ai?: boolean } = {}) => {

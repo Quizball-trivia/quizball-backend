@@ -169,14 +169,14 @@ export async function seatTable(input: {
 }
 
 /** Deals a table's content outside any transaction; throws `room_pool_short` when the pool has none for these players. */
-export async function dealFor(cfg: OnlineGame, humans: Array<{ userId: string; isGuest: boolean; locale: string | null }>, seats: number): Promise<{ itemIds: string[]; content: unknown; engineVersion: number }> {
+export async function dealFor(cfg: Pick<OnlineGame, 'engine' | 'options' | 'game'>, humans: Array<{ userId: string; isGuest: boolean; locale: string | null }>, seats: number, ranked = true): Promise<{ itemIds: string[]; content: unknown; engineVersion: number }> {
   const engine = cfg.engine;
   const options = engine.parseOptions(cfg.options ?? null);
   if (options === undefined) throw new RoomError('room_options_invalid');
   const locales = [...new Set(humans.flatMap((p) => (p.locale ? [p.locale] : [])))];
   const dealt = await engine.deal(
-    (wanted, tag, opts) => roomRepo.pickPool(cfg.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null),
-    options, seats, { locales, unknownLocale: humans.some((p) => !p.locale), origin: 'queue', ranked: true },
+    (wanted, tag, opts) => roomRepo.pickPool(cfg.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool'),
+    options, seats, { locales, unknownLocale: humans.some((p) => !p.locale), origin: 'queue', ranked },
   );
   if (!dealt) throw new RoomError('room_pool_short', 503);
   const parsed = engine.parseContent(dealt.content);

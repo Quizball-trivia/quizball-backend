@@ -14,6 +14,7 @@ import { COUNTDOWN_BOT_MODEL, countdownOnlineEngine } from '../room/games/countd
 import { CAREER_PATH_BOT_MODEL, careerPathOnlineEngine } from '../room/games/career-path/career-path.bot.js';
 import { SHARED_PLAYER_BOT_MODEL, sharedPlayerOnlineEngine } from '../room/games/shared-player/shared-player.bot.js';
 import { TENABLE_BOT_MODEL, tenableOnlineEngine } from '../room/games/tenable/tenable.bot.js';
+import { TREBLE_BOT_MODEL, trebleOnlineEngine } from '../room/games/football-treble/football-treble.bot.js';
 import type { AnyRoomEngine } from '../room/room.engine.js';
 import type { RoomGameId } from '../room/room.types.js';
 
@@ -195,6 +196,51 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
 };
 
 export const onlineGame = (game: string): OnlineGame | null => ONLINE_GAMES[game as RoomGameId] ?? null;
+
+/**
+ * An unranked online table of several seats (Football Treble): people first, oldest search first; once the oldest
+ * search's own wait is over, whoever is waiting sits down and computer players fill the empty seats. No rank, no season:
+ * coins for the top places (`rewards`, by place) to signed-in people who played to the end.
+ */
+export interface OnlineTable {
+  game: RoomGameId;
+  engine: AnyRoomEngine;
+  options: unknown;
+  optionsKey: string;
+  seats: number;
+  searchTtlMs: number;
+  guests: boolean;
+  /** Coins by place (index 0 = 1st); places past the list pay nothing. */
+  rewards: readonly number[];
+  bot: {
+    model: string;
+    /** A computer seat's strength, drawn once per seat when the table forms. */
+    skill(rand: () => number): number;
+  };
+}
+
+export const ONLINE_TABLES: Readonly<Partial<Record<RoomGameId, OnlineTable>>> = {
+  football_treble: {
+    game: 'football_treble',
+    engine: trebleOnlineEngine as unknown as AnyRoomEngine,
+    // One queue (owner 2026-12-18): Normal length, standard rules.
+    options: { length: 'normal', extras: false },
+    optionsKey: 'normal-standard',
+    seats: 4,
+    searchTtlMs: 180_000,
+    guests: true,
+    // Owner 2026-11-12: 1st 500, 2nd 300.
+    rewards: [500, 300],
+    // The local game's bots play at 0.6; a table's seats spread around it so they do not all play alike.
+    bot: { model: TREBLE_BOT_MODEL, skill: (rand) => Math.round((0.5 + rand() * 0.2) * 100) / 100 },
+  },
+};
+
+export const onlineTable = (game: string): OnlineTable | null => ONLINE_TABLES[game as RoomGameId] ?? null;
+/** The queue a table's searches wait in (`room_searches.queue`); ranked searches wait in 'ranked'. */
+export const TABLE_QUEUE = 'table';
+/** Coins a person can win at online tables in one UTC day (ranked has its own 1,500): owner to confirm. */
+export const TABLE_DAILY_COINS = 1_500;
 
 /** Only people can take the seat for this long; then a bot joins after a random further wait (sampled once per search). */
 export const humanOnlyMs = (): number => config.ONLINE_HUMAN_ONLY_MS;

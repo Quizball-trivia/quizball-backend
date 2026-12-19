@@ -41,7 +41,11 @@ export interface RoomStartContext {
  * `audience`: only items for everyone (`aud:all`, or no `aud:` tag) or for every one of these audience tags.
  */
 /** `categories`: only items of these categories (payload.category.id), the counts then per category and difficulty. */
-export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null }) => Promise<RoomPoolItem[]>;
+/**
+ * `source: 'questions'`: the published multiple-choice bank instead of the game's own pool (a game with both, such as
+ * Football Treble: its roster from the pool, its questions from the bank). See poolOf.
+ */
+export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null; source?: 'pool' | 'questions' }) => Promise<RoomPoolItem[]>;
 
 /** Who the match is for, as known when it is dealt: the human seats' interface languages (those that sent one). */
 export interface RoomDealContext {
@@ -106,6 +110,10 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
    * after the result was settled is not one. Absent: a seat marked withdrawn at the end counts as having forfeited.
    */
   forfeited?(state: State): boolean[];
+  /** An online table that completed: whether its places are paid (false: it ended without being played out). Absent: paid. */
+  rewarded?(state: State): boolean;
+  /** Seats the game itself took out while it goes on (missed turns): at a queue match their places are given up at once. */
+  takenOut?(state: State): boolean[];
   /**
    * Per seat, how much it really played, for a rated match's coins: the turns (or questions) it had and attempted
    * (`total` null when the game cannot say how many it had), and whether it got at least one right.

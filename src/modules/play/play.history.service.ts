@@ -1,5 +1,5 @@
 import { AppError, ErrorCode } from '../../core/errors.js';
-import { ONLINE_GAMES } from '../online/online.registry.js';
+import { ONLINE_GAMES, ONLINE_TABLES } from '../online/online.registry.js';
 import { playHistoryRepo } from './play.history.repo.js';
 import {
   RECENT, ROW_LIMIT, historyGame, soloSummary, supportedModes, topRival, versusEntry, versusSummary,
@@ -39,7 +39,7 @@ export async function gameHistory(rawUserId: string, slug: string): Promise<Game
 
   return {
     game: slug,
-    supports: supportedModes(g, (room) => Object.hasOwn(ONLINE_GAMES, room)),
+    supports: supportedModes(g, (room) => Object.hasOwn(ONLINE_GAMES, room) || Object.hasOwn(ONLINE_TABLES, room)),
     modes,
     stat: g.stat,
     solo,

@@ -28,6 +28,8 @@ import { SHARED_PLAYER_ONLINE_VERSION, sharedPlayerOnlineEngine } from './games/
 import {
   ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION, zoneMatchFreeV1Engine, zoneMatchItemsV5Engine, zoneMatchPaidV2Engine, zoneMatchRoomEngine,
 } from './games/zone-match/zone-match.room.js';
+import { trebleRoomEngine } from './games/football-treble/football-treble.room.js';
+import { TREBLE_ONLINE_VERSION, trebleOnlineEngine } from './games/football-treble/football-treble.bot.js';
 import type { AnyRoomEngine } from './room.engine.js';
 import type { RoomGameId } from './room.types.js';
 
@@ -47,6 +49,7 @@ const CURRENT: Record<RoomGameId, AnyRoomEngine> = {
   draft: draftRoomEngine as unknown as AnyRoomEngine,
   countdown: countdownRoomEngine as unknown as AnyRoomEngine,
   career_path: careerPathRoomEngine as unknown as AnyRoomEngine,
+  football_treble: trebleRoomEngine as unknown as AnyRoomEngine,
   // Online-only (ranked tables of the duel game; friend matches are duels on their own runtime).
   minuto: minutoOnlineEngine as unknown as AnyRoomEngine,
   buscaminas: buscaminasOnlineEngine as unknown as AnyRoomEngine,
@@ -80,6 +83,8 @@ const ENGINES: Record<RoomGameId, Record<number, AnyRoomEngine>> = {
   draft: { [draftRoomEngine.version]: draftRoomEngine as unknown as AnyRoomEngine, [DRAFT_ONLINE_VERSION]: draftOnlineEngine as unknown as AnyRoomEngine },
   countdown: { [countdownRoomEngine.version]: countdownRoomEngine as unknown as AnyRoomEngine, [COUNTDOWN_ONLINE_VERSION]: countdownOnlineEngine as unknown as AnyRoomEngine },
   career_path: { [careerPathRoomEngine.version]: careerPathRoomEngine as unknown as AnyRoomEngine, [CAREER_PATH_ONLINE_VERSION]: careerPathOnlineEngine as unknown as AnyRoomEngine },
+  // Version 2: the online table (computer seats in the state); friend rooms (people only) play version 1.
+  football_treble: { [trebleRoomEngine.version]: trebleRoomEngine as unknown as AnyRoomEngine, [TREBLE_ONLINE_VERSION]: trebleOnlineEngine as unknown as AnyRoomEngine },
   minuto: { [MINUTO_ONLINE_VERSION]: minutoOnlineEngine as unknown as AnyRoomEngine },
   buscaminas: { [BUSCAMINAS_ONLINE_VERSION]: buscaminasOnlineEngine as unknown as AnyRoomEngine },
   pistas: { [PISTAS_ONLINE_VERSION]: pistasOnlineEngine as unknown as AnyRoomEngine },

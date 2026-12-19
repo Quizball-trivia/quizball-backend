@@ -118,6 +118,8 @@ export const HISTORY_GAMES: Readonly<Record<string, HistoryGame>> = {
   'daily-countdown': game({ decode: plain(), daily: 'countdown', rooms: ['countdown'] }),
   'daily-careerPath': game({ decode: plain(), daily: 'careerPath', rooms: ['career_path'] }),
   'daily-moneyDrop': game({ decode: plain(), daily: 'moneyDrop' }),
+  // Football Treble: the online table and friend rooms (the game against the computer keeps no record).
+  'football-treble': game({ decode: plain(), rooms: ['football_treble'] }),
   'daily-cardDetective': game({ decode: plain(), daily: 'cardDetective' }),
   'daily-passChain': game({ decode: plain(), daily: 'passChain' }),
   'lab-missing-xi': game({ decode: plain(), daily: 'missingXi' }),

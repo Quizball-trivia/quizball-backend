@@ -62,7 +62,7 @@ describe('a database without the rank layer yet (a server started before its mig
     const tx = ((strings: TemplateStringsArray) => { asked.push(strings.join('?')); return Promise.resolve([{ ok: false }]); }) as never;
     expect(await recordRoomOutcomeTx(tx, A, { status: 'completed', state: state('in', 'in'), result: { reason: 'score', standings: [] } })).toBe(false);
     expect(await onlineStartContext(tx, A, [{ userId: A }, { userId: B }])).toEqual({});
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
     expect(asked.every((q) => q.includes('to_regclass'))).toBe(true);
   });
 

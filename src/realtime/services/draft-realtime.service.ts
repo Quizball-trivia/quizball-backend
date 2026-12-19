@@ -1311,6 +1311,20 @@ export async function resumeActiveDraftTimers(
   }
 }
 
+/**
+ * A lobby paired on another replica never reaches this socket's data (RemoteSocket
+ * data is a copy), so the socket can hold no lobby, or its previous one.
+ */
+async function findActiveDraftLobby(userId: string) {
+  const open = await lobbiesRepo.listOpenLobbiesForUser(userId);
+  return open.find((lobby) =>
+    lobby.status === 'active'
+    && lobby.game_mode !== 'auction'
+    && lobby.game_mode !== 'duel'
+    && lobby.game_mode !== 'room_game'
+  ) ?? null;
+}
+
 export const draftRealtimeService = {
   async handleUiReady(
     io: QuizballServer,
@@ -1532,23 +1546,32 @@ export const draftRealtimeService = {
     socket: QuizballSocket,
     categoryId: string
   ): Promise<void> {
-    const lobbyId = socket.data.lobbyId;
-    if (!lobbyId) {
-      logger.warn({ userId: socket.data.user.id }, 'Draft ban failed: no lobbyId on socket');
-      socket.emit('error', { code: 'NOT_IN_LOBBY', message: 'You are not in a lobby' });
-      return;
-    }
-
-    const lobby = await lobbiesRepo.getById(lobbyId);
+    const boundLobbyId = socket.data.lobbyId;
+    const boundLobby = boundLobbyId ? await lobbiesRepo.getById(boundLobbyId) : null;
+    const lobby = boundLobby?.status === 'active'
+      ? boundLobby
+      : await findActiveDraftLobby(socket.data.user.id) ?? boundLobby;
     if (!lobby) {
-      logger.warn({ lobbyId }, 'Draft ban failed: lobby not found');
+      if (!boundLobbyId) {
+        logger.warn({ userId: socket.data.user.id }, 'Draft ban failed: no lobbyId on socket');
+        socket.emit('error', { code: 'NOT_IN_LOBBY', message: 'You are not in a lobby' });
+        return;
+      }
+      logger.warn({ lobbyId: boundLobbyId }, 'Draft ban failed: lobby not found');
       socket.emit('error', { code: 'LOBBY_NOT_FOUND', message: 'Lobby not found' });
       return;
     }
+    const lobbyId = lobby.id;
     if (lobby.status !== 'active') {
       logger.warn({ lobbyId, status: lobby.status }, 'Draft ban failed: lobby not active');
       socket.emit('error', { code: 'LOBBY_NOT_ACTIVE', message: 'Draft has not started yet' });
       return;
+    }
+    if (lobbyId !== boundLobbyId) {
+      logger.info(
+        { lobbyId, boundLobbyId: boundLobbyId ?? null, userId: socket.data.user.id },
+        'Draft ban lobby resolved from DB'
+      );
     }
 
     const redis = getRedisClient();

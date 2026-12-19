@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { activeRelease, draftPacks } from '../../modules/draft/draft.content.js';
-import { dealTransferOffers, openTransferWindow, type TransferMarket } from '../../modules/auction/v2/auction2.transfers.js';
+import { dealTransferOffers, type TransferMarket } from '../../modules/auction/v2/auction2.transfers.js';
 import type { ResolvedAuctionEngineContext } from '../../modules/auction/auction-context.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 
@@ -10,17 +10,23 @@ import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types
  * spins at the next step of the replay, and one that never gets it has a window with nothing on offer.
  */
 const REFRESH_MS = 60 * 60_000;
+/** After a failed load, wait this long before the next try (every advance timer asks). */
+const RETRY_MS = 5 * 60_000;
 let market: { value: TransferMarket; at: number } | null = null;
 let loading: Promise<void> | null = null;
+let failedAt: number | null = null;
 
 export function warmTransferMarket(now = Date.now()): void {
   if (loading || (market && now - market.at < REFRESH_MS)) return;
+  if (!market && failedAt !== null && now - failedAt < RETRY_MS) return;
   loading = activeRelease()
     .then((release) => draftPacks.get(release))
     .then((universe) => {
       market = { value: { leagues: universe.leagues, spin: (leagueId, era, seed, used) => universe.spin(leagueId, era, seed, used) }, at: Date.now() };
+      failedAt = null;
     })
     .catch((error: unknown) => {
+      failedAt = Date.now();
       logger.warn({ error }, 'Auction 2.0 transfer window: the Draft pack could not be loaded');
     })
     .finally(() => {
@@ -31,11 +37,15 @@ export function warmTransferMarket(now = Date.now()): void {
 /** Tests only. */
 export function setTransferMarketForTests(value: TransferMarket | null): void {
   market = value ? { value, at: Date.now() } : null;
+  failedAt = null;
 }
 
-/** Opens the window of a league that has just started, and deals its spins as soon as the pack is in memory. */
+/**
+ * Deals the spins of a league's window (set up when the league started) as soon as the pack is in memory. Never
+ * opens a window, and never deals at the step that closes it: a spin nobody had time to see is no spin.
+ */
 export function prepareTransferWindow(state: Auction2MatchState, context: ResolvedAuctionEngineContext): Auction2MatchState {
-  const opened = openTransferWindow(state);
-  if (!opened.transferWindow || opened.transferWindow.offers || !market) return opened;
-  return dealTransferOffers(opened, market.value, `${opened.matchId}|${context.createId('round')}`);
+  const window = state.transferWindow;
+  if (!window || window.offers || window.deals || !market) return state;
+  return dealTransferOffers(state, market.value, `${state.matchId}|${context.createId('round')}`);
 }

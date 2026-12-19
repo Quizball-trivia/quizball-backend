@@ -1226,7 +1226,7 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null };
 }
 
 export interface Auction2FinishedPayload {

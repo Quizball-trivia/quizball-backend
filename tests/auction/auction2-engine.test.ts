@@ -746,11 +746,15 @@ describe('auction 2.0 engine', () => {
       expect(auction2ChangeWindows(6)).toBe(6);
 
       const picks = ['counter', 'aggressive', 'balanced', 'counter', 'aggressive', 'balanced'] as const;
+      // The league starts with its January window: the talk after matchday 3 (four squads), longer than the others.
+      const window = state.transferWindow?.matchday ?? null;
+      expect(window).toBe(3);
       for (let matchday = 1; matchday <= 6; matchday++) {
-        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday);
-        // Each talk follows its matchday's table and lasts seven seconds; the earlier talks have pushed it back.
-        expect(opensMs).toBe(t.introMs + matchday * (t.matchdayMs + t.tableMs) + (matchday - 1) * t.changeMs);
-        expect(closesMs - opensMs).toBe(7000);
+        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, window);
+        // Each talk follows its matchday's table and lasts seven seconds (the window longer); the earlier talks have pushed it back.
+        const extra = window !== null && matchday > window ? t.transferMs - t.changeMs : 0;
+        expect(opensMs).toBe(t.introMs + matchday * (t.matchdayMs + t.tableMs) + (matchday - 1) * t.changeMs + extra);
+        expect(closesMs - opensMs).toBe(matchday === window ? t.transferMs : 7000);
         expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
         expect(changeWindowOpen(state, started + opensMs)).toBe(true);
         expect(changeWindowOpen(state, started + closesMs)).toBe(false);
@@ -783,7 +787,7 @@ describe('auction 2.0 engine', () => {
       expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
       // No seventh talk.
       expect(reviseTournament(state, at(10 * 60_000))).toBe(state);
-      expect(changeWindowOpen(state, started + auction2ChangeWindowMs(6).closesMs + 1)).toBe(false);
+      expect(changeWindowOpen(state, started + auction2ChangeWindowMs(6, window).closesMs + 1)).toBe(false);
     });
 
     it('auctions a manager for every seat after the forwards, and lets his style be played', () => {

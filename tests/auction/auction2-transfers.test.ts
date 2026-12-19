@@ -10,7 +10,9 @@ import {
 } from '../../src/modules/auction/v2/auction2.constants.js';
 import { reviseTournament } from '../../src/modules/auction/v2/auction2.engine.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
-import { playTournament, teamStrengthOf } from '../../src/modules/auction/v2/auction2.tournament.js';
+import { playTournament, teamStrengthOf, titleChanceRuns } from '../../src/modules/auction/v2/auction2.tournament.js';
+import { prepareTransferWindow } from '../../src/realtime/services/auction2-transfer-market.js';
+import { ownChoices } from '../../src/realtime/services/auction2-realtime.service.js';
 import {
   botTransferChoice,
   chooseTransfer,
@@ -78,9 +80,17 @@ const CLUB: ClubSeason = {
     player('p-taken', 'seat-2 FWD 0', 'FWD', 88),
   ],
 };
+/** The same squad under club `n` (other people: ids and names of their own); club 0 is CLUB itself. */
+const clubNumber = (n: number): ClubSeason => (n === 0 ? CLUB : {
+  ...CLUB, id: `club-${n}-2004`, clubId: `club-${n}`, club: `Club ${n}`,
+  players: CLUB.players.map((entry) => ({ ...entry, id: `${entry.id}-${n}`, name: `${entry.name} ${n}` })),
+});
+/** Like the Draft's spin: the next club nobody at the table has spun yet (by club). */
 const market: TransferMarket = {
   leagues: [{ id: 'lg' }],
-  spin: (_league, _era, seed) => ({ ...CLUB, id: `${CLUB.id}-${seed.length % 7}` }),
+  spin: (_league, _era, _seed, used) => {
+    for (let n = 0; ; n++) if (!used.includes(clubNumber(n).clubId)) return clubNumber(n);
+  },
 };
 
 /** A table that has reached the January window, with spins dealt. */
@@ -141,7 +151,7 @@ describe('Auction 2.0 January transfer window', () => {
     expect(() => chooseTransfer(state, 'seat-1', { inId: 'p-taken', outId: 'seat-1-FWD-2' }, inside)).toThrow(/not on your list/);
     expect(() => chooseTransfer(state, 'seat-1', { inId: 'p-mid', outId: 'seat-2-FWD-0' }, inside)).toThrow(/not in your squad/);
     expect(() => chooseTransfer(state, 'seat-1', { inId: 'p-keeper', outId: 'seat-1-FWD-2' }, inside)).toThrow(/position/);
-    expect(() => chooseTransfer(state, 'seat-2', { inId: 'p-mid', outId: 'seat-2-MID-0' }, inside)).toThrow(/money/);
+    expect(() => chooseTransfer(state, 'seat-2', { inId: 'p-mid-1', outId: 'seat-2-MID-0' }, inside)).toThrow(/money/);
     // A midfielder who also plays up front may take a forward's place; he can change his mind until the window shuts.
     const picked = chooseTransfer(state, 'seat-1', { inId: 'p-star', outId: 'seat-1-FWD-2' }, inside);
     const changed = chooseTransfer(picked, 'seat-1', { inId: 'p-mid', outId: 'seat-1-FWD-2' }, inside);
@@ -162,17 +172,63 @@ describe('Auction 2.0 January transfer window', () => {
     expect(one.team.slots.FWD.map((entry) => entry.name)).toEqual(['seat-1 FWD 0', 'seat-1 FWD 1', 'Okon Brask']);
     expect(one.team.slots.FWD[2]).toMatchObject({ id: 'transfer:p-mid', positionGroup: 'FWD', rating: 84 });
     // The bot (70s, deep pockets) buys the best upgrade it can pay for.
-    expect(botTransferChoice(state.seats[3], state.transferWindow!.offers!['seat-4'])).toEqual({ inId: 'p-star', outId: 'seat-4-FWD-2' });
+    expect(botTransferChoice(state.seats[3], state.transferWindow!.offers!['seat-4'])).toEqual({ inId: 'p-star-3', outId: 'seat-4-FWD-2' });
     expect(closed.seats[3].budget).toBe(200 * M - transferFee(91));
     expect(closed.transferWindow!.deals!.map((deal) => [deal.seatId, deal.in.name, deal.out.name, deal.fee])).toEqual([
       ['seat-1', 'Okon Brask', 'seat-1 FWD 2', transferFee(84)],
-      ['seat-4', 'Tarin Velloso', 'seat-4 FWD 2', transferFee(91)],
+      ['seat-4', 'Tarin Velloso 3', 'seat-4 FWD 2', transferFee(91)],
     ]);
     // Nobody else moved; a closed window does not close twice or take picks.
     expect(closed.seats[1]).toEqual(state.seats[1]);
     expect(closeTransferWindow(closed)).toBe(closed);
     expect(() => chooseTransfer(closed, 'seat-2', null, inside)).toThrow(/closed/);
     expect(toPublicAuction2MatchState(closed).transferWindow!.deals).toHaveLength(2);
+  });
+
+  it('never puts the same club on two lists, nor the same person (another season of him, or a man already at the table)', () => {
+    const seen: string[][] = [];
+    const sameClubTwice: TransferMarket = {
+      leagues: [{ id: 'lg' }],
+      // The Draft's spin skips the clubs in `used`; record what it was told.
+      spin: (_league, _era, _seed, used) => { seen.push([...used]); return market.spin('lg', 'all', '', used); },
+    };
+    const state = dealTransferOffers(openTransferWindow(league([squad('a', 80, 0), squad('b', 80, 0)])), sameClubTwice, 's');
+    expect(seen).toEqual([[], ['club-lumen']]);
+    // Another season of the same people (same personId) is not offered to the second manager.
+    const otherSeason: ClubSeason = { ...CLUB, id: 'club-lumen-2006', clubId: 'club-other', players: CLUB.players.map((entry) => ({ ...entry, id: `${entry.id}-06`, personId: entry.id })) };
+    const people: TransferMarket = { leagues: [{ id: 'lg' }], spin: (_l, _e, _s, used) => (used.length === 0 ? { ...CLUB, players: CLUB.players.map((entry) => ({ ...entry, personId: entry.id })) } : otherSeason) };
+    const twice = dealTransferOffers(openTransferWindow(league([squad('a', 80, 0), squad('b', 80, 0)])), people, 's').transferWindow!.offers!;
+    expect(twice.a.players.length).toBeGreaterThan(0);
+    expect(twice.b.players).toEqual([]);
+    expect(state.transferWindow!.offers!.b.players.map((entry) => entry.name)).not.toContain('Tarin Velloso');
+  });
+
+  it('is set up when the league starts and never later, and runs no more title chances than a big table cannot afford', () => {
+    // A match already past its start (no window) never grows one from a later step.
+    const started = { ...league([squad('a', 80, 0), squad('b', 80, 0), squad('c', 80, 0), squad('d', 80, 0)]), tournamentRevisions: 3 };
+    const { transferWindow: _none, ...noWindow } = started;
+    void _none;
+    expect(prepareTransferWindow(noWindow as Auction2MatchState, { createId: () => 'x' } as never).transferWindow).toBeUndefined();
+    expect(titleChanceRuns(4)).toBe(400);
+    expect(titleChanceRuns(10) * 46).toBeLessThanOrEqual(5_200);
+    expect(titleChanceRuns(10)).toBeGreaterThanOrEqual(40);
+  });
+
+  it('signs nobody, bots included, when the spins were never dealt before the window closed', () => {
+    const seats = [squad('seat-1', 80, 40 * M), squad('seat-2', 70, 200 * M, { isBot: true })];
+    const undealt = { ...openTransferWindow(league(seats)), tournamentRevisions: 0 };
+    const closed = closeTransferWindow(undealt);
+    expect(closed.transferWindow!.deals).toEqual([]);
+    expect(closed.seats).toEqual(undealt.seats);
+  });
+
+  it('tells a manager his own pick, and nobody else', () => {
+    const state = atWindow();
+    const inside = STARTED + windowMs(3).opensMs + 1000;
+    const picked = chooseTransfer(state, 'seat-1', { inId: 'p-mid', outId: 'seat-1-FWD-2' }, inside);
+    expect(ownChoices(picked, picked.seats[0]).transfer).toEqual({ inId: 'p-mid', outId: 'seat-1-FWD-2' });
+    expect('transfer' in ownChoices(picked, picked.seats[1])).toBe(false);
+    expect(ownChoices(chooseTransfer(picked, 'seat-2', null, inside), picked.seats[1]).transfer).toBeNull();
   });
 
   it('plays the second round and the final with the new squads, leaving the first round as it was shown', () => {

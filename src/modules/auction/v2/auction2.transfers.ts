@@ -118,9 +118,16 @@ function namesAtTable(state: Auction2MatchState): Set<string> {
   return new Set(state.seats.flatMap((seat) => POSITION_GROUPS.flatMap((line) => seat.team.slots[line].map((footballer) => normName(footballer.name)))));
 }
 
-function offerOf(club: ClubSeason, taken: ReadonlySet<string>): Auction2TransferOffer {
+/** The real person behind a Draft player (one person, many club-seasons). */
+const personOf = (player: DraftPlayer) => player.personId ?? player.id;
+
+/**
+ * `taken`: names at the table; `offered`: people already on another manager's list. Nobody is on two lists, and no
+ * one already at the table is offered again under any of his club-seasons.
+ */
+function offerOf(club: ClubSeason, taken: ReadonlySet<string>, offered: Set<string>): Auction2TransferOffer {
   const players = club.players
-    .filter((player) => Number.isFinite(player.rating) && !taken.has(normName(player.name)))
+    .filter((player) => Number.isFinite(player.rating) && !taken.has(normName(player.name)) && !offered.has(personOf(player)) && !offered.has(`name:${normName(player.name)}`))
     .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name))
     .slice(0, TRANSFER_OFFER_SIZE)
     .map((player: DraftPlayer): Auction2TransferPlayer => {
@@ -137,6 +144,11 @@ function offerOf(club: ClubSeason, taken: ReadonlySet<string>): Auction2Transfer
         goals: player.goals,
       };
     });
+  for (const id of players.map((player) => player.id)) {
+    const player = club.players.find((entry) => entry.id === id)!;
+    offered.add(personOf(player));
+    offered.add(`name:${normName(player.name)}`);
+  }
   return { clubId: club.clubId, club: club.club, season: club.season, leagueId: club.leagueId, players };
 }
 
@@ -154,14 +166,16 @@ export function dealTransferOffers(state: Auction2MatchState, market: TransferMa
   const window = state.transferWindow;
   if (!window || window.offers || window.deals || market.leagues.length === 0) return state;
   const taken = namesAtTable(state);
+  // The Draft's spin skips the clubs in `used` (by club, every season of it), as the Draft itself does.
   const used: string[] = [];
+  const offered = new Set<string>();
   const offers: Record<string, Auction2TransferOffer> = {};
   for (const seat of state.seats) {
     if (seat.forfeited) continue;
     const league = market.leagues[Math.floor(seededUnit(`${seed}|league|${seat.seatId}`) * market.leagues.length)];
     const club = market.spin(league.id, 'all', `${seed}|club|${seat.seatId}`, used);
-    used.push(club.id);
-    offers[seat.seatId] = offerOf(club, taken);
+    used.push(club.clubId);
+    offers[seat.seatId] = offerOf(club, taken, offered);
   }
   return { ...state, transferWindow: { ...window, offers } };
 }

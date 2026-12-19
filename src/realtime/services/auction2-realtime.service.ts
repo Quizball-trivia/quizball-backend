@@ -66,8 +66,10 @@ import type {
   Auction2LineupPayload,
   Auction2TacticPayload,
   Auction2TransferPayload,
+  Auction2StatePayload,
   Auction2StateEvent,
 } from '../socket.types.js';
+import type { AuctionPlayer } from '../../modules/auction/auction.types.js';
 import { releaseAuctionReservations } from './auction-bot-reservation.service.js';
 import { reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
 import {
@@ -377,9 +379,9 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
       if (revisionDue(current)) {
         if (nowMs + slack < startedAt + changeWindowEndMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
         // The January window closes with its talk: the signings are made before the rest of the league is played again.
-        const prepared = prepareTransferWindow(current, context);
-        const window = prepared.transferWindow;
-        const closing = window && nextChangeMatchday(current) === window.matchday ? closeTransferWindow(prepared) : prepared;
+        // A window whose spins were never dealt before it closed signs nobody, bots included: none are dealt now.
+        const window = current.transferWindow;
+        const closing = window && nextChangeMatchday(current) === window.matchday ? closeTransferWindow(current) : prepareTransferWindow(current, context);
         return saveAuction2(reviseTournament(closing, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
       }
       const dueAt = startedAt + tournamentMs(current);
@@ -698,12 +700,20 @@ export async function handleAuction2Transfer(
         if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
         throw error;
       }
-      return saveAuction2(next, (saved) => ({ before: current, saved }));
+      return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
     });
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+    // The pick as the server now holds it, to him alone (the table learns nothing until the window closes).
+    const seat = result.saved.seats.find((entry) => entry.seatId === result.seatId);
+    if (seat) {
+      socket.emit('auction2:state', {
+        matchId: result.saved.matchId, state: toPublicAuction2MatchState(result.saved), stateVersion: result.saved.version,
+        serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(result.saved, seat),
+      });
+    }
   } catch (error) {
     emitError(socket, error);
   }
@@ -732,6 +742,16 @@ export async function handleAuction2Out(
   }
 }
 
+/** A manager's own choices, sent to him alone: the shared state keeps them from the table until they are revealed. */
+export function ownChoices(state: Auction2MatchState, seat: AuctionPlayer): NonNullable<Auction2StatePayload['own']> {
+  const choices = state.transferWindow?.choices;
+  return {
+    formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null,
+    tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null,
+    ...(choices && seat.seatId in choices ? { transfer: choices[seat.seatId] } : {}),
+  };
+}
+
 /** Seat the socket in its match room and send it the current state. False when there is nothing to rejoin. */
 export async function syncAuction2Socket(
   io: QuizballServer,
@@ -756,7 +776,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null },
+    own: ownChoices(state, seat),
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {

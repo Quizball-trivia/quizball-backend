@@ -46,6 +46,7 @@ import {
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
 import { playTournament, rankTournament, titleChances } from './auction2.tournament.js';
+import { openTransferWindow } from './auction2.transfers.js';
 import type {
   Auction2CardPool,
   Auction2LotPosition,
@@ -809,7 +810,8 @@ function startTournament(
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
   const seats = fieldLineups(state.seats);
-  return touch({
+  // The January window is set up with the league and only then: a match already past its start never grows one.
+  return touch(openTransferWindow({
     ...state,
     seats,
     phase: 'tournament',
@@ -817,7 +819,7 @@ function startTournament(
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
     tournament: { ...playTournament(seats, state.matchId), titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`) },
     tournamentStartedAt: context.nowIso(),
-  }, context);
+  }), context);
 }
 
 /** Fewest players first, then most money, then seat order. */

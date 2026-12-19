@@ -495,14 +495,22 @@ export function playTournament(
   };
 }
 
-/** How many whole tournaments the title chances are drawn from. */
+/** How many whole tournaments the title chances are drawn from, at a table of four. */
 export const AUCTION2_TITLE_CHANCE_RUNS = 400;
+/** The most matches all those tournaments may play together: they run inside the match lock, so a big friendly table gets fewer runs. */
+export const AUCTION2_TITLE_CHANCE_MATCH_BUDGET = 5_200;
+
+/** Runs for a table of this many squads: as many as the match budget allows, never more than for four, never under 40. */
+export function titleChanceRuns(seatCount: number): number {
+  const league = seatCount <= AUCTION2_DOUBLE_LEAGUE_MAX_SEATS ? seatCount * (seatCount - 1) : (seatCount * (seatCount - 1)) / 2;
+  return Math.max(40, Math.min(AUCTION2_TITLE_CHANCE_RUNS, Math.floor(AUCTION2_TITLE_CHANCE_MATCH_BUDGET / (league + 1))));
+}
 
 /**
  * Each seat's chance to win the title, in whole percent (they add up to 100): the same league and final played
  * `runs` times on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
  */
-export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = AUCTION2_TITLE_CHANCE_RUNS): Record<string, number> {
+export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = titleChanceRuns(seats.length)): Record<string, number> {
   const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
   for (let run = 0; run < runs; run++) {
     const played = playTournament(seats, `${seed}|chances|${run}`, [], `${seed}|chances|${run}`, { computeOdds: false, computeStory: false });

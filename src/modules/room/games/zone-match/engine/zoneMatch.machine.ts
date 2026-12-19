@@ -199,6 +199,11 @@ export interface DraftState {
   bans: PerSide<string[]>;
   /** The hands the deal made, in deal order: null until the deal. */
   hands: PerSide<string[]> | null;
+  /**
+   * The side the first card of the deal goes to (then turn about). It is turned round with the rest for the other
+   * seat, so both screens play the same deal: the same card leaves the deck for the same player at the same moment.
+   */
+  dealFirst?: DuelSide;
   stats: PerSide<Record<string, DraftStat>>;
 }
 /** The penalty shootout's steps: the countdown, the question, the bar battle of the points, the kick, the result. */
@@ -630,6 +635,22 @@ export function draftBest(d: DraftState, side: DuelSide, ids: readonly string[])
   return draftRanked(d, side, ids)[0] ?? null;
 }
 
+/**
+ * The deal as the screens play it: the dealt categories in the order they leave the deck, each with the side it goes
+ * to — the first to `dealFirst`, then turn about. Empty before the deal.
+ */
+export function draftDealOrder(d: DraftState): Array<{ id: string; side: DuelSide }> {
+  if (!d.hands) return [];
+  const first: DuelSide = d.dealFirst ?? 'player';
+  const second = otherZoneSide(first);
+  const out: Array<{ id: string; side: DuelSide }> = [];
+  for (let i = 0; i < Math.max(d.hands[first].length, d.hands[second].length); i += 1) {
+    if (d.hands[first][i] !== undefined) out.push({ id: d.hands[first][i], side: first });
+    if (d.hands[second][i] !== undefined) out.push({ id: d.hands[second][i], side: second });
+  }
+  return out;
+}
+
 const draftClock = (now: number) => now + DRAFT_LEAD_MS + DRAFT_BAN_MS;
 
 /** Bans are taken once the clock runs (not in its lead-in: that is a late double tap). */
@@ -656,7 +677,7 @@ function draftDeal(s: MatchState, d: DraftState, now: number): MatchState {
   const hands = dealt
     ? { player: dealt.player.map((c) => c.id), opponent: dealt.opponent.map((c) => c.id) }
     : { player: left.slice(0, CATEGORY_COUNT), opponent: left.slice(CATEGORY_COUNT, 2 * CATEGORY_COUNT) };
-  return schedule(s, { draft: { ...d, step: 'deal', hands } }, now + DRAFT_DEAL_MS);
+  return schedule(s, { draft: { ...d, step: 'deal', hands, dealFirst: 'player' } }, now + DRAFT_DEAL_MS);
 }
 
 /** The dealt hands as categories; hands that can't be read (a malformed pool) are dealt at random. */

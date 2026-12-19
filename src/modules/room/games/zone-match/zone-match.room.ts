@@ -259,16 +259,29 @@ export const zoneMatchItemsEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, 
 };
 
 /**
- * Matches started under the turn-by-turn draft (4: coins, 5: items) finish as they began: the same charging or
- * consuming as their successors (6 and 7), on the same engine (which deals a draft still open at random).
+ * A match dealt for the turn-by-turn draft whose ready gate closes on this build starts without a draft: its players'
+ * tabs declare only `zone_match@4` / `@5` and cannot draw the bans and the deal, so their categories are dealt at
+ * random (the screen every such tab has).
+ */
+const startWithoutDraft = (seats: number, content: ZoneMatchContent, nowMs: number): ZoneMatchState => {
+  const { draft: _draft, ...dealt } = content;
+  return startMatch(seats, dealt, nowMs);
+};
+
+/**
+ * Matches of the turn-by-turn draft (4: coins, 5: items) finish as they began: the same charging or consuming as
+ * their successors (6 and 7), on the same engine — which deals a draft still open at random — and one that has not
+ * started yet starts with a random deal (startWithoutDraft).
  */
 export const zoneMatchPickDraftV4Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   ...zoneMatchRoomEngine,
   version: ZONE_MATCH_PICK_DRAFT_VERSION,
+  start: startWithoutDraft,
 };
 export const zoneMatchPickItemsV5Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   ...zoneMatchItemsEngine,
   version: ZONE_MATCH_PICK_ITEMS_VERSION,
+  start: startWithoutDraft,
 };
 
 /**

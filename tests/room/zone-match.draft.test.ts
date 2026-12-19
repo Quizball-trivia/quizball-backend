@@ -293,6 +293,18 @@ describe('zone match draft: the rules', () => {
     expect(res.state).toBe(s);
   });
 
+  it('starts a match dealt for the turn-by-turn draft (version 4) without a draft: its tabs cannot draw the bans and the deal', async () => {
+    const pack = await deal();
+    expect(pack.draft).toBeDefined();
+    let s = zoneMatchPickDraftV4Engine.start(2, pack, 0);
+    expect(s.match.draft ?? null).toBeNull();
+    s = zoneMatchPickDraftV4Engine.tick(s, pack, s.deadline);
+    expect(s.match.stage).toBe('categories');
+    expect(s.match.categories.player).toHaveLength(CATEGORY_COUNT);
+    // The same pack under the current version drafts.
+    expect(zoneMatchRoomEngine.start(2, pack, 0).match.draft).toMatchObject({ step: 'ban' });
+  });
+
   it('finishes a match stored mid-way through the turn-by-turn draft: a random deal that keeps its bans out', async () => {
     const pack = await deal();
     const pool = pack.draft!.pool;

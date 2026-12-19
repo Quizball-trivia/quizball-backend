@@ -20,7 +20,7 @@ import { DRAFT_MIN_ANSWERED, draftBans, type MatchState, type Mcq } from './zone
 import type { ZoneSide as DuelSide } from './zoneMatch.rules.js';
 
 /** Fields whose value is a side. */
-const SIDE_FIELDS = new Set(['side', 'attacker', 'scorer', 'kickoff', 'winner', 'opener', 'shooter']);
+const SIDE_FIELDS = new Set(['side', 'attacker', 'scorer', 'kickoff', 'winner', 'opener', 'shooter', 'dealFirst']);
 const swap = (side: DuelSide): DuelSide => (side === 'player' ? 'opponent' : 'player');
 
 /** The state with the sides turned round: every per-side record swapped, every side-valued field flipped. */

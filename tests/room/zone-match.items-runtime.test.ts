@@ -6,7 +6,7 @@ vi.mock('../../src/realtime/locks.js', () => ({ acquireLock: vi.fn(), extendLock
 
 const { applyCommand, startMatch, tick, viewOf, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 const { zoneBotInternals, BOT_ATTACK_PENALTY, attacksOn } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
-const { zoneMatchItemsV5Engine, zoneMatchRoomEngine } = await import('../../src/modules/room/games/zone-match/zone-match.room.js');
+const { zoneMatchItemsEngine, zoneMatchRoomEngine } = await import('../../src/modules/room/games/zone-match/zone-match.room.js');
 const { consumeSeatItem } = await import('../../src/modules/room/room.item-spends.js');
 type State = ReturnType<typeof startMatch>;
 type Content = ReturnType<typeof zoneMatchPackSchema.parse>;
@@ -86,7 +86,7 @@ describe('bots feel the attacks', () => {
 
 describe('the runtime uses items, never bots’', () => {
   const seat = (isAi: boolean) => ({ user_id: 'u1', seat: 0, is_ai: isAi });
-  async function used(isAi: boolean, owns: boolean, engine = zoneMatchItemsV5Engine) {
+  async function used(isAi: boolean, owns: boolean, engine = zoneMatchItemsEngine) {
     const { s, now } = nextQuestion(startMatch(2, content, 0), 0);
     const command = { type: 'live' as const, duel: s.match.duelNo, key: s.match.mcq!.key, card: 'crowd-noise' as const };
     const after = applyCommand(s, content, 0, command, now + 10).state;

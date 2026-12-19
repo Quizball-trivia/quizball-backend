@@ -8,7 +8,7 @@
  *  - the number question's value and the other side's guess until its result;
  *  - the other side's blind card until the cards are revealed, and a bluff's truth while it is still a bluff;
  *  - the other side's loadout beyond what they have shown, when loadouts are hidden;
- *  - the other side's draft ban until both bans are in, and their record where it is too thin to show;
+ *  - the other side's draft bans until the bans are shown (only how many), and their record where it is too thin to show;
  *  - who kicks off, until the coin toss;
  *  - the other side's Ask the Fans poll and Shuffle Press order (Season 3): theirs alone — a seat with a Shuffle
  *    Press on it gets the options, and every option index, in the order it sees them;
@@ -16,11 +16,11 @@
  */
 
 import { BLUFF_CARDS, type CardId } from './zoneMatch.cards.js';
-import { DRAFT_MIN_ANSWERED, type MatchState, type Mcq } from './zoneMatch.machine.js';
+import { DRAFT_MIN_ANSWERED, draftBans, type MatchState, type Mcq } from './zoneMatch.machine.js';
 import type { ZoneSide as DuelSide } from './zoneMatch.rules.js';
 
 /** Fields whose value is a side. */
-const SIDE_FIELDS = new Set(['side', 'attacker', 'scorer', 'kickoff', 'winner', 'opener', 'shooter', 'firstPick']);
+const SIDE_FIELDS = new Set(['side', 'attacker', 'scorer', 'kickoff', 'winner', 'opener', 'shooter', 'dealFirst']);
 const swap = (side: DuelSide): DuelSide => (side === 'player' ? 'opponent' : 'player');
 
 /** The state with the sides turned round: every per-side record swapped, every side-valued field flipped. */
@@ -51,7 +51,7 @@ const KICKOFF_SHOWN: ReadonlySet<MatchState['stage']> = new Set(['lineup', 'play
 
 /** A hidden right answer: no option index. */
 export const HIDDEN_ANSWER = -1;
-/** The other side's ban while bans are still going in: that they have banned, never what. */
+/** One of the other side's bans while bans are still going in: that they have banned (and how many), never what. */
 export const HIDDEN_BAN = '#hidden';
 
 export interface SeatView {
@@ -141,7 +141,7 @@ export function seatView(full: MatchState, seat: DuelSide, hiddenLoadouts = fals
   if (s.battleStep === 'cards' || s.battleStep === 'reveal') s.dummyShownAs = { ...s.dummyShownAs, opponent: null };
   if (s.draft) {
     const draft = s.draft;
-    if (draft.step === 'ban' && draft.bans.opponent !== null) s.draft = { ...draft, bans: { ...draft.bans, opponent: HIDDEN_BAN } };
+    if (draft.step === 'ban') s.draft = { ...draft, bans: { player: draftBans(draft, 'player'), opponent: draftBans(draft, 'opponent').map(() => HIDDEN_BAN) } };
     // Their record only where the card shows it (enough answers), never the counts behind a "—".
     const theirs = Object.fromEntries(Object.entries(draft.stats.opponent).filter(([, stat]) => stat[0] >= DRAFT_MIN_ANSWERED));
     s.draft = { ...s.draft, stats: { ...draft.stats, opponent: theirs } };

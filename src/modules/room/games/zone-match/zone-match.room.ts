@@ -26,16 +26,24 @@ export const ZONE_MCQS_WANTED = { easy: 150, medium: 150, hard: 150 };
 /** The engine version with paid helplines (the server charges them); 1 is the free beta before them. */
 export const ZONE_MATCH_PAID_VERSION = 2;
 /**
- * The players draft their categories in the match (packs carry `draft`); paid helplines as in 2. (3 was a pre-search
- * category pick that never left development: its tabs declare `zone_match@3` and have no draft screen.)
+ * The turn-by-turn category draft (one ban each, then picks in snake order) and its Season 3 items twin. Nothing is
+ * dealt at these versions any more: they only finish the matches that began under them (a draft still open is dealt
+ * at random). (3 was a pre-search category pick that never left development.)
  */
-export const ZONE_MATCH_DRAFT_VERSION = 4;
+export const ZONE_MATCH_PICK_DRAFT_VERSION = 4;
+export const ZONE_MATCH_PICK_ITEMS_VERSION = 5;
+/**
+ * The ban-only draft (packs carry `draft`): each player bans two of the pool's fourteen categories, and what is left
+ * is shuffled and dealt, five each; paid helplines as in 2. A tab from before it has no screen for it (it declares at
+ * most `zone_match@5`), so it gets a match dealt at random (2).
+ */
+export const ZONE_MATCH_DRAFT_VERSION = 6;
 /**
  * Season 3 items (packs carry `loadouts`): each seat plays the helplines it picked and owns, used up from its inventory
- * (no coins), with its celebration and tifo shown to both; otherwise as 4 (the draft when the pool allows). Dealt only
- * with SEASON3_ITEMS_ENABLED and when every human seat's screen declares `zone_match@5`.
+ * (no coins), with its celebration and tifo shown to both; otherwise as 6 (the draft when the pool allows). Dealt only
+ * with SEASON3_ITEMS_ENABLED and when every human seat's screen declares `zone_match@7`.
  */
-export const ZONE_MATCH_ITEMS_VERSION = 5;
+export const ZONE_MATCH_ITEMS_VERSION = 7;
 /**
  * The targeted draw for every draft category: per category and difficulty. A draftable category has 30+ questions,
  * so whatever its difficulty mix it brings at least 20 here, unseen ones first.
@@ -149,7 +157,7 @@ async function dealRandom(pick: RoomPoolPick): Promise<Pick<ZoneMatchContent, 'c
 const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   game: 'zone_match',
   version: ZONE_MATCH_DRAFT_VERSION,
-  // Items (5) when the pack carries loadouts; else the draft (4); a pool too small to draft deals at random (2).
+  // Items (7) when the pack carries loadouts; else the draft (6); a pool too small to draft deals at random (2).
   versionForContent: (content) => (content.loadouts ? ZONE_MATCH_ITEMS_VERSION : content.draft ? ZONE_MATCH_DRAFT_VERSION : ZONE_MATCH_PAID_VERSION),
   commandSchema: zoneMatchCommandSchema,
 
@@ -168,7 +176,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
    * content never touches the public questions tables — those can be enumerated through the questions API, answers
    * included. A pool with too few draftable categories, or a seat whose screen can't draw the draft (ctx.maxVersion),
    * deals twelve at random, as before the draft (version 2). Null when the pool can't fill a match. With Season 3
-   * items (ctx.maxVersion 5, the server switch on) the pack also carries each seat's loadout (version 5).
+   * items (ctx.maxVersion 7, the server switch on) the pack also carries each seat's loadout (version 7).
    */
   async deal(pick, _options, _seats, ctx) {
     // The draft only where every human seat's screen can draw it (an older or Season-3-off tab gets today's deal).
@@ -217,7 +225,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   seatCards: (matchId, seats, waitMs) => seatCards(matchId, seats, waitMs),
 };
 
-/** Version 4 (the draft) — and the coins: every seat holds HELPLINES, each use charged (HELPLINE_COINS). */
+/** Version 6 (the ban-only draft) — and the coins: every seat holds HELPLINES, each use charged (HELPLINE_COINS). */
 export const zoneMatchRoomEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   ...zoneMatchBase,
   version: ZONE_MATCH_DRAFT_VERSION,
@@ -236,18 +244,44 @@ export const zoneMatchPaidV2Engine: RoomEngine<ZoneMatchContent, ZoneMatchState,
 };
 
 /**
- * Version 5 (Season 3 items): no coins — each seat's picked helplines are used up from its inventory (consume), and a
+ * Version 7 (Season 3 items): no coins — each seat's picked helplines are used up from its inventory (consume), and a
  * Shuffle Press left waiting at the end is given back (unspent). It is also the dealer for new matches: the pack decides
- * the version (versionForContent), so with the switch off it still deals 4 or 2, run by those versions' engines.
- * Existing version-5 matches stay playable whatever the switch says.
+ * the version (versionForContent), so with the switch off it still deals 6 or 2, run by those versions' engines.
+ * Existing items matches stay playable whatever the switch says.
  */
-export const zoneMatchItemsV5Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+export const zoneMatchItemsEngine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
   ...zoneMatchBase,
   version: ZONE_MATCH_ITEMS_VERSION,
   charge: undefined,
   consume: (before, after, seat, command) => consumeOf(before, after, seat, command),
   unspent: (state) => unspentItems(state),
   view: (state, content, seat, locale) => ({ ...viewOf(state, content, seat, locale), helplinesPaid: false, items: true, chosenCategories: Boolean(content.draft) }),
+};
+
+/**
+ * A match dealt for the turn-by-turn draft whose ready gate closes on this build starts without a draft: its players'
+ * tabs declare only `zone_match@4` / `@5` and cannot draw the bans and the deal, so their categories are dealt at
+ * random (the screen every such tab has).
+ */
+const startWithoutDraft = (seats: number, content: ZoneMatchContent, nowMs: number): ZoneMatchState => {
+  const { draft: _draft, ...dealt } = content;
+  return startMatch(seats, dealt, nowMs);
+};
+
+/**
+ * Matches of the turn-by-turn draft (4: coins, 5: items) finish as they began: the same charging or consuming as
+ * their successors (6 and 7), on the same engine — which deals a draft still open at random — and one that has not
+ * started yet starts with a random deal (startWithoutDraft).
+ */
+export const zoneMatchPickDraftV4Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchRoomEngine,
+  version: ZONE_MATCH_PICK_DRAFT_VERSION,
+  start: startWithoutDraft,
+};
+export const zoneMatchPickItemsV5Engine: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchCommand, null> = {
+  ...zoneMatchItemsEngine,
+  version: ZONE_MATCH_PICK_ITEMS_VERSION,
+  start: startWithoutDraft,
 };
 
 /**

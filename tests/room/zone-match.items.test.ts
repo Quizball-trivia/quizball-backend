@@ -4,7 +4,7 @@ import {
   type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import {
-  zoneMatchFreeV1Engine, zoneMatchItemsV5Engine, zoneMatchPaidV2Engine, zoneMatchRoomEngine,
+  zoneMatchFreeV1Engine, zoneMatchItemsEngine, zoneMatchPaidV2Engine, zoneMatchPickDraftV4Engine, zoneMatchPickItemsV5Engine, zoneMatchRoomEngine,
 } from '../../src/modules/room/games/zone-match/zone-match.room.js';
 import { currentRoomEngine, roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { FREEZE_MS, HELPLINES, NOISE_MS, type CardId } from '../../src/modules/room/games/zone-match/engine/zoneMatch.cards.js';
@@ -46,33 +46,40 @@ const live = (s: ZoneMatchState, card: CardId): ZoneMatchCommand =>
 const pack = (content: ZoneMatchContent, s: ZoneMatchState) => content.mcqs.find((q) => q.id === s.match.mcq!.question.id)!;
 
 describe('engine versions are pinned', () => {
-  it('v1 free, v2/v4 coin-priced, v5 inventory-backed (no coins)', () => {
+  it('v1 free, v2/v4/v6 coin-priced, v5/v7 inventory-backed (no coins)', () => {
     expect(roomEngineFor('zone_match', 1)).toBe(zoneMatchFreeV1Engine);
     expect(roomEngineFor('zone_match', 2)).toBe(zoneMatchPaidV2Engine);
-    expect(roomEngineFor('zone_match', 4)).toBe(zoneMatchRoomEngine);
-    expect(roomEngineFor('zone_match', 5)).toBe(zoneMatchItemsV5Engine);
+    expect(roomEngineFor('zone_match', 4)).toBe(zoneMatchPickDraftV4Engine);
+    expect(roomEngineFor('zone_match', 5)).toBe(zoneMatchPickItemsV5Engine);
+    expect(roomEngineFor('zone_match', 6)).toBe(zoneMatchRoomEngine);
+    expect(roomEngineFor('zone_match', 7)).toBe(zoneMatchItemsEngine);
     expect([zoneMatchFreeV1Engine.charge, zoneMatchFreeV1Engine.consume]).toEqual([undefined, undefined]);
-    for (const e of [zoneMatchPaidV2Engine, zoneMatchRoomEngine]) {
+    for (const e of [zoneMatchPaidV2Engine, zoneMatchPickDraftV4Engine, zoneMatchRoomEngine]) {
       expect(e.charge).toBeTypeOf('function');
       expect(e.consume).toBeUndefined();
     }
-    expect(zoneMatchItemsV5Engine.charge).toBeUndefined();
-    expect(zoneMatchItemsV5Engine.consume).toBeTypeOf('function');
+    for (const e of [zoneMatchPickItemsV5Engine, zoneMatchItemsEngine]) {
+      expect(e.charge).toBeUndefined();
+      expect(e.consume).toBeTypeOf('function');
+      expect(e.unspent).toBeTypeOf('function');
+    }
+    // A match keeps the version it began with: the engines of the old versions report those versions.
+    expect([zoneMatchPickDraftV4Engine.version, zoneMatchPickItemsV5Engine.version, zoneMatchRoomEngine.version, zoneMatchItemsEngine.version]).toEqual([4, 5, 6, 7]);
   });
 
-  it('the pack decides the version: loadouts 5, a draft 4, else 2', () => {
+  it('the pack decides the version: loadouts 7, a draft 6, else 2', () => {
     const dealer = currentRoomEngine('zone_match');
-    expect(dealer.versionForContent!(items([], []))).toBe(5);
+    expect(dealer.versionForContent!(items([], []))).toBe(7);
     expect(dealer.versionForContent!(legacy)).toBe(2);
   });
 
-  it('a v4 pack still deals every seat the three paid helplines; v5 never charges coins for them', () => {
+  it('a coin-priced pack still deals every seat the three paid helplines; an items match never charges coins for them', () => {
     const s = zoneMatchRoomEngine.start(2, legacy, 0);
     expect(s.match.deck.player).toEqual([...HELPLINES]);
     expect(s.match.items).toBeUndefined();
     const { s: q, now } = toQuestion(items(['fifty'], []));
     const after = applyCommand(q, items(['fifty'], []), 0, live(q, 'fifty-fifty'), now + 100).state;
-    expect(zoneMatchItemsV5Engine.charge).toBeUndefined();
+    expect(zoneMatchItemsEngine.charge).toBeUndefined();
     expect(consumeOf(q, after, 0, live(q, 'fifty-fifty'))).toEqual({ itemId: 'fifty' });
   });
 

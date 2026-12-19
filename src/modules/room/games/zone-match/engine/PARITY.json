@@ -1,11 +1,11 @@
 {
   "src/features/numeric-question/numericDuel.ts": "21064f2cbb2463a3f8178b3db73d07dc13f9a6122b29b1d5433ff713ca1aeaff",
   "src/features/zone-match/zoneMatch.cards.ts": "bfb6e9d769aef2c56a69fa538449fa60c8f89caad16d60a631ca28ec979799d8",
-  "src/features/zone-match/zoneMatch.machine.ts": "7154197a1ac6b67e8a4349a6d2404f68b3b31e4bebda81e0a88bb0e191a1a4e7",
+  "src/features/zone-match/zoneMatch.machine.ts": "7ae625c4b47ba1123ca8ea6e178441af41b11cf4e4ca4f1688ce87bbab333e4d",
   "src/features/zone-match/zoneMatch.playtest.ts": "32de61dc112c7c7c9a348f20b3bdc51d1ee1c3158ff19678052617306d098a0f",
   "src/features/zone-match/zoneMatch.random.ts": "75f349f8c15f09f7a420595dc3140f089f406c245a967d4e85c26259d39258aa",
   "src/features/zone-match/zoneMatch.reveal.ts": "0059f66f0800322a4cdeb151e7286bdaba78df531c5bea2f74a116a2a9fe10b7",
   "src/features/zone-match/zoneMatch.rules.ts": "802350e97de0861ef4989a253dbd1af5fb7b14de107060bfd7285f3900476daa",
   "src/features/zone-match/zoneMatch.shootout.ts": "972d6947afee11b97dd11d69b98a38f70c6f634adb58b7a60f1baf9b3cc7e9b2",
-  "src/features/zone-match/zoneMatch.view.ts": "cfbdb2aa6c92695850f1d46149d1f738eac9e47cb7cef74fb6ac15e4908fa7dc"
+  "src/features/zone-match/zoneMatch.view.ts": "eb747f2c586f188be05aec1185f46d0bc05900c8ae5d2ce66aa8473906ed56d7"
 }

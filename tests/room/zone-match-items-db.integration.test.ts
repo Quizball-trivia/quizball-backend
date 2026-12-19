@@ -6,7 +6,7 @@ import '../setup.js';
 /**
  * Opt-in, real PostgreSQL with the full schema and the Quiz Match catalogue (Quiz Match items active), e.g.
  *   ZONE_ITEMS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_items
- * Seeds INVENTED zone-match questions into that isolated database's room_pool and plays version-5 matches: a helpline
+ * Seeds INVENTED zone-match questions into that isolated database's room_pool and plays items (version-7) matches: a helpline
  * used from the inventory with its spend recorded, refused when not owned, given back once when the match is
  * cancelled, kept when it completes — except a Shuffle Press that never landed.
  */
@@ -24,7 +24,7 @@ type ZoneState = { phase: string; deadline: number; match: { stage: string; batt
 const CMD = { noise: randomUUID(), fans: randomUUID(), shuffle: randomUUID(), n: randomUUID(), b: randomUUID() };
 const L = (en: string) => ({ en, es: en, ka: en, tr: en });
 
-describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
+describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
   beforeAll(async () => {
     db.sql = postgres(url!, { max: 6, onnotice: () => undefined });
     config.SEASON3_ITEMS_ENABLED = true;
@@ -82,7 +82,7 @@ describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
     }
     throw new Error('no question');
   }
-  const GAMES = ['zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5'];
+  const GAMES = ['zone_match', 'zone_match@2', 'zone_match@6', 'zone_match@7'];
 
   async function start(picks: string[], gifts: Record<string, number> = {}) {
     const [a, b] = [await user(), await user()];
@@ -92,7 +92,7 @@ describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
       VALUES ('ranked', ${a}, 'waiting', NULL, 'room_game', 'zone_match') RETURNING id`;
     for (const id of [a, b]) await db.sql`INSERT INTO lobby_members (lobby_id, user_id, is_ready) VALUES (${lobby.id}, ${id}, true)`;
     const created = await roomService.createFromLobby({
-      lobbyId: lobby.id, game: 'zone_match', players: [{ userId: a, isGuest: false }, { userId: b, isGuest: false }], origin: 'queue', maxVersion: 5, helplines: { [a]: picks },
+      lobbyId: lobby.id, game: 'zone_match', players: [{ userId: a, isGuest: false }, { userId: b, isGuest: false }], origin: 'queue', maxVersion: 7, helplines: { [a]: picks },
     });
     mine.push(created.matchId);
     for (const id of [a, b]) await roomService.ready(created.matchId, id, 'en', GAMES);
@@ -100,7 +100,7 @@ describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
   }
   const live = (s: ZoneState, card: string) => ({ type: 'live', duel: s.match.duelNo, key: s.match.mcq!.key, card });
 
-  it('deals version 5 with the owned picks only (an unowned pick is dropped at creation)', async () => {
+  it('deals version 7 with the owned picks only (an unowned pick is dropped at creation)', async () => {
     const probe = await user();
     await give(probe, 'noise', 1);
     const [lobby] = await db.sql<Array<{ id: string }>>`
@@ -108,9 +108,9 @@ describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
     const other = await user();
     for (const id of [probe, other]) await db.sql`INSERT INTO lobby_members (lobby_id, user_id, is_ready) VALUES (${lobby.id}, ${id}, true)`;
     const created = await roomService.createFromLobby({
-      lobbyId: lobby.id, game: 'zone_match', players: [{ userId: probe, isGuest: false }, { userId: other, isGuest: false }], maxVersion: 5, helplines: { [probe]: ['noise', 'fans'] },
+      lobbyId: lobby.id, game: 'zone_match', players: [{ userId: probe, isGuest: false }, { userId: other, isGuest: false }], maxVersion: 7, helplines: { [probe]: ['noise', 'fans'] },
     });
-    expect(created.engineVersion).toBe(5);
+    expect(created.engineVersion).toBe(7);
     const [content] = await db.sql<Array<{ content: { loadouts: Array<{ helplines: string[] }> } }>>`SELECT content FROM room_match_content WHERE match_id = ${created.matchId}`;
     expect(content.content.loadouts.map((l) => l.helplines)).toEqual([['noise'], []]);
     await roomService.cancelStale(created.matchId);
@@ -118,7 +118,7 @@ describe.skipIf(!url)('Quiz Match v5 items on real Postgres', () => {
 
   it('uses a helpline from the inventory with its spend recorded; a replay never takes a second; cancel gives it back once', async () => {
     const r = await start(['noise', 'fans'], { noise: 1, fans: 2 });
-    expect((await row(r.matchId)).engine_version).toBe(5);
+    expect((await row(r.matchId)).engine_version).toBe(7);
     const s = await toQuestion(r.matchId);
     const first = await roomService.command(r.matchId, r.a, CMD.noise, live(s, 'crowd-noise'));
     expect(first.result).toEqual({ ok: true });

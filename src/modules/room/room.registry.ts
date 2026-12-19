@@ -26,7 +26,8 @@ import { careerPathRoomEngine } from './games/career-path/career-path.room.js';
 import { CAREER_PATH_ONLINE_VERSION, careerPathOnlineEngine } from './games/career-path/career-path.bot.js';
 import { SHARED_PLAYER_ONLINE_VERSION, sharedPlayerOnlineEngine } from './games/shared-player/shared-player.bot.js';
 import {
-  ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION, zoneMatchFreeV1Engine, zoneMatchItemsV5Engine, zoneMatchPaidV2Engine, zoneMatchRoomEngine,
+  ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, ZONE_MATCH_PICK_ITEMS_VERSION,
+  zoneMatchFreeV1Engine, zoneMatchItemsEngine, zoneMatchPaidV2Engine, zoneMatchPickDraftV4Engine, zoneMatchPickItemsV5Engine, zoneMatchRoomEngine,
 } from './games/zone-match/zone-match.room.js';
 import { trebleRoomEngine } from './games/football-treble/football-treble.room.js';
 import { TREBLE_ONLINE_VERSION, trebleOnlineEngine } from './games/football-treble/football-treble.bot.js';
@@ -44,8 +45,8 @@ const CURRENT: Record<RoomGameId, AnyRoomEngine> = {
   dato_falso: datoFalsoRoomEngine as unknown as AnyRoomEngine,
   conexiones: conexionesRoomEngine as unknown as AnyRoomEngine,
   darts501: darts501RoomEngine as unknown as AnyRoomEngine,
-  // The dealer: its pack decides the version (5 with Season 3 items, else 4 or 2), run below by that version's engine.
-  zone_match: zoneMatchItemsV5Engine as unknown as AnyRoomEngine,
+  // The dealer: its pack decides the version (7 with Season 3 items, else 6 or 2), run below by that version's engine.
+  zone_match: zoneMatchItemsEngine as unknown as AnyRoomEngine,
   draft: draftRoomEngine as unknown as AnyRoomEngine,
   countdown: countdownRoomEngine as unknown as AnyRoomEngine,
   career_path: careerPathRoomEngine as unknown as AnyRoomEngine,
@@ -71,14 +72,17 @@ const ENGINES: Record<RoomGameId, Record<number, AnyRoomEngine>> = {
   conexiones: { [conexionesRoomEngine.version]: conexionesRoomEngine as unknown as AnyRoomEngine, [CONEXIONES_ONLINE_VERSION]: conexionesOnlineEngine as unknown as AnyRoomEngine },
   darts501: { [darts501RoomEngine.version]: darts501RoomEngine as unknown as AnyRoomEngine, [DARTS501_ONLINE_VERSION]: darts501OnlineEngine as unknown as AnyRoomEngine },
   // Version 2: paid helplines; a version-1 match (free, started before them) finishes free.
-  // Version 4: the category draft (packs carry `draft`); a pool too small to draft still deals version 2.
-  // Version 5: Season 3 items (packs carry `loadouts`): helplines used up from the inventory, never charged in coins.
-  // Pinned per version: v1 free, v2/v4 coin-priced (charge), v5 inventory-backed (consume).
+  // Versions 4 and 5: the turn-by-turn category draft and its items twin — only matches that began under them.
+  // Version 6: the ban-only draft (packs carry `draft`); a pool too small to draft still deals version 2.
+  // Version 7: Season 3 items (packs carry `loadouts`): helplines used up from the inventory, never charged in coins.
+  // Pinned per version: v1 free, v2/v4/v6 coin-priced (charge), v5/v7 inventory-backed (consume).
   zone_match: {
     1: zoneMatchFreeV1Engine as unknown as AnyRoomEngine,
     [ZONE_MATCH_PAID_VERSION]: zoneMatchPaidV2Engine as unknown as AnyRoomEngine,
+    [ZONE_MATCH_PICK_DRAFT_VERSION]: zoneMatchPickDraftV4Engine as unknown as AnyRoomEngine,
+    [ZONE_MATCH_PICK_ITEMS_VERSION]: zoneMatchPickItemsV5Engine as unknown as AnyRoomEngine,
     [ZONE_MATCH_DRAFT_VERSION]: zoneMatchRoomEngine as unknown as AnyRoomEngine,
-    [ZONE_MATCH_ITEMS_VERSION]: zoneMatchItemsV5Engine as unknown as AnyRoomEngine,
+    [ZONE_MATCH_ITEMS_VERSION]: zoneMatchItemsEngine as unknown as AnyRoomEngine,
   },
   draft: { [draftRoomEngine.version]: draftRoomEngine as unknown as AnyRoomEngine, [DRAFT_ONLINE_VERSION]: draftOnlineEngine as unknown as AnyRoomEngine },
   countdown: { [countdownRoomEngine.version]: countdownRoomEngine as unknown as AnyRoomEngine, [COUNTDOWN_ONLINE_VERSION]: countdownOnlineEngine as unknown as AnyRoomEngine },
@@ -105,9 +109,9 @@ const KNOWN_TO_EVERY_CLIENT: ReadonlySet<string> = new Set<RoomGameId>(['aproxim
 const NEEDS_CLIENT_VERSION: Partial<Record<RoomGameId, ReadonlySet<number>>> = {
   codenames: new Set([CODENAMES_WORDS_VERSION, CODENAMES_TIMER_VERSION]),
   // A tab from before helplines would show the playstyle picker and no prices.
-  // A tab from before the draft has no draft screen.
+  // A tab from before the draft has no draft screen; one from before the ban-only draft (6, 7) cannot draw its bans and deal.
   // A tab from before Season 3 items has no owned helplines, picks or Fans / Freeze / Noise / Shuffle screens.
-  zone_match: new Set([ZONE_MATCH_PAID_VERSION, ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION]),
+  zone_match: new Set([ZONE_MATCH_PAID_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, ZONE_MATCH_PICK_ITEMS_VERSION, ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION]),
 };
 
 /** What a client must list besides the game to draw this version of it; null when the game alone is enough. */

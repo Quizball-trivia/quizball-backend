@@ -3,7 +3,7 @@ import type { RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../r
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, HELPLINE_COINS, HELPLINES, ITEM_HELPLINE_CARD, ITEM_HELPLINE_IDS, itemHelplineOf, type CardId, type ItemHelplineId } from './engine/zoneMatch.cards.js';
 import {
-  CATEGORY_COUNT, DRAFT_LEAD_MS, DRAFT_TURN_MS, IDLE, MCQ_MS, NUMERIC_MS, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
+  CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
@@ -72,13 +72,18 @@ export const zoneMcqPoolItemSchema = z.object({
 }).strict();
 export type ZoneMcqPoolItem = z.infer<typeof zoneMcqPoolItemSchema>;
 
-/** Categories the draft is played from: two bans and CATEGORY_COUNT picks each must fit (ZONE_DRAFT_POOL is dealt). */
-export const ZONE_DRAFT_MIN = 2 * CATEGORY_COUNT + 2;
-export const ZONE_DRAFT_POOL = 14;
+/**
+ * Categories the draft is played from: every ban made (DRAFT_BANS each) and still CATEGORY_COUNT left to deal each
+ * side. ZONE_DRAFT_POOL is dealt, and a pool cannot be smaller: fewer draftable categories and the match deals at random.
+ */
+export const ZONE_DRAFT_POOL = 2 * CATEGORY_COUNT + 2 * DRAFT_BANS;
+export const ZONE_DRAFT_MIN = ZONE_DRAFT_POOL;
+/** The smallest pool a stored pack can carry: matches dealt for the old turn-by-turn draft had as few as twelve. */
+const ZONE_DRAFT_STORED_MIN = 12;
 const statSchema = z.tuple([z.number().int().min(0), z.number().int().min(0)]).refine(([answered, correct]) => correct <= answered, 'more right than answered');
 const seatStatsSchema = z.record(z.string().min(1).max(64), statSchema);
 const draftSchema = z.object({
-  pool: z.array(z.string().min(1).max(64)).min(ZONE_DRAFT_MIN).max(ZONE_DRAFT_POOL).refine((ids) => new Set(ids).size === ids.length, 'pool categories must differ'),
+  pool: z.array(z.string().min(1).max(64)).min(ZONE_DRAFT_STORED_MIN).max(ZONE_DRAFT_POOL).refine((ids) => new Set(ids).size === ids.length, 'pool categories must differ'),
   /** Seat 0's and seat 1's records in the pool's categories, as they stood when the match was dealt. */
   stats: z.tuple([seatStatsSchema, seatStatsSchema]),
 }).strict();
@@ -343,7 +348,7 @@ function kickOff(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number, ru
   return { ...started, lastMoveAt: s.status.map(() => nowMs), deadline: deadlineOf(started, nowMs) };
 }
 
-/** Before the draft ends nobody can be idle: a seat that sends nothing there is banned and picked for by the clock. */
+/** Before the draft ends nobody can be idle: a seat that bans nothing there simply bans nothing (the deal goes on). */
 const preMatch = (m: MatchState) => m.stage === 'idle' || m.stage === 'showdown' || m.stage === 'draft';
 
 /** The draft just ended: both idle clocks start again (the reveal → coin-toss run-up asks for no input). */
@@ -393,15 +398,15 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   const openNumeric = m.numeric && !m.numeric.result && m.battleStep === 'numeric' ? m.numeric : null;
   // The window is measured from the deadline, not startedAt: a Substitution keeps the first question's startedAt
   // (the scoring clock), and rebasing on it would hand the substitute an oversized window.
-  // An open draft ban or pick gets its whole window back (its lead-in included), like an open question.
-  const openDraft = m.stage === 'draft' && (m.draft?.step === 'ban' || m.draft?.step === 'pick') && m.advanceAt !== null ? m.advanceAt : null;
+  // The open draft bans get their whole window back (its lead-in included), like an open question.
+  const openDraft = m.stage === 'draft' && m.draft?.step === 'ban' && m.advanceAt !== null ? m.advanceAt : null;
   // A Freeze Frame's extra time is the question's own: the fresh window keeps it.
   const lost = openMcq
     ? nowMs - (openMcq.deadline - MCQ_MS - (openMcq.extended ?? 0))
     : openNumeric
       ? nowMs - (openNumeric.deadline - NUMERIC_MS)
       : openDraft !== null
-        ? nowMs + DRAFT_LEAD_MS + DRAFT_TURN_MS - openDraft
+        ? nowMs + DRAFT_LEAD_MS + DRAFT_BAN_MS - openDraft
         : Math.max(0, nowMs - s.deadline) + OUTAGE_MS;
   if (lost <= 0) return s;
   const by = (t: number | null) => (t === null ? null : t + lost);
@@ -474,9 +479,8 @@ export function applyCommand(
       action = { type: 'DRAFT_BAN', side, categoryId: cmd.categoryId, now: nowMs };
       break;
     case 'draftPick':
-      if (m.stage !== 'draft' || m.draft?.step !== 'pick' || cmd.turn !== m.draft.turn) return { state: s, error: 'stale' };
-      action = { type: 'DRAFT_PICK', side, turn: cmd.turn, categoryId: cmd.categoryId, now: nowMs };
-      break;
+      // Nobody picks any more (the hands are dealt): only a tab from before the ban-only draft still sends one.
+      return { state: s, error: 'stale' };
     case 'category':
       if (cmd.round !== m.round) return { state: s, error: 'stale' };
       action = { type: 'PICK_CATEGORY', side, categoryId: cmd.categoryId, content: engineContent(content), now: nowMs };

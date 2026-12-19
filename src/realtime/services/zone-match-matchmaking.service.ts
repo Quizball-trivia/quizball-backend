@@ -63,8 +63,8 @@ interface QueuedZoneSearch {
   /** When this server received its start (an older screen's '*' cancel removes only searches started before it). */
   receivedAt?: number;
   /**
-   * Season 3: the helplines this search takes into a version-5 match (owned when it queued; re-checked when the match is
-   * dealt). Absent for an older screen, a guest, or a tab that can't draw version 5.
+   * Season 3: the helplines this search takes into an items match (version 7) (owned when it queued; re-checked when the match is
+   * dealt). Absent for an older screen, a guest, or a tab that can't draw version 7.
    */
   helplines?: ZoneMatchHelplineId[];
 }
@@ -254,10 +254,10 @@ async function scheduleFallback(search: QueuedZoneSearch): Promise<void> {
   );
 }
 
-/** The tab can play a queue match (paid helplines: zone_match@2) / can draw the category draft (zone_match@4). */
+/** The tab can play a queue match (paid helplines: zone_match@2) / can draw the ban-only category draft (zone_match@6). */
 const declaresVersion = (games: readonly string[] | undefined, version: number): boolean => clientCanPlay('zone_match', games, version);
 const canDrawQueueMatch = (games: readonly string[] | undefined): boolean => declaresVersion(games, ZONE_MATCH_PAID_VERSION);
-/** Season 3 items (version 5): the server switch on and the tab declares `zone_match@5`. */
+/** Season 3 items (version 7): the server switch on and the tab declares `zone_match@7`. */
 const itemsOn = (games: readonly string[] | undefined): boolean => isSeason3ItemsEnabled() && declaresVersion(games, ZONE_MATCH_ITEMS_VERSION);
 
 /**
@@ -276,7 +276,7 @@ async function searchCapability(io: QuizballServer, search: QueuedZoneSearch): P
     capable: playable.length > 0,
     draft: playable.length > 0 && playable.every((g) => declaresVersion(g, ZONE_MATCH_DRAFT_VERSION)),
     // Items only where every one of the user's tabs that plays zone matches draws them — a tab that follows the search
-    // must be able to open its match (a stale tab beside a new one: version 4).
+    // must be able to open its match (a stale tab beside a new one: version 6).
     items: sockets.map((s) => (s.data as { games?: readonly string[] }).games).filter(canDrawQueueMatch).every(itemsOn) && playable.length > 0,
   };
 }
@@ -341,7 +341,7 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
       effects = await roomService.createFromLobby({
         lobbyId: lobby.id, game: 'zone_match', options: null, players, origin: 'queue',
         // The draft only when every searcher's screen can draw it; otherwise today's random deal (version 2). Season 3
-        // items (version 5) only when every searcher's screens draw them too: else the picks stay unused (nothing spent).
+        // items (version 7) only when every searcher's screens draw them too: else the picks stay unused (nothing spent).
         maxVersion: draft ? (items ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION) : ZONE_MATCH_PAID_VERSION,
         ...(draft && items ? { helplines: picks } : {}),
         // Season 3 rank layer: the rated admission is written with the match (nothing unless Quiz Match's ranked switch is on).
@@ -421,7 +421,7 @@ async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
 }
 
 export const zoneMatchMatchmakingService = {
-  /** What this server's queue deals: 5 (helpline picks carried) only with the Season 3 items switch on. */
+  /** What this server's queue deals: 7 (helpline picks carried) only with the Season 3 items switch on. */
   queueInfo(): { versions: number[] } {
     return { versions: [ZONE_MATCH_PAID_VERSION, ZONE_MATCH_DRAFT_VERSION, ...(isSeason3ItemsEnabled() ? [ZONE_MATCH_ITEMS_VERSION] : [])] };
   },
@@ -440,7 +440,7 @@ export const zoneMatchMatchmakingService = {
     const userId = socket.data.user.id;
     const { attemptId } = start;
     const isGuest = socket.data.user.is_guest === true;
-    // Season 3 picks: kept only for a signed-in player whose tab draws version 5, and only those owned now (each needs
+    // Season 3 picks: kept only for a signed-in player whose tab draws version 7, and only those owned now (each needs
     // at least one; the match re-checks when it is dealt). A guest or an older tab searches without.
     let helplines: ZoneMatchHelplineId[] | undefined;
     if (start.helplines && itemsOn(socket.data.games)) {

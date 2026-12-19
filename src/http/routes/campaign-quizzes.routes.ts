@@ -8,6 +8,7 @@ import {
   campaignQuizPreviewQuerySchema,
   campaignQuizRouteQuerySchema,
   campaignQuizRatingBodySchema,
+  campaignQuizRouteParamsSchema,
   campaignQuizSlugParamsSchema,
   campaignQuizzesController,
 } from '../../modules/campaign-quizzes/index.js';
@@ -27,7 +28,7 @@ router.get('/slugs', campaignQuizzesController.listSlugs);
 
 router.get(
   '/routes/:slug',
-  validate({ params: campaignQuizSlugParamsSchema, query: campaignQuizRouteQuerySchema }),
+  validate({ params: campaignQuizRouteParamsSchema, query: campaignQuizRouteQuerySchema }),
   campaignQuizzesController.resolveRoute,
 );
 

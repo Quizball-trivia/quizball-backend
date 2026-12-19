@@ -186,8 +186,21 @@ export async function seatOnlineTable(input: {
   }
 }
 
+let tablesReady = false;
+/**
+ * Every room match's start and finish asks for its table, so a server started before the tables' migration must keep
+ * running ordinary rooms: `to_regclass` never errors, so asking costs the transaction nothing when they are missing.
+ */
+async function tablesReadyIn(tx: TransactionSql): Promise<boolean> {
+  if (tablesReady) return true;
+  const [row] = await db(tx)<Array<{ ok: boolean }>>`SELECT to_regclass('public.room_online_tables') IS NOT NULL AND to_regclass('public.room_online_payouts') IS NOT NULL AS ok`;
+  if (row?.ok === true) tablesReady = true;
+  return tablesReady;
+}
+
 /** A table's computer seats and their strengths, per admitted seat; null for a match that is not a table. */
 export async function tableStartContext(tx: TransactionSql, matchId: string, admitted: ReadonlyArray<{ userId: string }>): Promise<{ bots: boolean[]; botSkill: Array<number | null> } | null> {
+  if (!(await tablesReadyIn(tx))) return null;
   const [row] = await db(tx)<Array<{ seats: TableSeat[] }>>`SELECT seats FROM room_online_tables WHERE match_id = ${matchId}`;
   if (!row) return null;
   const seatOf = new Map(row.seats.map((s) => [s.userId, s]));
@@ -207,6 +220,7 @@ export interface TablePayout { userId: string; place: number; due: number; coins
  * Returns the standings with each seat's coins (0 for the unpaid), or the result unchanged for any other match.
  */
 export async function finishOnlineTable(tx: TransactionSql, matchId: string, status: 'completed' | 'cancelled', result: RoomResult, forfeited: readonly boolean[] | null, rewarded = true): Promise<RoomResult> {
+  if (!(await tablesReadyIn(tx))) return result;
   const [row] = await db(tx)<Array<{ seats: TableSeat[]; reservation_keys: string[]; rewards: number[] }>>`
     SELECT seats, reservation_keys, rewards FROM room_online_tables WHERE match_id = ${matchId} FOR UPDATE`;
   if (!row) return result;

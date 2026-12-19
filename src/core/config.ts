@@ -308,6 +308,12 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("true")
     .transform((val) => val !== "false" && val !== "0"),
+  // Tic Tac Toe "Prove it" trial: one challenge per player per series against the rival's last answer. Needs the
+  // football_grid_challenge migration; with the flag off neither its column nor its table is touched.
+  FOOTBALL_GRID_CHALLENGE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   FOOTBALL_GRID_COINS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")

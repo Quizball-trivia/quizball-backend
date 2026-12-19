@@ -1,5 +1,7 @@
 import type {
   FootballGridBoardView,
+  FootballGridChallenge,
+  FootballGridChallengeQuestion,
   FootballGridClaimState,
   FootballGridCompletionReason,
   FootballGridResolutionOutcome,
@@ -38,6 +40,11 @@ export const FOOTBALL_GRID_MAX_TURNS = 40;
 /** Turns an offerer sits out after a declined draw offer (their own next two turns). */
 export const FOOTBALL_GRID_DRAW_OFFER_LOCK_TURNS = 4;
 
+/** "Prove it": how long the rival has to challenge an answer that would win the board. */
+export const FOOTBALL_GRID_CHALLENGE_WINDOW_MS = 8_000;
+/** "Prove it": how long the challenged player has for the whole quiz. */
+export const FOOTBALL_GRID_CHALLENGE_QUIZ_MS = 12_000;
+
 export const FOOTBALL_GRID_WIN_LINES: ReadonlyArray<readonly [number, number, number]> = [
   [0, 1, 2],
   [3, 4, 5],
@@ -61,6 +68,9 @@ export type FootballGridRuleErrorCode =
   | 'DRAW_OFFER_LOCKED'
   | 'NO_DRAW_OFFER'
   | 'OWN_DRAW_OFFER'
+  | 'CHALLENGE_PENDING'
+  | 'CHALLENGE_UNAVAILABLE'
+  | 'NO_CHALLENGE'
   | 'LATE_COMMAND';
 
 export class FootballGridRuleError extends Error {
@@ -80,7 +90,19 @@ function cloneState(state: FootballGridState): FootballGridState {
     players: state.players.map((player) => ({ ...player })) as FootballGridState['players'],
     claims: state.claims.map((claim) => ({ ...claim })),
     drawOffer: state.drawOffer ? { ...state.drawOffer } : null,
+    challenge: state.challenge ? { ...state.challenge } : null,
   };
+}
+
+/** A "Prove it" challenge is being decided: the board takes no answers, passes or draw offers until it is. */
+export function isChallengeOpen(state: Pick<FootballGridState, 'challenge'>): boolean {
+  return state.challenge?.status === 'window' || state.challenge?.status === 'quiz';
+}
+
+function assertNoOpenChallenge(state: FootballGridState): void {
+  if (isChallengeOpen(state)) {
+    throw new FootballGridRuleError('CHALLENGE_PENDING', 'A challenge is being decided');
+  }
 }
 
 function turnMs(state: FootballGridState): number {
@@ -108,6 +130,7 @@ function assertTurn(state: FootballGridState, userId: string, expectedStateVersi
   if (state.currentPlayerUserId !== userId) {
     throw new FootballGridRuleError('NOT_YOUR_TURN', 'It is not this player\'s turn');
   }
+  assertNoOpenChallenge(state);
 }
 
 function otherPlayerId(state: FootballGridState, userId: string): string {
@@ -160,6 +183,7 @@ function complete(
   state.phase = 'terminal';
   state.winnerUserId = winnerUserId;
   state.drawOffer = null;
+  if (isChallengeOpen(state)) state.challenge = null;
   state.currentPlayerUserId = null;
   state.phaseDeadlineAt = null;
   state.turnDeadlineAt = null;
@@ -369,6 +393,21 @@ export function applyResolvedAnswer(
     });
     const winner = detectWinningUser(state.claims);
     if (winner) {
+      // "Prove it": a human rival who still holds their challenge gets a short window to use it on the winning
+      // answer before the board is decided. The turn number moves on as after any answer, so the claim is stored
+      // exactly like one that did not win.
+      const rival = state.players.find((player) => player.userId !== input.userId);
+      if (winner === input.userId && rival?.challengeAvailable && !rival.isBot && state.turnNumber + 1 < FOOTBALL_GRID_MAX_TURNS) {
+        advanceTurn(state, input.userId, input.nowMs);
+        state.turnDeadlineAt = iso(input.nowMs + FOOTBALL_GRID_CHALLENGE_WINDOW_MS);
+        state.phaseDeadlineAt = state.turnDeadlineAt;
+        state.turnRemainingMs = FOOTBALL_GRID_CHALLENGE_WINDOW_MS;
+        state.challenge = {
+          status: 'window', byUserId: rival.userId, targetUserId: input.userId,
+          cellIndex: input.cellIndex, playerName: '', pendingWin: true,
+        };
+        return state;
+      }
       complete(state, winner, 'line', input.nowMs);
       return state;
     }
@@ -403,6 +442,7 @@ export function offerDraw(
   if (inputState.status !== 'active' || inputState.phase !== 'turn') {
     throw new FootballGridRuleError('INVALID_STATE', 'Draw offers are only possible during a live turn');
   }
+  assertNoOpenChallenge(inputState);
   assertDrawDeadline(inputState, nowMs);
   if (inputState.drawOffer) {
     throw new FootballGridRuleError('DRAW_OFFER_PENDING', 'A draw offer is already waiting for an answer');
@@ -432,6 +472,7 @@ export function respondToDrawOffer(
   if (inputState.drawOffer.byUserId === userId) {
     throw new FootballGridRuleError('OWN_DRAW_OFFER', 'You cannot answer your own draw offer');
   }
+  assertNoOpenChallenge(inputState);
   assertDrawDeadline(inputState, nowMs);
   const state = cloneState(inputState);
   if (accept) {
@@ -462,11 +503,18 @@ export function expireTurn(
   inputState: FootballGridState,
   expectedStateVersion: number,
   nowMs: number,
-  options?: { hadActivity?: boolean },
+  options?: { hadActivity?: boolean; challengeCorrect?: number[] },
 ): FootballGridState {
   assertExpectedVersion(inputState, expectedStateVersion);
   if (inputState.status !== 'active' || inputState.phase !== 'turn' || !inputState.currentPlayerUserId) {
     throw new FootballGridRuleError('INVALID_STATE', 'Turn cannot expire in the current state');
+  }
+  // A challenge owns the clock while it is open: an unused window lets the win stand, an unanswered quiz fails.
+  if (inputState.challenge?.status === 'window') return waiveChallenge(inputState, null, expectedStateVersion, nowMs);
+  if (inputState.challenge?.status === 'quiz') {
+    return resolveChallenge(inputState, {
+      userId: null, expectedStateVersion, outcome: 'timeout', picks: null, correct: options?.challengeCorrect ?? [], nowMs,
+    });
   }
   const state = cloneState(inputState);
   const actor = state.players.find((player) => player.userId === state.currentPlayerUserId)!;
@@ -476,6 +524,127 @@ export function expireTurn(
     return state;
   }
   advanceTurn(state, actor.userId, nowMs);
+  return state;
+}
+
+/** The rival's answer `userId` may challenge right now, or null: the open window's, or the one made on the turn just before theirs. */
+export function challengeableClaim(state: FootballGridState, userId: string): FootballGridClaimState | null {
+  if (state.status !== 'active' || state.phase !== 'turn') return null;
+  const challenger = state.players.find((player) => player.userId === userId);
+  if (!challenger?.challengeAvailable) return null;
+  if (state.challenge?.status === 'quiz') return null;
+  if (state.challenge?.status === 'window') {
+    if (state.challenge.byUserId !== userId) return null;
+    return state.claims.find((claim) => claim.cellIndex === state.challenge!.cellIndex) ?? null;
+  }
+  if (state.currentPlayerUserId !== userId) return null;
+  return state.claims.find((claim) => claim.claimantUserId !== userId && claim.turnNumber === state.turnNumber - 1) ?? null;
+}
+
+function restartTurnClock(state: FootballGridState, nowMs: number): void {
+  state.turnDeadlineAt = iso(nowMs + turnMs(state));
+  state.phaseDeadlineAt = state.turnDeadlineAt;
+  state.turnRemainingMs = turnMs(state);
+}
+
+/**
+ * "Prove it": `userId` doubts the rival's last answer. The rival gets the quiz; the challenger's one challenge of the
+ * series is spent whatever the outcome. The challenger stays the player to move and the clock becomes the quiz's.
+ */
+export function callChallenge(
+  inputState: FootballGridState,
+  input: { userId: string; expectedStateVersion: number; questions: FootballGridChallengeQuestion[]; playerName: string; nowMs: number },
+): FootballGridState {
+  assertParticipant(inputState, input.userId);
+  assertExpectedVersion(inputState, input.expectedStateVersion);
+  const claim = challengeableClaim(inputState, input.userId);
+  if (!claim) throw new FootballGridRuleError('CHALLENGE_UNAVAILABLE', 'There is no answer to challenge right now');
+  if (input.questions.length === 0) throw new FootballGridRuleError('CHALLENGE_UNAVAILABLE', 'This answer cannot be challenged');
+  assertDrawDeadline(inputState, input.nowMs);
+  const state = cloneState(inputState);
+  state.players.find((player) => player.userId === input.userId)!.challengeAvailable = false;
+  state.currentPlayerUserId = input.userId;
+  state.challenge = {
+    status: 'quiz', byUserId: input.userId, targetUserId: claim.claimantUserId, cellIndex: claim.cellIndex,
+    playerName: input.playerName, pendingWin: inputState.challenge?.status === 'window' && inputState.challenge.pendingWin,
+    questions: input.questions.map((question) => ({ kind: question.kind, options: [...question.options] })),
+  };
+  state.turnDeadlineAt = iso(input.nowMs + FOOTBALL_GRID_CHALLENGE_QUIZ_MS);
+  state.phaseDeadlineAt = state.turnDeadlineAt;
+  state.turnRemainingMs = FOOTBALL_GRID_CHALLENGE_QUIZ_MS;
+  state.stateVersion += 1;
+  return state;
+}
+
+/** Whether every quiz question was answered with the right option. */
+export function challengePicksPass(picks: ReadonlyArray<number | null> | null, correct: ReadonlyArray<number>): boolean {
+  return Boolean(picks) && correct.length > 0 && picks!.length === correct.length && correct.every((answer, index) => picks![index] === answer);
+}
+
+/**
+ * Ends the quiz. Passed: the answer stands (and wins the board if it completed a line). Failed or out of time: the
+ * square is cleared and the footballer is free again. Either way the challenger plays on with a fresh clock.
+ * `userId` is the challenged player answering, or null when the clock (or a bot's stand-in) decides.
+ */
+export function resolveChallenge(
+  inputState: FootballGridState,
+  input: {
+    userId: string | null;
+    expectedStateVersion: number;
+    outcome: 'passed' | 'failed' | 'timeout';
+    picks: Array<number | null> | null;
+    correct: number[];
+    nowMs: number;
+  },
+): FootballGridState {
+  assertExpectedVersion(inputState, input.expectedStateVersion);
+  const open = inputState.challenge;
+  if (inputState.status !== 'active' || inputState.phase !== 'turn' || open?.status !== 'quiz') {
+    throw new FootballGridRuleError('NO_CHALLENGE', 'There is no challenge to answer');
+  }
+  if (input.userId !== null) {
+    assertParticipant(inputState, input.userId);
+    if (open.targetUserId !== input.userId) throw new FootballGridRuleError('NO_CHALLENGE', 'This challenge is not yours to answer');
+  }
+  const state = cloneState(inputState);
+  const resolved: FootballGridChallenge = {
+    ...open, status: 'resolved', outcome: input.outcome,
+    picks: input.picks ? [...input.picks] : null, correct: [...input.correct],
+  };
+  state.challenge = resolved;
+  if (input.outcome === 'passed') {
+    if (open.pendingWin) {
+      complete(state, open.targetUserId, 'line', input.nowMs);
+      return state;
+    }
+  } else {
+    state.claims = state.claims.filter((claim) => claim.cellIndex !== open.cellIndex);
+  }
+  state.currentPlayerUserId = open.byUserId;
+  restartTurnClock(state, input.nowMs);
+  state.stateVersion += 1;
+  return state;
+}
+
+/** The rival lets a board-winning answer stand (`userId`), or their window ran out (null): the board is decided. */
+export function waiveChallenge(
+  inputState: FootballGridState,
+  userId: string | null,
+  expectedStateVersion: number,
+  nowMs: number,
+): FootballGridState {
+  assertExpectedVersion(inputState, expectedStateVersion);
+  const open = inputState.challenge;
+  if (inputState.status !== 'active' || inputState.phase !== 'turn' || open?.status !== 'window') {
+    throw new FootballGridRuleError('NO_CHALLENGE', 'There is no challenge window to close');
+  }
+  if (userId !== null) {
+    assertParticipant(inputState, userId);
+    if (open.byUserId !== userId) throw new FootballGridRuleError('NO_CHALLENGE', 'This window is not yours to close');
+  }
+  const state = cloneState(inputState);
+  state.challenge = null;
+  complete(state, open.targetUserId, 'line', nowMs);
   return state;
 }
 

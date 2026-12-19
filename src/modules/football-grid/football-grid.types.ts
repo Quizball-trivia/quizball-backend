@@ -130,6 +130,36 @@ export interface FootballGridPlayerState {
   pauseBudgetRemainingMs: number;
   /** A declined draw offer locks the offerer out until this turn number. */
   drawOfferLockedUntilTurn: number;
+  /** "Prove it": this player still has their one challenge of the series. Absent/false when the trial is off. */
+  challengeAvailable?: boolean;
+}
+
+export type FootballGridChallengeQuestionKind = 'nationality' | 'position' | 'birth_decade';
+
+export interface FootballGridChallengeQuestion {
+  kind: FootballGridChallengeQuestionKind;
+  /** Nationality: country names. Position: GK | DEF | MID | FWD. Birth decade: the decade's first year. */
+  options: string[];
+}
+
+/**
+ * "Prove it": one player doubts the other really knew the footballer they just named.
+ * 'window' — the answer would win the board and `byUserId` may still challenge it; 'quiz' — `targetUserId` is
+ * answering quick questions about the footballer; 'resolved' — the last challenge's outcome, kept for display.
+ * The clock for 'window' and 'quiz' is the state's turn deadline. The answer key never lives here.
+ */
+export interface FootballGridChallenge {
+  status: 'window' | 'quiz' | 'resolved';
+  byUserId: string;
+  targetUserId: string;
+  cellIndex: number;
+  playerName: string;
+  /** The challenged answer completes a line: the board is decided once the challenge is. */
+  pendingWin: boolean;
+  questions?: FootballGridChallengeQuestion[];
+  outcome?: 'passed' | 'failed' | 'timeout';
+  picks?: Array<number | null> | null;
+  correct?: number[];
 }
 
 export interface FootballGridDrawOffer {
@@ -169,6 +199,7 @@ export interface FootballGridState {
   reconnectDeadlineAt: string | null;
   completionReason: FootballGridCompletionReason | null;
   drawOffer: FootballGridDrawOffer | null;
+  challenge?: FootballGridChallenge | null;
   settings: FootballGridSettings;
 }
 

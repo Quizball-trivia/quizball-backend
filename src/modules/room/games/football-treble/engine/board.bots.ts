@@ -152,7 +152,7 @@ export function botDecide(s: BoardState, idx: PackIndex, seat: number, who: numb
   }
   if (p.k === "buy" && s.turn === seat) {
     if (style === "smart") {
-      const exposure = s.seats.reduce((sum, _, i) => sum + (i === seat ? 0 : setsOf(s, idx, i).length), 0) * s.config.setRent;
+      const exposure = s.seats.reduce((sum, _, i) => sum + (i === seat || s.seats[i].left ? 0 : setsOf(s, idx, i).length), 0) * s.config.setRent;
       const reserve = Math.min(exposure, 60 + 60 * t.caution);
       const best = p.offers.filter((o) => me.money - o.price >= reserve)
         .map((o) => ({ o, v: offerValue(s, idx, seat, o, persona) })).sort((a, b) => b.v - a.v)[0]?.o;

@@ -81,6 +81,16 @@ describe('Football Treble room engine', () => {
     expect(g.seats.reduce((n, s) => n + s.owned.length, 0)).toBeGreaterThan(seats);
     expect(standings).toHaveLength(seats);
     expect(standings[0].place).toBe(1);
+    // Every next seat is level with the one above it (same place) or below it (its own position).
+    const level = (a: number, b: number) => (['left', 'trophies', 'points', 'money'] as const).every((k) => g.seats[a][k] === g.seats[b][k]);
+    standings.slice(1).forEach((row, i) => expect(row.place).toBe(level(standings[i].seat, row.seat) ? standings[i].place : i + 2));
+  });
+
+  it('seats level on trophies, points and money share a place, and the next one is counted after them', () => {
+    const state = playOnline(4, 104);
+    const seats = state.game.game.seats;
+    seats.forEach((s, i) => Object.assign(s, { left: false, trophies: 1, points: [20, 30, 20, 10][i], money: 50 }));
+    expect(trebleOnlineEngine.standings(state).map((r) => [r.seat, r.place])).toEqual([[1, 1], [0, 2], [2, 2], [3, 4]]);
   });
 
   it('the same table plays the same way again', () => {

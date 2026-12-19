@@ -19,7 +19,8 @@ export interface TrebleOptions { length: GameLength; extras: boolean }
 export const TREBLE_DEFAULT_OPTIONS: TrebleOptions = { length: 'normal', extras: false };
 
 /**
- * One language per table: its questions are in it (or all in English), league names carry every language. `odds`: how
+ * One language per table: its questions are in it, with English ones only for slots it cannot fill (see cardsFrom);
+ * league names carry every language. `odds`: how
  * often people get each card right (by the card's id here), for the computer seats only; never in a view.
  */
 export interface TrebleContent { pack: BoardPack; lang: RoomLocale; seed: number; options: TrebleOptions; odds?: Record<string, number> }

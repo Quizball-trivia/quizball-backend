@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 /**
  * Opt-in, real PostgreSQL (an isolated clone with every migration applied):
  *   ONLINE_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_treble
+ * It empties the online tables before each test: never run it beside another suite on the same database
+ * (--no-file-parallelism, or a database each).
  * Football Treble's unranked online table: seating (people, computer seats), bot bookings, the end of a table and its
  * coins. Invented content only (the repository is public); a stand-in socket server.
  */

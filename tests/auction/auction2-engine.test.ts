@@ -528,20 +528,54 @@ describe('auction 2.0 engine', () => {
       expect(() => applyFormation(state, seatId, '4-4-2', false, ctx)).toThrow();
     });
 
+    it('runs ten seconds until the first bid, then six on every bid when the match has a raise clock (ranked)', () => {
+      const ctx = context(21);
+      let state = createAuction2Match({
+        matchId: 'match-raise',
+        humans: Array.from({ length: 4 }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+        bidClockMs: 10_000,
+        raiseClockMs: 6_000,
+        context: ctx,
+      });
+      state = openContested(state, cards, ctx);
+      const lot = state.currentLot!;
+      const opened = Date.parse(lot.clockEndsAt!);
+      const bidder = lot.eligibleSeatIds[0];
+      state = applyBid(state, bidder, minBidFor(lot), ctx);
+      const bidAt = Date.parse(state.currentLot!.updatedAt);
+      // The test clock moves 250 ms on every read.
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeGreaterThanOrEqual(6_000);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeLessThanOrEqual(6_500);
+      expect(opened).toBeGreaterThan(0);
+      expect(toPublicAuction2MatchState(state).rules).toMatchObject({ bidClockMs: 10_000, raiseClockMs: 6_000 });
+      // A match without one (a friendly table, or one from before) keeps its single clock.
+      let plain = openContested(createAuction2Match({ matchId: 'match-plain', humans: [{ userId: 'u1', displayName: 'A' }, { userId: 'u2', displayName: 'B' }], bidClockMs: 10_000, context: ctx }), cards, ctx);
+      const first = plain.currentLot!;
+      plain = applyBid(plain, first.eligibleSeatIds[0], minBidFor(first), ctx);
+      expect(Date.parse(plain.currentLot!.clockEndsAt!) - Date.parse(plain.currentLot!.updatedAt)).toBeGreaterThanOrEqual(10_000);
+      expect(toPublicAuction2MatchState(plain).rules.raiseClockMs).toBe(10_000);
+    });
+
     it('locks a formation in on ready, and knows when the whole table has', () => {
       const ctx = context(13);
       let state = newMatch(ctx, 2);
       const [first, second] = state.seats.filter((seat) => !seat.isBot).map((seat) => seat.seatId);
       state = applyFormation(state, first, '4-4-2', true, ctx);
       expect(everyoneFormationReady(state)).toBe(false);
-      // Locked: the same shape again is a no-op, another shape is refused.
+      // Locked: the same shape again is a no-op, another shape with "ready" is refused.
       expect(applyFormation(state, first, '4-4-2', true, ctx)).toBe(state);
-      expect(() => applyFormation(state, first, '3-5-2', false, ctx)).toThrow();
+      expect(() => applyFormation(state, first, '3-5-2', true, ctx)).toThrow();
+      // Taking "ready" back opens the shape again, until the whole table is ready.
+      const unready = applyFormation(state, first, '3-5-2', false, ctx);
+      expect(unready.seats.find((seat) => seat.seatId === first)).toMatchObject({ formationReady: false });
+      state = applyFormation(unready, first, '4-4-2', true, ctx);
       state = applyFormation(state, second, '4-3-3', false, ctx);
       expect(everyoneFormationReady(state)).toBe(false);
       state = applyFormation(state, second, '3-5-2', true, ctx);
       // The bots in the other seats never hold the table up.
       expect(everyoneFormationReady(state)).toBe(true);
+      // Everyone is ready: the first lot is on its way, so nobody can take it back now.
+      expect(() => applyFormation(state, second, '4-4-2', false, ctx)).toThrow();
       expect(everyoneFormationReady(openNextLot(state, cards, ctx))).toBe(false);
     });
 
@@ -568,6 +602,11 @@ describe('auction 2.0 engine', () => {
       state = applyTactic(state, a, 'aggressive', false, ctx);
       state = applyTactic(state, a, 'counter', true, ctx);
       expect(() => applyTactic(state, a, 'balanced', true, ctx)).toThrow();
+      // The same pick again changes nothing; taking "ready" back opens the lineup and the tactic again.
+      expect(applyTactic(state, a, 'counter', true, ctx)).toBe(state);
+      state = applyTactic(state, a, 'balanced', false, ctx);
+      expect(state.seats[0]).toMatchObject({ tactic: 'balanced', tacticReady: false });
+      state = applyTactic(state, a, 'counter', true, ctx);
       state = applyTactic(state, b, 'aggressive', true, ctx);
       state = applyTactic(state, c, 'balanced', true, ctx);
       expect(state.phase).toBe('tactics');

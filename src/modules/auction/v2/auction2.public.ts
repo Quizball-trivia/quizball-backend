@@ -1,4 +1,5 @@
 import { auctionFriendAction } from '../auction-match-state.js';
+import type { Auction2TransferDeal, Auction2TransferOffer } from './auction2.transfers.js';
 import { getEmptySlots } from '../auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, FormationName, PositionGroup } from '../auction.types.js';
 import {
@@ -131,6 +132,8 @@ export interface PublicAuction2MatchState {
     minBid: number;
     bidStep: number;
     bidClockMs: number;
+    /** The clock each accepted bid restarts once the lot has a bid. */
+    raiseClockMs: number;
   };
   seats: PublicAuction2Seat[];
   currentLot: PublicAuction2Lot | null;
@@ -147,10 +150,29 @@ export interface PublicAuction2MatchState {
   tournamentRevised: boolean;
   /** How many team talks have closed: after each one the matches still to come are new. */
   tournamentRevisions: number;
-  tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE;
+  /** `transferAfterMatchday`: the talk after this matchday is the January transfer window (`transferMs` long). */
+  tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE & { transferAfterMatchday?: number };
+  /** The January transfer window, when this league has one. */
+  transferWindow: PublicAuction2TransferWindow | null;
   rankings: PublicAuction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Everyone's spin is on show, like everyone's squad. What a manager picks stays his until the window closes (the
+ * table is not even told who has decided: that would set the bots apart); the deals are public once made.
+ */
+export interface PublicAuction2TransferWindow {
+  matchday: number;
+  offers: Record<string, Auction2TransferOffer> | null;
+  deals: Auction2TransferDeal[] | null;
+}
+
+function publicTransferWindow(state: Auction2MatchState): PublicAuction2TransferWindow | null {
+  const window = state.transferWindow;
+  if (!window) return null;
+  return { matchday: window.matchday, offers: window.offers ?? null, deals: window.deals ?? null };
 }
 
 function isAcademy(footballer: AuctionFootballer): boolean {
@@ -287,6 +309,7 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     // league is replayed on a new, private seed when the talk closes.
     seed: '',
     teams: tournament.teams,
+    ...(tournament.titleChances ? { titleChances: tournament.titleChances } : {}),
     league: tournament.league.map((fixture) => (fixture.matchday > cut ? blank(fixture) : fixture)),
     // The rows stay (the client builds its table on them), in seat order and empty: the final standings are a result too.
     table: leagueOver ? tournament.table : state.seats.map((seat, index) => ({
@@ -315,6 +338,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       minBid: AUCTION2_MIN_PLAYER_COST,
       bidStep: AUCTION2_BID_STEP,
       bidClockMs: state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
+      raiseClockMs: state.raiseClockMs ?? state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
     },
     seats: state.seats.map((seat) => ({
       ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
@@ -332,7 +356,10 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     tournamentStartedAt: state.tournamentStartedAt ?? null,
     tournamentRevised: Boolean(state.tournamentRevised),
     tournamentRevisions: state.tournamentRevisions ?? 0,
-    tournamentTimeline: AUCTION2_TOURNAMENT_TIMELINE,
+    tournamentTimeline: state.transferWindow
+      ? { ...AUCTION2_TOURNAMENT_TIMELINE, transferAfterMatchday: state.transferWindow.matchday }
+      : AUCTION2_TOURNAMENT_TIMELINE,
+    transferWindow: publicTransferWindow(state),
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({
           ...rest,

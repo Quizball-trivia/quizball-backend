@@ -305,7 +305,9 @@ describe('auction 2.0 realtime', () => {
     const after = store.states.get(started.matchId) as Auction2MatchState;
     expect(sent.filter((s) => s.event === 'auction2:error')).toHaveLength(0);
     expect(after.currentLot!.highestBidderSeatId).toBe('seat-human-1');
-    expect(Date.parse(after.currentLot!.clockEndsAt!)).toBeGreaterThan(Date.parse(clockBefore));
+    // Ranked: the opening clock ran ten seconds; once the lot has a bid every bid restarts a six-second one.
+    expect(clockBefore).toBeTruthy();
+    expect(Date.parse(after.currentLot!.clockEndsAt!)).toBe(Date.now() + 6_000);
     expect(emitted.at(-1)!.payload.event).toEqual({ type: 'bid', seatId: 'seat-human-1', amount: 3_000_000 });
 
     // Bidding against yourself, and bidding on a lot that is not the open one.

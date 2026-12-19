@@ -1,5 +1,4 @@
 import {
-  SIM,
   attackPower,
   defencePower,
   expectedGoals,
@@ -16,6 +15,7 @@ import {
   AUCTION2_DRAMA,
   AUCTION2_POINTS,
   AUCTION2_RED,
+  AUCTION2_SWING,
   AUCTION2_TACTIC_EFFECT,
 } from './auction2.constants.js';
 import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
@@ -88,13 +88,14 @@ export function withTactic<T extends { att: number; def: number; mid?: number; g
       ...(lines.gk === undefined ? {} : { gk: lines.gk + move.gk }),
     };
   }
-  const { shift, matchupAttack, matchupDefence } = AUCTION2_TACTIC_EFFECT;
-  const lean = own === 'aggressive' ? shift : own === 'counter' ? -shift : 0;
-  const edge = BEATS[own] === opponent;
+  const { shift, shiftDefence, matchupAttack, matchupDefence } = AUCTION2_TACTIC_EFFECT;
+  const lean = own === 'aggressive' ? 1 : own === 'counter' ? -1 : 0;
+  // Reading the other side right is the gain; being read is the same loss. A manager's style is outside the match-up.
+  const matchup = BEATS[own] === opponent ? 1 : BEATS[opponent] === own ? -1 : 0;
   return {
     ...lines,
-    att: lines.att + lean + (edge ? matchupAttack : 0),
-    def: lines.def - lean + (edge ? matchupDefence : 0),
+    att: lines.att + lean * shift + matchup * matchupAttack,
+    def: lines.def - lean * shiftDefence + matchup * matchupDefence,
   };
 }
 
@@ -208,7 +209,7 @@ function oddsFor(
   let home = 0, level = 0, both = 0;
   for (let run = 0; run < ODDS_RUNS; run++) {
     const u = 2 * draw() - 1;
-    const swing = u * u * u * SIM.swing;
+    const swing = u * u * u * AUCTION2_SWING;
     const homeGoals = naturalGoals(expectedGoals(base, homeEdge + swing, cap), draw());
     const awayGoals = naturalGoals(expectedGoals(base, awayEdge - swing, cap), draw());
     if (homeGoals > awayGoals) home++;
@@ -255,7 +256,7 @@ function playFixture(input: {
   // Neutral venue: "home" is only the side listed first. One luck swing per
   // fixture, cubed so most games stay close to form and a few are upsets.
   const u = 2 * draw() - 1;
-  const swing = u * u * u * SIM.swing;
+  const swing = u * u * u * AUCTION2_SWING;
   const { base, cap } = AUCTION2_MATCH_GOALS;
   const homeGoals = naturalGoals(
     expectedGoals(base, attackPower(homeLines) - defencePower(awayLines) + swing, cap),
@@ -492,6 +493,31 @@ export function playTournament(
     championSeatId: final.winnerSeatId!,
     ...(options?.computeStory === false ? {} : { awards: awardsOf([...league, final]) }),
   };
+}
+
+/** How many whole tournaments the title chances are drawn from. */
+export const AUCTION2_TITLE_CHANCE_RUNS = 400;
+
+/**
+ * Each seat's chance to win the title, in whole percent (they add up to 100): the same league and final played
+ * `runs` times on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
+ */
+export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = AUCTION2_TITLE_CHANCE_RUNS): Record<string, number> {
+  const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
+  for (let run = 0; run < runs; run++) {
+    const played = playTournament(seats, `${seed}|chances|${run}`, [], `${seed}|chances|${run}`, { computeOdds: false, computeStory: false });
+    wins.set(played.championSeatId, (wins.get(played.championSeatId) ?? 0) + 1);
+  }
+  // Largest remainder, so the shown percentages add up to exactly 100.
+  const exact = seats.map((seat) => ({ seatId: seat.seatId, value: (wins.get(seat.seatId)! * 100) / runs }));
+  const shares = exact.map((entry) => ({ ...entry, whole: Math.floor(entry.value) }));
+  let left = 100 - shares.reduce((sum, entry) => sum + entry.whole, 0);
+  for (const entry of [...shares].sort((a, b) => (b.value - b.whole) - (a.value - a.whole))) {
+    if (left <= 0) break;
+    entry.whole++;
+    left--;
+  }
+  return Object.fromEntries(shares.map((entry) => [entry.seatId, entry.whole]));
 }
 
 /** Champion, beaten finalist, then the rest in league order. Managers who quit always rank below those who stayed. */

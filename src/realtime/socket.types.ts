@@ -1271,6 +1271,11 @@ export interface Auction2TacticPayload {
   ready: boolean;
 }
 
+export interface Auction2TransferPayload {
+  matchId: string;
+  choice: { inId: string; outId: string } | null;
+}
+
 export interface AuctionErrorPayload {
   code: string;
   message: string;
@@ -1608,6 +1613,7 @@ export interface ClientToServerEvents {
   'auction2:out': (data: Auction2LotActionPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;
+  'auction2:transfer': (data: Auction2TransferPayload) => void;
   'auction2:lineup': (data: Auction2LineupPayload) => void;
   'auction2:sync': (data?: { matchId?: string }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;

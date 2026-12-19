@@ -24,6 +24,7 @@ import {
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
 import type { FootballGridResultDeliveryRow } from '../../modules/football-grid/football-grid.repo.js';
+import { CHALLENGE_BOT_PASS_RATE } from '../../modules/football-grid/football-grid-challenge.js';
 import type { FootballGridRewardResult } from '../../modules/football-grid/football-grid-settlement.service.js';
 import {
   cancelRealtimeTimer,
@@ -896,6 +897,64 @@ export const footballGridRealtimeService = {
     }
   },
 
+  /** "Prove it": the challenger doubts the rival's last answer; the rival is sent the quiz with the new state. */
+  async handleChallengeCall(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload,
+  ): Promise<void> {
+    const userId = socket.data.user.id;
+    const state = await applyAndBroadcast(io, () => footballGridService.callChallenge({
+      matchId: input.matchId, userId, expectedStateVersion: input.expectedStateVersion,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_called', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+    const target = state.players.find((player) => player.userId === state.challenge?.targetUserId);
+    if (target?.isBot && state.challenge?.status === 'quiz') {
+      // A bot has no quiz to take: it "answers" after a short think. Not durable on purpose: if this is lost the
+      // quiz clock runs out and the square is cleared, which only ever favours the human.
+      const quizVersion = state.stateVersion;
+      setTimeout(() => {
+        void applyAndBroadcast(io, () => footballGridService.answerChallenge({
+          matchId: state.matchId, userId: null, expectedStateVersion: quizVersion, picks: null,
+          botPasses: Math.random() < CHALLENGE_BOT_PASS_RATE,
+        })).catch((error) => {
+          logger.warn({ error, matchId: state.matchId }, 'Football Grid bot challenge answer failed');
+        });
+      }, 2_500 + Math.floor(Math.random() * 1_500));
+    }
+  },
+
+  async handleChallengeAnswer(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload & { picks: Array<number | null> },
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.answerChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion, picks: input.picks,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_answered', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+  },
+
+  async handleChallengeWaive(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload,
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.waiveChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_waived', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+  },
+
   async handleDrawRespond(
     io: QuizballServer,
     socket: QuizballSocket,
@@ -1133,8 +1192,11 @@ export const footballGridRealtimeService = {
     if (payload.kind !== GRID_TIMER_KIND) return;
     const snapshot = await footballGridRepo.loadState(payload.matchId);
     if (!snapshot || snapshot.phase === 'terminal' || snapshot.stateVersion !== payload.expectedStateVersion) return;
+    // During a "Prove it" quiz the clock belongs to the challenged player too, not only the player to move.
+    const quizTargetUserId = snapshot.challenge?.status === 'quiz' ? snapshot.challenge.targetUserId : null;
     const presenceUsers = snapshot.phase === 'turn'
-      ? snapshot.players.filter((player) => !player.isBot && player.userId === snapshot.currentPlayerUserId)
+      ? snapshot.players.filter((player) => !player.isBot
+        && (player.userId === snapshot.currentPlayerUserId || player.userId === quizTargetUserId))
       : snapshot.phase === 'countdown'
         ? snapshot.players.filter((player) => !player.isBot)
         : snapshot.phase === 'paused'

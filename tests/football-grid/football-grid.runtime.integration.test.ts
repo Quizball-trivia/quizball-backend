@@ -2338,6 +2338,180 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
   });
 
 
+  describe('"Prove it" challenge (FOOTBALL_GRID_CHALLENGE_ENABLED)', () => {
+    /** Runs with the trial switched on and footballers the quiz can ask about; restores both afterwards. */
+    async function withChallenges(run: () => Promise<void>): Promise<void> {
+      runtimeConfig.FOOTBALL_GRID_CHALLENGE_ENABLED = true;
+      await db`UPDATE football_players SET nationality = 'Nigeria', position_group = 'MID', date_of_birth = '1973-08-14' WHERE id = ANY(${PLAYER_IDS}::uuid[])`;
+      try {
+        await run();
+      } finally {
+        runtimeConfig.FOOTBALL_GRID_CHALLENGE_ENABLED = false;
+        await db`UPDATE football_players SET nationality = NULL, position_group = NULL, date_of_birth = NULL WHERE id = ANY(${PLAYER_IDS}::uuid[])`;
+      }
+    }
+    const answer = (matchId: string, userId: string, version: number, cellIndex: number, text: string) =>
+      footballGridService.submitAnswer({ matchId, userId, commandId: randomUUID(), expectedStateVersion: version, cellIndex, text, locale: 'en' });
+    const challengeRows = (matchId: string) => db<Array<{ outcome: string; answer_key: number[]; picks: Array<number | null> | null; cell_index: number; pending_win: boolean }>>`
+      SELECT outcome, answer_key, picks, cell_index, pending_win FROM football_grid_challenges WHERE match_id = ${matchId}`;
+    /** Player A takes cells 0 and 1, player B misses twice; A is to move and cell 2 wins the top row. */
+    async function beforeWinningAnswer() {
+      const runtime = await createReadyTurn('private');
+      let version = runtime.stateVersion;
+      for (const cell of [0, 1]) {
+        version = (await answer(runtime.matchId, runtime.playerA, version, cell, `Grid Player ${cell + 1}`)).state.stateVersion;
+        version = (await answer(runtime.matchId, runtime.playerB, version, 8 - cell, `Definitely Missing ${cell}`)).state.stateVersion;
+      }
+      return { ...runtime, version };
+    }
+
+    it('a failed challenge clears the square, frees its footballer and spends the one challenge', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const runtime = await createReadyTurn('private');
+        const claimed = await answer(runtime.matchId, runtime.playerA, runtime.stateVersion, 0, 'Grid Player 1');
+        expect(claimed.state.players.map((player) => player.challengeAvailable)).toEqual([true, true]);
+        // The claimant cannot challenge their own answer.
+        await expect(footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: claimed.state.stateVersion }))
+          .rejects.toMatchObject({ details: { gridCode: 'CHALLENGE_UNAVAILABLE' } });
+
+        const quiz = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion });
+        expect(quiz.challenge).toMatchObject({ status: 'quiz', byUserId: runtime.playerB, targetUserId: runtime.playerA, cellIndex: 0, pendingWin: false, playerName: 'Grid Player 1' });
+        expect(quiz.challenge?.questions).toHaveLength(2);
+        // The answer key is stored, never sent.
+        expect(JSON.stringify(quiz)).not.toContain('answer_key');
+        expect(quiz.challenge).not.toHaveProperty('correct');
+        const [pending] = await challengeRows(runtime.matchId);
+        expect(pending).toMatchObject({ outcome: 'pending', cell_index: 0, pending_win: false });
+        expect(pending.answer_key).toHaveLength(2);
+        // The board is frozen while the quiz runs.
+        await expect(answer(runtime.matchId, runtime.playerB, quiz.stateVersion, 5, 'Grid Player 6')).rejects.toMatchObject({ details: { gridCode: 'CHALLENGE_PENDING' } });
+        // Only the challenged player answers.
+        await expect(footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: quiz.stateVersion, picks: pending.answer_key }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+
+        const wrongPicks = pending.answer_key.map((right) => (right + 1) % 4);
+        const failed = await footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: quiz.stateVersion, picks: wrongPicks });
+        expect(failed.challenge).toMatchObject({ status: 'resolved', outcome: 'failed', picks: wrongPicks, correct: pending.answer_key });
+        expect(failed.claims).toHaveLength(0);
+        expect(failed.currentPlayerUserId).toBe(runtime.playerB);
+        expect(await db`SELECT 1 FROM football_grid_claims WHERE match_id = ${runtime.matchId}`).toHaveLength(0);
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'failed', picks: wrongPicks });
+
+        // Reloaded from the database: the challenge is spent for B, still there for A, and the result is kept.
+        const reloaded = await footballGridService.getState(runtime.matchId, runtime.playerB);
+        expect(reloaded.players.find((player) => player.userId === runtime.playerB)?.challengeAvailable).toBe(false);
+        expect(reloaded.players.find((player) => player.userId === runtime.playerA)?.challengeAvailable).toBe(true);
+        expect(reloaded.challenge).toMatchObject({ status: 'resolved', outcome: 'failed' });
+
+        // The cleared footballer can be named again, by either player.
+        const retaken = await answer(runtime.matchId, runtime.playerB, failed.stateVersion, 0, 'Grid Player 1');
+        expect(retaken.outcome).toBe('correct');
+        expect(retaken.state.claims).toMatchObject([{ cellIndex: 0, claimantUserId: runtime.playerB }]);
+        // A now has B's answer to doubt; B has nothing left.
+        const second = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: retaken.state.stateVersion });
+        expect(second.challenge).toMatchObject({ status: 'quiz', byUserId: runtime.playerA, targetUserId: runtime.playerB });
+      });
+    });
+
+    it('a board-winning answer waits for the rival; proved, it wins the board', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const runtime = await beforeWinningAnswer();
+        const winning = await answer(runtime.matchId, runtime.playerA, runtime.version, 2, 'Grid Player 3');
+        expect(winning.outcome).toBe('correct');
+        expect(winning.state.phase).toBe('turn');
+        expect(winning.state.challenge).toMatchObject({ status: 'window', byUserId: runtime.playerB, targetUserId: runtime.playerA, cellIndex: 2, pendingWin: true });
+        expect(await db`SELECT 1 FROM football_grid_claims WHERE match_id = ${runtime.matchId}`).toHaveLength(3);
+
+        const quiz = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: winning.state.stateVersion });
+        expect(quiz.challenge).toMatchObject({ status: 'quiz', pendingWin: true, playerName: 'Grid Player 3' });
+        const [pending] = await challengeRows(runtime.matchId);
+        const proved = await footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: quiz.stateVersion, picks: pending.answer_key });
+        expect(proved.phase).toBe('terminal');
+        expect(proved.winnerUserId).toBe(runtime.playerA);
+        expect(proved.completionReason).toBe('line');
+        expect(proved.challenge).toMatchObject({ status: 'resolved', outcome: 'passed' });
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'passed', pending_win: true });
+        // The finished game settles like any other win.
+        await footballGridRepo.advanceSeriesAfterGame(runtime.matchId);
+        expect((await footballGridSettlementService.settleMatch(runtime.matchId)).has(runtime.playerA)).toBe(true);
+      });
+    });
+
+    it('an unused window, or the rival letting it stand, decides the board', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const waived = await beforeWinningAnswer();
+        const open = await answer(waived.matchId, waived.playerA, waived.version, 2, 'Grid Player 3');
+        await expect(footballGridService.waiveChallenge({ matchId: waived.matchId, userId: waived.playerA, expectedStateVersion: open.state.stateVersion }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+        const stood = await footballGridService.waiveChallenge({ matchId: waived.matchId, userId: waived.playerB, expectedStateVersion: open.state.stateVersion });
+        expect(stood).toMatchObject({ phase: 'terminal', winnerUserId: waived.playerA, completionReason: 'line' });
+        expect(stood.challenge ?? null).toBeNull();
+        expect(await challengeRows(waived.matchId)).toHaveLength(0);
+
+        const lapsed = await beforeWinningAnswer();
+        const window = await answer(lapsed.matchId, lapsed.playerA, lapsed.version, 2, 'Grid Player 3');
+        await db`UPDATE football_grid_matches SET phase_deadline_at = now() - interval '1 second', turn_deadline_at = now() - interval '1 second' WHERE match_id = ${lapsed.matchId}`;
+        const expired = await footballGridService.handlePhaseDeadline(lapsed.matchId, window.state.stateVersion, true);
+        expect(expired.turnResolution).toBeNull();
+        expect(expired.state).toMatchObject({ phase: 'terminal', winnerUserId: lapsed.playerA, completionReason: 'line' });
+      });
+    });
+
+    it('a quiz that runs out of time clears the square and is recorded as a timeout', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const runtime = await beforeWinningAnswer();
+        const window = await answer(runtime.matchId, runtime.playerA, runtime.version, 2, 'Grid Player 3');
+        const quiz = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: window.state.stateVersion });
+        await db`UPDATE football_grid_matches SET phase_deadline_at = now() - interval '1 second', turn_deadline_at = now() - interval '1 second' WHERE match_id = ${runtime.matchId}`;
+        const expired = await footballGridService.handlePhaseDeadline(runtime.matchId, quiz.stateVersion, true);
+        expect(expired.turnResolution).toBeNull();
+        expect(expired.state.phase).toBe('turn');
+        expect(expired.state.winnerUserId).toBeNull();
+        expect(expired.state.challenge).toMatchObject({ status: 'resolved', outcome: 'timeout', picks: null });
+        expect(expired.state.claims.map((claim) => claim.cellIndex)).toEqual([0, 1]);
+        expect(expired.state.currentPlayerUserId).toBe(runtime.playerB);
+        expect(expired.state.players.every((player) => player.noActionTimeouts === 0)).toBe(true);
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'timeout', picks: null });
+        // A forfeit after that still ends the match cleanly.
+        const done = await footballGridService.forfeit({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: expired.state.stateVersion });
+        expect(done).toMatchObject({ phase: 'terminal', winnerUserId: runtime.playerA });
+      });
+    });
+
+    it('a match that ends mid-quiz voids the undecided challenge', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const runtime = await createReadyTurn('private');
+        const claimed = await answer(runtime.matchId, runtime.playerA, runtime.stateVersion, 0, 'Grid Player 1');
+        const quiz = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion });
+        const done = await footballGridService.forfeit({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: quiz.stateVersion });
+        expect(done.phase).toBe('terminal');
+        expect(done.challenge ?? null).toBeNull();
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'void' });
+        expect(await db`SELECT 1 FROM football_grid_claims WHERE match_id = ${runtime.matchId}`).toHaveLength(1);
+      });
+    });
+
+    it('is refused while the trial is switched off', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const runtime = await createReadyTurn('private');
+      const claimed = await answer(runtime.matchId, runtime.playerA, runtime.stateVersion, 0, 'Grid Player 1');
+      expect(claimed.state.players.map((player) => player.challengeAvailable)).toEqual([undefined, undefined]);
+      expect(claimed.state.challenge ?? null).toBeNull();
+      await expect(footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion }))
+        .rejects.toMatchObject({ details: { gridCode: 'CHALLENGE_UNAVAILABLE' } });
+      // Neither of the other two commands reaches the trial's table.
+      await expect(footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: claimed.state.stateVersion, picks: [0, 0] }))
+        .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+      await expect(footballGridService.waiveChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion }))
+        .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+    });
+  });
+
   it('rejoins a fresh socket with an explicit handoff and series metadata', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const game = await createReadyTurn('random');

@@ -25,6 +25,7 @@ import {
   FOOTBALL_GRID_INITIAL_PAUSE_BUDGET_MS,
   FOOTBALL_GRID_SERVICE_INTERRUPTION_MS,
 } from './football-grid.engine.js';
+import { config } from '../../core/config.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
 import { pinGridRankSeasonTx } from './football-grid.rank.js';
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
@@ -81,6 +82,8 @@ interface GridMatchRow {
   reconnect_deadline_at: string | null;
   completion_reason: FootballGridState['completionReason'];
   draw_offer: FootballGridState['drawOffer'];
+  /** Present only once the challenge migration is applied; read only while the trial is on. */
+  challenge?: FootballGridState['challenge'];
   settings: unknown;
   database_now?: string;
 }
@@ -94,6 +97,7 @@ interface GridParticipantRow {
   no_action_timeout_count: number;
   pause_budget_remaining_ms: number;
   draw_offer_locked_until_turn: number;
+  challenge_used?: boolean;
 }
 
 interface GridClaimRow {
@@ -384,6 +388,8 @@ async function loadStateRecordWithExecutor(
   if (!match) return null;
   const databaseNowMs = Date.parse(match.database_now ?? '');
   if (!Number.isFinite(databaseNowMs)) throw new Error('Football Grid database clock is unavailable');
+  // The "Prove it" trial: its table and column are read only while it is switched on.
+  const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED;
   const [related, board] = await Promise.all([
     executor.unsafe<GridRelatedStateRow[]>(
       `SELECT
@@ -396,7 +402,14 @@ async function loadStateRecordWithExecutor(
              'ready_at', p.ready_at,
              'no_action_timeout_count', p.no_action_timeout_count,
              'pause_budget_remaining_ms', p.pause_budget_remaining_ms,
-             'draw_offer_locked_until_turn', p.draw_offer_locked_until_turn
+             'draw_offer_locked_until_turn', p.draw_offer_locked_until_turn${challengeOn ? `,
+             'challenge_used', EXISTS (
+               SELECT 1 FROM football_grid_challenges ch
+                WHERE ch.challenger_user_id = p.user_id
+                  AND (ch.match_id = p.match_id OR ch.series_id = (
+                    SELECT gm.series_id FROM football_grid_matches gm WHERE gm.match_id = p.match_id
+                  ))
+             )` : ''}
            ) ORDER BY p.seat)
              FROM football_grid_participants p
             WHERE p.match_id = $1
@@ -435,6 +448,7 @@ async function loadStateRecordWithExecutor(
       noActionTimeouts: participant.no_action_timeout_count,
       pauseBudgetRemainingMs: participant.pause_budget_remaining_ms,
       drawOfferLockedUntilTurn: participant.draw_offer_locked_until_turn ?? 0,
+      ...(challengeOn ? { challengeAvailable: participant.challenge_used !== true } : {}),
     })) as FootballGridState['players'],
     openerUserId: match.opener_user_id,
     currentPlayerUserId: match.current_player_user_id,
@@ -458,6 +472,7 @@ async function loadStateRecordWithExecutor(
     reconnectDeadlineAt: match.reconnect_deadline_at,
     completionReason: match.completion_reason,
     drawOffer: match.draw_offer ?? null,
+    ...(challengeOn ? { challenge: match.challenge ?? null } : {}),
     settings: parseFootballGridSettings(match.settings),
   };
   return { state, databaseNowMs };
@@ -2401,6 +2416,7 @@ export const footballGridRepo = {
       pendingCommandId?: string;
     },
   ): Promise<void> {
+    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED;
     const updated = await tx.unsafe<Array<{ match_id: string; last_event_sequence: string | number }>>(
       `UPDATE football_grid_matches
           SET status = $2, phase = $3, opener_user_id = $4,
@@ -2412,7 +2428,8 @@ export const footballGridRepo = {
               reconnect_deadline_at = $14, completion_reason = $15,
               paused_from_phase = $17,
               pending_command_id = CASE WHEN $18::uuid IS NULL THEN pending_command_id ELSE NULL END,
-              draw_offer = $19::jsonb,
+              draw_offer = $19::jsonb,${challengeOn ? `
+              challenge = $20::jsonb,` : ''}
               bot_action_deadline_at = null,
               updated_at = now(), ended_at = CASE WHEN $3 = 'terminal' THEN now() ELSE ended_at END
         WHERE match_id = $1 AND state_version = $16
@@ -2438,10 +2455,26 @@ export const footballGridRepo = {
         next.pausedFromPhase ?? null,
         input.pendingCommandId ?? null,
         next.drawOffer ? sql.json({ ...next.drawOffer }) : null,
+        ...(challengeOn ? [next.challenge ? sql.json(JSON.parse(JSON.stringify(next.challenge))) : null] : []),
       ],
     );
     if (updated.length !== 1) {
       throw new Error('Football Grid state version changed during persistence');
+    }
+    // A quiz that ended (answered, timed out, or cut short by the match ending) closes its record.
+    if (challengeOn && previous.challenge?.status === 'quiz' && next.challenge?.status !== 'quiz') {
+      const ended = next.challenge?.status === 'resolved' ? next.challenge : null;
+      await this.finishChallengeInTx(tx, {
+        matchId: next.matchId, outcome: ended?.outcome ?? 'void', picks: ended?.picks ?? null,
+      });
+    }
+    // A failed "Prove it" clears the challenged square: the claim leaves the board and its footballer is free again.
+    for (const claim of previous.claims) {
+      if (next.claims.some((kept) => kept.cellIndex === claim.cellIndex)) continue;
+      await tx.unsafe(
+        `DELETE FROM football_grid_claims WHERE match_id = $1 AND cell_index = $2 AND football_player_id = $3`,
+        [next.matchId, claim.cellIndex, claim.footballPlayerId],
+      );
     }
     const sequence = parseEventSequence(updated[0].last_event_sequence);
     for (const player of next.players) {
@@ -3032,6 +3065,56 @@ export const footballGridRepo = {
       locale: row.locale,
       acceptancePolicy: row.acceptance_policy,
     }));
+  },
+
+  /** "Prove it": what the quiz may ask about the challenged footballer. */
+  async getChallengeSubjectInTx(tx: TransactionSql, footballPlayerId: string): Promise<{
+    nationality: string | null; positionGroup: string | null; dateOfBirth: string | null;
+  } | null> {
+    const rows = await tx.unsafe<Array<{ nationality: string | null; position_group: string | null; date_of_birth: string | null }>>(
+      `SELECT nationality, position_group, date_of_birth::text AS date_of_birth FROM football_players WHERE id = $1`,
+      [footballPlayerId],
+    );
+    const row = rows[0];
+    return row ? { nationality: row.nationality, positionGroup: row.position_group, dateOfBirth: row.date_of_birth } : null;
+  },
+
+  /** Records a called challenge with its quiz and answer key. The unique indexes hold the one-per-series rule. */
+  async insertChallengeInTx(tx: TransactionSql, input: {
+    matchId: string; challengerUserId: string; targetUserId: string; cellIndex: number; footballPlayerId: string;
+    pendingWin: boolean; questions: unknown[]; answerKey: number[];
+  }): Promise<void> {
+    await tx.unsafe(
+      `INSERT INTO football_grid_challenges (
+         match_id, series_id, challenger_user_id, target_user_id, cell_index, football_player_id,
+         pending_win, questions, answer_key
+       ) SELECT $1, gm.series_id, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb
+           FROM football_grid_matches gm WHERE gm.match_id = $1`,
+      [
+        input.matchId, input.challengerUserId, input.targetUserId, input.cellIndex, input.footballPlayerId,
+        input.pendingWin, sql.json(JSON.parse(JSON.stringify(input.questions))), sql.json(input.answerKey),
+      ],
+    );
+  },
+
+  /** The answer key of the game's undecided challenge, locked for the transaction that will decide it. */
+  async getPendingChallengeKeyInTx(tx: TransactionSql, matchId: string): Promise<number[] | null> {
+    const rows = await tx.unsafe<Array<{ answer_key: number[] }>>(
+      `SELECT answer_key FROM football_grid_challenges WHERE match_id = $1 AND outcome = 'pending' FOR UPDATE`,
+      [matchId],
+    );
+    return rows[0]?.answer_key ?? null;
+  },
+
+  async finishChallengeInTx(tx: TransactionSql, input: {
+    matchId: string; outcome: 'passed' | 'failed' | 'timeout' | 'void'; picks: Array<number | null> | null;
+  }): Promise<void> {
+    await tx.unsafe(
+      `UPDATE football_grid_challenges
+          SET outcome = $2, picks = $3::jsonb, resolved_at = now()
+        WHERE match_id = $1 AND outcome = 'pending'`,
+      [input.matchId, input.outcome, input.picks ? sql.json(input.picks) : null],
+    );
   },
 
   async finishCommandInTx(input: {

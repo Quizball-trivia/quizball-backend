@@ -5,6 +5,7 @@ import {
   footballGridSearchCancelSchema,
   footballGridRematchAcceptSchema,
   footballGridRematchDeclineSchema,
+  footballGridChallengeAnswerSchema,
   footballGridDrawRespondSchema,
   footballGridAnswersRequestSchema,
   footballGridOptionsRequestSchema,
@@ -116,6 +117,21 @@ export function registerFootballGridHandlers(io: QuizballServer, socket: Quizbal
     const parsed = footballGridDrawRespondSchema.safeParse(payload);
     if (!parsed.success) return invalid(socket, 'grid:draw_respond', parsed.error.flatten());
     runLimited(socket, 'grid:draw_respond', 'command', () => footballGridRealtimeService.handleDrawRespond(io, socket, parsed.data));
+  });
+  socket.on('grid:challenge_call', (payload) => {
+    const parsed = footballGridVersionedCommandSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:challenge_call', parsed.error.flatten());
+    runLimited(socket, 'grid:challenge_call', 'command', () => footballGridRealtimeService.handleChallengeCall(io, socket, parsed.data));
+  });
+  socket.on('grid:challenge_answer', (payload) => {
+    const parsed = footballGridChallengeAnswerSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:challenge_answer', parsed.error.flatten());
+    runLimited(socket, 'grid:challenge_answer', 'command', () => footballGridRealtimeService.handleChallengeAnswer(io, socket, parsed.data));
+  });
+  socket.on('grid:challenge_waive', (payload) => {
+    const parsed = footballGridVersionedCommandSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:challenge_waive', parsed.error.flatten());
+    runLimited(socket, 'grid:challenge_waive', 'command', () => footballGridRealtimeService.handleChallengeWaive(io, socket, parsed.data));
   });
   socket.on('grid:resync', (payload) => {
     const parsed = footballGridResyncSchema.safeParse(payload);

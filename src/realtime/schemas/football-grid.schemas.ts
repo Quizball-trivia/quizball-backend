@@ -51,6 +51,10 @@ export const footballGridReviewRequestSchema = z.object({ matchId });
 export const footballGridDrawRespondSchema = footballGridVersionedCommandSchema.extend({
   accept: z.boolean(),
 });
+/** "Prove it": the challenged player's quiz answers, one option index per question (null = not answered). */
+export const footballGridChallengeAnswerSchema = footballGridVersionedCommandSchema.extend({
+  picks: z.array(z.number().int().min(0).max(7).nullable()).max(4),
+});
 export const footballGridResyncSchema = z.object({ matchId });
 
 export const footballGridCompletedAckSchema = z.object({

@@ -10,6 +10,9 @@ import { withoutContacts } from './harness.feedback.js';
 // the company. His set is a report in the department 'home' with two sections:
 // "set" (the lines, in order) and "facts" (what is true behind them).
 // The team marks a set "laughed" or "crickets"; he sees both lists next time.
+//
+// Archived on 2026-12-19 (migration harness_archive_comedian): the owner no longer wants the daily set, so the
+// schedule skips him and the home page does not show him. The code stays so he can be switched back on.
 
 export const COMEDIAN = 'comedian';
 export const REACTIONS = ['laughed', 'crickets'] as const;
@@ -231,8 +234,8 @@ export const comedian = {
     );
     return {
       name,
-      // null: the agent is not set up on this server.
-      status: agent ? (agent.status === 'active' ? ('on' as const) : ('paused' as const)) : null,
+      // null: the agent is not set up on this server. 'archived': he is put away and writes nothing; his sets are kept.
+      status: agent ? (agent.status === 'active' ? ('on' as const) : agent.status === 'archived' ? ('archived' as const) : ('paused' as const)) : null,
       writing: !!open,
       failed: last?.status === 'failed' ? (last.error ?? 'It did not work.') : null,
       sets: voiced,

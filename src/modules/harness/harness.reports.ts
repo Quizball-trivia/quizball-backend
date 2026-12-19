@@ -298,6 +298,7 @@ async function start(agent: ReportAgent, by: string, s: Sources, due?: { since: 
     // The agent must exist and be switched on: a paused agent writes nothing.
     const [a] = await tx<Array<{ status: string }>>`SELECT status FROM harness.agents WHERE slug = ${agent.slug}`;
     if (!a) throw new NotFoundError('That agent is not set up.');
+    if (a.status === 'archived') throw new ConflictError('That agent is archived.');
     if (a.status !== 'active') throw new ConflictError('That agent is paused.');
     const [row] = await tx<Array<{ id: string; number: number }>>`
       INSERT INTO harness.reports (agent_slug, department, title, requested_by)
@@ -346,8 +347,10 @@ export const reports = {
     const today = tbilisiDay(now);
     const started: string[] = [];
     let s: Sources | undefined;
+    // An archived agent is put away: the schedule passes it by without a word, round after round.
+    const archived = new Set((await sql<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE status = 'archived'`).map((r) => r.slug));
     for (const agent of REPORT_AGENTS) {
-      if (!agent.every) continue;
+      if (!agent.every || archived.has(agent.slug)) continue;
       const since = periodStart(today, agent.every);
       // A cheap look first; the real check is made again under the agent's lock when it starts.
       if (!(await owed(sql, agent.slug, since, today))) continue;

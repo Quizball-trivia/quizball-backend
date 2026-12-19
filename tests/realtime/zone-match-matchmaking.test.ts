@@ -69,7 +69,7 @@ const { roomRealtimeService } = await import('../../src/realtime/services/room-r
 const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
 const { zoneMatchMatchmakingService: mm, zoneQueueInternals } = await import('../../src/realtime/services/zone-match-matchmaking.service.js');
 
-const DRAFT_TAB = ['zone_match', 'zone_match@2', 'zone_match@4'];
+const DRAFT_TAB = ['zone_match', 'zone_match@2', 'zone_match@6'];
 const OLD_TAB = ['zone_match', 'zone_match@2'];
 const flags = config as unknown as { ROOM_GAMES_DISABLED: string[]; ZONE_MATCH_QUEUE_ENABLED: boolean; ZONE_MATCH_BOT_ENABLED: boolean };
 const original = { disabled: [...(flags.ROOM_GAMES_DISABLED ?? [])], queue: flags.ZONE_MATCH_QUEUE_ENABLED, bot: flags.ZONE_MATCH_BOT_ENABLED };
@@ -106,7 +106,7 @@ beforeEach(() => {
   vi.spyOn(roomRealtimeService, 'announce').mockResolvedValue(undefined);
   vi.spyOn(roomRealtimeService, 'markChanged').mockImplementation(() => {});
   create = vi.spyOn(roomService, 'createFromLobby').mockResolvedValue({
-    matchId: 'match-1', lobbyId: 'lobby-1', userIds: ['u1', 'u2'], status: 'ready', timer: null, finished: false, engineVersion: 4, startedAtMs: 0,
+    matchId: 'match-1', lobbyId: 'lobby-1', userIds: ['u1', 'u2'], status: 'ready', timer: null, finished: false, engineVersion: 6, startedAtMs: 0,
   } as never);
 });
 afterEach(() => { flags.ROOM_GAMES_DISABLED = [...original.disabled]; flags.ZONE_MATCH_QUEUE_ENABLED = original.queue; flags.ZONE_MATCH_BOT_ENABLED = original.bot; vi.restoreAllMocks(); });
@@ -171,11 +171,11 @@ describe('zone queue: the match start', () => {
   it('drafts only when both searchers’ tabs draw the draft; tells only tabs that can draw the match, with the search’s ids and no bot marker', async () => {
     await queueTwo();
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 4, origin: 'queue' });
+    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 6, origin: 'queue' });
     const matched = sent.filter((s) => s.event === 'zone:search_state' && s.payload.state === 'matched');
     expect(matched.map((m) => m.to).sort()).toEqual(['user:u1', 'user:u2']);
     for (const m of matched) {
-      expect(m.except).toContain('caps:no-zone_match@4');
+      expect(m.except).toContain('caps:no-zone_match@6');
       expect(m.payload).not.toHaveProperty('vsBot');
       expect(m.payload.attemptId).toBe(m.to === 'user:u1' ? 'a-1' : 'a-2');
     }
@@ -269,7 +269,7 @@ describe('zone queue: what the re-review found', () => {
   });
 
   it('sync never points a tab at a match it cannot draw', async () => {
-    strings.set('zone_match:mm:matched:u1', JSON.stringify({ searchId: 'q', attemptId: null, matchId: 'm4', lobbyId: null, engineVersion: 4 }));
+    strings.set('zone_match:mm:matched:u1', JSON.stringify({ searchId: 'q', attemptId: null, matchId: 'm4', lobbyId: null, engineVersion: 6 }));
     const oldTab = socketOf('u1', 's-old', OLD_TAB);
     await mm.handleSearchSync(io, oldTab.socket, { searchId: 'q', attemptId: 'b' });
     expect(states(oldTab.emitted).at(-1)).toMatchObject({ state: 'idle' });
@@ -282,16 +282,16 @@ describe('zone queue: what the re-review found', () => {
 
 
 describe('zone queue: Season 3 helpline picks', () => {
-  const ITEMS_TAB = [...DRAFT_TAB, 'zone_match@5'];
+  const ITEMS_TAB = [...DRAFT_TAB, 'zone_match@7'];
   const items = config as unknown as { SEASON3_ITEMS_ENABLED: boolean };
   const was = items.SEASON3_ITEMS_ENABLED;
   beforeEach(() => { items.SEASON3_ITEMS_ENABLED = true; ownership.owned = {}; ownership.fails = false; });
   afterEach(() => { items.SEASON3_ITEMS_ENABLED = was; });
 
-  it('advertises version 5 only with the items switch on', () => {
-    expect(mm.queueInfo().versions).toContain(5);
+  it('advertises version 7 only with the items switch on', () => {
+    expect(mm.queueInfo().versions).toEqual([2, 6, 7]);
     items.SEASON3_ITEMS_ENABLED = false;
-    expect(mm.queueInfo().versions).toEqual([2, 4]);
+    expect(mm.queueInfo().versions).toEqual([2, 6]);
   });
 
   it('keeps the owned picks on the search and echoes them in the searching ack (an unowned one dropped)', async () => {
@@ -311,21 +311,21 @@ describe('zone queue: Season 3 helpline picks', () => {
     expect(states(emitted).at(-1)).toMatchObject({ state: 'searching', helplines: [] });
   });
 
-  it('a tab that doesn’t draw version 5 (or the switch off) keeps no picks at all', async () => {
+  it('a tab that doesn’t draw version 7 (or the switch off) keeps no picks at all', async () => {
     ownership.owned.u1 = ['fans'];
     const { socket } = socketOf('u1', 's-a', DRAFT_TAB);
     await mm.handleSearchStart(io, socket, { attemptId: 'att-1', receivedAt: Date.now(), helplines: ['fans'] });
     expect(JSON.parse(strings.get(`zone_match:mm:search:${queuedFor('u1')}`)!).helplines).toBeUndefined();
   });
 
-  it('pairs two version-5 searchers as version 5 with their picks; a mixed pair falls back to 4 without them', async () => {
+  it('pairs two version-7 searchers as version 7 with their picks; a mixed pair falls back to 6 without them', async () => {
     ownership.owned = { u1: ['fans'], u2: ['fog'] };
     const one = socketOf('u1', 's-1', ITEMS_TAB);
     const two = socketOf('u2', 's-2', ITEMS_TAB);
     await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now(), helplines: ['fans'] });
     await mm.handleSearchStart(io, two.socket, { attemptId: 'a2', receivedAt: Date.now(), helplines: ['fog'] });
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 5, helplines: { u1: ['fans'], u2: ['fog'] } });
+    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 7, helplines: { u1: ['fans'], u2: ['fog'] } });
 
     strings.clear(); hashes.clear(); zset.clear(); tabs = {}; create.mockClear();
     const three = socketOf('u3', 's-3', ITEMS_TAB);
@@ -333,7 +333,19 @@ describe('zone queue: Season 3 helpline picks', () => {
     ownership.owned.u3 = ['fans'];
     await mm.handleSearchStart(io, three.socket, { attemptId: 'a3', receivedAt: Date.now(), helplines: ['fans'] });
     await mm.handleSearchStart(io, old.socket, { attemptId: 'a4', receivedAt: Date.now() });
-    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 4 });
+    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 6 });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
+  });
+
+  it('gives a tab of the turn-by-turn draft (zone_match@4 and @5) a match dealt at random: it cannot draw the bans and the deal', async () => {
+    const PICK_TAB = ['zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5'];
+    ownership.owned.u1 = ['fans'];
+    const one = socketOf('u1', 's-1', ITEMS_TAB);
+    const old = socketOf('u2', 's-2', PICK_TAB);
+    await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now(), helplines: ['fans'] });
+    await mm.handleSearchStart(io, old.socket, { attemptId: 'a2', receivedAt: Date.now() });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 2 });
     expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
   });
 

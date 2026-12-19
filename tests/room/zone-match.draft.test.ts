@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DRAFT_BAN_REVEAL_MS, DRAFT_DONE_MS, DRAFT_LEAD_MS, DRAFT_ORDER, DRAFT_TURN_MS, draftAvailable, draftTurnSide, type DraftState,
+  CATEGORY_COUNT, CATEGORY_REVEAL_MS, DRAFT_BAN_MS, DRAFT_BAN_REVEAL_MS, DRAFT_BANS, DRAFT_DEAL_MS, DRAFT_LEAD_MS, draftAvailable, type DraftState,
 } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { HIDDEN_BAN } from '../../src/modules/room/games/zone-match/engine/zoneMatch.view.js';
 import {
   IDLE_FORFEIT_MS, afterOutage, applyCommand, startMatch, tick, viewOf, zoneMatchPackSchema, type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
-import { ZONE_MATCH_DRAFT_VERSION, zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
+import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, zoneMatchPickDraftV4Engine, zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
+import { zoneBotInternals } from '../../src/modules/room/games/zone-match/zone-match.bot.js';
 import { clientCanPlay, roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { roomOptionsToken, roomOptionsVersion } from '../../src/realtime/client-games.js';
 import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
@@ -14,7 +15,7 @@ import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
 // The catalog and the stats store are the database's; here they are invented stand-ins.
 const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[] }, stats: vi.fn() }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({
-  zoneCategoryCatalog: { get: async () => ({ categories: catalog.ids.map((id) => ({ id })), ready: true, choosable: catalog.ids.length >= 12 }) },
+  zoneCategoryCatalog: { get: async () => ({ categories: catalog.ids.map((id) => ({ id })), ready: true, choosable: catalog.ids.length >= 14 }) },
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ getCategoryStats: (...args: unknown[]) => stats(...args) }));
 
@@ -54,7 +55,7 @@ const GUEST = { userId: '00000000-0000-4000-8000-000000000003', isGuest: true, i
 const BOT = { userId: '00000000-0000-4000-8000-000000000004', isGuest: false, isBot: true };
 
 async function deal(players = [HUMAN, OTHER], pool = POOL): Promise<ZoneMatchContent> {
-  const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players, maxVersion: 4 });
+  const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players, maxVersion: ZONE_MATCH_DRAFT_VERSION });
   expect(dealt).not.toBeNull();
   return zoneMatchPackSchema.parse(dealt!.content);
 }
@@ -113,7 +114,8 @@ describe('zone match draft: the deal', () => {
   });
 
   it('deals at random (version 2) when the pool has too few draftable categories', async () => {
-    catalog.ids = CATS.slice(0, 11).map((c) => c.id);
+    // Two bans each and five dealt each need fourteen: thirteen is not a draft.
+    catalog.ids = CATS.slice(0, 13).map((c) => c.id);
     const pack = await deal();
     expect(pack.draft).toBeUndefined();
     expect(pack.categories).toHaveLength(12);
@@ -126,22 +128,28 @@ describe('zone match draft: the deal', () => {
     expect(zoneMatchPackSchema.safeParse({ ...pack, draft: { ...d, pool: [...d.pool.slice(0, 13), 'zzz'] } }).success).toBe(false);
     expect(zoneMatchPackSchema.safeParse({ ...pack, draft: { ...d, pool: [...d.pool.slice(0, 13), d.pool[0]] } }).success).toBe(false);
     expect(zoneMatchPackSchema.safeParse({ ...pack, draft: { ...d, pool: d.pool.slice(0, 11) } }).success).toBe(false);
+    // A pack stored for the old turn-by-turn draft (as few as twelve categories) still loads.
+    expect(zoneMatchPackSchema.safeParse({ ...pack, draft: { ...d, pool: d.pool.slice(0, 12) } }).success).toBe(true);
     expect(zoneMatchPackSchema.safeParse({ ...pack, draft: { ...d, stats: [{ [d.pool[0]]: [3, 4] }, {}] } }).success).toBe(false);
   });
 
-  it('new matches are version 4, drawn only by a tab declaring zone_match@4; rooms ask only @2 (they draft when everyone can); 1 and 2 still load', () => {
-    expect(zoneMatchRoomEngine.version).toBe(4);
-    expect(ZONE_MATCH_DRAFT_VERSION).toBe(4);
-    // A development tab of the pre-search pick declared @3 and has no draft screen.
-    expect(clientCanPlay('zone_match', ['zone_match', 'zone_match@2', 'zone_match@3'], 4)).toBe(false);
-    expect(clientCanPlay('zone_match', ['zone_match', 'zone_match@2', 'zone_match@4'], 4)).toBe(true);
-    for (const v of [1, 2, 4]) expect(roomEngineFor('zone_match', v)).toBeTruthy();
+  it('new matches are version 6, drawn only by a tab declaring zone_match@6; rooms ask only @2 (they draft when everyone can); older versions still load', () => {
+    expect(zoneMatchRoomEngine.version).toBe(6);
+    expect(ZONE_MATCH_DRAFT_VERSION).toBe(6);
+    // A tab of the turn-by-turn draft declared @4 (and @5): it has no screen for the bans and the deal.
+    expect(clientCanPlay('zone_match', ['zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5'], 6)).toBe(false);
+    expect(clientCanPlay('zone_match', ['zone_match', 'zone_match@2', 'zone_match@6'], 6)).toBe(true);
+    for (const v of [1, 2, 4, 5, 6, 7]) expect(roomEngineFor('zone_match', v)).toBeTruthy();
+    // A match that began under the turn-by-turn draft keeps its version and its coins.
+    expect(zoneMatchPickDraftV4Engine.version).toBe(ZONE_MATCH_PICK_DRAFT_VERSION);
+    expect(zoneMatchPickDraftV4Engine.charge).toBe(zoneMatchRoomEngine.charge);
     expect(roomOptionsVersion({ room_game: 'zone_match', room_options: null })).toBe(2);
     expect(roomOptionsToken({ room_game: 'zone_match', room_options: null })).toBe('zone_match@2');
   });
 
   it('deals the draft only when every human seat can draw it: else (or unchecked) the random deal, version 2', async () => {
-    for (const maxVersion of [2, undefined]) {
+    // A tab of the turn-by-turn draft (4, 5) cannot draw this one either.
+    for (const maxVersion of [2, 4, 5, undefined]) {
       const dealt = await zoneMatchRoomEngine.deal(pickFrom(POOL), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], ...(maxVersion ? { maxVersion } : {}) });
       expect(dealt).not.toBeNull();
       const pack = zoneMatchRoomEngine.parseContent(dealt!.content)!;
@@ -151,135 +159,160 @@ describe('zone match draft: the deal', () => {
   });
 });
 
+/** Seat `seat` bans the pool's category at `index`, `before` ms ahead of the clock's end. */
+const banAt = (s: ZoneMatchState, pack: ZoneMatchContent, seat: number, index: number, before = 5000) =>
+  applyCommand(s, pack, seat, { type: 'ban', categoryId: pack.draft!.pool[index] }, s.deadline - before);
+/** Every ban in: seat 0 bans `mine`, seat 1 `theirs`. */
+function allBans(pack: ZoneMatchContent, mine: [number, number] = [0, 1], theirs: [number, number] = [2, 3]): ZoneMatchState {
+  let s = toBan(pack);
+  for (const index of mine) s = banAt(s, pack, 0, index).state;
+  for (const index of theirs) s = banAt(s, pack, 1, index).state;
+  return s;
+}
+const dealtIds = (s: ZoneMatchState) => [...draftOf(s).hands!.player, ...draftOf(s).hands!.opponent];
+
 describe('zone match draft: the rules', () => {
-  it('opens with a ban after the showdown, each seat with an 8 s clock after the lead-in', async () => {
+  it('opens with the bans after the showdown: one 15 s clock for both seats after the lead-in', async () => {
     const pack = await deal();
     const s = toBan(pack);
     expect(s.match.stage).toBe('draft');
-    expect(draftOf(s).step).toBe('ban');
+    expect(draftOf(s)).toMatchObject({ step: 'ban', bans: { player: [], opponent: [] }, hands: null });
     const showdownEnd = startMatch(2, pack, 0).deadline;
-    expect(s.deadline).toBe(showdownEnd + DRAFT_LEAD_MS + DRAFT_TURN_MS);
+    expect(DRAFT_BAN_MS).toBe(15000);
+    expect(s.deadline).toBe(showdownEnd + DRAFT_LEAD_MS + DRAFT_BAN_MS);
   });
 
-  it("hides a seat's ban from the other until both are in (views and their serialized form), then shows both", async () => {
+  it("hides a seat's bans from the other until every ban is in (views and their serialized form), then shows them all", async () => {
     const pack = await deal();
+    const pool = pack.draft!.pool;
     let s = toBan(pack);
-    const [mine, theirs] = [pack.draft!.pool[3], pack.draft!.pool[7]];
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: mine }, s.deadline - 5000).state;
+    s = banAt(s, pack, 0, 3).state;
     const rival = viewOf(s, pack, 1, 'en');
-    expect(rival.match.draft!.bans.opponent).toBe(HIDDEN_BAN);
+    expect(rival.match.draft!.bans.opponent).toEqual([HIDDEN_BAN]);
     // Whatever was banned, the rival's whole view is the same (and the same after a save and reload).
-    const other = applyCommand(toBan(pack), pack, 0, { type: 'ban', categoryId: pack.draft!.pool[11] }, s.deadline - 5000).state;
+    const other = banAt(toBan(pack), pack, 0, 11).state;
     const reloaded = JSON.parse(JSON.stringify(other)) as ZoneMatchState;
     expect(JSON.stringify(viewOf(reloaded, pack, 1, 'en'))).toBe(JSON.stringify(rival));
     // And for the other seat banning first.
-    const fromOne = (id: string) => JSON.stringify(viewOf(applyCommand(toBan(pack), pack, 1, { type: 'ban', categoryId: id }, s.deadline - 5000).state, pack, 0, 'en'));
-    expect(fromOne(pack.draft!.pool[1])).toBe(fromOne(pack.draft!.pool[9]));
-    expect(viewOf(s, pack, 0, 'en').match.draft!.bans.player).toBe(mine);
-    // A second ban from the same seat is refused.
-    expect(applyCommand(s, pack, 0, { type: 'ban', categoryId: theirs }, s.deadline - 4000).error).toBe('rejected');
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: theirs }, s.deadline - 4000).state;
+    const fromOne = (index: number) => JSON.stringify(viewOf(banAt(toBan(pack), pack, 1, index).state, pack, 0, 'en'));
+    expect(fromOne(1)).toBe(fromOne(9));
+    expect(viewOf(s, pack, 0, 'en').match.draft!.bans.player).toEqual([pool[3]]);
+    // The same category twice, and a third ban, are refused; the second ban is taken.
+    expect(banAt(s, pack, 0, 3, 4000).error).toBe('rejected');
+    s = banAt(s, pack, 0, 6, 4000).state;
+    expect(draftOf(s).bans.player).toEqual([pool[3], pool[6]]);
+    expect(banAt(s, pack, 0, 8, 3500).error).toBe('rejected');
+    expect(viewOf(s, pack, 1, 'en').match.draft!.bans.opponent).toEqual([HIDDEN_BAN, HIDDEN_BAN]);
+    // One side done is not the reveal: the other still has its clock.
+    expect(draftOf(s).step).toBe('ban');
+    s = banAt(s, pack, 1, 7, 3000).state;
+    expect(draftOf(s).step).toBe('ban');
+    s = banAt(s, pack, 1, 9, 2500).state;
     expect(draftOf(s).step).toBe('banReveal');
     for (const seat of [0, 1]) {
       const bans = viewOf(s, pack, seat, 'en').match.draft!.bans;
-      expect(bans.player).toBe(seat === 0 ? mine : theirs);
-      expect(bans.opponent).toBe(seat === 0 ? theirs : mine);
+      expect(bans.player).toEqual(seat === 0 ? [pool[3], pool[6]] : [pool[7], pool[9]]);
+      expect(bans.opponent).toEqual(seat === 0 ? [pool[7], pool[9]] : [pool[3], pool[6]]);
     }
   });
 
-  it("bans for a seat whose clock ran out: the rival's best category by the rival's record", async () => {
+  it('deals what nobody banned: shuffled, five to each seat, all ten different, and those are the match hands', async () => {
     const pack = await deal();
-    const best = pack.draft!.pool[9];
-    pack.draft!.stats[1] = { [best]: [10, 9], [pack.draft!.pool[2]]: [10, 5], [pack.draft!.pool[4]]: [3, 3] };
-    let s = toBan(pack);
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: pack.draft!.pool[0] }, s.deadline - 3000).state;
+    const pool = pack.draft!.pool;
+    let s = allBans(pack);
+    const revealAt = s.deadline;
     s = step(s, pack);
-    expect(draftOf(s).bans.player).toBe(best);
-    expect(draftOf(s).auto.player).toEqual([best]);
+    expect(draftOf(s).step).toBe('deal');
+    expect(s.deadline).toBe(revealAt + DRAFT_DEAL_MS);
+    const hands = draftOf(s).hands!;
+    expect(hands.player).toHaveLength(CATEGORY_COUNT);
+    expect(hands.opponent).toHaveLength(CATEGORY_COUNT);
+    expect([...dealtIds(s)].sort()).toEqual(pool.slice(4).sort());
+    // Each seat sees its own hand as its own while the deal plays.
+    for (const seat of [0, 1]) {
+      const v = viewOf(s, pack, seat, 'en').match.draft!.hands!;
+      expect(v.player).toEqual(seat === 0 ? hands.player : hands.opponent);
+      expect(v.opponent).toEqual(seat === 0 ? hands.opponent : hands.player);
+    }
+    const dealEnd = s.deadline;
+    s = step(s, pack);
+    expect(s.match.stage).toBe('categories');
+    expect(s.deadline).toBe(dealEnd + CATEGORY_REVEAL_MS);
+    expect(s.match.categories.player.map((c) => c.id)).toEqual(hands.player);
+    expect(s.match.categories.opponent.map((c) => c.id)).toEqual(hands.opponent);
+  });
+
+  it('is a shuffle: other matches of the same pool and bans deal other hands', async () => {
+    const pack = await deal();
+    const hands = new Set<string>();
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const seeded = { ...pack, seed };
+      hands.add(JSON.stringify(draftOf(step(allBans(seeded), seeded)).hands));
+    }
+    expect(hands.size).toBeGreaterThan(1);
+  });
+
+  it('bans nothing for a seat whose clock ran out: only the bans made count, and the extra categories stay out of the deal', async () => {
+    const pack = await deal();
+    const pool = pack.draft!.pool;
+    // The rival's record would have named a "best" category for the old clock to ban: nothing of the kind happens.
+    pack.draft!.stats[1] = { [pool[9]]: [10, 9] };
+    let s = banAt(toBan(pack), pack, 1, 0, 3000).state;
+    s = step(s, pack);
+    expect(draftOf(s).step).toBe('banReveal');
+    expect(draftOf(s).bans).toEqual({ player: [], opponent: [pool[0]] });
+    s = step(s, pack);
+    const dealt = dealtIds(s);
+    expect(new Set(dealt).size).toBe(2 * CATEGORY_COUNT);
+    expect(dealt).not.toContain(pool[0]);
+    expect(draftAvailable(draftOf(s)).filter((id) => !dealt.includes(id))).toHaveLength(3);
+  });
+
+  it('skips the reveal when nobody banned anything', async () => {
+    const pack = await deal();
+    const s = step(toBan(pack), pack);
+    expect(draftOf(s).step).toBe('deal');
+    expect(dealtIds(s)).toHaveLength(2 * CATEGORY_COUNT);
   });
 
   it('removes one category when both ban the same', async () => {
     const pack = await deal();
-    let s = toBan(pack);
-    const id = pack.draft!.pool[5];
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: id }, s.deadline - 5000).state;
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: id }, s.deadline - 5000).state;
+    const pool = pack.draft!.pool;
+    let s = allBans(pack, [0, 5], [5, 2]);
+    expect(draftOf(s).step).toBe('banReveal');
+    expect(draftAvailable(draftOf(s))).toHaveLength(11);
     s = step(s, pack);
-    expect(draftOf(s).step).toBe('pick');
-    expect(draftAvailable(draftOf(s))).toHaveLength(13);
+    for (const id of [pool[0], pool[5], pool[2]]) expect(dealtIds(s)).not.toContain(id);
   });
 
-  it('runs the picks in snake order, a taken category gone for the other, stale and out-of-turn picks refused', async () => {
+  it('takes no pick: the command of a tab from before the ban-only draft is stale', async () => {
     const pack = await deal();
-    let s = toBan(pack);
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: pack.draft!.pool[0] }, s.deadline - 5000).state;
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: pack.draft!.pool[1] }, s.deadline - 5000).state;
-    s = step(s, pack);
-    const d0 = draftOf(s);
-    const seatOf = (side: string) => (side === 'player' ? 0 : 1);
-    const sides = DRAFT_ORDER.map((slot) => (slot === 0 ? d0.firstPick : d0.firstPick === 'player' ? 'opponent' : 'player'));
-    const first = d0.firstPick;
-    const second = first === 'player' ? 'opponent' : 'player';
-    // Snake: A B B A A B B A A B.
-    expect(sides).toEqual([first, second, second, first, first, second, second, first, first, second]);
-    let taken: string | null = null;
-    for (let turn = 0; turn < DRAFT_ORDER.length; turn += 1) {
-      const d = draftOf(s);
-      expect(d.turn).toBe(turn);
-      expect(draftTurnSide(d)).toBe(sides[turn]);
-      const seat = seatOf(sides[turn]);
-      const now = s.deadline - 6000;
-      expect(applyCommand(s, pack, 1 - seat, { type: 'draftPick', turn, categoryId: draftAvailable(d)[0] }, now).error).toBe('rejected');
-      expect(applyCommand(s, pack, seat, { type: 'draftPick', turn: turn + 1, categoryId: draftAvailable(d)[0] }, now).error).toBe('stale');
-      if (taken) expect(applyCommand(s, pack, seat, { type: 'draftPick', turn, categoryId: taken }, now).error).toBe('rejected');
-      expect(applyCommand(s, pack, seat, { type: 'draftPick', turn, categoryId: pack.draft!.pool[0] }, now).error).toBe('rejected');
-      taken = draftAvailable(d)[0];
-      s = applyCommand(s, pack, seat, { type: 'draftPick', turn, categoryId: taken }, now).state;
-      if (turn < DRAFT_ORDER.length - 1) expect(s.deadline).toBe(now + DRAFT_LEAD_MS + DRAFT_TURN_MS);
-    }
-    const d = draftOf(s);
-    expect(d.step).toBe('done');
-    // The last pick was made 6 s before its turn's deadline; it lands, then the reveal.
-    expect(s.deadline).toBe(s.lastMoveAt[seatOf(sides[9])] + DRAFT_DONE_MS);
-    s = step(s, pack);
-    expect(s.match.stage).toBe('categories');
-    for (const seat of [0, 1]) {
-      const v = viewOf(s, pack, seat, 'en').match;
-      const mineSide = seat === 0 ? 'player' : 'opponent';
-      expect(v.categories.player.map((c) => c.id)).toEqual(d.picks[mineSide]);
-      expect(new Set([...v.categories.player, ...v.categories.opponent].map((c) => c.id)).size).toBe(10);
-    }
+    const s = toBan(pack);
+    const res = applyCommand(s, pack, 0, { type: 'draftPick', turn: 0, categoryId: pack.draft!.pool[0] }, s.deadline - 5000);
+    expect(res.error).toBe('stale');
+    expect(res.state).toBe(s);
   });
 
-  it('auto-picks the best remaining category by the side\'s own record (else at random) when its clock runs out', async () => {
+  it('finishes a match stored mid-way through the turn-by-turn draft: a random deal that keeps its bans out', async () => {
     const pack = await deal();
     const pool = pack.draft!.pool;
-    pack.draft!.stats = [{ [pool[6]]: [8, 7], [pool[8]]: [12, 6] }, { [pool[6]]: [20, 20], [pool[9]]: [100, 73], [pool[10]]: [15, 11] }];
-    let s = toBan(pack);
-    s = step(step(s, pack), pack);
-    const d = draftOf(s);
-    expect(d.step).toBe('pick');
-    // Neither banned: each was banned for (the rival's best).
-    expect(d.auto.player).toHaveLength(1);
-    expect(d.auto.opponent).toHaveLength(1);
-    for (let turn = 0; turn < DRAFT_ORDER.length; turn += 1) s = step(s, pack);
-    const done = draftOf(s);
-    expect(done.step).toBe('done');
-    expect(done.picks.player).toHaveLength(5);
-    expect(done.picks.opponent).toHaveLength(5);
-    expect(done.auto.player.length + done.auto.opponent.length).toBe(12);
-    // Both clocks ban from the whole pool: each side's best is pool[6], so one category goes (as two hand bans would).
-    expect(done.bans.player).toBe(pool[6]);
-    expect(done.bans.opponent).toBe(pool[6]);
-    // Each side's first pick is its best left: seat 0 pool[8]; seat 1 pool[10] (11/15 beats 73/100 on the exact share).
-    expect(done.picks.player[0]).toBe(pool[8]);
-    expect(done.picks.opponent[0]).toBe(pool[10]);
+    const s = toBan(pack);
+    const stored = { ...s, match: { ...s.match, draft: { ...draftOf(s), step: 'pick', bans: { player: pool[0], opponent: pool[1] }, picks: { player: [pool[2]], opponent: [] }, firstPick: 'player', turn: 1, auto: { player: [], opponent: [] } } } } as unknown as ZoneMatchState;
+    const reloaded = JSON.parse(JSON.stringify(stored)) as ZoneMatchState;
+    // Its views still build (a tab mid-draft keeps getting snapshots), and the next boundary deals the hands.
+    for (const seat of [0, 1]) expect(() => viewOf(reloaded, pack, seat, 'en')).not.toThrow();
+    const next = step(reloaded, pack);
+    expect(next.match.stage).toBe('categories');
+    const dealt = [...next.match.categories.player, ...next.match.categories.opponent].map((c) => c.id);
+    expect(new Set(dealt).size).toBe(2 * CATEGORY_COUNT);
+    expect(dealt).not.toContain(pool[0]);
+    expect(dealt).not.toContain(pool[1]);
   });
 
   it('replays the same draft from the same commands (seeded chance)', async () => {
     const pack = await deal();
     const run = () => {
-      let s = toBan(pack);
+      let s = allBans(pack);
       while (s.match.stage === 'draft') s = step(s, pack);
       return s.match;
     };
@@ -290,7 +323,7 @@ describe('zone match draft: the rules', () => {
     const pack = await deal();
     let s = toBan(pack);
     expect(viewOf(s, pack, 0, 'en').idleForfeitAt).toBeNull();
-    // A whole draft with nobody acting, then more time than the idle limit: still on (auto-bans and auto-picks).
+    // A whole draft with nobody acting, then more time than the idle limit: still on (nothing banned, the hands dealt).
     s = { ...s, lastMoveAt: [-IDLE_FORFEIT_MS * 2, -IDLE_FORFEIT_MS * 2] };
     while (s.match.stage === 'draft') {
       s = step(s, pack);
@@ -319,42 +352,30 @@ describe('zone match draft: the rules', () => {
     expect(step(legacy, pack).match.stage).toBe('categories');
   });
 
-  it('takes no ban or pick in the lead-in before its clock (a late double tap), and hides who kicks off', async () => {
+  it('takes no ban in the lead-in before the clock (a late double tap), and hides who kicks off', async () => {
     const pack = await deal();
-    let s = toBan(pack);
-    const opens = s.deadline - DRAFT_TURN_MS;
+    const s = toBan(pack);
+    const opens = s.deadline - DRAFT_BAN_MS;
     expect(applyCommand(s, pack, 0, { type: 'ban', categoryId: pack.draft!.pool[1] }, opens - 1).error).toBe('rejected');
     for (const seat of [0, 1]) expect(viewOf(s, pack, seat, 'en').match.kickoff).toBe('player');
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: pack.draft!.pool[1] }, opens).state;
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: pack.draft!.pool[2] }, opens).state;
-    s = step(s, pack);
-    const side = draftTurnSide(draftOf(s))!;
-    const seat = side === 'player' ? 0 : 1;
-    const pickOpens = s.deadline - DRAFT_TURN_MS;
-    const id = draftAvailable(draftOf(s))[0];
-    expect(applyCommand(s, pack, seat, { type: 'draftPick', turn: 0, categoryId: id }, pickOpens - 1).error).toBe('rejected');
-    expect(applyCommand(s, pack, seat, { type: 'draftPick', turn: 0, categoryId: id }, pickOpens).error).toBeUndefined();
+    expect(applyCommand(s, pack, 0, { type: 'ban', categoryId: pack.draft!.pool[1] }, opens).error).toBeUndefined();
   });
 
-  it('gives an open pick its whole window back after an outage', async () => {
-    const pack = await deal();
-    const s = step(step(toBan(pack), pack), pack);
-    expect(draftOf(s).step).toBe('pick');
-    const late = s.deadline + 9_000;
-    const back = afterOutage(s, late);
-    expect(back.deadline).toBe(late + DRAFT_LEAD_MS + DRAFT_TURN_MS);
-    expect(draftOf(back).turn).toBe(0);
-  });
-
-  it('gives an open ban or pick its whole window back after an outage, keeping what is locked in', async () => {
+  it('gives the open bans their whole window back after an outage, keeping what is locked in; the reveal and the deal only move on', async () => {
     const pack = await deal();
     let s = toBan(pack);
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: pack.draft!.pool[2] }, s.deadline - 5000).state;
+    s = banAt(s, pack, 0, 2).state;
     const late = s.deadline + 20_000;
     const back = afterOutage(s, late);
-    expect(back.deadline).toBe(late + DRAFT_LEAD_MS + DRAFT_TURN_MS);
-    expect(draftOf(back).bans.player).toBe(pack.draft!.pool[2]);
+    expect(back.deadline).toBe(late + DRAFT_LEAD_MS + DRAFT_BAN_MS);
+    expect(draftOf(back).bans.player).toEqual([pack.draft!.pool[2]]);
     expect(draftOf(back).step).toBe('ban');
+    // The deal is not replayed from its start: it ends as far ahead as any other running step after an outage.
+    const dealing = step(allBans(pack), pack);
+    const after = afterOutage(dealing, dealing.deadline + 9_000);
+    expect(draftOf(after).hands).toEqual(draftOf(dealing).hands);
+    expect(after.deadline).toBeGreaterThan(dealing.deadline + 9_000);
+    expect(after.deadline).toBeLessThan(dealing.deadline + 9_000 + DRAFT_LEAD_MS + DRAFT_BAN_MS);
   });
 
   it("shows the rival's record only where the card shows it (5+ answers)", async () => {
@@ -368,36 +389,60 @@ describe('zone match draft: the rules', () => {
 
   it('a banned category gives no stand-in questions while others are left', async () => {
     const pack = await deal();
-    let s = toBan(pack);
-    const banned = pack.draft!.pool[4];
-    s = applyCommand(s, pack, 0, { type: 'ban', categoryId: banned }, s.deadline - 5000).state;
-    s = applyCommand(s, pack, 1, { type: 'ban', categoryId: banned }, s.deadline - 5000).state;
+    let s = allBans(pack, [4, 5], [4, 6]);
+    const banned = [pack.draft!.pool[4], pack.draft!.pool[5], pack.draft!.pool[6]];
     while (s.match.stage !== 'play') s = step(s, pack);
     // Empty the attacker's whole hand of questions: every question then comes from the stand-ins.
     const hand = new Set([...s.match.categories.player, ...s.match.categories.opponent].map((c) => c.id));
+    for (const id of banned) expect(hand.has(id)).toBe(false);
     const left = pack.mcqs.filter((q) => !hand.has(q.categoryId));
-    // Stand-ins: the banned category's ten and one other question.
-    const fallback = [...left.filter((q) => q.categoryId === banned), left.find((q) => q.categoryId !== banned)!].map((q) => q.id);
+    // Stand-ins: every banned category's questions and one other question.
+    const fallback = [...left.filter((q) => banned.includes(q.categoryId)), left.find((q) => !banned.includes(q.categoryId))!].map((q) => q.id);
     const thin = { ...pack, mcqs: left, fallback };
     const m = viewOf(s, pack, 0, 'en').match;
     const seat = m.possession.attacker === 'player' ? 0 : 1;
     const own = viewOf(s, pack, seat, 'en').match.categories.player[0].id;
     s = applyCommand(s, thin, seat, { type: 'category', round: s.match.round, categoryId: own }, s.deadline - 4000).state;
-    expect(s.match.mcq!.question.categoryId).not.toBe(banned);
+    expect(banned).not.toContain(s.match.mcq!.question.categoryId);
   });
 
-  it('the ban reveal lasts its time, the last pick lands before the reveal', async () => {
+  it("a bot makes its two bans one after the other — the rival's best categories by their record, never one twice — and nothing else", async () => {
+    const pack = await deal([HUMAN, BOT]);
+    const pool = pack.draft!.pool;
+    // The human's record: two clear bests.
+    pack.draft!.stats[0] = { [pool[9]]: [20, 19], [pool[2]]: [20, 17], [pool[5]]: [20, 4] };
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.3);
+    try {
+      let s = toBan(pack);
+      const driver = { planned: new Map<string, number>() } as never;
+      let now = s.deadline - DRAFT_BAN_MS;
+      const sent: Array<{ type: string; categoryId?: string }> = [];
+      for (let i = 0; i < 28; i += 1) {
+        now += 500;
+        const cmd = zoneBotInternals.decide(viewOf(s, pack, 1, 'en'), pack, driver, now);
+        if (!cmd) continue;
+        sent.push(cmd as { type: string; categoryId?: string });
+        const res = applyCommand(s, pack, 1, cmd, now);
+        expect(res.error).toBeUndefined();
+        s = res.state;
+      }
+      expect(sent.map((c) => c.type)).toEqual(['ban', 'ban']);
+      expect(sent.map((c) => c.categoryId)).toEqual([pool[9], pool[2]]);
+      expect(draftOf(s).bans.opponent).toEqual([pool[9], pool[2]]);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it('the ban reveal and the deal last their time', async () => {
     const pack = await deal();
-    let s = toBan(pack);
+    let s = banAt(toBan(pack), pack, 0, 3).state;
     const t = s.deadline;
     s = step(s, pack);
     expect(s.deadline).toBe(t + DRAFT_BAN_REVEAL_MS);
-    let lastTurnEnd = 0;
-    while (draftOf(s).step !== 'done') {
-      lastTurnEnd = s.deadline;
-      s = step(s, pack);
-    }
-    expect(s.deadline).toBe(lastTurnEnd + DRAFT_DONE_MS);
+    s = step(s, pack);
+    expect(s.deadline).toBe(t + DRAFT_BAN_REVEAL_MS + DRAFT_DEAL_MS);
     expect(step(s, pack).match.stage).toBe('categories');
+    expect(DRAFT_BANS).toBe(2);
   });
 });

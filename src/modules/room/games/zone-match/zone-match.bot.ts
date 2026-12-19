@@ -5,7 +5,7 @@ import { roomRepo } from '../../room.repo.js';
 import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks.js';
 import { getRedisClient } from '../../../../realtime/redis.js';
 import type { ZoneMatchCommand, ZoneMatchContent, ZoneMatchView } from './zone-match.engine.js';
-import { cardPhase, draftAvailable, draftRanked, draftTurnSide, type MatchState } from './engine/zoneMatch.machine.js';
+import { cardPhase, DRAFT_BANS, draftBans, draftRanked, type MatchState } from './engine/zoneMatch.machine.js';
 import type { QuizballServer } from '../../../../realtime/socket-server.js';
 
 /**
@@ -125,22 +125,18 @@ export function botCategoryStats(categoryIds: readonly string[]): Record<string,
   return out;
 }
 
-/** The draft: ban one of the rival's best categories, then pick mostly its own best. */
+/** The draft: its bans, one after the other — mostly the rival's best categories by their record, else any. */
 function draftMove(view: ZoneMatchView, d: Driver, now: number): ZoneMatchCommand | null {
   const draft = view.match.draft;
-  if (!draft) return null;
-  if (draft.step === 'ban' && draft.bans.player === null) {
-    const at = d.planned.get('ban') ?? d.planned.set('ban', now + delay(1500, 5000)).get('ban')!;
-    if (now < at) return null;
-    return { type: 'ban', categoryId: mostlyFirst(draftRanked(draft, 'opponent', draft.pool)) ?? anyOf(draft.pool) };
-  }
-  if (draft.step !== 'pick' || draftTurnSide(draft) !== 'player') return null;
-  const key = `draft-${draft.turn}`;
-  const at = d.planned.get(key) ?? d.planned.set(key, now + delay(1200, 4500)).get(key)!;
+  if (!draft || draft.step !== 'ban') return null;
+  const mine = draftBans(draft, 'player');
+  if (mine.length >= DRAFT_BANS) return null;
+  const key = `ban-${mine.length}`;
+  const at = d.planned.get(key) ?? d.planned.set(key, now + (mine.length === 0 ? delay(1500, 5000) : delay(900, 3200))).get(key)!;
   if (now < at) return null;
-  const open = draftAvailable(draft);
+  const open = draft.pool.filter((id) => !mine.includes(id));
   if (open.length === 0) return null;
-  return { type: 'draftPick', turn: draft.turn, categoryId: mostlyFirst(draftRanked(draft, 'player', open)) ?? anyOf(open) };
+  return { type: 'ban', categoryId: mostlyFirst(draftRanked(draft, 'opponent', open)) ?? anyOf(open) };
 }
 
 /** The attacks on the bot's open question (its own view): Crowd Noise on its answers, a Shuffle Press order. */

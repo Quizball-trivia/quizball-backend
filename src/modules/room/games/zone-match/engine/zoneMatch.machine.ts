@@ -75,14 +75,14 @@ export const STOLEN_GOAL_OUTCOME_MS = 6000;
  * starts once it is in, so no pick or answer time is spent behind the fade.
  */
 export const OVERLAY_IN_MS = 300;
-/** The draft: each ban and each pick has this long (a timeout bans / picks for the side). */
-export const DRAFT_TURN_MS = 8000;
-/** Before every draft clock: the screen comes in, or the last pick lands in its slot. */
+/** The draft: both sides have this long for their bans (a ban not made in time is lost: nothing is banned for the side). */
+export const DRAFT_BAN_MS = 15000;
+/** Before the draft clock: the screen comes in. */
 export const DRAFT_LEAD_MS = 800;
-/** Both bans shown together (the ✕ stamps). */
+/** Every ban shown together (the ✕ stamps). */
 export const DRAFT_BAN_REVEAL_MS = 2800;
-/** The last pick lands before the categories reveal. */
-export const DRAFT_DONE_MS = 1500;
+/** The deal: the banned cards go, the rest are shuffled and dealt out to the two hands. */
+export const DRAFT_DEAL_MS = 5200;
 export const NAMES: Record<DuelSide, string> = { player: 'You', opponent: 'rustaveli99' };
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -189,20 +189,16 @@ export type Stage = 'idle' | 'showdown' | 'deckReveal' | 'draft' | 'categories' 
 /** A side's record in a category before the match: [answered, correct] (all their earlier matches). */
 export type DraftStat = [answered: number, correct: number];
 /**
- * The category draft before the match: from a shared pool each side bans one (together, hidden until both are in),
- * then the sides take turns (DRAFT_ORDER) until each holds CATEGORY_COUNT; a category taken by one is gone for the other.
+ * The category draft before the match: from a shared pool each side bans up to DRAFT_BANS (together, hidden until the
+ * bans are shown), then what is left is shuffled and dealt, CATEGORY_COUNT to each side. Nobody picks a category.
  */
 export interface DraftState {
   pool: string[];
-  step: 'ban' | 'banReveal' | 'pick' | 'done';
-  bans: PerSide<string | null>;
-  picks: PerSide<string[]>;
-  /** The side that takes the first pick. */
-  firstPick: DuelSide;
-  /** Index into DRAFT_ORDER of the pick being made. */
-  turn: number;
-  /** What the clock chose for the side (a ban or picks it let run out). */
-  auto: PerSide<string[]>;
+  step: 'ban' | 'banReveal' | 'deal';
+  /** Each side's bans, in the order made (at most DRAFT_BANS; fewer when its time ran out). */
+  bans: PerSide<string[]>;
+  /** The hands the deal made, in deal order: null until the deal. */
+  hands: PerSide<string[]> | null;
   stats: PerSide<Record<string, DraftStat>>;
 }
 /** The penalty shootout's steps: the countdown, the question, the bar battle of the points, the kick, the result. */
@@ -323,7 +319,6 @@ export type Action =
   /** `draft`: the players draft their categories from `pool` (ids of categoryPool); without it they are dealt at random. */
   | { type: 'RESTART'; categoryPool: Category[]; decks: PerSide<CardId[]>; windowMode: CardWindowMode; now: number; draft?: { pool: string[]; stats: PerSide<Record<string, DraftStat>> }; items?: boolean }
   | { type: 'DRAFT_BAN'; side: DuelSide; categoryId: string; now: number }
-  | { type: 'DRAFT_PICK'; side: DuelSide; turn: number; categoryId: string; now: number }
   /** Abandon the match: no timers stay armed and the scripted opponent goes quiet. */
   | { type: 'RESET' }
   | { type: 'SET_WINDOW_MODE'; windowMode: CardWindowMode }
@@ -593,20 +588,26 @@ function spend(s: MatchState, side: DuelSide, card: CardId): Pick<MatchState, 'u
 
 // ── Draft ────────────────────────────────────────────────────────────────────
 
-/** Whose pick each turn is: 0 the first picker, 1 the other (snake order, CATEGORY_COUNT each). */
-export const DRAFT_ORDER = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1] as const;
-/** A record shows (and counts for the clock's choice) from this many answers. */
+/** Bans each side makes. */
+export const DRAFT_BANS = 2;
+/** A record shows (and counts for a bot's ban) from this many answers. */
 export const DRAFT_MIN_ANSWERED = 5;
 
-export function draftTurnSide(d: DraftState): DuelSide | null {
-  const slot = DRAFT_ORDER[d.turn];
-  if (slot === undefined) return null;
-  return slot === 0 ? d.firstPick : otherZoneSide(d.firstPick);
+/**
+ * `side`'s bans. A match stored before the ban-only draft kept one ban per side (an id or null) and picked hands by
+ * turns: read here as a list, so the rest of the engine never meets the old shape.
+ */
+export function draftBans(d: DraftState, side: DuelSide): string[] {
+  const bans: unknown = d.bans?.[side];
+  return Array.isArray(bans) ? (bans as string[]) : typeof bans === 'string' ? [bans] : [];
 }
 
-/** Pool categories still open: not banned, not taken. */
+/** A draft stored by the turn-by-turn draft (before bans were lists): it is finished by a random deal. */
+const legacyDraft = (d: DraftState): boolean => !Array.isArray(d.bans?.player) || !Array.isArray(d.bans?.opponent);
+
+/** Pool categories nobody banned. */
 export function draftAvailable(d: DraftState): string[] {
-  const gone = new Set([d.bans.player, d.bans.opponent, ...d.picks.player, ...d.picks.opponent]);
+  const gone = new Set([...draftBans(d, 'player'), ...draftBans(d, 'opponent')]);
   return d.pool.filter((id) => !gone.has(id));
 }
 
@@ -629,72 +630,64 @@ export function draftBest(d: DraftState, side: DuelSide, ids: readonly string[])
   return draftRanked(d, side, ids)[0] ?? null;
 }
 
-/** The clock's choice for a side that let its time run out: by the record that matters, else at random. */
-function draftFallback(d: DraftState, by: DuelSide, ids: readonly string[]): string | null {
-  if (ids.length === 0) return null;
-  return draftBest(d, by, ids) ?? ids[Math.floor(rand() * ids.length)];
-}
+const draftClock = (now: number) => now + DRAFT_LEAD_MS + DRAFT_BAN_MS;
 
-const draftClock = (now: number) => now + DRAFT_LEAD_MS + DRAFT_TURN_MS;
+/** Bans are taken once the clock runs (not in its lead-in: that is a late double tap). */
+const draftOpen = (s: MatchState, now: number) => s.advanceAt !== null && now >= s.advanceAt - DRAFT_BAN_MS;
 
-/** Choices are taken once the open step's clock runs (not in its lead-in: that is a late double tap). */
-const draftOpen = (s: MatchState, now: number) => s.advanceAt !== null && now >= s.advanceAt - DRAFT_TURN_MS;
-
-/** One pick (made or the clock's); the next turn, or the end of the draft. */
-function draftTake(s: MatchState, d: DraftState, side: DuelSide, id: string, auto: boolean, now: number): MatchState {
-  const next: DraftState = {
-    ...d,
-    picks: { ...d.picks, [side]: [...d.picks[side], id] },
-    auto: auto ? { ...d.auto, [side]: [...d.auto[side], id] } : d.auto,
-    turn: d.turn + 1,
-  };
-  const done = next.turn >= DRAFT_ORDER.length || draftAvailable(next).length === 0;
-  return schedule(s, { draft: done ? { ...next, step: 'done' } : next }, done ? now + DRAFT_DONE_MS : draftClock(now));
+/** The bans are in (or the time is up: a side that banned fewer simply banned fewer). Nothing banned: straight to the deal. */
+function draftRevealBans(s: MatchState, d: DraftState, now: number): MatchState {
+  if (draftBans(d, 'player').length + draftBans(d, 'opponent').length === 0) return draftDeal(s, d, now);
+  return schedule(s, { draft: { ...d, step: 'banReveal' } }, now + DRAFT_BAN_REVEAL_MS);
 }
 
 /**
- * The bans in. The clock bans for a side that didn't: the other side's best category by their record, chosen from the
- * whole pool as a ban made by hand would be (it never knows the other ban), so two can still fall on one category.
+ * The deal: what nobody banned, shuffled, CATEGORY_COUNT to each side (more than ten left — a ban not made, or both
+ * sides banning the same category — and the last ones of the shuffle stay out). A pool too small to fill both hands
+ * (a malformed one) deals at random from all of it.
  */
-function draftRevealBans(s: MatchState, d: DraftState, now: number): MatchState {
-  const auto = { player: [...d.auto.player], opponent: [...d.auto.opponent] };
-  const bans = { ...d.bans };
-  for (const side of ['player', 'opponent'] as const) {
-    if (d.bans[side] !== null) continue;
-    const id = draftFallback(d, otherZoneSide(side), d.pool);
-    bans[side] = id;
-    if (id) auto[side].push(id);
+function draftDeal(s: MatchState, d: DraftState, now: number): MatchState {
+  const left = draftAvailable(d);
+  for (let i = left.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [left[i], left[j]] = [left[j], left[i]];
   }
-  return schedule(s, { draft: { ...d, bans, auto, step: 'banReveal' } }, now + DRAFT_BAN_REVEAL_MS);
+  const dealt = left.length >= 2 * CATEGORY_COUNT ? null : dealCategories(s.categoryPool);
+  const hands = dealt
+    ? { player: dealt.player.map((c) => c.id), opponent: dealt.opponent.map((c) => c.id) }
+    : { player: left.slice(0, CATEGORY_COUNT), opponent: left.slice(CATEGORY_COUNT, 2 * CATEGORY_COUNT) };
+  return schedule(s, { draft: { ...d, step: 'deal', hands } }, now + DRAFT_DEAL_MS);
 }
 
-/** The hands the draft made (pick order); a draft that couldn't fill them (a malformed pool) deals at random. */
+/** The dealt hands as categories; hands that can't be read (a malformed pool) are dealt at random. */
 function draftHands(pool: readonly Category[], d: DraftState): PerSide<Category[]> {
   const byId = new Map(pool.map((c) => [c.id, c]));
-  const hand = (ids: readonly string[]) => ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
-  const player = hand(d.picks.player);
-  const opponent = hand(d.picks.opponent);
+  const hand = (ids: readonly string[] | undefined) => (ids ?? []).flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  const player = hand(d.hands?.player);
+  const opponent = hand(d.hands?.opponent);
   return player.length === CATEGORY_COUNT && opponent.length === CATEGORY_COUNT ? { player, opponent } : dealCategories(pool);
 }
 
-function newDraft(pool: readonly string[], stats: PerSide<Record<string, DraftStat>>, firstPick: DuelSide): DraftState {
-  return { pool: [...new Set(pool)], step: 'ban', bans: both(null), picks: both([]), firstPick, turn: 0, auto: both([]), stats };
+function newDraft(pool: readonly string[], stats: PerSide<Record<string, DraftStat>>): DraftState {
+  return { pool: [...new Set(pool)], step: 'ban', bans: both([]), hands: null, stats };
 }
 
 function advanceDraft(s: MatchState, d: DraftState, now: number): MatchState {
+  const toCategories = (categories: PerSide<Category[]>, line: string) =>
+    schedule(s, { stage: 'categories', categories, usedCategories: both([]), feed: log(s, line) }, now + CATEGORY_REVEAL_MS);
+  // A match stored mid-way through the old turn-by-turn draft: its hands are dealt at random from what wasn't banned.
+  if (legacyDraft(d)) {
+    const open = new Set(draftAvailable(d));
+    const pool = s.categoryPool.filter((c) => open.has(c.id));
+    return toCategories(dealCategories(pool.length >= 2 * CATEGORY_COUNT ? pool : s.categoryPool), 'Categories dealt');
+  }
   switch (d.step) {
     case 'ban':
       return draftRevealBans(s, d, now);
     case 'banReveal':
-      return schedule(s, { draft: { ...d, step: 'pick', turn: 0 } }, draftClock(now));
-    case 'pick': {
-      const side = draftTurnSide(d);
-      const id = side ? draftFallback(d, side, draftAvailable(d)) : null;
-      if (!side || !id) return schedule(s, { draft: { ...d, step: 'done' } }, now + DRAFT_DONE_MS);
-      return draftTake(s, d, side, id, true, now);
-    }
-    case 'done':
-      return schedule(s, { stage: 'categories', categories: draftHands(s.categoryPool, d), usedCategories: both([]), feed: log(s, 'Categories drafted') }, now + CATEGORY_REVEAL_MS);
+      return draftDeal(s, d, now);
+    default:
+      return toCategories(draftHands(s.categoryPool, d), 'Categories dealt');
   }
 }
 
@@ -794,7 +787,7 @@ function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 
   const fresh = (questions: GameQuestion[]) => questions.filter((question) => !s.usedQuestionIds.includes(question.id));
   const fromCategory = fresh(category ? content.mcqByCategory[category.id] ?? [] : []);
   // A banned category's questions stand in only when no other unused question is left anywhere in the pack.
-  const banned = [s.draft?.bans.player, s.draft?.bans.opponent];
+  const banned: Array<string | undefined> = s.draft ? [...draftBans(s.draft, 'player'), ...draftBans(s.draft, 'opponent')] : [];
   const allowed = (questions: GameQuestion[]) => questions.filter((q) => !banned.includes(q.categoryId));
   const allFallback = fresh(content.fallbackMcqs);
   const otherFresh = allowed(allFallback).length > 0 ? [] : allowed(fresh(Object.values(content.mcqByCategory).flat()));
@@ -1167,7 +1160,7 @@ function settlementEvents(
 function advance(s: MatchState, content: Content, now: number): MatchState {
   switch (s.stage) {
     case 'showdown':
-      if (s.draft) return schedule(s, { stage: 'draft', feed: log(s, 'Draft: ban one') }, draftClock(now));
+      if (s.draft) return schedule(s, { stage: 'draft', feed: log(s, `Draft: ban ${DRAFT_BANS}`) }, draftClock(now));
       // Helplines are the same for everyone (HELPLINES): nothing to reveal, straight to the categories.
       return schedule(s, { stage: 'categories', categories: dealCategories(s.categoryPool), usedCategories: both([]), feed: log(s, 'Categories dealt') }, now + CATEGORY_REVEAL_MS);
     case 'deckReveal':
@@ -1308,8 +1301,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
           ...(action.items ? { items: true, shuffleNext: both(false) } : {}),
           windowMode: action.windowMode,
           energy: both(RULES.energy ? ENERGY_START : 0),
-          // Drawn only when drafting: a match dealt at random takes the same chances as before the draft existed.
-          draft: action.draft ? newDraft(action.draft.pool, action.draft.stats, coinFlip()) : null,
+          draft: action.draft ? newDraft(action.draft.pool, action.draft.stats) : null,
         },
         { stage: 'showdown', feed: [`Coin toss: ${NAMES[first]} ${plural(first, 'kick')} off`] },
         action.now + SHOWDOWN_MS,
@@ -1359,16 +1351,12 @@ export function reducer(s: MatchState, action: Action): MatchState {
     }
     case 'DRAFT_BAN': {
       const d = s.draft;
-      if (s.stage !== 'draft' || !d || d.step !== 'ban' || d.bans[action.side] !== null || !d.pool.includes(action.categoryId) || !draftOpen(s, action.now)) return s;
-      const bans = { ...d.bans, [action.side]: action.categoryId };
+      if (s.stage !== 'draft' || !d || legacyDraft(d) || d.step !== 'ban' || !draftOpen(s, action.now)) return s;
+      const mine = draftBans(d, action.side);
+      if (mine.length >= DRAFT_BANS || mine.includes(action.categoryId) || !d.pool.includes(action.categoryId)) return s;
+      const bans = { ...d.bans, [action.side]: [...mine, action.categoryId] };
       const next = { ...s, draft: { ...d, bans } };
-      return bans.player !== null && bans.opponent !== null ? draftRevealBans(next, next.draft, action.now) : next;
-    }
-    case 'DRAFT_PICK': {
-      const d = s.draft;
-      if (s.stage !== 'draft' || !d || d.step !== 'pick' || d.turn !== action.turn || draftTurnSide(d) !== action.side || !draftOpen(s, action.now)) return s;
-      if (!draftAvailable(d).includes(action.categoryId)) return s;
-      return draftTake(s, d, action.side, action.categoryId, false, action.now);
+      return bans.player.length >= DRAFT_BANS && bans.opponent.length >= DRAFT_BANS ? draftRevealBans(next, next.draft, action.now) : next;
     }
     case 'PICK_CATEGORY':
       return applyCategoryPick(s, action.side, action.categoryId, action.content, action.now);

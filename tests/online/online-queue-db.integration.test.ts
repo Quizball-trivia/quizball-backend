@@ -510,8 +510,8 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
         expect(await admitZoneMatchTx(tx as never, matchId, players)).toBe(true);
       });
       const state = { phase: 'over', status, deadline: 0, end, match: { score, shootout: null }, ...extra };
-      const { zoneMatchItemsV5Engine } = await import('../../src/modules/room/games/zone-match/zone-match.room.js');
-      const standings = zoneMatchItemsV5Engine.standings(state as never).map((r) => ({ ...r, userId: r.seat === 0 ? human : botUser.id, withdrawn: status[r.seat] === 'withdrawn' }));
+      const { zoneMatchItemsEngine } = await import('../../src/modules/room/games/zone-match/zone-match.room.js');
+      const standings = zoneMatchItemsEngine.standings(state as never).map((r) => ({ ...r, userId: r.seat === 0 ? human : botUser.id, withdrawn: status[r.seat] === 'withdrawn' }));
       await db.sql.begin(async (tx) => {
         await tx`UPDATE room_matches SET status = 'completed', state = ${db.sql.json(state as never)}, result = ${db.sql.json({ reason: 'score', standings } as never)}, phase_deadline_at = NULL, ended_at = now() WHERE id = ${matchId}`;
         await tx`UPDATE room_seats SET active = false WHERE match_id = ${matchId}`;

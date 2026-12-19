@@ -91,7 +91,7 @@ const isCodenamesTimed = (lobby: LobbyOptions): boolean =>
   lobby.room_game === 'codenames' && !!(lobby.room_options as { timer?: unknown } | null | undefined)?.timer;
 /**
  * The match version these room options start (null: the game's own), and what a tab must list to draw it. A zone match
- * room needs paid helplines (`zone_match@2`); it drafts (version 4) only when every player's screen can draw the draft
+ * room needs paid helplines (`zone_match@2`); it drafts (version 6) only when every player's screen can draw the draft
  * (zoneMatchMaxVersion), so a tab without the draft still plays.
  */
 export const roomOptionsVersion = (lobby: LobbyOptions): number | null =>
@@ -108,8 +108,8 @@ export const declaresRoomOptions = (data: { games?: readonly string[] } | undefi
 };
 
 /**
- * The zone match version to start for these players: Season 3 items (5) when every such tab also declares
- * `zone_match@5` and the items switch is on; the draft (4) only when every one of them is online and every
+ * The zone match version to start for these players: Season 3 items (7) when every such tab also declares
+ * `zone_match@7` and the items switch is on; the draft (6) only when every one of them is online and every
  * tab of theirs that plays zone matches declares it — strict, unlike membersCanDraw: which tab is the one playing is
  * unknown, so an older tab beside a newer one, an offline player, or a lookup that fails gets the version every zone
  * match tab draws (2).

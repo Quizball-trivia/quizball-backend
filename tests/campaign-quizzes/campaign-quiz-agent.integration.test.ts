@@ -3,6 +3,8 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CAMPAIGN_QUIZ_LOCALES, EDITION_LOCALES, EDITION_TEXT_FIELDS } from '../../src/modules/campaign-quizzes/campaign-quizzes.editions.js';
 import { campaignQuizzesRepo, type CampaignQuizAgentCommitInput } from '../../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
+import { campaignQuizRouteParamsSchema } from '../../src/modules/campaign-quizzes/campaign-quizzes.schemas.js';
+import { campaignQuizzesService } from '../../src/modules/campaign-quizzes/campaign-quizzes.service.js';
 
 const target = process.env.CAMPAIGN_AGENT_TEST_DATABASE_URL;
 const suite = target ? describe : describe.skip;
@@ -175,7 +177,7 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     const dir = new URL('../../supabase/migrations/', import.meta.url);
     const files = (await readdir(dir))
       .filter((name) => /^\d+_hq_.*\.sql$/.test(name) || /^202611101[238]\d{4}_campaign_quiz_.*\.sql$/.test(name)
-        || /^\d+_(?:\w+_locale_check_campaign_quiz_slugs|campaign_quiz_(?:slugs|routes)_ar)\.sql$/.test(name))
+        || /^\d+_(?:\w+_locale_check_campaign_quiz_slugs|campaign_quiz_(?:slugs|routes)_ar(?:_validate)?)\.sql$/.test(name))
       .sort();
     await db.begin(async (tx) => {
       await tx.unsafe('SET LOCAL check_function_bodies = off');
@@ -359,6 +361,8 @@ suite('quiz-page agent writes (isolated local Postgres)', () => {
     const routes = await db`SELECT old_slug, status_code FROM campaign_quiz_routes ORDER BY old_slug`;
     expect(routes.map((route) => route.old_slug)).toEqual(expect.arrayContaining(['southby', 'fr-southby', 'tr-southby', arabicSlug('southby')]));
     expect(routes.every((route) => route.status_code === 410)).toBe(true);
+    const old = campaignQuizRouteParamsSchema.parse({ slug: arabicSlug('southby') }).slug;
+    expect(await campaignQuizzesService.resolveRoute(old, 'ar', old)).toMatchObject({ kind: 'gone' });
   });
 
   it('a CMS rename carries the set, its versions and its default URLs; localized URLs stay', async () => {

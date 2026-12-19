@@ -31,13 +31,15 @@ function thinkMs(command: Action, rand: () => number): number {
 }
 
 export const trebleBotPolicy: BotPolicy<TrebleState, TrebleContent, TrebleCommand> = {
-  // One plan per window; a list card adds the seat's guess count, so each typed guess is its own decision.
+  // One plan per window; a list card adds the seat's guess count, so each typed guess is its own decision. A seat
+  // leaving changes the choices without a new window (a rival to pick, a footballer on offer): the bot decides again.
   decisionKey(state, seat) {
     const g = state.game;
     if (!canAct(g, seat)) return null;
     const p = g.phase;
     const guesses = (p.k === 'challenge' || p.k === 'scout') && p.lists ? p.lists[seat]?.tried.length ?? 0 : 0;
-    return `${g.window}:${guesses}`;
+    const left = g.seats.map((x) => (x.left ? 1 : 0)).join('');
+    return `${g.window}:${guesses}:${left}`;
   },
 
   decide(state, content, seat, rand, skill) {

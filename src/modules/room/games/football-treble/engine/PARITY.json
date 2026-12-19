@@ -1,5 +1,5 @@
 {
-  "src/features/football-board/board.rules.ts": "9cede6a109f39573279b2cf068429be8513459586a53b9a8e322dc24651f8918",
+  "src/features/football-board/board.rules.ts": "c01585e5c47505998e53b0982eba383d0fde2bde03eceaf2c6d4f347a768d2cd",
   "src/features/football-board/board.view.ts": "0cdb396c11d23fee7a7ead8aa3634fc5de2039e578646551fc28ec5ff7796d99",
   "src/features/football-board/board.bots.ts": "3acf4c30ff566eb6f0186516e9bf6fd9ccfd6e3d347e666c34b2c2144a4f47d9"
 }

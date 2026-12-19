@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { roomEngineFor } from '../../src/modules/room/room.registry.js';
-import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
-import { AWAY_DECIDE_MS, tableLang, toCard, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
+import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleBotPolicy, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
+import { AWAY_DECIDE_MS, tableLang, toCard, TREBLE_QUESTIONS, TREBLE_SCOUTING, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
 import { botMove } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
-import { canAct, indexPack, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
+import { canAct, indexPack, leave, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
 
 // Invented universe only: the repository is public.
 const LEAGUES = ['ENG', 'ESP', 'ITA', 'GER', 'FRA', 'BRA', 'ARG', 'SAU', 'LEG'];
@@ -169,6 +169,35 @@ describe('Football Treble room engine', () => {
     expect(toCard(item({ prompt: { en: 'Invented?' }, options: options(['A', 'B', 'C', 'D'], 1) }), 'ka')).toBeNull();
     expect(toCard(item({ prompt: { en: 'Invented?' }, options: options(['A', 'A', 'C', 'D'], 1) }), 'en')).toBeNull();
     expect(toCard(item({ prompt: { en: 'Invented?' }, image: 'x.png', options: options(['A', 'B', 'C', 'D'], 1) }), 'en')).toBeNull();
+  });
+
+  it('a table\'s language fills every card it can before English fills the rest', async () => {
+    const p = pack();
+    const roster = { item_id: 'r1', difficulty: 'easy', payload: { leagues: p.leagues, players: p.players } };
+    const row = (id: string, difficulty: string, es: boolean) => ({
+      item_id: id, difficulty,
+      payload: { prompt: { en: `Invented ${id}?`, ...(es ? { es: `Inventada ${id}?` } : {}) }, options: [0, 1, 2, 3].map((i) => ({ text: { en: `O${id}${i}`, ...(es ? { es: `E${id}${i}` } : {}) }, is_correct: i === 0 })) },
+    });
+    const need: Record<string, number> = { easy: TREBLE_QUESTIONS.easy + TREBLE_SCOUTING.easy, medium: TREBLE_QUESTIONS.medium, hard: TREBLE_QUESTIONS.hard };
+    // English-only rows first in the draw, then exactly enough Spanish ones: every card is Spanish.
+    const rows = Object.entries(need).flatMap(([d, n]) => [...Array.from({ length: 5 }, (_, i) => row(`${d}en${i}`, d, false)), ...Array.from({ length: n }, (_, i) => row(`${d}es${i}`, d, true))]);
+    const pick = async (_mix: unknown, tag?: string) => (tag ? [roster] : rows) as never;
+    const dealt = await trebleRoomEngine.deal(pick as never, { length: 'normal', extras: false }, 4, { locales: ['es', 'es'], unknownLocale: false } as never);
+    const cards = [...dealt!.content.pack.challenges, ...dealt!.content.pack.scouting];
+    expect(cards.every((c) => c.prompt.en.startsWith('Inventada'))).toBe(true);
+    // One Spanish row short: English fills that one place only.
+    const short = rows.filter((r) => r.item_id !== 'hardes0');
+    const mixed = await trebleRoomEngine.deal((async (_m: unknown, tag?: string) => (tag ? [roster] : short)) as never, { length: 'normal', extras: false }, 4, { locales: ['es'], unknownLocale: false } as never);
+    expect([...mixed!.content.pack.challenges, ...mixed!.content.pack.scouting].filter((c) => !c.prompt.en.startsWith('Inventada'))).toHaveLength(1);
+  });
+
+  it('a computer seat decides again when a seat leaves (its rival or its offer may be gone)', () => {
+    const state = trebleOnlineEngine.start(3, content(), 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true], botSkill: [null, 0.6, 0.6] });
+    const g = { ...state.game.game, turn: 1 };
+    const before = trebleBotPolicy.decisionKey({ ...state.game, game: g }, 1);
+    const after = trebleBotPolicy.decisionKey({ ...state.game, game: leave(g, 2, 1_000_000) }, 1);
+    expect(before).not.toBeNull();
+    expect(after).not.toBe(before);
   });
 
   it('a table shares one language only when every seat does', () => {

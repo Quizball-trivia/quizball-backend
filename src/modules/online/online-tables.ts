@@ -234,12 +234,15 @@ export async function finishOnlineTable(tx: TransactionSql, matchId: string, sta
     if (due <= 0 || kindOf.get(s.userId) !== 'user' || s.withdrawn || forfeited?.[s.seat]) continue;
     // One table payout at a time per person: the day's total is read and written under this lock.
     await db(tx)`SELECT pg_advisory_xact_lock(hashtext(${`room_online_coins:${s.userId}`}))`;
-    const [day] = await db(tx)<Array<{ coins: number }>>`
-      SELECT COALESCE(sum(coins), 0)::int AS coins FROM room_online_payouts
-      WHERE user_id = ${s.userId} AND created_at >= date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
+    // One instant for both the day's window and the receipt's time: a finish crossing midnight counts on the day it is paid.
+    const [day] = await db(tx)<Array<{ coins: number; at: Date }>>`
+      WITH t AS (SELECT clock_timestamp() AS at)
+      SELECT t.at, (SELECT COALESCE(sum(p.coins), 0)::int FROM room_online_payouts p
+        WHERE p.user_id = ${s.userId} AND p.created_at >= date_trunc('day', t.at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS coins
+      FROM t`;
     const coins = (day?.coins ?? 0) >= TABLE_DAILY_COINS ? 0 : due;
     const inserted = await db(tx)`
-      INSERT INTO room_online_payouts (match_id, user_id, place, coins, due) VALUES (${matchId}, ${s.userId}, ${s.place}, ${coins}, ${due})
+      INSERT INTO room_online_payouts (match_id, user_id, place, coins, due, created_at) VALUES (${matchId}, ${s.userId}, ${s.place}, ${coins}, ${due}, ${day.at})
       ON CONFLICT DO NOTHING`;
     if (inserted.count > 0) {
       if (coins > 0) await storeRepo.addCoinsInTx(tx, s.userId, coins);

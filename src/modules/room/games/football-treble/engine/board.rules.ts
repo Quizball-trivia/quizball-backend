@@ -527,7 +527,8 @@ function endTurn(s: BoardState, now: number, extra = false, idx?: PackIndex) {
 function finishByTable(s: BoardState, reason: "treble" | "rounds" | "alone") {
   const order = rankSeats(s);
   const [a, b] = order;
-  const tie = b !== undefined && compareSeats(s.seats[a], s.seats[b]) === 0;
+  // A seat that left never shares first place with one still playing (the standings rank it below).
+  const tie = b !== undefined && s.seats[a].left === s.seats[b].left && compareSeats(s.seats[a], s.seats[b]) === 0;
   s.phase = { k: "over", winner: tie ? null : a, reason: reason === "treble" && s.seats[a].trophies < s.config.targets.length ? "rounds" : reason };
   s.deadline = Number.MAX_SAFE_INTEGER;
 }
@@ -900,14 +901,24 @@ function answer(s: BoardState, idx: PackIndex, seatNo: number, given: Answer, no
   throw new BoardError("wrong_phase");
 }
 
+/** An answer of the open card's kind (an option it has, a whole year); a list is answered guess by guess, a timeout always fits. */
+function fitsCard(card: Challenge, given: Answer): boolean {
+  if (given.kind === "timeout" || given.kind === "list") return true;
+  if (card.kind === "choice" || card.kind === "false") return given.kind === "index" && Number.isInteger(given.value) && given.value >= 0 && given.value < card.options.length;
+  return card.kind === "year" && given.kind === "year" && Number.isInteger(given.value);
+}
+
 function apply(state: BoardState, idx: PackIndex, seatNo: number, action: Action, now: number, auto: boolean): BoardState {
   if (action.window !== undefined && action.window !== state.window) throw new BoardError("stale_action");
   if (!canAct(state, seatNo)) throw new BoardError("not_your_move");
   // An answer while the cards are still on screen would see the question before the others: refused.
   if (!auto && (action.k === "answer" || action.k === "guess") && now < state.opensAt - EARLY_GRACE_MS) throw new BoardError("too_early");
+  if (!auto && action.k === "answer" && (state.phase.k === "scout" || state.phase.k === "challenge") && !fitsCard(idx.cards.get(state.phase.card)!, action.answer)) throw new BoardError("bad_answer");
   const s: BoardState = structuredClone(state);
   s.version += 1;
   const phase = s.phase;
+  // An answer to someone else's card is a move of the player's own too: the missed-turn count starts again.
+  if (!auto && seatNo !== s.turn) s.seats[seatNo].idle = 0;
   if (seatNo === s.turn && noteIdle(s, seatNo, auto, now, (phase.k === "roll" && !phase.extra) || phase.k === "jail")) return s;
 
   if (action.k === "roll" && phase.k === "roll") {
@@ -1042,6 +1053,8 @@ export function leave(state: BoardState, seatNo: number, now: number): BoardStat
   }
   // A duel whose rival left stays a duel (its stakes): the rival's answer counts as missed, the card settles as a duel.
   if (s.phase.k === "challenge" && s.phase.rival === seatNo && s.phase.answers[seatNo] === null) s.phase.answers[seatNo] = { kind: "timeout" };
+  // A release clause on the leaver's footballer is off: nobody pays a seat that has gone.
+  if (s.phase.k === "buy" && s.turn !== seatNo) s.phase = { ...s.phase, offers: s.phase.offers.filter((o) => o.from !== seatNo) };
   if (s.turn === seatNo) endTurn(s, now);
   return s;
 }

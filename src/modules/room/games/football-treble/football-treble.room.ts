@@ -101,20 +101,25 @@ export function toCard(item: RoomPoolItem, lang: string, random: (n: number) => 
   return { id: item.item_id, kind: 'choice', prompt: { en: prompt }, options: options.map((o) => ({ en: o.text! })), answer: options.findIndex((o) => o.ok) };
 }
 
-/** Cards in the table's language (each question and each prompt once), the player's language first, else English. */
+/**
+ * Cards in the table's language (each question and each prompt once): every card the table's language can give first,
+ * English only for what is still missing (an English-only question never takes a place a translated one could fill).
+ */
 function cardsFrom(items: RoomPoolItem[], lang: string, wanted: Record<string, number>, used: Set<string>): Challenge[] | null {
   const out: Challenge[] = [];
   for (const [difficulty, n] of Object.entries(wanted)) {
     let left = n;
-    for (const item of items) {
-      if (left === 0) break;
-      if (item.difficulty !== difficulty || used.has(item.item_id)) continue;
-      const card = toCard(item, lang) ?? (lang === 'en' ? null : toCard(item, 'en'));
-      if (!card || used.has(`p:${card.prompt.en}`)) continue;
-      used.add(item.item_id);
-      used.add(`p:${card.prompt.en}`);
-      out.push(card);
-      left -= 1;
+    for (const tryLang of lang === 'en' ? ['en'] : [lang, 'en']) {
+      for (const item of items) {
+        if (left === 0) break;
+        if (item.difficulty !== difficulty || used.has(item.item_id)) continue;
+        const card = toCard(item, tryLang);
+        if (!card || used.has(`p:${card.prompt.en}`)) continue;
+        used.add(item.item_id);
+        used.add(`p:${card.prompt.en}`);
+        out.push(card);
+        left -= 1;
+      }
     }
     if (left > 0) return null;
   }

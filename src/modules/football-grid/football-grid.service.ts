@@ -922,11 +922,14 @@ export const footballGridService = {
     picks: Array<number | null> | null;
     botPasses?: boolean;
   }): Promise<FootballGridState> {
+    if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED) throw new ConflictError('Challenges are switched off', { gridCode: 'NO_CHALLENGE' });
     try {
       const state = await footballGridRepo.runInTransaction(async (tx) => {
         const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
         if (!previous) throw new NotFoundError('Football Grid match not found');
         if (previous.stateVersion !== input.expectedStateVersion) throw new Error('STALE_STATE');
+        // Checked before the trial's table is read: with the trial off there is no quiz, and maybe no table.
+        if (previous.challenge?.status !== 'quiz') throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
         const correct = await footballGridRepo.getPendingChallengeKeyInTx(tx, input.matchId);
         if (!correct) throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
         const passed = input.userId === null ? input.botPasses === true : challengePicksPass(input.picks, correct);
@@ -955,6 +958,7 @@ export const footballGridService = {
 
   /** The rival lets a board-winning answer stand without challenging it. */
   async waiveChallenge(input: { matchId: string; userId: string; expectedStateVersion: number }): Promise<FootballGridState> {
+    if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED) throw new ConflictError('Challenges are switched off', { gridCode: 'NO_CHALLENGE' });
     try {
       const state = await footballGridRepo.runInTransaction(async (tx) => {
         const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);

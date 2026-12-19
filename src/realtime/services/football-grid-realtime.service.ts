@@ -1192,8 +1192,11 @@ export const footballGridRealtimeService = {
     if (payload.kind !== GRID_TIMER_KIND) return;
     const snapshot = await footballGridRepo.loadState(payload.matchId);
     if (!snapshot || snapshot.phase === 'terminal' || snapshot.stateVersion !== payload.expectedStateVersion) return;
+    // During a "Prove it" quiz the clock belongs to the challenged player too, not only the player to move.
+    const quizTargetUserId = snapshot.challenge?.status === 'quiz' ? snapshot.challenge.targetUserId : null;
     const presenceUsers = snapshot.phase === 'turn'
-      ? snapshot.players.filter((player) => !player.isBot && player.userId === snapshot.currentPlayerUserId)
+      ? snapshot.players.filter((player) => !player.isBot
+        && (player.userId === snapshot.currentPlayerUserId || player.userId === quizTargetUserId))
       : snapshot.phase === 'countdown'
         ? snapshot.players.filter((player) => !player.isBot)
         : snapshot.phase === 'paused'

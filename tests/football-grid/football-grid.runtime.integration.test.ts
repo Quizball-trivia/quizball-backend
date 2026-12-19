@@ -2504,6 +2504,11 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       expect(claimed.state.challenge ?? null).toBeNull();
       await expect(footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion }))
         .rejects.toMatchObject({ details: { gridCode: 'CHALLENGE_UNAVAILABLE' } });
+      // Neither of the other two commands reaches the trial's table.
+      await expect(footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: claimed.state.stateVersion, picks: [0, 0] }))
+        .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+      await expect(footballGridService.waiveChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion }))
+        .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
     });
   });
 

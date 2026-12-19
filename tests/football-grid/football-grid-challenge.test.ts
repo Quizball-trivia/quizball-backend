@@ -164,6 +164,14 @@ describe('football grid "Prove it" challenge: rules', () => {
     expectRule(() => resolveChallenge(claimed, { userId: 'u1', expectedStateVersion: claimed.stateVersion, outcome: 'passed', picks: [], correct: [], nowMs: NOW }), 'NO_CHALLENGE');
   });
 
+  it('answers sent after the quiz clock are refused; the clock itself may still decide', () => {
+    const claimed = claim(activeState(), 'u1', 0);
+    const quiz = callChallenge(claimed, { userId: 'u2', expectedStateVersion: claimed.stateVersion, questions: QUESTIONS, playerName: 'x', nowMs: NOW });
+    const late = NOW + FOOTBALL_GRID_CHALLENGE_QUIZ_MS + 1;
+    expectRule(() => resolveChallenge(quiz, { userId: 'u1', expectedStateVersion: quiz.stateVersion, outcome: 'passed', picks: [2, 0], correct: [2, 0], nowMs: late }), 'LATE_COMMAND');
+    expect(expireTurn(quiz, quiz.stateVersion, late, { challengeCorrect: [2, 0] }).challenge).toMatchObject({ outcome: 'timeout' });
+  });
+
   it('an unanswered quiz times out as a fail, without counting as a missed turn', () => {
     const claimed = claim(activeState(), 'u1', 0);
     const quiz = callChallenge(claimed, { userId: 'u2', expectedStateVersion: claimed.stateVersion, questions: QUESTIONS, playerName: 'x', nowMs: NOW });

@@ -605,6 +605,8 @@ export function resolveChallenge(
   if (input.userId !== null) {
     assertParticipant(inputState, input.userId);
     if (open.targetUserId !== input.userId) throw new FootballGridRuleError('NO_CHALLENGE', 'This challenge is not yours to answer');
+    // A player's own answers count only inside the quiz clock, even when its timer fires late.
+    assertDrawDeadline(inputState, input.nowMs);
   }
   const state = cloneState(inputState);
   const resolved: FootballGridChallenge = {

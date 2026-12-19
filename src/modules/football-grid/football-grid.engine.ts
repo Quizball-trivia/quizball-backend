@@ -15,6 +15,13 @@ export const FOOTBALL_GRID_TURN_MS = FOOTBALL_GRID_DEFAULT_TURN_MS;
 // 5 s kickoff gate + 3 s board reveal on the client before the first turn.
 export const FOOTBALL_GRID_COUNTDOWN_MS = 8_000;
 export const FOOTBALL_GRID_HANDOFF_MS = 30_000;
+/**
+ * A series' next game is dealt the moment a game ends, but announced to the players only after this long: the
+ * finished board stays up with its winning line, then the score, before the next handoff replaces it.
+ */
+export const FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS = 7_000;
+/** The handoff redelivery waits this much longer than the announcement, so it is only ever the fallback. */
+export const FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS = 2_000;
 export const FOOTBALL_GRID_READY_MS = 20_000;
 export const FOOTBALL_GRID_RECONNECT_MS = 30_000;
 export const FOOTBALL_GRID_INITIAL_PAUSE_BUDGET_MS = 60_000;

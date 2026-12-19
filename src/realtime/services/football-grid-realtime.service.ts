@@ -20,6 +20,7 @@ import {
   footballGridBotService,
   footballGridSettlementService,
   FOOTBALL_GRID_COUNTDOWN_MS,
+  FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
 import type { FootballGridResultDeliveryRow } from '../../modules/football-grid/football-grid.repo.js';
@@ -475,19 +476,18 @@ async function advanceSeries(
   return { info, nextState };
 }
 
-const SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS = 7_000;
-
 /**
  * Announces the next game of a series once the finished game's result has
- * been emitted, so every client sees the score before the new handoff. The
- * handoff outbox redelivers the match if this best-effort emit is lost.
+ * been emitted, so every client sees the winning line and the score before
+ * the new handoff. The handoff redelivery (listPendingHandoffMatchIds) holds
+ * this game back for the same delay, then delivers it if this emit was lost.
  */
 function announceNextSeriesGame(io: QuizballServer, nextState: FootballGridState): void {
   setTimeout(() => {
     void footballGridRealtimeService.emitMatchFound(io, nextState).catch((error) => {
       logger.warn({ error, matchId: nextState.matchId }, 'Football Grid next game handoff deferred to recovery');
     });
-  }, SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS);
+  }, FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS);
 }
 
 async function applyAndBroadcast(

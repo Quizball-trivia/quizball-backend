@@ -21,11 +21,10 @@ const content: ZoneMatchContent = zoneMatchPackSchema.parse({
 type Answer = (seat: number, n: number) => boolean | null;
 
 /** Both seats play from their own views. `answer(seat, n)`: right, wrong or no answer on the seat's n-th question. */
-function play(answer: Answer, opts: { helplineSeat?: number } = {}, limit = 4000): ZoneMatchState {
+function play(answer: Answer, limit = 4000): ZoneMatchState {
   let s = startMatch(2, content, 0);
   let now = 0;
   const asked = [0, 0];
-  let helplineUsed = false;
   const decided = new Set<string>();
   for (let i = 0; i < limit && s.phase !== 'over' && s.phase !== 'cancelled'; i += 1) {
     let acted = false;
@@ -37,10 +36,6 @@ function play(answer: Answer, opts: { helplineSeat?: number } = {}, limit = 4000
         if (open) r = applyCommand(s, content, seat, { type: 'category', round: m.round, categoryId: open.id }, now);
       } else if (m.stage === 'play' && m.battleStep === 'cards' && m.choice.player === undefined) {
         r = applyCommand(s, content, seat, { type: 'card', duel: m.duelNo, card: null }, now);
-      } else if (opts.helplineSeat === seat && !helplineUsed && m.stage === 'play' && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null) {
-        r = applyCommand(s, content, seat, { type: 'live', duel: m.duelNo, key: m.mcq.key, card: 'fifty-fifty' }, now + 50);
-        if (!r.error) helplineUsed = true;
-        else r = null;
       } else if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null && !decided.has(`${seat}:${s.match.mcq!.question.id}:${m.mcq.key}`)) {
         decided.add(`${seat}:${s.match.mcq!.question.id}:${m.mcq.key}`);
         const right = answer(seat, asked[seat]!);
@@ -63,7 +58,7 @@ function play(answer: Answer, opts: { helplineSeat?: number } = {}, limit = 4000
 }
 
 describe('zone match badge facts', () => {
-  it('a seat right first time on every window, with no helpline, has a Perfect Match; the other does not', () => {
+  it('a seat right first time on every window has a Perfect Match; the other does not', () => {
     const end = play((seat) => seat === 0);
     expect(end.phase).toBe('over');
     expect(end.end?.reason).toBe('score');
@@ -97,15 +92,6 @@ describe('zone match badge facts', () => {
     expect(badgeFacts(end)![0]!.perfect).toBe(false);
   });
 
-  it('an own helpline spoils Perfect Match; the opponent’s does not', () => {
-    const own = play((seat) => seat === 0, { helplineSeat: 0 });
-    expect(own.feats!.helplines[0]).toBe(1);
-    expect(badgeFacts(own)![0]!.perfect).toBe(false);
-    const theirs = play((seat) => seat === 0, { helplineSeat: 1 });
-    expect(theirs.feats!.helplines).toEqual([0, 1]);
-    expect(badgeFacts(theirs)![0]!.perfect).toBe(true);
-  });
-
   it('a match stepped without the accounting (an older replica) earns nothing', () => {
     const end = play((seat) => seat === 0);
     expect(badgeFacts({ ...end, steps: end.steps + 1 })).toBeNull();
@@ -113,7 +99,7 @@ describe('zone match badge facts', () => {
   });
 
   it('a walk-out or idle win earns nothing', () => {
-    const start = play((seat) => seat === 0, {}, 8);
+    const start = play((seat) => seat === 0, 8);
     expect(start.phase).toBe("match");
     const left = seatsChanged(start, [{ seat: 1, change: 'leave' }]);
     expect(left.end?.reason).toBe('left');
@@ -121,20 +107,17 @@ describe('zone match badge facts', () => {
     expect(badgeFacts({ ...left, end: { reason: 'idle', loser: 1 } })).toBeNull();
   });
 
-  it('Comeback: the winner trailed by 2+ in regulation with no own helpline; a loser or a 1-goal deficit never', () => {
+  it('Comeback: the winner trailed by 2+ in regulation; a loser or a 1-goal deficit never', () => {
     const end = play((seat) => seat === 0);
     const winner = end.match.score.player > end.match.score.opponent || end.match.shootout?.winner === 'player' ? 0 : 1;
     const loser = 1 - winner;
-    const withDeficit = (d: [number, number], h: [number, number] = [0, 0]): ZoneMatchState => ({ ...end, feats: { ...end.feats!, deficit: d, helplines: h } });
+    const withDeficit = (d: [number, number]): ZoneMatchState => ({ ...end, feats: { ...end.feats!, deficit: d } });
     const two: [number, number] = [0, 0];
     two[winner] = 2;
     expect(badgeFacts(withDeficit(two))![winner]!.comeback).toBe(true);
     const one: [number, number] = [0, 0];
     one[winner] = 1;
     expect(badgeFacts(withDeficit(one))![winner]!.comeback).toBe(false);
-    const help: [number, number] = [0, 0];
-    help[winner] = 1;
-    expect(badgeFacts(withDeficit(two, help))![winner]!.comeback).toBe(false);
     const lost: [number, number] = [0, 0];
     lost[loser] = 3;
     expect(badgeFacts(withDeficit(lost))![loser]!.comeback).toBe(false);

@@ -16,7 +16,7 @@ router.get('/categories/me', async (req, res) => {
   res.json(await categoryStatsRepo.forUser(req.user!.id, 'zone_match'));
 });
 
-/** The caller's Quiz Match items: helpline counts, owned cosmetics, what's equipped (grants the starter gift once). */
+/** The caller's Quiz Match cosmetics: owned, defaults and what's equipped. */
 router.get('/locker', async (req, res) => {
   assertCapability(req.user!, 'wallet');
   res.setHeader('Cache-Control', 'private, no-store');

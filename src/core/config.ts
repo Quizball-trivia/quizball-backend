@@ -348,8 +348,8 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
-   * Season 3 Quiz Match items (helplines, packs, cosmetics, bundles): their catalogue entries, purchases, the starter
-   * gift, loadout writes and v5 match creation. Off = today's store; owned items and running v5 matches keep working.
+   * Season 3 Quiz Match items (cosmetics, bundles): their catalogue entries, purchases, loadout writes and items match
+   * creation. Off = today's store; owned items and running items matches keep working.
    */
   SEASON3_ITEMS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])

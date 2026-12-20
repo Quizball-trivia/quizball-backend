@@ -91,7 +91,7 @@ const isCodenamesTimed = (lobby: LobbyOptions): boolean =>
   lobby.room_game === 'codenames' && !!(lobby.room_options as { timer?: unknown } | null | undefined)?.timer;
 /**
  * The match version these room options start (null: the game's own), and what a tab must list to draw it. A zone match
- * room needs paid helplines (`zone_match@2`); it drafts (version 6) only when every player's screen can draw the draft
+ * room needs `zone_match@2`; it drafts (version 6) only when every player's screen can draw the draft
  * (zoneMatchMaxVersion), so a tab without the draft still plays.
  */
 export const roomOptionsVersion = (lobby: LobbyOptions): number | null =>
@@ -123,7 +123,7 @@ export async function zoneMatchMaxVersion(io: QuizballServer, userIds: readonly 
       if (playing.length === 0 || !playing.every((g) => g.includes(ZONE_MATCH_DRAFT_TOKEN))) return ZONE_MATCH_PAID_VERSION;
       if (!playing.every((g) => g.includes(ZONE_MATCH_ITEMS_TOKEN))) items = false;
     }
-    // Season 3 items (a friends room: cosmetics, no helplines — there is no pick step there) with the switch on.
+    // Season 3 items (celebrations and tifos) with the switch on.
     return items && isSeason3ItemsEnabled() ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION;
   } catch {
     return ZONE_MATCH_PAID_VERSION;

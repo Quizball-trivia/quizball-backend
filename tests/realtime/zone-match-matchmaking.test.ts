@@ -47,14 +47,6 @@ vi.mock('../../src/realtime/locks.js', () => ({
   acquireLock: vi.fn(async () => ({ acquired: true, token: 't' })), releaseLock: vi.fn(async () => true), startLockHeartbeat: () => ({ stop: () => {} }), extendLock: vi.fn(async () => true),
 }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.bot.js', () => ({ createZoneBotUser: vi.fn(async () => 'bot-1'), deleteZoneBotUser: vi.fn(), startZoneMatchBot: vi.fn() }));
-const ownership = vi.hoisted(() => ({ owned: {} as Record<string, string[]>, fails: false }));
-vi.mock('../../src/modules/room/games/zone-match/zone-match.loadouts.js', async (original) => ({
-  ...(await original<object>()),
-  ownedPicks: vi.fn(async (userId: string, picks: string[]) => {
-    if (ownership.fails) throw new Error('db down');
-    return picks.filter((id) => (ownership.owned[userId] ?? []).includes(id));
-  }),
-}));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.seat-cards.js', () => ({ loadSeatCards: vi.fn(async () => new Map()) }));
 vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
   lobbiesRepo: {
@@ -281,11 +273,11 @@ describe('zone queue: what the re-review found', () => {
 });
 
 
-describe('zone queue: Season 3 helpline picks', () => {
+describe('zone queue: Season 3 compatibility', () => {
   const ITEMS_TAB = [...DRAFT_TAB, 'zone_match@7'];
   const items = config as unknown as { SEASON3_ITEMS_ENABLED: boolean };
   const was = items.SEASON3_ITEMS_ENABLED;
-  beforeEach(() => { items.SEASON3_ITEMS_ENABLED = true; ownership.owned = {}; ownership.fails = false; });
+  beforeEach(() => { items.SEASON3_ITEMS_ENABLED = true; });
   afterEach(() => { items.SEASON3_ITEMS_ENABLED = was; });
 
   it('advertises version 7 only with the items switch on', () => {
@@ -294,44 +286,19 @@ describe('zone queue: Season 3 helpline picks', () => {
     expect(mm.queueInfo().versions).toEqual([2, 6]);
   });
 
-  it('keeps the owned picks on the search and echoes them in the searching ack (an unowned one dropped)', async () => {
-    ownership.owned.u1 = ['fans', 'fog'];
-    const { socket, emitted } = socketOf('u1', 's-a', ITEMS_TAB);
-    await mm.handleSearchStart(io, socket, { attemptId: 'att-1', receivedAt: Date.now(), helplines: ['fans', 'noise', 'fog'] });
-    const record = JSON.parse(strings.get(`zone_match:mm:search:${queuedFor('u1')}`)!);
-    expect(record.helplines).toEqual(['fans', 'fog']);
-    expect(states(emitted).at(-1)).toMatchObject({ state: 'searching', helplines: ['fans', 'fog'] });
-  });
-
-  it('a guest searches without helplines', async () => {
-    const { socket, emitted } = socketOf('g1', 's-g', ITEMS_TAB);
-    (socket as unknown as { data: { user: { is_guest: boolean } } }).data.user.is_guest = true;
-    ownership.owned.g1 = ['fans'];
-    await mm.handleSearchStart(io, socket, { attemptId: 'att-g', receivedAt: Date.now(), helplines: ['fans'] });
-    expect(states(emitted).at(-1)).toMatchObject({ state: 'searching', helplines: [] });
-  });
-
-  it('a tab that doesn’t draw version 7 (or the switch off) keeps no picks at all', async () => {
-    ownership.owned.u1 = ['fans'];
-    const { socket } = socketOf('u1', 's-a', DRAFT_TAB);
-    await mm.handleSearchStart(io, socket, { attemptId: 'att-1', receivedAt: Date.now(), helplines: ['fans'] });
-    expect(JSON.parse(strings.get(`zone_match:mm:search:${queuedFor('u1')}`)!).helplines).toBeUndefined();
-  });
-
-  it('pairs two version-7 searchers as version 7 with their picks; a mixed pair falls back to 6 without them', async () => {
-    ownership.owned = { u1: ['fans'], u2: ['fog'] };
+  it('pairs two version-7 searchers as version 7; a mixed pair falls back to 6', async () => {
     const one = socketOf('u1', 's-1', ITEMS_TAB);
     const two = socketOf('u2', 's-2', ITEMS_TAB);
-    await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now(), helplines: ['fans'] });
-    await mm.handleSearchStart(io, two.socket, { attemptId: 'a2', receivedAt: Date.now(), helplines: ['fog'] });
+    await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now() });
+    await mm.handleSearchStart(io, two.socket, { attemptId: 'a2', receivedAt: Date.now() });
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 7, helplines: { u1: ['fans'], u2: ['fog'] } });
+    expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 7 });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
 
     strings.clear(); hashes.clear(); zset.clear(); tabs = {}; create.mockClear();
     const three = socketOf('u3', 's-3', ITEMS_TAB);
     const old = socketOf('u4', 's-4', DRAFT_TAB);
-    ownership.owned.u3 = ['fans'];
-    await mm.handleSearchStart(io, three.socket, { attemptId: 'a3', receivedAt: Date.now(), helplines: ['fans'] });
+    await mm.handleSearchStart(io, three.socket, { attemptId: 'a3', receivedAt: Date.now() });
     await mm.handleSearchStart(io, old.socket, { attemptId: 'a4', receivedAt: Date.now() });
     expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 6 });
     expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
@@ -339,20 +306,13 @@ describe('zone queue: Season 3 helpline picks', () => {
 
   it('gives a tab of the turn-by-turn draft (zone_match@4 and @5) a match dealt at random: it cannot draw the bans and the deal', async () => {
     const PICK_TAB = ['zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5'];
-    ownership.owned.u1 = ['fans'];
     const one = socketOf('u1', 's-1', ITEMS_TAB);
     const old = socketOf('u2', 's-2', PICK_TAB);
-    await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now(), helplines: ['fans'] });
+    await mm.handleSearchStart(io, one.socket, { attemptId: 'a1', receivedAt: Date.now() });
     await mm.handleSearchStart(io, old.socket, { attemptId: 'a2', receivedAt: Date.now() });
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({ maxVersion: 2 });
     expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
   });
 
-  it('an ownership read that fails searches without helplines (never blocks the search)', async () => {
-    ownership.fails = true;
-    const { socket, emitted } = socketOf('u1', 's-a', ITEMS_TAB);
-    await mm.handleSearchStart(io, socket, { attemptId: 'att-1', receivedAt: Date.now(), helplines: ['fans'] });
-    expect(states(emitted).at(-1)).toMatchObject({ state: 'searching', helplines: [] });
-  });
 });

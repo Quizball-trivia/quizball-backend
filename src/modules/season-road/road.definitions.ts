@@ -2,16 +2,14 @@
  * The Season 3 Road as server truth (docs/season3/PROGRESSION-SYSTEM.md §3.4–3.5; ported from the web's
  * features/season-road/road.ts): 50 levels (no Extra time, owner 12-01), the front-loaded XP curve, and what each level
  * grants. Free players earn every reward by level; a Season Pass buyer holds every skin at once (owner 12-03), while
- * titles, the Road badge, coins and helplines always come from the level.
+ * titles, the Road badge and coins always come from the level.
  *
  * Reward keys are the web's RoadItemId for the 17 Road rewards (13 skins, 3 titles, 1 badge); the badge's grade-ups
- * reuse 'road-badge'; fillers are 'coins' and 'helpline-<id>'. One receipt per (season, level, key).
+ * reuse 'road-badge'; fillers are 'coins' and 'helpline-<id>' (coins since owner 12-20). One receipt per (season, level, key).
  */
 
 export const ROAD_LAST_LEVEL = 50;
 export const FILLER_COINS = 50;
-/** A player without a Quiz Match finish this season gets coins instead of a Road helpline (§3.5). */
-export const HELPLINE_FALLBACK_COINS = 100;
 
 const BANDS: ReadonlyArray<{ through: number; cost: number }> = [
   { through: 6, cost: 150 },
@@ -43,7 +41,6 @@ export function levelForXp(xp: number): number {
 }
 
 export type SkinSlot = 'ball' | 'tifo' | 'celebration' | 'card_animation' | 'frame' | 'stadium';
-export type RoadHelpline = 'fifty' | 'fans' | 'freeze' | 'second';
 export type RoadTitleId = 'season_regular' | 'halfway_hero' | 'road_finisher';
 
 /** The title-only badge whose grade carries the Road titles (one grant per season), and the Road badge. */
@@ -54,8 +51,7 @@ export type RoadReward =
   | { key: string; kind: 'skin'; slug: string; game: 'zone_match' | 'profile'; slot: SkinSlot; itemId: string }
   | { key: string; kind: 'title'; titleId: RoadTitleId; grade: number }
   | { key: 'road-badge'; kind: 'badge'; grade: number }
-  | { key: string; kind: 'coins'; coins: number }
-  | { key: string; kind: 'helpline'; helpline: RoadHelpline };
+  | { key: string; kind: 'coins'; coins: number };
 
 const skin = (key: string, slug: string, game: 'zone_match' | 'profile', slot: SkinSlot, itemId: string): RoadReward => ({ key, kind: 'skin', slug, game, slot, itemId });
 const title = (key: string, titleId: RoadTitleId, grade: number): RoadReward => ({ key, kind: 'title', titleId, grade });
@@ -86,7 +82,7 @@ const ITEM_LEVELS: Readonly<Record<number, readonly RoadReward[]>> = {
  * The levels that gave a Quiz Match helpline now give coins (owner 12-20, helplines are no longer rewards): about a
  * helpline's store price. Their own receipt key, so a member who already got the helpline there is not paid twice.
  */
-const HELPLINE_LEVELS: Readonly<Record<number, RoadHelpline>> = { 12: 'fifty', 22: 'fans', 32: 'freeze', 42: 'second' };
+const HELPLINE_LEVELS: Readonly<Record<number, string>> = { 12: 'fifty', 22: 'fans', 32: 'freeze', 42: 'second' };
 export const HELPLINE_LEVEL_COINS = 250;
 
 export interface RoadDefinition {

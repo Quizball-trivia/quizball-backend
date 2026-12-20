@@ -11,11 +11,12 @@ export const LEGACY_STORE_PRODUCT_TYPES = [
 
 /** Season 3 game items (Quiz Match). Readers skip them unless SEASON3_ITEMS_ENABLED, and skip any unknown type. */
 export const GAME_ITEM_PRODUCT_TYPES = [
-  'helpline',
-  'helpline_pack',
   'cosmetic',
   'cosmetic_bundle',
 ] as const;
+
+/** Kick Off helplines and their packs (removed): kept only so historic rows still read; never listed, sold or granted. */
+export const RETIRED_PRODUCT_TYPES = ['helpline', 'helpline_pack'] as const;
 
 /**
  * Real-money products (Stripe) with their own fulfilment: Season 3 chests (fixed contents; skipped by readers unless
@@ -23,15 +24,13 @@ export const GAME_ITEM_PRODUCT_TYPES = [
  */
 export const REAL_MONEY_PRODUCT_TYPES = ['chest', 'auction_pack'] as const;
 
-export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES] as const;
+export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES, ...RETIRED_PRODUCT_TYPES] as const;
 
 export type StoreProductType = typeof STORE_PRODUCT_TYPES[number];
 export type LegacyStoreProductType = typeof LEGACY_STORE_PRODUCT_TYPES[number];
 export type GameItemProductType = typeof GAME_ITEM_PRODUCT_TYPES[number];
 
 export const ZONE_MATCH_GAME = 'zone_match' as const;
-export const ZONE_MATCH_HELPLINE_IDS = ['fifty', 'fans', 'freeze', 'second', 'swap', 'noise', 'shuffle', 'fog'] as const;
-export type ZoneMatchHelplineId = typeof ZONE_MATCH_HELPLINE_IDS[number];
 export const COSMETIC_SLOTS = ['celebration', 'ball', 'tifo'] as const;
 export type CosmeticSlot = typeof COSMETIC_SLOTS[number];
 /** Starter (600) sits below Common; Iconic is earn-only (never sold, ITEM-RARITY R-1). */
@@ -181,17 +180,6 @@ export interface ChanceCardMetadata {
   effect: 'fifty_fifty';
 }
 
-export interface HelplineMetadata {
-  game: typeof ZONE_MATCH_GAME;
-  helplineId: ZoneMatchHelplineId;
-}
-
-export interface HelplinePackMetadata {
-  game: typeof ZONE_MATCH_GAME;
-  packId: string;
-  contents: Partial<Record<ZoneMatchHelplineId, number>>;
-}
-
 export interface CosmeticMetadata {
   game: typeof ZONE_MATCH_GAME;
   slot: CosmeticSlot;
@@ -224,8 +212,6 @@ export interface ProfileCosmeticBundleMetadata {
 }
 
 export type GameItemMetadata =
-  | HelplineMetadata
-  | HelplinePackMetadata
   | CosmeticMetadata
   | CosmeticBundleMetadata
   | ProfileCosmeticMetadata

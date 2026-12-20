@@ -22,7 +22,7 @@ const { categoryStatsRepo } = await import('../../src/modules/room/room.category
 const { storeService } = await import('../../src/modules/store/store.service.js');
 
 const base = '/api/v1/zone-match';
-const locker = { enabled: true, helplines: {}, cosmetics: {}, equipped: { celebration: null, ball: null, tifo: null }, starterGiftGranted: false };
+const locker = { enabled: true, cosmetics: {}, equipped: { celebration: null, ball: null, tifo: null } };
 
 describe('/api/v1/zone-match (Season 3 Quiz Match items) routes', () => {
   let app: Server;
@@ -85,13 +85,11 @@ describe('/api/v1/zone-match (Season 3 Quiz Match items) routes', () => {
     expect(db.calls).toEqual([]);
   });
 
-  it('switched off: the locker still reads what the member owns (owned items keep working), marked disabled, with no starter gift', async () => {
+  it('switched off: the locker still reads what the member owns (owned items keep working), marked disabled', async () => {
     config.SEASON3_ITEMS_ENABLED = false;
-    const gift = vi.spyOn(zoneItemsService, 'grantStarterGiftIfDue');
     const res = await request(app).get(`${base}/locker`).set(MEMBER);
     // The owned-items read hits the tripwire: proof it reads (and does not short-circuit) while switched off.
     expect(res.status).toBe(500);
-    expect(await gift.mock.results[0]?.value).toBe(false);
     expect(db.calls.length).toBeGreaterThan(0);
     expect(db.calls.join(' ')).not.toMatch(/INSERT/i);
   });

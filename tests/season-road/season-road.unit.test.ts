@@ -169,7 +169,6 @@ describe('Road definitions', () => {
     expect(SEASON3_ROAD.rewardsAt(12)).toEqual([{ key: 'helpline-fifty', kind: 'coins', coins: 250 }]);
     expect(SEASON3_ROAD.rewardsAt(42)).toEqual([{ key: 'helpline-second', kind: 'coins', coins: 250 }]);
     expect(SEASON3_ROAD.rewardsAt(3)).toEqual([{ key: 'coins', kind: 'coins', coins: 50 }]);
-    expect(allRewards(SEASON3_ROAD).filter((r) => r.reward.kind === 'helpline')).toHaveLength(0);
     expect(allRewards(SEASON3_ROAD).filter((r) => r.reward.kind === 'coins')).toHaveLength(36);
   });
 });

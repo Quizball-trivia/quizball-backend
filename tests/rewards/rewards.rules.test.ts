@@ -59,9 +59,7 @@ describe('Matchday day rule (player zone, windows)', () => {
 describe('calendar', () => {
   it('pays 100·100·100·100·125·150·550 and no helpline (the step-7 helpline became coins), then cycles', () => {
     expect([1, 2, 3, 4, 5, 6, 7].map((n) => calendarStep(n).coins)).toEqual([100, 100, 100, 100, 125, 150, 550]);
-    expect(calendarStep(7).helplines).toBe(0);
-    expect(calendarStep(6).helplines).toBe(0);
-    expect(calendarStep(8)).toEqual({ step: 1, coins: 100, helplines: 0 });
+    expect(calendarStep(8)).toEqual({ step: 1, coins: 100 });
     expect(calendarStep(14).step).toBe(7);
   });
 });
@@ -97,8 +95,8 @@ describe('first finish and next goal', () => {
     const none = new Set<number>();
     expect(nextGoal({ placementLeft: 2, matchdays: 1, countedToday: true, streak: 1, paidMilestones: none })).toEqual({ kind: 'placement', left: 2 });
     expect(nextGoal({ placementLeft: null, matchdays: 0, countedToday: false, streak: 0, paidMilestones: none }).kind).toBe('matchday_today');
-    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: none })).toEqual({ kind: 'streak', days: 3, coins: 100, helplines: 0, inDays: 1 });
-    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: new Set([3]) })).toEqual({ kind: 'calendar', number: 3, step: 3, coins: 100, helplines: 0 });
+    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: none })).toEqual({ kind: 'streak', days: 3, coins: 100, inDays: 1 });
+    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: new Set([3]) })).toEqual({ kind: 'calendar', number: 3, step: 3, coins: 100 });
     expect(nextGoal({ placementLeft: null, matchdays: 29, countedToday: true, streak: 29, paidMilestones: new Set([3, 7, 14]) }).kind).toBe('streak');
   });
 });

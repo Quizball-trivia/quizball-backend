@@ -1,5 +1,6 @@
 import { chargeEntry, refundEntry, sharedRankedTickets } from '../store/ranked-entry.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../core/logger.js';
@@ -102,6 +103,7 @@ interface GridParticipantRow {
 }
 
 interface GridClaimRow {
+  subject?: ChallengeSubject;
   cell_index: number;
   football_player_id: string;
   display_name: string;
@@ -422,7 +424,8 @@ async function loadStateRecordWithExecutor(
              'display_name', fp.name,
              'image_url', fp.image_url,
              'claimant_user_id', c.claimant_user_id,
-             'turn_number', c.turn_number
+             'turn_number', c.turn_number${challengeOn ? `,
+             'subject', jsonb_build_object('nationality', fp.nationality, 'positionGroup', fp.position_group, 'dateOfBirth', fp.date_of_birth::text)` : ''}
            ) ORDER BY c.created_at, c.cell_index)
              FROM football_grid_claims c
              JOIN football_players fp ON fp.id = c.football_player_id
@@ -463,6 +466,9 @@ async function loadStateRecordWithExecutor(
       displayName: claim.display_name,
       imageUrl: claim.image_url,
       claimantUserId: claim.claimant_user_id,
+      ...(challengeOn && claim.turn_number === match.turn_number - 1 && claim.subject
+        && !buildChallengeQuiz(claim.subject, cellCriteria(board, claim.cell_index), () => 0)
+        ? { challengeable: false } : {}),
       turnNumber: claim.turn_number,
     })),
     phaseDeadlineAt: match.phase_deadline_at,

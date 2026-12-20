@@ -67,6 +67,16 @@ function activeState(challenges: { u1?: boolean; u2?: boolean } | null = { u1: t
 
 const NOW = 20_000;
 
+it('does not offer an ordinary claim with fewer than two facts and keeps the challenge', () => {
+  const state = activeState();
+  const next = applyResolvedAnswer(state, {
+    userId: 'u1', expectedStateVersion: state.stateVersion, cellIndex: 4, outcome: 'correct',
+    footballPlayerId: 'p4', nowMs: NOW, challengeable: false,
+  });
+  expect(challengeableClaim(next, 'u2')).toBeNull();
+  expect(next.players[1].challengeAvailable).toBe(true);
+});
+
 function claim(state: FootballGridState, userId: string, cellIndex: number, nowMs = NOW): FootballGridState {
   return applyResolvedAnswer(state, {
     userId, expectedStateVersion: state.stateVersion, cellIndex, outcome: 'correct', footballPlayerId: `p${cellIndex}`, nowMs,

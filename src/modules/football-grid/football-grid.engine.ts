@@ -394,6 +394,7 @@ export function applyResolvedAnswer(
     state.claims.push({
       cellIndex: input.cellIndex,
       footballPlayerId: input.footballPlayerId,
+      ...(input.challengeable === false ? { challengeable: false } : {}),
       claimantUserId: input.userId,
       turnNumber: state.turnNumber,
     });
@@ -548,7 +549,7 @@ export function challengeableClaim(state: FootballGridState, userId: string): Fo
     return state.claims.find((claim) => claim.cellIndex === state.challenge!.cellIndex) ?? null;
   }
   if (state.currentPlayerUserId !== userId) return null;
-  return state.claims.find((claim) => claim.claimantUserId !== userId && claim.turnNumber === state.turnNumber - 1) ?? null;
+  return state.claims.find((claim) => claim.challengeable !== false && claim.claimantUserId !== userId && claim.turnNumber === state.turnNumber - 1) ?? null;
 }
 
 function restartTurnClock(state: FootballGridState, nowMs: number, extraMs = 0): void {

@@ -208,6 +208,8 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
         LEFT JOIN football_grid_board_certifications a ON a.judge_version_id = (SELECT id FROM active) AND a.board_id = b.id
         LEFT JOIN football_grid_board_certifications n ON n.judge_version_id = ${version.id} AND n.board_id = b.id
        WHERE NOT EXISTS (SELECT 1 FROM off WHERE off.action = 'disable' AND off.release_id = b.release_id AND (off.board_id IS NULL OR off.board_id = b.id))
+         -- A daily day's board is never dealt in a match (the live picker leaves it out the same way).
+         AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)
        GROUP BY 1 ORDER BY 1`;
     console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
     const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);

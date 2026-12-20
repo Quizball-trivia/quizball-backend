@@ -374,8 +374,18 @@ function idleForfeit(s: ZoneMatchState, nowMs: number): ZoneMatchState | null {
   return settleOpenQuestion({ ...s, phase: 'over', end: { reason: 'idle', loser: idle[0] } });
 }
 
+// Matches saved before retirement can contain card IDs missing from today's catalogue.
+// Keep the question and clocks intact, and discard those hands before projecting or advancing them.
+function withoutRetiredHands(s: ZoneMatchState): ZoneMatchState {
+  const m = s.match;
+  if (m.windowMode !== 'question' || (!m.deck.player.length && !m.deck.opponent.length)) return s;
+  return { ...s, match: { ...m, deck: { player: [], opponent: [] }, played: { player: [], opponent: [] },
+    used: { player: [], opponent: [] }, cardEvents: [] } };
+}
+
 /** Moves the clock one boundary: the loadout pick, or the engine's next scheduled step. */
 export function tick(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules = 'match'): ZoneMatchState {
+  s = withoutRetiredHands(s);
   if (ended(s) || nowMs < s.deadline) return s;
   // A state from before the idle clock existed starts one here — persisted, so it ages from this tick on.
   if (!s.lastMoveAt) s = { ...s, lastMoveAt: s.status.map(() => nowMs) };
@@ -456,6 +466,7 @@ export type ZoneMatchCommandError = 'not_open' | 'withdrawn' | 'stale' | 'reject
 export function applyCommand(
   s: ZoneMatchState, content: ZoneMatchContent, seat: number, cmd: ZoneMatchCommand, nowMs: number, rules: ZoneMatchStartRules = 'match',
 ): { state: ZoneMatchState; error?: ZoneMatchCommandError } {
+  s = withoutRetiredHands(s);
   if (ended(s)) return { state: s, error: 'not_open' };
   if (s.status[seat] === 'withdrawn') return { state: s, error: 'withdrawn' };
   const side = sideOf(seat);
@@ -588,6 +599,7 @@ const text = (field: Record<string, string>, locale: RoomLocale) => field[locale
 const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo });
 
 export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: number, locale: RoomLocale): ZoneMatchView {
+  s = withoutRetiredHands(s);
   const seen = seatView(s.match, sideOf(seat), content.rules.hiddenLoadouts);
   const names = new Map(categoriesOf(content, locale).map((c) => [c.id, c]));
   const named = (c: Category) => names.get(c.id) ?? c;

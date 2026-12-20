@@ -196,6 +196,15 @@ describe('zone match room engine: Kick Off', () => {
     expect(tick(s, content, s.deadline).match.stage).toBe('categories');
   });
 
+  it('resumes a stored match with retired cards without revealing or dealing them again', () => {
+    const saved = startMatch(2, content, 0);
+    saved.match.deck = JSON.parse('{"player":["ask-the-fans"],"opponent":["shuffle-press"]}');
+    expect(viewOf(saved, content, 0, 'en').match.deck).toEqual({ player: [], opponent: [] });
+    const { s } = toQuestion(saved);
+    expect(s.match.mcq).toBeTruthy();
+    expect(s.match.deck).toEqual({ player: [], opponent: [] });
+  });
+
   it('rejects a stale client trying to play a helpline and accepts its answer', () => {
     const { s, now } = toQuestion(startMatch(2, content, 0));
     const m = s.match;

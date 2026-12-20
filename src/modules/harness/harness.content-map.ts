@@ -36,7 +36,7 @@ const BANK = 'the question bank';
 export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   ranked: { content: 'Multiple-choice questions by category', madeIn: 'hq', how: 'Content Planner, Question Maker, Fact Checker and Quality Judge, Localizer, Locale Checker', shares: ['Friendly Kickoff', 'Daily challenges', 'Monday show', 'Partner games'], ranked: true, pool: 'Drawn from the question bank' },
   friendly: { content: 'The same questions as Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
-  'zone-match': { content: 'Not described yet', madeIn: 'hand', how: 'Not described yet', shares: [], ranked: true, pool: 'No calendar' },
+  'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hand', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
   'football-grid': { content: 'Boards and their criteria', madeIn: 'hand', how: 'Content releases loaded by a person', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Player clue cards', madeIn: 'hand', how: 'Cards generated and loaded by a person', shares: [], pool: 'A pool of cards' },
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hand', how: 'A builder proposes days, a person loads them', shares: ['Friend duels'] },

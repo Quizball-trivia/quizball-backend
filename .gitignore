@@ -27,6 +27,10 @@ supabase/.temp/
 # Secrets/scripts
 scripts/*
 !scripts/generate-image-question-preview.ts
+# Kick Off: loads the checkers' records before the pool seed (room-seed-pool.ts leaves unchecked questions off).
+!scripts/content-checks-load.ts
+# Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
+!scripts/zone-match-deal-check.ts
 !scripts/moderate-nicknames.ts
 !scripts/wl-show-pack-load.ts
 !scripts/wl-show-pack-from-bank.ts
@@ -226,3 +230,19 @@ node_modules
 
 # Spanish (es) Football Tenable spellings (code only; the snapshot stays in scripts/.snapshots).
 !scripts/tenable-es-aliases.ts
+
+# Kick Off release copies are the pool's content (questions and answers): private store only, never this repo
+# (docs/KICKOFF-CONTENT-RELEASE.md). Ignored here too in case a command is run with a relative path.
+kickoff-pool-*.csv
+kickoff-pool-*.seal
+# Kick Off pool snapshots (kickoff-pool-snapshot.sh layout): private store only.
+before-release/
+at-rollback/
+.snapshot.*/
+content-checks.csv
+content-check-runs.csv
+content-changes.csv
+content-pending.csv
+content-write-requests.csv
+content-write-items.csv
+zone-pool*.json

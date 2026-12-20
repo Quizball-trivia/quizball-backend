@@ -377,7 +377,7 @@ async function tick(): Promise<void> {
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
-    // Each of the four is caught on its own: one that cannot run must not stop the ones after it.
+    // Each step is caught on its own: one that cannot run must not stop the ones after it.
     await reports.runDue().catch((err: unknown) => logger.warn({ err }, 'Reports not started'));
     // The weekly ideas round rides the same clock. Imported here, not at the top: the ideas module reads this one.
     await (await import('./harness.ideas.js')).ideas.runDue().catch((err: unknown) => logger.warn({ err }, 'Ideas round not started'));
@@ -387,6 +387,10 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
     // The numbers investor emails may quote, once a day.
     await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
+    // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
+    await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
+    // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
+    await (await import('./harness.content-writer.js')).contentWriter.runDue().catch((err: unknown) => logger.warn({ err }, 'Kick Off writer not started'));
     // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
     const { feedbackInbox } = await import('./harness.feedback.js');
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.

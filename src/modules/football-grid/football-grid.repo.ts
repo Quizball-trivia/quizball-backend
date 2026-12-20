@@ -2665,6 +2665,12 @@ export const footballGridRepo = {
     // atomic snapshot. The previous implementation opened a transaction only
     // for these two statements, adding BEGIN/SET LOCAL/COMMIT pool occupancy to
     // every gameplay command before the real state-transition transaction.
+    // The "Prove it" trial's column is read only while it is switched on, like everywhere else.
+    const challengeAdmission = config.FOOTBALL_GRID_CHALLENGE_ENABLED
+      ? `WHEN $5 <> 'forfeit' AND (SELECT challenge ->> 'status' FROM locked_match) IN ('window', 'quiz')
+             THEN 'CHALLENGE_PENDING'
+           `
+      : '';
     const rows = await sql.unsafe<GridCommandAdmissionResultRow[]>(
       `WITH locked_match AS MATERIALIZED (
          SELECT gm.*, clock_timestamp() AS database_now
@@ -2690,7 +2696,7 @@ export const footballGridRepo = {
              OR (SELECT phase FROM locked_match) <> 'turn'
            ) THEN 'INVALID_STATE'
            WHEN $5 <> 'forfeit' AND (SELECT current_player_user_id FROM locked_match) <> $2 THEN 'NOT_YOUR_TURN'
-           WHEN $5 <> 'forfeit' AND (
+${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
              (SELECT turn_deadline_at FROM locked_match) IS NULL
              OR (SELECT database_now FROM locked_match) > (SELECT turn_deadline_at FROM locked_match)
            ) THEN 'LATE_COMMAND'

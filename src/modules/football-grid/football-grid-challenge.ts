@@ -59,7 +59,10 @@ function shuffled<T>(items: readonly T[], random: () => number): T[] {
 }
 
 function nationalityQuestion(subject: ChallengeSubject, random: () => number): { question: FootballGridChallengeQuestion; correct: number } | null {
-  const answer = subject.nationality?.trim();
+  // Only nations in the pool are asked about, in the pool's spelling: an outside or odd spelling would stand out
+  // among the wrong options and give the answer away.
+  const key = subject.nationality ? nationKey(subject.nationality) : '';
+  const answer = NATIONS.find((nation) => nationKey(nation) === key);
   if (!answer) return null;
   const wrong = shuffled(NATIONS.filter((nation) => nationKey(nation) !== nationKey(answer)), random).slice(0, 3);
   const options = shuffled([answer, ...wrong], random);

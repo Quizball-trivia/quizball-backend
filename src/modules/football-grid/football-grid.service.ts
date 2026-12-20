@@ -19,6 +19,7 @@ import {
   callChallenge,
   challengeableClaim,
   challengePicksPass,
+  pickChallengeAnswer,
   resolveChallenge,
   waiveChallenge,
   cancelNoContest,
@@ -62,6 +63,7 @@ import type { FootballGridBoardPlayers } from './football-grid-options.js';
 import type {
   FootballGridAliasRecord,
   FootballGridOrigin,
+  FootballGridResolutionOutcome,
   FootballGridResolvedAnswer,
   FootballGridState,
   FootballGridSeriesFormat,
@@ -109,6 +111,21 @@ type AliasReleaseCacheEntry = {
   value: Promise<Map<string, FootballGridAliasRecord[]>>;
 };
 const aliasReleaseCache = new Map<string, AliasReleaseCacheEntry>();
+
+/**
+ * "Prove it": whether a right answer could be challenged at all, i.e. a quiz can be built about the footballer. Asked
+ * only while the trial is on, so the winning-answer window and the button are never offered for nothing.
+ */
+async function challengeQuizPossible(
+  tx: TransactionSql,
+  previous: FootballGridState,
+  cellIndex: number,
+  resolution: { outcome: FootballGridResolutionOutcome; playerId: string | null },
+): Promise<boolean> {
+  if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED || resolution.outcome !== 'correct' || !resolution.playerId) return true;
+  const subject = await footballGridRepo.getChallengeSubjectInTx(tx, resolution.playerId);
+  return Boolean(subject && buildChallengeQuiz(subject, cellCriteria(previous.board, cellIndex)));
+}
 
 function trimBoardAnswerCache(): void {
   while (boardAnswerCache.size > BOARD_ANSWER_CACHE_MAX_ENTRIES) {
@@ -369,6 +386,7 @@ function toDomainError(error: unknown): Error {
       || error.message === 'STALE_STATE'
       || error.message === 'INVALID_STATE'
       || error.message === 'NOT_YOUR_TURN'
+      || error.message === 'CHALLENGE_PENDING'
     ) {
       return new ConflictError('Football Grid command rejected', { gridCode: error.message });
     }
@@ -512,6 +530,7 @@ async function processInbox(
           outcome: resolution.outcome,
           footballPlayerId: resolution.playerId,
           nowMs: databaseNowMs,
+          challengeable: await challengeQuizPossible(tx, previous, leased.cell_index!, resolution),
         });
       } else {
         throw new BadRequestError('Unsupported Football Grid command');
@@ -930,6 +949,11 @@ export const footballGridService = {
         if (previous.stateVersion !== input.expectedStateVersion) throw new Error('STALE_STATE');
         // Checked before the trial's table is read: with the trial off there is no quiz, and maybe no table.
         if (previous.challenge?.status !== 'quiz') throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        // Answers already judged one at a time stand; a whole set sent from an older screen cannot replace them.
+        if ((previous.challenge.picks?.length ?? 0) > 0) throw new ConflictError('This quiz is being answered one at a time', { gridCode: 'NO_CHALLENGE' });
+        if (input.userId === null && !previous.players.find((player) => player.userId === previous.challenge?.targetUserId)?.isBot) {
+          throw new ConflictError('An answer is needed', { gridCode: 'NO_CHALLENGE' });
+        }
         const correct = await footballGridRepo.getPendingChallengeKeyInTx(tx, input.matchId);
         if (!correct) throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
         const passed = input.userId === null ? input.botPasses === true : challengePicksPass(input.picks, correct);
@@ -946,6 +970,54 @@ export const footballGridService = {
         await footballGridRepo.persistStateInTx(tx, previous, next, {
           eventType: passed ? 'challenge_passed' : 'challenge_failed',
           eventPayload: { cellIndex: previous.challenge?.cellIndex ?? null },
+        });
+        return next;
+      });
+      if (state.phase === 'terminal') invalidateBoardAnswerContent(input.matchId);
+      return state;
+    } catch (error) {
+      throw toDomainError(error);
+    }
+  },
+
+  /**
+   * "Prove it", one answer at a time (`question` is the next one). A bot names no option of its own: `botRight` says
+   * whether its answer is the right one.
+   */
+  async pickChallenge(input: {
+    matchId: string;
+    userId: string;
+    expectedStateVersion: number;
+    question: number;
+    pick: number | null;
+    botRight?: boolean;
+  }): Promise<FootballGridState> {
+    if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED) throw new ConflictError('Challenges are switched off', { gridCode: 'NO_CHALLENGE' });
+    try {
+      const state = await footballGridRepo.runInTransaction(async (tx) => {
+        const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
+        if (!previous) throw new NotFoundError('Football Grid match not found');
+        if (previous.stateVersion !== input.expectedStateVersion) throw new Error('STALE_STATE');
+        if (previous.challenge?.status !== 'quiz') throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        const correct = await footballGridRepo.getPendingChallengeKeyInTx(tx, input.matchId);
+        if (!correct) throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        if (input.pick === null && !previous.players.find((player) => player.userId === previous.challenge?.targetUserId)?.isBot) {
+          throw new ConflictError('An answer is needed', { gridCode: 'NO_CHALLENGE' });
+        }
+        const right = correct[input.question];
+        const optionCount = previous.challenge.questions?.[input.question]?.options.length ?? 0;
+        const pick = input.pick ?? (input.botRight ? right : Array.from({ length: optionCount }, (_, index) => index).find((index) => index !== right));
+        const next = pickChallengeAnswer(previous, {
+          userId: input.userId, expectedStateVersion: input.expectedStateVersion, question: input.question,
+          pick: pick ?? -1, correct, nowMs: await footballGridRepo.databaseNowMs(tx),
+        });
+        if (await footballGridRepo.getPendingCommandIdInTx(tx, input.matchId)) {
+          throw new ConflictError('Football Grid command in progress', { gridCode: 'COMMAND_IN_PROGRESS' });
+        }
+        const decided = next.challenge?.status !== 'quiz';
+        await footballGridRepo.persistStateInTx(tx, previous, next, {
+          eventType: !decided ? 'challenge_picked' : next.challenge?.outcome === 'passed' ? 'challenge_passed' : 'challenge_failed',
+          eventPayload: { cellIndex: previous.challenge.cellIndex, question: input.question },
         });
         return next;
       });
@@ -989,7 +1061,8 @@ export const footballGridService = {
         const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
         if (!previous) throw new NotFoundError('Football Grid match not found');
         if (previous.phase === 'terminal') return previous;
-        if (previous.stateVersion !== input.expectedStateVersion) throw new ConflictError('Stale Football Grid state');
+        // A confirmed quit stands even if the state moved on meanwhile (a "Prove it" answer, say): the player
+        // already closed the game and nothing would ask them again.
         const next = forfeitMatch(previous, input.userId, 'forfeit', await footballGridRepo.databaseNowMs(tx));
         await footballGridRepo.persistStateInTx(tx, previous, next, {
           eventType: 'player_forfeited', eventPayload: { userId: input.userId },

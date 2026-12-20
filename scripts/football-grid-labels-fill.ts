@@ -46,7 +46,8 @@ async function main(): Promise<void> {
     console.log(`${target.label}: ${rows.length} labels`);
     for (const [locale, list] of Object.entries(fills)) {
       if (write) {
-        await sql.begin(async (tx) => {
+        await sql.begin(async (transaction) => {
+          const tx = transaction as unknown as postgres.Sql;
           await tx`SET LOCAL lock_timeout = '2s'`;
           await tx`SET LOCAL statement_timeout = '120s'`;
           const column = tx(`label_${locale}`);

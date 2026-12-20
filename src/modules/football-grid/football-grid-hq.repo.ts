@@ -120,6 +120,12 @@ export const footballGridHqRepo = {
     );
   },
 
+  /** Why one board is switched off now, or null: read fresh, as another server's copy of the page may be older. */
+  async offBoard(boardId: string): Promise<string | null> {
+    const [row] = await sql.unsafe<Array<{ reason: string }>>(`SELECT off.reason FROM (${SWITCHED_OFF}) off WHERE off.board_id = $1`, [boardId]);
+    return row ? row.reason : null;
+  },
+
   /** `reserved`: the seed script holds the day but has not published it, so players do not get it. */
   async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown; found: boolean }>> {
     // `found`: the board is there to load, in any release (the daily game reads a day's board by id, retired or not).

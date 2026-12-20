@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const repo = vi.hoisted(() => ({
-  version: vi.fn(), boards: vi.fn(), criteria: vi.fn(), offBoards: vi.fn(), playerNames: vi.fn(), days: vi.fn(), disagreements: vi.fn(),
+  version: vi.fn(), boards: vi.fn(), criteria: vi.fn(), offBoards: vi.fn(), offBoard: vi.fn(), playerNames: vi.fn(), days: vi.fn(), disagreements: vi.fn(),
   answerCounts: vi.fn(), refusals: vi.fn(), shortNames: vi.fn(), definitionsHeld: vi.fn(), playerName: vi.fn(), updates: vi.fn(), nights: vi.fn(),
 }));
 const judge = vi.hoisted(() => ({ getJudgedBoard: vi.fn(), getBoardAnswers: vi.fn(), resolveTyped: vi.fn() }));
@@ -27,6 +27,7 @@ beforeEach(() => {
   repo.version.mockResolvedValue({ id: 'v1', activatedAt: null, players: 10 });
   repo.criteria.mockResolvedValue(criteria);
   repo.offBoards.mockResolvedValue([{ boardId: 'b3', reason: 'Wrong label' }]);
+  repo.offBoard.mockImplementation(async (id: string) => (id === 'b3' ? 'Wrong label' : null));
   repo.playerNames.mockResolvedValue([{ name: 'Ivo Quill', names: { ka: 'ივო', ru: 'Иво', el: 'Ίβο', ar: 'إيفو' } }]);
   repo.boards.mockResolvedValue([
     board('b1', { cellSizes, implied: [], dealable: true }),
@@ -201,6 +202,7 @@ describe('Tic Tac Toe in HQ', () => {
 
   it('opens a switched-off board the active answers do not cover, without its names', async () => {
     repo.offBoards.mockResolvedValue([{ boardId: 'b4', reason: 'Wrong label' }]);
+    repo.offBoard.mockResolvedValue('Wrong label');
     expect(await footballGridHqService.board('b4')).toMatchObject({ board: { state: 'off', judged: false }, squares: [] });
     await expect(footballGridHqService.test('b4', 0, 'Quill')).rejects.toThrow(/do not cover/);
     expect(judge.getJudgedBoard).not.toHaveBeenCalled();
@@ -233,4 +235,14 @@ describe('Tic Tac Toe in HQ', () => {
       { player: 'Bo Quill', lacks: 'Lumen League', withLabel: 'Vesper', times: 4, people: 3 }, { player: 'Bo Quill', lacks: 'Lumen League', withLabel: 'Forward', times: 2, people: 2 },
     ]);
   });
+
+  it('reads the switch of a board fresh: a switch made through another server shows at once', async () => {
+    repo.days.mockResolvedValue([]);
+    expect((await footballGridHqService.board('b3')).board).toMatchObject({ state: 'off', offReason: 'Wrong label' });
+    repo.offBoard.mockResolvedValue(null);
+    expect((await footballGridHqService.board('b3')).board).toMatchObject({ state: 'live', offReason: null });
+    repo.offBoard.mockResolvedValue('Bad square');
+    expect((await footballGridHqService.board('b1')).board).toMatchObject({ state: 'off', offReason: 'Bad square' });
+  });
 });
+

@@ -13,8 +13,12 @@ export interface TypedName { row: string; column: string; text: string; n: numbe
 export interface VersionChanges { changed: string[]; renamed: string[] }
 export interface SquareJudgeGuard extends VersionChanges { before: SquareReader }
 
-/** The footballer a typed name is credited to in its square, false when it is not accepted, null when unknown. */
-export type SquareReader = (typed: Pick<TypedName, 'row' | 'column' | 'text'>) => string | false | null;
+/**
+ * How a typed name reads in its square: the footballer it is credited to and how many footballers of the square it could
+ * name; false when it is not accepted, null when unknown.
+ */
+export interface SquareReading { id: string; cellCount: number }
+export type SquareReader = (typed: Pick<TypedName, 'row' | 'column' | 'text'>) => SquareReading | false | null;
 
 /**
  * Judges typed names under one version by the two conditions of their square, with the game's own resolver. Null when
@@ -26,8 +30,8 @@ export type SquareReader = (typed: Pick<TypedName, 'row' | 'column' | 'text'>) =
 export async function footballGridSquareJudge(versionId: string, guard?: SquareJudgeGuard): Promise<(typed: Pick<TypedName, 'row' | 'column' | 'text'>) => boolean | null> {
   const read = await footballGridSquareReader(versionId, guard);
   return (typed) => {
-    const credited = read(typed);
-    return credited === null ? null : credited !== false;
+    const reading = read(typed);
+    return reading === null ? null : reading !== false;
   };
 }
 
@@ -114,15 +118,19 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     const result = resolve(false);
     if (result.outcome !== 'correct') return false;
     const credited = result.playerId!;
-    if (!guard) return credited;
+    const reading = { id: credited, cellCount: result.diagnostics.cellCandidateCount ?? 1 };
+    if (!guard) return reading;
     // Only a name the base version accepted can be lost; one it refused is counted as the new version reads it.
     const was = guard.before(typed);
-    if (was === null || was === false) return credited;
-    if (canonicalId(was) !== credited) return false;
+    if (was === null || was === false) return reading;
+    if (canonicalId(was.id) !== credited) return false;
+    // It could name a different number of footballers of the square: on a board, which one it takes, or whether one
+    // of them was played already, may have changed.
+    if (was.cellCount !== reading.cellCount) return false;
     // His name was replaced: only a spelling he still has, whole as typed, is sure to read the same on any board.
     if (renamed.has(credited) && !(data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput)) return false;
     const plain = resolve(true);
     const typo = !(plain.outcome === 'correct' && plain.playerId === credited);
-    return nearChanged(text, credited, !typo) ? false : credited;
+    return nearChanged(text, credited, !typo) ? false : reading;
   };
 }

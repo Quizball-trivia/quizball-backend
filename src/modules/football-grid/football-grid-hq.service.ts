@@ -3,6 +3,7 @@ import { logger } from '../../core/logger.js';
 import { indexDay, isReservedDay } from '../grid-daily/grid-daily.content.js';
 import { releaseDay } from '../grid-daily/grid-daily.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { DEALS_CHECKED_BOARDS_ONLY } from './football-grid-dealing.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
 import { footballGridHqRepo, type HqGridBoardRow, type HqGridCriterion } from './football-grid-hq.repo.js';
 import { labelGaps, playerNameGaps } from './football-grid.languages.js';
@@ -24,7 +25,7 @@ interface Loaded {
   /** Footballers without a name in a language, the languages named. */
   unnamed: Array<{ player: string; missing: string[] }>;
   today: string;
-  boards: HqBoard[]; criteria: Map<string, HqGridCriterion>; labelOf: Map<string, string>; bindingsOf: Map<string, { rows: string[]; columns: string[] }>;
+  boards: HqBoard[]; /** A board's state when no switch holds it. */ unswitched: Map<string, HqBoardState>; criteria: Map<string, HqGridCriterion>; labelOf: Map<string, string>; bindingsOf: Map<string, { rows: string[]; columns: string[] }>;
 }
 
 const REFUSAL_DAYS = 3;
@@ -61,7 +62,9 @@ async function load(today: string): Promise<Loaded> {
   const labelOf = new Map(criteriaRows.flatMap((row) => (row.definitionId ? [[row.definitionId, row.label] as const] : [])));
   const bindingsOf = new Map<string, { rows: string[]; columns: string[] }>();
   const offReason = new Map(offRows.map((row) => [row.boardId, row.reason]));
+  const unswitched = new Map(boards.map((board) => [board.id, boardState(board, false)]));
   return {
+    unswitched,
     versionId: version.id, activatedAt: version.activatedAt, players: version.players, criteria, today,
     unnamed: nameRows.map((row) => ({ player: row.name, missing: playerNameGaps(row.names) as string[] })).filter((row) => row.missing.length > 0),
     labelOf, bindingsOf,
@@ -182,10 +185,12 @@ export const footballGridHqService = {
         unknown: sum((row) => row.outcome === 'wrong' && row.reason !== 'recognized_not_in_cell'),
       },
       // A day whose board is not there fails in the game: it ends the run like a missing day.
+      checksEnforced: DEALS_CHECKED_BOARDS_ONLY,
       readyUntil: readyUntil(today, days.filter((day) => day.found)),
       days: days.map((day) => {
         const board = day.boardId ? byId.get(day.boardId) : undefined;
-        return { day: day.day, boardId: day.boardId, reserved: day.reserved, pointless: (board?.pointless.length ?? 0) > 0, state: board?.state ?? null };
+        // `found` without a state: a board of a retired release, which the daily game still plays.
+        return { day: day.day, boardId: day.boardId, reserved: day.reserved, found: day.found, pointless: (board?.pointless.length ?? 0) > 0, state: board?.state ?? null };
       }),
     };
   },
@@ -206,7 +211,10 @@ export const footballGridHqService = {
 
   async board(boardId: string) {
     const data = await content();
-    const board = find(data, boardId);
+    const off = await footballGridHqRepo.offBoard(boardId);
+    const cached = find(data, boardId);
+    // The switch as it is now, not as this server's copy last saw it: a switch through another server shows at once.
+    const board: HqBoard = off !== null ? { ...cached, state: 'off', offReason: off } : { ...cached, state: data.unswitched.get(boardId) ?? cached.state, offReason: null };
     if (!board.judged) return { board, squares: [] };
     // The squares alone, not the whole name index a game loads to judge.
     const cells = await footballGridJudge.getBoardAnswers(boardId, data.versionId);

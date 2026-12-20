@@ -261,7 +261,10 @@ export function certifyBoard(input: CertificationInput): { status: 'certified' |
   const result = validateFootballGridBoard(candidate);
   const cellSizes = input.cells.map((cell) => cell.length);
   const square = (criterion: CertifiedCriterion) => ({ key: criterion.key, family: criterion.family ?? '', members: criterion.members ?? 0 });
-  const implied = impliedSquares(input.rows.map(square), input.columns.map(square), cellSizes);
+  // Only a three-by-three board has squares to read; any other shape is already rejected by the validator.
+  const implied = input.rows.length === 3 && input.columns.length === 3 && cellSizes.length === 9
+    ? impliedSquares(input.rows.map(square), input.columns.map(square), cellSizes)
+    : [];
   const choiceOk = input.cells.every((_cell, cellIndex) => choiceAvailable(input.cells, cellIndex, input.names));
   return {
     status: result.valid ? 'certified' : 'rejected',

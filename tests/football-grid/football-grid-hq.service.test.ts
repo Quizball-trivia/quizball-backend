@@ -129,6 +129,13 @@ describe('Tic Tac Toe in HQ', () => {
     expect(unnamed).toEqual([{ player: 'Ivo Quill', missing: ['ru', 'el'] }]);
   });
 
+  it('names the languages a row lacks when only a coming daily board of a replaced release uses it', async () => {
+    repo.boards.mockResolvedValue([board('old', { cellSizes, implied: [], dealable: true })]);
+    repo.criteria.mockResolvedValue(criteria.map((row, i) => (i === 0 ? { ...row, labels: { ...row.labels, ru: null } } : row)));
+    const { conditions } = await footballGridHqService.conditions();
+    expect(conditions.filter((row) => row.missing.length > 0)).toMatchObject([{ label: 'Lumen Athletic', missing: ['ru'] }]);
+  });
+
   it('gives a row or column no list size when it is not linked, a key of its own, and the full count of unnamed footballers', async () => {
     repo.criteria.mockResolvedValue(criteria.map((row, i) => (i === 0 ? { ...row, definitionId: null, members: null } : row)));
     repo.playerNames.mockResolvedValue(Array.from({ length: 501 }, (_, i) => ({ name: `Quill ${i}`, names: { ka: null, ru: 'Иво', el: 'Ίβο', ar: 'إيفو' } })));

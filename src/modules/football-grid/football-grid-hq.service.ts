@@ -91,11 +91,13 @@ async function load(today: string): Promise<Loaded> {
 
 /** `id`: one per row and column shown (a shared meaning, or the row itself when it has none). */
 interface HqCondition { id: string; key: string; label: string; family: string; players: number | null; boards: number; missing: string[] }
-/** Every row and column at least one board in play or blocked uses, with the size of its list and the languages it lacks. */
+/**
+ * Every row and column a board players can still see uses (in play, blocked, or a coming daily day's board from a
+ * replaced release), with the size of its list and the languages it lacks.
+ */
 function usedConditions(data: Loaded): HqCondition[] {
   const seen = new Map<string, HqCondition>();
   for (const board of data.boards) {
-    if (!board.inPool) continue;
     const axes = data.bindingsOf.get(board.id)!;
     for (const id of [...axes.rows, ...axes.columns]) {
       const row = data.criteria.get(id);

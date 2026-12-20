@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
+import { emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
 const accepts = (...names: string[]) => (name: TypedName) => names.includes(name.text);
@@ -71,5 +72,17 @@ describe('the nightly update of the answers', () => {
     expect(nightSources({ footballDb: '2026-02-30', typedNights: 1e25 })).toBeNull();
     expect(nightSources({ footballDb: '2026-99-99', freshPlayers: 2.5 })).toBeNull();
     expect(nightSources(null)).toBeNull();
+  });
+});
+
+describe('switching the answers in use', () => {
+  const packs = [{ theme: 'lumen', now: 1, next: 0 }, { theme: 'vesper', now: 4, next: 3 }];
+
+  it('refuses a version that leaves a pack empty where only checked boards are dealt', () => {
+    expect(emptiedPacks(packs, true)).toEqual(['lumen']);
+  });
+
+  it('never refuses for the check where boards failing it are still dealt', () => {
+    expect(emptiedPacks(packs, false)).toEqual([]);
   });
 });

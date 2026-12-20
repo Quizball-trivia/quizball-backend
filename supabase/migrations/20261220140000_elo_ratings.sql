@@ -1,6 +1,6 @@
 -- Season 3 ranks become Elo: one number per player and game (`rp` = `mmr`), and a rated table may have more than two
--- seats (Auction). Schema only; the rows written on the old scale are converted by 20261220130050_elo_ratings_backfill.
--- Rollback: supabase/rollback/20261220130000_elo_ratings_rollback.sql
+-- seats (Auction). Schema only; the rows written on the old scale are converted by 20261220140050_elo_ratings_backfill.
+-- Rollback: supabase/rollback/20261220140000_elo_ratings_rollback.sql
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 

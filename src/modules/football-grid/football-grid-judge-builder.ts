@@ -261,19 +261,19 @@ export function certifyBoard(input: CertificationInput): { status: 'certified' |
   const result = validateFootballGridBoard(candidate);
   const cellSizes = input.cells.map((cell) => cell.length);
   const square = (criterion: CertifiedCriterion) => ({ key: criterion.key, family: criterion.family ?? '', members: criterion.members ?? 0 });
-  // Only a three-by-three board has squares to read; any other shape is already rejected by the validator.
-  const implied = input.rows.length === 3 && input.columns.length === 3 && cellSizes.length === 9
-    ? impliedSquares(input.rows.map(square), input.columns.map(square), cellSizes)
-    : [];
+  const shaped = input.rows.length === 3 && input.columns.length === 3 && cellSizes.length === 9;
+  if (!shaped) result.errors.unshift(`A board has three rows, three columns and nine cells (this one ${input.rows.length}, ${input.columns.length}, ${cellSizes.length})`);
+  const implied = shaped ? impliedSquares(input.rows.map(square), input.columns.map(square), cellSizes) : [];
+  const valid = shaped && result.valid;
   const choiceOk = input.cells.every((_cell, cellIndex) => choiceAvailable(input.cells, cellIndex, input.names));
   return {
-    status: result.valid ? 'certified' : 'rejected',
+    status: valid ? 'certified' : 'rejected',
     metrics: {
       errors: result.errors.slice(0, 12),
       cellSizes,
       choiceOk,
       implied,
-      dealable: result.valid && implied.length === 0,
+      dealable: valid && implied.length === 0,
     },
   };
 }

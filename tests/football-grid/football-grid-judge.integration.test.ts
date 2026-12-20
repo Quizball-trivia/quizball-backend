@@ -570,6 +570,32 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(active.id).toBe(factVersion);
   });
 
+  it('where every board is dealt, lets a version with pointless but checked boards in, never one that judges no board of a pack', async (context) => {
+    if (!ready(context)) return;
+    await activateVersion(factVersion);
+    const make = async (label: string, dealable: boolean | null) => {
+      const [built] = await db<{ id: string }[]>`INSERT INTO football_grid_judge_versions (label, status) VALUES (${label}, 'building') RETURNING id`;
+      if (dealable !== null) {
+        await db`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status, metrics)
+                 SELECT ${built.id}, id, 'certified', ${db.json({ dealable })} FROM football_grid_boards`;
+      }
+      await db`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${built.id}`;
+      return built.id;
+    };
+    const stamp = Date.now();
+    await make(`it-unjudged-${stamp}`, null);
+    await expect(m.builder.activate(db, `it-unjudged-${stamp}`, undefined, undefined, false)).rejects.toThrow(/no board it judges/);
+    const pointless = await make(`it-pointless-${stamp}`, false);
+    await expect(m.builder.activate(db, `it-pointless-${stamp}`, undefined, undefined, true)).rejects.toThrow(/no board to deal/);
+    try {
+      await m.builder.activate(db, `it-pointless-${stamp}`, undefined, undefined, false);
+      const [active] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
+      expect(active.id).toBe(pointless);
+    } finally {
+      await activateVersion(factVersion);
+    }
+  });
+
   it('reads the HQ page from the database: boards, refusals and short names, typed answers only', async (context) => {
     if (!ready(context)) return;
     await activateVersion(factVersion);

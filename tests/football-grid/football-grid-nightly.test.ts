@@ -76,13 +76,17 @@ describe('the nightly update of the answers', () => {
 });
 
 describe('switching the answers in use', () => {
-  const packs = [{ theme: 'lumen', now: 1, next: 0 }, { theme: 'vesper', now: 4, next: 3 }];
+  const pack = (theme: string, nowCertified: number, now: number, nextCertified: number, next: number) => ({ theme, now, next, nowCertified, nextCertified });
 
-  it('refuses a version that leaves a pack empty where only checked boards are dealt', () => {
-    expect(emptiedPacks(packs, true)).toEqual(['lumen']);
+  it('refuses a version that leaves a pack nothing to deal where only checked boards are dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 1, 0), pack('vesper', 4, 4, 4, 3)], true)).toEqual(['lumen']);
   });
 
-  it('never refuses for the check where boards failing it are still dealt', () => {
-    expect(emptiedPacks(packs, false)).toEqual([]);
+  it('lets a pointless but checked board through where every board is dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 1, 0)], false)).toEqual([]);
+  });
+
+  it('refuses a version that judges no board of a pack where every board is dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 0, 0), pack('vesper', 4, 4, 2, 2)], false)).toEqual(['lumen']);
   });
 });

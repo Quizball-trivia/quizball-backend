@@ -550,7 +550,8 @@ export function rankTournament(
       userId: seat.userId,
       isBot: seat.isBot,
       displayName: seat.displayName,
-      rank: index + 1,
+      // Who walked out shares the place below everyone who stayed; everybody walked out: all share the last.
+      rank: !seat.forfeited ? index + 1 : stayed.length === 0 ? order.length : stayed.length + 1,
       leaguePosition: row.position,
       points: row.points,
       teamOverall: team.overall,

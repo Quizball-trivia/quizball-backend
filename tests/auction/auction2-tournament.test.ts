@@ -145,6 +145,14 @@ describe('auction 2.0 tournament', () => {
     }
   });
 
+  it('who walked out shares the place below the stayers; a table everybody left has no first place', () => {
+    const seats = [squad('seat-1', 62, { forfeited: true }), squad('seat-2', 92, { forfeited: true }), squad('seat-3', 90, { forfeited: true }), squad('seat-4', 88, { forfeited: true })];
+    const t = playTournament(seats, 'all-left', [], 'all-left', { computeOdds: false, computeStory: false });
+    expect(rankTournament(seats, t).map((r) => r.rank)).toEqual([4, 4, 4, 4]);
+    const two = seats.map((s, i) => (i < 2 ? { ...s, forfeited: false } : s));
+    expect(rankTournament(two, playTournament(two, 'two-left', [], 'two-left', { computeOdds: false, computeStory: false })).map((r) => r.rank)).toEqual([1, 2, 3, 3]);
+  });
+
   it('gives each tactic the better of one match-up and makes aggressive games higher-scoring', () => {
     const lines = { att: 80, def: 80 };
     const near = (got: Record<string, number>, want: Record<string, number>) => {

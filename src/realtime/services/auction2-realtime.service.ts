@@ -81,7 +81,7 @@ import {
   type AuctionStartAiMatchOptions,
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
-import { admitAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank, withSeatAccounts } from '../../modules/auction/v2/auction2.rank.js';
+import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank, withSeatAccounts } from '../../modules/auction/v2/auction2.rank.js';
 import { persistFinishedAuction2Match } from './auction2-persistence.service.js';
 import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
@@ -512,9 +512,24 @@ export async function startAuction2MatchForHumans(
       ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
       context,
     });
-    const initial = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
+    const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
+    const initial: Auction2MatchState = rated ? { ...dealt, rated: true } : dealt;
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    const save = () => auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
+    const rosterElo = new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
+      ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : [])));
+    // A ranked table is rated or not played: its tickets are refunded rather than spent on a game that counts for nothing.
+    const save = async () => {
+      if (rated && !(await admitAuctionTable(initial, rosterElo))) throw new AuctionRankedAdmissionError(matchId);
+      try {
+        return await auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
+      } catch (error) {
+        // Not started (a lost claim, Redis away): the admission goes too, or it would wait hours as a match nobody plays.
+        if (rated && !(await auction2StateStore.load(matchId).catch(() => initial))) {
+          await withdrawAuctionTable(matchId).catch((e) => logger.warn({ err: e, matchId }, 'Auction 2.0: unstarted table still admitted; closed as no contest later'));
+        }
+        throw error;
+      }
+    };
     saved = (input.origin ?? 'queue') === 'queue'
       ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), Boolean(options.claimKey))
       : await save();
@@ -523,9 +538,6 @@ export async function startAuction2MatchForHumans(
     if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
     throw error;
   }
-
-  await admitAuctionTable(saved, new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
-    ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : []))));
 
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
@@ -901,9 +913,7 @@ export async function forfeitAuction2Seat(
   }
 
   const humansLeft = result.saved.seats.some((seat) => !seat.isBot && !seat.forfeited);
-  // A ranked table plays on to its end: the leaver's Elo result must not come sooner because nobody else was a person.
-  const playsOn = (result.saved.origin ?? 'queue') === 'queue' && auctionRankedOn();
-  if (!humansLeft && !playsOn) {
+  if (!humansLeft && !auctionPlaysOn(result.saved)) {
     // Nobody is watching: there is no one to play the league for. The rank still counts who left (before the state goes).
     // Not written: the state stays, the rank layer's reconciler writes it from there.
     if (await finishAuctionRank(result.saved)) await auction2StateStore.delete(matchId).catch((error) => {

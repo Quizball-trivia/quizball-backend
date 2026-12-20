@@ -54,15 +54,22 @@ export function stakesFor(seat: { mmr: number; placementPlayed: number; bot?: bo
   const rivals = rivalMmrs.length;
   const expected = rivalMmrs.reduce((sum, mmr) => sum + expectedScore(seat.mmr, mmr, scale), 0);
   const k = (kOf(seat) * repeatFactor) / rivals;
-  const room = Math.max(0, Math.round(seat.mmr) - ELO_FLOOR);
   return Array.from({ length: rivals + 1 }, (_, i) => {
-    let step = Math.round(k * (rivals - i - expected));
+    const step = Math.round(k * (rivals - i - expected));
     // Winning the table always gains and coming last always costs, however uneven it was.
-    if (i === 0) step = Math.max(1, step);
-    if (i === rivals) step = Math.min(-1, step);
-    // (`+ 0`: never a negative zero.)
-    return Math.max(step, -room) + 0;
+    if (i === 0) return Math.max(1, step);
+    if (i === rivals) return Math.min(-1, step);
+    return step + 0;
   });
+}
+
+/**
+ * The stakes as the seat will feel them: nobody falls through the floor. Kept apart from the pinned ones, which stay
+ * whole, so a shared place or a draw is worked out first and only then meets the floor (applyStake clamps it there).
+ */
+export function shownStakes(stakes: readonly number[], mmr: number): number[] {
+  const room = Math.max(0, Math.round(mmr) - ELO_FLOOR);
+  return stakes.map((v) => Math.max(v, -room) + 0);
 }
 
 /** The value of finishing `place` (1 = first) level with `tied` seats in all: level seats share their places' values. */
@@ -71,8 +78,8 @@ export function stakeOf(stakes: readonly number[], place: number, tied = 1): num
   return shared.length === 0 ? 0 : Math.round(shared.reduce((sum, v) => sum + v, 0) / shared.length) + 0;
 }
 
-/** What a draw is worth at a table of two. */
-export const drawStake = (stakes: readonly number[]): number => stakeOf(stakes, 1, 2);
+/** What a draw is worth at a table of two (with `mmr`: as the seat will feel it). */
+export const drawStake = (stakes: readonly number[], mmr = Infinity): number => shownStakes([stakeOf(stakes, 1, 2)], mmr)[0];
 
 export function applyStake(state: RatingState, delta: number): RatingStep {
   const before = Math.round(state.rp);

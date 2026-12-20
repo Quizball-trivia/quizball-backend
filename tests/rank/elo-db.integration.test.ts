@@ -116,6 +116,67 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     expect(await rankService.resultFor(a, 'auction', t.matchId)).toMatchObject({ result: 'loss', forfeit: true, place: 3 });
   });
 
+  it('Auction: a rated table everybody left plays on, but its league never makes a leaver a winner: all pay last place', async () => {
+    const people = [await user(), await user(), await user(), await user()];
+    for (const id of people) await rated(id, 'auction', 1000);
+    const t = table(people, []) as Table;
+    await admitAuctionTable(t as never, roster([]));
+    const { stakes } = await rankService.stakesFor(people[0], 'auction', t.matchId);
+    const seats = t.seats.map((s) => ({ ...s, forfeited: true }));
+    const done = { ...t, seats, phase: 'finished', rankings: seats.map((s, i) => ({ seatId: s.seatId, rank: i + 1, userId: s.userId, isBot: false, points: 9 - i, forfeited: true })) };
+    expect(auctionSides(done as never).map((s) => [s.place, s.result])).toEqual(people.map(() => [4, 'loss']));
+    await finishAuctionRank(done as never);
+    for (const id of people) expect(await eloOf(id, 'auction')).toBe(1000 + stakes![3]);
+  });
+
+  it('Auction: walking out never gains, even from a table far stronger than you', async () => {
+    const [weak, ...strong] = [await user(), await user(), await user(), await user()];
+    await rated(weak, 'auction', 1000);
+    for (const id of strong) await rated(id, 'auction', 1400);
+    const t = table([weak, ...strong], []) as Table;
+    await admitAuctionTable(t as never, roster([]));
+    const left = { ...t, seats: t.seats.map((s, i) => (i === 3 ? s : { ...s, forfeited: true })) };
+    await finishAuctionRank(left as never);
+    expect(await eloOf(weak, 'auction')).toBeLessThan(1000);
+  });
+
+  it('placement games still being played count: the next table is priced as the game after them', async () => {
+    const me = await user();
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${me}, 'auction', ${seasonId}, 1000, 1000, 2)`;
+    const first = table([me], bots.slice(20, 23)) as Table;
+    await admitAuctionTable(first as never, roster(bots.slice(20, 23).map((id) => [id, 1000])));
+    const second = table([me], bots.slice(23, 26)) as Table;
+    await admitAuctionTable(second as never, roster(bots.slice(23, 26).map((id) => [id, 1000])));
+    const a = await rankService.stakesFor(me, 'auction', first.matchId);
+    const b = await rankService.stakesFor(me, 'auction', second.matchId);
+    expect(a.placement).toBeDefined();
+    expect(b.placement).toBeUndefined();
+    expect(b.stakes![0]).toBeLessThan(a.stakes![0]);
+    // Finished but not settled yet still counts.
+    const other = await user();
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${other}, 'auction', ${seasonId}, 1000, 1000, 2)`;
+    const done = table([other], bots.slice(26, 29)) as Table;
+    await admitAuctionTable(done as never, roster(bots.slice(26, 29).map((id) => [id, 1000])));
+    await db.sql`INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at) SELECT source, match_id, game_key, seat_user_ids, ${db.sql.json({ kind: 'result', cause: 'score', sides: [other, ...bots.slice(26, 29)].map((id, i) => ({ userId: id, result: i === 0 ? 'win' : 'loss', forfeit: false, points: 9 - i, place: i + 1 })) } as never)}, now() FROM rated_admissions WHERE source = 'auction' AND match_id = ${done.matchId}`;
+    const next = table([other], bots.slice(29, 32)) as Table;
+    await admitAuctionTable(next as never, roster(bots.slice(29, 32).map((id) => [id, 1000])));
+    expect((await rankService.stakesFor(other, 'auction', next.matchId)).placement).toBeUndefined();
+    await rankSettleService.settle('auction', done.matchId);
+    expect(await rankService.resultFor(other, 'auction', done.matchId)).toMatchObject({ state: 'settled', place: 1 });
+  });
+
+  it('a result written but not settled yet counts as a meeting', async () => {
+    const [a, b] = [await user(), await user()];
+    const t = table([a, b], bots.slice(32, 34)) as Table;
+    await admitAuctionTable(t as never, roster(bots.slice(32, 34).map((id) => [id, 1000])));
+    const sides = [a, b, ...bots.slice(32, 34)].map((id, i) => ({ userId: id, result: i === 0 ? 'win' : 'loss', forfeit: false, points: 9 - i, place: i + 1 }));
+    await db.sql`INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at) SELECT source, match_id, game_key, seat_user_ids, ${db.sql.json({ kind: 'result', cause: 'score', sides } as never)}, now() FROM rated_admissions WHERE source = 'auction' AND match_id = ${t.matchId}`;
+    const metNow = () => db.sql.begin((tx) => rankRepo.meetings(tx as never, [a, b], new Date()));
+    expect((await metNow())(a, b)).toBe(1);
+    await rankSettleService.settle('auction', t.matchId);
+    expect((await metNow())(a, b)).toBe(1);
+  });
+
   it('Auction: a table whose live state was lost ends as no contest, so nothing (a season close) waits for it', async () => {
     const me = await user();
     const t = table([me], bots.slice(5, 8)) as Table;
@@ -128,13 +189,13 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     expect(await eloOf(me, 'auction')).toBeNull();
   });
 
-  it('Auction: a table that ended while the database was away is rated later from its kept state; one still on is left alone', async () => {
+  it('Auction: a table that ended while the database was away is rated later from its kept state; one its people left still plays on and is left alone', async () => {
     const [done, playing] = [await user(), await user()];
     const over = table([done], bots.slice(8, 11)) as Table;
     const live = table([playing], bots.slice(11, 14)) as Table;
     for (const t of [over, live]) await admitAuctionTable(t as never, roster(t.seats.slice(1).map((s) => [s.userId, 1000])));
     await db.sql`UPDATE rated_admissions SET created_at = now() - interval '20 minutes'`;
-    const states = new Map<string, unknown>([[live.matchId, live], [over.matchId, { ...over, phase: 'finished', rankings: over.seats.map((s, i) => ({ seatId: s.seatId, rank: i + 1, userId: s.userId, isBot: s.isBot, points: 9 - i, forfeited: false })) }]]);
+    const states = new Map<string, unknown>([[live.matchId, { ...live, rated: true, seats: live.seats.map((s) => (s.isBot ? s : { ...s, forfeited: true })) }], [over.matchId, { ...over, phase: 'finished', rankings: over.seats.map((s, i) => ({ seatId: s.seatId, rank: i + 1, userId: s.userId, isBot: s.isBot, points: 9 - i, forfeited: false })) }]]);
     await recoverAuctionRanks(async (id) => (states.get(id) ?? null) as never);
     expect(await rankService.resultFor(done, 'auction', over.matchId)).toMatchObject({ state: 'settled', place: 1 });
     expect(await rankRepo.outcomeState('auction', live.matchId)).toBeNull();
@@ -214,6 +275,21 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     const theirs = await rankService.stakesFor(rival, 'room', matchId);
     expect(theirs).toMatchObject({ elo: 1180, stakes: expect.any(Array), rivals: [{ userId: me }] });
     expect(theirs.rivals[0].elo).toBeUndefined();
+  });
+
+  it('a seat that sat unrated hears "unrated" about its result, not "no contest"', async () => {
+    const [me, rival] = [await user(), await user()];
+    const matchId = randomUUID();
+    const seats = [{ userId: me, kind: 'guest', mmr: 1000, unrated: true }, { userId: rival, kind: 'user', mmr: 1000, stakes: [20, -20] }];
+    await db.sql`
+      INSERT INTO rated_admissions (source, match_id, game_key, season_id, ruleset, formula_version, seats, seat_user_ids)
+      VALUES ('room', ${matchId}, 'football_grid', ${seasonId}, 'x', 2, ${db.sql.json(seats as never)}, ${[me, rival]}::uuid[])`;
+    await db.sql`
+      INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at)
+      VALUES ('room', ${matchId}, 'football_grid', ${[me, rival]}::uuid[], ${db.sql.json({ kind: 'result', cause: 'score', sides: [{ userId: me, result: 'win', forfeit: false, points: 1 }, { userId: rival, result: 'loss', forfeit: false, points: 0 }] } as never)}, now())`;
+    await rankSettleService.settle('room', matchId);
+    expect(await rankService.resultFor(me, 'room', matchId)).toMatchObject({ state: 'unrated' });
+    expect(await rankService.resultFor(rival, 'room', matchId)).toMatchObject({ state: 'settled', result: 'loss' });
   });
 
   it('who the matchmaking seats: about 7 of 10 near, 3 stronger, rarely the very best; never the last opponents, always another country', async () => {

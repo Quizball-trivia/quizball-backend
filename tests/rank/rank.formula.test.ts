@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyStake, drawStake, eloScaleOf, ELO_FLOOR, expectedScore, PLACEMENT_GAMES, REPEAT_FACTOR, stakeOf, stakesFor, START_MMR, tierBands, tierOf, TIER_NAMES } from '../../src/modules/rank/rank.formula.js';
+import { applyStake, drawStake, shownStakes, eloScaleOf, ELO_FLOOR, expectedScore, PLACEMENT_GAMES, REPEAT_FACTOR, stakeOf, stakesFor, START_MMR, tierBands, tierOf, TIER_NAMES } from '../../src/modules/rank/rank.formula.js';
 
 const placed = (mmr: number) => ({ mmr, placementPlayed: PLACEMENT_GAMES });
 /** The win and loss a placed player of `mmr` is shown against `rival`. */
@@ -29,9 +29,18 @@ describe('Elo', () => {
   it('a win always gains and a loss always costs, however uneven; nobody falls through the floor', () => {
     expect(shown(2400, 400)).toEqual([1, -24]);
     expect(shown(400, 2400)).toEqual([40, -1]);
-    expect(shown(ELO_FLOOR, 100)).toEqual([20, 0]);
-    expect(shown(ELO_FLOOR + 5, 100)[1]).toBe(-5);
+    expect(shownStakes(shown(ELO_FLOOR, 100), ELO_FLOOR)).toEqual([20, 0]);
+    expect(shownStakes(shown(ELO_FLOOR + 5, 100), ELO_FLOOR + 5)[1]).toBe(-5);
     expect(applyStake({ mmr: 105, rp: 105, placementPlayed: 3 }, -20).rp).toBe(ELO_FLOOR);
+  });
+
+  it('at the floor a draw is worked out first and only then meets the floor: two equals there draw for nothing', () => {
+    expect(drawStake(shown(ELO_FLOOR, ELO_FLOOR), ELO_FLOOR)).toBe(0);
+    expect(drawStake(shown(ELO_FLOOR + 5, ELO_FLOOR + 205), ELO_FLOOR + 5)).toBe(10);
+    expect(drawStake(shown(ELO_FLOOR + 205, ELO_FLOOR + 5), ELO_FLOOR + 205)).toBe(-10);
+    // Two seats that walked out of a table of four share 3rd and 4th from the whole values.
+    const four = stakesFor({ mmr: ELO_FLOOR, placementPlayed: 3 }, [ELO_FLOOR, ELO_FLOOR, ELO_FLOOR]);
+    expect(applyStake({ mmr: ELO_FLOOR, rp: ELO_FLOOR, placementPlayed: 3 }, stakeOf(four, 3, 2)).rp).toBe(ELO_FLOOR);
   });
 
   it('placement: three games that move more, counted 1 to 3', () => {

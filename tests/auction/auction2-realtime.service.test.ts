@@ -13,13 +13,14 @@ vi.mock('../../src/modules/store/ranked-entry.js', async (importOriginal) => ({
 }));
 
 // The rank layer is the database's: here only whether Auction is ranked, and what the table did at its end.
-const rank = vi.hoisted(() => ({ on: false, finished: [] as Array<{ matchId: string; phase: string }> }));
+const rank = vi.hoisted(() => ({ on: false, admit: undefined as boolean | undefined, withdrawn: [] as string[], finished: [] as Array<{ matchId: string; phase: string }> }));
 vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/modules/auction/v2/auction2.rank.js')>(),
   auctionRankedOn: () => rank.on,
   withSeatAccounts: async <T,>(bots: T) => bots,
   withAuctionRank: async <T,>(players: T) => players,
-  admitAuctionTable: async () => rank.on,
+  admitAuctionTable: async () => rank.admit ?? rank.on,
+  withdrawAuctionTable: async (matchId: string) => { rank.withdrawn.push(matchId); },
   finishAuctionRank: async (state: { matchId: string; phase: string }) => { rank.finished.push({ matchId: state.matchId, phase: state.phase }); return true; },
 }));
 
@@ -34,7 +35,9 @@ const store = vi.hoisted(() => {
     states,
     userIndex,
     async load(matchId: string) { const s = states.get(matchId); return s ? clone(s) : null; },
+    failSave: false,
     async save(state: any, options: { now?: Date } = {}) {
+      if (api.failSave) throw new Error('claim lost');
       const saved = { ...state, updatedAt: (options.now ?? new Date()).toISOString() };
       states.set(saved.matchId, clone(saved));
       for (const seat of saved.seats) {
@@ -431,6 +434,49 @@ describe('auction 2.0 realtime', () => {
     } finally {
       rank.on = false;
     }
+  });
+
+  it('a ranked table that cannot be rated does not start (its tickets are refunded, not spent on an unrated game)', async () => {
+    rank.on = true;
+    rank.admit = false;
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/could not be rated/);
+      expect(store.states.size).toBe(0);
+    } finally {
+      rank.on = false;
+      rank.admit = undefined;
+    }
+  });
+
+  it('a rated table whose state could not be saved is taken back from the rank layer (it never started)', async () => {
+    rank.on = true;
+    store.failSave = true;
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/claim lost/);
+      expect(rank.withdrawn).toHaveLength(1);
+    } finally {
+      rank.on = false;
+      store.failSave = false;
+      rank.withdrawn.length = 0;
+    }
+  });
+
+  it('a rated table plays on to its end even if the ranked switch goes off meanwhile', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    rank.on = true;
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    rank.on = false;
+    a.raw.data.matchId = started.matchId;
+    await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
+    await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+    expect(store.states.has(started.matchId)).toBe(true);
+    const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    expect(final!.phase).toBe('finished');
   });
 
   it('does not punish leaving while the league is only being replayed', async () => {

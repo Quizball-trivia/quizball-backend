@@ -1,6 +1,6 @@
 import { flairOrNull, withFlair } from '../badges/badges.flair.js';
 import type { BoardFilter } from '../leaderboards/board-filter.js';
-import { drawStake, PLACEMENT_GAMES, tierBands, tierOf } from './rank.formula.js';
+import { drawStake, PLACEMENT_GAMES, shownStakes, tierBands, tierOf } from './rank.formula.js';
 import { RANKED_GAMES, rankedGamesOn } from './rank.games.js';
 import { usersRepo } from '../users/users.repo.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
@@ -90,7 +90,7 @@ export const rankService = {
     if (me.unrated || !me.stakes) return { source, matchId, game, state: 'unrated', rivals };
     const shared = { source, matchId, game, state: 'rated' as const, rivals, ...((me.repeat ?? 1) < 1 ? { half: true } : {}) };
     // What the match can win or cost is always shown before it, placement games included (the owner's rule).
-    const priced = { stakes: me.stakes, ...(me.stakes.length === 2 && !RANKED_GAMES[game]?.noDraws ? { draw: drawStake(me.stakes) } : {}) };
+    const priced = { stakes: shownStakes(me.stakes, me.mmr), ...(me.stakes.length === 2 && !RANKED_GAMES[game]?.noDraws ? { draw: drawStake(me.stakes, me.mmr) } : {}) };
     if (placing(me)) return { ...shared, placement: { played: me.placementPlayed ?? 0, needed: PLACEMENT_GAMES }, ...priced };
     return { ...shared, ...standing(me), ...priced };
   },
@@ -106,7 +106,9 @@ export const rankService = {
     const base = { source, matchId: askedId, game: admission?.game_key ?? '' };
     // A seat of the match, or the account that claimed the guest who sat in it.
     const mine = admission ? await rankRepo.ownedSeats(undefined, userId) : [];
-    if (!admission || !admission.seats.some((s) => mine.includes(s.userId) && s.kind !== 'bot')) return { ...base, state: 'unrated' };
+    const seats = admission?.seats.filter((s) => mine.includes(s.userId) && s.kind !== 'bot') ?? [];
+    // A seat sat unrated (a guest whose account already closed): the match never counted for it.
+    if (seats.length === 0 || seats.every((s) => s.unrated)) return { ...base, state: 'unrated' };
     const outcome = await rankRepo.outcomeState(source, matchId);
     if (!outcome) return { ...base, state: 'pending' };
     if (outcome.outcome.kind === 'no_contest') return { ...base, state: 'no_contest', cause: outcome.outcome.cause };

@@ -1,8 +1,24 @@
 import type { TransactionSql } from '../../db/index.js';
 import { db } from './rank.db.js';
-import { eloScaleOf, FORMULA_VERSION, REPEAT_FACTOR, REPEAT_FROM_MEETING, stakesFor, START_MMR } from './rank.formula.js';
+import { eloScaleOf, FORMULA_VERSION, PLACEMENT_GAMES, REPEAT_FACTOR, REPEAT_FROM_MEETING, stakesFor, START_MMR } from './rank.formula.js';
 import { rankRepo } from './rank.repo.js';
 import type { AdmittedSeat, RatedSource } from './rank.types.js';
+
+/**
+ * Placement games played: settled ones and ones not settled yet (still playing, or finished and waiting for their
+ * settlement), under every id the person had (a guest they signed up from), read in one snapshot.
+ */
+async function placementPlayed(tx: TransactionSql, ids: readonly string[], gameKey: string, seasonId: number): Promise<number> {
+  const [row] = await db(tx)<Array<{ n: number }>>`
+    SELECT COALESCE((SELECT placement_played FROM game_ratings WHERE subject_id = ${ids[0]} AND game_key = ${gameKey} AND season_id = ${seasonId}), 0)
+      + (SELECT count(*) FROM rated_admissions a
+         LEFT JOIN rated_outcomes o ON o.source = a.source AND o.match_id = a.match_id
+         WHERE a.seat_user_ids && ${[...ids]}::uuid[] AND a.game_key = ${gameKey} AND a.season_id = ${seasonId}
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.seats) s WHERE s->>'userId' = ANY(${[...ids]}::text[]) AND (s->>'unrated')::boolean)
+           AND ((o.match_id IS NULL AND a.created_at > now() - interval '3 hours')
+             OR (o.settled_at IS NULL AND o.outcome->>'kind' <> 'no_contest')))::int AS n`;
+  return row?.n ?? 0;
+}
 
 /**
  * Fixes what the match is worth to every seat (`stakes`, one value per finishing place), from everybody's Elo as the
@@ -14,7 +30,10 @@ export async function pinStakes(tx: TransactionSql, gameKey: string, seasonId: n
     const rating = seat.ephemeral ? null : await rankRepo.rating(tx, seat.userId, gameKey, seasonId);
     const mmr = rating ? Number(rating.mmr) : seat.mmr ?? (seat.kind === 'user' ? await rankRepo.headStart(tx, seat.userId, gameKey, seasonId) : null) ?? START_MMR;
     if (seat.kind === 'bot' && !seat.ephemeral && !rating) await rankRepo.openBotRating(tx, seat.userId, gameKey, seasonId, Math.round(mmr));
-    seats.push({ ...seat, mmr, played: rating?.placement_played ?? 0 });
+    const settled = rating?.placement_played ?? 0;
+    // Placement games not settled yet (left early and queued again, a settlement still to run) count: a fourth game never moves like a third.
+    const played = seat.kind !== 'bot' && settled < PLACEMENT_GAMES ? Math.min(PLACEMENT_GAMES, await placementPlayed(tx, await rankRepo.ownedSeats(tx, seat.userId), gameKey, seasonId)) : settled;
+    seats.push({ ...seat, mmr, played });
   }
   const people = seats.filter((s) => s.kind !== 'bot' && !s.ephemeral).map((s) => s.userId);
   const met = await rankRepo.meetings(tx, people, new Date());

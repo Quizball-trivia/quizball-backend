@@ -114,8 +114,8 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | typeof PENDING> {
 
 /**
  * The cards of a match's seats. Bots get made-up ones for what they have none of; everyone else (guests included: they have a users row) their
- * own. A read still running after `waitMs` leaves the human seats out of this answer (the snapshot goes without them
- * and a later one carries them); a failed read shows nothing and is tried again on the next snapshot. Never throws.
+ * own. A read still running after `waitMs` leaves every seat out of this answer (the snapshot goes without them
+ * and a later one carries them); a failed read too, and it is tried again on the next snapshot. Never throws.
  */
 export async function seatCards(
   matchId: string, seats: ReadonlyArray<{ user_id: string; is_ai?: boolean }>, waitMs = SEAT_CARD_WAIT_MS,
@@ -133,9 +133,11 @@ export async function seatCards(
   } catch (error) {
     if (cache.get(matchId) === entry) cache.delete(matchId);
     logger.warn({ err: error, matchId }, 'Zone match seat cards unavailable');
-    known = new Map();
+    known = null;
   }
   const out = new Map<string, SeatCard>();
+  // Every seat's card arrives in the same snapshot: a computer player's showing first would set it apart.
+  if (!known) return out;
   for (const s of seats) {
     if (s.is_ai) {
       // A roster player supports the club on its profile and, with enough matches behind it, shows its own form.
@@ -143,7 +145,7 @@ export async function seatCards(
       const made = botSeatCard(s.user_id, matchId);
       out.set(s.user_id, { form: own && own.form.length >= FORM_LENGTH ? own.form : made.form, clubId: own?.clubId ?? made.clubId, country: own?.country ?? null });
     }
-    else if (known) out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
+    else out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
   }
   return out;
 }

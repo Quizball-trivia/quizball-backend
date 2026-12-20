@@ -26,6 +26,9 @@ export const AUCTION_RULESET = 'auction2-queue-4';
 
 export const auctionRankedOn = (): boolean => isRankedAdmissionOn(AUCTION_RANK_KEY);
 
+/** A rated table plays on to its end even with no person left (whatever the switch says now): its result is rated. */
+export const auctionPlaysOn = (state: Pick<Auction2MatchState, 'rated'>): boolean => state.rated === true;
+
 interface BotSeat { userId?: string | null; displayName: string; avatarUrl: string | null; tier?: string | null; rp?: number | null; botProfile?: AuctionBotProfile | null }
 
 /** A computer seat with no roster player behind it gets its account now (the rank layer names every seat) and plays around the start. */
@@ -44,12 +47,20 @@ export async function withAuctionRank<T extends { userId: string; tier?: string 
   return managers.map((m) => (badges ? { ...m, tier: badges.get(m.userId)?.tier ?? null, rp: badges.get(m.userId)?.rp ?? null } : m));
 }
 
-/** Admits the table; false leaves the match unrated (it is played either way). */
+export class AuctionRankedAdmissionError extends Error {
+  constructor(matchId: string) { super(`Auction table ${matchId} could not be rated`); this.name = 'AuctionRankedAdmissionError'; }
+}
+
+/** Admits the table; false: it is not rated. */
 export async function admitAuctionTable(state: Auction2MatchState, rosterElo: ReadonlyMap<string, { elo: number; skill: number }>): Promise<boolean> {
   if ((state.origin ?? 'queue') !== 'queue' || !auctionRankedOn() || !(await rankLayerReady())) return false;
   if (state.seats.some((seat) => !seat.userId)) return false;
   try {
     return await sql.begin(async (tx) => {
+      // The table's tickets are already paid and its start is waiting: a slow database fails it rather than holding it.
+      const q = db(tx as unknown as TransactionSql);
+      await q`SET LOCAL lock_timeout = '2s'`;
+      await q`SET LOCAL statement_timeout = '5s'`;
       const [season] = await db(tx as unknown as TransactionSql)<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open' FOR SHARE`;
       if (!season) return false;
       const seats: Parameters<typeof admitRatedTable>[1]['seats'][number][] = [];
@@ -72,21 +83,31 @@ export async function admitAuctionTable(state: Auction2MatchState, rosterElo: Re
   }
 }
 
+/** A table admitted but never started (its state could not be saved): it is taken back, as if never formed. */
+export async function withdrawAuctionTable(matchId: string): Promise<void> {
+  if (!(await rankLayerReady())) return;
+  await sql`
+    DELETE FROM rated_admissions a WHERE a.source = 'auction' AND a.match_id = ${matchId}
+      AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)`;
+}
+
 /**
  * Every seat's finishing place. A finished match has them. A table all its people left has no league: its computer
  * players share the places above the people, who share the last ones (leaving a losing table costs what losing does).
  */
 export function auctionSides(state: Auction2MatchState): RatedSide[] {
   const seatOf = new Map(state.seats.map((seat) => [seat.seatId, seat]));
+  const stayed = state.seats.filter((seat) => !seat.forfeited).length;
+  // Who left shares the places below everyone who stayed. Everybody left: nobody finished above anybody, and each pays
+  // what finishing last costs (never a share of the top), however the league that played on ranked them.
+  const quitPlace = stayed === 0 ? state.seats.length : stayed + 1;
   if (state.phase === 'finished' && state.rankings) {
     return state.rankings.flatMap((r) => {
       const userId = r.userId ?? seatOf.get(r.seatId)?.userId;
-      return userId ? [{ userId, result: r.rank === 1 ? 'win' as const : 'loss' as const, forfeit: r.forfeited, points: r.points, place: r.rank }] : [];
+      const place = r.forfeited ? quitPlace : r.rank;
+      return userId ? [{ userId, result: place === 1 && !r.forfeited ? 'win' as const : 'loss' as const, forfeit: r.forfeited, points: r.points, place }] : [];
     });
   }
-  const stayed = state.seats.filter((seat) => !seat.forfeited).length;
-  // Everybody left: nobody finished above anybody, and each pays what finishing last costs (never a share of the top).
-  const quitPlace = stayed === 0 ? state.seats.length : stayed + 1;
   return state.seats.flatMap((seat) => (seat.userId
     ? [{ userId: seat.userId, result: seat.forfeited ? 'loss' as const : stayed > 1 ? 'draw' as const : 'win' as const, forfeit: seat.forfeited === true, points: 0, place: seat.forfeited ? quitPlace : 1 }]
     : []));
@@ -118,7 +139,9 @@ export async function finishAuctionRank(state: Auction2MatchState): Promise<bool
 export async function recoverAuctionRanks(load: (matchId: string) => Promise<Auction2MatchState | null> = auction2StateStore.load): Promise<void> {
   for (const matchId of await rankRepo.openAuctions()) {
     const state = await load(matchId);
-    if (state && (state.phase === 'finished' || state.seats.every((seat) => seat.isBot || seat.forfeited))) await finishAuctionRank(state);
+    if (!state) continue;
+    const abandoned = state.seats.every((seat) => seat.isBot || seat.forfeited) && !auctionPlaysOn(state);
+    if (state.phase === 'finished' || abandoned) await finishAuctionRank(state);
   }
 }
 rankSettleService.onRecover(() => recoverAuctionRanks());

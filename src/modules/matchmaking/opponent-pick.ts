@@ -76,7 +76,7 @@ export async function opponentCandidates(q: Q | undefined, input: {
   const throttled = tuning.activityScale < 1 || tuning.maxDailyCap < MAX_DAILY_CAP;
   const seated = (input.seated ?? []).map((s) => s.userId);
   const seatedCountries = (input.seated ?? []).flatMap((s) => (s.country ? [s.country] : []));
-  const rows = await db(q)<Array<{ user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }>>`
+  const pick = (window: number) => db(q)<Array<{ user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }>>`
     WITH met AS MATERIALIZED (
       SELECT o.user_id, upper(u.country) AS country, row_number() OVER (PARTITION BY h.id ORDER BY a.created_at DESC, o.user_id) AS n
       FROM unnest(${input.humans as string[]}::uuid[]) AS h(id) CROSS JOIN LATERAL (
@@ -100,9 +100,13 @@ export async function opponentCandidates(q: Q | undefined, input: {
         AND NOT EXISTS (SELECT 1 FROM room_seats s WHERE s.user_id = p.user_id AND s.active)
         AND NOT (p.user_id = ANY(${seated}::uuid[]))
     ), near AS MATERIALIZED (
-      -- The closest few hundred: the duty hours below cost a time zone each.
+      -- The closest few hundred not just met: the duty hours below cost a time zone each.
       SELECT r.*, ceil(GREATEST(0, ${input.wish.lo}::float8 - r.elo, r.elo - ${input.wish.hi}::float8) / ${STEP_ELO}) AS miss
-      FROM roster r ORDER BY miss, luck LIMIT 400
+      FROM roster r
+      -- (Probably capped for the day, when the cap is hard, last: checked below, but they must not crowd the window out.)
+      ORDER BY ${throttled}::boolean AND r.matches_day >= current_date - 1 AND r.matches_today >= LEAST(floor(r.daily_cap * ${tuning.activityScale}::float8), ${tuning.maxDailyCap}::int),
+        r.user_id IN (SELECT user_id FROM met), miss, luck
+      LIMIT ${window}
     ), timed AS (
       SELECT n.*, now() AT TIME ZONE synthetic_bot_zone(n.schedule) AS local_now FROM near n
     ), judged AS (
@@ -132,6 +136,9 @@ export async function opponentCandidates(q: Q | undefined, input: {
     FROM ordered o JOIN synthetic_player_profiles p ON p.user_id = o.user_id AND p.status = 'active' AND NOT p.selection_frozen
     ORDER BY o.place LIMIT ${input.limit ?? 8}
     FOR UPDATE OF p SKIP LOCKED`;
+  let rows = await pick(400);
+  // A hard cap can leave the closest few hundred all spent for the day: then everyone is looked at.
+  if (rows.length === 0 && throttled) rows = await pick(100_000);
   return rows.map((r) => ({
     userId: r.user_id, country: r.country, elo: Math.round(Number(r.elo)), strength: Math.round(Number(r.strength)),
     baseSkill: Number(r.base_skill), consistency: Number(r.consistency), seed: Number(BigInt(r.seed) & 0xffff_ffffn),

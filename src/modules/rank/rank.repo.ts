@@ -337,7 +337,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   },
 
   /**
-   * How often any two of these people met in the 24 h before `at` (rated results only, at tables of any size). Everyone
+   * How often any two of these people met in the 24 h before `at` (rated results, settled or not, at tables of any size). Everyone
    * is everybody they are (a guest and the account that claimed it), so signing up does not reset the count.
    */
   async meetings(tx: TransactionSql, userIds: readonly string[], at: Date): Promise<(a: string, b: string) => number> {
@@ -355,6 +355,10 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
         -- (A table of two names the rival, who may have no receipt; a bigger one has a receipt per seat.)
         SELECT r.source, r.match_id, i.person FROM receipts r JOIN ids i ON i.id = r.rated_user_id
         UNION SELECT r.source, r.match_id, i.person FROM receipts r JOIN ids i ON i.id = r.opponent_user_id
+        -- A result written but not settled yet is a meeting too.
+        UNION SELECT o.source, o.match_id, i.person FROM rated_outcomes o CROSS JOIN LATERAL unnest(o.seat_user_ids) AS s(id) JOIN ids i ON i.id = s.id
+        WHERE o.seat_user_ids && ARRAY(SELECT id FROM ids) AND o.settled_at IS NULL AND o.outcome->>'kind' <> 'no_contest'
+          AND o.finished_at > ${at}::timestamptz - interval '24 hours' AND o.finished_at <= ${at}::timestamptz
       )
       SELECT a.id AS a, b.id AS b, count(*)::int AS n
       FROM played p JOIN played q USING (source, match_id) JOIN who a ON a.person = p.person JOIN who b ON b.person = q.person

@@ -1,6 +1,5 @@
 -- Season 3 ranks become Elo: one number per player and game (`rp` = `mmr`), and a rated table may have more than two
--- seats (Auction). Brings the ratings and receipts written on the old scale (RP = 600 + 2 x (mmr - 1000)) to it; they
--- exist only where Season 3 was opened before this (staging), elsewhere the tables are empty.
+-- seats (Auction). Schema only; the rows written on the old scale are converted by 20261220130050_elo_ratings_backfill.
 -- Rollback: supabase/rollback/20261220130000_elo_ratings_rollback.sql
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
@@ -27,14 +26,3 @@ CREATE TABLE IF NOT EXISTS public.rank_head_starts (
 );
 ALTER TABLE public.rank_head_starts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.rank_head_starts FROM PUBLIC, anon, authenticated;
-
--- (Only rows still on the old scale, so running it again changes nothing.)
-UPDATE public.game_ratings SET
-  mmr = round(mmr),
-  rp = round(mmr)::int,
-  peak_rp = CASE WHEN peak_rp > 0 THEN GREATEST(round(mmr)::int, round(1000 + (peak_rp - 600) / 2.0)::int) ELSE 0 END
-WHERE rp IS DISTINCT FROM round(mmr)::int;
-
-UPDATE public.rating_changes SET
-  old_rp = round(old_mmr)::int, new_rp = round(new_mmr)::int, delta_rp = round(new_mmr)::int - round(old_mmr)::int, formula_version = 2
-WHERE formula_version = 1;

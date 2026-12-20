@@ -12,6 +12,7 @@ import { ROOM_READY_MS, type RoomEffects } from '../room/room.service.js';
 import { RoomError } from '../room/room.types.js';
 import { lockBucket, type Bucket, type RoomSearchRow } from './online-queue.repo.js';
 import { SEARCH_OFFLINE_GRACE_MS, type OnlineGame } from './online.registry.js';
+import { DEFAULT_RESOLVED_TUNING, loadBotTuning, type ResolvedBotTuning } from '../bots/tuning/tuning-config.service.js';
 
 /** A roster bot's reservation for a room table outlives the longest room match (3 h), so no sweep sees it as expired mid-match. */
 const BOT_RESERVATION_MS = 4 * 60 * 60 * 1000;
@@ -31,9 +32,9 @@ export type SeatingRefusal =
 export interface Seated { effects: RoomEffects; botUserId: string | null; /** When the computer seat shows as ready (ms from seating); null without one. */ botReadyInMs: number | null }
 
 /** A free roster bot for this player (see `opponentCandidates`), reserved for `matchId`. */
-async function reserveBot(tx: TransactionSql, input: { gameKey: string; seasonId: number; humanId: string; searchId: string; matchId: string }): Promise<Opponent | null> {
+async function reserveBot(tx: TransactionSql, input: { gameKey: string; seasonId: number; humanId: string; searchId: string; matchId: string; tuning: ResolvedBotTuning }): Promise<Opponent | null> {
   const human = await standingOf(tx, input.humanId, input.gameKey, input.seasonId);
-  const candidates = await opponentCandidates(tx, { gameKey: input.gameKey, seasonId: input.seasonId, humans: [input.humanId], wish: drawWish(human.elo, human.placed) });
+  const candidates = await opponentCandidates(tx, { gameKey: input.gameKey, seasonId: input.seasonId, humans: [input.humanId], wish: drawWish(human.elo, human.placed), tuning: input.tuning });
   for (const candidate of candidates) {
     // The reservation is the roster's one booking per bot across every game: taken here, with the seat, or not at all.
     const reserved = await db(tx)`
@@ -68,6 +69,8 @@ export async function seatTable(input: {
 }): Promise<Seated | SeatingRefusal> {
   const { cfg, bucket, searches } = input;
   const ids = searches.map((s) => s.id);
+  // Read before the transaction: a cache miss inside it would wait for a second pooled connection.
+  const tuning = input.withBot ? await loadBotTuning() : DEFAULT_RESOLVED_TUNING;
   const outcome = await sql.begin(async (tx): Promise<Seated | SeatingRefusal> => {
     await lockBucket(tx, bucket);
     const locked = await db(tx)<Array<{ id: string; user_id: string; status: string; live: boolean }>>`
@@ -99,7 +102,7 @@ export async function seatTable(input: {
     const seats: Array<Omit<AdmittedSeat, 'mmr'> & { mmr?: number }> = searches.map((s) => ({ userId: s.user_id, kind: s.is_guest ? 'guest' : 'user' }));
     let botUserId: string | null = null;
     if (input.withBot) {
-      const bot = await reserveBot(tx, { gameKey: cfg.rankKey, seasonId: season.id, humanId: searches[0].user_id, searchId: searches[0].id, matchId });
+      const bot = await reserveBot(tx, { gameKey: cfg.rankKey, seasonId: season.id, humanId: searches[0].user_id, searchId: searches[0].id, matchId, tuning });
       if (!bot) return { refused: 'no_bot' };
       botUserId = bot.userId;
       seats.push({ userId: bot.userId, kind: 'bot', mmr: bot.elo, botSkill: cfg.bot.skill(bot.strength), botModel: cfg.bot.model });

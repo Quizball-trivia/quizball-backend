@@ -76,7 +76,9 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     const level = table.filter((x) => placeOf(x.side) === place).length;
     const state = { mmr: mine.mmr, rp: mine.rp, placementPlayed: mine.placement_played };
     const stakes = seat.stakes ?? stakesFor({ ...state, bot: seat.kind === 'bot' }, rivals.map((x) => x.owner.seat.mmr), repeat, eloScaleOf(admission.game_key));
-    const moved = applyStake(state, stakeOf(stakes, place, level));
+    // Walking out never gains, however strong the table it left.
+    const shared = stakeOf(stakes, place, level);
+    const moved = applyStake(state, me.side.forfeit ? Math.min(shared, -1) : shared);
     // A receipt has room for one opponent: at a bigger table it names none and keeps the rivals' average Elo.
     const other = rivals.length === 1 ? rivals[0] : null;
     const opponentMmr = rivals.reduce((sum, x) => sum + x.owner.seat.mmr, 0) / rivals.length;

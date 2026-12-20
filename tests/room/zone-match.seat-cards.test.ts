@@ -56,7 +56,7 @@ describe('zone match seat cards', () => {
     expect(clubs.size).toBeGreaterThan(10);
   });
 
-  it('reads a match once per replica, newest first, and bots never hit the database', async () => {
+  it('reads a match once per replica, newest first; a bot with no history of its own gets a made-up card', async () => {
     db.rows = [
       { user_id: HUMAN, favorite_club: 'Invented United', is_guest: false, place: 1, other_place: 2 },
       { user_id: HUMAN, favorite_club: 'Invented United', is_guest: false, place: 2, other_place: 1 },
@@ -78,24 +78,24 @@ describe('zone match seat cards', () => {
 
   it('a failed read shows nothing and is tried again', async () => {
     db.fail = true;
-    expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: [], clubId: null, country: null });
+    expect((await seatCards('m3', [{ user_id: HUMAN }, { user_id: BOT, is_ai: true }])).size).toBe(0);
     db.fail = false;
     db.rows = [{ user_id: HUMAN, favorite_club: null, is_guest: false, place: 2, other_place: 1 }];
     expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: ['L'], clubId: null, country: null });
     expect(db.calls).toBe(2);
   });
 
-  it('never holds a snapshot on a slow read: the human seat is left out until its card is in, a bot is always there', async () => {
+  it('never holds a snapshot on a slow read: every seat is left out until the cards are in, so a bot\'s never shows first', async () => {
     let open!: () => void;
     db.gate = new Promise<void>((resolve) => { open = resolve; });
     db.rows = [{ user_id: HUMAN, favorite_club: null, is_guest: false, place: 1, other_place: 2 }];
     const seats = [{ user_id: HUMAN, is_ai: false }, { user_id: BOT, is_ai: true }];
     const early = await seatCards('m4', seats, 20);
-    expect(early.has(HUMAN)).toBe(false);
-    expect(early.get(BOT)).toEqual(botSeatCard(BOT, 'm4'));
+    expect(early.size).toBe(0);
     open();
     const later = await seatCards('m4', seats, 20);
     expect(later.get(HUMAN)).toEqual({ form: ['W'], clubId: null, country: null });
+    expect(later.get(BOT)).toEqual(botSeatCard(BOT, 'm4'));
     expect(db.calls).toBe(1);
   });
 });

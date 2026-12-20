@@ -239,6 +239,13 @@ const RESULT_CANDIDATES_PER_CELL = 9 * RESULT_SAMPLES_PER_CELL;
  * shown once while distinct alternatives exist, which makes the result screen
  * demonstrate the breadth of accepted answers instead of repeating one star.
  */
+/** The best known answers of each cell of a judged board, as result-sample candidates. */
+export function judgedSampleCandidates(board: Pick<FootballGridJudgedBoard, 'boardPlayers'>): FootballGridCuratedSampleCandidate[] {
+  return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => players
+    .slice(0, RESULT_CANDIDATES_PER_CELL)
+    .map((player) => ({ cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl })));
+}
+
 export function selectDiverseFootballGridSamples(
   candidates: FootballGridCuratedSampleCandidate[],
   maxPerCell = RESULT_SAMPLES_PER_CELL,
@@ -3361,10 +3368,26 @@ export const footballGridRepo = {
     };
   },
 
+  /** The active judge version when it certified this board, else null. */
+  async activeJudgeVersionFor(boardId: string): Promise<string | null> {
+    const [row] = await sql<Array<{ id: string }>>`
+      SELECT v.id FROM football_grid_judge_versions v
+        JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = ${boardId} AND c.status = 'certified'
+       WHERE v.status = 'active'`;
+    return row?.id ?? null;
+  },
+
   async getCuratedResultSamples(matchId: string): Promise<Array<{
     cellIndex: number;
     players: Array<{ playerId: string; name: string; imageUrl: string | null; imageAssetKey: string | null }>;
   }>> {
+    // A match judged by a shared version shows that version's answers: the board may have no frozen list at all.
+    const [pin] = await sql<Array<{ board_id: string; judge_version_id: string | null }>>`
+      SELECT board_id, judge_version_id FROM football_grid_matches WHERE match_id = ${matchId}`;
+    if (pin?.judge_version_id) {
+      const judged = await footballGridJudge.getJudgedBoard(pin.board_id, pin.judge_version_id);
+      return selectDiverseFootballGridSamples(judgedSampleCandidates(judged));
+    }
     const rows = await sql<Array<{
       cell_index: number;
       football_player_id: string;

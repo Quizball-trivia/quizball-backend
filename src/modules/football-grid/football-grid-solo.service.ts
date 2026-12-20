@@ -398,8 +398,14 @@ export const footballGridSoloService = {
    * the pool online matches use); the daily grid shows them for a day that has closed, whose board is its own.
    */
   async samples(boardId: string, perCell = 3): Promise<Array<{ cellIndex: number; players: FootballGridSoloPlayer[] }>> {
-    await boardContent(boardId);
-    const players = await getFootballGridBoardPlayers(boardId);
+    // The answers in use when they cover the board; the board's own list only for a board they never looked at.
+    const versionId = await footballGridRepo.activeJudgeVersionFor(boardId);
+    let players: FootballGridBoardPlayers;
+    if (versionId) players = (await footballGridJudge.getJudgedBoard(boardId, versionId)).boardPlayers;
+    else {
+      await boardContent(boardId);
+      players = await getFootballGridBoardPlayers(boardId);
+    }
     return Array.from({ length: 9 }, (_, cellIndex) => ({
       cellIndex,
       players: (players.get(cellIndex) ?? []).slice(0, perCell).map((player) => ({

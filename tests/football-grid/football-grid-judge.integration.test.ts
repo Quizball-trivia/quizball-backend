@@ -362,6 +362,17 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       SELECT accepted_alias_id, accepted_judge_alias_id FROM football_grid_claims WHERE match_id = ${late.matchId}`;
     expect(claim.accepted_alias_id).toBeNull();
     expect(claim.accepted_judge_alias_id).not.toBeNull();
+
+    // The result screen and the daily review show the answers that judged the game, not the board's frozen list.
+    const judged = await m.judge.getJudgedBoard(late.boardId, factVersion);
+    const samples = await m.repo.getCuratedResultSamples(late.matchId);
+    expect(samples.length).toBeGreaterThan(0);
+    for (const cell of samples) {
+      for (const player of cell.players) expect(judged.validPlayerIdsByCell.get(cell.cellIndex)).toContain(player.playerId);
+    }
+    expect(await m.repo.activeJudgeVersionFor(late.boardId)).toBe(factVersion);
+    const review = await m.solo.footballGridSoloService.samples(late.boardId, 50);
+    expect(review[0].players.map((player) => player.playerId)).toEqual(expect.arrayContaining([ADDED_PLAYER]));
   });
 
   it('never deals a board the active version cannot judge or marks not dealable, and still judges it', async (context) => {

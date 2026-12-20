@@ -48,6 +48,8 @@ describe('"Prove it" realtime: one answer at a time', () => {
   let current: ReturnType<typeof quizState> | null = null;
   beforeEach(() => {
     vi.useFakeTimers();
+    // Bots pass and answer at 3.25 s, then 2.25 s later: the timings below rely on it.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     vi.clearAllMocks();
     current = null;
     mocks.loadState.mockImplementation(async () => current);

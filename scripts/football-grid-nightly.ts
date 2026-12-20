@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { footballGridSquareJudge, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
-import { activate, extend, languageProblems } from './football-grid-judge-build.js';
+import { activate, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
 export const NIGHT_MAX = { facts: 4_000, players: 400 };
@@ -77,8 +77,15 @@ function parseArgs(argv: string[]): Args {
   return args;
 }
 
+const EMPTY_NIGHT = { right_typed: 0, right_in_game: 0, right_before: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0 };
+
+/** A night run again replaces the whole row: no count is left over from the earlier run. */
+export function nightRow(night: string, row: Record<string, string | number | null>): Record<string, string | number | null | Date> {
+  return { night, ran_at: new Date(), version_label: null, note: null, ...EMPTY_NIGHT, ...row };
+}
+
 async function record(sql: postgres.Sql, night: string, row: Record<string, string | number | null>): Promise<void> {
-  const values = { night, ran_at: new Date(), version_label: null, note: null, ...row };
+  const values = nightRow(night, row);
   await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}`;
 }
 
@@ -153,11 +160,16 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
   const numbers = measureNight(typed, before, await footballGridSquareJudge(versionId));
   const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
-  if (stopped) {
-    await save({ status: 'stopped', note: stopped, ...measured({ ...numbers, after: numbers.before }), version_label: active.label });
-    return;
+  const refuse = async (note: string): Promise<void> => {
+    await revoke(sql, label);
+    await save({ status: 'stopped', note, ...measured({ ...numbers, after: numbers.before }), version_label: active.label });
+  };
+  if (stopped) return refuse(stopped);
+  try {
+    await activate(sql, label);
+  } catch (error) {
+    return refuse(`Not switched on: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500));
   }
-  await activate(sql, label);
   const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
     SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
   const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));

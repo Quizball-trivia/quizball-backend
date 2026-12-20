@@ -126,7 +126,8 @@ export const footballGridHqService = {
       untranslated: { conditions: conditions.filter((row) => row.missing.length > 0).length, players: data.unnamed.length },
       packs: [...packs.values()].sort((a, b) => b.boards - a.boards),
       liveWithPointless: pool.filter((board) => board.state === 'live' && board.pointless.length > 0).length,
-      typed: {
+      // Too slow to count: said so, never shown as nobody typing.
+      typed: counts === null ? null : {
         accepted: sum((row) => row.outcome === 'correct'),
         known: sum((row) => row.outcome === 'wrong' && row.reason === 'recognized_not_in_cell'),
         unknown: sum((row) => row.outcome === 'wrong' && row.reason === 'no_matching_alias'),

@@ -55,7 +55,7 @@ export const footballGridHqRepo = {
       SELECT label, to_json(activated_at) #>> '{}' AS at, status = 'active' AS active, label LIKE 'nightly-%' AS nightly,
              (counts->>'players')::int AS players, (counts->>'memberships')::int AS facts, (counts->>'aliases')::int AS names,
              (counts->>'boardsCertified')::int AS boards, (counts->>'boardsNotDealt')::int AS blocked
-        FROM football_grid_judge_versions WHERE activated_at IS NOT NULL ORDER BY activated_at DESC LIMIT ${limit}`;
+        FROM football_grid_judge_versions WHERE activated_at IS NOT NULL AND status <> 'revoked' ORDER BY activated_at DESC LIMIT ${limit}`;
   },
 
   async nights(limit: number): Promise<HqGridNight[]> {

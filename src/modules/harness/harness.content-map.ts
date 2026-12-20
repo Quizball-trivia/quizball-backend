@@ -37,7 +37,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   ranked: { content: 'Multiple-choice questions by category', madeIn: 'hq', how: 'Content Planner, Question Maker, Fact Checker and Quality Judge, Localizer, Locale Checker', shares: ['Friendly Kickoff', 'Daily challenges', 'Monday show', 'Partner games'], ranked: true, pool: 'Drawn from the question bank' },
   friendly: { content: 'The same questions as Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
   'zone-match': { content: 'Not described yet', madeIn: 'hand', how: 'Not described yet', shares: [], ranked: true, pool: 'No calendar' },
-  'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; only their answers are updated, by a person', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
+  'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers are updated by a nightly check that adds only what our records prove', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Player clue cards', madeIn: 'hand', how: 'Cards generated and loaded by a person', shares: [], pool: 'A pool of cards' },
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hand', how: 'A builder proposes days, a person loads them', shares: ['Friend duels'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },

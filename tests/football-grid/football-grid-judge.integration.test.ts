@@ -437,6 +437,19 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await db`INSERT INTO football_grid_answer_nights (night, status, right_typed, right_in_game, right_before, right_after) VALUES ('2001-01-01', 'updated', 10, 8, 8, 10) ON CONFLICT (night) DO NOTHING`;
     expect((await hq.nights(1000)).some((row) => row.rightAfter === 10)).toBe(true);
     await db`DELETE FROM football_grid_answer_nights WHERE night = '2001-01-01'`;
+
+    // A stopped nightly update is revoked: its new footballers leave the typeahead, and it can never be switched on.
+    const ulla = { player_id: randomUUID(), name_en: 'Ulla Brin', name_ka: 'ულა ბრინი', name_ru: 'Улла Брин', name_el: 'Ούλα Μπριν', name_ar: 'أولا برين' };
+    put('facts.jsonl', [{ player_id: ulla.player_id, criterion_key: ROW_KEYS[0], family: 'club' }]);
+    put('players.jsonl', [ulla]);
+    const stopped = `it-join-stopped-${stamp}`;
+    await extend(stopped);
+    const listed = async () => (await m.eligibility.getUsableRosterPlayers()).some((player) => player.id === ulla.player_id);
+    expect(await listed()).toBe(true);
+    await m.builder.revoke(db, stopped);
+    expect(await listed()).toBe(false);
+    await expect(m.builder.revoke(db, stopped)).rejects.toThrow(/not a ready version/);
+    await expect(m.builder.activate(db, stopped)).rejects.toThrow(/only a ready version/);
   });
 
   it('refuses to activate a version that leaves a pack without boards', async (context) => {

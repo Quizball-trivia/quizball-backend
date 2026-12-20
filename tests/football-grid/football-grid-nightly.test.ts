@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, stopReason } from '../../scripts/football-grid-nightly.js';
+import { measureNight, NIGHT_MAX, nightRow, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
@@ -28,5 +28,11 @@ describe('the nightly update of the answers', () => {
     expect(stopReason({ facts: 40, players: 2 }, fine, ['3 footballers in el'])).toMatch(/3 footballers in el/);
     expect(stopReason({ facts: NIGHT_MAX.facts + 1, players: 0 }, null, [])).toMatch(/person/);
     expect(stopReason({ facts: 1, players: NIGHT_MAX.players + 1 }, null, [])).toMatch(/person/);
+  });
+
+  it('a night run again leaves no count from the earlier run', () => {
+    expect(nightRow('2001-01-01', { status: 'failed', note: 'boom' })).toMatchObject({
+      status: 'failed', note: 'boom', version_label: null, right_typed: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0,
+    });
   });
 });

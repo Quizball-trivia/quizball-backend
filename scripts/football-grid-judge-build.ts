@@ -175,6 +175,12 @@ export async function discard(sql: postgres.Sql, label: string): Promise<void> {
   console.log(`Discarded the unsealed build ${label}.`);
 }
 
+/** A sealed version that must never be played (a stopped nightly update): revoked for good, so the typeahead drops its footballers. */
+export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
+  const rows = await sql`UPDATE football_grid_judge_versions SET status = 'revoked', revoked_at = now() WHERE label = ${label} AND status = 'ready' RETURNING id`;
+  if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version; nothing revoked`);
+}
+
 export async function activate(sql: postgres.Sql, label: string): Promise<void> {
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;

@@ -91,3 +91,20 @@ export const footballGridAdminRenamePlayerSchema = z.object({
 }).refine((body) => body.nameEn !== undefined || body.nameKa !== undefined, {
   message: 'Provide nameEn and/or nameKa',
 });
+
+export const footballGridHqBoardParamsSchema = z.object({ boardId: z.string().uuid() });
+
+export const footballGridHqBoardsQuerySchema = z.object({
+  theme: z.string().trim().min(2).max(32).optional(),
+  state: z.enum(['live', 'daily', 'pointless', 'unanswerable', 'off']).optional(),
+  /** Only boards with a pointless square ("false" is no filter, never coerced to true). */
+  pointless: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+  q: z.string().trim().max(80).optional(),
+  limit: z.coerce.number().int().min(1).max(60).default(24),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+});
+
+export const footballGridHqTestSchema = z.object({
+  cell: z.number().int().min(0).max(8),
+  text: z.string().trim().min(1).max(100),
+});

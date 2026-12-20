@@ -96,11 +96,11 @@ describe('sky shot rules', () => {
     expect(() => rules.next(s, 2_000)).toThrow(/kick_open/);
   });
 
-  it('takes a typo only when the judge was not asked or could not settle it; its "no" refuses the typo', () => {
+  it('takes a typo only when no check runs; a doubt or a "no" from the judge refuses it', () => {
     expect(matcher.exact('Dunmar Athletik')).toBeNull();
     expect(matcher.exact('Dunmar Athletic')).toBe(4);
     expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000).result).toBe('ok');
-    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000, null).result).toBe('ok');
+    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000, null).result).toBe('wrong');
     expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000, { fits: false }).result).toBe('wrong');
     expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletic', 3_000, { fits: false }).result).toBe('ok');
   });
@@ -242,7 +242,7 @@ describe('sky shot judge', () => {
           const k = `${q}|${key}`;
           const had = rows.get(k);
           // As the store's upsert: a searched verdict replaces an undecided doubt (a searched one only when it settles it).
-          if (!had || (had.unsure && had.pending !== false && ((row.searched && (!had.searched || !row.unsure)) || (!had.searched && row.fits && row.answerId !== null)))) rows.set(k, row);
+          if (!had || (had.unsure && had.pending !== false && ((row.searched && (!had.searched || !row.unsure)) || (row.fits && row.answerId !== null)))) rows.set(k, had ? { ...row, searched: had.searched || row.searched } : row);
           count(k, had && row.counted ? 0 : 1);
           return rows.get(k)!;
         },

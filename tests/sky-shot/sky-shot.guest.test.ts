@@ -10,7 +10,7 @@ const prompts: SkyShotPrompt[] = Array.from({ length: KICKS_PER_DAY }, (_, i) =>
   answers: [{ id: 'north', name: { en: 'Northfield' }, alt: [], tier: 1 }],
 }));
 
-function fixture(judge: SkyShotDeps['judge'] = vi.fn(), open = false, clock = { t: Date.parse(day + 'T12:00:00Z') }) {
+function fixture(judge: SkyShotDeps['judge'] = vi.fn(), open = false, clock = { t: Date.parse(day + 'T12:00:00Z') }, checking?: () => boolean) {
   let row: Record<string, unknown> | undefined;
   const repo = {
     withTx: (fn: (tx: object) => unknown) => fn({}),
@@ -29,7 +29,7 @@ function fixture(judge: SkyShotDeps['judge'] = vi.fn(), open = false, clock = { 
     content: async () => new Map([day, '2026-12-23'].map((date, index) => [
       date, { day: date, number: 10 + index, contentVersion: 1, prompts: prompts.map((p) => ({ ...p, open })), matchers: prompts.map(p => buildMatcher(p.answers, false)) },
     ])),
-    contentStale: vi.fn(), now: () => new Date(clock.t), finishedDays: vi.fn(), judgeWaitMs: () => 6_000, judge,
+    contentStale: vi.fn(), now: () => new Date(clock.t), finishedDays: vi.fn(), judgeWaitMs: () => 6_000, judge, checking,
   });
   return { service, repo };
 }
@@ -135,4 +135,16 @@ it('keeps a run ranked while an answer typed before midnight is still being chec
   expect(out).toMatchObject({ result: 'ok', state: { score: 85, ranked: true } });
   // Settled as of the moment it was typed, before midnight.
   expect((fx.repo.saveState.mock.lastCall?.[3] as Date).getTime()).toBe(midnight - 3_000);
+});
+
+it('takes a typo of a listed answer only on a server without the live check; with it, a doubt never falls back to the typo', async () => {
+  const kick = async (checking: boolean) => {
+    const { service } = fixture(vi.fn(async () => null), false, undefined, () => checking);
+    const guest = { kind: 'guest', guestId: 'guest' } as const;
+    const run = (await service.start(day, guest)).run;
+    const open = await service.next(guest, run.id, run.version);
+    return (await service.answer(guest, open.run.id, open.run.version, 'Northfeild')).result;
+  };
+  expect(await kick(false)).toBe('ok');
+  expect(await kick(true)).toBe('wrong');
 });

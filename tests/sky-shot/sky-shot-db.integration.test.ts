@@ -167,7 +167,11 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(row.asked).toBe(3);
     // The model's doubt gives way to another reading that names a listed answer (no search needed for that).
     await judgementStore.put('league-0', 'nrthfield', verdict({ typed: 'nrthfield', fits: false, name: 'Nrthfield', tier: null, unsure: true }));
-    expect(await judgementStore.put('league-0', 'nrthfield', verdict({ typed: 'nrthfield', name: 'Northfield', answerId: 'northfield' }))).toMatchObject({ fits: true, unsure: false });
+    expect(await judgementStore.put('league-0', 'nrthfield', verdict({ typed: 'nrthfield', name: 'Northfield', answerId: 'northfield' }))).toMatchObject({ fits: true, unsure: false, searched: false });
+    // Also when an inconclusive search was stored first: the reading of a listed answer still settles it, and the row keeps
+    // the search that did run.
+    await judgementStore.put('league-0', 'nrthfld', verdict({ typed: 'nrthfld', fits: false, name: 'Nrthfld', tier: null, unsure: true, searched: true }));
+    expect(await judgementStore.put('league-0', 'nrthfld', verdict({ typed: 'nrthfld', name: 'Northfield', answerId: 'northfield' }))).toMatchObject({ fits: true, unsure: false, searched: true });
   });
 
   it('on a closed list HQ adds an answer to the list instead of accepting it beside the list', async () => {

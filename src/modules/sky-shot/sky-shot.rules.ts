@@ -181,10 +181,9 @@ export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typ
   if (!s.open || s.dl === null) throw rejected('kick_closed');
   if (now < s.lock) return { state: s, result: 'locked' };
   const shown = typed.trim().slice(0, 60);
-  // A typo is only a guess (it may name a club or a player the rule excludes): when the judge was asked, its verdict
-  // decides; only when nobody could settle it is the typo taken.
+  // A typo is only a guess (it may name a club or a player the rule excludes): it counts only where no check runs at
+  // all. Once the judge is in play its verdict decides, and a doubt (or no room left to ask) never falls back to it.
   let index = verdict === undefined ? matcher.find(typed) : matcher.exact(typed);
-  if (index === null && verdict === null) index = matcher.find(typed);
   let judged: { name: string; tier: number } | null = null;
   if (index === null && verdict?.fits) {
     if (verdict.answer !== null && prompt.answers[verdict.answer]) index = verdict.answer;

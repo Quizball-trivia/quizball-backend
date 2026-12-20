@@ -10,6 +10,7 @@ import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { ANSWER_GRACE_MS, CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
 import { RANKED_START, skyShotCalendar } from './sky-shot.days.js';
+import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { judge, type JudgeOptions } from './sky-shot.judge.js';
 import { buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
@@ -79,6 +80,8 @@ export interface SkyShotDeps {
   judgeWaitMs: () => number;
   /** The verdict on an answer the stored list does not know; null when nobody could judge it. */
   judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions) => Promise<rules.Verdict | null>;
+  /** Whether this server runs the live check at all (a model key). Without it a typo of a listed answer counts, as before. */
+  checking?: () => boolean;
 }
 
 /**
@@ -157,7 +160,8 @@ export function createSkyShotService(deps: SkyShotDeps) {
         })
         : Promise.resolve(null);
       // The whole check, stored lookups included, ends inside the hold: a verdict after it would be thrown away.
-      const verdict = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
+      const said = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
+      const verdict = said === null && deps.checking && !deps.checking() ? undefined : said;
       return core.mutate<{ result: rules.AnswerResult }>(player, runId, first.run.version, (s, served, now, stored) => {
         // The hold ran out before the verdict came: the clock has decided.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
@@ -215,6 +219,7 @@ export const skyShotService = createSkyShotService({
   finishedDays,
   judgeWaitMs: () => config.ANSWER_CHECK_WAIT_MS,
   judge: (prompt, matcher, typed, opts) => judge(prompt, matcher, typed, opts),
+  checking: checksEnabled,
 });
 
 let settleTimer: NodeJS.Timeout | null = null;

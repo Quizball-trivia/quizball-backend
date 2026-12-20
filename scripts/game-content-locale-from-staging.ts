@@ -144,12 +144,12 @@ const accepts = (check: () => unknown): boolean => { try { check(); return true;
 const dayRow = (r: Row) => ({ day: r.day as string, number: Number(r.number), contentVersion: Number(r.content_version) });
 const seedDay = (r: Row) => ({ day: r.day as string, number: Number(r.number) });
 const DAY = ['number', 'content_version'];
-const zone = await import('../src/modules/room/games/zone-match/zone-match.engine.js');
+// Kick Off (zone_match) is left out on purpose: a translation changes what was reviewed, so its questions get new
+// languages only through the private pipeline and scripts/room-seed-pool.ts, which keeps an unreviewed version off.
 const POOL: Record<string, Record<string, { safeParse: (v: unknown) => { success: boolean } }>> = {
   duel_pool: { pistas: pistasRoundSchema, ultimo: ultimoCategorySchema, buscaminas: buscaminasRoundSchema, minuto: goalSchema },
   room_pool: { aproximado: aproximadoItemSchema, shared_player: sharedPlayerItemSchema, dato_falso: dfCardSchema, codenames: codenamesCardSchema, conexiones: cxBoardSchema, darts501: d501CategorySchema },
 };
-POOL.room_pool.zone_match = { safeParse: (v) => ({ success: zone.zoneNumericItemSchema.safeParse(v).success || zone.zoneMcqPoolItemSchema.safeParse(v).success }) };
 const poolValid = (table: string) => (r: Row) => POOL[table][r.game as string]?.safeParse(r.payload).success ?? false;
 const ACCEPTED = new Set(['accepted']);
 const always = () => true;
@@ -182,7 +182,7 @@ async function load(sql: postgres.Sql, spec: Spec): Promise<Row[]> {
   // Keys as text: a date column would otherwise come back as a Date, which the games' day checks refuse.
   const cols = [...spec.key.map((k) => `${k}::text AS ${k}`), ...spec.columns, ...(spec.extra ?? [])];
   // Tenable titles and notes are promoted separately through tenable-locale-from-staging.
-  const where = LOCALE === 'it' && spec.table === 'room_pool' ? "WHERE game <> 'tenable'" : '';
+  const where = spec.table !== 'room_pool' ? '' : LOCALE === 'it' ? "WHERE game NOT IN ('tenable', 'zone_match')" : "WHERE game <> 'zone_match'";
   return readOnly(sql, (tx) => tx.unsafe<Row[]>(`SELECT ${cols.join(', ')}, ${hashExpr(spec)} AS h FROM ${spec.table} ${where} ORDER BY ${spec.key.join(', ')}`));
 }
 

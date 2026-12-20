@@ -55,7 +55,17 @@ export const zoneNumericItemSchema = z.object({
   step: z.number().positive().optional(),
   precision: z.number().int().min(0).max(3),
 }).strict();
-const numericSchema = zoneNumericItemSchema.extend({ step: z.number().positive() });
+/** As dealt: its category rides along (absent only in packs dealt before number questions had one). */
+const numericSchema = zoneNumericItemSchema.extend({ step: z.number().positive(), categoryId: z.string().min(1).max(64).optional() });
+/**
+ * One stat question of the private pool (tag stat): a number question about its own category, the only kind dealt.
+ * `kind` and `source` say what was counted and where, for HQ; neither goes into a match.
+ */
+export const zoneStatPoolItemSchema = zoneNumericItemSchema.extend({
+  category: z.object({ id: z.string().min(1).max(64) }).strict(),
+  kind: z.string().min(1).max(40),
+  source: z.string().min(1).max(200),
+});
 
 const categorySchema = z.object({ id: z.string().min(1).max(64), name: i18n, imageUrl: z.string().nullable(), icon: z.string().nullable() }).strict();
 
@@ -69,6 +79,7 @@ export const zoneMcqPoolItemSchema = z.object({
   prompt: i18n.refine((t) => typeof t.en === 'string' && t.en.length > 0, 'English text required'),
   options: z.array(i18n).length(4),
   correctIndex: z.number().int().min(0).max(3),
+  source: z.string().min(1).max(200).optional(),
 }).strict();
 export type ZoneMcqPoolItem = z.infer<typeof zoneMcqPoolItemSchema>;
 

@@ -26,7 +26,7 @@ import { DATO_FALSO_CONTENT_LOCK, DF_PACK_WANTED, dfCardSchema, dfPlayerKeys } f
 import { CX_MATCH_ORDER } from '../src/modules/room/games/conexiones/conexiones.engine.js';
 import { zoneMcqPoolItemSchema, zoneStatPoolItemSchema } from '../src/modules/room/games/zone-match/zone-match.engine.js';
 import { ZONE_MCQS_WANTED } from '../src/modules/room/games/zone-match/zone-match.room.js';
-import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN, ZONE_STATS_PER_CATEGORY } from '../src/modules/room/games/zone-match/zone-match.categories.js';
+import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_DRAFT_MIN, ZONE_PICKABLE_STATS_MIN, ZONE_STATS_PER_CATEGORY } from '../src/modules/room/games/zone-match/zone-match.categories.js';
 import { CONEXIONES_CONTENT_LOCK, cxBoardSchema } from '../src/modules/room/games/conexiones/conexiones.rules.js';
 import { refuseOverlap, requireApproved, writeLedger } from '../src/modules/conexiones/conexiones.seed.js';
 import { nameChainItemSchema } from '../src/modules/room/games/name-chain/name-chain.room.js';
@@ -439,15 +439,19 @@ async function main(): Promise<void> {
       }
       // Every category players can draft has number questions of its own: one left without would drop out of the draft.
       if (args.game === 'zone_match') {
-        const short = await tx<Array<{ category: string; stats: number }>>`
+        const pickable = await tx<Array<{ category: string; stats: number }>>`
           SELECT m.category, coalesce(s.n, 0)::int AS stats FROM (
             SELECT payload->'category'->>'id' AS category FROM room_pool
             WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['mcq']::text[] GROUP BY 1 HAVING count(*) >= ${ZONE_PICKABLE_MIN}
           ) m LEFT JOIN (
             SELECT payload->'category'->>'id' AS category, count(*) AS n FROM room_pool
             WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['stat']::text[] GROUP BY 1
-          ) s USING (category) WHERE coalesce(s.n, 0) < ${ZONE_PICKABLE_STATS_MIN}`;
-        // Draft readiness is separate from match readiness: a short category just stays out of the draft.
+          ) s USING (category)`;
+        const short = pickable.filter((c) => c.stats < ZONE_PICKABLE_STATS_MIN);
+        // Below this many draftable categories every new match silently falls back to a random deal.
+        const draftable = pickable.length - short.length;
+        if (draftable < ZONE_DRAFT_MIN) throw new Error(`zone_match draft needs ${ZONE_DRAFT_MIN} categories with ${ZONE_PICKABLE_MIN}+ four-option and ${ZONE_PICKABLE_STATS_MIN}+ number questions (would have ${draftable}); nothing written`);
+        // A short category just stays out of the draft.
         if (short.length > 0) console.log(`Warning: ${short.length} categories have fewer than ${ZONE_PICKABLE_STATS_MIN} number questions of their own and stay out of the draft (${short.map((c) => `${c.category}: ${c.stats}`).join(', ')}).`);
       }
       if (args.game === 'zone_match') {

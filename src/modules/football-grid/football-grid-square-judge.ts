@@ -7,18 +7,31 @@ export interface TypedName { row: string; column: string; text: string; n: numbe
 
 /**
  * What a new version changed, footballer by footballer, against the one it was built on: `changed` gained a fact, a
- * spelling or joined; `renamed` had a name replaced (which can take away a spelling his typed names relied on).
+ * spelling, a name in a language he lacked, or joined; `renamed` had a name replaced (which can take away a spelling his
+ * typed names relied on). `before` reads a name under the base version: whom it credited there.
  */
-export interface SquareJudgeGuard { changed: string[]; renamed: string[] }
+export interface VersionChanges { changed: string[]; renamed: string[] }
+export interface SquareJudgeGuard extends VersionChanges { before: SquareReader }
+
+/** The footballer a typed name is credited to in its square, false when it is not accepted, null when unknown. */
+export type SquareReader = (typed: Pick<TypedName, 'row' | 'column' | 'text'>) => string | false | null;
 
 /**
  * Judges typed names under one version by the two conditions of their square, with the game's own resolver. Null when
  * the version does not know a condition. The typed names do not say which board they were on, nor which footballers
- * were played already, so with `guard` a name is not accepted (counted as lost) when a footballer the night changed,
- * other than the one it names, has that name or one near it, or when the footballer it names was renamed and the name
- * is a typo of his names: what a board or a used footballer could turn against it. Stricter than the game.
+ * were played already, so with `guard` a name the base version accepted counts as lost (stricter than the game) when
+ * it now credits another footballer, when a footballer the night changed, other than the one it credited, has that
+ * name or one near it, or when that footballer was renamed and the name is not one of his spellings exactly.
  */
 export async function footballGridSquareJudge(versionId: string, guard?: SquareJudgeGuard): Promise<(typed: Pick<TypedName, 'row' | 'column' | 'text'>) => boolean | null> {
+  const read = await footballGridSquareReader(versionId, guard);
+  return (typed) => {
+    const credited = read(typed);
+    return credited === null ? null : credited !== false;
+  };
+}
+
+export async function footballGridSquareReader(versionId: string, guard?: SquareJudgeGuard): Promise<SquareReader> {
   const read = <T extends object>(query: string) => sql.begin(async (tx) => {
     await tx.unsafe(`SET LOCAL statement_timeout = '300s'`);
     return tx.unsafe<T[]>(query, [versionId]);
@@ -28,7 +41,8 @@ export async function footballGridSquareJudge(versionId: string, guard?: SquareJ
     `SELECT DISTINCT c.criterion_key AS key, b.definition_id AS definition FROM football_grid_criterion_bindings b
        JOIN football_grid_criteria c ON c.id = b.criterion_id WHERE b.judge_version_id = $1 AND b.status = 'bound'`);
   const members = await read<{ definition: string; player: string }>(
-    `SELECT definition_id AS definition, football_player_id AS player FROM football_grid_criterion_players WHERE judge_version_id = $1`);
+    `SELECT definition_id AS definition, football_player_id AS player FROM football_grid_criterion_players WHERE judge_version_id = $1
+      ORDER BY football_player_id`);
   const players = await read<FootballGridPlayerNameRecord>(
     `SELECT p.football_player_id AS "playerId", p.name_en AS "nameEn", p.name_ka AS "nameKa", p.name_ru AS "nameRu", p.name_el AS "nameEl", a.name_ar AS "nameAr"
        FROM football_grid_judge_players p LEFT JOIN football_grid_ar_names a ON a.football_player_id = p.football_player_id WHERE p.judge_version_id = $1`);
@@ -36,19 +50,30 @@ export async function footballGridSquareJudge(versionId: string, guard?: SquareJ
     `SELECT stub_player_id AS stub, canonical_player_id AS canonical FROM football_grid_judge_player_identities WHERE judge_version_id = $1`)).map((row) => [row.stub, row.canonical]));
   const definitionOf = new Map(keys.map((row) => [row.key, row.definition]));
   const nameOf = new Map(players.map((player) => [player.playerId, player]));
-  const canonical = (ids: string[]) => new Set(ids.map((id) => identities.get(id) ?? id).filter((id) => nameOf.has(id)));
-  const changed = canonical(guard?.changed ?? []);
+  const canonicalId = (id: string) => identities.get(id) ?? id;
+  const canonical = (ids: string[]) => new Set(ids.map(canonicalId).filter((id) => nameOf.has(id)));
   const renamed = canonical(guard?.renamed ?? []);
-  const aroundIds = [...changed];
+  // A renamed footballer's new names can take a name too, so he is read around like the others.
+  const aroundIds = [...new Set([...canonical(guard?.changed ?? []), ...renamed])];
+  // The changed footballers but one, prepared once per one left out (the resolver indexes them by identity).
+  const aroundOf = new Map<string, { ids: string[]; names: FootballGridPlayerNameRecord[]; aliases: NonNullable<ReturnType<typeof data.aliasesByPlayer.get>> }>();
+  const around = (except: string) => {
+    let found = aroundOf.get(except);
+    if (!found) {
+      const ids = aroundIds.filter((id) => id !== except);
+      found = { ids, names: ids.flatMap((id) => nameOf.get(id) ?? []), aliases: ids.flatMap((id) => data.aliasesByPlayer.get(id) ?? []) };
+      aroundOf.set(except, found);
+    }
+    return found;
+  };
   // Whether the text names or comes near any of the changed footballers except one, read by the same resolver. A name
-  // read without typos wins in the game before any near one is read, so for it only the same name counts.
+  // read without typos wins in the game before any near one is read, so for it only readings without typos count.
   const nearChanged = (text: string, except: string, exactOnly: boolean): boolean => {
-    const others = aroundIds.filter((id) => id !== except);
-    if (others.length === 0) return false;
-    const names = others.flatMap((id) => nameOf.get(id) ?? []);
+    const others = around(except);
+    if (others.ids.length === 0) return false;
     const hit = resolveFootballGridAnswer({
-      submittedText: text, aliases: others.flatMap((id) => data.aliasesByPlayer.get(id) ?? []), validPlayerIds: others, boardPlayerIds: others,
-      usedPlayerIds: [], validPlayerNames: names, boardPlayerNames: names, universe: data.universe, exactOnly,
+      submittedText: text, aliases: others.aliases, validPlayerIds: others.ids, boardPlayerIds: others.ids,
+      usedPlayerIds: [], validPlayerNames: others.names, boardPlayerNames: others.names, universe: data.universe, exactOnly,
     });
     return hit.outcome !== 'wrong';
   };
@@ -63,7 +88,8 @@ export async function footballGridSquareJudge(versionId: string, guard?: SquareJ
     key: string; ids: string[]; board: string[]; names: FootballGridPlayerNameRecord[]; boardNames: FootballGridPlayerNameRecord[];
     aliases: NonNullable<ReturnType<typeof data.aliasesByPlayer.get>>;
   } | null = null;
-  return ({ row, column, text }) => {
+  return (typed) => {
+    const { row, column, text } = typed;
     const key = `${row}|${column}`;
     let square = last?.key === key ? last : null;
     if (!square) {
@@ -77,16 +103,21 @@ export async function footballGridSquareJudge(versionId: string, guard?: SquareJ
         aliases: board.flatMap((id) => data.aliasesByPlayer.get(id) ?? []),
       };
     }
-    const read = (exactOnly: boolean) => resolveFootballGridAnswer({
+    const resolve = (exactOnly: boolean) => resolveFootballGridAnswer({
       submittedText: text, aliases: square!.aliases, validPlayerIds: square!.ids, boardPlayerIds: square!.board, usedPlayerIds: [],
       validPlayerNames: square!.names, boardPlayerNames: square!.boardNames, universe: data.universe, exactOnly,
     });
-    const result = read(false);
+    const result = resolve(false);
     if (result.outcome !== 'correct') return false;
-    if (!guard) return true;
-    const plain = read(true);
-    const typo = !(plain.outcome === 'correct' && plain.playerId === result.playerId);
-    if (renamed.has(result.playerId!) && typo) return false;
-    return !nearChanged(text, result.playerId!, !typo);
+    const credited = result.playerId!;
+    if (!guard) return credited;
+    // Only a name the base version accepted can be lost; one it refused is counted as the new version reads it.
+    const was = guard.before(typed);
+    if (was === null || was === false) return credited;
+    if (canonicalId(was) !== credited) return false;
+    if (renamed.has(credited) && result.diagnostics.method !== 'exact') return false;
+    const plain = resolve(true);
+    const typo = !(plain.outcome === 'correct' && plain.playerId === credited);
+    return nearChanged(text, credited, !typo) ? false : credited;
   };
 }

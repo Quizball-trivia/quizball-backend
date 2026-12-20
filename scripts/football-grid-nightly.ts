@@ -18,8 +18,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
-import { footballGridSquareJudge, type SquareJudgeGuard, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
-import { activate, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
+import { footballGridSquareJudge, footballGridSquareReader, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
 export const NIGHT_MAX = { facts: 4_000, players: 400 };
@@ -194,7 +194,7 @@ export function readNightInputs(dir: string): { summary: { waiting: number; sour
 }
 
 /** What the new version changed against its base, read from the two versions themselves (ids as the version holds them). */
-export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: string): Promise<SquareJudgeGuard> {
+export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: string): Promise<VersionChanges> {
   return sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     await tx`SET LOCAL statement_timeout = '300s'`;
@@ -207,13 +207,23 @@ export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: 
                            AND b.normalized_alias = n.normalized_alias AND b.locale = n.locale AND b.acceptance_policy = n.acceptance_policy)
       UNION
       SELECT n.football_player_id::text FROM football_grid_judge_players n WHERE n.judge_version_id = ${nextId}
-         AND NOT EXISTS (SELECT 1 FROM football_grid_judge_players b WHERE b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id)`;
+         AND NOT EXISTS (SELECT 1 FROM football_grid_judge_players b WHERE b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id)
+      UNION
+      -- A name in a language he lacked: new spellings, which can take a name like an added alias.
+      SELECT n.football_player_id::text FROM football_grid_judge_players n
+        JOIN football_grid_judge_players b ON b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id
+       WHERE n.judge_version_id = ${nextId}
+         AND ((b.name_en IS NULL AND n.name_en IS NOT NULL) OR (b.name_ka IS NULL AND n.name_ka IS NOT NULL)
+           OR (b.name_ru IS NULL AND n.name_ru IS NOT NULL) OR (b.name_el IS NULL AND n.name_el IS NOT NULL))`;
+    // A name replaced (not one filled in): the spellings of the old one may be gone.
     const renamed = await tx<Array<{ id: string }>>`
       SELECT n.football_player_id::text AS id FROM football_grid_judge_players n
         JOIN football_grid_judge_players b ON b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id
-       WHERE n.judge_version_id = ${nextId} AND (n.name_en, n.name_ka, n.name_ru, n.name_el) IS DISTINCT FROM (b.name_en, b.name_ka, b.name_ru, b.name_el)`;
+       WHERE n.judge_version_id = ${nextId}
+         AND ((b.name_en IS NOT NULL AND n.name_en IS DISTINCT FROM b.name_en) OR (b.name_ka IS NOT NULL AND n.name_ka IS DISTINCT FROM b.name_ka)
+           OR (b.name_ru IS NOT NULL AND n.name_ru IS DISTINCT FROM b.name_ru) OR (b.name_el IS NOT NULL AND n.name_el IS DISTINCT FROM b.name_el))`;
     return { changed: changed.map((row) => row.id), renamed: renamed.map((row) => row.id) };
-  }) as unknown as Promise<SquareJudgeGuard>;
+  }) as unknown as Promise<VersionChanges>;
 }
 
 /**
@@ -246,7 +256,8 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     console.log(JSON.stringify({ night, ...common, ...row }));
     if (!args.dryRun) await record(sql, night, { ...common, ...row });
   };
-  const before = await footballGridSquareJudge(active.id);
+  const readBefore = await footballGridSquareReader(active.id);
+  const before = (typed: TypedName) => { const credited = readBefore(typed); return credited === null ? null : credited !== false; };
   const now = measureNight(typed, before, before);
   // The fill worked from the export: answers switched since then would be judged against the wrong base.
   if (manifest.versionId !== active.id) {
@@ -280,9 +291,9 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   };
   // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, await versionChanges(sql, active.id, versionId)));
+    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, { ...(await versionChanges(sql, active.id, versionId)), before: readBefore }));
     const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
-    if (stopped) return refuse(stopped);
+    if (stopped) return await refuse(stopped);
     const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
       SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
     const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
@@ -291,6 +302,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     await activate(sql, label, active.label, (tx) => record(tx, night, row));
     console.log(JSON.stringify({ night, ...row }));
   } catch (error) {
+    if (error instanceof ActivationRefused) return await refuse(error.message);
     // Not a check that said no but something that broke: the version goes, and the night fails (the shell records it).
     await revoke(sql, label).catch((revokeError: unknown) => console.error(`Could not revoke ${label}: ${revokeError instanceof Error ? revokeError.message : String(revokeError)}`));
     throw error;

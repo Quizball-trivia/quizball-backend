@@ -126,10 +126,13 @@ export function readyUntil(today: string, days: Array<{ day: string; board: unkn
 }
 
 /** One copy, read again when the daily game's day changes, so its boards roll over with it. */
+let contentDay: string | null = null;
 const content = async (today = releaseDay()): Promise<Loaded> => {
-  const data = await contentCache.get('content', () => load(today));
-  if (data.today === today) return data;
-  contentCache.clear();
+  // Cleared once when the day changes, so requests arriving together share one load.
+  if (contentDay !== today) {
+    contentCache.clear();
+    contentDay = today;
+  }
   return contentCache.get('content', () => load(today));
 };
 const POINTLESS_LISTED: HqBoardState[] = ['live', 'pointless', 'daily'];
@@ -178,7 +181,8 @@ export const footballGridHqService = {
         known: sum((row) => row.outcome === 'wrong' && row.reason === 'recognized_not_in_cell'),
         unknown: sum((row) => row.outcome === 'wrong' && row.reason !== 'recognized_not_in_cell'),
       },
-      readyUntil: readyUntil(today, days),
+      // A day whose board is not there fails in the game: it ends the run like a missing day.
+      readyUntil: readyUntil(today, days.filter((day) => day.boardId !== null && byId.has(day.boardId))),
       days: days.map((day) => {
         const board = day.boardId ? byId.get(day.boardId) : undefined;
         return { day: day.day, boardId: day.boardId, reserved: day.reserved, pointless: (board?.pointless.length ?? 0) > 0, state: board?.state ?? null };

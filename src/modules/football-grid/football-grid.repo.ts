@@ -3391,9 +3391,13 @@ export const footballGridRepo = {
       const ids = [...new Set(samples.flatMap((cell) => cell.players.filter((player) => !player.imageUrl).map((player) => player.playerId)))];
       if (ids.length === 0) return samples;
       const assets = new Map((await sql<Array<{ id: string; key: string }>>`
-        SELECT DISTINCT ON (football_player_id) football_player_id::text AS id, image_asset_key AS key FROM football_grid_board_answers
-         WHERE football_player_id = ANY(${ids}::uuid[]) AND image_asset_key IS NOT NULL AND image_asset_key <> 'players/unknown.webp'
-         ORDER BY football_player_id, image_asset_key`).map((row) => [row.id, row.key]));
+        SELECT DISTINCT ON (a.football_player_id) a.football_player_id::text AS id, a.image_asset_key AS key
+          FROM football_grid_board_answers a
+          JOIN football_grid_boards b ON b.id = a.board_id
+          JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+         WHERE a.football_player_id = ANY(${ids}::uuid[]) AND a.image_asset_key IS NOT NULL AND a.image_asset_key <> 'players/unknown.webp'
+         -- This match's board first, then any published one.
+         ORDER BY a.football_player_id, (a.board_id = ${pin.board_id}) DESC, a.image_asset_key`).map((row) => [row.id, row.key]));
       return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));
     }
     const rows = await sql<Array<{

@@ -470,13 +470,22 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const nightly = await import('../../scripts/football-grid-nightly.js');
     const changes = await nightly.versionChanges(db, joined, near);
     expect(changes).toEqual({ changed: [tolla.player_id], renamed: [] });
+    const { footballGridSquareReader } = await import('../../src/modules/football-grid/football-grid-square-judge.js');
+    const before = await footballGridSquareReader(joined);
+    const guard = { ...changes, before };
     const typo = { ...typed, text: 'Fenn Toll' };
+    expect(before(typo)).toBe(freshId);
     expect((await footballGridSquareJudge(near))(typo)).toBe(true);
-    expect((await footballGridSquareJudge(near, changes))(typo)).toBe(false);
-    expect((await footballGridSquareJudge(near, changes))(typed)).toBe(true);
+    expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
+    expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
+    // Only a name the base version accepted can be lost: one it refused is read as the new version reads it.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => false }))(typed)).toBe(true);
+    // A name credited to another footballer than before counts as lost.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => otherId }))(typed)).toBe(false);
     // A renamed footballer keeps only his exact spellings: a typo of his name counts as lost.
-    expect((await footballGridSquareJudge(joined, { changed: [], renamed: [freshId] }))(typed)).toBe(true);
-    expect((await footballGridSquareJudge(joined, { changed: [], renamed: [freshId] }))({ ...typed, text: 'Fenn Tolo' })).toBe(false);
+    const renamed = { changed: [], renamed: [freshId], before };
+    expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);
+    expect((await footballGridSquareJudge(joined, renamed))({ ...typed, text: 'Fenn Tolo' })).toBe(false);
     expect((await footballGridSquareJudge(joined))({ ...typed, text: 'Fenn Tolo' })).toBe(true);
     put('players.jsonl', [orrin, fenn]);
     put('facts.jsonl', [otherId, freshId].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));

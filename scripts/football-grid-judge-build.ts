@@ -184,6 +184,9 @@ export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
   if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version that was never in use; nothing revoked`);
 }
 
+/** A switch the checks refused (a pack left empty, the answers in use changed meanwhile), not something that broke. */
+export class ActivationRefused extends Error {}
+
 /**
  * `replacing`: the version this one was built on must still be the one in use (an update never undoes a newer one).
  * `withSwitch`: written in the same transaction as the switch, so it is saved exactly when the switch is.
@@ -197,7 +200,7 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
   const inUse = async (db: postgres.Sql, lock: boolean) => (await (lock
     ? db<Array<{ id: string; label: string }>>`SELECT id::text AS id, label FROM football_grid_judge_versions WHERE status = 'active' FOR UPDATE`
     : db<Array<{ id: string; label: string }>>`SELECT id::text AS id, label FROM football_grid_judge_versions WHERE status = 'active'`))[0];
-  const changed = (current: { label: string } | undefined) => new Error(`The answers in use changed to ${current?.label ?? 'none'} while ${label} was built on ${replacing}`);
+  const changed = (current: { label: string } | undefined) => new ActivationRefused(`The answers in use changed to ${current?.label ?? 'none'} while ${label} was built on ${replacing}`);
   // Said before the long count, and again under the lock.
   const first = await inUse(sql, false);
   if (replacing !== undefined && first?.label !== replacing) throw changed(first);
@@ -225,7 +228,7 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
   }) as unknown as Array<{ theme: string; now: number; next: number; active: string | null }>;
   console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
   const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);
-  if (emptied.length > 0) throw new Error(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
+  if (emptied.length > 0) throw new ActivationRefused(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
   const counted = packs[0]?.active ?? null;
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
@@ -235,7 +238,7 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
     const current = await inUse(tx, true);
     if (replacing !== undefined && current?.label !== replacing) throw changed(current);
     // The boards were counted against the version in use then: another switch since means counting again.
-    if (packs.length > 0 && (current?.id ?? null) !== counted) throw new Error(`The answers in use changed while the boards of ${label} were counted; try again`);
+    if (packs.length > 0 && (current?.id ?? null) !== counted) throw new ActivationRefused(`The answers in use changed while the boards of ${label} were counted; try again`);
     await tx`UPDATE football_grid_judge_versions SET status = 'ready' WHERE status = 'active'`;
     await tx`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version.id}`;
     if (withSwitch) await withSwitch(tx);

@@ -96,6 +96,11 @@ describe('Tic Tac Toe in HQ', () => {
     // A day the daily game cannot read (no board id) is not served either.
     repo.days.mockResolvedValue([{ day: '2030-01-01', boardId: 'b1', reserved: false, board: served }, { day: '2030-01-02', boardId: null, reserved: false, board: {} }]);
     expect((await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'))).readyUntil).toBe('2030-01-01');
+    // Nor a day whose board is gone: the game fails to load it.
+    repo.days.mockResolvedValue([{ day: '2030-01-01', boardId: 'b1', reserved: false, board: served }, { day: '2030-01-02', boardId: 'gone', reserved: false, board: { boardId: '00000000-0000-4000-8000-000000000009' } }]);
+    const gone = await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'));
+    expect(gone.readyUntil).toBe('2030-01-01');
+    expect(gone.days[1]).toMatchObject({ state: null });
   });
 
   it('says why a blocked board is blocked', async () => {

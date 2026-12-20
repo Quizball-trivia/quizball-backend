@@ -461,12 +461,13 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await expect(m.builder.activate(db, label, 'it-not-in-use')).rejects.toThrow(/answers in use changed/);
     await expect(m.builder.activate(db, label)).rejects.toThrow(/no board to deal/);
     // A board kept for a daily day is never dealt in a match, so it does not keep its pack open.
-    const [daily] = await db<{ id: string; theme: string; canonical_checksum: string }[]>`SELECT id, theme, canonical_checksum FROM football_grid_boards WHERE id = ${BOARD_IDS[0]}`;
+    const [daily] = await db<{ id: string; theme: string }[]>`SELECT id, theme FROM football_grid_boards WHERE id = ${BOARD_IDS[0]}`;
     const onlyDaily = `${label}-daily`;
     const [built] = await db<{ id: string }[]>`INSERT INTO football_grid_judge_versions (label, status) VALUES (${onlyDaily}, 'building') RETURNING id`;
     await db`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status) VALUES (${built.id}, ${daily.id}, 'certified')`;
     await db`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${built.id}`;
-    await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-01', 2099001, 1, ${db.json({ boardId: daily.id, checksum: daily.canonical_checksum })})`;
+    // By id only: the seeded boards share one checksum, and the pack must keep its other board in play now.
+    await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-01', 2099001, 1, ${db.json({ boardId: daily.id })})`;
     try {
       await expect(m.builder.activate(db, onlyDaily)).rejects.toThrow(new RegExp(`no board to deal in: .*${daily.theme}`));
     } finally {

@@ -57,9 +57,13 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
   const aroundIds = [...new Set([...canonical(guard?.changed ?? []), ...renamed])];
   // The changed footballers but one, prepared once per one left out (the resolver indexes them by identity).
   const aroundOf = new Map<string, { ids: string[]; names: FootballGridPlayerNameRecord[]; aliases: NonNullable<ReturnType<typeof data.aliasesByPlayer.get>> }>();
-  const around = (except: string) => {
+  const aroundSet = new Set(aroundIds);
+  const around = (credited: string) => {
+    // A footballer the night did not change leaves the whole list: they share one index. Only a few are kept.
+    const except = aroundSet.has(credited) ? credited : '';
     let found = aroundOf.get(except);
     if (!found) {
+      if (aroundOf.size >= 16) for (const key of aroundOf.keys()) if (key !== '') { aroundOf.delete(key); break; }
       const ids = aroundIds.filter((id) => id !== except);
       found = { ids, names: ids.flatMap((id) => nameOf.get(id) ?? []), aliases: ids.flatMap((id) => data.aliasesByPlayer.get(id) ?? []) };
       aroundOf.set(except, found);
@@ -115,7 +119,8 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     const was = guard.before(typed);
     if (was === null || was === false) return credited;
     if (canonicalId(was) !== credited) return false;
-    if (renamed.has(credited) && result.diagnostics.method !== 'exact') return false;
+    // His name was replaced: only a spelling he still has, whole as typed, is sure to read the same on any board.
+    if (renamed.has(credited) && !(data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput)) return false;
     const plain = resolve(true);
     const typo = !(plain.outcome === 'correct' && plain.playerId === credited);
     return nearChanged(text, credited, !typo) ? false : credited;

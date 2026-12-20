@@ -182,7 +182,7 @@ export const footballGridHqService = {
         unknown: sum((row) => row.outcome === 'wrong' && row.reason !== 'recognized_not_in_cell'),
       },
       // A day whose board is not there fails in the game: it ends the run like a missing day.
-      readyUntil: readyUntil(today, days.filter((day) => day.boardId !== null && byId.has(day.boardId))),
+      readyUntil: readyUntil(today, days.filter((day) => day.found)),
       days: days.map((day) => {
         const board = day.boardId ? byId.get(day.boardId) : undefined;
         return { day: day.day, boardId: day.boardId, reserved: day.reserved, pointless: (board?.pointless.length ?? 0) > 0, state: board?.state ?? null };

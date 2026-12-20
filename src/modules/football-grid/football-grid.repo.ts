@@ -3394,8 +3394,9 @@ export const footballGridRepo = {
         SELECT DISTINCT ON (a.football_player_id) a.football_player_id::text AS id, a.image_asset_key AS key
           FROM football_grid_board_answers a
           JOIN football_grid_boards b ON b.id = a.board_id
-          JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+          JOIN football_grid_content_releases r ON r.id = b.release_id
          WHERE a.football_player_id = ANY(${ids}::uuid[]) AND a.image_asset_key IS NOT NULL AND a.image_asset_key <> 'players/unknown.webp'
+           AND (a.board_id = ${pin.board_id} OR r.status = 'published')
          -- This match's board first, then any published one.
          ORDER BY a.football_player_id, (a.board_id = ${pin.board_id}) DESC, a.image_asset_key`).map((row) => [row.id, row.key]));
       return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));

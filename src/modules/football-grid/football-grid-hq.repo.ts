@@ -121,9 +121,13 @@ export const footballGridHqRepo = {
   },
 
   /** `reserved`: the seed script holds the day but has not published it, so players do not get it. */
-  async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown }>> {
-    return sql<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown }>>`
-      SELECT day::text AS day, board->>'boardId' AS "boardId", board ? 'reserved' AS reserved, board FROM grid_daily_days WHERE day >= ${today}::date ORDER BY day`;
+  async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown; found: boolean }>> {
+    // `found`: the board is there to load, in any release (the daily game reads a day's board by id, retired or not).
+    return sql<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown; found: boolean }>>`
+      SELECT day::text AS day, board->>'boardId' AS "boardId", board ? 'reserved' AS reserved, board,
+             CASE WHEN board->>'boardId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                  THEN EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id = (board->>'boardId')::uuid) ELSE false END AS found
+        FROM grid_daily_days WHERE day >= ${today}::date ORDER BY day`;
   },
 
   /**

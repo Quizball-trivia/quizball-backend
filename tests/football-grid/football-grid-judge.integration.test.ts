@@ -487,6 +487,9 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);
     expect((await footballGridSquareJudge(joined, renamed))({ ...typed, text: 'Fenn Tolo' })).toBe(false);
     expect((await footballGridSquareJudge(joined))({ ...typed, text: 'Fenn Tolo' })).toBe(true);
+    // A Russian middle name the game drops reads as his name, but it is not one of his spellings: lost once he is renamed.
+    expect((await footballGridSquareJudge(joined))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(true);
+    expect((await footballGridSquareJudge(joined, renamed))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(false);
     put('players.jsonl', [orrin, fenn]);
     put('facts.jsonl', [otherId, freshId].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));
 
@@ -578,7 +581,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     // A day the seed script holds but has not published is listed as reserved.
     await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-02', 2099002, 1, '{"reserved": true}'::jsonb)`;
     try {
-      expect((await hq.days('2099-01-01')).find((row) => row.day === '2099-01-02')).toEqual({ day: '2099-01-02', boardId: null, reserved: true, board: { reserved: true } });
+      expect((await hq.days('2099-01-01')).find((row) => row.day === '2099-01-02')).toEqual({ day: '2099-01-02', boardId: null, reserved: true, board: { reserved: true }, found: false });
     } finally {
       await db`DELETE FROM grid_daily_days WHERE day = '2099-01-02'`;
     }

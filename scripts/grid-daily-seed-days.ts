@@ -1,9 +1,11 @@
 /**
  * Picks the daily grid's board for each day that has none yet. Dry run unless --write.
  *
- *   npx tsx scripts/grid-daily-seed-days.ts --target local|staging|production [--write] [--from YYYY-MM-DD] [--days N]
+ *   npx tsx scripts/grid-daily-seed-days.ts --target local|staging|production [--write] [--from YYYY-MM-DD] [--days N] [--redo-blocked]
  *
- * Days already seeded are never changed (a played day keeps its board). Boards come from the live European pool
+ * Days already seeded are never changed (a played day keeps its board), except with --redo-blocked: a day at least two
+ * days ahead whose board the active answers cannot judge, that has a pointless square, or that a person switched off,
+ * gets another one. Boards come from the live European pool
  * with a difficulty score of at least --min-score (default 0.55, the daily should be playable alone), best-known
  * first, and no board (by content, whatever release it is in) is used for two days. Run the board checker first so
  * the pool has scores. Prints counts only.
@@ -27,14 +29,15 @@ import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { addDays, CONTENT_START, dayNumber, LAST_DAY } from '../src/modules/grid-daily/grid-daily.days.js';
 
-interface Args { target?: PistasSeedTarget; write: boolean; from: string; days: number; minScore: number }
+interface Args { target?: PistasSeedTarget; write: boolean; from: string; days: number; minScore: number; redoBlocked: boolean }
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { write: false, from: CONTENT_START, days: 30, minScore: 0.55 };
+  const args: Args = { write: false, from: CONTENT_START, days: 30, minScore: 0.55, redoBlocked: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[++i]);
     if (arg === '--write') args.write = true;
+    else if (arg === '--redo-blocked') args.redoBlocked = true;
     else if (arg.startsWith('--from')) args.from = value();
     else if (arg.startsWith('--days')) args.days = Number(value());
     else if (arg.startsWith('--min-score')) args.minScore = Number(value());
@@ -83,10 +86,24 @@ async function main(): Promise<void> {
       if (!sight?.full) throw new Error('This database role cannot see other sessions (it needs pg_read_all_stats), so it cannot tell when earlier match starts have ended; nothing was written');
     }
     const token = randomUUID();
+    let redone = 0;
     const reserveMissing = (alsoDays: string[] = []) => sql.begin(async (tx) => {
       const taken = await tx<Array<{ day: string; board_id: string; checksum: string | null }>>`
         SELECT day::text AS day, board->>'boardId' AS board_id, board->>'checksum' AS checksum FROM grid_daily_days`;
-      const seeded = new Set(taken.map((row) => row.day));
+      // Never today or tomorrow: somewhere in the world that day is already open.
+      const blocked = !args.redoBlocked ? [] : (await tx<Array<{ day: string }>>`
+        SELECT g.day::text AS day FROM grid_daily_days g
+          JOIN football_grid_judge_versions jv ON jv.status = 'active'
+          LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = jv.id AND jc.board_id = (g.board->>'boardId')::uuid
+         WHERE g.day = ANY(${tx.array(wanted)}::date[]) AND g.day > current_date + 1
+           AND (jc.status IS DISTINCT FROM 'certified' OR jc.metrics->>'dealable' = 'false'
+                -- Switched off by a person. A whole release switched off was only replaced by a newer one: its days stand.
+                OR (SELECT q.action FROM football_grid_content_quarantines q
+                     WHERE q.board_id = (g.board->>'boardId')::uuid AND (q.expires_at IS NULL OR q.expires_at > now())
+                     ORDER BY q.created_at DESC, q.id DESC LIMIT 1) = 'disable')`).map((row) => row.day);
+      if (args.write && blocked.length > 0) await tx`DELETE FROM grid_daily_days WHERE day = ANY(${tx.array(blocked)}::date[])`;
+      redone += blocked.length;
+      const seeded = new Set(taken.map((row) => row.day).filter((day) => !blocked.includes(day)));
       const missing = [...new Set([...wanted, ...alsoDays])].filter((day) => !seeded.has(day));
       const candidates = await tx<Array<{ id: string; checksum: string }>>`
         SELECT pool.id, pool.checksum
@@ -96,6 +113,8 @@ async function main(): Promise<void> {
               FROM football_grid_boards b
               JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
               JOIN football_grid_board_difficulty d ON d.board_id = b.id
+              LEFT JOIN football_grid_board_certifications jc
+                ON jc.judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND jc.board_id = b.id
              WHERE b.theme = 'european' AND d.verdict <> 'retire' AND d.score >= ${args.minScore}
                AND NOT (b.id = ANY(${tx.array(taken.map((row) => row.board_id))}::uuid[]))
                AND NOT (b.canonical_checksum = ANY(${tx.array(taken.flatMap((row) => (row.checksum ? [row.checksum] : [])))}::text[]))
@@ -105,6 +124,10 @@ async function main(): Promise<void> {
                    JOIN football_grid_boards mb ON mb.id = m.board_id
                   WHERE mb.canonical_checksum = b.canonical_checksum AND m.phase <> 'terminal'
                )
+               -- Only a board the active judge version can answer in every square, and that has no pointless square.
+               -- (No active version: nothing to ask, every published board stands.)
+               AND ((SELECT id FROM football_grid_judge_versions WHERE status = 'active') IS NULL
+                    OR (jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false'))
                AND NOT EXISTS (
                  SELECT 1 FROM football_grid_content_quarantines q
                   WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
@@ -196,6 +219,7 @@ async function main(): Promise<void> {
     }
     console.log(`Daily grid days ${wanted[0]} to ${wanted[wanted.length - 1]} -> ${target.label}`);
     console.log(`${args.write ? `Written: ${published} published` : `Dry run (add --write): ${first.fresh} to add`}, ${first.kept} already there and left as they are.`);
+    if (redone > 0) console.log(`${redone} of them had a board that is no longer dealt and ${args.write ? 'got' : 'would get'} another one.`);
     if (replaced > 0) console.log(`${replaced} picks were replaced because a live match was using that board.`);
   } finally {
     await sql.end({ timeout: 5 });

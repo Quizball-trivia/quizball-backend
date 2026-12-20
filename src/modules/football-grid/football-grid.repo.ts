@@ -2,6 +2,7 @@ import { chargeEntry, refundEntry, sharedRankedTickets } from '../store/ranked-e
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
+import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import type {
@@ -1892,6 +1893,8 @@ export const footballGridRepo = {
     theme = 'european',
     excludeBoardIds: string[] = [],
     profile: FootballGridDifficultyProfile | FootballGridDifficulty = 'gentle',
+    /** Last resort: also boards the active judge version never looked at. They play by their release's own answers. */
+    allowUnjudged = false,
   ): Promise<string | null> {
     // Weighted random by difficulty (Efraimidis–Spirakis keys): a 'gentle'
     // profile makes easy boards the usual draw, hard ones rare; 'balanced'
@@ -1907,6 +1910,8 @@ export const footballGridRepo = {
          FROM football_grid_boards b
          JOIN football_grid_content_releases r ON r.id = b.release_id
          LEFT JOIN football_grid_board_difficulty d ON d.board_id = b.id
+         LEFT JOIN football_grid_board_certifications jc
+           ON jc.judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND jc.board_id = b.id
         WHERE r.status = 'published'
           AND b.theme = $2
           AND NOT (b.id = ANY($3::uuid[]))
@@ -1916,6 +1921,13 @@ export const footballGridRepo = {
           AND NOT EXISTS (
             SELECT 1 FROM grid_daily_days g
              WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+          )
+          -- Only a board the active judge version can answer in every square, and that has no pointless square.
+          -- (No active version: nothing to ask, every published board stands.)
+          AND (
+            (SELECT id FROM football_grid_judge_versions WHERE status = 'active') IS NULL
+            OR (jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false')
+            OR ($10::boolean AND jc.board_id IS NULL)
           )
           AND NOT EXISTS (
             SELECT 1
@@ -1948,7 +1960,7 @@ export const footballGridRepo = {
         LIMIT 1`,
       [
         humanUserIds, theme, excludeBoardIds, weights.easy, weights.normal, weights.hard, only,
-        profile === 'starter', FOOTBALL_GRID_STARTER_MIN_SCORE,
+        profile === 'starter', FOOTBALL_GRID_STARTER_MIN_SCORE, allowUnjudged,
       ],
     );
     return rows[0]?.id ?? null;
@@ -2102,6 +2114,10 @@ export const footballGridRepo = {
       // failing — which can repeat a board already played in this series.
       // Only reachable for tiny packs (a bo3 needs three boards).
       if (!boardId && usedBoardIds.length > 0) boardId = await pick(theme, []);
+      if (!boardId) {
+        boardId = await this.selectBoardIdForUsers(tx, humanUserIds, theme, [], 'gentle', true);
+        if (boardId) logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board of this pack; dealt one they never looked at');
+      }
       if (!boardId) throw new Error('No published Football Grid board is available');
       const boards = await tx.unsafe<GridBoardRow[]>(
         `SELECT id, version, release_id, row_criteria, column_criteria, canonical_checksum
@@ -2916,8 +2932,9 @@ export const footballGridRepo = {
     theme: string;
     profile: FootballGridDifficultyProfile | FootballGridDifficulty;
     excludeBoardIds: string[];
+    allowUnjudged?: boolean;
   }): Promise<string | null> {
-    return this.runInTransaction((tx) => this.selectBoardIdForUsers(tx, [], input.theme, input.excludeBoardIds, input.profile));
+    return this.runInTransaction((tx) => this.selectBoardIdForUsers(tx, [], input.theme, input.excludeBoardIds, input.profile, input.allowUnjudged));
   },
 
   /**

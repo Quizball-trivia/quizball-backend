@@ -1,0 +1,187 @@
+/**
+ * The nightly update of the Tic Tac Toe answers. Two steps around the private career records, which decide what is right:
+ *
+ *   npx tsx scripts/football-grid-nightly.ts --target staging --export <dir>
+ *       the active answers, conditions and squares, for the private script that looks for what is missing
+ *   npx tsx scripts/football-grid-nightly.ts --target staging --apply <dir> --night YYYY-MM-DD --origins <a,b> [--dry-run]
+ *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), typed.jsonl (names players typed), summary.json
+ *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
+ *
+ * The new answers go live only when every guard holds: additions of an ordinary size, every language written, no pack
+ * emptied, and every typed name accepted before is still accepted. Otherwise the old answers stay and the night says
+ * why in HQ. Prints counts only. Back to an older version: football-grid-judge-build.ts --activate <label>.
+ */
+import 'dotenv/config';
+import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import postgres from 'postgres';
+import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { footballGridSquareJudge, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { activate, extend, languageProblems } from './football-grid-judge-build.js';
+
+/** More than this in one night is not a night's worth: a person looks first. */
+export const NIGHT_MAX = { facts: 4_000, players: 400 };
+
+export interface NightNumbers { typed: number; inGame: number; before: number; after: number; lost: number }
+
+/** How many right names each version accepts; `lost` are the ones the new one would start refusing. */
+export function measureNight(typed: TypedName[], before: (name: TypedName) => boolean | null, after: (name: TypedName) => boolean | null): NightNumbers {
+  const numbers: NightNumbers = { typed: 0, inGame: 0, before: 0, after: 0, lost: 0 };
+  for (const name of typed) {
+    const [was, is] = [before(name), after(name)];
+    if (was === null || is === null) continue;
+    numbers.typed += name.n;
+    if (name.kind === 'accepted') numbers.inGame += name.n;
+    if (was) numbers.before += name.n;
+    if (is) numbers.after += name.n;
+    if (was && !is) numbers.lost += name.n;
+  }
+  return numbers;
+}
+
+/** Why a night's additions must not go out on their own; null when they may. */
+export function stopReason(counts: { facts: number; players: number }, numbers: NightNumbers | null, languages: string[]): string | null {
+  if (counts.facts > NIGHT_MAX.facts || counts.players > NIGHT_MAX.players) return `Unusually many additions (${counts.facts} facts, ${counts.players} footballers). A person checks them first.`;
+  if (numbers && numbers.lost > 0) return `Right names that would no longer be accepted: ${numbers.lost}.`;
+  if (languages.length > 0) return `Not written in every language: ${languages.join(', ')}.`;
+  return null;
+}
+
+const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as T) : []);
+
+interface Args { target?: PistasSeedTarget; export?: string; apply?: string; failed?: string; night?: string; origins: string[]; candidates: boolean; dryRun: boolean; allowProduction: boolean }
+function parseArgs(argv: string[]): Args {
+  const args: Args = { origins: [], candidates: false, dryRun: false, allowProduction: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    const value = (): string => {
+      const operand = argv[++i];
+      if (!operand || operand.startsWith('--')) throw new Error(`${flag} needs a value`);
+      return operand;
+    };
+    if (flag === '--target') args.target = value() as PistasSeedTarget;
+    else if (flag === '--export') args.export = value();
+    else if (flag === '--apply') args.apply = value();
+    else if (flag === '--failed') args.failed = value();
+    else if (flag === '--night') args.night = value();
+    else if (flag === '--origins') args.origins = value().split(',').filter(Boolean);
+    else if (flag === '--candidates') args.candidates = true;
+    else if (flag === '--dry-run') args.dryRun = true;
+    else if (flag === '--allow-production') args.allowProduction = true;
+    else throw new Error(`Unknown argument ${flag}`);
+  }
+  if (!args.target || !SEED_TARGETS.includes(args.target)) throw new Error(`--target must be one of ${SEED_TARGETS.join(', ')}`);
+  if ([args.export, args.apply, args.failed].filter(Boolean).length !== 1) throw new Error('Pass one of --export, --apply, --failed');
+  if (!args.export && !/^\d{4}-\d{2}-\d{2}$/.test(args.night ?? '')) throw new Error('--night must be a date');
+  return args;
+}
+
+async function record(sql: postgres.Sql, night: string, row: Record<string, string | number | null>): Promise<void> {
+  const values = { night, ran_at: new Date(), version_label: null, note: null, ...row };
+  await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}`;
+}
+
+async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean): Promise<void> {
+  mkdirSync(dir, { recursive: true });
+  const write = async (file: string, query: string, header = false): Promise<void> => {
+    const rows = await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as postgres.Sql;
+      await tx`SET LOCAL statement_timeout = '300s'`;
+      return tx.unsafe<Array<Record<string, unknown>>>(query);
+    }) as unknown as Array<Record<string, unknown>>;
+    const cell = (value: unknown): string => {
+      const text = value instanceof Date ? value.toISOString().slice(0, 10) : value === null || value === undefined ? '' : value === true ? 't' : value === false ? 'f' : String(value);
+      return header && /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+    };
+    const out = createWriteStream(join(dir, file));
+    if (header && rows.length > 0) out.write(`${Object.keys(rows[0]).join(',')}\n`);
+    for (const row of rows) out.write(`${Object.values(row).map(cell).join(header ? ',' : '\t')}\n`);
+    await new Promise<void>((resolve, reject) => { out.on('error', reject); out.end(() => resolve()); });
+    console.log(`${file}: ${rows.length}`);
+  };
+  const ACTIVE = `(SELECT id FROM football_grid_judge_versions WHERE status = 'active')`;
+  const bound = `football_grid_criterion_bindings b JOIN football_grid_criteria c ON c.id = b.criterion_id WHERE b.status = 'bound' AND b.judge_version_id = ${ACTIVE}`;
+  await write('members.tsv', `SELECT DISTINCT k.key, p.football_player_id FROM (SELECT DISTINCT c.criterion_key AS key, b.definition_id FROM ${bound}) k
+    JOIN football_grid_criterion_players p ON p.judge_version_id = ${ACTIVE} AND p.definition_id = k.definition_id`);
+  await write('keys.tsv', `SELECT c.criterion_key, min(c.label_en) FROM ${bound} GROUP BY 1`);
+  await write('squares.tsv', `SELECT DISTINCT rc.criterion_key AS r, cc.criterion_key AS c FROM football_grid_boards b
+    JOIN football_grid_board_certifications bc ON bc.board_id = b.id AND bc.judge_version_id = ${ACTIVE} AND bc.status = 'certified'
+    CROSS JOIN unnest(b.row_criteria) x(id) CROSS JOIN unnest(b.column_criteria) y(id)
+    JOIN football_grid_criteria rc ON rc.id = x.id JOIN football_grid_criteria cc ON cc.id = y.id`);
+  await write('players.csv', `SELECT p.football_player_id AS id, p.name_en, f.transfermarkt_id, f.wikidata_id, f.date_of_birth FROM football_grid_judge_players p
+    JOIN football_players f ON f.id = p.football_player_id WHERE p.judge_version_id = ${ACTIVE}`, true);
+  // The footballers of the word games change only with their release: exported when asked.
+  if (candidates) await write('cand.csv', `SELECT w.pid, w.name, w.game_name, w.fame, array_to_string(w.aliases, '~') AS aliases, ru.name_ru, el.name_el, array_to_string(el.aliases_el, '~') AS aliases_el,
+      ar.name_ar, array_to_string(ar.aliases_ar, '~') AS aliases_ar, f.id IS NOT NULL AS has_row, f.transfermarkt_id, f.wikidata_id, f.date_of_birth, fa.name_ar AS grid_ar
+    FROM wordgame_players w LEFT JOIN football_players f ON f.id::text = w.pid
+    LEFT JOIN wordgame_ru_names ru ON ru.pid = w.pid AND ru.version = (SELECT version FROM wordgame_ru_versions WHERE active)
+    LEFT JOIN wordgame_el_names el ON el.pid = w.pid AND el.version = (SELECT version FROM wordgame_el_versions WHERE active)
+    LEFT JOIN wordgame_ar_names ar ON ar.pid = w.pid AND ar.version = (SELECT version FROM wordgame_ar_versions WHERE active)
+    LEFT JOIN football_grid_ar_names fa ON fa.football_player_id = f.id
+    WHERE w.release_id = (SELECT id FROM wordgame_releases ORDER BY created_at DESC LIMIT 1)`, true);
+}
+
+async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> {
+  const night = args.night!;
+  const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as { waiting?: number };
+  const counts = { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length };
+  const square = (name: TypedName) => `${name.row}|${name.column}`;
+  const typed = readJsonl<TypedName>(join(dir, 'typed.jsonl')).sort((a, b) => square(a).localeCompare(square(b)));
+  const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id, label FROM football_grid_judge_versions WHERE status = 'active'`;
+  if (!active) throw new Error('No answers are active');
+  const common = { waiting: summary.waiting ?? 0 };
+  const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
+  const save = async (row: Record<string, string | number | null>): Promise<void> => {
+    console.log(JSON.stringify({ night, ...common, ...row }));
+    if (!args.dryRun) await record(sql, night, { ...common, ...row });
+  };
+  const before = await footballGridSquareJudge(active.id);
+  const now = measureNight(typed, before, before);
+  const tooMany = stopReason(counts, null, []);
+  if (counts.facts === 0 || tooMany || args.dryRun) {
+    await save({ status: tooMany ? 'stopped' : 'nothing_new', note: tooMany, ...measured(now), version_label: active.label });
+    return;
+  }
+  // Nothing is ever deleted from a version, so a gap the active one has would stop the new one too: said before building it.
+  const gaps = stopReason(counts, null, await languageProblems(sql, active.label));
+  if (gaps) {
+    await save({ status: 'stopped', note: gaps, ...measured(now), version_label: active.label });
+    return;
+  }
+  const label = `nightly-${night}-${Date.now().toString(36)}`;
+  const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
+  const numbers = measureNight(typed, before, await footballGridSquareJudge(versionId));
+  const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
+  if (stopped) {
+    await save({ status: 'stopped', note: stopped, ...measured({ ...numbers, after: numbers.before }), version_label: active.label });
+    return;
+  }
+  await activate(sql, label);
+  const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
+    SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
+  const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
+  await save({ status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') });
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+  const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
+  if (target.kind === 'production' && !args.allowProduction) throw new Error('Production needs --allow-production (and the owner\'s go-ahead)');
+  const sql = postgres(process.env.DATABASE_URL!, { prepare: false, max: 2, idle_timeout: 20, connect_timeout: 30, onnotice: () => {} });
+  console.log(`Target: ${target.label}`);
+  try {
+    if (args.export) await exportContent(sql, args.export, args.candidates);
+    else if (args.failed) await record(sql, args.night!, { status: 'failed', note: args.failed.slice(0, 500) });
+    else await apply(sql, args.apply!, args);
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then(() => process.exit(0), (error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

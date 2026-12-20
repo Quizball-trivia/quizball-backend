@@ -17,18 +17,22 @@
 import 'dotenv/config';
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { nameSuffixForms, normalizeFootballGridAnswer } from '../src/modules/football-grid/football-grid.answer-resolver.js';
+import { labelGaps, playerNameGaps } from '../src/modules/football-grid/football-grid.languages.js';
+import { ROOM_LOCALES } from '../src/modules/room/room.types.js';
 import {
   certifyBoard,
   decideBindings,
+  normalizedAliasOf,
   orderCell,
   factId,
   routeFact,
+  trophyFactMeetsAppearanceRule,
   type BindingOverride,
   type CriterionRow,
   type DefinitionSpec,
@@ -50,6 +54,8 @@ export interface Args {
   /** Fact origins whose trophy facts were checked against the appearance rule (comma-separated). */
   appearanceOrigins?: string[];
   allowProduction: boolean;
+  /** Activates a version with names or labels missing in a language: for a rollback only. */
+  despiteLanguages?: boolean;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -77,6 +83,7 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === '--appearance-rule-origins') args.appearanceOrigins = value().split(',').map((origin) => origin.trim()).filter(Boolean);
     else if (arg === '--compat-only') args.compatOnly = true;
     else if (arg === '--wordgame-ka') args.wordgameKa = true;
+    else if (arg === '--despite-missing-languages') args.despiteLanguages = true;
     else if (arg === '--allow-production') args.allowProduction = true;
     else throw new Error(`Unknown argument ${arg}`);
   }
@@ -97,9 +104,18 @@ interface PlayerRecord {
   aliases?: Array<{ alias: string; locale: string; type?: string; policy?: string }>;
   excluded_aliases?: Array<string | { alias: string; locale?: string }>;
 }
+/** A name --extend adds to a footballer the base already holds ("Nico" for Nico Vale). */
+interface AliasRecord { player_id: string; alias: string; locale: string; type?: string; origin?: string }
+/** Names --extend writes for a footballer whose name in a language is empty or badly written. */
+interface NameRecord { player_id: string; ka?: string; ru?: string; el?: string }
+/** A footballer --extend puts on the list, named in every language of the game. */
+interface NewPlayerRecord {
+  player_id: string; name_en: string; name_ka: string; name_ru: string; name_el: string; name_ar: string;
+  transfermarkt_id?: string | null; wikidata_id?: string | null; date_of_birth?: string | null;
+}
 interface IdentityRecord { stub_player_id: string; identified_player_id: string }
 
-const ALIAS_LOCALES = new Set(['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it']);
+const ALIAS_LOCALES = new Set(['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']);
 const GEORGIAN = /[Ⴀ-ჿ]/;
 
 function report(dir: string | undefined, name: string, header: string[], rows: Array<Array<string | number | null>>): void {
@@ -117,6 +133,11 @@ async function main(): Promise<void> {
   console.log(`Target: ${target.label}`);
   try {
     if (args.activate) {
+      const problems = await languageProblems(sql, args.activate);
+      if (problems.length > 0) {
+        console.log(`Not written in every language: ${problems.join(', ')}`);
+        if (!args.despiteLanguages) throw new Error('Not activated. Fill the languages first; only to go back to an older version, add --despite-missing-languages');
+      }
       await activate(sql, args.activate);
       return;
     }
@@ -160,10 +181,59 @@ export async function activate(sql: postgres.Sql, label: string): Promise<void> 
     const [version] = await tx<Array<{ id: string; status: string }>>`SELECT id, status FROM football_grid_judge_versions WHERE label = ${label} FOR UPDATE`;
     if (!version) throw new Error(`No judge version ${label}`);
     if (version.status !== 'ready') throw new Error(`Judge version ${label} is ${version.status}; only a ready version can be activated`);
+    // Boards players can be dealt, by pack: now, and under this version. A version that empties a pack is refused.
+    await tx`SET LOCAL statement_timeout = '60s'`;
+    const packs = await tx<Array<{ theme: string; now: number; next: number }>>`
+      WITH active AS (SELECT id FROM football_grid_judge_versions WHERE status = 'active'),
+      off AS (
+        SELECT DISTINCT ON (release_id, board_id) release_id, board_id, action FROM football_grid_content_quarantines
+         WHERE expires_at IS NULL OR expires_at > now() ORDER BY release_id, board_id, created_at DESC, id DESC
+      )
+      SELECT b.theme,
+             (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM active) OR (a.status = 'certified' AND a.metrics->>'dealable' IS DISTINCT FROM 'false')))::int AS now,
+             (count(*) FILTER (WHERE n.status = 'certified' AND n.metrics->>'dealable' IS DISTINCT FROM 'false'))::int AS next
+        FROM football_grid_boards b
+        JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+        LEFT JOIN football_grid_board_certifications a ON a.judge_version_id = (SELECT id FROM active) AND a.board_id = b.id
+        LEFT JOIN football_grid_board_certifications n ON n.judge_version_id = ${version.id} AND n.board_id = b.id
+       WHERE NOT EXISTS (SELECT 1 FROM off WHERE off.action = 'disable' AND off.release_id = b.release_id AND (off.board_id IS NULL OR off.board_id = b.id))
+       GROUP BY 1 ORDER BY 1`;
+    console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
+    const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);
+    if (emptied.length > 0) throw new Error(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
     await tx`UPDATE football_grid_judge_versions SET status = 'ready' WHERE status = 'active'`;
     await tx`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version.id}`;
   });
   console.log(`Activated ${label}. New matches and runs pin it as the rollout percentages allow (football_grid_judge_rollout).`);
+}
+
+/** Rows, columns and footballers players can meet that are not written in every language of the game. */
+export async function languageProblems(sql: postgres.Sql, label: string): Promise<string[]> {
+  const labels = await heavyRead(sql, (tx) => tx<Array<Record<string, string | null> & { family: string }>>`
+    WITH replaced AS (
+      SELECT release_id FROM (
+        SELECT DISTINCT ON (release_id) release_id, action FROM football_grid_content_quarantines
+         WHERE board_id IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY release_id, created_at DESC, id DESC
+      ) latest WHERE action = 'disable'
+    ), used AS (
+      SELECT DISTINCT unnest(b.row_criteria || b.column_criteria) AS id
+        FROM football_grid_boards b
+        JOIN football_grid_judge_versions v ON v.label = ${label}
+        JOIN football_grid_board_certifications bc ON bc.judge_version_id = v.id AND bc.board_id = b.id AND bc.status = 'certified'
+       WHERE b.release_id NOT IN (SELECT release_id FROM replaced)
+          OR b.id IN (SELECT (g.board->>'boardId')::uuid FROM grid_daily_days g WHERE g.day >= current_date)
+    )
+    SELECT DISTINCT c.criterion_key, c.family, ${tx(ROOM_LOCALES.map((locale) => `label_${locale}`))}
+      FROM football_grid_criteria c JOIN used ON used.id = c.id`);
+  const players = await heavyRead(sql, (tx) => tx<Array<{ ka: string | null; ru: string | null; el: string | null; ar: string | null }>>`
+    SELECT p.name_ka AS ka, p.name_ru AS ru, p.name_el AS el, a.name_ar AS ar FROM football_grid_judge_players p
+      JOIN football_grid_judge_versions v ON v.id = p.judge_version_id AND v.label = ${label}
+      LEFT JOIN football_grid_ar_names a ON a.football_player_id = p.football_player_id`);
+  const tally = (kind: string, gaps: string[]) => [...new Set(gaps)].map((locale) => `${gaps.filter((gap) => gap === locale).length} ${kind} in ${locale}`);
+  return [
+    ...tally('rows or columns', labels.flatMap((row) => labelGaps(row.family, Object.fromEntries(ROOM_LOCALES.map((l) => [l, row[`label_${l}`]]))))),
+    ...tally('footballers', players.flatMap(playerNameGaps)),
+  ];
 }
 
 export async function build(sql: postgres.Sql, args: Args): Promise<string> {
@@ -634,12 +704,23 @@ async function seal(sql: postgres.Sql, versionId: string, certification: Record<
 }
 
 /**
- * A new version copied row for row from a sealed one, plus the assertions of facts.jsonl. Only adds: a fact on a
- * footballer or criterion the base does not hold, or a retraction, is refused before anything is written.
+ * A new version copied row for row from a sealed one, plus the assertions of facts.jsonl and, when the files are there,
+ * the footballers of players.jsonl, the names of aliases.jsonl and the missing languages of names.jsonl. Only adds: a
+ * fact or name on a footballer or criterion neither the base nor players.jsonl holds, or a retraction, is refused before
+ * anything is written.
  */
 export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
   const bytes = readFileSync(join(args.facts!, 'facts.jsonl'));
   const facts = parseJsonl<FactRecord>(bytes);
+  const aliasPath = join(args.facts!, 'aliases.jsonl');
+  const aliasBytes = existsSync(aliasPath) ? readFileSync(aliasPath) : null;
+  const aliases = aliasBytes ? parseJsonl<AliasRecord>(aliasBytes) : [];
+  const namePath = join(args.facts!, 'names.jsonl');
+  const nameBytes = existsSync(namePath) ? readFileSync(namePath) : null;
+  const names = nameBytes ? parseJsonl<NameRecord>(nameBytes) : [];
+  const playerPath = join(args.facts!, 'players.jsonl');
+  const playerBytes = existsSync(playerPath) ? readFileSync(playerPath) : null;
+  const newPlayers = playerBytes ? parseJsonl<NewPlayerRecord>(playerBytes) : [];
   const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number }> } }>>`
     SELECT id, status, source FROM football_grid_judge_versions WHERE label = ${args.extend!}
   `;
@@ -662,17 +743,54 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
   const known = new Set((await sql<Array<{ id: string }>>`
     SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${base.id}
   `).map((row) => row.id));
+  const identities = new Map((await sql<Array<{ stub_player_id: string; canonical_player_id: string }>>`
+    SELECT stub_player_id, canonical_player_id FROM football_grid_judge_player_identities WHERE judge_version_id = ${base.id}
+  `).map((row) => [row.stub_player_id, row.canonical_player_id]));
+  const canonical = (id: string): string => identities.get(id) ?? id;
+  for (const player of newPlayers) {
+    const missing = playerNameGaps({ ka: player.name_ka, ru: player.name_ru, el: player.name_el, ar: player.name_ar });
+    if (!player.name_en?.trim() || missing.length > 0) throw new Error(`${player.player_id}: a new footballer needs his name in every language (missing: ${missing.join(', ') || 'en'})`);
+  }
+  // The same person may already have a record under another id: his Transfermarkt or Wikidata number decides.
+  const records = newPlayers.length === 0 ? [] : await sql<Array<{ id: string; tm: string | null; wd: string | null }>>`
+    SELECT id::text, transfermarkt_id AS tm, wikidata_id AS wd FROM football_players
+     WHERE id = ANY(${newPlayers.map((player) => player.player_id)}::uuid[])
+        OR transfermarkt_id = ANY(${newPlayers.flatMap((player) => player.transfermarkt_id ?? [])}::text[])
+        OR wikidata_id = ANY(${newPlayers.flatMap((player) => player.wikidata_id ?? [])}::text[])`;
+  const recordOf = new Map<string, string>();
+  for (const player of newPlayers) {
+    const found = new Set(records.filter((row) => row.id === player.player_id || (row.tm && row.tm === player.transfermarkt_id) || (row.wd && row.wd === player.wikidata_id)).map((row) => canonical(row.id)));
+    if (found.size > 1) throw new Error(`${player.player_id}: his numbers belong to ${found.size} different records`);
+    recordOf.set(player.player_id, [...found][0] ?? player.player_id);
+  }
+  for (const entry of [...newPlayers, ...facts, ...aliases]) entry.player_id = recordOf.get(entry.player_id) ?? entry.player_id;
+  const joining = newPlayers.filter((player, i) => !known.has(player.player_id) && newPlayers.findIndex((other) => other.player_id === player.player_id) === i);
+  for (const player of joining) known.add(player.player_id);
+  const unplaced = joining.filter((player) => !facts.some((fact) => fact.player_id === player.player_id));
+  if (unplaced.length > 0) throw new Error(`${unplaced[0].player_id}: a new footballer without a fact`);
   for (const fact of facts) {
     if (fact.op === 'retract') throw new Error('--extend only adds facts; a retraction needs a full build');
-    if (fact.family === 'trophy_award') throw new Error('--extend does not take trophy facts (they need the appearance rule of a full build)');
-    if (fact.family === 'teammate' || fact.criterion_key.startsWith('teammate:')) throw new Error('--extend does not take teammate facts (a full build removes a footballer from his own teammate set after the identity fold)');
+    if ((fact.family === 'trophy_award' || fact.criterion_key.startsWith('trophy:')) && !trophyFactMeetsAppearanceRule({ ...fact, family: 'trophy_award' }, new Set(args.appearanceOrigins ?? []))) throw new Error(`${factId(fact)}: a trophy fact needs evidence of an appearance in the winning campaign`);
+    const teammateOf = fact.criterion_key.startsWith('teammate:') ? fact.criterion_key.slice('teammate:'.length) : null;
+    if (teammateOf && canonical(teammateOf) === canonical(fact.player_id)) throw new Error(`${fact.player_id} cannot be his own teammate`);
     if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
     if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);
+  }
+  for (const alias of aliases) {
+    if (!known.has(alias.player_id)) throw new Error(`${alias.player_id} is not a footballer of ${args.extend}`);
+    if (!normalizedAliasOf(alias.alias)) throw new Error(`An empty name for ${alias.player_id}`);
+    if (!ALIAS_LOCALES.has(alias.locale)) throw new Error(`${alias.player_id}: ${alias.locale} is not a language of the names`);
+  }
+  for (const name of names) {
+    if (!known.has(name.player_id)) throw new Error(`${name.player_id} is not a footballer of ${args.extend}`);
+    for (const locale of ['ka', 'ru', 'el'] as const) {
+      if (name[locale] !== undefined && playerNameGaps({ [locale]: name[locale] }).includes(locale)) throw new Error(`${name.player_id}: the ${locale} name is not written in its language`);
+    }
   }
 
   const [version] = await sql<Array<{ id: string }>>`
     INSERT INTO football_grid_judge_versions (label, source)
-    VALUES (${args.label!}, ${sql.json({ ...base.source, kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes) } as postgres.JSONValue)})
+    VALUES (${args.label!}, ${sql.json({ ...base.source, kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes), ...(aliasBytes ? { extensionAliases: sha256(aliasBytes) } : {}), ...(nameBytes ? { extensionNames: sha256(nameBytes) } : {}), ...(playerBytes ? { extensionPlayers: sha256(playerBytes) } : {}) } as postgres.JSONValue)})
     RETURNING id
   `;
   const log = (message: string) => console.log(message);
@@ -694,6 +812,26 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
     });
     log(`${table}: ${copied} copied`);
   }
+  for (let i = 0; i < joining.length; i += 500) {
+    const chunk = joining.slice(i, i + 500);
+    await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as postgres.Sql;
+      await tx`INSERT INTO football_players ${tx(chunk.map((player) => ({
+        id: player.player_id, name: player.name_en, transfermarkt_id: player.transfermarkt_id || null, wikidata_id: player.wikidata_id || null,
+        date_of_birth: player.date_of_birth || null, source_payload: tx.json({ source: 'football-grid-judge' }),
+      })) as never)} ON CONFLICT (id) DO NOTHING`;
+      await tx`INSERT INTO football_grid_ar_names ${tx(chunk.map((player) => ({ football_player_id: player.player_id, name_ar: player.name_ar })))} ON CONFLICT DO NOTHING`;
+      await tx`INSERT INTO football_grid_judge_players ${tx(chunk.map((player) => ({
+        judge_version_id: version.id, football_player_id: player.player_id, rank_score: 0, name_en: player.name_en, name_ka: player.name_ka, name_ru: player.name_ru, name_el: player.name_el,
+      })))}`;
+      await tx`INSERT INTO football_grid_judge_namesakes ${tx(chunk.map((player) => ({
+        judge_version_id: version.id, football_player_id: player.player_id, normalized_name: normalizeFootballGridAnswer(player.name_en).slice(0, 200),
+      })))} ON CONFLICT DO NOTHING`;
+    });
+  }
+  if (newPlayers.length > 0) log(`Footballers: ${newPlayers.length} read, ${joining.length} added`);
+  aliases.push(...joining.flatMap((player) => ([['en', player.name_en], ['ka', player.name_ka], ['ru', player.name_ru], ['el', player.name_el], ['ar', player.name_ar]] as const)
+    .map(([locale, alias]) => ({ player_id: player.player_id, alias, locale, type: locale === 'en' ? 'full_name' : locale === 'ka' ? 'georgian' : 'transliteration', origin: 'player' }))));
   let added = 0;
   for (let i = 0; i < facts.length; i += 2000) {
     const chunk = facts.slice(i, i + 2000).map((fact) => ({
@@ -702,6 +840,34 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
     added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
   }
   log(`Facts: ${facts.length} read, ${added} memberships added`);
+  if (names.length > 0) {
+    // Only a name that is empty or not written in its language is replaced; a good one stays.
+    const current = new Map((await sql<Array<{ id: string; ka: string | null; ru: string | null; el: string | null }>>`
+      SELECT football_player_id::text AS id, name_ka AS ka, name_ru AS ru, name_el AS el FROM football_grid_judge_players
+       WHERE judge_version_id = ${version.id} AND football_player_id = ANY(${names.map((name) => name.player_id)}::uuid[])`).map((row) => [row.id, row]));
+    for (const name of names) {
+      const gaps = playerNameGaps(current.get(name.player_id)!);
+      for (const locale of ['ka', 'ru', 'el'] as const) if (!gaps.includes(locale)) delete name[locale];
+    }
+    const { count } = await sql`
+      UPDATE football_grid_judge_players p
+         SET name_ka = COALESCE(u.ka, p.name_ka), name_ru = COALESCE(u.ru, p.name_ru), name_el = COALESCE(u.el, p.name_el)
+        FROM jsonb_to_recordset(${sql.json(names as unknown as postgres.JSONValue)}) AS u(player_id uuid, ka text, ru text, el text)
+       WHERE p.judge_version_id = ${version.id} AND p.football_player_id = u.player_id`;
+    log(`Footballers named in more languages: ${count}`);
+    // A typed name is looked up among the aliases when it fits no square, so it needs to be there too.
+    aliases.push(...names.flatMap((name) => (['ka', 'ru', 'el'] as const).flatMap((locale) => (name[locale]
+      ? [{ player_id: name.player_id, alias: name[locale]!, locale, type: 'transliteration', origin: 'name' }] : []))));
+  }
+  if (aliases.length > 0) {
+    const rows = aliases.map((alias) => ({
+      judge_version_id: version.id, football_player_id: alias.player_id, alias: alias.alias, normalized_alias: normalizedAliasOf(alias.alias),
+      locale: alias.locale, alias_type: alias.type ?? 'mononym', acceptance_policy: 'exact', source_ref: `x:${alias.origin ?? 'extension'}`,
+    }));
+    let names = 0;
+    for (let i = 0; i < rows.length; i += 2000) names += (await sql`INSERT INTO football_grid_judge_aliases ${sql(rows.slice(i, i + 2000))} ON CONFLICT DO NOTHING`).count;
+    log(`Names: ${aliases.length} read, ${names} added`);
+  }
   await seal(sql, version.id, await certifyBoards(sql, version.id, releaseIds, args.reportDir, log));
   log(`Sealed ${args.label}: ready. Activate with --activate ${args.label}`);
   return version.id;
@@ -723,32 +889,41 @@ async function upsertDefinitions(sql: postgres.Sql, definitions: DefinitionSpec[
   return ids;
 }
 
+/** A read of a whole version, with a timeout of its own (the role's default is short). */
+async function heavyRead<T>(sql: postgres.Sql, read: (tx: postgres.Sql) => Promise<T>): Promise<T> {
+  return sql.begin(async (transaction) => {
+    const tx = transaction as unknown as postgres.Sql;
+    await tx`SET LOCAL statement_timeout = '600s'`;
+    return read(tx);
+  }) as Promise<T>;
+}
+
 async function certifyBoards(sql: postgres.Sql, versionId: string, releaseIds: string[], reportDir: string | undefined, log: (message: string) => void): Promise<Record<string, number>> {
   const members = new Map<string, string[]>();
-  for (const row of await sql<Array<{ definition_id: string; football_player_id: string }>>`
+  for (const row of await heavyRead(sql, (tx) => tx<Array<{ definition_id: string; football_player_id: string }>>`
     SELECT definition_id, football_player_id FROM football_grid_criterion_players WHERE judge_version_id = ${versionId}
-  `) {
+  `)) {
     const list = members.get(row.definition_id);
     if (list) list.push(row.football_player_id);
     else members.set(row.definition_id, [row.football_player_id]);
   }
   const players = new Map<string, { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; rank: number }>();
-  for (const row of await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; rank_score: string }>>`
+  for (const row of await heavyRead(sql, (tx) => tx<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; rank_score: string }>>`
     SELECT football_player_id, name_en, name_ka, name_ru, name_el, rank_score FROM football_grid_judge_players WHERE judge_version_id = ${versionId}
-  `) players.set(row.football_player_id, { nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, rank: Number(row.rank_score) });
-  const bindings = new Map((await sql<Array<{ criterion_id: string; definition_id: string | null }>>`
+  `)) players.set(row.football_player_id, { nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, rank: Number(row.rank_score) });
+  const bindings = new Map((await heavyRead(sql, (tx) => tx<Array<{ criterion_id: string; definition_id: string | null }>>`
     SELECT criterion_id, definition_id FROM football_grid_criterion_bindings WHERE judge_version_id = ${versionId}
-  `).map((row) => [row.criterion_id, row.definition_id]));
-  const boards = await sql<Array<{ id: string; theme: string; canonical_checksum: string; row_criteria: string[]; column_criteria: string[] }>>`
+  `)).map((row) => [row.criterion_id, row.definition_id]));
+  const boards = await heavyRead(sql, (tx) => tx<Array<{ id: string; theme: string; canonical_checksum: string; row_criteria: string[]; column_criteria: string[] }>>`
     SELECT b.id, b.theme, b.canonical_checksum, b.row_criteria, b.column_criteria
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id
      WHERE r.id = ANY(${releaseIds}::uuid[]) OR b.id::text IN (SELECT g.board->>'boardId' FROM grid_daily_days g)
-  `;
-  const criteria = new Map((await sql<Array<{ id: string; criterion_key: string; difficulty: 'easy' | 'normal' | 'hard' }>>`
-    SELECT id, criterion_key, difficulty FROM football_grid_criteria WHERE id = ANY(${[...bindings.keys()]}::uuid[])
-  `).map((row) => [row.id, row]));
+  `);
+  const criteria = new Map((await heavyRead(sql, (tx) => tx<Array<{ id: string; criterion_key: string; family: string; difficulty: 'easy' | 'normal' | 'hard' }>>`
+    SELECT id, criterion_key, family, difficulty FROM football_grid_criteria WHERE id = ANY(${[...bindings.keys()]}::uuid[])
+  `)).map((row) => [row.id, row]));
   log(`Certifying ${boards.length} boards`);
-  const counts = { certified: 0, rejected: 0, unbound: 0, choiceOk: 0 };
+  const counts = { certified: 0, rejected: 0, unbound: 0, choiceOk: 0, notDealt: 0 };
   const failures: Array<Array<string | number | null>> = [];
   const cellCache = new Map<string, string[]>();
   const cellOf = (rowDef: string, colDef: string): string[] => {
@@ -763,10 +938,10 @@ async function certifyBoards(sql: postgres.Sql, versionId: string, releaseIds: s
   };
   for (let i = 0; i < boards.length; i += 500) {
     const batch = boards.slice(i, i + 500);
-    const hints = await sql<Array<{ board_id: string; cell_index: number; football_player_id: string; is_sample: boolean; recognizable_rank: number | null }>>`
+    const hints = await heavyRead(sql, (tx) => tx<Array<{ board_id: string; cell_index: number; football_player_id: string; is_sample: boolean; recognizable_rank: number | null }>>`
       SELECT board_id, cell_index, football_player_id, is_sample, recognizable_rank FROM football_grid_judge_board_hints
        WHERE judge_version_id = ${versionId} AND board_id = ANY(${batch.map((board) => board.id)}::uuid[])
-    `;
+    `);
     const hintsByBoard = new Map<string, Array<(typeof hints)[number]>>();
     for (const hint of hints) {
       const list = hintsByBoard.get(hint.board_id);
@@ -792,21 +967,25 @@ async function certifyBoards(sql: postgres.Sql, versionId: string, releaseIds: s
         cells.push(orderCell(cell, hinted, (playerId) => players.get(playerId)?.rank ?? 0));
         recognizable.push(cellHints.filter((hint) => hint.recognizable_rank !== null).map((hint) => hint.football_player_id));
       }
-      const view = (id: string) => ({ id, key: criteria.get(id)!.criterion_key, difficulty: criteria.get(id)!.difficulty });
+      const view = (id: string) => {
+        const criterion = criteria.get(id)!;
+        return { id, key: criterion.criterion_key, family: criterion.family, difficulty: criterion.difficulty, members: members.get(bindings.get(id)!)?.length ?? 0 };
+      };
       const result = certifyBoard({
         boardId: board.id, theme: board.theme, checksum: board.canonical_checksum,
         rows: board.row_criteria.map(view), columns: board.column_criteria.map(view), cells, recognizable, names: players,
       });
       counts[result.status] += 1;
       if (result.status === 'certified' && result.metrics.choiceOk) counts.choiceOk += 1;
+      if (result.status === 'certified' && !result.metrics.dealable) counts.notDealt += 1;
       if (result.status !== 'certified') failures.push([board.id, board.theme, (result.metrics.errors as string[]).join('; ')]);
       rowsToInsert.push({ judge_version_id: versionId, board_id: board.id, status: result.status, metrics: result.metrics as postgres.JSONValue });
     }
     await sql`INSERT INTO football_grid_board_certifications ${sql(rowsToInsert.map((row) => ({ ...row, metrics: sql.json(row.metrics) })) as never)}`;
   }
   report(reportDir, 'certification-failures.tsv', ['board_id', 'theme', 'errors'], failures);
-  log(`Certification: ${counts.certified} certified (${counts.choiceOk} choice-ready), ${counts.rejected} rejected, ${counts.unbound} unbound`);
-  return { boardsCertified: counts.certified, boardsRejected: counts.rejected, boardsUnbound: counts.unbound, boardsChoiceOk: counts.choiceOk };
+  log(`Certification: ${counts.certified} certified (${counts.choiceOk} choice-ready, ${counts.notDealt} not dealt for a pointless square), ${counts.rejected} rejected, ${counts.unbound} unbound`);
+  return { boardsCertified: counts.certified, boardsRejected: counts.rejected, boardsUnbound: counts.unbound, boardsChoiceOk: counts.choiceOk, boardsNotDealt: counts.notDealt };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

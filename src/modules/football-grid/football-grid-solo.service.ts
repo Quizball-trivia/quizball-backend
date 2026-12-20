@@ -285,6 +285,10 @@ export const footballGridSoloService = {
     if (!boardId && input.theme !== 'european') {
       boardId = await footballGridRepo.selectSoloBoardId({ theme: 'european', profile, excludeBoardIds: input.excludeBoardIds });
     }
+    if (!boardId) {
+      boardId = await footballGridRepo.selectSoloBoardId({ theme: 'european', profile: 'gentle', excludeBoardIds: [], allowUnjudged: true });
+      if (boardId) logger.error({ theme: input.theme, boardId }, 'Football Grid: the active answers cover no board; dealt one they never looked at');
+    }
     if (!boardId) throw new NotFoundError('No Football Grid board is available');
     return footballGridRepo.getBoardView(boardId);
   },

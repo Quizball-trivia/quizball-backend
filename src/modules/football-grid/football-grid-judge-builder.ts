@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeFootballGridAnswer } from './football-grid.answer-resolver.js';
 import { validateFootballGridBoard } from './football-grid.content-validator.js';
+import { impliedSquares } from './football-grid-implied-squares.js';
 import { buildFootballGridOptions, type FootballGridBoardPlayer } from './football-grid-options.js';
 import type { FootballGridBoardCandidate } from './football-grid.types.js';
 
@@ -172,12 +173,21 @@ export function normalizedAliasOf(alias: string): string {
   return normalizeFootballGridAnswer(alias);
 }
 
+interface CertifiedCriterion {
+  id: string;
+  key: string;
+  difficulty: 'easy' | 'normal' | 'hard';
+  family: string;
+  /** Footballers the version holds for it. */
+  members: number;
+}
+
 export interface CertificationInput {
   boardId: string;
   theme: string;
   checksum: string;
-  rows: Array<{ id: string; key: string; difficulty: 'easy' | 'normal' | 'hard' }>;
-  columns: Array<{ id: string; key: string; difficulty: 'easy' | 'normal' | 'hard' }>;
+  rows: CertifiedCriterion[];
+  columns: CertifiedCriterion[];
   /** Per cell, best known first. */
   cells: string[][];
   /** Per cell, the footballers the board marks recognizable. */
@@ -235,7 +245,9 @@ export function choiceAvailable(
 
 /**
  * The release validator's bar under the version (answers per cell, two recognizable answers, a nine-player distinct
- * matching) plus whether every empty cell can offer four distinguishable options (pick-from-four games).
+ * matching) plus whether every empty cell can offer four distinguishable options (pick-from-four games), and whether
+ * the board may be dealt at all: one with a pointless square stays judged (pinned matches, daily days already set) but
+ * is never dealt again.
  */
 export function certifyBoard(input: CertificationInput): { status: 'certified' | 'rejected'; metrics: Record<string, unknown> } {
   const candidate: FootballGridBoardCandidate = {
@@ -246,13 +258,17 @@ export function certifyBoard(input: CertificationInput): { status: 'certified' |
     theme: input.theme,
   } as unknown as FootballGridBoardCandidate;
   const result = validateFootballGridBoard(candidate);
+  const cellSizes = input.cells.map((cell) => cell.length);
+  const implied = impliedSquares(input.rows, input.columns, cellSizes);
   const choiceOk = input.cells.every((_cell, cellIndex) => choiceAvailable(input.cells, cellIndex, input.names));
   return {
     status: result.valid ? 'certified' : 'rejected',
     metrics: {
       errors: result.errors.slice(0, 12),
-      cellSizes: input.cells.map((cell) => cell.length),
+      cellSizes,
       choiceOk,
+      implied,
+      dealable: result.valid && implied.length === 0,
     },
   };
 }

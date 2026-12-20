@@ -110,15 +110,23 @@ describe('fact routing', () => {
 });
 
 describe('board certification', () => {
-  const rows = ['club:lumen-a', 'club:lumen-b', 'club:lumen-c'].map((key, i) => ({ id: `r${i}`, key, difficulty: 'easy' as const }));
-  const columns = ['country:va', 'country:vb', 'country:vc'].map((key, i) => ({ id: `k${i}`, key, difficulty: 'easy' as const }));
+  const rows = ['club:lumen-a', 'club:lumen-b', 'club:lumen-c'].map((key, i) => ({ id: `r${i}`, key, family: 'club', members: 40, difficulty: 'easy' as const }));
+  const columns = ['country:va', 'country:vb', 'country:vc'].map((key, i) => ({ id: `k${i}`, key, family: 'country', members: 40, difficulty: 'easy' as const }));
   const checksum = canonicalFootballGridBoardChecksum(rows.map((r) => r.key) as [string, string, string], columns.map((c) => c.key) as [string, string, string]);
   const cells = Array.from({ length: 9 }, (_, cell) => [0, 1, 2].map((i) => `p${cell}-${i}`));
   const names = new Map(cells.flat().map((id) => [id, { nameEn: `Quill ${id}`, nameKa: null, nameRu: null, nameEl: null }]));
 
   it('certifies a playable board, choice included', () => {
     const result = certifyBoard({ boardId: 'b', theme: 'invented', checksum, rows, columns, cells, recognizable: cells.map((cell) => cell.slice(0, 2)), names });
-    expect(result).toMatchObject({ status: 'certified', metrics: { choiceOk: true } });
+    expect(result).toMatchObject({ status: 'certified', metrics: { choiceOk: true, dealable: true, implied: [] } });
+  });
+
+  it('keeps a board with a pointless square judged but never deals it', () => {
+    const title = [{ ...rows[0], key: 'trophy:la-liga-title', family: 'trophy_award' }, rows[1], rows[2]];
+    const league = [{ ...columns[0], key: 'league:la-liga', family: 'league' }, columns[1], columns[2]];
+    const sum = canonicalFootballGridBoardChecksum(title.map((r) => r.key) as [string, string, string], league.map((c) => c.key) as [string, string, string]);
+    const result = certifyBoard({ boardId: 'b', theme: 'invented', checksum: sum, rows: title, columns: league, cells, recognizable: cells.map((cell) => cell.slice(0, 2)), names });
+    expect(result).toMatchObject({ status: 'certified', metrics: { dealable: false, implied: [{ cell: 0, why: 'rule' }] } });
   });
 
   it('rejects a board below the bar under the version (too few recognizable answers)', () => {

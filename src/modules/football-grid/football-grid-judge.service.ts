@@ -321,6 +321,9 @@ export const footballGridJudge = {
 
   assertServable,
 
+  /** Names, typo rules and folded records of a version (the shared cache): for judging a square without a board. */
+  versionNames: versionData,
+
   /**
    * Loads a version's shared data (aliases and the typo-veto names: the slow part of a first answer) into this
    * process's cache. An answer that arrives meanwhile awaits the same load instead of starting another.

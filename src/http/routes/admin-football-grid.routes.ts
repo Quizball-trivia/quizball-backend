@@ -19,10 +19,20 @@ import {
   footballGridAdminProposalCheckQuerySchema,
   footballGridAdminDifficultyQuerySchema,
   footballGridAdminDifficultyApplySchema,
+  footballGridHqBoardParamsSchema,
+  footballGridHqBoardsQuerySchema,
+  footballGridHqTestSchema,
 } from '../../modules/football-grid/index.js';
 
 const router = Router();
 router.use(authMiddleware, requireRole('admin'));
+router.get('/hq/overview', footballGridAdminController.hqOverview);
+router.get('/hq/boards', validate({ query: footballGridHqBoardsQuerySchema }), footballGridAdminController.hqBoards);
+router.get('/hq/boards/:boardId', validate({ params: footballGridHqBoardParamsSchema }), footballGridAdminController.hqBoard);
+router.post('/hq/boards/:boardId/test', validate({ params: footballGridHqBoardParamsSchema, body: footballGridHqTestSchema }), footballGridAdminController.hqTest);
+router.get('/hq/conditions', footballGridAdminController.hqConditions);
+router.get('/hq/refused', footballGridAdminController.hqRefused);
+router.get('/hq/updates', footballGridAdminController.hqUpdates);
 router.get('/matches/:matchId/rewards', validate({ params: footballGridAdminMatchParamsSchema }), footballGridAdminController.inspectRewards);
 router.post('/coin-events/:eventId/release', validate({ params: footballGridAdminCoinParamsSchema, body: footballGridAdminReasonSchema }), footballGridAdminController.releaseHeldCoin);
 router.post('/coin-events/:eventId/reverse', validate({ params: footballGridAdminCoinParamsSchema, body: footballGridAdminReasonSchema }), footballGridAdminController.reverseCoin);

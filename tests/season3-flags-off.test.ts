@@ -217,12 +217,12 @@ describe('every Season 3 flag at its default', () => {
       row('cosmetic', 'zm_ball_pebble', { game: 'zone_match', slot: 'ball', itemId: 'pebble' }, 0),
     ];
 
-    it('GET /api/v1/store/products: only the legacy products, in the legacy shape (origin/main maps each row the same way)', async () => {
+    it('GET /api/v1/store/products: only the legacy products, in the legacy shape, minus ticket packs (tickets are no longer sold, owner 12-20)', async () => {
       vi.spyOn(storeRepo, 'listActiveProducts').mockResolvedValue([...legacyRows, ...season3Rows] as never);
       const res = await request(app).get('/api/v1/store/products');
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
-        items: legacyRows.map((r) => ({ id: r.id, slug: r.slug, type: r.type, name: r.name, description: r.description, priceCents: r.price_cents, currency: r.currency, metadata: r.metadata })),
+        items: legacyRows.filter((r) => r.type !== 'ticket_pack').map((r) => ({ id: r.id, slug: r.slug, type: r.type, name: r.name, description: r.description, priceCents: r.price_cents, currency: r.currency, metadata: r.metadata })),
       });
       expect(db.calls).toEqual([]);
     });

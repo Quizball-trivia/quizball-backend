@@ -363,9 +363,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
         expect(await coins(me.id)).toBe(30);
         const [after] = await db.sql<Array<{ tickets: number }>>`SELECT tickets FROM users WHERE id = ${me.id}`;
         expect(after.tickets).toBe(before.tickets);
-        const [log] = await db.sql<Array<{ coins_delta: number; tickets_delta: number }>>`
-          SELECT coins_delta, tickets_delta FROM store_transaction_logs WHERE purchase_id = ${row.id} AND event_type = 'fulfillment_succeeded'`;
-        expect(log).toMatchObject({ coins_delta: 0, tickets_delta: 0 });
+        const [log] = await db.sql<Array<{ coins_delta: number; tickets_delta: number; refund_required: string | null }>>`
+          SELECT coins_delta, tickets_delta, (CASE WHEN jsonb_typeof(metadata) = 'string' THEN (metadata #>> '{}')::jsonb ELSE metadata END)->>'refundRequired' AS refund_required
+          FROM store_transaction_logs WHERE purchase_id = ${row.id} AND event_type = 'fulfillment_succeeded'`;
+        expect(log).toMatchObject({ coins_delta: 0, tickets_delta: 0, refund_required: 'true' });
         expect(errorSpy).toHaveBeenCalledWith(expect.objectContaining({ purchaseId: row.id }), expect.stringContaining('nothing granted'));
       } finally {
         errorSpy.mockRestore();

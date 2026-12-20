@@ -911,6 +911,7 @@ export const storeService = {
 
         let coinsDelta = 0;
         let inventoryDelta: Record<string, number> = {};
+        let refundRequired = false;
 
         switch (product.type) {
           case 'coin_pack': {
@@ -944,7 +945,8 @@ export const storeService = {
           }
           case 'ticket_pack':
             // Tickets were removed and no cash ticket pack is active. A paid one is completed with nothing granted
-            // (a retried webhook can't help) and must be refunded by hand.
+            // (a retried webhook can't help); its log row carries refundRequired so it can be found and refunded.
+            refundRequired = true;
             logger.error(
               { purchaseId: completedPurchase.id, userId: completedPurchase.user_id, productSlug: product.slug, stripeCheckoutId },
               'Ticket pack paid after tickets were removed: nothing granted, refund it by hand'
@@ -973,6 +975,7 @@ export const storeService = {
           metadata: {
             productSlug: product.slug,
             productType: product.type,
+            ...(refundRequired ? { refundRequired: true, refundReason: 'tickets_removed' } : {}),
           } as unknown as Json,
         });
       });

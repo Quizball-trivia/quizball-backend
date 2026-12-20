@@ -3385,7 +3385,17 @@ export const footballGridRepo = {
     const [pin] = await sql<Array<{ board_id: string; judge_version_id: string | null }>>`
       SELECT board_id, judge_version_id FROM football_grid_matches WHERE match_id = ${matchId}`;
     const judged = pin?.judge_version_id ? await footballGridJudge.getBoardAnswers(pin.board_id, pin.judge_version_id) : null;
-    if (judged) return selectDiverseFootballGridSamples(judgedSampleCandidates({ boardPlayers: judged }));
+    if (judged) {
+      const samples = selectDiverseFootballGridSamples(judgedSampleCandidates({ boardPlayers: judged }));
+      // A portrait may be stored only with a board's own answer rows: the shown footballers keep it.
+      const ids = [...new Set(samples.flatMap((cell) => cell.players.filter((player) => !player.imageUrl).map((player) => player.playerId)))];
+      if (ids.length === 0) return samples;
+      const assets = new Map((await sql<Array<{ id: string; key: string }>>`
+        SELECT DISTINCT ON (football_player_id) football_player_id::text AS id, image_asset_key AS key FROM football_grid_board_answers
+         WHERE football_player_id = ANY(${ids}::uuid[]) AND image_asset_key IS NOT NULL AND image_asset_key <> 'players/unknown.webp'
+         ORDER BY football_player_id, image_asset_key`).map((row) => [row.id, row.key]));
+      return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));
+    }
     const rows = await sql<Array<{
       cell_index: number;
       football_player_id: string;

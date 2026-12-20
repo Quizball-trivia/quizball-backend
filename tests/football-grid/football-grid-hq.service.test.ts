@@ -78,9 +78,10 @@ describe('Tic Tac Toe in HQ', () => {
 
   it('daily boards are ready up to the first day players cannot get, a reserved or missing one, counted from the daily game\'s today', async () => {
     repo.answerCounts.mockResolvedValue([]);
+    const served = { boardId: '00000000-0000-4000-8000-000000000001' };
     repo.days.mockResolvedValue([
-      { day: '2030-01-01', boardId: 'b1', reserved: false }, { day: '2030-01-02', boardId: 'b1', reserved: false },
-      { day: '2030-01-03', boardId: null, reserved: true }, { day: '2030-01-04', boardId: 'b1', reserved: false },
+      { day: '2030-01-01', boardId: 'b1', reserved: false, board: served }, { day: '2030-01-02', boardId: 'b1', reserved: false, board: served },
+      { day: '2030-01-03', boardId: null, reserved: true, board: { reserved: true } }, { day: '2030-01-04', boardId: 'b1', reserved: false, board: served },
     ]);
     // 02:00 UTC on Jan 1 is still Dec 31 for the daily game (Buenos Aires); 05:00 UTC is Jan 1.
     await footballGridHqService.overview(new Date('2030-01-01T02:00:00Z'));
@@ -90,8 +91,11 @@ describe('Tic Tac Toe in HQ', () => {
     expect(repo.boards).toHaveBeenCalledWith('v1', '2030-01-01');
     expect(overview.readyUntil).toBe('2030-01-02');
     expect(overview.days[2]).toMatchObject({ day: '2030-01-03', reserved: true, state: null });
-    repo.days.mockResolvedValue([{ day: '2030-01-02', boardId: 'b1', reserved: false }]);
+    repo.days.mockResolvedValue([{ day: '2030-01-02', boardId: 'b1', reserved: false, board: served }]);
     expect((await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'))).readyUntil).toBeNull();
+    // A day the daily game cannot read (no board id) is not served either.
+    repo.days.mockResolvedValue([{ day: '2030-01-01', boardId: 'b1', reserved: false, board: served }, { day: '2030-01-02', boardId: null, reserved: false, board: {} }]);
+    expect((await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'))).readyUntil).toBe('2030-01-01');
   });
 
   it('says why a blocked board is blocked', async () => {

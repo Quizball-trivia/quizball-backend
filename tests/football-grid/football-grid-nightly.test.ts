@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason, touchedPlayers } from '../../scripts/football-grid-nightly.js';
+import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
@@ -48,12 +48,10 @@ describe('the nightly update of the answers', () => {
     expect(readNightInputs(dir)).toMatchObject({ summary: { waiting: 3 }, counts: { facts: 1, players: 0 }, typed: [{ text: 'Novo' }, { text: 'Quill' }] });
     put('summary.json', JSON.stringify({ sources: {} }));
     expect(() => readNightInputs(dir)).toThrow(/waiting/);
-    put('aliases.jsonl', JSON.stringify({ player_id: 'p2', alias: 'Novo' }));
-    expect(touchedPlayers(dir).sort()).toEqual(['p1', 'p2']);
   });
 
   it('stops on a lost name, a missing language or too much at once, and on nothing else', () => {
-    const fine = { typed: 10, inGame: 8, before: 8, after: 9, lost: 0 };
+    const fine = { typed: 10, inGame: 8, before: 8, after: 9, lost: 0, skipped: 0 };
     expect(stopReason({ facts: 40, players: 2 }, fine, [])).toBeNull();
     expect(stopReason({ facts: 40, players: 2 }, { ...fine, lost: 1 }, [])).toMatch(/no longer be accepted: 1/);
     expect(stopReason({ facts: 40, players: 2 }, fine, ['3 footballers in el'])).toMatch(/3 footballers in el/);

@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
-import { footballGridSquareJudge, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { footballGridSquareJudge, type SquareJudgeGuard, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
 import { activate, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
@@ -193,19 +193,38 @@ export function readNightInputs(dir: string): { summary: { waiting: number; sour
   };
 }
 
-/** Every footballer the files touch: the stricter judge of a new version puts them on the board around each square. */
-export function touchedPlayers(dir: string): string[] {
-  const ids = (file: string) => readJsonl<{ player_id?: unknown }>(join(dir, file)).flatMap((row) => (typeof row.player_id === 'string' ? [row.player_id] : []));
-  return [...new Set(['facts.jsonl', 'players.jsonl', 'aliases.jsonl', 'names.jsonl'].flatMap(ids))];
+/** What the new version changed against its base, read from the two versions themselves (ids as the version holds them). */
+export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: string): Promise<SquareJudgeGuard> {
+  return sql.begin(async (transaction) => {
+    const tx = transaction as unknown as postgres.Sql;
+    await tx`SET LOCAL statement_timeout = '300s'`;
+    const changed = await tx<Array<{ id: string }>>`
+      SELECT n.football_player_id::text AS id FROM football_grid_criterion_players n WHERE n.judge_version_id = ${nextId}
+         AND NOT EXISTS (SELECT 1 FROM football_grid_criterion_players b WHERE b.judge_version_id = ${baseId} AND b.definition_id = n.definition_id AND b.football_player_id = n.football_player_id)
+      UNION
+      SELECT n.football_player_id::text FROM football_grid_judge_aliases n WHERE n.judge_version_id = ${nextId}
+         AND NOT EXISTS (SELECT 1 FROM football_grid_judge_aliases b WHERE b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id
+                           AND b.normalized_alias = n.normalized_alias AND b.locale = n.locale AND b.acceptance_policy = n.acceptance_policy)
+      UNION
+      SELECT n.football_player_id::text FROM football_grid_judge_players n WHERE n.judge_version_id = ${nextId}
+         AND NOT EXISTS (SELECT 1 FROM football_grid_judge_players b WHERE b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id)`;
+    const renamed = await tx<Array<{ id: string }>>`
+      SELECT n.football_player_id::text AS id FROM football_grid_judge_players n
+        JOIN football_grid_judge_players b ON b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id
+       WHERE n.judge_version_id = ${nextId} AND (n.name_en, n.name_ka, n.name_ru, n.name_el) IS DISTINCT FROM (b.name_en, b.name_ka, b.name_ru, b.name_el)`;
+    return { changed: changed.map((row) => row.id), renamed: renamed.map((row) => row.id) };
+  }) as unknown as Promise<SquareJudgeGuard>;
 }
 
 /**
  * A night run before this one that stopped half way (killed, timed out) leaves its version behind: a build is discarded,
  * a sealed one that was never switched on is revoked. One that was in use once stays, as games may still be pinned to it.
  */
-export async function clearLeftovers(sql: postgres.Sql): Promise<void> {
+export async function clearLeftovers(sql: postgres.Sql, olderThanHours = 6): Promise<void> {
+  // Old enough that no run still works on it (the timer allows one run at a time, at most 3 hours).
   const left = await sql<Array<{ label: string; status: string }>>`
-    SELECT label, status FROM football_grid_judge_versions WHERE label LIKE 'nightly-%' AND activated_at IS NULL AND status IN ('building', 'ready')`;
+    SELECT label, status FROM football_grid_judge_versions
+     WHERE label LIKE 'nightly-%' AND activated_at IS NULL AND status IN ('building', 'ready') AND created_at < now() - make_interval(hours => ${olderThanHours})`;
   for (const version of left) {
     if (version.status === 'building') await discard(sql, version.label);
     else await revoke(sql, version.label);
@@ -215,6 +234,8 @@ export async function clearLeftovers(sql: postgres.Sql): Promise<void> {
 
 async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> {
   const night = args.night!;
+  // First, whatever this night's files hold: a bad file must not keep an earlier leftover alive.
+  if (!args.dryRun) await clearLeftovers(sql);
   const { summary, counts, typed } = readNightInputs(dir);
   const manifest = JSON.parse(readFileSync(args.manifest!, 'utf8')) as NightManifest;
   const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id, label FROM football_grid_judge_versions WHERE status = 'active'`;
@@ -225,7 +246,6 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     console.log(JSON.stringify({ night, ...common, ...row }));
     if (!args.dryRun) await record(sql, night, { ...common, ...row });
   };
-  if (!args.dryRun) await clearLeftovers(sql);
   const before = await footballGridSquareJudge(active.id);
   const now = measureNight(typed, before, before);
   // The fill worked from the export: answers switched since then would be judged against the wrong base.
@@ -260,7 +280,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   };
   // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, touchedPlayers(dir)));
+    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, await versionChanges(sql, active.id, versionId)));
     const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
     if (stopped) return refuse(stopped);
     const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
@@ -271,7 +291,9 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     await activate(sql, label, active.label, (tx) => record(tx, night, row));
     console.log(JSON.stringify({ night, ...row }));
   } catch (error) {
-    return refuse(`Not switched on: ${error instanceof Error ? error.message : String(error)}`);
+    // Not a check that said no but something that broke: the version goes, and the night fails (the shell records it).
+    await revoke(sql, label).catch((revokeError: unknown) => console.error(`Could not revoke ${label}: ${revokeError instanceof Error ? revokeError.message : String(revokeError)}`));
+    throw error;
   }
 }
 
@@ -283,7 +305,10 @@ async function main(): Promise<void> {
   console.log(`Target: ${target.label}`);
   try {
     if (args.export) await exportContent(sql, args.export, args.candidates);
-    else if (args.failed) await record(sql, args.night!, { status: 'failed', note: args.failed.slice(0, 500) });
+    else if (args.failed) {
+      await record(sql, args.night!, { status: 'failed', note: args.failed.slice(0, 500) });
+      await clearLeftovers(sql);
+    }
     else await apply(sql, args.apply!, args);
   } finally {
     await sql.end({ timeout: 5 });

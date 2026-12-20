@@ -175,10 +175,13 @@ export async function discard(sql: postgres.Sql, label: string): Promise<void> {
   console.log(`Discarded the unsealed build ${label}.`);
 }
 
-/** A sealed version that must never be played (a stopped nightly update): revoked for good, so the typeahead drops its footballers. */
+/**
+ * A sealed version that must never be played (a stopped nightly update): revoked for good, so the typeahead drops its
+ * footballers. Never one that was in use once: games may still be pinned to it. Checked in the same statement.
+ */
 export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
-  const rows = await sql`UPDATE football_grid_judge_versions SET status = 'revoked', revoked_at = now() WHERE label = ${label} AND status = 'ready' RETURNING id`;
-  if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version; nothing revoked`);
+  const rows = await sql`UPDATE football_grid_judge_versions SET status = 'revoked', revoked_at = now() WHERE label = ${label} AND status = 'ready' AND activated_at IS NULL RETURNING id`;
+  if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version that was never in use; nothing revoked`);
 }
 
 /**

@@ -121,9 +121,9 @@ export const footballGridHqRepo = {
   },
 
   /** `reserved`: the seed script holds the day but has not published it, so players do not get it. */
-  async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean }>> {
-    return sql<Array<{ day: string; boardId: string | null; reserved: boolean }>>`
-      SELECT day::text AS day, board->>'boardId' AS "boardId", board ? 'reserved' AS reserved FROM grid_daily_days WHERE day >= ${today}::date ORDER BY day`;
+  async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown }>> {
+    return sql<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown }>>`
+      SELECT day::text AS day, board->>'boardId' AS "boardId", board ? 'reserved' AS reserved, board FROM grid_daily_days WHERE day >= ${today}::date ORDER BY day`;
   },
 
   /**

@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { indexDay, isReservedDay } from '../grid-daily/grid-daily.content.js';
 import { releaseDay } from '../grid-daily/grid-daily.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
@@ -110,9 +111,12 @@ function usedConditions(data: Loaded): HqCondition[] {
   return [...seen.values()].sort((a, b) => b.boards - a.boards);
 }
 
-/** The last day of the unbroken run of days players get, from today: a reserved or missing day ends it. */
-export function readyUntil(today: string, days: Array<{ day: string; reserved: boolean }>): string | null {
-  const playable = new Set(days.filter((day) => !day.reserved).map((day) => day.day));
+/** Whether the daily game serves a stored day: not reserved, and a board it can read (its own check). */
+const playableDay = (day: { day: string; board: unknown }) => !isReservedDay({ board: day.board }) && indexDay({ day: day.day, number: 1, contentVersion: 1, board: day.board }) !== null;
+
+/** The last day of the unbroken run of days players get, from today: a reserved, unreadable or missing day ends it. */
+export function readyUntil(today: string, days: Array<{ day: string; board: unknown }>): string | null {
+  const playable = new Set(days.filter(playableDay).map((day) => day.day));
   let last: string | null = null;
   for (let at = Date.parse(`${today}T00:00:00Z`); ; at += 86_400_000) {
     const day = new Date(at).toISOString().slice(0, 10);
@@ -121,8 +125,13 @@ export function readyUntil(today: string, days: Array<{ day: string; reserved: b
   }
 }
 
-/** Cached per day of the daily game, so its boards roll over when the game's day does. */
-const content = (today = releaseDay()) => contentCache.get(`content:${today}`, () => load(today));
+/** One copy, read again when the daily game's day changes, so its boards roll over with it. */
+const content = async (today = releaseDay()): Promise<Loaded> => {
+  const data = await contentCache.get('content', () => load(today));
+  if (data.today === today) return data;
+  contentCache.clear();
+  return contentCache.get('content', () => load(today));
+};
 const POINTLESS_LISTED: HqBoardState[] = ['live', 'pointless', 'daily'];
 /** A pointless square is listed whether or not the active answers already stop the board. */
 const hasPointless = (board: HqBoard) => board.pointless.length > 0 && POINTLESS_LISTED.includes(board.state);

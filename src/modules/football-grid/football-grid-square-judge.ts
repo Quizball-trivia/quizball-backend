@@ -6,12 +6,19 @@ import { resolveFootballGridAnswer, type FootballGridPlayerNameRecord } from './
 export interface TypedName { row: string; column: string; text: string; n: number; kind: 'accepted' | 'refused' }
 
 /**
- * Judges typed names under one version by the two conditions of their square, with the game's own resolver. Null when
- * the version does not know a condition. The typed names do not say which board they were on, so the board around a
- * square is unknown: `around` puts these footballers on it, every one, in every square. A name that comes near one of
- * them is then not accepted, as it would not be on a board where he plays (stricter than the game, never looser).
+ * What a new version changed, footballer by footballer, against the one it was built on: `changed` gained a fact, a
+ * spelling or joined; `renamed` had a name replaced (which can take away a spelling his typed names relied on).
  */
-export async function footballGridSquareJudge(versionId: string, around: string[] = []): Promise<(typed: Pick<TypedName, 'row' | 'column' | 'text'>) => boolean | null> {
+export interface SquareJudgeGuard { changed: string[]; renamed: string[] }
+
+/**
+ * Judges typed names under one version by the two conditions of their square, with the game's own resolver. Null when
+ * the version does not know a condition. The typed names do not say which board they were on, nor which footballers
+ * were played already, so with `guard` a name is not accepted (counted as lost) when a footballer the night changed,
+ * other than the one it names, has that name or one near it, or when the footballer it names was renamed and the name
+ * is a typo of his names: what a board or a used footballer could turn against it. Stricter than the game.
+ */
+export async function footballGridSquareJudge(versionId: string, guard?: SquareJudgeGuard): Promise<(typed: Pick<TypedName, 'row' | 'column' | 'text'>) => boolean | null> {
   const read = <T extends object>(query: string) => sql.begin(async (tx) => {
     await tx.unsafe(`SET LOCAL statement_timeout = '300s'`);
     return tx.unsafe<T[]>(query, [versionId]);
@@ -29,7 +36,22 @@ export async function footballGridSquareJudge(versionId: string, around: string[
     `SELECT stub_player_id AS stub, canonical_player_id AS canonical FROM football_grid_judge_player_identities WHERE judge_version_id = $1`)).map((row) => [row.stub, row.canonical]));
   const definitionOf = new Map(keys.map((row) => [row.key, row.definition]));
   const nameOf = new Map(players.map((player) => [player.playerId, player]));
-  const aroundIds = [...new Set(around.map((id) => identities.get(id) ?? id))].filter((id) => nameOf.has(id));
+  const canonical = (ids: string[]) => new Set(ids.map((id) => identities.get(id) ?? id).filter((id) => nameOf.has(id)));
+  const changed = canonical(guard?.changed ?? []);
+  const renamed = canonical(guard?.renamed ?? []);
+  const aroundIds = [...changed];
+  // Whether the text names or comes near any of the changed footballers except one, read by the same resolver. A name
+  // read without typos wins in the game before any near one is read, so for it only the same name counts.
+  const nearChanged = (text: string, except: string, exactOnly: boolean): boolean => {
+    const others = aroundIds.filter((id) => id !== except);
+    if (others.length === 0) return false;
+    const names = others.flatMap((id) => nameOf.get(id) ?? []);
+    const hit = resolveFootballGridAnswer({
+      submittedText: text, aliases: others.flatMap((id) => data.aliasesByPlayer.get(id) ?? []), validPlayerIds: others, boardPlayerIds: others,
+      usedPlayerIds: [], validPlayerNames: names, boardPlayerNames: names, universe: data.universe, exactOnly,
+    });
+    return hit.outcome !== 'wrong';
+  };
   const membersOf = new Map<string, Set<string>>();
   for (const { definition, player } of members) {
     const set = membersOf.get(definition);
@@ -55,9 +77,16 @@ export async function footballGridSquareJudge(versionId: string, around: string[
         aliases: board.flatMap((id) => data.aliasesByPlayer.get(id) ?? []),
       };
     }
-    return resolveFootballGridAnswer({
-      submittedText: text, aliases: square.aliases, validPlayerIds: square.ids, boardPlayerIds: square.board, usedPlayerIds: [],
-      validPlayerNames: square.names, boardPlayerNames: square.boardNames, universe: data.universe,
-    }).outcome === 'correct';
+    const read = (exactOnly: boolean) => resolveFootballGridAnswer({
+      submittedText: text, aliases: square!.aliases, validPlayerIds: square!.ids, boardPlayerIds: square!.board, usedPlayerIds: [],
+      validPlayerNames: square!.names, boardPlayerNames: square!.boardNames, universe: data.universe, exactOnly,
+    });
+    const result = read(false);
+    if (result.outcome !== 'correct') return false;
+    if (!guard) return true;
+    const plain = read(true);
+    const typo = !(plain.outcome === 'correct' && plain.playerId === result.playerId);
+    if (renamed.has(result.playerId!) && typo) return false;
+    return !nearChanged(text, result.playerId!, !typo);
   };
 }

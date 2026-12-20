@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Tests the zero-interaction no-contest finalizer: a ghost ranked match where
 // no human ever genuinely submitted an answer must be abandoned (no winner, no
-// RP change) with every human's ranked ticket refunded.
+// RP change). Ranked tickets are gone, so it must never touch wallets.
 
 const acquireLockMock = vi.fn();
 const releaseLockMock = vi.fn();
@@ -16,7 +16,7 @@ const listMatchPlayersMock = vi.fn();
 const updatePlayerAvgTimeMock = vi.fn();
 const listAnswersForMatchMock = vi.fn();
 const getByIdsMock = vi.fn();
-const refundRankedTicketsMock = vi.fn();
+const storeCallsMock = vi.fn();
 const deleteMatchCacheMock = vi.fn();
 const getMatchCacheOrRebuildMock = vi.fn();
 const setMatchCacheMock = vi.fn();
@@ -69,7 +69,11 @@ vi.mock('../../src/modules/users/users.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: { refundRankedTickets: (...a: unknown[]) => refundRankedTicketsMock(...a) },
+  storeService: new Proxy({}, {
+    get: (_target, prop) => (typeof prop === 'string' && prop !== 'then'
+      ? (...args: unknown[]) => storeCallsMock(prop, ...args)
+      : undefined),
+  }),
 }));
 
 vi.mock('../../src/realtime/match-cache.js', () => ({
@@ -152,7 +156,6 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
       [HUMAN_A, { id: HUMAN_A, is_ai: false }],
       [HUMAN_B, { id: HUMAN_B, is_ai: false }],
     ]));
-    refundRankedTicketsMock.mockResolvedValue({ wallets: {} });
     getRedisClientMock.mockReturnValue(null);
     buildFinalResultsPayloadMock.mockResolvedValue({
       matchId: MATCH_ID,
@@ -164,7 +167,7 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
     emitFinalResultsToMatchParticipantsMock.mockResolvedValue(undefined);
   });
 
-  it('abandons the match and refunds both humans, never completing it (no winner/RP)', async () => {
+  it('abandons the match without touching wallets, never completing it (no winner/RP)', async () => {
     const { finalizeRankedMatchAsNoContest } = await import(
       '../../src/realtime/services/ranked-no-contest.service.js'
     );
@@ -174,15 +177,14 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
     expect(result.completed).toBe(true);
     expect(abandonMatchMock).toHaveBeenCalledWith(MATCH_ID);
     expect(completeMatchMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).toHaveBeenCalledTimes(1);
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B], { matchId: MATCH_ID });
+    expect(storeCallsMock).not.toHaveBeenCalled();
     expect(setMatchStatePayloadMock).toHaveBeenCalledWith(
       MATCH_ID,
       expect.objectContaining({ cancelledNoContest: true })
     );
   });
 
-  it('only refunds the human when the opponent is an AI', async () => {
+  it('voids a match against an AI the same way, without touching wallets', async () => {
     listMatchPlayersMock.mockResolvedValue([{ user_id: HUMAN_A }, { user_id: 'ai-bot' }]);
     getByIdsMock.mockResolvedValue(new Map([
       [HUMAN_A, { id: HUMAN_A, is_ai: false }],
@@ -195,7 +197,9 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
 
     await finalizeRankedMatchAsNoContest({ matchId: MATCH_ID, roundsPlayed: 12 });
 
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A], { matchId: MATCH_ID });
+    expect(abandonMatchMock).toHaveBeenCalledWith(MATCH_ID);
+    expect(completeMatchMock).not.toHaveBeenCalled();
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('does not commit cancellation if its durable delivery timer cannot be written', async () => {
@@ -205,7 +209,6 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
       .rejects.toThrow('Redis transaction failed');
     expect(setMatchStatePayloadMock).not.toHaveBeenCalled();
     expect(abandonMatchMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).not.toHaveBeenCalled();
     expect(releaseLockMock).toHaveBeenCalled();
   });
 
@@ -220,7 +223,6 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
 
     expect(result.completed).toBe(false);
     expect(abandonMatchMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).not.toHaveBeenCalled();
   });
 
   it('reports not completed when the completion lock is already held', async () => {
@@ -272,7 +274,7 @@ describe('finalizeRankedMatchAsNoContest — zero human interaction', () => {
     expect(acquireLockMock).toHaveBeenCalledTimes(1);
     expect(abandonMatchMock).toHaveBeenCalledWith(MATCH_ID);
     expect(completeMatchMock).not.toHaveBeenCalled();
-    expect(refundRankedTicketsMock).toHaveBeenCalledWith([HUMAN_A, HUMAN_B], { matchId: MATCH_ID });
+    expect(storeCallsMock).not.toHaveBeenCalled();
     expect(clearAiMapsMock).toHaveBeenCalledWith(MATCH_ID);
     expect(clearHalftimeTimerMock).toHaveBeenCalledWith(MATCH_ID);
     expect(buildFinalResultsPayloadMock).toHaveBeenCalledWith(MATCH_ID, result.resultVersion);

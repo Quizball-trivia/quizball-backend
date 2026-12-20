@@ -98,7 +98,7 @@ describe('Store Routes', () => {
   it('POST /admin/adjustments applies adjustment', async () => {
     (storeService.applyManualAdjustment as Mock).mockResolvedValue({
       applied: true,
-      wallet: { coins: 100, tickets: 3 },
+      wallet: { coins: 100 },
       inventoryApplied: [],
     });
 
@@ -116,29 +116,72 @@ describe('Store Routes', () => {
 
   it('POST /dev/grant-self grants wallet funds in local dev', async () => {
     (storeService.applyDevSelfGrant as Mock).mockResolvedValue({
-      wallet: {
-        coins: 1000,
-        tickets: 3,
-        ticketPurchaseCooldown: {
-          canBuy: true,
-          nextAvailableAt: null,
-          remainingSeconds: 0,
-        },
-      },
+      wallet: { coins: 1000 },
     });
 
     const response = await request(app)
       .post('/api/v1/store/dev/grant-self')
+      .send({ coinsDelta: 1000 });
+
+    expect(response.status).toBe(200);
+    expect(response.body.wallet).toMatchObject({ coins: 1000 });
+    expect(storeService.applyDevSelfGrant).toHaveBeenCalledWith('test-user-id', { coinsDelta: 1000 });
+  });
+
+  it('POST /admin/adjustments still accepts the ticketsDelta: 0 an older CMS sends', async () => {
+    (storeService.applyManualAdjustment as Mock).mockResolvedValue({
+      applied: true,
+      wallet: { coins: 150 },
+      inventoryApplied: [],
+    });
+
+    const response = await request(app)
+      .post('/api/v1/store/admin/adjustments')
       .send({
-        coinsDelta: 1000,
-        ticketsDelta: 3,
+        userId: '11111111-1111-1111-1111-111111111111',
+        coinsDelta: 50,
+        ticketsDelta: 0,
+        reason: 'manual correction',
       });
 
     expect(response.status).toBe(200);
-    expect(response.body.wallet).toMatchObject({ coins: 1000, tickets: 3 });
-    expect(storeService.applyDevSelfGrant).toHaveBeenCalledWith('test-user-id', {
-      coinsDelta: 1000,
-      ticketsDelta: 3,
-    });
+  });
+
+  it('POST /admin/adjustments rejects a non-zero ticketsDelta instead of applying only the coins', async () => {
+    const response = await request(app)
+      .post('/api/v1/store/admin/adjustments')
+      .send({
+        userId: '11111111-1111-1111-1111-111111111111',
+        coinsDelta: 50,
+        ticketsDelta: 2,
+        reason: 'manual correction',
+      });
+
+    expect(response.status).toBe(422);
+    expect(storeService.applyManualAdjustment).not.toHaveBeenCalled();
+  });
+
+  it('POST /dev/grant-self accepts ticketsDelta: 0 and rejects a non-zero ticketsDelta', async () => {
+    (storeService.applyDevSelfGrant as Mock).mockResolvedValue({ wallet: { coins: 10 } });
+
+    const zero = await request(app)
+      .post('/api/v1/store/dev/grant-self')
+      .send({ coinsDelta: 10, ticketsDelta: 0 });
+    expect(zero.status).toBe(200);
+
+    const nonZero = await request(app)
+      .post('/api/v1/store/dev/grant-self')
+      .send({ coinsDelta: 10, ticketsDelta: 5 });
+    expect(nonZero.status).toBe(422);
+    expect(nonZero.body.code).toBe('VALIDATION_ERROR');
+    expect(storeService.applyDevSelfGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('POST /admin/reset-ticket-window is gone', async () => {
+    const response = await request(app)
+      .post('/api/v1/store/admin/reset-ticket-window')
+      .send({ userId: '11111111-1111-1111-1111-111111111111', reason: 'manual correction' });
+
+    expect(response.status).toBe(404);
   });
 });

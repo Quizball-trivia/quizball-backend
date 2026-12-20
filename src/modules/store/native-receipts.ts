@@ -6,8 +6,6 @@ import { BadRequestError, ExternalServiceError } from '../../core/errors.js';
 
 export const platformSchema = z.enum(['ios', 'android']);
 export type Platform = z.infer<typeof platformSchema>;
-export const premiumSlugs = ['premium_month', 'premium_year'] as const;
-export const subscription = (slug: string) => premiumSlugs.some((key) => key === slug);
 export const sandbox = config.NODE_ENV !== 'prod';
 export const bundle = 'io.quizball.app';
 export const androidPackage = 'io.quizball.mobile';
@@ -33,10 +31,11 @@ export function products(platform: Platform) {
   const ids = new Set<string>();
   return Object.entries(catalog).flatMap(([slug, skus]) => {
     const sku = skus[platform];
-    if (!sku) return [];
+    // Premium was removed; its SKUs may still sit in an old NATIVE_IAP_PRODUCTS value.
+    if (!sku || slug.startsWith('premium_')) return [];
     if (ids.has(sku)) throw new Error('Duplicate native product');
     ids.add(sku);
-    return [{ slug, sku, subscription: subscription(slug) }];
+    return [{ slug, sku }];
   });
 }
 
@@ -47,10 +46,7 @@ export const accountId = (owner: string) =>
 export type VerifiedReceipt = {
   reference: string;
   intent: string;
-  until?: Date;
-  renewing?: boolean;
   revoked?: boolean;
-  billingHold?: boolean;
 };
 function check(condition: unknown): asserts condition {
   if (!condition) throw new BadRequestError('Invalid store purchase');
@@ -71,7 +67,6 @@ const appleTx = z.object({
 export function appleReceipt(
   tx: z.infer<typeof appleTx>,
   sku: string,
-  sub: boolean,
   test: boolean,
   refresh = false,
 ): VerifiedReceipt {
@@ -80,13 +75,12 @@ export function appleReceipt(
       tx.bundleId === bundle &&
       tx.productId === sku &&
       (refresh || tx.revocationDate === undefined) &&
-      sub === !!tx.expiresDate,
+      !tx.expiresDate,
   );
   return {
-    reference: sub ? tx.originalTransactionId : tx.transactionId,
+    reference: tx.transactionId,
     intent: tx.appAccountToken.toLowerCase(),
     revoked: tx.revocationDate !== undefined,
-    until: tx.expiresDate ? new Date(tx.expiresDate) : undefined,
   };
 }
 
@@ -99,53 +93,11 @@ export function googleReceipt(
   data: unknown,
   owner: string,
   sku: string,
-  sub: boolean,
   test: boolean,
   token: string,
   refresh = false,
 ): VerifiedReceipt {
   const reference = playReference(token);
-  if (sub) {
-    const value = z
-      .object({
-        lineItems: z
-          .array(
-            z.object({
-              productId: text,
-              expiryTime: text,
-              autoRenewingPlan: z.object({ autoRenewEnabled: z.boolean().optional() }).optional(),
-            }),
-          )
-          .length(1),
-        externalAccountIdentifiers: googleAccount,
-        subscriptionState: text,
-        testPurchase: z.object({}).optional(),
-      })
-      .parse(data);
-    const item = value.lineItems[0];
-    check(
-      !!value.testPurchase === test &&
-        item.productId === sku &&
-        value.externalAccountIdentifiers.obfuscatedExternalAccountId === accountId(owner),
-    );
-    const active = [
-      'SUBSCRIPTION_STATE_ACTIVE',
-      'SUBSCRIPTION_STATE_CANCELED',
-      'SUBSCRIPTION_STATE_IN_GRACE_PERIOD',
-    ].includes(value.subscriptionState);
-    check(Number.isFinite(Date.parse(item.expiryTime)));
-    return {
-      reference,
-      intent: value.externalAccountIdentifiers.obfuscatedExternalProfileId,
-      until: active ? new Date(item.expiryTime) : new Date(0),
-      renewing: !!item.autoRenewingPlan?.autoRenewEnabled,
-      billingHold: [
-        'SUBSCRIPTION_STATE_ON_HOLD',
-        'SUBSCRIPTION_STATE_PAUSED',
-        'SUBSCRIPTION_STATE_PENDING',
-      ].includes(value.subscriptionState),
-    };
-  }
   const value = googleAccount
     .extend({
       productLineItem: z
@@ -187,7 +139,7 @@ async function read(url: string, init: RequestInit) {
 
 // The only Apple input from the device is a transaction number. Decode only
 // responses fetched directly from Apple's authenticated server API over TLS.
-async function apple(id: string, sku: string, sub: boolean, refresh = false) {
+async function apple(id: string, sku: string, refresh = false) {
   check(/^\d{1,40}$/.test(id));
   const key = await importPKCS8(config.APP_STORE_PRIVATE_KEY!.replace(/\\n/g, '\n'), 'ES256');
   const jwt = await new SignJWT({ bid: bundle })
@@ -204,55 +156,10 @@ async function apple(id: string, sku: string, sub: boolean, refresh = false) {
     decodeJwt(z.object({ signedTransactionInfo: z.string() }).parse(result).signedTransactionInfo),
   );
   check(tx.transactionId === id);
-  const original = appleReceipt(tx, sku, sub, sandbox, refresh);
-  if (!sub) return original;
-  const status = await read(
-    'https://' + host + '/inApps/v1/subscriptions/' + encodeURIComponent(original.reference),
-    { headers },
-  );
-  const groups = z
-    .array(
-      z.object({
-        lastTransactions: z.array(
-          z.object({
-            originalTransactionId: text,
-            status: z.number(),
-            signedTransactionInfo: z.string(),
-            signedRenewalInfo: z.string(),
-          }),
-        ),
-      }),
-    )
-    .parse(z.object({ data: z.array(z.unknown()) }).parse(status).data);
-  const latest = groups
-    .flatMap((g) => g.lastTransactions)
-    .find((row) => row.originalTransactionId === original.reference);
-  check(latest);
-  const current = appleReceipt(
-    appleTx.parse(decodeJwt(latest.signedTransactionInfo)),
-    sku,
-    true,
-    sandbox,
-    refresh,
-  );
-  const renewal = decodeJwt(latest.signedRenewalInfo);
-  check(
-    current.reference === original.reference &&
-      current.intent === original.intent &&
-      renewal.originalTransactionId === original.reference,
-  );
-  if (current.revoked) current.until = new Date(0);
-  else if (latest.status === 4 && typeof renewal.gracePeriodExpiresDate === 'number')
-    current.until = new Date(renewal.gracePeriodExpiresDate);
-  else if (latest.status !== 1) current.until = new Date(0);
-  return {
-    ...current,
-    renewing: renewal.autoRenewStatus === 1,
-    billingHold: latest.status === 3 && !current.revoked,
-  };
+  return appleReceipt(tx, sku, sandbox, refresh);
 }
 
-async function google(token: string, owner: string, sku: string, sub: boolean, refresh = false) {
+async function google(token: string, owner: string, sku: string, refresh = false) {
   const key = await importPKCS8(config.GOOGLE_PLAY_PRIVATE_KEY!.replace(/\\n/g, '\n'), 'RS256');
   const url = 'https://oauth2.googleapis.com/token';
   const assertion = await new SignJWT({ scope: 'https://www.googleapis.com/auth/androidpublisher' })
@@ -266,12 +173,10 @@ async function google(token: string, owner: string, sku: string, sub: boolean, r
     method: 'POST',
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
   });
-  const path = sub ? 'subscriptionsv2/tokens/' : 'productsv2/tokens/';
   const value = await read(
     'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/' +
       androidPackage +
-      '/purchases/' +
-      path +
+      '/purchases/productsv2/tokens/' +
       encodeURIComponent(token),
     {
       headers: {
@@ -279,23 +184,22 @@ async function google(token: string, owner: string, sku: string, sub: boolean, r
       },
     },
   );
-  return googleReceipt(value, owner, sku, sub, sandbox, token, refresh);
+  return googleReceipt(value, owner, sku, sandbox, token, refresh);
 }
 
 // Refresh is only for previously bound transactions. Removed SKUs must still
-// receive renewals and refunds, even when no longer offered for purchase.
+// receive refunds, even when no longer offered for purchase.
 export async function readStorePurchase(
   platform: Platform,
   proof: string,
   owner: string,
   sku: string,
-  sub: boolean,
   refresh: boolean,
 ): Promise<VerifiedReceipt> {
   try {
     return platform === 'ios'
-      ? await apple(proof, sku, sub, refresh)
-      : await google(proof, owner, sku, sub, refresh);
+      ? await apple(proof, sku, refresh)
+      : await google(proof, owner, sku, refresh);
   } catch (error) {
     // Never log a provider URL, receipt, OAuth assertion or credential.
     if (error instanceof BadRequestError || error instanceof z.ZodError)

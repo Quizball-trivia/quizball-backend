@@ -309,27 +309,68 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await expect(realMoneyService.listOffers(me.id, US)).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(realMoneyService.createCheckout(me, 's3_coins_18000', hash, { ...US })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       await expect(storeService.createCheckoutSession(me.id, 's3_coins_18000', { user: me, quoteHash: hash })).rejects.toMatchObject({ statusCode: 403 });
-      // With Season 3 on, the switch also covers the legacy Stripe path (its coin packs are not sold then anyway).
-      await expect(storeService.createCheckoutSession(me.id, 'ticket_pack_1', { user: me })).rejects.toMatchObject({ statusCode: 404 });
-      // Retired coin ticket packs stay hidden regardless of the cash switch.
-      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual([]);
+      // Ticket packs were removed: never listed or sold, whatever the switches say (404 once switched off, else 409).
+      await expect(storeService.createCheckoutSession(me.id, 'ticket_pack_1', { user: me }))
+        .rejects.toSatisfy((error: { statusCode?: number }) => error.statusCode === 404 || error.statusCode === 409);
+      expect(listed.filter((p) => p.type === 'ticket_pack')).toEqual([]);
       expect(stripe.client.checkout.sessions.create).toHaveBeenCalledTimes(1);
       await fulfil(stripe.paid(pending.sessionId));
       expect(await coins(me.id)).toBe(8500);
     });
 
-    it('Season 3 and cash both off (prod today): the catalogue excludes retired ticket packs', async () => {
+    it('Season 3 and cash both off (prod today): the catalogue is exactly the legacy one, without ticket packs', async () => {
       config.SEASON3_ITEMS_ENABLED = false;
       config.REAL_MONEY_ENABLED = false;
       const listed = (await storeService.listProducts()).items;
       const legacy = await db.sql<Array<{ slug: string }>>`
-        SELECT slug FROM store_products WHERE is_active AND type IN ('coin_pack', 'ticket_pack', 'avatar', 'chance_card')
+        SELECT slug FROM store_products WHERE is_active AND type IN ('coin_pack', 'avatar', 'chance_card')
           AND NOT (type = 'coin_pack' AND metadata->>'season' IS NOT DISTINCT FROM '3') ORDER BY sort_order, created_at`;
       expect(listed.map((p) => p.slug).sort()).toEqual(legacy.map((r) => r.slug).sort());
-      expect(listed.filter((p) => p.type === 'ticket_pack').map((p) => p.slug).sort()).toEqual([]);
+      expect(listed.filter((p) => p.type === 'ticket_pack')).toEqual([]);
       expect(listed.some((p) => p.slug.startsWith('coin_pack_'))).toBe(true);
       // The legacy Stripe path is not refused by the cash switch (it fails here only because Stripe is a stub).
       await expect(storeService.createCheckoutSession((await user()).id, 'coin_pack_100')).rejects.not.toMatchObject({ code: 'feature_disabled' });
+    });
+
+    it('a ticket pack is never sold for coins: still switched on it is unavailable, switched off it is not found', async () => {
+      const me = await user(10_000);
+      const [pack] = await db.sql<Array<{ slug: string; is_active: boolean }>>`
+        SELECT slug, is_active FROM store_products WHERE type = 'ticket_pack' AND currency = 'coins' ORDER BY slug LIMIT 1`;
+      try {
+        await db.sql`UPDATE store_products SET is_active = true WHERE slug = ${pack.slug}`;
+        await expect(storeService.purchaseWithCoins(me.id, pack.slug)).rejects.toMatchObject({ statusCode: 409, code: 'item_unavailable' });
+        await db.sql`UPDATE store_products SET is_active = false WHERE slug = ${pack.slug}`;
+        await expect(storeService.purchaseWithCoins(me.id, pack.slug)).rejects.toMatchObject({ statusCode: 404 });
+        expect(await coins(me.id)).toBe(10_000);
+      } finally {
+        await db.sql`UPDATE store_products SET is_active = ${pack.is_active} WHERE slug = ${pack.slug}`;
+      }
+    });
+
+    it('a paid ticket pack checkout completes with nothing granted and an error naming the purchase', async () => {
+      const { logger } = await import('../../src/core/logger.js');
+      const errorSpy = vi.spyOn(logger, 'error');
+      const me = await user(30);
+      const sessionId = `cs_test_tix_${randomUUID()}`;
+      const [before] = await db.sql<Array<{ tickets: number }>>`SELECT tickets FROM users WHERE id = ${me.id}`;
+      const [row] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO store_purchases (user_id, product_id, stripe_checkout_id, amount_cents, currency)
+        SELECT ${me.id}, id, ${sessionId}, 999, 'usd' FROM store_products WHERE type = 'ticket_pack' ORDER BY slug LIMIT 1
+        RETURNING id`;
+      try {
+        await storeService.fulfillCheckout(sessionId, `pi_${randomUUID()}`);
+        expect((await purchase(sessionId)).status).toBe('completed');
+        expect(await coins(me.id)).toBe(30);
+        const [after] = await db.sql<Array<{ tickets: number }>>`SELECT tickets FROM users WHERE id = ${me.id}`;
+        expect(after.tickets).toBe(before.tickets);
+        const [log] = await db.sql<Array<{ coins_delta: number; tickets_delta: number }>>`
+          SELECT coins_delta, tickets_delta FROM store_transaction_logs WHERE purchase_id = ${row.id} AND event_type = 'fulfillment_succeeded'`;
+        expect(log).toMatchObject({ coins_delta: 0, tickets_delta: 0 });
+        expect(errorSpy).toHaveBeenCalledWith(expect.objectContaining({ purchaseId: row.id }), expect.stringContaining('nothing granted'));
+      } finally {
+        errorSpy.mockRestore();
+        await db.sql`DELETE FROM store_purchases WHERE id = ${row.id}`;
+      }
     });
 
     it('flag off: Season 3 packs and bundles leave the catalogue and the legacy coin packs stay', async () => {

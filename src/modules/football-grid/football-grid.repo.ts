@@ -1,4 +1,3 @@
-import { chargeEntry, refundEntry, sharedRankedTickets } from '../store/ranked-entry.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
@@ -1162,10 +1161,7 @@ export const footballGridRepo = {
         );
         return { kind: 'closed' as const, seriesId: series.id, winnerUserId, alreadyRecorded: false };
       };
-      if (noContest) {
-        if (sharedRankedTickets() && series.origin === 'random') await refundEntry(tx, 'grid', series.id);
-        return close(null, reason);
-      }
+      if (noContest) return close(null, reason);
       if (forfeitLike) return close(match.winner_user_id, reason);
       let seat1Wins = series.seat1_wins;
       let seat2Wins = series.seat2_wins;
@@ -1236,10 +1232,7 @@ export const footballGridRepo = {
          RETURNING lobby_id
         `, [seriesId, lastMatchId],
       );
-      if (closed[0]) {
-        if (sharedRankedTickets()) await refundEntry(tx, 'grid', seriesId);
-        await closeFinishedGridLobby(tx, closed[0].lobby_id);
-      }
+      if (closed[0]) await closeFinishedGridLobby(tx, closed[0].lobby_id);
     });
   },
 
@@ -1986,7 +1979,6 @@ export const footballGridRepo = {
     wrongAnswerVisibility?: boolean;
     /** Rules for a series this match starts; a game of an existing series plays by that series' rules. */
     settings?: FootballGridSettings;
-    practice?: boolean;
     afterCreateInTx?: (tx: TransactionSql, matchId: string) => Promise<void>;
   }): Promise<{ state: FootballGridState; created: boolean }> {
     return this.runInTransaction(async (tx) => {
@@ -2085,9 +2077,6 @@ export const footballGridRepo = {
           [input.origin, input.lobbyId, theme, seriesFormat, sql.json(storedFootballGridSettings(settings) as Json)],
         );
         seriesId = created[0].id;
-        if (sharedRankedTickets() && input.origin === 'random' && !input.practice) {
-          await chargeEntry(tx, 'grid', seriesId, input.players.filter(p => !p.isBot).map(p => p.userId));
-        }
         await pinGridRankSeasonTx(tx, seriesId, input.origin);
       }
       const usedBoardIds = (await tx.unsafe<Array<{ board_id: string }>>(

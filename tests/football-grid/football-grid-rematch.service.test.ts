@@ -159,6 +159,29 @@ describe('football-grid-rematch.service', () => {
     );
   });
 
+  it('a failed match creation releases both fences, fails the pairing and declines the series', async () => {
+    createMatchMock.mockRejectedValue(new Error('board_unavailable'));
+    const { footballGridRematchService } = await import('../../src/realtime/services/football-grid-rematch.service.js');
+    const emit = vi.fn();
+    const io = { to: () => ({ emit }) } as never;
+    const socket = { data: { user: { id: readyOffer.players[1].userId } } } as never;
+
+    await expect(footballGridRematchService.accept(io, socket, {
+      matchId: '00000000-0000-4000-8000-000000000100',
+      commandId: '00000000-0000-4000-8000-000000000103',
+      expectedSeriesVersion: 3,
+    })).rejects.toThrow('board_unavailable');
+
+    expect(releaseActivityFencesMock).toHaveBeenCalledWith(
+      readyOffer.players.map((player) => player.userId),
+      readyOffer.pairingToken,
+    );
+    expect(markPairingFailedMock).toHaveBeenCalledWith(readyOffer.pairingToken, 'board_unavailable');
+    expect(closeRematchAfterFailureMock).toHaveBeenCalledWith(readyOffer.seriesId, readyOffer.pairingToken);
+    expect(emit.mock.calls.some(([, payload]) => payload?.status === 'declined')).toBe(true);
+    expect(emitMatchFoundMock).not.toHaveBeenCalled();
+  });
+
   it('does not invent a declined series version when durable closure did not commit', async () => {
     ownsActivityFencesMock.mockResolvedValue(false);
     closeRematchAfterFailureMock.mockResolvedValue(null);

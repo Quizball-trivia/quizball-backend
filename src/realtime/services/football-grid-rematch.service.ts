@@ -1,4 +1,3 @@
-import { ticketError, TicketShortage } from '../../modules/store/ranked-entry.js';
 import { randomUUID } from 'node:crypto';
 import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import {
@@ -231,10 +230,6 @@ export const footballGridRematchService = {
           acceptedUserIds: [],
           expiresAt: null,
         });
-      }
-      if (error instanceof TicketShortage) {
-        for (const id of error.empty) io.to(`user:${id}`).emit('grid:error', ticketError);
-        return;
       }
       throw toRematchDomainError(error);
     }

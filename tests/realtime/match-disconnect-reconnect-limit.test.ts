@@ -91,9 +91,6 @@ vi.mock('../../src/modules/users/users.repo.js', () => ({
   },
 }));
 
-vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: { refundRankedTickets: vi.fn() },
-}));
 
 vi.mock('../../src/realtime/session-country.js', () => ({
   getCurrentCountriesForUsers: vi.fn(async () => new Map()),

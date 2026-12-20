@@ -55,6 +55,7 @@ scripts/badges/*
 !scripts/import-turkish-content.ts
 !scripts/bench/
 !scripts/grant-dev-unlimited.ts
+!scripts/refund-removed-ticket-packs-2026-12-20.ts
 !scripts/seed-stickers.ts
 !scripts/wl-weekly-announcement-blast.ts
 !scripts/auction-beta-announcement-blast.ts

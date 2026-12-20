@@ -373,11 +373,6 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
-  /** Season 3 has no ranked tickets: on = no ticket is consumed, refunded, refilled or sold. Off = today's tickets. */
-  SEASON3_TICKETS_OFF: z
-    .enum(["true", "false", "1", "0", ""])
-    .default("false")
-    .transform((val) => val === "true" || val === "1"),
   /** Season 3 unlock feed (new items / badges / titles announced once). Off by default. */
   SEASON3_UNLOCKS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -404,7 +399,7 @@ const configSchema = z.object({
     .transform((val) => val.split(",").map((slug) => slug.trim()).filter((slug) => /^[a-z0-9-]{1,32}$/.test(slug))),
   /**
    * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
-   * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
+   * coin pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
    */
   REAL_MONEY_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -717,9 +712,6 @@ const configSchema = z.object({
   APP_STORE_PRIVATE_KEY: z.string().optional(),
   GOOGLE_PLAY_SERVICE_EMAIL: z.string().optional(),
   GOOGLE_PLAY_PRIVATE_KEY: z.string().optional(),
-  PREMIUM_LIVE_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  PREMIUM_TEST_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015").catch(""),
   // Stripe (Store payments)
   STRIPE_ACCOUNT_ID: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),

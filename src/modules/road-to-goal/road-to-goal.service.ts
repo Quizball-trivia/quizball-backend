@@ -484,7 +484,7 @@ async function insertPayout(
     throw error;
   }
 
-  const wallet = await storeRepo.adjustWalletMinorInTx(tx, row.user_id, payoutMinor, 0);
+  const wallet = await storeRepo.adjustWalletMinorInTx(tx, row.user_id, payoutMinor);
   if (!wallet) throw new AppError('Wallet credit failed', 500);
 }
 
@@ -1072,8 +1072,7 @@ export const roadToGoalService = {
         const wallet = await storeRepo.adjustWalletMinorInTx(
           tx,
           userId,
-          -commitment.stake_coins * 100,
-          0
+          -commitment.stake_coins * 100
         );
         if (!wallet) throw new BadRequestError('Not enough coins');
 

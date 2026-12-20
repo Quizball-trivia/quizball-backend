@@ -168,7 +168,7 @@ async function settleCashout(tx: TransactionSql, row: TriviaMinesRoundRow, event
     }
     throw error;
   }
-  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout, 0);
+  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout);
   if (!wallet) throw new AppError('Wallet credit failed', 500);
   await triviaMinesRepo.insertEvent(tx, { roundId: updated.id, userId: updated.user_id, stateVersion: updated.state_version, eventType, potBefore: row.pot_milli, potAfter: payout * MILLI, serverSeed: row.server_seed, hmacInput: boardHmacInput(row.id, row.client_nonce) });
   return updated;
@@ -189,7 +189,7 @@ async function expireWithRefund(tx: TransactionSql, row: TriviaMinesRoundRow): P
     if ((error as { code?: string }).code === '23505') throw new ConflictError('Round already settled');
     throw error;
   }
-  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, row.stake_coins, 0);
+  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, row.stake_coins);
   if (!wallet) throw new AppError('Wallet refund failed', 500);
   await triviaMinesRepo.insertEvent(tx, { roundId: updated.id, userId: updated.user_id, stateVersion: updated.state_version, eventType: 'refunded', potBefore: row.pot_milli, potAfter: 0 });
 }
@@ -228,7 +228,7 @@ export const triviaMinesService = {
         if (isStale(existing)) await settleStale(tx, existing);
         else throw new ConflictError('An active round already exists');
       }
-      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -stakeCoins, 0);
+      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -stakeCoins);
       if (!wallet) throw new BadRequestError('Not enough coins');
       const serverSeed = newServerSeed();
       const round = await triviaMinesRepo.insertRound(tx, { userId, stakeCoins, serverSeed, commitHash: commitmentFor(serverSeed), clientNonce });

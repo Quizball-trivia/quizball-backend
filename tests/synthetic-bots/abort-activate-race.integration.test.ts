@@ -205,7 +205,7 @@ describe('abort vs activate advisory-lock serialization (P1-2)', () => {
 
   it('(A3) draft-teardown after activation reclaims the bot (uncommitFirst)', async () => {
     if (!dbAvailable) return;
-    // A genuine draft-teardown (draft abort / ticket failure / pre-match abandon)
+    // A genuine draft-teardown (draft abort / pre-match abandon)
     // runs after activation and must reclaim the bot via uncommitFirst.
     const bot = await newBot(`race-a3-${Date.now()}`);
     const lobby = await newWaitingLobby(bot);
@@ -281,10 +281,10 @@ describe('abort vs activate advisory-lock serialization (P1-2)', () => {
     expect(res.committed_at).not.toBeNull();
   });
 
-  it('(E) ticket-failure teardown reclaims a genuinely-STUCK lobby (activated, committed, NO match)', async () => {
+  it('(E) draft-abort teardown reclaims a genuinely-STUCK lobby (activated, committed, NO match)', async () => {
     if (!dbAvailable) return;
-    // Ticket failure is post-activation (committed_at set) with NO match created —
-    // a genuinely stuck draft. teardown-intent + the in-lock check (no active
+    // A draft aborted before match creation is post-activation (committed_at set)
+    // with NO match created — a genuinely stuck draft. teardown-intent + the in-lock check (no active
     // match) → reclaim + teardown.
     const bot = await newBot(`race-e-${Date.now()}`);
     const lobby = await newWaitingLobby(bot);

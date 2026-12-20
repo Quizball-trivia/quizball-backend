@@ -72,18 +72,18 @@ async function waitConnected(client: StagingClient, ms = 15_000): Promise<boolea
   });
 }
 
-async function readWalletTickets(user: TestUser): Promise<number> {
+async function readWalletCoins(user: TestUser): Promise<number> {
   const response = await fetch(`${URL.replace(/\/$/, '')}/api/v1/store/wallet`, {
     headers: { Authorization: `Bearer ${user.accessToken}` },
   });
   if (!response.ok) {
     throw new Error(`wallet read failed: ${response.status}`);
   }
-  const wallet = await response.json() as { tickets?: number };
-  if (!Number.isInteger(wallet.tickets)) {
-    throw new Error('wallet read returned no integer ticket balance');
+  const wallet = await response.json() as { coins?: number };
+  if (typeof wallet.coins !== 'number' || !Number.isFinite(wallet.coins)) {
+    throw new Error('wallet read returned no numeric coin balance');
   }
-  return wallet.tickets!;
+  return wallet.coins;
 }
 
 function verdict(name: string, trace: EventTrace, isParty: boolean): ScenarioResult {
@@ -256,7 +256,7 @@ async function disconnectEarlyAiNoContest(users: { a: TestUser }): Promise<Scena
     }
     await clearActiveMatch(client);
     autoDraft(client); autoHalftime(client); autoRecover(client);
-    const ticketsBeforeQueue = await readWalletTickets(users.a);
+    const coinsBeforeQueue = await readWalletCoins(users.a);
 
     // Register before autoAnswer: on q1 this listener disconnects first, so the
     // auto-answer listener cannot submit the second answer on the dead socket.
@@ -299,14 +299,14 @@ async function disconnectEarlyAiNoContest(users: { a: TestUser }): Promise<Scena
       winnerId?: string | null;
     } | undefined;
     const delta = myDeltaRp(final, users.a.userId);
-    const ticketsAfterTerminal = await readWalletTickets(users.a);
+    const coinsAfterTerminal = await readWalletCoins(users.a);
     const ok = replayed
       && final?.cancelledNoContest === true
       && final?.winnerId == null
       && (delta == null || delta === 0)
-      && ticketsAfterTerminal === ticketsBeforeQueue;
+      && coinsAfterTerminal === coinsBeforeQueue;
     const detail = replayed
-      ? `cancelledNoContest=${final?.cancelledNoContest ?? false} winner=${final?.winnerId ?? 'null'} delta=${delta ?? 'none'} tickets=${ticketsBeforeQueue}->${ticketsAfterTerminal}`
+      ? `cancelledNoContest=${final?.cancelledNoContest ?? false} winner=${final?.winnerId ?? 'null'} delta=${delta ?? 'none'} coins=${coinsBeforeQueue}->${coinsAfterTerminal}`
       : 'no terminal replay after disconnect grace';
     return {
       name,

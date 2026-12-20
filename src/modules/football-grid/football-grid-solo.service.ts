@@ -278,12 +278,23 @@ export const footballGridSoloService = {
     excludeBoardIds: string[];
   }): Promise<FootballGridBoardView> {
     const profile = input.difficulty ?? 'gentle';
-    let boardId = await footballGridRepo.selectSoloBoardId({ theme: input.theme, profile, excludeBoardIds: input.excludeBoardIds });
-    if (!boardId && input.excludeBoardIds.length > 0) {
-      boardId = await footballGridRepo.selectSoloBoardId({ theme: input.theme, profile, excludeBoardIds: [] });
-    }
+    // A chosen difficulty with no board left still deals a checked board of the usual mix before anything else.
+    const pick = async (theme: string, excludeBoardIds: string[]): Promise<string | null> => (
+      await footballGridRepo.selectSoloBoardId({ theme, profile, excludeBoardIds })
+        ?? (profile !== 'gentle' ? await footballGridRepo.selectSoloBoardId({ theme, profile: 'gentle', excludeBoardIds }) : null)
+    );
+    let boardId = await pick(input.theme, input.excludeBoardIds);
+    if (!boardId && input.excludeBoardIds.length > 0) boardId = await pick(input.theme, []);
     if (!boardId && input.theme !== 'european') {
-      boardId = await footballGridRepo.selectSoloBoardId({ theme: 'european', profile, excludeBoardIds: input.excludeBoardIds });
+      boardId = await pick('european', input.excludeBoardIds) ?? await pick('european', []);
+    }
+    // Last resort, the requested pack first: a board the active answers never looked at.
+    for (const theme of boardId ? [] : [...new Set([input.theme, 'european'])]) {
+      boardId = await footballGridRepo.selectSoloBoardId({ theme, profile: 'gentle', excludeBoardIds: [], allowUnjudged: true });
+      if (boardId) {
+        logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board; dealt one they never looked at');
+        break;
+      }
     }
     if (!boardId) throw new NotFoundError('No Football Grid board is available');
     return footballGridRepo.getBoardView(boardId);

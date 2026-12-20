@@ -1,0 +1,245 @@
+import { sql } from '../../db/index.js';
+import { ROOM_LOCALES } from '../room/room.types.js';
+import type { Names } from './football-grid.languages.js';
+
+/**
+ * Reads for the Tic Tac Toe page in HQ. Boards, conditions and answers come from the active judge version (what players
+ * are judged by), never from a release's own frozen answer rows.
+ */
+
+export interface HqGridVersion { id: string; activatedAt: string | null; players: number }
+export interface HqGridCriterion { id: string; key: string; family: string; label: string; labels: Names; definitionId: string | null; members: number }
+export interface HqGridBoardRow {
+  id: string; releaseId: string; theme: string; difficulty: string; inPool: boolean; daily: boolean; rows: string[]; columns: string[];
+  status: string | null; metrics: { cellSizes?: number[]; implied?: Array<{ cell: number; why: 'rule' | 'measured' }>; dealable?: boolean; errors?: string[] } | null;
+}
+export interface HqGridRefusal { playerId: string; player: string; lacksId: string; lacks: string; withLabel: string; times: number; people: number }
+export interface HqGridShortName { typed: string; player: string; times: number }
+
+/** Switches in force: the latest event of a board or release that has not expired (as the board picker reads them). */
+const SWITCHED_OFF = `
+  SELECT release_id, board_id, reason FROM (
+    SELECT DISTINCT ON (release_id, board_id) release_id, board_id, action, reason
+      FROM football_grid_content_quarantines WHERE expires_at IS NULL OR expires_at > now()
+     ORDER BY release_id, board_id, created_at DESC, id DESC
+  ) latest WHERE action = 'disable'`;
+
+/** A read over days of play, with a time limit of its own: the page goes without it rather than hold a connection. */
+async function activityRead<T>(query: string, values: Array<string | number>): Promise<T[]> {
+  return sql.begin(async (tx) => {
+    await tx.unsafe(`SET LOCAL statement_timeout = '20s'`);
+    return tx.unsafe<Array<T & object>>(query, values);
+  }) as unknown as Promise<T[]>;
+}
+
+export interface HqGridUpdate {
+  label: string; at: string; active: boolean; nightly: boolean;
+  players: number; facts: number; names: number; boards: number; blocked: number | null;
+}
+export interface HqGridNight {
+  night: string; ranAt: string; status: 'updated' | 'nothing_new' | 'stopped' | 'failed'; note: string | null;
+  rightTyped: number; rightInGame: number; rightBefore: number; rightAfter: number; playersAdded: number; factsAdded: number; waiting: number;
+}
+
+export const footballGridHqRepo = {
+  async version(): Promise<HqGridVersion | null> {
+    const [row] = await sql<Array<{ id: string; activated_at: Date | null; players: number }>>`
+      SELECT v.id, v.activated_at, (SELECT count(*)::int FROM football_grid_judge_players p WHERE p.judge_version_id = v.id) AS players
+        FROM football_grid_judge_versions v WHERE v.status = 'active'`;
+    return row ? { id: row.id, activatedAt: row.activated_at?.toISOString() ?? null, players: row.players } : null;
+  },
+
+  /** The answers players were judged by, newest first, each with its size. */
+  async updates(limit: number): Promise<HqGridUpdate[]> {
+    return sql<HqGridUpdate[]>`
+      SELECT label, to_json(activated_at) #>> '{}' AS at, status = 'active' AS active, label LIKE 'nightly-%' AS nightly,
+             (counts->>'players')::int AS players, (counts->>'memberships')::int AS facts, (counts->>'aliases')::int AS names,
+             (counts->>'boardsCertified')::int AS boards, (counts->>'boardsNotDealt')::int AS blocked
+        FROM football_grid_judge_versions WHERE activated_at IS NOT NULL AND status <> 'revoked' ORDER BY activated_at DESC LIMIT ${limit}`;
+  },
+
+  async nights(limit: number): Promise<HqGridNight[]> {
+    return sql<HqGridNight[]>`
+      SELECT night::text AS night, to_json(ran_at) #>> '{}' AS "ranAt", status, note, right_typed AS "rightTyped", right_in_game AS "rightInGame",
+             right_before AS "rightBefore", right_after AS "rightAfter", players_added AS "playersAdded", facts_added AS "factsAdded", waiting
+        FROM football_grid_answer_nights ORDER BY night DESC LIMIT ${limit}`;
+  },
+
+  async boards(versionId: string): Promise<HqGridBoardRow[]> {
+    return sql.unsafe<HqGridBoardRow[]>(
+      `WITH replaced AS (SELECT release_id FROM (${SWITCHED_OFF}) off WHERE off.board_id IS NULL)
+       SELECT b.id, b.release_id AS "releaseId", b.theme, COALESCE(d.applied, b.difficulty) AS difficulty,
+              b.release_id NOT IN (SELECT release_id FROM replaced) AS "inPool",
+              -- Online games never get a board any daily day uses (as the board picker reads it).
+              EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum) AS daily,
+              b.row_criteria AS rows, b.column_criteria AS columns, c.status, c.metrics
+         FROM football_grid_boards b
+         JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+         LEFT JOIN football_grid_board_difficulty d ON d.board_id = b.id
+         LEFT JOIN football_grid_board_certifications c ON c.judge_version_id = $1 AND c.board_id = b.id
+        -- A release switched off as a whole was replaced by a newer one; a daily day can still hold one of its boards.
+        WHERE b.release_id NOT IN (SELECT release_id FROM replaced)
+           OR b.id IN (SELECT (board->>'boardId')::uuid FROM grid_daily_days WHERE day >= current_date)`,
+      [versionId],
+    );
+  },
+
+  async criteria(versionId: string): Promise<HqGridCriterion[]> {
+    return sql.unsafe<HqGridCriterion[]>(
+      `WITH members AS (
+         SELECT definition_id, count(*)::int AS n FROM football_grid_criterion_players WHERE judge_version_id = $1 GROUP BY 1
+       )
+       SELECT c.id, c.criterion_key AS key, c.family, c.label_en AS label,
+              jsonb_build_object(${ROOM_LOCALES.map((locale) => `'${locale}', c.label_${locale}`).join(', ')}) AS labels, b.definition_id AS "definitionId", COALESCE(m.n, 0) AS members
+         FROM football_grid_criteria c
+         JOIN football_grid_content_releases r ON r.id = c.release_id AND r.status = 'published'
+         LEFT JOIN football_grid_criterion_bindings b ON b.judge_version_id = $1 AND b.criterion_id = c.id AND b.status = 'bound'
+         LEFT JOIN members m ON m.definition_id = b.definition_id`,
+      [versionId],
+    );
+  },
+
+  async playerNames(versionId: string): Promise<Array<{ name: string; names: Names }>> {
+    return sql<Array<{ name: string; names: Names }>>`
+      SELECT p.name_en AS name, jsonb_build_object('ka', p.name_ka, 'ru', p.name_ru, 'el', p.name_el, 'ar', a.name_ar) AS names
+        FROM football_grid_judge_players p LEFT JOIN football_grid_ar_names a ON a.football_player_id = p.football_player_id
+       WHERE p.judge_version_id = ${versionId}`;
+  },
+
+  /** Boards switched off by hand, one by one. */
+  async offBoards(): Promise<Array<{ boardId: string; reason: string }>> {
+    return sql.unsafe<Array<{ boardId: string; reason: string }>>(
+      `SELECT off.board_id AS "boardId", off.reason FROM (${SWITCHED_OFF}) off WHERE off.board_id IS NOT NULL`,
+    );
+  },
+
+  async days(): Promise<Array<{ day: string; boardId: string }>> {
+    return sql<Array<{ day: string; boardId: string }>>`
+      SELECT day::text AS day, board->>'boardId' AS "boardId" FROM grid_daily_days WHERE day >= current_date ORDER BY day`;
+  },
+
+  /**
+   * Footballers who hold a condition nearly everyone of which also holds another one (a club and its league), but not
+   * that other one: where our own data disagrees with itself. Pairs and shares are measured on the version.
+   */
+  async disagreements(versionId: string, share: number, minMembers: number): Promise<Array<{ playerId: string; player: string; hasId: string; lacksId: string }>> {
+    return sql.begin(async (tx) => {
+      await tx.unsafe(`SET LOCAL statement_timeout = '30s'`);
+      return tx.unsafe<Array<{ playerId: string; player: string; hasId: string; lacksId: string }>>(
+        `WITH cp AS MATERIALIZED (
+           SELECT p.definition_id, p.football_player_id, d.family FROM football_grid_criterion_players p
+             JOIN football_grid_criterion_definitions d ON d.id = p.definition_id
+            WHERE p.judge_version_id = $1 AND d.family IN ('club', 'league')
+              AND EXISTS (SELECT 1 FROM football_grid_criterion_bindings b WHERE b.judge_version_id = $1 AND b.definition_id = p.definition_id)
+         ), sizes AS (SELECT definition_id, count(*) AS n FROM cp GROUP BY 1
+         ), pairs AS (
+           SELECT a.definition_id AS has_id, b.definition_id AS lacks_id
+             FROM cp a JOIN cp b ON b.football_player_id = a.football_player_id AND b.family = 'league'
+             JOIN sizes s ON s.definition_id = a.definition_id
+            WHERE a.family = 'club' AND s.n >= $3
+            GROUP BY 1, 2, s.n HAVING count(*) >= $2::numeric * s.n
+         )
+         SELECT a.football_player_id AS "playerId", jp.name_en AS player, pairs.has_id AS "hasId", pairs.lacks_id AS "lacksId"
+           FROM pairs JOIN cp a ON a.definition_id = pairs.has_id
+           JOIN football_grid_judge_players jp ON jp.judge_version_id = $1 AND jp.football_player_id = a.football_player_id
+          WHERE NOT EXISTS (SELECT 1 FROM cp x WHERE x.definition_id = pairs.lacks_id AND x.football_player_id = a.football_player_id)
+          ORDER BY jp.rank_score DESC, jp.name_en LIMIT 2000`,
+        [versionId, share, minMembers],
+      );
+    }) as Promise<Array<{ playerId: string; player: string; hasId: string; lacksId: string }>>;
+  },
+
+  /** Typed answers only, here and below: a wrong pick from four is our own decoy, not something a player wrote. */
+  async answerCounts(days: number): Promise<Array<{ outcome: string; reason: string | null; n: number }>> {
+    return activityRead(
+      `SELECT a.outcome, a.resolution_diagnostics->>'reason' AS reason, count(*)::int AS n
+         FROM football_grid_attempts a JOIN football_grid_matches m ON m.match_id = a.match_id
+        WHERE a.resolved_at > now() - make_interval(days => $1) AND COALESCE(m.settings->>'answerMode', 'type') = 'type' GROUP BY 1, 2`,
+      [days],
+    );
+  },
+
+  /** Names we recognised and refused, by the one condition the footballer lacks. Judged again by the active version, so a refusal fixed since is gone. */
+  async refusals(versionId: string, days: number): Promise<HqGridRefusal[]> {
+    return activityRead<HqGridRefusal>(
+      `WITH tries AS (
+         SELECT (a.resolution_diagnostics->'candidatePlayerIds'->>0)::uuid AS player_id, a.actor_user_id, m.board_id, a.cell_index
+           FROM football_grid_attempts a JOIN football_grid_matches m ON m.match_id = a.match_id
+          WHERE a.resolved_at > now() - make_interval(days => $2) AND a.outcome = 'wrong'
+            AND COALESCE(m.settings->>'answerMode', 'type') = 'type'
+            AND a.resolution_diagnostics->>'reason' = 'recognized_not_in_cell'
+            AND (a.resolution_diagnostics->>'candidateCount')::int = 1
+       ), squares AS (
+         SELECT t.*, rb.definition_id AS row_def, cb.definition_id AS col_def, rc.label_en AS row_label, cc.label_en AS col_label
+           FROM tries t JOIN football_grid_boards b ON b.id = t.board_id
+           JOIN football_grid_criteria rc ON rc.id = b.row_criteria[t.cell_index / 3 + 1]
+           JOIN football_grid_criteria cc ON cc.id = b.column_criteria[t.cell_index % 3 + 1]
+           JOIN football_grid_criterion_bindings rb ON rb.judge_version_id = $1 AND rb.criterion_id = rc.id AND rb.definition_id IS NOT NULL
+           JOIN football_grid_criterion_bindings cb ON cb.judge_version_id = $1 AND cb.criterion_id = cc.id AND cb.definition_id IS NOT NULL
+       ), held AS (
+         SELECT s.*,
+           EXISTS (SELECT 1 FROM football_grid_criterion_players p WHERE p.judge_version_id = $1 AND p.definition_id = s.row_def AND p.football_player_id = s.player_id) AS has_row,
+           EXISTS (SELECT 1 FROM football_grid_criterion_players p WHERE p.judge_version_id = $1 AND p.definition_id = s.col_def AND p.football_player_id = s.player_id) AS has_col
+         FROM squares s
+       )
+       SELECT h.player_id AS "playerId", jp.name_en AS player,
+              CASE WHEN has_row THEN col_def ELSE row_def END AS "lacksId",
+              min(CASE WHEN has_row THEN col_label ELSE row_label END) AS lacks,
+              min(CASE WHEN has_row THEN row_label ELSE col_label END) AS "withLabel",
+              count(*)::int AS times, count(DISTINCT actor_user_id)::int AS people
+         FROM held h JOIN football_grid_judge_players jp ON jp.judge_version_id = $1 AND jp.football_player_id = h.player_id
+        WHERE has_row <> has_col
+        GROUP BY 1, 2, 3 ORDER BY people DESC, times DESC, player LIMIT 2000`,
+      [versionId, days],
+    );
+  },
+
+  /** One-word names refused while a right answer of that square carries the word in his fuller name ("Nico" for Nico Vale). */
+  async shortNames(versionId: string, days: number): Promise<HqGridShortName[]> {
+    return activityRead<HqGridShortName>(
+      `WITH tries AS (
+         SELECT a.normalized_text AS typed, m.board_id, a.cell_index, count(*)::int AS n
+           FROM football_grid_attempts a JOIN football_grid_matches m ON m.match_id = a.match_id
+          WHERE a.resolved_at > now() - make_interval(days => $2) AND a.outcome = 'wrong'
+            AND COALESCE(m.settings->>'answerMode', 'type') = 'type'
+            AND a.resolution_diagnostics->>'reason' IN ('recognized_not_in_cell', 'no_matching_alias')
+            AND a.normalized_text NOT LIKE '% %' AND length(a.normalized_text) >= 4
+          GROUP BY 1, 2, 3
+       ), squares AS (
+         SELECT t.*, rb.definition_id AS row_def, cb.definition_id AS col_def
+           FROM tries t JOIN football_grid_boards b ON b.id = t.board_id
+           JOIN football_grid_criterion_bindings rb ON rb.judge_version_id = $1 AND rb.criterion_id = b.row_criteria[t.cell_index / 3 + 1]
+           JOIN football_grid_criterion_bindings cb ON cb.judge_version_id = $1 AND cb.criterion_id = b.column_criteria[t.cell_index % 3 + 1]
+       ), words AS MATERIALIZED (
+         SELECT al.football_player_id, w.word FROM football_grid_judge_aliases al, unnest(string_to_array(al.normalized_alias, ' ')) AS w(word)
+          WHERE al.judge_version_id = $1 AND al.normalized_alias LIKE '% %'
+       ), named AS (
+         SELECT DISTINCT t.typed, al.football_player_id
+           FROM (SELECT DISTINCT typed FROM tries) t
+           JOIN words al ON al.word = t.typed
+          WHERE NOT EXISTS (SELECT 1 FROM football_grid_judge_aliases own WHERE own.judge_version_id = $1
+                              AND own.football_player_id = al.football_player_id AND own.normalized_alias = t.typed AND own.acceptance_policy = 'exact')
+       )
+       SELECT s.typed, jp.name_en AS player, sum(s.n)::int AS times
+         FROM squares s JOIN named n ON n.typed = s.typed
+         JOIN football_grid_criterion_players r ON r.judge_version_id = $1 AND r.definition_id = s.row_def AND r.football_player_id = n.football_player_id
+         JOIN football_grid_criterion_players c ON c.judge_version_id = $1 AND c.definition_id = s.col_def AND c.football_player_id = n.football_player_id
+         JOIN football_grid_judge_players jp ON jp.judge_version_id = $1 AND jp.football_player_id = n.football_player_id
+        GROUP BY 1, 2 ORDER BY times DESC, typed LIMIT 50`,
+      [versionId, days],
+    );
+  },
+
+  async definitionsHeld(versionId: string, playerId: string, definitionIds: string[]): Promise<Set<string>> {
+    const rows = await sql<Array<{ definition_id: string }>>`
+      SELECT definition_id FROM football_grid_criterion_players
+       WHERE judge_version_id = ${versionId} AND football_player_id = ${playerId} AND definition_id = ANY(${definitionIds}::uuid[])`;
+    return new Set(rows.map((row) => row.definition_id));
+  },
+
+  async playerName(versionId: string, playerId: string): Promise<string | null> {
+    const [row] = await sql<Array<{ name_en: string }>>`
+      SELECT name_en FROM football_grid_judge_players WHERE judge_version_id = ${versionId} AND football_player_id = ${playerId}`;
+    return row?.name_en ?? null;
+  },
+};

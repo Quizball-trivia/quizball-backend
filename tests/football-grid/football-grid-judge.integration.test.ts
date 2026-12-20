@@ -484,6 +484,9 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: otherId, cellCount: 1 }) }))(typed)).toBe(false);
     // A name that could name another footballer of the square before (or no longer can) counts as lost.
     expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: freshId, cellCount: 2 }) }))(typed)).toBe(false);
+    // A Russian name the game reads also without its middle name is lost on a night that changed anyone, unless whole his.
+    expect((await footballGridSquareJudge(near))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(true);
+    expect((await footballGridSquareJudge(near, guard))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(false);
     // A renamed footballer keeps only his exact spellings: a typo of his name counts as lost.
     const renamed = { changed: [], renamed: [freshId], before };
     expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);

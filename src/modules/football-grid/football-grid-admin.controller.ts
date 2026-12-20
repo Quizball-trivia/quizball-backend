@@ -1,9 +1,32 @@
 import type { Request, Response } from 'express';
 import { footballGridAdminService } from './football-grid-admin.service.js';
 import { footballGridDifficultyService } from './football-grid-difficulty.service.js';
+import { footballGridHqService, type HqBoardState } from './football-grid-hq.service.js';
 import type { FootballGridAdminReportProposal } from './football-grid-admin.schemas.js';
 
 export const footballGridAdminController = {
+  async hqOverview(_req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.overview());
+  },
+  async hqBoards(req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.boards(req.validated.query as { theme?: string; state?: HqBoardState; q?: string; limit: number; offset: number }));
+  },
+  async hqBoard(req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.board((req.validated.params as { boardId: string }).boardId));
+  },
+  async hqTest(req: Request, res: Response): Promise<void> {
+    const { cell, text } = req.validated.body as { cell: number; text: string };
+    res.json(await footballGridHqService.test((req.validated.params as { boardId: string }).boardId, cell, text));
+  },
+  async hqConditions(_req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.conditions());
+  },
+  async hqRefused(_req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.refused());
+  },
+  async hqUpdates(_req: Request, res: Response): Promise<void> {
+    res.json(await footballGridHqService.updates());
+  },
   async inspectRewards(req: Request, res: Response): Promise<void> {
     const { matchId } = req.validated.params as { matchId: string };
     res.json(await footballGridAdminService.inspectRewards(matchId));
@@ -70,6 +93,7 @@ export const footballGridAdminController = {
       ...body,
       actorUserId: req.user!.id,
     });
+    footballGridHqService.forgetBoards();
     res.status(201).json({ quarantine });
   },
   async listQuarantines(req: Request, res: Response): Promise<void> {

@@ -157,6 +157,16 @@ describe('board certification', () => {
     expect(result.status).toBe('rejected');
   });
 
+  it('rejects a board that is not three by three, six different rows and columns or not', () => {
+    const wide = [...columns, { id: 'k3', key: 'country:vd', difficulty: 'easy' as const }];
+    for (const [r, c] of [[rows.slice(0, 2), wide], [[...rows, { id: 'r3', key: 'club:lumen-d', difficulty: 'easy' as const }], columns.slice(0, 2)]] as const) {
+      const shapeChecksum = canonicalFootballGridBoardChecksum(r.map((x) => x.key) as unknown as [string, string, string], c.map((x) => x.key) as unknown as [string, string, string]);
+      const result = certifyBoard({ boardId: 'b', theme: 'invented', checksum: shapeChecksum, rows: [...r], columns: [...c], cells, recognizable: cells.map((cell) => cell.slice(0, 2)), names });
+      expect(result).toMatchObject({ status: 'rejected', metrics: { implied: [], dealable: false } });
+      expect((result.metrics.errors as string[])[0]).toMatch(/three rows, three columns/);
+    }
+  });
+
   it('reports a board whose cells cannot offer four options as not choice-ready', () => {
     const same = Array.from({ length: 9 }, () => cells.flat());
     const result = certifyBoard({ boardId: 'b', theme: 'invented', checksum, rows, columns, cells: same, recognizable: same.map((cell) => cell.slice(0, 2)), names });

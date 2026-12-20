@@ -712,7 +712,6 @@ export const usersService = {
         tier: row.ranked_tier,
         placement_status: row.ranked_placement_status,
         coins: row.coins,
-        tickets: row.tickets,
         created_at: row.created_at,
         is_banned: row.is_banned,
       };

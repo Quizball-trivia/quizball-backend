@@ -10,6 +10,7 @@ import type {
   WalletRow,
   WalletStateRow,
 } from './store.types.js';
+import { STORE_PRODUCT_TYPES } from './store.types.js';
 import type { ListStoreTransactionsQuery } from './store.schemas.js';
 import {
   minorToWholeCoinsTruncated,
@@ -34,7 +35,6 @@ export interface TransactionLogInput {
   stripePaymentIntent?: string | null;
   coinsDelta?: number;
   coinsDeltaMinor?: number;
-  ticketsDelta?: number;
   inventoryDelta?: unknown;
   reason?: string | null;
   errorCode?: string | null;
@@ -47,18 +47,6 @@ export interface TransactionLogInput {
 interface ListStoreTransactionResult {
   items: StoreTransactionLogRow[];
   total: number;
-}
-
-interface LatestTicketPackPurchaseRow {
-  purchased_at: string;
-}
-
-interface CompareAndSetTicketsStateInput {
-  userId: string;
-  observedTickets: number;
-  observedTicketsRefillStartedAt: string | null;
-  tickets: number;
-  ticketsRefillStartedAt: string | null;
 }
 
 function transactionCoinDeltas(data: TransactionLogInput): {
@@ -76,14 +64,10 @@ function transactionCoinDeltas(data: TransactionLogInput): {
 async function adjustWalletMinorInTx(
   tx: TransactionSql,
   userId: string,
-  coinsDeltaMinor: number,
-  ticketsDelta = 0
+  coinsDeltaMinor: number
 ): Promise<WalletRow | null> {
   if (!Number.isSafeInteger(coinsDeltaMinor)) {
     throw new RangeError('coinsDeltaMinor must be a safe integer');
-  }
-  if (!Number.isSafeInteger(ticketsDelta)) {
-    throw new RangeError('ticketsDelta must be a safe integer');
   }
 
   const [row] = await tx.unsafe<WalletRow[]>(
@@ -96,14 +80,12 @@ async function adjustWalletMinorInTx(
       coin_fraction_minor = (
         (coins::bigint * 100 + coin_fraction_minor::bigint + $1::bigint) % 100
       )::smallint,
-      tickets = tickets + $2,
       updated_at = NOW()
-    WHERE id = $3
+    WHERE id = $2
       AND coins::bigint * 100 + coin_fraction_minor::bigint + $1::bigint >= 0
-      AND tickets + $2 >= 0
-    RETURNING coins, coin_fraction_minor, tickets
+    RETURNING coins, coin_fraction_minor
     `,
-    [coinsDeltaMinor, ticketsDelta, userId]
+    [coinsDeltaMinor, userId]
   );
   return row ?? null;
 }
@@ -125,6 +107,7 @@ export const storeRepo = {
       SELECT *
       FROM store_products
       WHERE is_active = true
+        AND type = ANY(${[...STORE_PRODUCT_TYPES]}::text[])
       ORDER BY sort_order ASC, created_at ASC
     `;
   },
@@ -291,7 +274,7 @@ export const storeRepo = {
 
   async getWallet(userId: string): Promise<WalletStateRow | null> {
     const [row] = await sql<WalletStateRow[]>`
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor
       FROM users
       WHERE id = ${userId}
       LIMIT 1
@@ -304,7 +287,7 @@ export const storeRepo = {
     if (uniqueUserIds.length === 0) return new Map();
 
     const rows = await sql<Array<WalletStateRow & { user_id: string }>>`
-      SELECT id AS user_id, coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT id AS user_id, coins, coin_fraction_minor
       FROM users
       WHERE id = ANY(${sql.array(uniqueUserIds)}::uuid[])
     `;
@@ -314,7 +297,7 @@ export const storeRepo = {
   async getWalletInTx(tx: TransactionSql, userId: string): Promise<WalletStateRow | null> {
     const [row] = await tx.unsafe<WalletStateRow[]>(
       `
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor
       FROM users
       WHERE id = $1
       LIMIT 1
@@ -327,7 +310,7 @@ export const storeRepo = {
   async getWalletForUpdateInTx(tx: TransactionSql, userId: string): Promise<WalletStateRow | null> {
     const [row] = await tx.unsafe<WalletStateRow[]>(
       `
-      SELECT coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      SELECT coins, coin_fraction_minor
       FROM users
       WHERE id = $1
       LIMIT 1
@@ -338,217 +321,33 @@ export const storeRepo = {
     return row ?? null;
   },
 
-  async compareAndSetTicketsStateInTx(
-    tx: TransactionSql,
-    input: CompareAndSetTicketsStateInput
-  ): Promise<WalletStateRow | null> {
-    const [row] = await tx.unsafe<WalletStateRow[]>(
-      `
-      UPDATE users
-      SET
-        tickets = $4,
-        tickets_refill_started_at = $5::timestamptz,
-        updated_at = NOW()
-      WHERE id = $1
-        AND tickets = $2
-        -- The observed value went through a JS Date (milliseconds); older rows carry microseconds.
-        AND date_trunc('milliseconds', tickets_refill_started_at) IS NOT DISTINCT FROM $3::timestamptz
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
-      `,
-      [
-        input.userId,
-        input.observedTickets,
-        input.observedTicketsRefillStartedAt,
-        input.tickets,
-        input.ticketsRefillStartedAt,
-      ]
-    );
-    return row ?? null;
-  },
-
   async adjustWalletInTx(
     tx: TransactionSql,
     userId: string,
-    coinsDelta: number,
-    ticketsDelta: number
+    coinsDelta: number
   ): Promise<WalletRow | null> {
-    return adjustWalletMinorInTx(
-      tx,
-      userId,
-      wholeCoinsToMinor(coinsDelta),
-      ticketsDelta
-    );
+    return adjustWalletMinorInTx(tx, userId, wholeCoinsToMinor(coinsDelta));
   },
 
   adjustWalletMinorInTx,
 
   async addCoinsInTx(tx: TransactionSql, userId: string, amount: number): Promise<WalletRow | null> {
-    return this.adjustWalletInTx(tx, userId, amount, 0);
+    return this.adjustWalletInTx(tx, userId, amount);
   },
 
-  async addTicketsInTx(tx: TransactionSql, userId: string, amount: number): Promise<WalletRow | null> {
-    return this.adjustWalletInTx(tx, userId, 0, amount);
-  },
-
-  async setTicketsStateInTx(
-    tx: TransactionSql,
-    userId: string,
-    tickets: number,
-    ticketsRefillStartedAt: string | null
-  ): Promise<WalletStateRow | null> {
-    const [row] = await tx.unsafe<WalletStateRow[]>(
-      `
-      UPDATE users
-      SET
-        tickets = $1,
-        tickets_refill_started_at = $2,
-        updated_at = NOW()
-      WHERE id = $3
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
-      `,
-      [tickets, ticketsRefillStartedAt, userId]
-    );
-    return row ?? null;
-  },
-
-  async setWalletStateInTx(
-    tx: TransactionSql,
-    userId: string,
-    wallet: {
-      coins: number;
-      tickets: number;
-      ticketsRefillStartedAt: string | null;
-    }
-  ): Promise<WalletStateRow | null> {
+  async setCoinsInTx(tx: TransactionSql, userId: string, coins: number): Promise<WalletStateRow | null> {
     const [row] = await tx.unsafe<WalletStateRow[]>(
       `
       UPDATE users
       SET
         coins = $1,
-        tickets = $2,
-        tickets_refill_started_at = $3,
         updated_at = NOW()
-      WHERE id = $4
-      RETURNING coins, coin_fraction_minor, tickets, tickets_refill_started_at
+      WHERE id = $2
+      RETURNING coins, coin_fraction_minor
       `,
-      [wallet.coins, wallet.tickets, wallet.ticketsRefillStartedAt, userId]
+      [coins, userId]
     );
     return row ?? null;
-  },
-
-  async getLatestCompletedTicketPackPurchase(userId: string): Promise<LatestTicketPackPurchaseRow | null> {
-    const [row] = await sql<LatestTicketPackPurchaseRow[]>`
-      SELECT COALESCE(sp.fulfilled_at, sp.created_at)::text AS purchased_at
-      FROM store_purchases sp
-      JOIN store_products product ON product.id = sp.product_id
-      WHERE sp.user_id = ${userId}
-        AND sp.status = 'completed'
-        AND product.type = 'ticket_pack'
-      ORDER BY COALESCE(sp.fulfilled_at, sp.created_at) DESC
-      LIMIT 1
-    `;
-    return row ?? null;
-  },
-
-  // Non-tx rolling-window usage (see getTicketPackPurchaseWindowInTx).
-  // Quantity-based: sums the tickets granted by each completed pack purchase
-  // (metadata->>'tickets'; legacy rows without it count as 1) so the daily cap
-  // limits TICKETS bought, not number of purchases.
-  async getTicketPackPurchaseWindow(
-    userId: string,
-    sinceIso: string
-  ): Promise<{ ticketCount: number; oldest_purchased_at: string | null }> {
-    const [row] = await sql<{ ticket_count: string; oldest_purchased_at: string | null }[]>`
-      SELECT
-        COALESCE(SUM(COALESCE((product.metadata->>'tickets')::int, 1)), 0)::text AS ticket_count,
-        MIN(COALESCE(sp.fulfilled_at, sp.created_at))::text AS oldest_purchased_at
-      FROM store_purchases sp
-      JOIN store_products product ON product.id = sp.product_id
-      WHERE sp.user_id = ${userId}
-        AND sp.status = 'completed'
-        AND product.type = 'ticket_pack'
-        AND COALESCE(sp.fulfilled_at, sp.created_at) >= ${sinceIso}::timestamptz
-    `;
-    return {
-      ticketCount: row ? Number(row.ticket_count) : 0,
-      oldest_purchased_at: row?.oldest_purchased_at ?? null,
-    };
-  },
-
-  /**
-   * Admin: void a user's completed ticket-pack purchases inside the rolling
-   * window (marks them 'refunded', preserving history) so the per-24h purchase
-   * cap no longer counts them and the user can buy again. Returns the number of
-   * purchase rows voided. Same window/filters as getTicketPackPurchaseWindow.
-   */
-  async refundRecentTicketPurchasesInTx(
-    tx: TransactionSql,
-    userId: string,
-    sinceIso: string
-  ): Promise<number> {
-    const result = await tx.unsafe(
-      `
-      UPDATE store_purchases sp
-      SET status = 'refunded'
-      FROM store_products product
-      WHERE product.id = sp.product_id
-        AND sp.user_id = $1
-        AND sp.status = 'completed'
-        AND product.type = 'ticket_pack'
-        AND COALESCE(sp.fulfilled_at, sp.created_at) >= $2::timestamptz
-      `,
-      [userId, sinceIso]
-    );
-    return result.count;
-  },
-
-  async getLatestCompletedTicketPackPurchaseInTx(
-    tx: TransactionSql,
-    userId: string
-  ): Promise<LatestTicketPackPurchaseRow | null> {
-    const [row] = await tx.unsafe<LatestTicketPackPurchaseRow[]>(
-      `
-      SELECT COALESCE(sp.fulfilled_at, sp.created_at)::text AS purchased_at
-      FROM store_purchases sp
-      JOIN store_products product ON product.id = sp.product_id
-      WHERE sp.user_id = $1
-        AND sp.status = 'completed'
-        AND product.type = 'ticket_pack'
-      ORDER BY COALESCE(sp.fulfilled_at, sp.created_at) DESC
-      LIMIT 1
-      `,
-      [userId]
-    );
-    return row ?? null;
-  },
-
-  // Rolling-window ticket-pack purchase usage: how many completed ticket-pack
-  // purchases the user made since `sinceIso`, and the OLDEST one in that window
-  // (used to compute when a purchase slot frees up).
-  // Tx variant of getTicketPackPurchaseWindow (same quantity-based semantics).
-  async getTicketPackPurchaseWindowInTx(
-    tx: TransactionSql,
-    userId: string,
-    sinceIso: string
-  ): Promise<{ ticketCount: number; oldest_purchased_at: string | null }> {
-    const [row] = await tx.unsafe<{ ticket_count: string; oldest_purchased_at: string | null }[]>(
-      `
-      SELECT
-        COALESCE(SUM(COALESCE((product.metadata->>'tickets')::int, 1)), 0)::text AS ticket_count,
-        MIN(COALESCE(sp.fulfilled_at, sp.created_at))::text AS oldest_purchased_at
-      FROM store_purchases sp
-      JOIN store_products product ON product.id = sp.product_id
-      WHERE sp.user_id = $1
-        AND sp.status = 'completed'
-        AND product.type = 'ticket_pack'
-        AND COALESCE(sp.fulfilled_at, sp.created_at) >= $2::timestamptz
-      `,
-      [userId, sinceIso]
-    );
-    return {
-      ticketCount: row ? Number(row.ticket_count) : 0,
-      oldest_purchased_at: row?.oldest_purchased_at ?? null,
-    };
   },
 
   async upsertInventoryInTx(
@@ -640,6 +439,7 @@ export const storeRepo = {
       FROM user_inventory ui
       JOIN store_products sp ON sp.id = ui.product_id
       WHERE ui.user_id = ${userId}
+        AND sp.type = ANY(${[...STORE_PRODUCT_TYPES]}::text[])
       ORDER BY ui.acquired_at DESC, sp.sort_order ASC
     `;
   },
@@ -658,7 +458,6 @@ export const storeRepo = {
         stripe_payment_intent,
         coins_delta,
         coins_delta_minor,
-        tickets_delta,
         inventory_delta,
         reason,
         error_code,
@@ -678,7 +477,6 @@ export const storeRepo = {
         ${data.stripePaymentIntent ?? null},
         ${coinsDelta},
         ${coinsDeltaMinor},
-        ${data.ticketsDelta ?? 0},
         ${sql.json((data.inventoryDelta ?? {}) as Json)},
         ${data.reason ?? null},
         ${data.errorCode ?? null},
@@ -710,7 +508,6 @@ export const storeRepo = {
         stripe_payment_intent,
         coins_delta,
         coins_delta_minor,
-        tickets_delta,
         inventory_delta,
         reason,
         error_code,
@@ -721,7 +518,7 @@ export const storeRepo = {
       )
       VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17::jsonb, $18
+        $9, $10, $11::jsonb, $12, $13, $14, $15, $16::jsonb, $17
       )
       RETURNING *
       `,
@@ -736,7 +533,6 @@ export const storeRepo = {
         data.stripePaymentIntent ?? null,
         coinsDelta,
         coinsDeltaMinor,
-        data.ticketsDelta ?? 0,
         JSON.stringify((data.inventoryDelta ?? {}) as Json),
         data.reason ?? null,
         data.errorCode ?? null,

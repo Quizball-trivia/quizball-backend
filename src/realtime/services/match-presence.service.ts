@@ -220,7 +220,7 @@ export async function resolveMatchPresence<Player extends MatchPresencePlayer>(
  * HUMAN who stayed, never to gift a bot a win it didn't earn. When EVERY present
  * player is an AI, the caller must skip forfeit-first and fall through to
  * progress-based completion (the human's lead wins) or a no-contest abandon
- * (ticket refunded) when progress is undecidable.
+ * when progress is undecidable.
  *
  * Shared by every terminal resolver (live disconnect grace + orphan/stale
  * resolver) so the rule can't drift between them.

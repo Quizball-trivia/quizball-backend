@@ -83,12 +83,14 @@ describe('auction 2.0 friendly tables', () => {
     expect(packSeatLimit({})).toBe(0);
   });
 
-  it('plays everyone twice at a table of up to four, and once at a bigger one', () => {
+  it('plays everyone twice at a table of up to six, and once at a bigger one', () => {
     const table = (count: number) => Array.from({ length: count }, (_, index) => squad(`seat-${index + 1}`, 70 + index));
     const matchdays = (count: number) => new Set(playTournament(table(count), 'seed', [], 'seed', { computeOdds: false, computeStory: false }).league.map((fixture) => fixture.matchday)).size;
     expect(matchdays(2)).toBe(2);
     expect(matchdays(4)).toBe(6);
-    expect(matchdays(5)).toBe(5);
+    expect(matchdays(5)).toBe(10);
+    expect(matchdays(6)).toBe(10);
+    expect(matchdays(7)).toBe(7);
     expect(matchdays(10)).toBe(9);
 
     const seats = table(7);

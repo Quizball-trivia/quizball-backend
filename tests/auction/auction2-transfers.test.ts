@@ -121,14 +121,16 @@ describe('Auction 2.0 January transfer window', () => {
     expect(auction2TransferMatchday(4)).toBe(3);
     expect(auction2TransferMatchday(3)).toBe(3);
     expect(auction2TransferMatchday(2)).toBe(1);
-    expect(auction2TransferMatchday(5)).toBeNull();
+    expect(auction2TransferMatchday(5)).toBe(5);
+    expect(auction2TransferMatchday(6)).toBe(5);
+    expect(auction2TransferMatchday(7)).toBeNull();
     const t = AUCTION2_TOURNAMENT_TIMELINE;
     const extra = t.transferMs - t.changeMs;
     expect(windowMs(3).closesMs - windowMs(3).opensMs).toBe(t.transferMs);
     expect(auction2ChangeWindowMs(3, 3).opensMs).toBe(auction2ChangeWindowMs(3).opensMs);
     expect(auction2ChangeWindowMs(4, 3).opensMs).toBe(auction2ChangeWindowMs(4).opensMs + extra);
     expect(auction2TournamentDurationMs(6, false, 3)).toBe(auction2TournamentDurationMs(6) + extra);
-    expect(openTransferWindow(league([1, 2, 3, 4, 5].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
+    expect(openTransferWindow(league([1, 2, 3, 4, 5, 6, 7].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
   });
 
   it('deals each manager still at the table a spin without anyone already in the match, best players first', () => {

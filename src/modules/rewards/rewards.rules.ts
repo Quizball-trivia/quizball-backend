@@ -3,9 +3,13 @@
  * rules. Everything here is deterministic; the service applies it under the account's lock.
  */
 
-/** Matchday calendar: what the n-th Matchday of a 7-step cycle pays. A missed day pauses it; nothing resets it. */
-export const CALENDAR_COINS = [100, 100, 100, 100, 125, 150, 300] as const;
-export const CALENDAR_HELPLINE_STEP = 7;
+/**
+ * Matchday calendar: what the n-th Matchday of a 7-step cycle pays. A missed day pauses it; nothing resets it.
+ * Helplines are no longer a reward (owner 12-20): step 7 pays its old 300 plus a 50/50's store price (250) in coins.
+ */
+export const CALENDAR_COINS = [100, 100, 100, 100, 125, 150, 550] as const;
+/** The last step of a calendar cycle. */
+export const CALENDAR_LAST_STEP = CALENDAR_COINS.length;
 
 /** First finish of each game per UTC day (75, +25 for a server-checked good result), at most 6 games a day. */
 export const FIRST_FINISH = { base: 75, good: 25 } as const;
@@ -14,10 +18,13 @@ export const DAILY_FINISH = { base: 100, good: 50 } as const;
 export const GAMES_PER_DAY = 6;
 export const DAILIES_PER_DAY = 3;
 
-/** Streak milestones, each paid once per season; then 1,500 for every 30 consecutive Matchdays. */
+/**
+ * Streak milestones, each paid once per season; then 1,500 for every 30 consecutive Matchdays. The 7-day milestone's
+ * helpline became coins (owner 12-20): 300 + 250. `helplines` stays in the shape for older clients and is always 0.
+ */
 export const STREAK_MILESTONES: ReadonlyArray<{ days: number; coins: number; helplines: number }> = [
   { days: 3, coins: 100, helplines: 0 },
-  { days: 7, coins: 300, helplines: 1 },
+  { days: 7, coins: 550, helplines: 0 },
   { days: 14, coins: 600, helplines: 0 },
 ];
 export const STREAK_EVERY = 30;
@@ -27,7 +34,7 @@ export const STREAK_EVERY_COINS = 1_500;
 export const MIN_PLAY_MS = 30_000;
 /** A player's own zone can change once in this many days (the first detection from the browser is always taken). */
 export const ZONE_CHANGE_DAYS = 30;
-/** The helpline a calendar step 7 or the 7-day streak grants (Quiz Match only). */
+/** The helpline older calendar/streak receipts owed (Quiz Match only); new rewards grant none. */
 export const REWARD_HELPLINE = 'fifty' as const;
 
 export type FinishKind = 'game' | 'daily' | 'ranked';
@@ -122,7 +129,7 @@ export function matchdayFor(at: Date, zone: string, previous: MatchdayWindow | n
 /** The calendar step (1..7) of the account's n-th Matchday, and what it pays. */
 export function calendarStep(number: number): { step: number; coins: number; helplines: number } {
   const step = ((Math.max(1, number) - 1) % CALENDAR_COINS.length) + 1;
-  return { step, coins: CALENDAR_COINS[step - 1], helplines: step === CALENDAR_HELPLINE_STEP ? 1 : 0 };
+  return { step, coins: CALENDAR_COINS[step - 1], helplines: 0 };
 }
 
 /**

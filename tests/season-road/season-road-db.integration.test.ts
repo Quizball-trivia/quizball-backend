@@ -275,54 +275,20 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(await roadCoins(u)).toBe(50);
   });
 
-  it('a Road helpline: 100 coins without a Quiz Match finish this season, the helpline with one', async () => {
+  it('an old helpline level pays 250 coins to everyone, Quiz Match or not, and never a helpline', async () => {
     const s = await newSeason();
     const without = await newUser();
     await startAt(without, s, xpForLevel(12) - 200);
     await play(without, at(s, 1));
-    const swapped = (await receipts(without)).find((x) => x.reward_key === 'helpline-fifty')!;
-    expect(swapped).toMatchObject({ granted: true, coins: 100 });
+    expect((await receipts(without)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 250 });
 
     const withQm = await newUser();
     await startAt(withQm, s, xpForLevel(12) - 100);
     await play(withQm, at(s, 1), { source: 'rank:zone', game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    expect((await receipts(withQm)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
+    expect((await receipts(withQm)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 250 });
     const [helpline] = await db.sql<Array<{ quantity: number }>>`
       SELECT ui.quantity FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id WHERE ui.user_id = ${withQm} AND p.slug = 'zm_helpline_fifty'`;
-    expect(helpline!.quantity).toBeGreaterThanOrEqual(1);
-  });
-
-  it('a Road helpline: a Quiz Match admitted in the season that ends after it closed counts for the swap rule there', async () => {
-    const a = await newSeason();
-    const b = await newSeason(60, a);
-    const u = await newUser();
-    await startAt(u, a, xpForLevel(12) - 100);
-    const late = at(b, 0, 1);
-    const match = randomUUID();
-    await db.sql`
-      INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
-        old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
-      VALUES ('zone', ${match}, ${u}, ${u}, 'user', 'zone_match', ${a.id}, 'win', false, 1000, 1010, 0, 30, 30, 1, 1, 'bot', 1000, 0, 'paid', 1, ${late})`;
-    await play(u, late, { source: 'rank:zone', ref: match, game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    expect((await receipts(u)).find((x) => x.season_id === a.id && x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
-  });
-
-  it('a Road helpline stays owed while Season 3 items are off, then is handed over once', async () => {
-    const s = await newSeason();
-    const u = await newUser();
-    items.SEASON3_ITEMS_ENABLED = false;
-    await startAt(u, s, xpForLevel(12) - 100);
-    await play(u, at(s, 1), { source: 'rank:zone', game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    const helplineQty = async () => Number((await db.sql<Array<{ q: number }>>`
-      SELECT COALESCE(SUM(ui.quantity), 0)::int AS q FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
-      WHERE ui.user_id = ${u} AND p.slug = 'zm_helpline_fifty'`)[0]!.q);
-    const before = await helplineQty();
-    expect((await receipts(u)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: false, coins: 0 });
-    items.SEASON3_ITEMS_ENABLED = true;
-    await road.catchUpRoad(u);
-    await road.catchUpRoad(u);
-    expect((await receipts(u)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
-    expect(await helplineQty()).toBe(before + 1);
+    expect(helpline?.quantity ?? 0).toBe(0);
   });
 
   it('streak milestones from the streak service: a late day completing a run, and two 30-day runs in one season', async () => {

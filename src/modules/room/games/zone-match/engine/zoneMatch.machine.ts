@@ -35,6 +35,8 @@ import { answerPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTie
 /** The found → VS reveal before the draft (owner 2026-11-27): the search's stadium turns the "???" card into the
  *  opponent's and both cards fly to the VS. */
 export const SHOWDOWN_MS = 3000;
+/** Season 3: the rival is found (the stadium, about 1.2 s), then the versus screen with both looks and what is at stake. */
+export const SHOWDOWN_ITEMS_MS = 6200;
 /** After the VS screen, the showdown shows both decks so each player knows what the other can play: its length is the
  *  reveal's schedule (zoneMatch.reveal — every card's reaction in turn, then time to read). */
 /** Both sides' five categories shown, then a short countdown to the coin toss. */
@@ -1335,7 +1337,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
           draft: action.draft ? newDraft(action.draft.pool, action.draft.stats) : null,
         },
         { stage: 'showdown', feed: [`Coin toss: ${NAMES[first]} ${plural(first, 'kick')} off`] },
-        action.now + SHOWDOWN_MS,
+        action.now + (action.items ? SHOWDOWN_ITEMS_MS : SHOWDOWN_MS),
       );
     }
     case 'LAB_SHOOTOUT':

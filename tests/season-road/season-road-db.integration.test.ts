@@ -355,14 +355,14 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
       await play(u, when, { source: 'rank:room', ref: match, game: 'ranked:tenable', kind: 'ranked', online: { win: true } });
       return match;
     };
-    await ranked(at(s, 1, 10), { placement: 1, rp: 700 });
-    await ranked(at(s, 1, 11), { placement: 2, rp: 700 });
+    await ranked(at(s, 1, 10), { placement: 1, rp: 1050 });
+    await ranked(at(s, 1, 11), { placement: 2, rp: 1050 });
     expect((await ledger(u)).filter((r) => r.kind !== 'finish')).toEqual([]);
-    await ranked(at(s, 1, 12), { placement: 3, rp: 650 }); // placed in tier 4 (Bench, 600+)
-    await ranked(at(s, 1, 13), { placement: null, rp: 820 }); // tier 5
-    await ranked(at(s, 1, 14), { placement: null, rp: 500 }); // drop to tier 3
-    await ranked(at(s, 1, 15), { placement: null, rp: 830 }); // re-climb: nothing new
-    const repeatMatch = await ranked(at(s, 1, 16), { placement: null, rp: 840, repeat: 0.5 });
+    await ranked(at(s, 1, 12), { placement: 3, rp: 1010 }); // placed in tier 4 (Bench, 1000+)
+    await ranked(at(s, 1, 13), { placement: null, rp: 1120 }); // tier 5
+    await ranked(at(s, 1, 14), { placement: null, rp: 910 }); // drop to tier 3
+    await ranked(at(s, 1, 15), { placement: null, rp: 1130 }); // re-climb: nothing new
+    const repeatMatch = await ranked(at(s, 1, 16), { placement: null, rp: 1140, repeat: 0.5 });
     const rows = await ledger(u);
     expect(rows.filter((r) => r.kind === 'placement').map((r) => [r.ref, r.xp])).toEqual([[`tenable:S${s.id}`, 200]]);
     expect(rows.filter((r) => r.kind === 'peak').map((r) => [r.ref, r.xp]).sort()).toEqual([
@@ -381,7 +381,7 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     await db.sql`
       INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
         old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
-      VALUES ('room', ${match}, ${u}, ${u}, 'user', 'tenable', ${a.id}, 'win', false, 1000, 1010, 300, 450, 150, null, 1, 'user', 1000, 0, 'paid', 1, ${late})`;
+      VALUES ('room', ${match}, ${u}, ${u}, 'user', 'tenable', ${a.id}, 'win', false, 1000, 1010, 900, 950, 50, null, 1, 'user', 1000, 0, 'paid', 1, ${late})`;
     await play(u, late, { source: 'rank:room', ref: match, game: 'ranked:tenable', kind: 'ranked', online: { win: true } });
     await play(u, at(b, 0, 3)); // an unrated finish at the same time: the season running then, as before
     const rows = await ledger(u);

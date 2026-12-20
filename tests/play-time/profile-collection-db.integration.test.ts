@@ -379,7 +379,7 @@ describe.skipIf(!url)('Season 3 profile: collection, play time (real Postgres)',
       const me = await newUser();
       await db.sql`
         INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played, games, wins, draws, losses, peak_rp)
-        VALUES ('user', ${me}, 'tenable', 1, 1000, 300, 3, 5, 3, 0, 2, 650), ('user', ${me}, 'pistas', 1, 1000, 900, 2, 2, 2, 0, 0, 900)`;
+        VALUES ('user', ${me}, 'tenable', 1, 880, 880, 3, 5, 3, 0, 2, 1010), ('user', ${me}, 'pistas', 1, 1250, 1250, 2, 2, 2, 0, 0, 1250)`;
       const [batch] = await db.sql<Array<{ id: string }>>`INSERT INTO ranked_reset_batches (season_number) VALUES (${1000 + Math.floor(Math.random() * 1e6)}) RETURNING id`;
       await db.sql`
         INSERT INTO ranked_profiles_archive (reset_batch_id, user_id, rp, tier, placement_status, placement_required, placement_played, placement_wins,

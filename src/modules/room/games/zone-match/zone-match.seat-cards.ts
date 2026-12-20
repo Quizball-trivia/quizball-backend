@@ -9,6 +9,7 @@ import { leaderboardClubs } from '../../../leaderboards/leaderboard-clubs.js';
  * Form: the last FORM_LENGTH completed queue matches (origin 'queue'; friends rooms don't count), newest first,
  * W/D/L from the player's side. A match won or lost by a walkover (the other left or went idle) counts like any other:
  * the engine already places the leaver second. Cancelled matches never count.
+ * Country: the profile's, for the flag on the versus screen.
  * Club: the canonical id (the leaderboard's CLUB board, the web catalogue's `getClub`) of the profile's favourite club.
  */
 export type FormResult = 'W' | 'D' | 'L';
@@ -17,6 +18,8 @@ export const FORM_LENGTH = 3;
 export interface SeatCard {
   form: FormResult[];
   clubId: string | null;
+  /** The profile's country (two letters); null: none set. */
+  country: string | null;
 }
 
 /** One finished match from a seat's side: its place and the other seat's (both first = a draw). */
@@ -52,7 +55,7 @@ export function botSeatCard(botUserId: string, matchId: string): SeatCard {
   const winRate = 0.3 + unit(1) * 0.35;
   const form = Array.from({ length }, (_, i): FormResult => (unit(2 + i) < winRate ? 'W' : 'L'));
   const club = seeded(`zone-club:${botUserId}`);
-  return { form, clubId: BOT_CLUBS[Math.floor(club(0) * BOT_CLUBS.length)] };
+  return { form, clubId: BOT_CLUBS[Math.floor(club(0) * BOT_CLUBS.length)], country: null };
 }
 
 /**
@@ -62,8 +65,8 @@ export function botSeatCard(botUserId: string, matchId: string): SeatCard {
 export async function loadSeatCards(userIds: readonly string[], before: string | null): Promise<Map<string, SeatCard>> {
   const out = new Map<string, SeatCard>();
   if (userIds.length === 0) return out;
-  const rows = await sql<Array<{ user_id: string; favorite_club: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
-    SELECT u.user_id, p.favorite_club, p.is_guest, f.place, f.other_place
+  const rows = await sql<Array<{ user_id: string; favorite_club: string | null; country: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
+    SELECT u.user_id, p.favorite_club, p.country, p.is_guest, f.place, f.other_place
     FROM unnest(${[...userIds]}::uuid[]) AS u(user_id)
     LEFT JOIN users p ON p.id = u.user_id
     LEFT JOIN LATERAL (
@@ -87,7 +90,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
     if (!card) {
       // A club that doesn't resolve (free text from an old profile, or the alias table unreadable) shows no crest.
       const clubId = r.is_guest ? null : await leaderboardClubs.resolve(r.favorite_club).catch(() => null);
-      card = { form: [], clubId };
+      card = { form: [], clubId, country: r.is_guest ? null : r.country?.toUpperCase() ?? null };
       out.set(r.user_id, card);
     }
     if (r.place !== null) card.form.push(formResultOf(r.place, r.other_place));
@@ -98,7 +101,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
 /** Per match: its seats' cards, read once per replica (they never change for that match). */
 const cache = new Map<string, Promise<Map<string, SeatCard>>>();
 const CACHE_MAX = 500;
-const EMPTY: SeatCard = { form: [], clubId: null };
+const EMPTY: SeatCard = { form: [], clubId: null, country: null };
 /** How long a snapshot waits for a read in flight: the cards are optional, the snapshot (the ready gate's) is not. */
 export const SEAT_CARD_WAIT_MS = 250;
 
@@ -110,7 +113,7 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | typeof PENDING> {
 }
 
 /**
- * The cards of a match's seats. Bots get made-up ones; everyone else (guests included: they have a users row) their
+ * The cards of a match's seats. Bots get made-up ones for what they have none of; everyone else (guests included: they have a users row) their
  * own. A read still running after `waitMs` leaves the human seats out of this answer (the snapshot goes without them
  * and a later one carries them); a failed read shows nothing and is tried again on the next snapshot. Never throws.
  */
@@ -119,7 +122,7 @@ export async function seatCards(
 ): Promise<Map<string, SeatCard>> {
   let entry = cache.get(matchId);
   if (!entry) {
-    entry = loadSeatCards(seats.filter((s) => !s.is_ai).map((s) => s.user_id), matchId);
+    entry = loadSeatCards(seats.map((s) => s.user_id), matchId);
     cache.set(matchId, entry);
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   }
@@ -134,7 +137,12 @@ export async function seatCards(
   }
   const out = new Map<string, SeatCard>();
   for (const s of seats) {
-    if (s.is_ai) out.set(s.user_id, botSeatCard(s.user_id, matchId));
+    if (s.is_ai) {
+      // A roster player supports the club on its profile and, with enough matches behind it, shows its own form.
+      const own = known?.get(s.user_id);
+      const made = botSeatCard(s.user_id, matchId);
+      out.set(s.user_id, { form: own && own.form.length >= FORM_LENGTH ? own.form : made.form, clubId: own?.clubId ?? made.clubId, country: own?.country ?? null });
+    }
     else if (known) out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
   }
   return out;

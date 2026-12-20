@@ -114,7 +114,13 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
   // A friends room (no pick step) deals no helplines to anyone, the practice bot included; cosmetics still show.
   const queued = ctx.origin === 'queue';
   const seat = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
-    if (p.isBot) return queued ? botLoadout() : { ...botLoadout(), helplines: [] };
+    if (p.isBot) {
+      const made = botLoadout();
+      // A roster player wears what it owns and equipped, like anyone; its helplines are the match's.
+      // (Its items unreadable: the free defaults, never something it doesn't own.)
+      const worn = p.skill === undefined ? made : await memberLoadout(p.userId, []).catch(() => defaults());
+      return { ...worn, helplines: queued ? made.helplines : [] };
+    }
     if (p.isGuest) return defaults();
     try {
       return await memberLoadout(p.userId, cleanPicks(ctx.helplines?.[p.userId]));

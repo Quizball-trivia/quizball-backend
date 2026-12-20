@@ -199,6 +199,7 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
     consume: engine.consume ? (before, after, seat, command) => engine.consume!(before.game, after.game, seat, command) : undefined,
     unspent: engine.unspent ? (state) => engine.unspent!(state.game) : undefined,
     categoryStats: engine.categoryStats ? (state) => engine.categoryStats!(state.game) : undefined,
+    itemAnswers: engine.itemAnswers ? (state) => engine.itemAnswers!(state.game) : undefined,
     badgeFacts: engine.badgeFacts ? (state) => engine.badgeFacts!(state.game) : undefined,
   };
 }

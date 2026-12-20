@@ -5,12 +5,11 @@ import { createAuction2Match } from '../../src/modules/auction/v2/auction2.engin
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import { dressAuctionBots } from '../../src/realtime/services/auction-card-balls.js';
 
-vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => [{ item: 'winter' }]) }));
 vi.mock('../../src/modules/store/game-items.js', () => ({ isSeason3ItemsEnabled: () => true }));
-vi.mock('node:crypto', async (original) => ({ ...await original<typeof import('node:crypto')>(), randomInt: () => 0 }));
+vi.mock('../../src/modules/badges/badges.flair.js', () => ({ flairForMatch: vi.fn(), portraitBalls: vi.fn(async () => new Map([['bot-1', 'winter']])) }));
 
 describe('Auction card balls', () => {
-  const bot = { displayName: 'Rival', avatarUrl: null };
+  const bot = { userId: 'bot-1', displayName: 'Rival', avatarUrl: null };
   const human = { userId: 'user-1', displayName: 'One', ballId: 'leather' };
 
   it('keeps anonymous practice cards on Classic', async () => {
@@ -28,5 +27,10 @@ describe('Auction card balls', () => {
       expect(seats[1]).not.toHaveProperty('isBot');
     }
     expect(bot).not.toHaveProperty('ballId');
+  });
+
+  it('a made-up seat owns nothing, so it plays the free ball', async () => {
+    const madeUp = { displayName: 'Stand-in', avatarUrl: null };
+    expect(await dressAuctionBots([madeUp], false)).toEqual([madeUp]);
   });
 });

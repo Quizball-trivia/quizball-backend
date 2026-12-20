@@ -3,10 +3,11 @@ import { logger } from '../../../../core/logger.js';
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, chargeOf, consumeOf, seatsChanged, unspentItems, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneNumericItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, chargeOf, itemAnswers, consumeOf, seatsChanged, unspentItems, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneNumericItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
+import { topicLeans } from './zone-match.knowledge.js';
 import { seatCards } from './zone-match.seat-cards.js';
 import { dealLoadouts } from './zone-match.loadouts.js';
 import type { RoomPoolItem } from '../../room.repo.js';
@@ -114,9 +115,10 @@ async function seatStats(players: RoomDealContext['players'], pool: readonly str
       logger.warn({ err: error }, 'Zone match draft stats unavailable');
     }
   }
+  const leans = new Map(await Promise.all(seats.flatMap((p) => (p?.isBot ? [topicLeans(p.userId, pool).then((l) => [p.userId, l] as const)] : []))));
   const of = (p: (typeof seats)[number]): Record<string, [number, number]> => {
     if (!p || p.isGuest) return {};
-    if (p.isBot) return botCategoryStats(pool);
+    if (p.isBot) return botCategoryStats(pool, p.skill, leans.get(p.userId));
     const rec = known.get(p.userId) ?? {};
     return Object.fromEntries(pool.flatMap((id) => {
       const r = rec[id];
@@ -210,6 +212,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   seatsChanged: (state, changes) => seatsChanged(state, changes),
   apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
   categoryStats: (state) => categoryTally(state),
+  itemAnswers: (state) => itemAnswers(state),
   badgeFacts: (state) => badgeFacts(state),
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),

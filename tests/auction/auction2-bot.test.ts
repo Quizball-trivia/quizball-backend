@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction/auction.types.js';
-import { botEstimatedRating, botLimit, botUnit, decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
+import { auctionSkillAtElo, botEstimatedRating, botLimit, botUnit, decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
 import { AUCTION2_BID_STEP, AUCTION2_MIN_PLAYER_COST } from '../../src/modules/auction/v2/auction2.constants.js';
 import { applyBid, applyOut, createAuction2Match, openNextLotOrFinish } from '../../src/modules/auction/v2/auction2.engine.js';
 import { maxBidFor, minBidFor } from '../../src/modules/auction/v2/auction2.rules.js';
@@ -117,5 +117,25 @@ describe('auction 2.0 bot bidding', () => {
     }
     expect(bids).toBeGreaterThan(0);
     expect(bids).toBeLessThanOrEqual(12);
+  });
+
+  it('a stronger bot knows the players better and pays less for a squad player', () => {
+    const at = (skill: number, rating: number) => {
+      const state = openLot(rating, `skill-${rating}`);
+      const seat = { ...state.seats.find((entry) => entry.isBot)!, botProfile: { baseSkill: skill, consistency: 0.5, personalitySeed: 1 } };
+      return { error: Math.abs(botEstimatedRating(state.matchId, seat, state.currentLot!) - rating), limit: botLimit(state, seat, state.currentLot!) };
+    };
+    expect(at(0.95, 84).error).toBeLessThan(at(0.5, 84).error);
+    expect(at(0.5, 84).error).toBeLessThan(at(0.1, 84).error);
+    expect(at(0.95, 72).limit).toBeLessThan(at(0.1, 72).limit);
+  });
+
+  it('turns an Elo into bidding skill, rising all the way and level past the ends', () => {
+    expect(auctionSkillAtElo(1000)).toBe(0.5);
+    expect(auctionSkillAtElo(100)).toBe(auctionSkillAtElo(500));
+    expect(auctionSkillAtElo(2400)).toBe(auctionSkillAtElo(1900));
+    const skills = Array.from({ length: 15 }, (_, i) => auctionSkillAtElo(500 + i * 100));
+    expect(skills).toEqual([...skills].sort((a, b) => a - b));
+    expect(new Set(skills).size).toBe(15);
   });
 });

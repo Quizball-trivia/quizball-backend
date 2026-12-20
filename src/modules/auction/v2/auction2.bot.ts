@@ -22,14 +22,40 @@ import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
  * it and raises in jumps, so a fight between bots takes a few bids, not fifty.
  */
 
-/** A "par" player: one a bot pays exactly its average money-per-slot for. */
-const PAR_RATING = 79;
-/** Rating points for the price a bot will pay to roughly e-fold. */
-const RATING_PRICE_SCALE = 5.5;
-const MAX_PRICE_MULTIPLIER = 4.5;
 const MIN_PRICE_MULTIPLIER = 0.12;
-/** Never more than this share of everything it has on one player. */
-const MAX_BUDGET_SHARE = 0.4;
+
+/**
+ * What a better manager does differently: it knows the players better, keeps its money for the stars instead of
+ * overpaying for squad players, and its prices swing less with its mood. Skill 0.5 is the middle of the field.
+ */
+function styleOf(skill: number) {
+  const above = Math.max(0, skill - 0.5);
+  const below = Math.max(0, 0.5 - skill);
+  return {
+    /** The estimate is at most this many rating points off. */
+    error: Math.max(0.5, 5 + below * 18 - above * 9),
+    /** A "par" player: one it pays exactly its average money-per-slot for. */
+    par: 79 + above * 9.5,
+    /** Rating points for the price it will pay to roughly e-fold. */
+    priceScale: 5.5 + below * 8,
+    maxMultiplier: 4.5 + above * 5,
+    /** Never more than this share of everything it has on one player. */
+    budgetShare: 0.4 + above * 0.4,
+    /** Some bots are tight, some loose, the same way for the whole match: ± this. */
+    temperament: 0.2 - above * 0.3,
+  };
+}
+
+/** The bidding skill that earns an Elo in Auction (simulated tables of four; nobody gets further than the last step). */
+const SKILL_AT_ELO = [[500, 0.05], [600, 0.15], [800, 0.35], [900, 0.43], [1000, 0.5], [1100, 0.533], [1300, 0.6], [1450, 0.7], [1550, 0.8], [1900, 0.97]] as const;
+export function auctionSkillAtElo(elo: number): number {
+  const next = SKILL_AT_ELO.findIndex(([at]) => elo <= at);
+  if (next === 0) return SKILL_AT_ELO[0][1];
+  if (next < 0) return SKILL_AT_ELO[SKILL_AT_ELO.length - 1][1];
+  const [fromElo, from] = SKILL_AT_ELO[next - 1];
+  const [toElo, to] = SKILL_AT_ELO[next];
+  return from + ((elo - fromElo) / (toElo - fromElo)) * (to - from);
+}
 
 export type Auction2BotDecision =
   | { action: 'bid'; amount: number; delayMs: number }
@@ -62,10 +88,10 @@ export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Au
   const rating = lot.positionGroup === 'MGR'
     ? 76 + 8 * botUnit(matchId, lot.footballer.id, 'appeal')
     : lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
-  // ±7 points for the weakest bot, ±3 for the strongest.
-  const error = 7 - 4 * skillOf(seat);
   const draw = botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate') * 2 - 1;
-  return rating + draw * error;
+  // Everybody knows what a superstar is worth; it is the lesser-known footballer people misjudge.
+  const fame = Math.max(0, Math.min(1, (rating - 70) / 20));
+  return rating + draw * styleOf(skillOf(seat)).error * (1.35 - 0.85 * fame);
 }
 
 /** The most this bot will pay for the lot, in whole bid steps; 0 when it does not want him at any legal price. */
@@ -74,15 +100,15 @@ export function botLimit(state: Auction2MatchState, seat: AuctionPlayer, lot: Au
   if (emptySlots <= 0) return 0;
   const spare = Math.max(0, seat.budget - reserveFor(emptySlots));
   const perSlot = spare / emptySlots;
+  const style = styleOf(skillOf(seat));
   const estimate = botEstimatedRating(state.matchId, seat, lot);
   const multiplier = Math.max(
     MIN_PRICE_MULTIPLIER,
-    Math.min(MAX_PRICE_MULTIPLIER, Math.exp((estimate - PAR_RATING) / RATING_PRICE_SCALE))
+    Math.min(style.maxMultiplier, Math.exp((estimate - style.par) / style.priceScale))
   );
-  // Temperament: some bots are tight, some loose, the same way for the whole match.
-  const temperament = 0.8 + 0.4 * botUnit(state.matchId, seat.seatId, 'temperament');
+  const temperament = 1 + style.temperament * (botUnit(state.matchId, seat.seatId, 'temperament') * 2 - 1);
   const wanted = AUCTION2_MIN_PLAYER_COST + perSlot * multiplier * temperament;
-  const capped = Math.min(wanted, maxBidFor(seat), Math.max(AUCTION2_MIN_PLAYER_COST, seat.budget * MAX_BUDGET_SHARE));
+  const capped = Math.min(wanted, maxBidFor(seat), Math.max(AUCTION2_MIN_PLAYER_COST, seat.budget * style.budgetShare));
   return Math.floor(capped / AUCTION2_BID_STEP) * AUCTION2_BID_STEP;
 }
 

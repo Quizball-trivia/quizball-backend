@@ -1,13 +1,34 @@
 import { flairOrNull, withFlair } from '../badges/badges.flair.js';
 import type { BoardFilter } from '../leaderboards/board-filter.js';
-import { PLACEMENT_GAMES, tierBands, tierOf } from './rank.formula.js';
+import { drawStake, PLACEMENT_GAMES, tierBands, tierOf } from './rank.formula.js';
 import { RANKED_GAMES, rankedGamesOn } from './rank.games.js';
 import { usersRepo } from '../users/users.repo.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { isRoomGame } from '../room/room.types.js';
 import { rankLayerReady } from './rank.db.js';
 import { rankRepo } from './rank.repo.js';
-import type { GameRatingRow, RatedSource } from './rank.types.js';
+import type { AdmittedSeat, GameRatingRow, RatedSource } from './rank.types.js';
+
+/** What a rated match is worth to the asker, for the versus screen: pinned when the table formed, applied as shown. */
+export interface RankStakes {
+  source: RatedSource;
+  matchId: string;
+  game: string;
+  /** `unrated`: nothing is at stake for the asker. */
+  state: 'rated' | 'unrated';
+  /** Placement games behind them, while in placement: their Elo stays hidden until it ends, what a match moves it by is shown. */
+  placement?: { played: number; needed: number };
+  elo?: number;
+  tier?: string;
+  /** One value per finishing place (first .. last). */
+  stakes?: number[];
+  /** A table of two: what a draw is worth. */
+  draw?: number;
+  /** Meeting the same player again and again: the match is worth half. */
+  half?: boolean;
+  /** The others' standing, by seat (none while they are in placement). */
+  rivals: Array<{ userId: string; elo?: number; tier?: string }>;
+}
 
 export interface RankResult {
   source: RatedSource;
@@ -17,6 +38,8 @@ export interface RankResult {
   cause?: string;
   result?: 'win' | 'loss' | 'draw';
   forfeit?: boolean;
+  /** Finishing place, at a table of more than two. */
+  place?: number;
   placement?: { played: number; needed: number };
   placed?: boolean;
   rp?: number;
@@ -42,12 +65,45 @@ export const rankService = {
   },
 
   /**
+   * The rank badge of each seat in a ranked game ({} while their Elo is hidden). Null: the game has no rank of its own
+   * right now, and the caller shows what it showed before.
+   */
+  async badges(gameKey: string, userIds: readonly string[]): Promise<Map<string, { rp?: number; tier?: string }> | null> {
+    if (!rankedGamesOn().includes(gameKey) || !(await rankLayerReady())) return null;
+    const season = await rankRepo.openSeason();
+    if (!season) return null;
+    const shown = await rankRepo.shownElo(gameKey, season.id, userIds);
+    return new Map([...shown].map(([id, elo]) => [id, elo === null ? {} : { rp: elo, tier: tierOf(gameKey, elo) }]));
+  },
+
+  /** See RankStakes. Only for a seat of that match; about the others it says what their rank badge would. */
+  async stakesFor(userId: string, source: RatedSource, matchId: string): Promise<RankStakes> {
+    const none = { source, matchId, game: '', state: 'unrated' as const, rivals: [] };
+    if (!(await rankLayerReady())) return none;
+    const table = await rankRepo.pinnedTable(source, matchId);
+    const me = table?.seats.find((s) => s.userId === userId && s.kind !== 'bot');
+    if (!table || !me) return none;
+    const { game_key: game } = table;
+    const placing = (s: AdmittedSeat) => s.kind !== 'bot' && (s.placementPlayed ?? PLACEMENT_GAMES) < PLACEMENT_GAMES;
+    const standing = (s: AdmittedSeat) => (placing(s) || (s.unrated && s.kind !== 'bot') ? {} : { elo: Math.round(s.mmr), tier: tierOf(game, Math.round(s.mmr)) });
+    const rivals = table.seats.filter((s) => s !== me).map((s) => ({ userId: s.userId, ...standing(s) }));
+    if (me.unrated || !me.stakes) return { source, matchId, game, state: 'unrated', rivals };
+    const shared = { source, matchId, game, state: 'rated' as const, rivals, ...((me.repeat ?? 1) < 1 ? { half: true } : {}) };
+    // What the match can win or cost is always shown before it, placement games included (the owner's rule).
+    const priced = { stakes: me.stakes, ...(me.stakes.length === 2 && !RANKED_GAMES[game]?.noDraws ? { draw: drawStake(me.stakes) } : {}) };
+    if (placing(me)) return { ...shared, placement: { played: me.placementPlayed ?? 0, needed: PLACEMENT_GAMES }, ...priced };
+    return { ...shared, ...standing(me), ...priced };
+  },
+
+  /**
    * One player's own result of a rated match. Only for a seat of that match; what it says about the opponent is
    * nothing (no kind, no strength). `pending` until the settlement's receipt exists; `no_contest` is final.
    */
-  async resultFor(userId: string, source: RatedSource, matchId: string): Promise<RankResult> {
+  async resultFor(userId: string, source: RatedSource, askedId: string): Promise<RankResult> {
+    const matchId = source === 'grid' ? await rankRepo.gridContest(askedId) : askedId;
     const admission = await rankRepo.admission(undefined, source, matchId);
-    const base = { source, matchId, game: admission?.game_key ?? '' };
+    // Answered under the id asked about: a Tic Tac Toe series is rated as one contest, its screens know their board's match.
+    const base = { source, matchId: askedId, game: admission?.game_key ?? '' };
     // A seat of the match, or the account that claimed the guest who sat in it.
     const mine = admission ? await rankRepo.ownedSeats(undefined, userId) : [];
     if (!admission || !admission.seats.some((s) => mine.includes(s.userId) && s.kind !== 'bot')) return { ...base, state: 'unrated' };
@@ -63,11 +119,13 @@ export const rankService = {
     const placed = change.placement_game_no === null || change.placement_game_no >= PLACEMENT_GAMES;
     const wasPlaced = change.placement_game_no === null;
     return {
-      ...base, state: 'settled', result: change.result, forfeit: change.forfeit, placed,
+      ...base, state: 'settled', result: change.result, forfeit: change.forfeit, placed, ...(change.place ? { place: change.place } : {}),
       ...(change.placement_game_no !== null ? { placement: { played: change.placement_game_no, needed: PLACEMENT_GAMES } } : {}),
       // RP and tier are shown once placed (the last placement game reveals them).
       ...(placed ? { rp: change.new_rp, tier: tierOf(change.game_key, change.new_rp), bands: tierBands(change.game_key) } : {}),
-      ...(wasPlaced ? { deltaRp: change.delta_rp, previousTier: tierOf(change.game_key, change.old_rp) } : {}),
+      // The change is shown after every rated match, as it was before it; the tier before only once there was one.
+      deltaRp: change.delta_rp,
+      ...(wasPlaced ? { previousTier: tierOf(change.game_key, change.old_rp) } : {}),
       coins: change.coins,
       // Why no coins when there are none: the day's limit (rank still counts), too little of the match played, a walk-out.
       ...(change.coins === 0 && change.held_coins === 0 && change.coin_rule && change.coin_rule !== 'paid' ? { coinsNote: change.coin_rule } : {}),

@@ -12,6 +12,7 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { chargeSeat } from './room.charge.js';
 import { consumeSeatItem, restoreCancelledSpends, restoreOrphanedSpends, restoreUnspentItems } from './room.item-spends.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
+import { recordItemAnswers } from './room.item-crowd.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
@@ -239,6 +240,7 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
     contentCache.delete(l.row.id);
     await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() }, l.engine.forfeited?.(state) ?? null, l.engine.rewarded?.(state) ?? true);
     if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
+    if (status === 'completed' && l.engine.itemAnswers) await recordItemAnswers(tx, l.row.id, l.row.game, seats, l.engine.itemAnswers(state));
     if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
     if (status === 'completed' && l.engine.unspent) {
       const userOf = new Map(admittedSeats(seats).map((s) => [s.seat!, s]));
@@ -437,7 +439,7 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     avatarCustomization: s.avatar_customization, isGuest: s.is_guest, ready: isReady(s), connected: s.connected,
     admitted: s.admitted, active: s.active,
     // A seat whose card is still being read goes without it (a later snapshot carries it).
-    ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId } : {}),
+    ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId, country: cards.get(s.user_id)!.country } : {}),
     // Season 3 frame + stamp, title and pin 1 (a seat whose flair isn't read yet goes without).
     // No pins at a queue match (as at its found moment): computer seats never have any, so they would set one apart.
     ...(flair?.has(s.user_id) ? { flair: row.lobby_id === null ? { ...flair.get(s.user_id)!, pins: [] } : flair.get(s.user_id) } : {}),
@@ -471,7 +473,7 @@ export const roomService = {
    * the room (exactly these members, all ready, still waiting, same game) and flips it active with the match.
    */
   async createFromLobby(input: {
-    lobbyId: string; game: RoomGameId; options?: unknown; players: Array<{ userId: string; isGuest: boolean; isBot?: boolean; locale?: string | null }>;
+    lobbyId: string; game: RoomGameId; options?: unknown; players: Array<{ userId: string; isGuest: boolean; isBot?: boolean; skill?: number; locale?: string | null }>;
     /** The newest engine version every human seat's screen can draw (see RoomDealContext.maxVersion). */
     maxVersion?: number;
     /** 'queue': a matchmaking queue started it (stored on the match). */
@@ -497,7 +499,7 @@ export const roomService = {
     const dealt = await engine.deal(
       (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool'),
       options, input.players.length, {
-        locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot })),
+        locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot, ...(p.skill !== undefined ? { skill: p.skill } : {}) })),
         ...(input.maxVersion !== undefined ? { maxVersion: input.maxVersion } : {}),
         ...(input.helplines ? { helplines: input.helplines } : {}),
         origin: input.origin ?? null,

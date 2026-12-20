@@ -466,7 +466,7 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     expect(again.some((id) => avoid.includes(id))).toBe(false);
   });
 
-  it('computer seats sit near a placed player\'s RP, then by country or language; a throttled roster seats nobody', async () => {
+  it('computer seats sit near a placed player\'s RP, from any country whatever the old home share says; a throttled roster seats nobody', async () => {
     const at = async (rp: number, country: string) => {
       const id = await bot();
       await db.sql`UPDATE users SET country = ${country} WHERE id = ${id}`;
@@ -493,15 +493,14 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
       await db.sql`UPDATE synthetic_player_profiles SET schedule = '{}', matches_today = 0`;
       return new Set(bots);
     };
-    tuned.now = { sameCountryShare: 1, sameLanguageShare: 0 };
-    expect(await sitting('AR')).toEqual(new Set(home));
-    tuned.now = { sameCountryShare: 0, sameLanguageShare: 1 };
-    // The language group holds the country too: never the Turkish bots, never the far ones from home.
-    const spanish = (await sitting('CL'))!;
-    expect([...spanish].every((id) => [...home, ...language].includes(id))).toBe(true);
-    tuned.now = { sameCountryShare: 0, sameLanguageShare: 0 };
-    const anyone = (await sitting('AR'))!;
-    expect([...anyone].every((id) => [...home, ...language, ...abroad].includes(id) && !far.includes(id))).toBe(true);
+    const near = [...home, ...language, ...abroad];
+    // Opponents from everywhere (owner 2026-12-19): the old home and language shares no longer steer the pick.
+    for (const shares of [{ sameCountryShare: 1, sameLanguageShare: 0 }, { sameCountryShare: 0, sameLanguageShare: 1 }, { sameCountryShare: 0, sameLanguageShare: 0 }]) {
+      tuned.now = shares;
+      const seated = (await sitting('AR'))!;
+      expect(seated.size).toBe(3);
+      expect([...seated].every((id) => near.includes(id) && !far.includes(id))).toBe(true);
+    }
     tuned.now = { activityScale: 0 };
     expect(await sitting('AR')).toBeNull();
     expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations`).toHaveLength(0);

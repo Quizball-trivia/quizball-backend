@@ -86,6 +86,7 @@ export interface CreateAuction2MatchInput {
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
+    avatarCustomization?: unknown | null;
     botProfile?: AuctionBotProfile | null;
     tier?: string | null;
     rp?: number | null;
@@ -141,6 +142,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
+      ...(input.bots?.[index]?.avatarCustomization ? { avatarCustomization: input.bots[index].avatarCustomization } : {}),
       ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,

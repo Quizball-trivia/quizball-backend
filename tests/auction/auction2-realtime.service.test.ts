@@ -12,6 +12,17 @@ vi.mock('../../src/modules/store/ranked-entry.js', async (importOriginal) => ({
   saveRankedAuction: (_id: string, _players: string[], save: () => Promise<unknown>) => save(),
 }));
 
+// The rank layer is the database's: here only whether Auction is ranked, and what the table did at its end.
+const rank = vi.hoisted(() => ({ on: false, finished: [] as Array<{ matchId: string; phase: string }> }));
+vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/modules/auction/v2/auction2.rank.js')>(),
+  auctionRankedOn: () => rank.on,
+  withSeatAccounts: async <T,>(bots: T) => bots,
+  withAuctionRank: async <T,>(players: T) => players,
+  admitAuctionTable: async () => rank.on,
+  finishAuctionRank: async (state: { matchId: string; phase: string }) => { rank.finished.push({ matchId: state.matchId, phase: state.phase }); return true; },
+}));
+
 const closeTable = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/realtime/services/auction-lobby-teardown.service.js', () => ({ teardownFinishedLobbyAuction: closeTable }));
 
@@ -398,6 +409,28 @@ describe('auction 2.0 realtime', () => {
     expect(store.states.has(started.matchId)).toBe(false);
     expect(persist.fn).not.toHaveBeenCalled();
     expect(a.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a ranked table the only human left plays on to its end, so his result comes when it would with people still there', async () => {
+    rank.on = true;
+    try {
+      const connected = new Map<string, any[]>();
+      const { io } = makeIo(connected);
+      const a = makeSocket('u1');
+      connected.set('u1', [a.raw]);
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+      a.raw.data.matchId = started.matchId;
+      await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 2);
+      await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+      expect(a.raw.data.matchId).toBeUndefined();
+      expect(rank.finished.filter((f) => f.matchId === started.matchId)).toHaveLength(0);
+
+      const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+      expect(final!.rankings!.find((r) => r.userId === 'u1')!.forfeited).toBe(true);
+      expect(rank.finished.filter((f) => f.matchId === started.matchId).map((f) => f.phase)).toEqual(['finished']);
+    } finally {
+      rank.on = false;
+    }
   });
 
   it('does not punish leaving while the league is only being replayed', async () => {

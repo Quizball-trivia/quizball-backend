@@ -1,5 +1,5 @@
 import { saveRankedAuction } from '../../modules/store/ranked-entry.js';
-import { dressAuctionBots } from './auction-card-balls.js';
+import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -81,6 +81,7 @@ import {
   type AuctionStartAiMatchOptions,
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
+import { admitAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank, withSeatAccounts } from '../../modules/auction/v2/auction2.rank.js';
 import { persistFinishedAuction2Match } from './auction2-persistence.service.js';
 import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
@@ -293,6 +294,8 @@ async function onFinished(io: QuizballServer, state: Auction2MatchState): Promis
         logger.warn({ error, matchId: state.matchId, lobbyId: state.sourceLobbyId }, 'Failed to close the room of a finished friendly auction 2.0');
       })
     : undefined;
+  // Before the rewards: their failure must not cost anyone their result.
+  await finishAuctionRank(state);
   const rewards = await persistFinishedAuction2Match(state);
   for (const ranking of state.rankings ?? []) {
     if (ranking.isBot || !ranking.userId) continue;
@@ -480,7 +483,9 @@ export async function startAuction2MatchForHumans(
     count: botCount,
     humanUserIds: input.humanPlayers.map((player) => player.userId),
   });
-  const ephemeralBots = await generateAuctionBotProfiles(botCount - persistentBots.length);
+  const thrownIn = await generateAuctionBotProfiles(botCount - persistentBots.length);
+  const rated = (input.origin ?? 'queue') === 'queue' && auctionRankedOn();
+  const ephemeralBots = rated ? await withSeatAccounts(thrownIn) : thrownIn;
   const bots = options.anonymousBots
     ? anonymizeAuctionBots(matchId, [...persistentBots, ...ephemeralBots])
     : [...persistentBots, ...ephemeralBots];
@@ -488,10 +493,10 @@ export async function startAuction2MatchForHumans(
   let saved: Auction2MatchState;
   try {
     const [humans, dressedBots] = await Promise.all([
-      resolveHumanAvatars(input.humanPlayers),
+      resolveHumanAvatars(input.humanPlayers).then((players) => (rated ? withAuctionRank(players) : players)),
       dressAuctionBots(bots, Boolean(options.anonymousBots)),
     ]);
-    const initial = createAuction2Match({
+    const created = createAuction2Match({
       matchId,
       humans,
       bots: dressedBots,
@@ -507,6 +512,7 @@ export async function startAuction2MatchForHumans(
       ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
       context,
     });
+    const initial = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     const save = () => auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
     saved = (input.origin ?? 'queue') === 'queue'
@@ -517,6 +523,9 @@ export async function startAuction2MatchForHumans(
     if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
     throw error;
   }
+
+  await admitAuctionTable(saved, new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
+    ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : []))));
 
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
@@ -892,9 +901,12 @@ export async function forfeitAuction2Seat(
   }
 
   const humansLeft = result.saved.seats.some((seat) => !seat.isBot && !seat.forfeited);
-  if (!humansLeft) {
-    // Nobody is watching: there is no one to play the league for.
-    await auction2StateStore.delete(matchId).catch((error) => {
+  // A ranked table plays on to its end: the leaver's Elo result must not come sooner because nobody else was a person.
+  const playsOn = (result.saved.origin ?? 'queue') === 'queue' && auctionRankedOn();
+  if (!humansLeft && !playsOn) {
+    // Nobody is watching: there is no one to play the league for. The rank still counts who left (before the state goes).
+    // Not written: the state stays, the rank layer's reconciler writes it from there.
+    if (await finishAuctionRank(result.saved)) await auction2StateStore.delete(matchId).catch((error) => {
       logger.warn({ error, matchId }, 'Auction 2.0: failed to delete abandoned match');
     });
     await Promise.all([

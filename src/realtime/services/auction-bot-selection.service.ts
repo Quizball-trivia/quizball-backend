@@ -6,6 +6,13 @@ import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.r
 import { generateRankedAiAvatarUrl } from '../ai-ranked.constants.js';
 import { tierFromRp } from '../../modules/ranked/season-rp-formula.js';
 import { auctionReservationKey, releaseAuctionReservations } from './auction-bot-reservation.service.js';
+import { auctionRankedOn, AUCTION_RANK_KEY } from '../../modules/auction/v2/auction2.rank.js';
+import { auctionSkillAtElo } from '../../modules/auction/v2/auction2.bot.js';
+import { loadBotTuning } from '../../modules/bots/tuning/tuning-config.service.js';
+import { drawWish, opponentCandidates, standingOf, type Opponent } from '../../modules/matchmaking/opponent-pick.js';
+import { usersRepo } from '../../modules/users/users.repo.js';
+import { rankRepo } from '../../modules/rank/rank.repo.js';
+import { tierOf } from '../../modules/rank/rank.formula.js';
 import type { AuctionBotProfile } from './auction-bot-profile.js';
 
 /**
@@ -17,9 +24,12 @@ export interface AuctionBotSeatProfile {
   userId?: string | null;
   displayName: string;
   avatarUrl: string | null;
+  avatarCustomization?: unknown | null;
   botProfile?: AuctionBotProfile | null;
   tier?: string | null;
   rp?: number | null;
+  /** A roster player's Elo in Auction. */
+  elo?: number;
 }
 
 function stableNameHash(value: string): number {
@@ -115,6 +125,9 @@ export async function reserveAuctionPersistentBots(params: {
   const primaryHumanId = humanUserIds[0];
   if (!primaryHumanId) return [];
 
+  const season = auctionRankedOn() ? await rankRepo.openSeason().catch(() => null) : null;
+  if (season) return reserveRatedBots(matchId, count, humanUserIds, season.id);
+
   const seats: AuctionBotSeatProfile[] = [];
   try {
     // Anchor selection on the primary human's ranked profile so auction opponents
@@ -181,4 +194,42 @@ export async function reserveAuctionPersistentBots(params: {
     );
   }
   return seats;
+}
+
+/**
+ * The rated queue's computer managers, seat by seat from the shared picker (each seat its own draw: near, stronger or,
+ * once a table at most, one of the best; no two from one country). Around the average Elo of the people at the table.
+ */
+async function reserveRatedBots(matchId: string, count: number, humans: readonly string[], seasonId: number): Promise<AuctionBotSeatProfile[]> {
+  const seated: Opponent[] = [];
+  try {
+    const [standings, tuning] = await Promise.all([
+      Promise.all(humans.map((id) => standingOf(undefined, id, AUCTION_RANK_KEY, seasonId))), loadBotTuning(),
+    ]);
+    const elo = Math.round(standings.reduce((sum, s) => sum + s.elo, 0) / standings.length);
+    const placed = standings.every((s) => s.placed);
+    while (seated.length < count) {
+      const candidates = await opponentCandidates(undefined, { gameKey: AUCTION_RANK_KEY, seasonId, humans, wish: drawWish(elo, placed && seated.length === 0), seated, tuning });
+      let taken: Opponent | null = null;
+      for (const bot of candidates) {
+        if (await reservationService.acquire({ botUserId: bot.userId, lobbyId: auctionReservationKey(matchId, seated.length), ttlSec: syntheticBotSelectionService.RESERVATION_TTL_SEC, mode: 'auction' })) { taken = bot; break; }
+      }
+      if (!taken) break;
+      seated.push(taken);
+      await syntheticBotsRepo.bumpMatchesTodayForAuction(taken.userId).catch((err) => logger.warn({ err, botUserId: taken.userId, matchId }, 'auction persistent-bot daily bump failed'));
+    }
+    const cards = await usersRepo.getByIds(seated.map((bot) => bot.userId));
+    return seated.map((bot) => {
+      const user = cards.get(bot.userId);
+      return {
+        userId: bot.userId, displayName: user?.nickname ?? 'Player', avatarUrl: user?.avatar_url ?? null, avatarCustomization: user?.avatar_customization ?? null,
+        botProfile: { baseSkill: auctionSkillAtElo(bot.strength), consistency: bot.consistency, personalitySeed: bot.seed },
+        tier: tierOf(AUCTION_RANK_KEY, bot.elo), rp: bot.elo, elo: bot.elo,
+      };
+    });
+  } catch (err) {
+    logger.warn({ err, matchId }, 'auction rated bot selection failed; falling back to ephemeral');
+    if (seated.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
+    return [];
+  }
 }

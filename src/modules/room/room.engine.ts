@@ -1,3 +1,4 @@
+import type { SeatItemAnswer } from './room.item-crowd.js';
 import type { TransactionSql } from '../../db/index.js';
 import type { GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import type { z } from 'zod';
@@ -55,7 +56,7 @@ export interface RoomDealContext {
   /** Some human seat sent no language (an older client): content must suit everyone. */
   unknownLocale: boolean;
   /** Who sits where (seat order): a game may deal per seat (the zone match draft shows each seat's record). */
-  players?: Array<{ userId: string; isGuest: boolean; isBot: boolean }>;
+  players?: Array<{ userId: string; isGuest: boolean; isBot: boolean; /** A roster computer player's strength (0..1); absent for a per-match one. */ skill?: number }>;
   /**
    * The newest engine version every human seat's screen can draw, when the starter checked (a game whose newer version
    * is a choice, such as the zone match draft, deals that version only within it). Absent: not checked.
@@ -163,6 +164,11 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
    */
   categoryStats?(state: State): Array<{ seat: number; categoryId: string; answered: number; correct: number }>;
   /**
+   * Per question of a completed match, each seat's own first answer (no helpline that changes the choice): the runtime
+   * adds the humans' to how the crowd answers it (room.item-crowd), which computer players answer from.
+   */
+  itemAnswers?(state: State): SeatItemAnswer[];
+  /**
    * Season 3 badge evidence per seat for a completed match (feats, per-category questions faced); null when the match
    * cannot earn (not ended on the score, or its accounting is incomplete). The runtime records it once, at completion.
    */
@@ -189,7 +195,7 @@ export interface RoomSeatBadgeFacts {
   perfectTen?: string[];
 }
 
-export interface RoomSeatCard { form: Array<'W' | 'D' | 'L'>; clubId: string | null }
+export interface RoomSeatCard { form: Array<'W' | 'D' | 'L'>; clubId: string | null; country: string | null }
 
 export interface RoomRefusal { release: string; subject: string | null; resolvedPid: string | null }
 

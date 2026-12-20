@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { db } from '../rank/rank.db.js';
-import { FORMULA_VERSION, START_MMR } from '../rank/rank.formula.js';
+import { drawWish, opponentCandidates, standingOf, type Opponent } from '../matchmaking/opponent-pick.js';
+import { admitRatedTable } from '../rank/rank.admission.js';
 import { isRankedAdmissionOn } from '../rank/rank.games.js';
-import { botAdjustment } from '../rank/rank.governor.js';
-import { rankRepo } from '../rank/rank.repo.js';
 import type { AdmittedSeat } from '../rank/rank.types.js';
+import { syntheticBotsRepo } from '../synthetic-bots/synthetic-bots.repo.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { roomRepo } from '../room/room.repo.js';
 import { ROOM_READY_MS, type RoomEffects } from '../room/room.service.js';
@@ -15,9 +15,6 @@ import { SEARCH_OFFLINE_GRACE_MS, type OnlineGame } from './online.registry.js';
 
 /** A roster bot's reservation for a room table outlives the longest room match (3 h), so no sweep sees it as expired mid-match. */
 const BOT_RESERVATION_MS = 4 * 60 * 60 * 1000;
-/** How a roster bot's general skill (0..1, mean about 0.42) seeds its first MMR in a game. */
-const BOT_SEED_MEAN = 0.42;
-const BOT_SEED_SPREAD = 900;
 /** A computer seat shows as ready this long after the table forms (a person's screen takes about as long to open). */
 const BOT_READY_MIN_MS = 1_800;
 const BOT_READY_MAX_MS = 4_200;
@@ -33,39 +30,19 @@ export type SeatingRefusal =
 
 export interface Seated { effects: RoomEffects; botUserId: string | null; /** When the computer seat shows as ready (ms from seating); null without one. */ botReadyInMs: number | null }
 
-/** A free roster bot near `mmr` in this game (jittered, so a player does not always meet the same one), reserved for `matchId`. */
-async function reserveBot(tx: TransactionSql, input: { gameKey: string; seasonId: number; mmr: number; humanId: string; searchId: string; matchId: string }): Promise<{ userId: string; mmr: number } | null> {
-  const candidates = await db(tx)<Array<{ user_id: string; mmr: number }>>`
-    SELECT p.user_id, COALESCE(g.mmr, ${START_MMR} + (p.base_skill - ${BOT_SEED_MEAN}) * ${BOT_SEED_SPREAD})::float8 AS mmr
-    FROM synthetic_player_profiles p
-    JOIN users u ON u.id = p.user_id
-    LEFT JOIN game_ratings g ON g.subject_id = p.user_id AND g.game_key = ${input.gameKey} AND g.season_id = ${input.seasonId}
-    WHERE p.status = 'active' AND NOT p.selection_frozen AND u.is_ai AND u.ai_kind = 'persistent' AND NOT u.is_deleted AND u.nickname IS NOT NULL
-      -- A name that would give the seat away (a test fixture's, a generated id) is never seated: a bot looks like a player.
-      AND u.nickname ~ '^[[:alnum:] ._-]{3,18}$'
-      AND u.nickname !~* '(bot|test|sweep|qa|capfail|fake|dummy|[0-9]{5,}|-[a-z0-9]{6,}$|^(edit|eq|sel|order|xfer|oq)[-_])'
-      AND NOT EXISTS (SELECT 1 FROM synthetic_bot_reservations r WHERE r.bot_user_id = p.user_id)
-      AND NOT EXISTS (SELECT 1 FROM room_seats s WHERE s.user_id = p.user_id AND s.active)
-      -- Not one of the player's last five opponents in this game.
-      AND p.user_id NOT IN (
-        SELECT c.opponent_user_id FROM rating_changes c
-        WHERE c.rated_user_id = ${input.humanId} AND c.game_key = ${input.gameKey} AND c.opponent_user_id IS NOT NULL
-        ORDER BY c.event_at DESC LIMIT 5
-      )
-    ORDER BY abs(COALESCE(g.mmr, ${START_MMR} + (p.base_skill - ${BOT_SEED_MEAN}) * ${BOT_SEED_SPREAD}) - ${input.mmr}) + random() * 60
-    LIMIT 6 FOR UPDATE OF p SKIP LOCKED`;
+/** A free roster bot for this player (see `opponentCandidates`), reserved for `matchId`. */
+async function reserveBot(tx: TransactionSql, input: { gameKey: string; seasonId: number; humanId: string; searchId: string; matchId: string }): Promise<Opponent | null> {
+  const human = await standingOf(tx, input.humanId, input.gameKey, input.seasonId);
+  const candidates = await opponentCandidates(tx, { gameKey: input.gameKey, seasonId: input.seasonId, humans: [input.humanId], wish: drawWish(human.elo, human.placed) });
   for (const candidate of candidates) {
     // The reservation is the roster's one booking per bot across every game: taken here, with the seat, or not at all.
     const reserved = await db(tx)`
       INSERT INTO synthetic_bot_reservations (bot_user_id, lobby_id, match_id, holder, expires_at)
-      VALUES (${candidate.user_id}, ${input.searchId}, ${input.matchId}, ${`room:${input.gameKey}:${process.pid}`}, clock_timestamp() + make_interval(secs => ${BOT_RESERVATION_MS / 1000}))
+      VALUES (${candidate.userId}, ${input.searchId}, ${input.matchId}, ${`room:${input.gameKey}:${process.pid}`}, clock_timestamp() + make_interval(secs => ${BOT_RESERVATION_MS / 1000}))
       ON CONFLICT DO NOTHING`;
     if (reserved.count > 0) {
-      await tx.unsafe(
-        `UPDATE synthetic_player_profiles SET last_selected_at = now(), updated_at = now() WHERE user_id = $1`,
-        [candidate.user_id],
-      );
-      return { userId: candidate.user_id, mmr: Number(candidate.mmr) };
+      await syntheticBotsRepo.bumpMatchesTodayAndSelectedAtTx(tx, candidate.userId);
+      return candidate;
     }
   }
   return null;
@@ -119,19 +96,13 @@ export async function seatTable(input: {
       if (other) return { refused: 'human_waiting' };
     }
     const matchId = randomUUID();
-    const seats: AdmittedSeat[] = [];
-    for (const s of searches) {
-      const rating = await rankRepo.rating(tx, s.user_id, cfg.rankKey, season.id);
-      seats.push({ userId: s.user_id, kind: s.is_guest ? 'guest' : 'user', mmr: rating ? Number(rating.mmr) : START_MMR });
-    }
+    const seats: Array<Omit<AdmittedSeat, 'mmr'> & { mmr?: number }> = searches.map((s) => ({ userId: s.user_id, kind: s.is_guest ? 'guest' : 'user' }));
     let botUserId: string | null = null;
     if (input.withBot) {
-      const human = seats[0];
-      const bot = await reserveBot(tx, { gameKey: cfg.rankKey, seasonId: season.id, mmr: human.mmr, humanId: human.userId, searchId: searches[0].id, matchId });
+      const bot = await reserveBot(tx, { gameKey: cfg.rankKey, seasonId: season.id, humanId: searches[0].user_id, searchId: searches[0].id, matchId });
       if (!bot) return { refused: 'no_bot' };
-      const adjustment = await botAdjustment(tx, bot.userId, cfg.rankKey);
       botUserId = bot.userId;
-      seats.push({ userId: bot.userId, kind: 'bot', mmr: bot.mmr, botSkill: cfg.bot.skill(bot.mmr, adjustment), botModel: cfg.bot.model, botAdjustment: adjustment });
+      seats.push({ userId: bot.userId, kind: 'bot', mmr: bot.elo, botSkill: cfg.bot.skill(bot.strength), botModel: cfg.bot.model });
     }
     const players = seats.map((s) => ({ userId: s.userId, isGuest: s.kind === 'guest' }));
     const created = await roomRepo.insertMatch(tx, {
@@ -152,8 +123,8 @@ export async function seatTable(input: {
     // Two people from one address bucket: noted for review (a household, a school, or two accounts of one person);
     // it changes nothing about the match.
     const sameAddress = searches.length === 2 && searches[0].ip_hash !== null && searches[0].ip_hash === searches[1].ip_hash;
-    await rankRepo.insertAdmission(tx, {
-      source: 'room', matchId: created.id, gameKey: cfg.rankKey, seasonId: season.id, ruleset: cfg.ruleset, formulaVersion: FORMULA_VERSION, seats,
+    await admitRatedTable(tx, {
+      source: 'room', matchId: created.id, gameKey: cfg.rankKey, seasonId: season.id, ruleset: cfg.ruleset, seats,
       signals: sameAddress ? { sameAddress: true } : null,
     });
     return {

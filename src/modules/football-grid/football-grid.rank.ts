@@ -1,10 +1,9 @@
 import { config } from '../../core/config.js';
 import type { TransactionSql } from '../../db/index.js';
 import { db, rankLayerReadyIn } from '../rank/rank.db.js';
-import { FORMULA_VERSION, START_MMR, TIER_NAMES, tierBands } from '../rank/rank.formula.js';
+import { admitPinnedTable, pinStakes } from '../rank/rank.admission.js';
 import { isRankedAdmissionOn } from '../rank/rank.games.js';
 import { resolveRankedHold } from '../rank/rank.payout.js';
-import { rankRepo } from '../rank/rank.repo.js';
 import type { AdmittedSeat, RatedOutcome, RatedSide } from '../rank/rank.types.js';
 
 /**
@@ -17,43 +16,47 @@ import type { AdmittedSeat, RatedOutcome, RatedSide } from '../rank/rank.types.j
 export const GRID_RANK_KEY = 'football_grid';
 export const GRID_RULESET = 'grid-queue-series';
 
-/**
- * The rating a Grid bot is played at. Grid pins a bot's strength per match as a tier of the same eleven-name ladder the
- * rank layer uses, so the bot stands at the middle of that tier's RP band (the open top band: 200 RP above its floor),
- * turned back into hidden rating by the inverse of the placement line (RP = 600 + 2 × (rating − 1000)):
- * Academy 750, Youth Prospect 850, Reserve 950, Bench 1050, Rotation 1150, Starting11 1250, Key Player 1363,
- * Captain 1488, World-Class 1625, Legend 1800, GOAT 2000. An unknown or absent tier is Reserve, as in Grid's own bot.
- * The governor's small per-tier trim is not part of it.
- */
-export function gridBotMmr(tier: string | null | undefined): number {
-  const bands = tierBands(GRID_RANK_KEY);
-  const found = TIER_NAMES.indexOf(tier as never);
-  const i = found < 0 ? TIER_NAMES.indexOf('Reserve') : found;
-  const midRp = i + 1 < bands.length ? (bands[i].minRp + bands[i + 1].minRp) / 2 : bands[i].minRp + 200;
-  return Math.round(START_MMR + (midRp - 600) / 2);
-}
-
 export interface GridSeatFacts { user_id: string; is_bot: boolean; is_guest: boolean; claim_count: number; answer_turn_count: number }
+
+/** Who starts a series; a computer player comes with its Elo and the strength it plays at. */
+export interface GridRankPlayer { userId: string; isBot?: boolean; elo?: number; skill?: number }
 
 let pinColumns = false;
 async function pinColumnsReady(tx: TransactionSql): Promise<boolean> {
   if (pinColumns) return true;
   const [row] = await db(tx)<Array<{ n: number }>>`
     SELECT count(*)::int AS n FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name IN ('rank_season_id', 'rank_evaluated_at')`;
-  pinColumns = row?.n === 2;
+    WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name IN ('rank_season_id', 'rank_evaluated_at', 'rank_seats')`;
+  pinColumns = row?.n === 3;
   return pinColumns;
 }
 
 /**
  * A queue series starting while Tic Tac Toe's ranked switch is on is decided for the rank layer now, once: pinned to the
  * open season (share-locked, so a season close waits for it and then sees it) or, with no season open, unrated. Either
- * holds whenever the series ends, whatever the switch or the season is then. Switch off: nothing (no query).
+ * holds whenever the series ends, whatever the switch or the season is then. What the series is worth to each player is
+ * fixed here too, from their Elo now: the numbers they see before the first game are the ones applied after the last.
+ * Switch off: nothing (no query).
  */
-export async function pinGridRankSeasonTx(tx: TransactionSql, seriesId: string, origin: string): Promise<void> {
+export async function pinGridRankSeasonTx(tx: TransactionSql, seriesId: string, origin: string, players: readonly GridRankPlayer[]): Promise<void> {
   if (origin !== 'random' || !isRankedAdmissionOn(GRID_RANK_KEY) || !(await rankLayerReadyIn(tx)) || !(await pinColumnsReady(tx))) return;
   const [season] = await db(tx)<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open' FOR SHARE`;
-  await db(tx)`UPDATE football_grid_series SET rank_season_id = ${season?.id ?? null}, rank_evaluated_at = clock_timestamp() WHERE id = ${seriesId}`;
+  const seats = season ? await gridSeats(tx, season.id, players) : null;
+  await db(tx)`
+    UPDATE football_grid_series SET rank_season_id = ${season?.id ?? null}, rank_evaluated_at = clock_timestamp(), rank_seats = ${seats ? db(tx).json(seats as never) : null}
+    WHERE id = ${seriesId}`;
+}
+
+/** The series' rated seats (null: nobody at it is a member, so nothing is rated). */
+async function gridSeats(tx: TransactionSql, seasonId: number, players: readonly GridRankPlayer[]): Promise<AdmittedSeat[] | null> {
+  const guests = new Set((await db(tx)<Array<{ id: string }>>`SELECT id FROM users WHERE id = ANY(${players.map((p) => p.userId)}::uuid[]) AND is_guest`).map((r) => r.id));
+  if (players.length !== 2 || !players.some((p) => !p.isBot && !guests.has(p.userId))) return null;
+  return pinStakes(tx, GRID_RANK_KEY, seasonId, players.map((p) => {
+    // (A bot without its Elo: a series from before bots had one. It is played against and keeps no rank.)
+    if (p.isBot) return { userId: p.userId, kind: 'bot' as const, ...(p.elo !== undefined ? { mmr: p.elo } : { ephemeral: true }), ...(p.skill !== undefined ? { botSkill: p.skill } : {}) };
+    // A guest is rated against, never rated here: their sign-up could otherwise bring a result they chose to keep.
+    return guests.has(p.userId) ? { userId: p.userId, kind: 'guest' as const, unrated: true } : { userId: p.userId, kind: 'user' as const };
+  }));
 }
 
 /**
@@ -102,22 +105,12 @@ export async function recordGridContestTx(tx: TransactionSql, input: {
   // (A guest's practice game against the bot is stored like a queue match: nobody in it is rated, so nothing is written.)
   if (input.participants.length !== 2 || !input.participants.some((p) => !p.is_bot && !p.is_guest)) return null;
   // The contest is the series (one result for a best-of-N); a single game is its own contest.
-  const [row] = await db(tx)<Array<{ series_id: string | null; bot_tier: string | null }>>`SELECT series_id, bot_tier FROM football_grid_matches WHERE match_id = ${input.matchId}`;
+  const [row] = await db(tx)<Array<{ series_id: string | null; seats: AdmittedSeat[] | null }>>`
+    SELECT m.series_id, s.rank_seats AS seats FROM football_grid_matches m LEFT JOIN football_grid_series s ON s.id = m.series_id WHERE m.match_id = ${input.matchId}`;
   const contestId = row?.series_id ?? input.matchId;
-  const seats: AdmittedSeat[] = [];
-  for (const p of input.participants) {
-    if (p.is_bot) {
-      // Rated against at the strength Grid pinned for this match; the bot itself keeps no rank (its strength is the
-      // match's, not the roster identity's).
-      seats.push({ userId: p.user_id, kind: 'bot', mmr: gridBotMmr(row?.bot_tier), botModel: `grid-bot:${row?.bot_tier ?? 'Reserve'}`, ephemeral: true });
-      continue;
-    }
-    const rating = await rankRepo.rating(tx, p.user_id, GRID_RANK_KEY, input.seasonId);
-    const mmr = rating ? Number(rating.mmr) : START_MMR;
-    // A guest is rated against, never rated here: Grid admits at settlement, after a sign-up screen could have shown
-    // (and let the visitor refuse) what would be added, so nothing of a guest's is kept to be claimed later.
-    seats.push({ userId: p.user_id, kind: p.is_guest ? 'guest' : 'user', mmr, ...(p.is_guest ? { unrated: true } : {}) });
-  }
+  // (No seats pinned: a series from before they were.)
+  const seats = row?.seats ?? await gridSeats(tx, input.seasonId, input.participants.map((p) => ({ userId: p.user_id, isBot: p.is_bot })));
+  if (!seats) return null;
   // The contest is the whole series: its time and its claimed cells count over every game, not only the deciding one
   // (a best-of-three won 2–0 can end on a game shorter than the minimum play time).
   const span = row?.series_id
@@ -142,11 +135,7 @@ export async function recordGridContestTx(tx: TransactionSql, input: {
     };
   });
   const outcome: RatedOutcome = { kind: 'result', cause: input.forfeit ? 'forfeit' : 'score', sides, ...(playedMs !== null ? { playedMs } : {}) };
-  const admitted = await db(tx)`
-    INSERT INTO rated_admissions (source, match_id, game_key, season_id, ruleset, formula_version, seats, seat_user_ids)
-    VALUES ('grid', ${contestId}, ${GRID_RANK_KEY}, ${input.seasonId}, ${GRID_RULESET}, ${FORMULA_VERSION}, ${db(tx).json(seats as never)}, ${seats.map((s) => s.userId)}::uuid[])
-    ON CONFLICT (source, match_id) DO NOTHING`;
-  if (admitted.count === 0) return null;
+  if (!(await admitPinnedTable(tx, { source: 'grid', matchId: contestId, gameKey: GRID_RANK_KEY, seasonId: input.seasonId, ruleset: GRID_RULESET, seats }))) return null;
   await db(tx)`
     INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at)
     VALUES ('grid', ${contestId}, ${GRID_RANK_KEY}, ${seats.map((s) => s.userId)}::uuid[], ${db(tx).json(outcome as never)}, COALESCE(${input.endedAt}::timestamptz, clock_timestamp()))

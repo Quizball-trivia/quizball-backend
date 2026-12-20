@@ -64,7 +64,7 @@ describe('zone match seat cards', () => {
     ];
     const seats = [{ user_id: HUMAN, is_ai: false }, { user_id: BOT, is_ai: true }];
     const first = await seatCards('m1', seats);
-    expect(first.get(HUMAN)).toEqual({ form: ['W', 'L', 'W'], clubId: 'invented-united' });
+    expect(first.get(HUMAN)).toEqual({ form: ['W', 'L', 'W'], clubId: 'invented-united', country: null });
     expect(first.get(BOT)).toEqual(botSeatCard(BOT, 'm1'));
     await seatCards('m1', seats);
     await seatCards('m1', seats);
@@ -73,15 +73,15 @@ describe('zone match seat cards', () => {
 
   it('shows a guest no club, and a player with no history an empty form', async () => {
     db.rows = [{ user_id: HUMAN, favorite_club: 'Invented United', is_guest: true, place: null, other_place: null }];
-    expect((await seatCards('m2', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: [], clubId: null });
+    expect((await seatCards('m2', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: [], clubId: null, country: null });
   });
 
   it('a failed read shows nothing and is tried again', async () => {
     db.fail = true;
-    expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: [], clubId: null });
+    expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: [], clubId: null, country: null });
     db.fail = false;
     db.rows = [{ user_id: HUMAN, favorite_club: null, is_guest: false, place: 2, other_place: 1 }];
-    expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: ['L'], clubId: null });
+    expect((await seatCards('m3', [{ user_id: HUMAN }])).get(HUMAN)).toEqual({ form: ['L'], clubId: null, country: null });
     expect(db.calls).toBe(2);
   });
 
@@ -95,7 +95,7 @@ describe('zone match seat cards', () => {
     expect(early.get(BOT)).toEqual(botSeatCard(BOT, 'm4'));
     open();
     const later = await seatCards('m4', seats, 20);
-    expect(later.get(HUMAN)).toEqual({ form: ['W'], clubId: null });
+    expect(later.get(HUMAN)).toEqual({ form: ['W'], clubId: null, country: null });
     expect(db.calls).toBe(1);
   });
 });

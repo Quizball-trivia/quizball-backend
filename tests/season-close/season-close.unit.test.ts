@@ -15,10 +15,10 @@ describe('season close rules', () => {
 
   it('a peak maps to its tier grade (1 = Academy … 11 = GOAT) on the game bands', () => {
     expect(gradeOfPeak('tenable', 0)).toBe(1);
-    expect(gradeOfPeak('tenable', 1449)).toBe(7);
-    expect(gradeOfPeak('tenable', 1450)).toBe(8);
-    expect(gradeOfPeak('tenable', 2399)).toBe(10);
-    expect(gradeOfPeak('tenable', 2400)).toBe(11);
+    expect(gradeOfPeak('tenable', 1424)).toBe(7);
+    expect(gradeOfPeak('tenable', 1425)).toBe(8);
+    expect(gradeOfPeak('tenable', 1899)).toBe(10);
+    expect(gradeOfPeak('tenable', 1900)).toBe(11);
     expect(GOAT_GRADE).toBe(11);
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import '../setup.js';
 
@@ -270,6 +271,19 @@ const contentServiceMock = vi.hoisted(() => ({
   forgetContentLocale: vi.fn(),
 }));
 
+const rankMock = vi.hoisted(() => ({ on: false }));
+vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/modules/auction/v2/auction2.rank.js')>()),
+  auctionRankedOn: () => rankMock.on,
+}));
+const pickMock = vi.hoisted(() => ({ elo: new Map<string, number>() }));
+vi.mock('../../src/modules/matchmaking/opponent-pick.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/modules/matchmaking/opponent-pick.js')>()),
+  closestTable: async (waiting: Array<{ userId: string }>, seats: number, _game: string, anchor = waiting[0]) => {
+    const gap = (w: { userId: string }) => Math.abs(pickMock.elo.get(w.userId)! - pickMock.elo.get(anchor.userId)!);
+    return [anchor, ...waiting.filter((w) => w !== anchor).sort((a, b) => gap(a) - gap(b)).slice(0, seats - 1)];
+  },
+}));
 vi.mock('../../src/modules/auction/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/modules/auction/index.js')>();
   return {
@@ -421,6 +435,22 @@ describe('auctionMatchmakingService', () => {
     expect(lockMock.releaseLock.mock.invocationCallOrder[0]).toBeLessThan(
       startMatchMock.startAuctionMatchForHumans.mock.invocationCallOrder[0],
     );
+  });
+
+  it('holds the versus screen longer when the match is rated', async () => {
+    rankMock.on = true;
+    const { io, roomEmit } = createIo();
+    try {
+      await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });
+      await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+      await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:match_found', expect.objectContaining({
+        lineupEndsAt: '2026-06-20T10:00:02.500Z', showdownEndsAt: '2026-06-20T10:00:07.500Z',
+      }));
+    } finally {
+      rankMock.on = false;
+    }
   });
 
   it('uses the durable claim token as the idempotent match id', async () => {
@@ -1045,5 +1075,33 @@ describe('auctionMatchmakingService', () => {
     for (const release of releases.splice(0)) release();
     await Promise.all(thirdJoinPromises);
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('with more people waiting than seats, a rated table is whoever waited longest and the closest in Elo', async () => {
+    rankMock.on = true;
+    const { io } = createIo();
+    const releases: Array<() => void> = [];
+    startMatchMock.startAuctionMatchForHumans.mockImplementation(async (_io, input) => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return { matchId: randomUUID(), formation: '2-2-2', seats: input.humanPlayers.map((player, index) => ({ seatId: `seat-${index}`, displayName: player.displayName, isBot: false })) };
+    });
+    try {
+      for (let i = 1; i <= 17; i += 1) {
+        pickMock.elo.set(`u${i}`, [1000, 1900, 1800, 1010, 1020][i - 13] ?? 1000);
+        void auctionMatchmakingService.handleSearchStart(io, socket(`u${i}`), { locale: 'en' });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      // Four tables start at once; the five after them wait, and the first of them is claimed on its fill tick.
+      expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(4);
+      vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+      void auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId: redisMock.client!.hashes.get('auction:mm:user')!.u13 });
+      await vi.advanceTimersByTimeAsync(0);
+      const claimed = [...redisMock.client!.hashes.values()].map((row) => row.snapshot ?? '').find((snapshot) => snapshot.includes('"u13"'))!;
+      expect(['u13', 'u14', 'u15', 'u16', 'u17'].filter((id) => claimed.includes(`"${id}"`))).toEqual(['u13', 'u16', 'u17']);
+    } finally {
+      rankMock.on = false;
+      releases.forEach((release) => release());
+      await vi.advanceTimersByTimeAsync(0);
+    }
   });
 });

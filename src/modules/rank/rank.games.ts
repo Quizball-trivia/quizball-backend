@@ -6,13 +6,16 @@ import { config } from '../../core/config.js';
  */
 export interface RankedGame {
   key: string;
-  coins: { win: number; draw: number; loss: number };
+  /** Absent: the game pays its own coins (the settlement only moves the Elo). */
+  coins?: { win: number; draw: number; loss: number };
   /**
    * The least a match must have been played to pay, in the game's own unit (rounds revealed, legs, turns): the shortest
    * possible decided match (orchestrator's rule, 2026-11-29). Absent: the game has no natural unit and the general
    * play time (MIN_PLAY_MS) applies.
    */
   minUnits?: number;
+  /** The game always ends with a winner (Quiz Match: level after full time goes to penalties), so no draw is priced. */
+  noDraws?: true;
 }
 
 export const RANKED_GAMES: Readonly<Record<string, RankedGame>> = {
@@ -53,9 +56,11 @@ export const RANKED_GAMES: Readonly<Record<string, RankedGame>> = {
   // coins: one finished leg in which somebody scored (orchestrator's call 2026-11-30, same principle as Draft's 6 of 11).
   darts501: { key: 'darts501', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 1 },
   // Quiz Match (the zone match): its own queue and match flow, plugged into the rank layer by an adapter.
-  zone_match: { key: 'zone_match', coins: { win: 300, draw: 200, loss: 100 } },
+  zone_match: { key: 'zone_match', coins: { win: 300, draw: 200, loss: 100 }, noDraws: true },
   // Tic Tac Toe (the Grid stack): one rated contest per queue series; replaces Grid's own coins while its switch is on.
   football_grid: { key: 'football_grid', coins: { win: 300, draw: 200, loss: 100 } },
+  // Auction: the queue's table of four, rated by finishing place; pays its own coins by place.
+  auction: { key: 'auction' },
 };
 
 /** All the coins one guest record can bring to the account it signs up as. */
@@ -86,6 +91,8 @@ export interface CoinSide {
 export function coinsFor(game: RankedGame | null, side: CoinSide, context: { byForfeit: boolean; playedMs: number | null; units?: number | null; repeatFactor: number }): { coins: number; rule: 'paid' | 'participation' | 'forfeit' | 'refused' | null } {
   if (!game || side.admittedAs !== 'user') return { coins: 0, rule: null };
   if (side.forfeit) return { coins: 0, rule: 'forfeit' };
+  // A game that pays its own coins: the verdict alone (its match counts for streaks and the Road like any other).
+  if (!game.coins) return { coins: 0, rule: 'paid' };
   if (side.withhold) return { coins: 0, rule: 'refused' };
   const turns = side.turns ?? null;
   // A game with its own unit is measured in it; a match whose unit count is unknown (stored before the count) by time.

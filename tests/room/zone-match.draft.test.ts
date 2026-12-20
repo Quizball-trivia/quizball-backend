@@ -415,6 +415,9 @@ describe('zone match draft: the rules', () => {
     const seat = m.possession.attacker === 'player' ? 0 : 1;
     const own = viewOf(s, pack, seat, 'en').match.categories.player[0].id;
     s = applyCommand(s, thin, seat, { type: 'category', round: s.match.round, categoryId: own }, s.deadline - 4000).state;
+    // The pick is shown first; the question opens after it.
+    expect(s.match.battleStep).toBe('categoryShown');
+    s = step(s, thin);
     expect(banned).not.toContain(s.match.mcq!.question.categoryId);
   });
 

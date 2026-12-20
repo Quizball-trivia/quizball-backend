@@ -41,6 +41,8 @@ export const SHOWDOWN_MS = 3000;
 export const CATEGORY_REVEAL_MS = 3000;
 /** The attacker picks this attack's category. */
 export const CATEGORY_PICK_MS = 8000;
+/** The category just picked (or drawn by the clock) is shown to both sides before the duel opens. */
+export const CATEGORY_SHOWN_MS = 2400;
 /** Categories dealt to each side. */
 export const CATEGORY_COUNT = 5;
 export const NUMERIC_MS = 15_000;
@@ -220,7 +222,7 @@ export interface ShootoutState {
   goal: 'left' | 'right';
 }
 /** `category`: the attacker picks this attack's category (the first step of every round). */
-export type BattleStep = 'category' | 'cards' | 'reveal' | 'mcq' | 'mcqReveal' | 'numeric' | 'numericReveal' | 'outcome';
+export type BattleStep = 'category' | 'categoryShown' | 'cards' | 'reveal' | 'mcq' | 'mcqReveal' | 'numeric' | 'numericReveal' | 'outcome';
 /** When cards can be played: only before a round's first duel, or before every duel. */
 export type CardWindowMode = 'round' | 'question';
 
@@ -752,7 +754,11 @@ function startRound(s: MatchState, now: number, round: number, possession: Posse
   );
 }
 
-/** The attacker's pick (or the timeout's random one): the round's category, used up; then the round's first duel. */
+/** Before the round's first duel: the attacker is picking its category, or the pick is being shown. */
+export const roundOpening = (s: Pick<MatchState, 'battleStep'>): boolean => s.battleStep === 'category' || s.battleStep === 'categoryShown';
+
+/** The attacker's pick (or the timeout's random one): the round's category, used up and shown to both; then the
+ *  round's first duel. */
 function applyCategoryPick(s: MatchState, side: DuelSide, categoryId: string | null, content: Content, now: number): MatchState {
   if (s.stage !== 'play' || s.battleStep !== 'category' || s.possession.attacker !== side) return s;
   const open = unusedCategories(s, side);
@@ -766,7 +772,9 @@ function applyCategoryPick(s: MatchState, side: DuelSide, categoryId: string | n
     usedCategories: category ? { ...s.usedCategories, [side]: [...s.usedCategories[side], category.id] } : s.usedCategories,
     feed: category ? log(s, `${NAMES[side]} ${plural(side, 'attack')} with ${category.name}`) : s.feed,
   };
-  return startDuel(picked, content, now, { duelInRound: 0 });
+  // Nothing to show (a side with no categories at all): straight to the duel.
+  if (!category) return startDuel(picked, content, now, { duelInRound: 0 });
+  return schedule(picked, { battleStep: 'categoryShown' }, now + CATEGORY_SHOWN_MS);
 }
 
 function newNumeric(s: MatchState, content: Content, now: number): Pick<MatchState, 'numeric' | 'usedNumericIds'> {
@@ -1198,6 +1206,8 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
       switch (s.battleStep) {
         case 'category':
           return applyCategoryPick(s, s.possession.attacker, null, content, now);
+        case 'categoryShown':
+          return startDuel(s, content, now, { duelInRound: 0 });
         case 'cards': {
           const choice = { player: s.choice.player ?? null, opponent: s.choice.opponent ?? null };
           let next: MatchState = { ...s, choice };

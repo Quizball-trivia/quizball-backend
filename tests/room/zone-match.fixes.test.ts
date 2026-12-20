@@ -126,7 +126,10 @@ describe('content exhaustion never replays a revealed answer', () => {
     const catIds = new Set(['cat0', ...machineContent.fallbackMcqs.map((q) => q.id)]);
     const used = [...machineContent.mcqByCategory.cat0.map((q) => q.id), ...machineContent.fallbackMcqs.map((q) => q.id)];
     const s = dueled({ usedQuestionIds: used });
-    const next = withRandom(4, () => reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: machineContent, now: 0 }));
+    // The pick is shown first; the question opens when that step ends.
+    const shown = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: machineContent, now: 0 });
+    expect(shown.battleStep).toBe('categoryShown');
+    const next = withRandom(4, () => reducer(shown, { type: 'ADVANCE', content: machineContent, now: shown.advanceAt! }));
     expect(next.mcq).not.toBeNull();
     expect(catIds.has(next.mcq!.question.id)).toBe(false);
     expect(used.includes(next.mcq!.question.id)).toBe(false);
@@ -135,10 +138,12 @@ describe('content exhaustion never replays a revealed answer', () => {
   it('with every number question used, the duel is settled by lot, not by a repeat', () => {
     const noNumerics = { ...machineContent, numerics: [] };
     let s = dueled({});
-    s = withRandom(5, () => reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: noNumerics, now: 0 }));
+    s = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: noNumerics, now: 0 });
+    s = withRandom(5, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     const correct = machineContent.mcqByCategory.cat0.find((q) => q.id === s.mcq!.question.id)!.correctIndex;
-    s = withRandom(6, () => reducer(s, { type: 'ANSWER', side: 'player', index: correct, now: 100 }));
-    s = withRandom(7, () => reducer(s, { type: 'ANSWER', side: 'opponent', index: correct, now: 200 }));
+    const opened = s.mcq!.startedAt;
+    s = withRandom(6, () => reducer(s, { type: 'ANSWER', side: 'player', index: correct, now: opened + 100 }));
+    s = withRandom(7, () => reducer(s, { type: 'ANSWER', side: 'opponent', index: correct, now: opened + 200 }));
     s = withRandom(8, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     expect(s.battleStep).toBe('mcqReveal');
     s = withRandom(9, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));

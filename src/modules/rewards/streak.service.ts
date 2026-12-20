@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, ErrorCode, NotFoundError } from '../../core/errors.js';
 import { sql, type TransactionSql } from '../../db/index.js';
-import { REWARD_HELPLINE, utcDay, STREAK_EVERY, STREAK_EVERY_COINS, STREAK_MILESTONES, addDays, daysBetween, localDay, matchdayFor, nextMidnight, streakRewardsFor } from './rewards.rules.js';
+import { utcDay, STREAK_EVERY, STREAK_EVERY_COINS, STREAK_MILESTONES, addDays, daysBetween, localDay, matchdayFor, nextMidnight, streakRewardsFor } from './rewards.rules.js';
 import {
   STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, STREAK_FREEZE_MILESTONES, STREAK_REPAIR_COINS, STREAK_STARTER_FREEZES,
   canRepair, isCelebration, nextCelebration, qualifies, repairUntilDay, settleGap, weekView, type OnlineResult, type StreakRule, type WeekDayState,
@@ -9,7 +9,6 @@ import {
 import { RELEASE_TIME_ZONE } from '../daily/daily.calendar.js';
 import { ensureProfile, isRewardsEnabled, rewardsReady, seasonAt, zoneAt, type RewardProfile } from './rewards.service.js';
 import { storeRepo } from '../store/store.repo.js';
-import { canonicalHelplineId, zoneHelplineSlug } from '../store/game-items.js';
 import { recordStreakXpInTx } from '../season-road/season-road.service.js';
 
 type Q = TransactionSql | typeof sql;
@@ -192,7 +191,7 @@ export interface FinishStreak {
   freezeEarned: boolean;
 }
 
-type Issue = (key: string, kind: 'streak' | 'streak_30', coins: number, helplines: number, extra: { local?: string | null; detail?: Record<string, unknown> }) => Promise<boolean>;
+type Issue = (key: string, kind: 'streak' | 'streak_30', coins: number, extra: { local?: string | null; detail?: Record<string, unknown> }) => Promise<boolean>;
 
 /**
  * The streak step of a recorded, really-played finish (inside recordFinishInTx, under the users row lock): a result
@@ -272,7 +271,7 @@ async function payRun(
     WHERE user_id = ${userId} AND kind = 'streak_30' AND key LIKE 'wstreak30:%' AND local_day BETWEEN ${run.start} AND ${run.end}`;
   const due = streakRewardsFor(run, paid?.n ?? 0);
   for (const m of due.milestones.filter((x) => x.days <= inSeason)) {
-    await issue(`${MILESTONE_KEY}:${userId}:${season.id}:${m.days}`, 'streak', m.coins, m.helplines, { local: day, detail: { days: m.days, season: season.id } });
+    await issue(`${MILESTONE_KEY}:${userId}:${season.id}:${m.days}`, 'streak', m.coins, { local: day, detail: { days: m.days, season: season.id } });
   }
   if (due.every.length > 0) {
     // Owed = one per 30 wins in the run; paid ones are found by date, so joined runs never lose or repeat one.
@@ -285,7 +284,7 @@ async function payRun(
     for (let k = 1; owed > 0 && k * STREAK_EVERY <= run.length; k += 1) {
       const reachedOn = won[k * STREAK_EVERY - 1]!;
       if (paidOn.has(reachedOn)) continue;
-      if (await issue(`wstreak30:${userId}:${reachedOn}`, 'streak_30', STREAK_EVERY_COINS, 0, { local: reachedOn, detail: { days: k * STREAK_EVERY, every: STREAK_EVERY } })) owed -= 1;
+      if (await issue(`wstreak30:${userId}:${reachedOn}`, 'streak_30', STREAK_EVERY_COINS, { local: reachedOn, detail: { days: k * STREAK_EVERY, every: STREAK_EVERY } })) owed -= 1;
     }
   }
 
@@ -535,18 +534,12 @@ export const buyStreakFreeze = (userId: string, requestId: string, now = new Dat
 /** Repairs the loss the offer was made for (`lostDay`): a different or ended loss is refused. */
 export const repairStreak = (userId: string, requestId: string, lostDay: string, now = new Date()) => purchase(userId, requestId, 'repair', now, lostDay);
 
-/** Pays a streak receipt outside a finish (a repair): coins and the reward helpline, keyed like the finish path. */
+/** Pays a streak receipt outside a finish (a repair): its coins, keyed like the finish path. */
 function standaloneIssue(tx: Q, userId: string, finish: { source: string; ref: string }): Issue {
-  return async (key, kind, coins, helplines, extra) => {
-    let product: { id: string } | null = null;
-    if (helplines > 0) {
-      const [p] = await storeRepo.getProductsBySlugsInTx(tx as TransactionSql, [zoneHelplineSlug(REWARD_HELPLINE)], { forShare: true });
-      product = p && p.is_active && canonicalHelplineId(p) ? { id: p.id } : null;
-    }
-    const items = helplines > 0 ? [{ slug: zoneHelplineSlug(REWARD_HELPLINE), quantity: helplines, granted: Boolean(product) }] : [];
+  return async (key, kind, coins, extra) => {
     const [row] = await db(tx)<Array<{ key: string }>>`
       INSERT INTO reward_receipts (key, user_id, kind, coins, items, utc_day, local_day, detail, finish_source, finish_ref)
-      VALUES (${key}, ${userId}, ${kind}, ${coins}, ${db(tx).json(items)}, ${utcDay(new Date())}, ${extra.local ?? null}, ${db(tx).json((extra.detail ?? {}) as never)}, ${finish.source}, ${finish.ref})
+      VALUES (${key}, ${userId}, ${kind}, ${coins}, ${db(tx).json([])}, ${utcDay(new Date())}, ${extra.local ?? null}, ${db(tx).json((extra.detail ?? {}) as never)}, ${finish.source}, ${finish.ref})
       ON CONFLICT (key) DO NOTHING RETURNING key`;
     if (!row) return false;
     if (coins > 0) {
@@ -555,7 +548,6 @@ function standaloneIssue(tx: Q, userId: string, finish: { source: string; ref: s
         INSERT INTO reward_days (user_id, utc_day, coins) VALUES (${userId}, ${utcDay(new Date())}, ${coins})
         ON CONFLICT (user_id, utc_day) DO UPDATE SET coins = reward_days.coins + EXCLUDED.coins, updated_at = now()`;
     }
-    if (product) await storeRepo.upsertInventoryInTx(tx as TransactionSql, userId, product.id, helplines);
     return true;
   };
 }

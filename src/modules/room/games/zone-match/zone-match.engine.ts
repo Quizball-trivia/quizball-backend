@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../room.engine.js';
 import type { RoomLocale } from '../../room.types.js';
-import { CARDS, HELPLINE_COINS, HELPLINES, ITEM_HELPLINE_CARD, ITEM_HELPLINE_IDS, itemHelplineOf, type CardId, type ItemHelplineId } from './engine/zoneMatch.cards.js';
+import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
   CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
@@ -15,11 +15,11 @@ import { seatView } from './engine/zoneMatch.view.js';
  * Zone match (Ranked 2.0 beta) on the room runtime: a 1v1, server-run with the web's own engine (engine/, copied).
  * Seat 0 plays as the engine's "player", seat 1 as its "opponent"; each seat's view is turned round so it is always
  * "player". The match: the engine from the start (showdown → categories → line-up → ten attacks → a shootout when
- * level), every seat holding the same paid helplines (HELPLINES; no loadout to pick). Every step runs inside
+ * level), with no cards in either hand (helplines are gone; no loadout to pick). Every step runs inside
  * `withRandom` on a seed of the match, with the match's frozen rules.
  */
 
-/** Picking the loadout before the showdown: only matches stored before helplines replaced loadouts are in this phase. */
+/** Picking the loadout before the showdown: only matches stored before loadouts were removed are in this phase. */
 export const LOADOUT_MS = 30_000;
 /** A deadline this far overdue is an outage: the open step gets a fresh window, nobody is charged. */
 export const OUTAGE_MS = 5_000;
@@ -101,20 +101,18 @@ const draftSchema = z.object({
 
 /** A cosmetic's web id (celebration, tifo): shown to both seats, never trusted as markup. */
 const cosmeticId = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
-/**
- * Season 3 (engine v5): what one seat brings — the helplines it picked before the search (0–3 distinct, each owned when
- * the match was dealt; none for guests and friends rooms), and its equipped goal celebration and tifo.
- */
+/** Season 3 (engine v7): what one seat shows — its equipped goal celebration and tifo. */
 const seatLoadoutSchema = z.object({
-  helplines: z.array(z.enum(ITEM_HELPLINE_IDS as [ItemHelplineId, ...ItemHelplineId[]])).max(3).refine((ids) => new Set(ids).size === ids.length, 'helplines must differ'),
+  /** Packs stored before helplines were removed still carry the seat's picks: read, never played. */
+  helplines: z.array(z.string().max(16)).max(3).optional(),
   celebration: cosmeticId,
   tifo: cosmeticId,
 }).strict();
-export type ZoneSeatLoadout = z.infer<typeof seatLoadoutSchema>;
+export type ZoneSeatLoadout = { celebration: string; tifo: string };
 
 export const zoneMatchPackSchema = z.object({
   seed: z.number().int().min(0).max(0xffffffff),
-  /** Season 3 items (engine v5): seat 0's and seat 1's loadouts; absent → every seat holds the paid HELPLINES. */
+  /** Season 3 items (engine v7): seat 0's and seat 1's celebration and tifo. */
   loadouts: z.tuple([seatLoadoutSchema, seatLoadoutSchema]).optional(),
   /** The category draft (version 3); absent → the engine deals the hands at random, as before. */
   draft: draftSchema.optional(),
@@ -179,20 +177,19 @@ export interface ZoneMatchState {
 }
 
 /**
- * Per seat: every MCQ window settled (duels and penalties) answered right first time; own helplines played; the
- * largest regulation deficit; per category the questions faced and answered right (unanswered = faced, not right).
+ * Per seat: every MCQ window settled (duels and penalties) answered right first time; the largest regulation deficit;
+ * per category the questions faced and answered right (unanswered = faced, not right).
  */
 export interface ZoneFeats {
   v: 1;
   steps: number;
   windows: number;
   firstRight: [boolean, boolean];
-  helplines: [number, number];
   deficit: [number, number];
   cat: Record<string, [faced: number, right0: number, right1: number]>;
 }
 
-const NEW_FEATS: ZoneFeats = { v: 1, steps: 0, windows: 0, firstRight: [true, true], helplines: [0, 0], deficit: [0, 0], cat: {} };
+const NEW_FEATS: ZoneFeats = { v: 1, steps: 0, windows: 0, firstRight: [true, true], deficit: [0, 0], cat: {} };
 
 type CategoryTally = [answered0: number, correct0: number, answered1: number, correct1: number];
 
@@ -321,39 +318,33 @@ function deadlineOf(s: ZoneMatchState, nowMs: number): number {
 }
 
 /**
- * How a match begins. 'helplines' (version 2 on): straight into the engine, both seats holding the helplines. 'loadout'
- * (version 1, matches begun before helplines): a loadout pick first, then the picked cards played a round's first
+ * How a match begins. 'match' (version 2 on): straight into the engine, no cards in either hand. 'loadout' (version 1,
+ * matches begun before loadouts were removed): a loadout pick first, then the picked cards played a round's first
  * question only — a stored version-1 match finishes under the rules it began with.
  */
-export type ZoneMatchStartRules = 'helplines' | 'loadout';
+export type ZoneMatchStartRules = 'match' | 'loadout';
 
 const loadoutGate = (nowMs: number): ZoneMatchState =>
   ({ phase: 'loadout', deadline: nowMs + LOADOUT_MS, status: ['in', 'in'], loadouts: [null, null], match: IDLE, steps: 0, lastMoveAt: [nowMs, nowMs], end: null, faced: 0, feats: NEW_FEATS });
 
-export function startMatch(seats: number, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules = 'helplines'): ZoneMatchState {
+export function startMatch(seats: number, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules = 'match'): ZoneMatchState {
   if (seats !== 2) throw new Error('A zone match room needs exactly 2 admitted seats');
   return rules === 'loadout' ? loadoutGate(nowMs) : kickOff(loadoutGate(nowMs), content, nowMs, rules);
 }
 
 /**
- * The match proper starts. Under 'helplines' both seats hold the helplines (a loadout is ignored) and a helpline may
- * be used on any question ('question' windows); under 'loadout' each seat plays its own picks (an empty one is filled
- * at random), on a round's first question only.
+ * The match proper starts. Under 'match' neither seat holds a card; under 'loadout' each seat plays its own picks (an
+ * empty one is filled at random), on a round's first question only.
  */
 function kickOff(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules): ZoneMatchState {
   const legacy = rules === 'loadout';
-  // Season 3 (v5): each seat's own picked helplines, exactly (none stays none).
-  const items = !legacy && content.loadouts ? content.loadouts.map((l) => l.helplines.map((id) => ITEM_HELPLINE_CARD[id])) : null;
   const started = step({ ...s, phase: 'match' }, content, {
     type: 'RESTART',
     categoryPool: categoriesOf(content, 'en'),
-    decks: legacy
-      ? { player: s.loadouts[0] ?? [], opponent: s.loadouts[1] ?? [] }
-      : items ? { player: items[0], opponent: items[1] } : { player: [...HELPLINES], opponent: [...HELPLINES] },
+    decks: legacy ? { player: s.loadouts[0] ?? [], opponent: s.loadouts[1] ?? [] } : null,
     windowMode: legacy ? 'round' : 'question',
     now: nowMs,
     draft: !legacy && content.draft ? { pool: content.draft.pool, stats: { player: content.draft.stats[0], opponent: content.draft.stats[1] } } : undefined,
-    ...(items ? { items: true } : {}),
   });
   // Fresh idle clocks: the showdown → coin-toss run-up asks for no input for over a minute, and must not count.
   return { ...started, lastMoveAt: s.status.map(() => nowMs), deadline: deadlineOf(started, nowMs) };
@@ -383,8 +374,18 @@ function idleForfeit(s: ZoneMatchState, nowMs: number): ZoneMatchState | null {
   return settleOpenQuestion({ ...s, phase: 'over', end: { reason: 'idle', loser: idle[0] } });
 }
 
+// Matches saved before retirement can contain card IDs missing from today's catalogue.
+// Keep the question and clocks intact, and discard those hands before projecting or advancing them.
+function withoutRetiredHands(s: ZoneMatchState): ZoneMatchState {
+  const m = s.match;
+  if (m.windowMode !== 'question' || (!m.deck.player.length && !m.deck.opponent.length)) return s;
+  return { ...s, match: { ...m, deck: { player: [], opponent: [] }, played: { player: [], opponent: [] },
+    used: { player: [], opponent: [] }, cardEvents: [] } };
+}
+
 /** Moves the clock one boundary: the loadout pick, or the engine's next scheduled step. */
-export function tick(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules = 'helplines'): ZoneMatchState {
+export function tick(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number, rules: ZoneMatchStartRules = 'match'): ZoneMatchState {
+  s = withoutRetiredHands(s);
   if (ended(s) || nowMs < s.deadline) return s;
   // A state from before the idle clock existed starts one here — persisted, so it ages from this tick on.
   if (!s.lastMoveAt) s = { ...s, lastMoveAt: s.status.map(() => nowMs) };
@@ -411,9 +412,8 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   // (the scoring clock), and rebasing on it would hand the substitute an oversized window.
   // The open draft bans get their whole window back (its lead-in included), like an open question.
   const openDraft = m.stage === 'draft' && m.draft?.step === 'ban' && m.advanceAt !== null ? m.advanceAt : null;
-  // A Freeze Frame's extra time is the question's own: the fresh window keeps it.
   const lost = openMcq
-    ? nowMs - (openMcq.deadline - MCQ_MS - (openMcq.extended ?? 0))
+    ? nowMs - (openMcq.deadline - MCQ_MS)
     : openNumeric
       ? nowMs - (openNumeric.deadline - NUMERIC_MS)
       : openDraft !== null
@@ -426,11 +426,7 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
     ...m,
     advanceAt: by(m.advanceAt),
     mcq: m.mcq
-      ? {
-          ...m.mcq, startedAt: m.mcq.startedAt + lost, deadline: m.mcq.deadline + lost, answeredAt: perSide(m.mcq.answeredAt), hiddenAt: perSide(m.mcq.hiddenAt),
-          // A Crowd Noise doesn't outlive an outage: the question starts afresh, its shaking is over.
-          ...(m.mcq.noiseUntil ? { noiseUntil: { player: null, opponent: null } } : {}),
-        }
+      ? { ...m.mcq, startedAt: m.mcq.startedAt + lost, deadline: m.mcq.deadline + lost, answeredAt: perSide(m.mcq.answeredAt), hiddenAt: perSide(m.mcq.hiddenAt) }
       : null,
     numeric: m.numeric
       ? {
@@ -468,8 +464,9 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
 export type ZoneMatchCommandError = 'not_open' | 'withdrawn' | 'stale' | 'rejected';
 
 export function applyCommand(
-  s: ZoneMatchState, content: ZoneMatchContent, seat: number, cmd: ZoneMatchCommand, nowMs: number, rules: ZoneMatchStartRules = 'helplines',
+  s: ZoneMatchState, content: ZoneMatchContent, seat: number, cmd: ZoneMatchCommand, nowMs: number, rules: ZoneMatchStartRules = 'match',
 ): { state: ZoneMatchState; error?: ZoneMatchCommandError } {
+  s = withoutRetiredHands(s);
   if (ended(s)) return { state: s, error: 'not_open' };
   if (s.status[seat] === 'withdrawn') return { state: s, error: 'withdrawn' };
   const side = sideOf(seat);
@@ -512,58 +509,21 @@ export function applyCommand(
       if (cmd.duel !== m.duelNo) return { state: s, error: 'stale' };
       action = { type: 'CHOOSE_HOME_CATEGORY', side, categoryId: cmd.categoryId };
       break;
-    case 'answer': {
+    case 'answer':
       if (!m.mcq || cmd.key !== m.mcq.key) return { state: s, error: 'stale' };
-      // A seat under a Shuffle Press taps the option it sees at that place (its view's order).
-      const order = m.mcq.order?.[side];
-      const index = order ? order[cmd.index] : cmd.index;
-      if (index === undefined) return { state: s, error: 'rejected' };
-      action = { type: 'ANSWER', side, index, questionId: m.mcq.question.id, now: nowMs };
+      action = { type: 'ANSWER', side, index: cmd.index, questionId: m.mcq.question.id, now: nowMs };
       break;
-    }
     case 'guess':
       if (!m.numeric || cmd.key !== m.numeric.key) return { state: s, error: 'stale' };
       action = { type: 'GUESS', side, value: cmd.value, now: nowMs };
       break;
   }
-  let next = step(s, content, action);
+  // Stored matches can still carry old hands. Only the original loadout mode plays cards.
+  if (rules !== 'loadout' && (cmd.type === 'live' || cmd.type === 'reaction' || (cmd.type === 'card' && cmd.card !== null))) return { state: s, error: 'rejected' };
+  const next = step(s, content, action);
   // The engine leaves a move it doesn't accept untouched.
   if (next.match === m) return { state: s, error: 'rejected' };
-  const helpline = (cmd.type === 'card' && cmd.card !== null) || cmd.type === 'reaction' || cmd.type === 'live';
-  if (helpline && next.feats) {
-    const helplines: [number, number] = [...next.feats.helplines];
-    helplines[seat] += 1;
-    next = { ...next, feats: { ...next.feats, helplines } };
-  }
   return { state: finishIfOver(moved({ ...next, deadline: deadlineOf(next, nowMs) })) };
-}
-
-/** A helpline the command just used (the engine accepted it: it is now spent) costs its price in coins. */
-export function chargeOf(before: ZoneMatchState, after: ZoneMatchState, seat: number, cmd: ZoneMatchCommand): { coins: number; item: string } | null {
-  if (cmd.type !== 'live') return null;
-  const side = sideOf(seat);
-  const spent = after.match.used[side].filter((id) => id === cmd.card).length > before.match.used[side].filter((id) => id === cmd.card).length;
-  const coins = HELPLINE_COINS[cmd.card];
-  return spent && coins ? { coins, item: `helpline_${cmd.card.replaceAll('-', '_')}` } : null;
-}
-
-/**
- * Season 3 (v5): the owned helpline the command just used (the engine accepted it: it is now spent). The runtime takes
- * it from the seat's items in the command's own transaction, or refuses the command (`helpline_not_owned`).
- */
-export function consumeOf(before: ZoneMatchState, after: ZoneMatchState, seat: number, cmd: ZoneMatchCommand): { itemId: ItemHelplineId } | null {
-  if (cmd.type !== 'live' || !before.match.items) return null;
-  const side = sideOf(seat);
-  const spent = after.match.used[side].filter((id) => id === cmd.card).length > before.match.used[side].filter((id) => id === cmd.card).length;
-  const itemId = itemHelplineOf(cmd.card);
-  return spent && itemId ? { itemId } : null;
-}
-
-/** Season 3 (v5), at the end: helplines used that never took effect — a Shuffle Press with no next question for its target. */
-export function unspentItems(s: ZoneMatchState): Array<{ seat: number; itemId: ItemHelplineId }> {
-  const waiting = s.match.shuffleNext;
-  if (!s.match.items || !waiting) return [];
-  return SIDES.flatMap((target, i) => (waiting[target] ? [{ seat: other(i), itemId: 'shuffle' as const }] : []));
 }
 
 export function winnerOf(s: ZoneMatchState): number | null {
@@ -577,9 +537,9 @@ export function winnerOf(s: ZoneMatchState): number | null {
 
 export interface ZoneSeatFacts {
   seat: number;
-  /** Every scored MCQ window (≥ 3, shootout included) answered right first time, with no own helpline. */
+  /** Every scored MCQ window (≥ 3, shootout included) answered right first time. */
   perfect: boolean;
-  /** Won after trailing by 2+ goals in regulation, with no own helpline (the repeat-pair rule is applied by the caller). */
+  /** Won after trailing by 2+ goals in regulation (the repeat-pair rule is applied by the caller). */
   comeback: boolean;
   specialist: Array<{ categoryId: string; faced: number; correct: number }>;
 }
@@ -591,8 +551,8 @@ export function badgeFacts(s: ZoneMatchState): ZoneSeatFacts[] | null {
   const winner = winnerOf(s);
   return [0, 1].map((seat) => ({
     seat,
-    perfect: f.windows >= 3 && f.firstRight[seat as 0 | 1] && f.helplines[seat as 0 | 1] === 0,
-    comeback: winner === seat && f.deficit[seat as 0 | 1] >= 2 && f.helplines[seat as 0 | 1] === 0,
+    perfect: f.windows >= 3 && f.firstRight[seat as 0 | 1],
+    comeback: winner === seat && f.deficit[seat as 0 | 1] >= 2,
     specialist: Object.entries(f.cat).map(([categoryId, t]) => ({ categoryId, faced: t[0], correct: t[seat + 1]! })),
   }));
 }
@@ -630,21 +590,17 @@ export interface ZoneMatchView {
   cancelReason: 'idle' | 'players' | null;
   /** When you forfeit if you send nothing before then (the idle limit), while the match is on; null otherwise. */
   idleForfeitAt: number | null;
-  /**
-   * Season 3 (v5): both seats' goal celebration and tifo (the scene plays each for both viewers) and helpline picks
-   * (theirs from the coin toss on). Absent on every other match.
-   */
+  /** Season 3 (v7): both seats' goal celebration and tifo (the scene plays each for both viewers). Absent on every other match. */
   loadouts?: { you: ZoneSeatLoadout; them: ZoneSeatLoadout };
 }
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
 
-/** Stages before the coin toss: the opponent's helpline picks stay hidden there (shown from kick-off on). */
-const BEFORE_TOSS: ReadonlySet<MatchState['stage']> = new Set(['idle', 'showdown', 'deckReveal', 'draft', 'categories']);
+const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo });
 
 export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: number, locale: RoomLocale): ZoneMatchView {
+  s = withoutRetiredHands(s);
   const seen = seatView(s.match, sideOf(seat), content.rules.hiddenLoadouts);
-  const theirsHidden = !!content.loadouts && BEFORE_TOSS.has(seen.state.stage);
   const names = new Map(categoriesOf(content, locale).map((c) => [c.id, c]));
   const named = (c: Category) => names.get(c.id) ?? c;
   const m = seen.state;
@@ -656,7 +612,6 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     // Question ids stay on the server: the questions API answers by id.
     usedQuestionIds: [],
     usedNumericIds: [],
-    ...(theirsHidden ? { deck: { ...m.deck, opponent: [] } } : {}),
   };
   if (match.numeric) match.numeric = { ...match.numeric, question: { ...match.numeric.question, id: `n${match.numeric.key}` } };
   const mcq = m.mcq ? content.mcqs.find((q) => q.id === m.mcq!.question.id) : undefined;
@@ -664,11 +619,7 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     match.mcq = {
       ...match.mcq,
       categoryName: names.get(mcq.categoryId)?.name ?? match.mcq.categoryName,
-      // Under a Shuffle Press the seat's view lists the options in its own order (seatView mapped every index).
-      question: {
-        ...match.mcq.question, id: `q${match.mcq.key}`, prompt: text(mcq.prompt, locale),
-        options: (match.mcq.order?.player ?? mcq.options.map((_, i) => i)).map((i) => text(mcq.options[i], locale)),
-      },
+      question: { ...match.mcq.question, id: `q${match.mcq.key}`, prompt: text(mcq.prompt, locale), options: mcq.options.map((o) => text(o, locale)) },
     };
   }
   const winner = winnerOf(s);
@@ -686,8 +637,6 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',
     idleForfeitAt: s.phase === 'match' && !preMatch(s.match) && s.status[seat] === 'in' && s.lastMoveAt?.[seat] !== undefined ? s.lastMoveAt[seat] + IDLE_FORFEIT_MS : null,
-    ...(content.loadouts
-      ? { loadouts: { you: content.loadouts[seat], them: theirsHidden ? { ...content.loadouts[other(seat)], helplines: [] } : content.loadouts[other(seat)] } }
-      : {}),
+    ...(content.loadouts ? { loadouts: { you: shown(content.loadouts[seat]), them: shown(content.loadouts[other(seat)]) } } : {}),
   };
 }

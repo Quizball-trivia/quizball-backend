@@ -9,8 +9,6 @@ import { clientCanPlay, currentRoomEngine, roomEngineFor } from './room.registry
 import { isRoomGameEnabled } from './room.config.js';
 import { roomRepo, type PresenceFence, type RoomMatchRow, type RoomSeatRow } from './room.repo.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
-import { chargeSeat } from './room.charge.js';
-import { consumeSeatItem, restoreCancelledSpends, restoreOrphanedSpends, restoreUnspentItems } from './room.item-spends.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
@@ -186,15 +184,11 @@ function resultOf(engine: AnyRoomEngine, state: EngineState, seats: RoomSeatRow[
 
 const cancelledResult = (): RoomResult => ({ reason: 'cancelled', standings: [] });
 
-/**
- * Ends a match. A cancelled one gives back every item its seats used (Season 3 helplines), in this same transaction,
- * exactly once; a completed one keeps them.
- */
+/** Ends a match. */
 async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'lobby_id'>, data: Parameters<typeof roomRepo.finish>[2], forfeited: readonly boolean[] | null = null, rewarded = true): Promise<void> {
   // An online table frees its bots and pays its places here, in the transaction that ends it (its result carries the coins).
   data = { ...data, result: await finishOnlineTable(tx, row.id, data.status, data.result, forfeited, rewarded) };
   await roomRepo.finish(tx, row, data);
-  if (data.status === 'cancelled') await restoreCancelledSpends(tx, row.id);
   // A rated table (one with an admission) gets its outcome here, in the transaction that ends it; others: nothing.
   await recordRoomOutcomeTx(tx, row.id, data);
 }
@@ -240,14 +234,6 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
     await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() }, l.engine.forfeited?.(state) ?? null, l.engine.rewarded?.(state) ?? true);
     if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
     if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
-    if (status === 'completed' && l.engine.unspent) {
-      const userOf = new Map(admittedSeats(seats).map((s) => [s.seat!, s]));
-      const items = l.engine.unspent(state).flatMap(({ seat, itemId }) => {
-        const owner = userOf.get(seat);
-        return owner && !owner.is_ai ? [{ userId: owner.user_id, itemId }] : [];
-      });
-      if (items.length > 0) await restoreUnspentItems(tx, l.row.id, items);
-    }
     return effectsOf(l.row, seats, status, null);
   }
   // A seat the board took out (missed turns) at a queue match is given up at once, as a leave is: its player can search
@@ -409,10 +395,6 @@ function seatOf(l: Loaded, userId: string): RoomSeatRow {
   return me;
 }
 
-/** A paid move (engine.charge) debited under the command's transaction: false when the seat can't pay. */
-const chargeFor = (tx: TransactionSql, l: Loaded, me: RoomSeatRow, before: unknown, after: unknown, command: unknown): Promise<boolean> =>
-  chargeSeat(tx, { engine: l.engine, matchId: l.row.id, game: l.row.game, seat: me, before, after, command });
-
 /** A game's gap diagnostics never break a command: a throwing hook is logged and ignored. */
 function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content: unknown, seat: number, command: unknown): GapSeen[] {
   if (!engine.gaps) return [];
@@ -476,8 +458,6 @@ export const roomService = {
     maxVersion?: number;
     /** 'queue': a matchmaking queue started it (stored on the match). */
     origin?: 'queue';
-    /** Per user id: items picked before a queue search (see RoomDealContext.helplines). */
-    helplines?: Record<string, readonly string[]>;
     /**
      * Runs in the transaction that creates the match, after its rows exist (a queue's rated admission: written with the
      * seating or not at all). A throw rolls the match back.
@@ -499,7 +479,6 @@ export const roomService = {
       options, input.players.length, {
         locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot })),
         ...(input.maxVersion !== undefined ? { maxVersion: input.maxVersion } : {}),
-        ...(input.helplines ? { helplines: input.helplines } : {}),
         origin: input.origin ?? null,
       },
     );
@@ -610,12 +589,7 @@ export const roomService = {
       else {
         const nowMs = l.row.now.getTime();
         const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs);
-        const paid = applied.error ? true : await chargeFor(tx, l, me, state, applied.state, parsed.data);
-        // A Season 3 helpline is used up from the seat's items (and the spend recorded) right here, or the move is refused.
-        const owned = applied.error || !paid ? true : await consumeSeatItem(tx, { engine: l.engine, matchId: l.row.id, commandId, seat: me, before: state, after: applied.state, command: parsed.data });
         if (applied.error) result = { ok: false, code: applied.error };
-        else if (!paid) result = { ok: false, code: 'insufficient_coins' };
-        else if (!owned) result = { ok: false, code: 'helpline_not_owned' };
         else {
           seen.gaps = gapsOf(l.engine, state, applied.state, l.content, me.seat!, parsed.data);
           seen.locale = me.locale;
@@ -835,9 +809,6 @@ export const roomService = {
     }
     return done;
   },
-
-  /** Season 3 items of cancelled matches never given back (a replica without the restore cancelled them): given back now. */
-  restoreOrphanedSpends: (limit = 20) => restoreOrphanedSpends((work) => roomRepo.withTx(work), limit),
 
   /** What a seat's refused text was about, for a report; null when there is nothing to report (see RoomEngine.refusal). */
   async refusal(matchId: string, userId: string, round: number, text: string): Promise<(RoomRefusal & { game: RoomGameId }) | null> {

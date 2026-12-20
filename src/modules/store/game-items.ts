@@ -6,8 +6,6 @@ import { coinBuyable, itemMetaOf } from '../items/items.meta.js';
 import {
   cosmeticBundleMetadataSchema,
   cosmeticMetadataSchema,
-  helplineMetadataSchema,
-  helplinePackMetadataSchema,
 } from './store.schemas.js';
 import {
   GAME_ITEM_PRODUCT_TYPES,
@@ -15,19 +13,17 @@ import {
   type CosmeticMetadata,
   type GameItemMetadata,
   type GameItemProductType,
-  type HelplineMetadata,
   type LegacyStoreProductType,
   type ProfileCosmeticMetadata,
   type StoreProductRow,
-  type ZoneMatchHelplineId,
 } from './store.types.js';
 
 /**
- * Season 3 game items sold for coins (Quiz Match helplines, packs, cosmetics, bundles). Slugs: zm_<kind>_<id>, see
+ * Season 3 game items sold for coins (Quiz Match cosmetics and bundles). Slugs: zm_<kind>_<id>, see
  * supabase/migrations/20261127200001_zone_match_items.sql. The server switch is SEASON3_ITEMS_ENABLED.
  */
 
-/** Season 3 items switch (catalogue, purchases, starter gift, loadout writes; Step B: v5 match creation). */
+/** Season 3 items switch (catalogue, purchases, loadout writes, items match creation). */
 export function isSeason3ItemsEnabled(): boolean {
   return config.SEASON3_ITEMS_ENABLED;
 }
@@ -40,24 +36,9 @@ export function isGameItemProductType(type: string): type is GameItemProductType
   return (GAME_ITEM_PRODUCT_TYPES as readonly string[]).includes(type);
 }
 
-export const zoneHelplineSlug = (helplineId: ZoneMatchHelplineId) => `zm_helpline_${helplineId}`;
-
-/**
- * The helpline a product grants, only when slug, type, game and helplineId agree (zm_helpline_<helplineId>), so the
- * purchase, the starter gift, the locker count and the match spend always resolve the same product.
- */
-export function canonicalHelplineId(product: Pick<StoreProductRow, 'slug' | 'type' | 'metadata'>): ZoneMatchHelplineId | null {
-  if (product.type !== 'helpline') return null;
-  const metadata = parseGameItemMetadata('helpline', product.metadata) as HelplineMetadata | null;
-  if (!metadata || product.slug !== zoneHelplineSlug(metadata.helplineId)) return null;
-  return metadata.helplineId;
-}
-
 /** The metadata of a game item, or null when it doesn't parse (readers skip such a row; purchases refuse it). */
 export function parseGameItemMetadata(type: GameItemProductType, raw: unknown): GameItemMetadata | null {
   const schema = {
-    helpline: helplineMetadataSchema,
-    helpline_pack: helplinePackMetadataSchema,
     cosmetic: cosmeticMetadataSchema,
     cosmetic_bundle: cosmeticBundleMetadataSchema,
   }[type];
@@ -78,7 +59,7 @@ export interface GameItemPlan {
   grants: GameItemGrant[];
 }
 
-/** Inventory rows are always written in product-id order (purchases, gift, refunds) so writers can't deadlock. */
+/** Inventory rows are always written in product-id order (purchases, refunds) so writers can't deadlock. */
 const byProductId = (grants: GameItemGrant[]) => [...grants].sort((a, b) => (a.product.id < b.product.id ? -1 : 1));
 
 function invalidMetadata(product: StoreProductRow): AppError {
@@ -106,7 +87,7 @@ function activeCosmetic(child: StoreProductRow | undefined, bundle: Pick<Cosmeti
 
 /**
  * What buying `product` costs and grants right now, read in the caller's transaction (the purchase locks the wallet
- * row first, so ownership can't change underneath). Throws ITEM_UNAVAILABLE (a pack/bundle child missing or off sale:
+ * row first, so ownership can't change underneath). Throws ITEM_UNAVAILABLE (a bundle child missing or off sale:
  * nothing is sold) and ALREADY_OWNED (a cosmetic owned, or every child of a bundle).
  */
 export async function planGameItemPurchaseInTx(
@@ -129,28 +110,6 @@ export async function planGameItemPurchaseInTx(
   const children = (slugs: string[]) => storeRepo.getProductsBySlugsInTx(tx, slugs, { forShare: options.lock === true });
 
   switch (product.type) {
-    case 'helpline':
-      if (!canonicalHelplineId(product)) throw invalidMetadata(product);
-      return { price: product.price_cents, worth: product.price_cents, grants: [{ product, quantity: 1 }] };
-
-    case 'helpline_pack': {
-      const contents = Object.entries((metadata as Extract<GameItemMetadata, { packId: string }>).contents) as Array<[ZoneMatchHelplineId, number]>;
-      const rows = await children(contents.map(([id]) => zoneHelplineSlug(id)));
-      const bySlug = new Map(rows.map((child) => [child.slug, child]));
-      const grants: GameItemGrant[] = [];
-      const missing: string[] = [];
-      for (const [helplineId, quantity] of contents) {
-        const child = bySlug.get(zoneHelplineSlug(helplineId));
-        if (!child || !child.is_active || canonicalHelplineId(child) !== helplineId) {
-          missing.push(zoneHelplineSlug(helplineId));
-          continue;
-        }
-        grants.push({ product: child, quantity });
-      }
-      if (missing.length > 0) throw unavailable(product, missing);
-      return { price: product.price_cents, worth: product.price_cents, grants: byProductId(grants) };
-    }
-
     case 'cosmetic': {
       const owned = await storeRepo.getInventoryQuantitiesInTx(tx, userId, [product.id]);
       if (owned.has(product.id)) throw alreadyOwned(product);

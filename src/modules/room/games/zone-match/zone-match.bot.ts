@@ -5,7 +5,7 @@ import { roomRepo } from '../../room.repo.js';
 import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks.js';
 import { getRedisClient } from '../../../../realtime/redis.js';
 import type { ZoneMatchCommand, ZoneMatchContent, ZoneMatchView } from './zone-match.engine.js';
-import { cardPhase, DRAFT_BANS, draftBans, draftRanked, type MatchState } from './engine/zoneMatch.machine.js';
+import { DRAFT_BANS, draftBans, draftRanked } from './engine/zoneMatch.machine.js';
 import type { QuizballServer } from '../../../../realtime/socket-server.js';
 
 /**
@@ -23,13 +23,6 @@ import type { QuizballServer } from '../../../../realtime/socket-server.js';
  */
 
 const BOT_ACCURACY = 0.62;
-/** How often the bot reaches for a helpline on a question (free for it: bots are never charged). */
-const BOT_HELPLINE_RATE = 0.18;
-/** Attacks it feels, like a person would: Crowd Noise (answers shaking) and Shuffle Press (answers scrambled). */
-export const BOT_ATTACK_PENALTY = {
-  noise: { accuracy: 0.15, slowMs: 1500 },
-  shuffle: { accuracy: 0.1, slowMs: 1200 },
-} as const;
 const TICK_MS = 1100;
 const MAX_DRIVER_MS = 45 * 60 * 1000;
 const LEASE_PREFIX = 'zone_match:bot:lease:';
@@ -139,14 +132,6 @@ function draftMove(view: ZoneMatchView, d: Driver, now: number): ZoneMatchComman
   return { type: 'ban', categoryId: mostlyFirst(draftRanked(draft, 'opponent', open)) ?? anyOf(open) };
 }
 
-/** The attacks on the bot's open question (its own view): Crowd Noise on its answers, a Shuffle Press order. */
-export function attacksOn(m: MatchState): Array<keyof typeof BOT_ATTACK_PENALTY> {
-  const out: Array<keyof typeof BOT_ATTACK_PENALTY> = [];
-  if (m.mcq?.noiseUntil?.player) out.push('noise');
-  if (m.mcq?.order?.player) out.push('shuffle');
-  return out;
-}
-
 /** How often the bot answers right in a category: as its draft record there says (a thin record: its usual skill). */
 function accuracyIn(content: ZoneMatchContent, seat: number, categoryId: string): number {
   const stat = content.draft?.stats[seat]?.[categoryId];
@@ -181,46 +166,17 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
     return { type: 'card', duel: m.duelNo, card };
   }
   if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null && view.question) {
-    // Once per question, now and then: a helpline it still holds (Fog only while the human hasn't answered).
-    const helpKey = `help-${m.mcq.key}`;
-    if (m.stage === 'play' && !d.planned.has(helpKey)) {
-      d.planned.set(helpKey, now);
-      // Live ones only (Second Ball is live in a Season 3 match); the attacks only while the human hasn't answered.
-      const open = m.deck.player.filter((id) => !m.used.player.includes(id) && cardPhase(m, id) === 'live'
-        && ((id !== 'fog' && id !== 'crowd-noise') || !view.opponentAnswered));
-      if (m.played.player.length === 0 && open.length > 0 && Math.random() < BOT_HELPLINE_RATE) {
-        return { type: 'live', duel: m.duelNo, key: m.mcq.key, card: open[Math.floor(Math.random() * open.length)] };
-      }
-    }
     const key = `mcq-${m.mcq.key}`;
-    // Its own clock: the shared deadline less any squeeze on it (a human's Freeze Frame moves the deadline, not its window).
+    // Its own clock: the shared deadline less any squeeze on it.
     const ownDeadline = m.mcq.deadline - (m.mcq.squeeze?.player ?? 0);
-    let at = d.planned.get(key) ?? d.planned.set(key, now + delay(2000, Math.max(2500, ownDeadline - now - 1500))).get(key)!;
-    // An attack slows it down once per question, an answer already planned included (it thinks again).
-    const attacks = attacksOn(m);
-    for (const attack of attacks) {
-      const felt = `${attack}-${m.mcq.key}`;
-      if (d.planned.has(felt)) continue;
-      d.planned.set(felt, now);
-      // Slower, but never past its own clock (an answer that late would be refused).
-      at = Math.min(at + BOT_ATTACK_PENALTY[attack].slowMs, Math.max(now + 300, ownDeadline - 400));
-      d.planned.set(key, at);
-    }
+    const at = d.planned.get(key) ?? d.planned.set(key, now + delay(2000, Math.max(2500, ownDeadline - now - 1500))).get(key)!;
     if (now < at) return null;
     // The view hides the right answer; being the server, the bot looks it up — then plays at its skill, not as an oracle.
     const pack = content.mcqs.find((q) => (q.prompt.en ?? Object.values(q.prompt)[0]) === view.question!.prompt);
-    // Its view lists the options in the order it sees them (a Shuffle Press): the answer goes in at that place.
-    const hidden = m.mcq.hidden.player;
-    const order = m.mcq.order?.player;
-    const right = pack ? (order ? order.indexOf(pack.correctIndex) : pack.correctIndex) : -1;
-    const open = [0, 1, 2, 3].filter((i) => !hidden.includes(i) && i !== m.mcq!.firstMiss.player);
+    const right = pack ? pack.correctIndex : -1;
+    const open = [0, 1, 2, 3].filter((i) => i !== m.mcq!.firstMiss.player);
     let index = open[Math.floor(Math.random() * open.length)];
-    const accuracy = Math.max(0.1, accuracyIn(content, view.you, pack?.categoryId ?? '') - attacks.reduce((sum, a) => sum + BOT_ATTACK_PENALTY[a].accuracy, 0));
-    // Its own Ask the Fans poll (display order, like the options): a bot that doesn't know goes with the crowd.
-    const poll = m.mcq.fans?.player;
-    const crowd = poll ? open.reduce((best, i) => (poll[i] > poll[best] ? i : best), open[0]) : null;
-    if (pack && right >= 0 && Math.random() < accuracy) index = right;
-    else if (crowd !== null) index = crowd;
+    if (pack && right >= 0 && Math.random() < accuracyIn(content, view.you, pack.categoryId)) index = right;
     else if (pack && open.length > 1 && index === right) index = open.find((i) => i !== right) ?? index;
     return { type: 'answer', key: m.mcq.key, index };
   }

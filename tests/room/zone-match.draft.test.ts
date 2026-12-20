@@ -175,7 +175,6 @@ describe('zone match draft: the deal', () => {
     for (const v of [1, 2, 4, 5, 6, 7]) expect(roomEngineFor('zone_match', v)).toBeTruthy();
     // A match that began under the turn-by-turn draft keeps its version and its coins.
     expect(zoneMatchPickDraftV4Engine.version).toBe(ZONE_MATCH_PICK_DRAFT_VERSION);
-    expect(zoneMatchPickDraftV4Engine.charge).toBe(zoneMatchRoomEngine.charge);
     expect(roomOptionsVersion({ room_game: 'zone_match', room_options: null })).toBe(2);
     expect(roomOptionsToken({ room_game: 'zone_match', room_options: null })).toBe('zone_match@2');
   });

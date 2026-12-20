@@ -55,6 +55,7 @@ import type {
   StoreWalletResponse,
   WalletRow,
 } from './store.types.js';
+import { RETIRED_PRODUCT_TYPES } from './store.types.js';
 
 const manualAdjustmentLogMetadataSchema = z.object({
   walletAfter: z.object({
@@ -216,6 +217,7 @@ function visibleProductMetadata(
     if (!parsed.success) logger.warn({ ...context, productType: type }, 'Skipping chest with invalid metadata');
     return parsed.success ? (parsed.data as unknown as ProductMetadata) : null;
   }
+  if ((RETIRED_PRODUCT_TYPES as readonly string[]).includes(type)) return null;
   if (isLegacyProductType(type)) return parseProductMetadataByType(type, rawMetadata, context);
   if (isGameItemProductType(type)) {
     if (!isSeason3ItemsEnabled()) return null;
@@ -356,8 +358,7 @@ export interface GameItemQuote {
 
 /**
  * Buys a game item in the purchase transaction (wallet row already locked by the intent check): price and grants come
- * from planGameItemPurchaseInTx, so a pack grants all of its helplines or nothing and a bundle charges only the
- * children not owned yet. The intent id and slug are stored on the purchase row for replays.
+ * from planGameItemPurchaseInTx, so a bundle charges only the children not owned yet. The intent id and slug are stored on the purchase row for replays.
  */
 async function purchaseGameItemInTx(
   tx: TransactionSql,
@@ -705,7 +706,7 @@ export const storeService = {
 
         productForError = product;
 
-        if (!product || !product.is_active) {
+        if (!product || !product.is_active || (RETIRED_PRODUCT_TYPES as readonly string[]).includes(product.type)) {
           throw new NotFoundError('Store product not found');
         }
 

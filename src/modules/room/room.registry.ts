@@ -71,11 +71,10 @@ const ENGINES: Record<RoomGameId, Record<number, AnyRoomEngine>> = {
   dato_falso: { [datoFalsoRoomEngine.version]: datoFalsoRoomEngine as unknown as AnyRoomEngine, [DATO_FALSO_ONLINE_VERSION]: datoFalsoOnlineEngine as unknown as AnyRoomEngine },
   conexiones: { [conexionesRoomEngine.version]: conexionesRoomEngine as unknown as AnyRoomEngine, [CONEXIONES_ONLINE_VERSION]: conexionesOnlineEngine as unknown as AnyRoomEngine },
   darts501: { [darts501RoomEngine.version]: darts501RoomEngine as unknown as AnyRoomEngine, [DARTS501_ONLINE_VERSION]: darts501OnlineEngine as unknown as AnyRoomEngine },
-  // Version 2: paid helplines; a version-1 match (free, started before them) finishes free.
+  // Version 1: playstyle loadouts (only matches that began under it); version 2: the random deal.
   // Versions 4 and 5: the turn-by-turn category draft and its items twin — only matches that began under them.
   // Version 6: the ban-only draft (packs carry `draft`); a pool too small to draft still deals version 2.
-  // Version 7: Season 3 items (packs carry `loadouts`): helplines used up from the inventory, never charged in coins.
-  // Pinned per version: v1 free, v2/v4/v6 coin-priced (charge), v5/v7 inventory-backed (consume).
+  // Version 7: Season 3 items (packs carry `loadouts`: each seat's celebration and tifo).
   zone_match: {
     1: zoneMatchFreeV1Engine as unknown as AnyRoomEngine,
     [ZONE_MATCH_PAID_VERSION]: zoneMatchPaidV2Engine as unknown as AnyRoomEngine,
@@ -108,9 +107,9 @@ const KNOWN_TO_EVERY_CLIENT: ReadonlySet<string> = new Set<RoomGameId>(['aproxim
  */
 const NEEDS_CLIENT_VERSION: Partial<Record<RoomGameId, ReadonlySet<number>>> = {
   codenames: new Set([CODENAMES_WORDS_VERSION, CODENAMES_TIMER_VERSION]),
-  // A tab from before helplines would show the playstyle picker and no prices.
+  // A tab from before version 2 would show the playstyle picker.
   // A tab from before the draft has no draft screen; one from before the ban-only draft (6, 7) cannot draw its bans and deal.
-  // A tab from before Season 3 items has no owned helplines, picks or Fans / Freeze / Noise / Shuffle screens.
+  // A tab from before Season 3 items cannot show the seats' celebrations and tifos.
   zone_match: new Set([ZONE_MATCH_PAID_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, ZONE_MATCH_PICK_ITEMS_VERSION, ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION]),
 };
 

@@ -1203,12 +1203,12 @@
                     "ticket_pack",
                     "avatar",
                     "chance_card",
-                    "helpline",
-                    "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
                     "chest",
-                    "auction_pack"
+                    "auction_pack",
+                    "helpline",
+                    "helpline_pack"
                   ]
                 },
                 "name": {
@@ -1514,12 +1514,12 @@
                     "ticket_pack",
                     "avatar",
                     "chance_card",
-                    "helpline",
-                    "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
                     "chest",
-                    "auction_pack"
+                    "auction_pack",
+                    "helpline",
+                    "helpline_pack"
                   ]
                 },
                 "name": {
@@ -1811,12 +1811,12 @@
                   "ticket_pack",
                   "avatar",
                   "chance_card",
-                  "helpline",
-                  "helpline_pack",
                   "cosmetic",
                   "cosmetic_bundle",
                   "chest",
-                  "auction_pack"
+                  "auction_pack",
+                  "helpline",
+                  "helpline_pack"
                 ]
               },
               "coinsSpent": {
@@ -3630,43 +3630,6 @@
           "enabled": {
             "type": "boolean"
           },
-          "helplines": {
-            "type": "object",
-            "properties": {
-              "fifty": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "fans": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "freeze": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "second": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "swap": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "noise": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "shuffle": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "fog": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          },
           "owned": {
             "type": "object",
             "properties": {
@@ -3732,18 +3695,13 @@
               "ball",
               "tifo"
             ]
-          },
-          "starterGiftGranted": {
-            "type": "boolean"
           }
         },
         "required": [
           "enabled",
-          "helplines",
           "owned",
           "defaults",
-          "equipped",
-          "starterGiftGranted"
+          "equipped"
         ]
       },
       "ZoneQuoteResponse": {
@@ -3759,12 +3717,12 @@
               "ticket_pack",
               "avatar",
               "chance_card",
-              "helpline",
-              "helpline_pack",
               "cosmetic",
               "cosmetic_bundle",
               "chest",
-              "auction_pack"
+              "auction_pack",
+              "helpline",
+              "helpline_pack"
             ]
           },
           "listPrice": {
@@ -23139,12 +23097,12 @@
                               "ticket_pack",
                               "avatar",
                               "chance_card",
-                              "helpline",
-                              "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
                               "chest",
-                              "auction_pack"
+                              "auction_pack",
+                              "helpline",
+                              "helpline_pack"
                             ]
                           },
                           "name": {
@@ -24234,12 +24192,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "quote": {
@@ -24617,7 +24575,7 @@
     "/api/v1/store/purchase-coins": {
       "post": {
         "summary": "Purchase non-coin-pack products with coin balance",
-        "description": "Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.",
+        "description": "Game items (cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.",
         "tags": [
           "Store"
         ],
@@ -24743,12 +24701,12 @@
                             "ticket_pack",
                             "avatar",
                             "chance_card",
-                            "helpline",
-                            "helpline_pack",
                             "cosmetic",
                             "cosmetic_bundle",
                             "chest",
-                            "auction_pack"
+                            "auction_pack",
+                            "helpline",
+                            "helpline_pack"
                           ]
                         },
                         "coinsSpent": {
@@ -25899,12 +25857,12 @@
                               "ticket_pack",
                               "avatar",
                               "chance_card",
-                              "helpline",
-                              "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
                               "chest",
-                              "auction_pack"
+                              "auction_pack",
+                              "helpline",
+                              "helpline_pack"
                             ]
                           },
                           "name": {
@@ -26976,8 +26934,7 @@
                                         "skin",
                                         "title",
                                         "badge",
-                                        "coins",
-                                        "helpline"
+                                        "coins"
                                       ]
                                     },
                                     "state": {
@@ -27023,18 +26980,6 @@
                                     },
                                     "coins": {
                                       "type": "integer"
-                                    },
-                                    "helpline": {
-                                      "type": "string",
-                                      "enum": [
-                                        "fifty",
-                                        "fans",
-                                        "freeze",
-                                        "second"
-                                      ]
-                                    },
-                                    "swapped": {
-                                      "type": "boolean"
                                     },
                                     "ref": {
                                       "type": "string",
@@ -28527,7 +28472,7 @@
     },
     "/api/v1/zone-match/locker": {
       "get": {
-        "summary": "The caller's Quiz Match items (grants the starter helplines once when items are on)",
+        "summary": "The caller's Quiz Match cosmetics: owned, defaults and equipped",
         "tags": [
           "Zone match"
         ],
@@ -28546,43 +28491,6 @@
                   "properties": {
                     "enabled": {
                       "type": "boolean"
-                    },
-                    "helplines": {
-                      "type": "object",
-                      "properties": {
-                        "fifty": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fans": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "freeze": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "second": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "swap": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "noise": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "shuffle": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fog": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
                     },
                     "owned": {
                       "type": "object",
@@ -28649,18 +28557,13 @@
                         "ball",
                         "tifo"
                       ]
-                    },
-                    "starterGiftGranted": {
-                      "type": "boolean"
                     }
                   },
                   "required": [
                     "enabled",
-                    "helplines",
                     "owned",
                     "defaults",
-                    "equipped",
-                    "starterGiftGranted"
+                    "equipped"
                   ]
                 }
               }
@@ -28745,43 +28648,6 @@
                     "enabled": {
                       "type": "boolean"
                     },
-                    "helplines": {
-                      "type": "object",
-                      "properties": {
-                        "fifty": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fans": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "freeze": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "second": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "swap": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "noise": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "shuffle": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fog": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
-                    },
                     "owned": {
                       "type": "object",
                       "properties": {
@@ -28847,18 +28713,13 @@
                         "ball",
                         "tifo"
                       ]
-                    },
-                    "starterGiftGranted": {
-                      "type": "boolean"
                     }
                   },
                   "required": [
                     "enabled",
-                    "helplines",
                     "owned",
                     "defaults",
-                    "equipped",
-                    "starterGiftGranted"
+                    "equipped"
                   ]
                 }
               }
@@ -28938,12 +28799,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "listPrice": {
@@ -29025,7 +28886,7 @@
             }
           },
           "409": {
-            "description": "A pack/bundle item is off sale (item_unavailable)",
+            "description": "A bundle item is off sale (item_unavailable)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29253,12 +29114,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "listPrice": {

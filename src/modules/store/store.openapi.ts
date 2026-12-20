@@ -115,7 +115,7 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     method: 'post',
     path: '/api/v1/store/purchase-coins',
     summary: 'Purchase non-coin-pack products with coin balance',
-    description: 'Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.',
+    description: 'Game items (cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.',
     tags: ['Store'],
     security: [{ bearerAuth: [] }],
     body: purchaseWithCoinsBodySchema,

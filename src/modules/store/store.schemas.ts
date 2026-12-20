@@ -10,7 +10,6 @@ import {
   STORE_TX_EVENT_TYPES,
   STORE_TX_OUTCOMES,
   ZONE_MATCH_GAME,
-  ZONE_MATCH_HELPLINE_IDS,
 } from './store.types.js';
 
 export const i18nMapSchema = z.record(z.string(), z.string()).default({});
@@ -43,19 +42,6 @@ export const chanceCardMetadataSchema = z.object({
 });
 
 const itemIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
-
-export const helplineMetadataSchema = z.object({
-  game: z.literal(ZONE_MATCH_GAME),
-  helplineId: z.enum(ZONE_MATCH_HELPLINE_IDS),
-});
-
-export const helplinePackMetadataSchema = z.object({
-  game: z.literal(ZONE_MATCH_GAME),
-  packId: itemIdSchema,
-  contents: z
-    .record(z.enum(ZONE_MATCH_HELPLINE_IDS), z.number().int().positive().max(99))
-    .refine((contents) => Object.keys(contents).length > 0, { message: 'A pack holds at least one helpline' }),
-});
 
 /** A Quiz Match cosmetic (game zone_match) or a profile-wide one (game profile, e.g. card animations). */
 export const cosmeticMetadataSchema = z.discriminatedUnion('game', [

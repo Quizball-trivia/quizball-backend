@@ -798,8 +798,6 @@ export interface ZoneMatchSearchStatePayload {
   form?: Array<'W' | 'D' | 'L'>;
   /** 'searching' only: the searcher's favourite club (canonical catalogue id), null when none. */
   clubId?: string | null;
-  /** 'searching' only: the Season 3 helplines this search takes into its match (owned ones only; [] for guests). */
-  helplines?: string[];
 }
 
 /** The zone match queue's abilities on this server: `versions` it can deal (5 = Season 3 items, picks carried). */
@@ -1648,8 +1646,7 @@ export interface ClientToServerEvents {
   'rank:me_get': (data: { game: string }) => void;
   'grid:search_start': (data?: FootballGridSearchStartPayload) => void;
   /** `attemptId`: the screen's id for this start (older screens send nothing). */
-  /** `helplines`: Season 3 picks (0–3 distinct helpline ids), sent only to a server that lists 5 in zone:queue_info. */
-  'zone:search_start': (data?: { attemptId: string; helplines?: string[] }) => void;
+  'zone:search_start': (data?: { attemptId: string }) => void;
   /** Which zone match versions this server's queue deals (answered with one zone:queue_info). */
   'zone:queue_info': () => void;
   /** `searchId` '*': whatever search the user has — or, with `attemptId`, only that attempt's. */

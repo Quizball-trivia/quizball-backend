@@ -5,7 +5,7 @@
 
 /**
  * Matchday calendar: what the n-th Matchday of a 7-step cycle pays. A missed day pauses it; nothing resets it.
- * Helplines are no longer a reward (owner 12-20): step 7 pays its old 300 plus a 50/50's store price (250) in coins.
+ * Step 7 pays 550 (owner 12-20: its old 300 plus the 250 its 50/50 helpline was worth).
  */
 export const CALENDAR_COINS = [100, 100, 100, 100, 125, 150, 550] as const;
 /** The last step of a calendar cycle. */
@@ -19,13 +19,13 @@ export const GAMES_PER_DAY = 6;
 export const DAILIES_PER_DAY = 3;
 
 /**
- * Streak milestones, each paid once per season; then 1,500 for every 30 consecutive Matchdays. The 7-day milestone's
- * helpline became coins (owner 12-20): 300 + 250. `helplines` stays in the shape for older clients and is always 0.
+ * Streak milestones, each paid once per season; then 1,500 for every 30 consecutive Matchdays. The 7-day milestone
+ * pays 550 (owner 12-20: its old 300 plus the 250 its 50/50 helpline was worth).
  */
-export const STREAK_MILESTONES: ReadonlyArray<{ days: number; coins: number; helplines: number }> = [
-  { days: 3, coins: 100, helplines: 0 },
-  { days: 7, coins: 550, helplines: 0 },
-  { days: 14, coins: 600, helplines: 0 },
+export const STREAK_MILESTONES: ReadonlyArray<{ days: number; coins: number }> = [
+  { days: 3, coins: 100 },
+  { days: 7, coins: 550 },
+  { days: 14, coins: 600 },
 ];
 export const STREAK_EVERY = 30;
 export const STREAK_EVERY_COINS = 1_500;
@@ -34,8 +34,6 @@ export const STREAK_EVERY_COINS = 1_500;
 export const MIN_PLAY_MS = 30_000;
 /** A player's own zone can change once in this many days (the first detection from the browser is always taken). */
 export const ZONE_CHANGE_DAYS = 30;
-/** The helpline older calendar/streak receipts owed (Quiz Match only); new rewards grant none. */
-export const REWARD_HELPLINE = 'fifty' as const;
 
 export type FinishKind = 'game' | 'daily' | 'ranked';
 
@@ -127,9 +125,9 @@ export function matchdayFor(at: Date, zone: string, previous: MatchdayWindow | n
 }
 
 /** The calendar step (1..7) of the account's n-th Matchday, and what it pays. */
-export function calendarStep(number: number): { step: number; coins: number; helplines: number } {
+export function calendarStep(number: number): { step: number; coins: number } {
   const step = ((Math.max(1, number) - 1) % CALENDAR_COINS.length) + 1;
-  return { step, coins: CALENDAR_COINS[step - 1], helplines: 0 };
+  return { step, coins: CALENDAR_COINS[step - 1] };
 }
 
 /**
@@ -180,8 +178,8 @@ export function firstFinishCoins(kind: FinishKind, good: boolean): { base: numbe
 export type NextGoal =
   | { kind: 'placement'; left: number }
   | { kind: 'matchday_today'; number: number; coins: number }
-  | { kind: 'calendar'; number: number; step: number; coins: number; helplines: number }
-  | { kind: 'streak'; days: number; coins: number; helplines: number; inDays: number };
+  | { kind: 'calendar'; number: number; step: number; coins: number }
+  | { kind: 'streak'; days: number; coins: number; inDays: number };
 
 /**
  * One next goal, in the approved order (PROGRESSION §2.3): placement left → (tier, owned by rank) → the next Matchday
@@ -204,10 +202,10 @@ export function nextGoal(input: {
   const reach = input.streak + 1;
   const inDays = input.streakCountedToday === false ? 0 : 1;
   const milestone = STREAK_MILESTONES.find((m) => m.days === reach && !input.paidMilestones.has(m.days));
-  if (milestone) return { kind: 'streak', days: milestone.days, coins: milestone.coins, helplines: milestone.helplines, inDays };
-  if (reach % STREAK_EVERY === 0) return { kind: 'streak', days: reach, coins: STREAK_EVERY_COINS, helplines: 0, inDays };
+  if (milestone) return { kind: 'streak', days: milestone.days, coins: milestone.coins, inDays };
+  if (reach % STREAK_EVERY === 0) return { kind: 'streak', days: reach, coins: STREAK_EVERY_COINS, inDays };
   const next = calendarStep(input.matchdays + 1);
-  return { kind: 'calendar', number: input.matchdays + 1, step: next.step, coins: next.coins, helplines: next.helplines };
+  return { kind: 'calendar', number: input.matchdays + 1, step: next.step, coins: next.coins };
 }
 
 /** The Matchday streak's freezes before the online streak (STREAKS.md): no longer written; kept for its tests. */

@@ -54,7 +54,7 @@ export type RoadReward =
   | { key: string; kind: 'skin'; slug: string; game: 'zone_match' | 'profile'; slot: SkinSlot; itemId: string }
   | { key: string; kind: 'title'; titleId: RoadTitleId; grade: number }
   | { key: 'road-badge'; kind: 'badge'; grade: number }
-  | { key: 'coins'; kind: 'coins'; coins: number }
+  | { key: string; kind: 'coins'; coins: number }
   | { key: string; kind: 'helpline'; helpline: RoadHelpline };
 
 const skin = (key: string, slug: string, game: 'zone_match' | 'profile', slot: SkinSlot, itemId: string): RoadReward => ({ key, kind: 'skin', slug, game, slot, itemId });
@@ -82,7 +82,12 @@ const ITEM_LEVELS: Readonly<Record<number, readonly RoadReward[]>> = {
   ],
 };
 
+/**
+ * The levels that gave a Quiz Match helpline now give coins (owner 12-20, helplines are no longer rewards): about a
+ * helpline's store price. Their own receipt key, so a member who already got the helpline there is not paid twice.
+ */
 const HELPLINE_LEVELS: Readonly<Record<number, RoadHelpline>> = { 12: 'fifty', 22: 'fans', 32: 'freeze', 42: 'second' };
+export const HELPLINE_LEVEL_COINS = 250;
 
 export interface RoadDefinition {
   /** The catalogue's season number (store_products metadata.earn.season), not the rank season id. */
@@ -95,7 +100,7 @@ function rewardsAt(level: number): readonly RoadReward[] {
   if (level <= 1 || level > ROAD_LAST_LEVEL) return [];
   if (ITEM_LEVELS[level]) return ITEM_LEVELS[level]!;
   const helpline = HELPLINE_LEVELS[level];
-  if (helpline) return [{ key: `helpline-${helpline}`, kind: 'helpline', helpline }];
+  if (helpline) return [{ key: `helpline-${helpline}`, kind: 'coins', coins: HELPLINE_LEVEL_COINS }];
   return [{ key: 'coins', kind: 'coins', coins: FILLER_COINS }];
 }
 

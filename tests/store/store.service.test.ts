@@ -53,14 +53,14 @@ describe('storeService', () => {
     config.REAL_MONEY_ENABLED = true;
   });
 
-  it('cash switch off with Season 3 on: the legacy Stripe path is refused before Stripe', async () => {
+  it('Season 3 on: the legacy Stripe path sells nothing (no legacy coin packs, no ticket packs) and never reaches Stripe', async () => {
     config.REAL_MONEY_ENABLED = false;
     config.SEASON3_ITEMS_ENABLED = true;
     (storeRepo.getProductBySlug as Mock).mockResolvedValue({
-      id: 'prod-c', slug: 'chance_fifty', type: 'chance_card', name: { en: '50/50' }, description: {}, price_cents: 2000,
-      currency: 'coins', metadata: { effect: 'fifty_fifty' }, is_active: true, sort_order: 50, created_at: '2026-01-01T00:00:00.000Z',
+      id: 'prod-1', slug: 'coin_pack_100', type: 'coin_pack', name: { en: '100 Coins' }, description: {}, price_cents: 99,
+      currency: 'usd', metadata: { coins: 100 }, is_active: true, sort_order: 1, created_at: '2026-01-01T00:00:00.000Z',
     });
-    await expect(storeService.createCheckoutSession('user-1', 'chance_fifty')).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
+    await expect(storeService.createCheckoutSession('user-1', 'coin_pack_100')).rejects.toMatchObject({ statusCode: 404 });
     expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
   });
 

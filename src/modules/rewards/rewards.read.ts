@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 import {
-  CALENDAR_COINS, CALENDAR_HELPLINE_STEP, DAILIES_PER_DAY, GAMES_PER_DAY, STREAK_EVERY, STREAK_EVERY_COINS,
+  CALENDAR_COINS, CALENDAR_LAST_STEP, DAILIES_PER_DAY, GAMES_PER_DAY, STREAK_EVERY, STREAK_EVERY_COINS,
   STREAK_MILESTONES, ZONE_CHANGE_DAYS, calendarStep, isValidTimeZone, matchdayFor, nextGoal,
   utcDay, type NextGoal,
 } from './rewards.rules.js';
@@ -81,9 +81,9 @@ export async function rewardsState(userId: string, finish?: { source: string; re
 
   // This cycle: after a counted 7th step the next Matchday starts a new cycle.
   const lastStep = matchdays > 0 ? calendarStep(matchdays).step : 0;
-  const cycleDone = counted ? lastStep : lastStep === CALENDAR_HELPLINE_STEP ? 0 : lastStep;
+  const cycleDone = counted ? lastStep : lastStep === CALENDAR_LAST_STEP ? 0 : lastStep;
   const steps = CALENDAR_COINS.map((coins, i) => ({
-    step: i + 1, coins, helplines: i + 1 === CALENDAR_HELPLINE_STEP ? 1 : 0, done: i + 1 <= cycleDone, today: counted && i + 1 === lastStep,
+    step: i + 1, coins, helplines: 0, done: i + 1 <= cycleDone, today: counted && i + 1 === lastStep,
   }));
 
   const finished = finish ? await recordedFinish(sql, { ...finish, userId }) : null;

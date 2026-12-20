@@ -57,9 +57,9 @@ describe('Matchday day rule (player zone, windows)', () => {
 });
 
 describe('calendar', () => {
-  it('pays 100·100·100·100·125·150·300 + a helpline on step 7, then cycles', () => {
-    expect([1, 2, 3, 4, 5, 6, 7].map((n) => calendarStep(n).coins)).toEqual([100, 100, 100, 100, 125, 150, 300]);
-    expect(calendarStep(7).helplines).toBe(1);
+  it('pays 100·100·100·100·125·150·550 and no helpline (the step-7 helpline became coins), then cycles', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((n) => calendarStep(n).coins)).toEqual([100, 100, 100, 100, 125, 150, 550]);
+    expect(calendarStep(7).helplines).toBe(0);
     expect(calendarStep(6).helplines).toBe(0);
     expect(calendarStep(8)).toEqual({ step: 1, coins: 100, helplines: 0 });
     expect(calendarStep(14).step).toBe(7);

@@ -150,13 +150,13 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await coinsOf(g)).toBe(0);
   });
 
-  it('calendar: 7 Matchdays pay 975 and a helpline; a missed day pauses it, never resets', async () => {
+  it('calendar: 7 Matchdays pay 1,225 and no helpline; a missed day pauses it, never resets', async () => {
     const u = await newUser({ zone: 'UTC' });
     await playDays(u, '2026-12-01', 3);
     await playDays(u, '2026-12-06', 4); // two days missed
     const steps = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' ORDER BY local_day`;
-    expect(steps.map((s) => s.coins)).toEqual([100, 100, 100, 100, 125, 150, 300]);
-    expect(await helplinesOf(u)).toBe(2); // step 7 + the 7-day streak (the starter freezes keep it over the 2 missed days)
+    expect(steps.map((s) => s.coins)).toEqual([100, 100, 100, 100, 125, 150, 550]);
+    expect(await helplinesOf(u)).toBe(0); // helplines are no longer rewards: step 7 and the 7-day streak pay coins
     await playDays(u, '2026-12-10', 1);
     const [eighth] = await db.sql<Array<{ coins: number; detail: { step: number } }>>`SELECT coins, detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' AND local_day = '2026-12-10'`;
     expect(eighth).toMatchObject({ coins: 100, detail: { step: 1 } });
@@ -166,8 +166,8 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     const u = await newUser({ zone: 'UTC' });
     await playDays(u, '2026-12-01', 14);
     const streak = await db.sql<Array<{ coins: number; detail: { days: number } }>>`SELECT coins, detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY coins`;
-    expect(streak.map((s) => [s.detail.days, s.coins])).toEqual([[3, 100], [7, 300], [14, 600]]);
-    expect(await helplinesOf(u)).toBe(3); // calendar step 7 twice (14 Matchdays) + the 7-day streak
+    expect(streak.map((s) => [s.detail.days, s.coins])).toEqual([[3, 100], [7, 550], [14, 600]]);
+    expect(await helplinesOf(u)).toBe(0);
     await playDays(u, '2026-12-20', 7); // broken, restarted to 7 days
     const [again] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak'`;
     expect(again!.n).toBe(3);

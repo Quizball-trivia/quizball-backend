@@ -56,6 +56,7 @@ is **paused for the switch-over**: no match starts between the new backend and a
    npx tsx scripts/content-checks-load.ts --file "$KO/checks.json" --target staging|production --write
    npx tsx scripts/content-checks-load.ts --file "$KO/../kickoff-review/blind/checks.json" --target staging|production --write
    npx tsx scripts/content-checks-load.ts --file "$KO/../kickoff-review/blind2/checks.json" --target staging|production --write
+   npx tsx scripts/content-checks-load.ts --file "$KO/../kickoff-review/blind3/checks.json" --target staging|production --write
    npx tsx scripts/room-seed-pool.ts --game zone_match --file "$KO/zone-pool.json" --manifest "$KO/zone-pool.manifest.json" --target staging|production --write
    ```
    - **Order matters.** The blind files go after the first-review file, oldest run first: `blind2` is the re-check of

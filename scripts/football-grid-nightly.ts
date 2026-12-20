@@ -257,7 +257,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     if (!args.dryRun) await record(sql, night, { ...common, ...row });
   };
   const readBefore = await footballGridSquareReader(active.id);
-  const before = (typed: TypedName) => { const credited = readBefore(typed); return credited === null ? null : credited !== false; };
+  const before = (typed: TypedName) => { const reading = readBefore(typed); return reading === null ? null : reading !== false; };
   const now = measureNight(typed, before, before);
   // The fill worked from the export: answers switched since then would be judged against the wrong base.
   if (manifest.versionId !== active.id) {

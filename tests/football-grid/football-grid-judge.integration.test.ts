@@ -474,14 +474,16 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const before = await footballGridSquareReader(joined);
     const guard = { ...changes, before };
     const typo = { ...typed, text: 'Fenn Toll' };
-    expect(before(typo)).toBe(freshId);
+    expect(before(typo)).toMatchObject({ id: freshId, cellCount: 1 });
     expect((await footballGridSquareJudge(near))(typo)).toBe(true);
     expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
     expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
     // Only a name the base version accepted can be lost: one it refused is read as the new version reads it.
     expect((await footballGridSquareJudge(near, { ...guard, before: () => false }))(typed)).toBe(true);
     // A name credited to another footballer than before counts as lost.
-    expect((await footballGridSquareJudge(near, { ...guard, before: () => otherId }))(typed)).toBe(false);
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: otherId, cellCount: 1 }) }))(typed)).toBe(false);
+    // A name that could name another footballer of the square before (or no longer can) counts as lost.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: freshId, cellCount: 2 }) }))(typed)).toBe(false);
     // A renamed footballer keeps only his exact spellings: a typo of his name counts as lost.
     const renamed = { changed: [], renamed: [freshId], before };
     expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);

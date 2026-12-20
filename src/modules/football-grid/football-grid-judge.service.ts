@@ -290,9 +290,10 @@ export const footballGridJudge = {
   /**
    * The answers of each cell under a version, for showing them once a game is over: what the game was judged by,
    * even if that version was revoked since. Reads the board's cells only, never the version's name index.
-   * Null when the version does not bind every row and column of the board.
+   * Null when the version did not certify the board (every row and column bound, every cell answerable).
    */
   async getBoardAnswers(boardId: string, versionId: string): Promise<Map<number, FootballGridBoardPlayer[]> | null> {
+    if (!await footballGridEligibilityRepo.isBoardCertified(boardId, versionId)) return null;
     const bindings = await footballGridEligibilityRepo.getBoardBindings(boardId, versionId);
     if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) return null;
     return cellPlayers(await footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]));

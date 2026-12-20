@@ -399,8 +399,9 @@ export const footballGridSoloService = {
    * the pool online matches use); the daily grid shows them for a day that has closed, whose board is its own.
    */
   async samples(boardId: string, perCell = 3): Promise<Array<{ cellIndex: number; players: FootballGridSoloPlayer[] }>> {
-    // The answers in use when they judge daily runs and cover the board; else the board's own list, which judges then.
-    const judging = (await footballGridEligibilityRepo.getRollout()).daily > 0;
+    // The answers in use once they judge every daily run and cover the board; while some runs are still judged by the
+    // board's own list (a partial rollout or a rollback), that list. The review is one public page for everyone.
+    const judging = (await footballGridEligibilityRepo.getRollout()).daily >= 100;
     const versionId = judging ? await footballGridRepo.activeJudgeVersionFor(boardId) : null;
     const judged = versionId ? await footballGridJudge.getBoardAnswers(boardId, versionId) : null;
     let players: FootballGridBoardPlayers;

@@ -381,8 +381,8 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(await m.repo.activeJudgeVersionFor(late.boardId)).toBe(factVersion);
     const review = await m.solo.footballGridSoloService.samples(late.boardId, 50);
     expect(review[0].players.map((player) => player.playerId)).toEqual(expect.arrayContaining([ADDED_PLAYER]));
-    // Daily runs judged by the board's own list again (rollout back to 0): the review shows that list.
-    await db`UPDATE football_grid_judge_rollout SET daily_percent = 0 WHERE id = 1`;
+    // While some daily runs are still judged by the board's own list (a partial rollout), the review shows that list.
+    await db`UPDATE football_grid_judge_rollout SET daily_percent = 50 WHERE id = 1`;
     try {
       const legacy = await m.solo.footballGridSoloService.samples(late.boardId, 50);
       expect(legacy[0].players.map((player) => player.playerId)).not.toContain(ADDED_PLAYER);

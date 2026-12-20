@@ -519,7 +519,18 @@ async function applyAndBroadcast(
   operation: () => Promise<FootballGridState>,
 ): Promise<FootballGridState> {
   const state = await operation();
-  await scheduleStateDeadline(state);
+  // The state is saved: it goes out even if its clock could not be set, and the clock is set again from the latest
+  // saved state a moment later. Otherwise a saved move could stay unseen by both players.
+  try {
+    await scheduleStateDeadline(state);
+  } catch (error) {
+    logger.warn({ error, matchId: state.matchId }, 'Football Grid deadline not set; trying again');
+    setTimeout(() => {
+      void footballGridRepo.loadState(state.matchId)
+        .then((latest) => (latest ? scheduleStateDeadline(latest) : undefined))
+        .catch((retryError) => logger.error({ error: retryError, matchId: state.matchId }, 'Football Grid deadline still not set'));
+    }, 1_000);
+  }
   await emitState(io, state);
   return state;
 }
@@ -936,18 +947,85 @@ export const footballGridRealtimeService = {
     });
     const target = state.players.find((player) => player.userId === state.challenge?.targetUserId);
     if (target?.isBot && state.challenge?.status === 'quiz') {
-      // A bot has no quiz to take: it "answers" after a short think. Not durable on purpose: if this is lost the
-      // quiz clock runs out and the square is cleared, which only ever favours the human.
-      const quizVersion = state.stateVersion;
-      setTimeout(() => {
-        void applyAndBroadcast(io, () => footballGridService.answerChallenge({
-          matchId: state.matchId, userId: null, expectedStateVersion: quizVersion, picks: null,
-          botPasses: Math.random() < CHALLENGE_BOT_PASS_RATE,
-        })).catch((error) => {
-          logger.warn({ error, matchId: state.matchId }, 'Football Grid bot challenge answer failed');
-        });
-      }, 2_500 + Math.floor(Math.random() * 1_500));
+      // A bot has no quiz to take: it "answers" one question at a time after a short think, so the human sees it
+      // happen. Not durable on purpose: if this is lost the quiz clock runs out and the square is cleared, which
+      // only ever favours the human.
+      const questions = state.challenge.questions?.length ?? 0;
+      const passes = Math.random() < CHALLENGE_BOT_PASS_RATE;
+      const missAt = passes ? -1 : Math.floor(Math.random() * questions);
+      const sameChallenge = (latest: FootballGridState | null): latest is FootballGridState =>
+        latest?.challenge?.byUserId === state.challenge?.byUserId
+        && latest?.challenge?.cellIndex === state.challenge?.cellIndex
+        && latest?.challenge?.targetUserId === target.userId;
+      // Each try reads the saved state, so a pause, a resync, a busy command or a failure after an answer was saved
+      // only delays the bot. Pauses are waited out (the game caps them); failures get a few retries.
+      const giveUpAt = Date.now() + 5 * 60_000;
+      let repair = false;
+      const answer = (delayMs: number, failuresLeft: number): void => {
+        setTimeout(() => {
+          void (async () => {
+            if (Date.now() > giveUpAt) return;
+            let latest: FootballGridState | null;
+            try {
+              latest = await footballGridRepo.loadState(state.matchId);
+            } catch (error) {
+              if (failuresLeft > 0) answer(1_000, failuresLeft - 1);
+              else throw error;
+              return;
+            }
+            if (repair && sameChallenge(latest)) {
+              // The last try may have saved its answer and then failed to set the clock or send the state.
+              try {
+                await scheduleStateDeadline(latest);
+                await emitState(io, latest);
+                repair = false;
+              } catch (error) {
+                if (failuresLeft > 0) answer(1_000, failuresLeft - 1);
+                else throw error;
+                return;
+              }
+            }
+            if (!sameChallenge(latest) || latest.challenge?.status !== 'quiz') return;
+            if (latest.status === 'paused') {
+              answer(1_000, failuresLeft);
+              return;
+            }
+            const question = latest.challenge.picks?.length ?? 0;
+            if (question >= questions) return;
+            try {
+              const next = await applyAndBroadcast(io, () => footballGridService.pickChallenge({
+                matchId: state.matchId, userId: target.userId, expectedStateVersion: latest.stateVersion, question,
+                pick: null, botRight: question !== missAt,
+              }));
+              if (next.challenge?.status === 'quiz') answer(1_500 + Math.floor(Math.random() * 1_500), failuresLeft);
+            } catch (error) {
+              repair = true;
+              if (failuresLeft > 0) answer(error instanceof AppError ? 300 : 1_000, failuresLeft - 1);
+              else throw error;
+            }
+          })().catch((error) => {
+            logger.warn({ error, matchId: state.matchId }, 'Football Grid bot challenge answer failed');
+          });
+        }, delayMs);
+      };
+      if (questions > 0) answer(2_500 + Math.floor(Math.random() * 1_500), 8);
     }
+  },
+
+  /** "Prove it", one answer at a time: judged at once, so both players see it right or wrong straight away. */
+  async handleChallengePick(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload & { question: number; pick: number },
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.pickChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion,
+      question: input.question, pick: input.pick,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_picked', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
   },
 
   async handleChallengeAnswer(

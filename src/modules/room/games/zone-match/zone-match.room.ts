@@ -3,7 +3,7 @@ import { logger } from '../../../../core/logger.js';
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, chargeOf, consumeOf, seatsChanged, unspentItems, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneNumericItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, chargeOf, consumeOf, seatsChanged, unspentItems, standings, startMatch, tick, viewOf, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
@@ -16,10 +16,12 @@ const CATEGORIES = 12;
 /** Usable questions a dealt category must bring: a round uses up to ~4 (duels, a Substitution), the shootout any. */
 const PER_CATEGORY = 10;
 /**
- * Number questions per difficulty. A match can go to the number question on every duel (both right): enough for a
- * long regulation match without repeats (the engine draws lots once they run out, so a reveal never comes back).
+ * Number questions dealt with each category. A category is one round and a round has at most three duels, so its own
+ * never run out (a category without this many is not dealt: the number question is always about the round's category).
  */
-export const ZONE_NUMERICS_WANTED = { easy: 10, medium: 12, hard: 8 };
+export const ZONE_STATS_PER_CATEGORY = 4;
+/** Number questions asked of the pool, per category and difficulty: enough for ZONE_STATS_PER_CATEGORY whatever the mix. */
+export const ZONE_STATS_WANTED = { easy: 4, medium: 4, hard: 4 };
 /** MCQs asked of the private pool per difficulty: generous room to fill CATEGORIES × PER_CATEGORY after grouping. */
 export const ZONE_MCQS_WANTED = { easy: 150, medium: 150, hard: 150 };
 
@@ -55,8 +57,8 @@ const DRAFT_SPARES = 4;
 type Bucket = { category: ZoneMatchContent['categories'][number]; mcqs: ZoneMcq[] };
 
 /** Never-seen questions first (random among them), then the longest-ago seen. */
-function unseenFirst(mcqs: readonly ZoneMcq[], seenAt: ReadonlyMap<string, number>): ZoneMcq[] {
-  return shuffled(mcqs).sort((a, b) => (seenAt.get(a.id) ?? 0) - (seenAt.get(b.id) ?? 0));
+function unseenFirst<T extends { id: string }>(questions: readonly T[], seenAt: ReadonlyMap<string, number>): T[] {
+  return shuffled(questions).sort((a, b) => (seenAt.get(a.id) ?? 0) - (seenAt.get(b.id) ?? 0));
 }
 
 const shuffled = <T>(xs: readonly T[]): T[] => {
@@ -126,31 +128,85 @@ async function seatStats(players: RoomDealContext['players'], pool: readonly str
   return [of(seats[0]), of(seats[1])];
 }
 
+/** Each category's number questions, ZONE_STATS_PER_CATEGORY of them, unseen first; a category short of that is left out. */
+async function dealStats(pick: RoomPoolPick, categories: string[]): Promise<Map<string, ZoneMatchContent['numerics']>> {
+  const byCategory = new Map<string, ZoneMatchContent['numerics']>();
+  const seenAt = new Map<string, number>();
+  for (const item of await pick(ZONE_STATS_WANTED, 'stat', { categories })) {
+    const raw = item.payload as Record<string, unknown> | null;
+    const parsed = zoneStatPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
+    if (!parsed.success) continue;
+    const { category, kind: _kind, source: _source, ...q } = parsed.data;
+    seenAt.set(q.id, item.seen_at ? new Date(item.seen_at).getTime() : 0);
+    byCategory.set(category.id, [...(byCategory.get(category.id) ?? []), { ...q, categoryId: category.id, step: q.step ?? 10 ** -q.precision }]);
+  }
+  return new Map([...byCategory].flatMap(([id, stats]) =>
+    stats.length >= ZONE_STATS_PER_CATEGORY ? [[id, unseenFirst(stats, seenAt).slice(0, ZONE_STATS_PER_CATEGORY)] as const] : []));
+}
+
+type Dealt = Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'numerics' | 'draft'>;
+
 /** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
-async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): Promise<Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'draft'> | null> {
+async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): Promise<Dealt | null> {
   const candidates = shuffled(await draftableIds()).slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
   if (candidates.length < ZONE_DRAFT_MIN) return null;
   const { byCategory, seenAt, add } = collector();
   for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
+  const stats = await dealStats(pick, candidates);
   // A candidate retired (or emptied for this audience) since the catalog was read is passed over.
-  const pool = candidates.filter((id) => (byCategory.get(id)?.mcqs.length ?? 0) >= PER_CATEGORY).slice(0, ZONE_DRAFT_POOL);
+  const pool = candidates.filter((id) => (byCategory.get(id)?.mcqs.length ?? 0) >= PER_CATEGORY && stats.has(id)).slice(0, ZONE_DRAFT_POOL);
   if (pool.length < ZONE_DRAFT_MIN) return null;
   const bucket = (id: string) => byCategory.get(id)!;
   return {
     categories: pool.map((id) => bucket(id).category),
     // Unseen questions first: players who keep drafting the same categories meet what they haven't seen before repeats.
     mcqs: pool.flatMap((id) => unseenFirst(bucket(id).mcqs, seenAt).slice(0, PER_CATEGORY)),
+    numerics: pool.flatMap((id) => stats.get(id)!),
     draft: { pool, stats: await seatStats(ctx?.players, pool) },
   };
 }
 
-/** Today's random deal: CATEGORIES categories from one random sample of the pool. */
-async function dealRandom(pick: RoomPoolPick): Promise<Pick<ZoneMatchContent, 'categories' | 'mcqs'> | null> {
+/**
+ * Every category a random deal can fill, draft or no draft: from the catalog, or when it cannot be read from one small
+ * query of the ids alone; empty only when neither can be read.
+ */
+async function dealableIds(): Promise<string[]> {
+  const { zoneCategoryCatalog, zoneDealableIdsDirect } = await import('./zone-match.categories.js');
+  try {
+    const catalog = await zoneCategoryCatalog.get();
+    return catalog.dealable ?? catalog.categories.map((c) => c.id);
+  } catch (error) {
+    logger.warn({ err: error }, 'Zone match catalog unavailable: reading the dealable categories alone');
+  }
+  try {
+    return await zoneDealableIdsDirect();
+  } catch (error) {
+    logger.warn({ err: error }, 'Zone match categories unavailable: dealing from one sample');
+    return [];
+  }
+}
+
+/**
+ * Today's random deal: CATEGORIES categories at random. They are chosen first (with spares) from every category that can
+ * fill a match and each gets its own quota, so a big pool can always fill one; a global sample spread over 70+
+ * categories cannot. Only without the catalogue (the database unreadable a moment ago) is that sample tried.
+ */
+async function dealRandom(pick: RoomPoolPick): Promise<Dealt | null> {
+  const ids = await dealableIds();
+  const candidates = shuffled(ids).slice(0, CATEGORIES + DRAFT_SPARES);
   const { byCategory, add } = collector();
-  for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) add(item);
-  const dealt = shuffled([...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY)).slice(0, CATEGORIES);
+  if (candidates.length >= CATEGORIES) for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
+  else for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) add(item);
+  const full = [...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY);
+  if (full.length < CATEGORIES) return null;
+  const stats = await dealStats(pick, full.map((b) => b.category.id));
+  const dealt = shuffled(full.filter((b) => stats.has(b.category.id))).slice(0, CATEGORIES);
   if (dealt.length < CATEGORIES) return null;
-  return { categories: dealt.map((b) => b.category), mcqs: dealt.flatMap((b) => shuffled(b.mcqs).slice(0, PER_CATEGORY)) };
+  return {
+    categories: dealt.map((b) => b.category),
+    mcqs: dealt.flatMap((b) => shuffled(b.mcqs).slice(0, PER_CATEGORY)),
+    numerics: dealt.flatMap((b) => stats.get(b.category.id)!),
+  };
 }
 
 /** What every version shares: the pack, the deal, the clock, the commands. Each version below states its own pricing. */
@@ -172,7 +228,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
 
   /**
    * The draft's pool (ZONE_DRAFT_POOL categories, ten questions each, unseen first) with each seat's record in them,
-   * and the number questions — all from the private pool (room_pool, game zone_match: tag mcq / tag numeric). Ranked
+   * and each category's own number questions — all from the private pool (room_pool, game zone_match: tags mcq and stat). Ranked
    * content never touches the public questions tables — those can be enumerated through the questions API, answers
    * included. A pool with too few draftable categories, or a seat whose screen can't draw the draft (ctx.maxVersion),
    * deals twelve at random, as before the draft (version 2). Null when the pool can't fill a match. With Season 3
@@ -183,25 +239,17 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
     const drafts = (ctx?.maxVersion ?? 0) >= ZONE_MATCH_DRAFT_VERSION;
     const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick));
     if (!dealt) return null;
-    const numerics = (await pick(ZONE_NUMERICS_WANTED, 'numeric')).flatMap((item) => {
-      const raw = item.payload as Record<string, unknown> | null;
-      const parsed = zoneNumericItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
-      if (!parsed.success) return [];
-      return [{ ...parsed.data, step: parsed.data.step ?? 10 ** -parsed.data.precision }];
-    });
-    if (numerics.length < 10) return null;
     const loadouts = await dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION);
     const content = {
       seed: randomInt(0, 0x100000000),
       ...(loadouts ? { loadouts } : {}),
       ...dealt,
       fallback: shuffled(dealt.mcqs.map((q) => q.id)).slice(0, 24),
-      numerics,
       rules: { counters: false, downsides: false, attackerWinsTies: false, energy: false, hiddenLoadouts: false, bicycle: 'comeback' as const },
     };
     const parsed = zoneMatchPackSchema.safeParse(content);
     if (!parsed.success) return null;
-    return { itemIds: [...dealt.mcqs.map((q) => q.id), ...numerics.map((n) => n.id)], content: parsed.data };
+    return { itemIds: [...dealt.mcqs.map((q) => q.id), ...dealt.numerics.map((n) => n.id)], content: parsed.data };
   },
 
   start: (seats, content, nowMs) => startMatch(seats, content, nowMs),

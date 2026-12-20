@@ -137,6 +137,21 @@ export const auction2ContentService = {
     return playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))];
   },
 
+  /** What ranked deals from, as `pickRankedPool` chooses: the ranked packs while any can be played, else the ranked categories. */
+  async rankedRotation(now: Date = new Date()): Promise<{ from: 'packs' | 'categories'; entries: { title: string; players: number; playable: boolean }[] }> {
+    const total = (counts: Auction2PoolCounts) => counts.GK + counts.DEF + counts.MID + counts.FWD;
+    const packs = await Promise.all((await auction2ContentRepo.listRankedPacks()).map(async (pack) => {
+      const entry = await getPackPool(pack, now);
+      return { title: pack.title.en ?? pack.slug, players: total(entry.counts), playable: isPackPlayable(entry.pool) };
+    }));
+    if (packs.some((p) => p.playable)) return { from: 'packs', entries: packs };
+    const categories = await Promise.all((await auction2ContentRepo.listRankedCategories()).map(async (category) => {
+      const entry = await this.getPool(category, now);
+      return { title: category.title.en ?? category.slug, players: total(entry.counts), playable: isPoolPlayable(entry.pool) };
+    }));
+    return { from: 'categories', entries: categories };
+  },
+
   /**
    * The packs a host can choose for a friendly table: every active pack that can be played, whoever it is kept
    * for in ranked (friends choose what they play), each with the largest table it can seat.

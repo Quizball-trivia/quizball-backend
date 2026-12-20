@@ -6,7 +6,6 @@ import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { saveNativeObservation } from './native-observation.js';
-import { realMoneyRepo } from './real-money.repo.js';
 import { realMoneyService } from './real-money.service.js';
 import {
   androidPackage,
@@ -14,7 +13,6 @@ import {
   playReference,
   readStorePurchase,
   sandbox,
-  subscription,
   type Platform,
 } from './native-receipts.js';
 
@@ -41,12 +39,13 @@ async function appleNotice(body: unknown): Promise<Notice | null> {
   if (!message.data?.signedTransactionInfo) return null;
   const tx = await apple.verifyAndDecodeTransaction(message.data.signedTransactionInfo);
   const type = id.parse(message.notificationType);
-  if (!tx.expiresDate && !['REFUND', 'REFUND_REVERSED', 'REVOKE'].includes(type)) return null;
+  // Subscriptions (the removed Premium) are acknowledged and ignored.
+  if (tx.expiresDate || !['REFUND', 'REFUND_REVERSED', 'REVOKE'].includes(type)) return null;
   return {
     platform: 'ios',
     id: id.parse(message.notificationUUID),
     type,
-    reference: transactionNumber.parse(tx.expiresDate ? tx.originalTransactionId : tx.transactionId),
+    reference: transactionNumber.parse(tx.transactionId),
     proof: transactionNumber.parse(tx.transactionId),
   };
 }
@@ -90,14 +89,15 @@ export async function playNotice(
     testNotification: test,
   } = event;
   if ([sub, item, voided, test].filter(Boolean).length !== 1) throw Error();
-  if (test || (item && item.notificationType !== 2)) return null;
-  const proof = token.parse((sub ?? item ?? voided)?.purchaseToken);
+  // Subscriptions (the removed Premium) are acknowledged and ignored.
+  if (sub || test || (item && item.notificationType !== 2)) return null;
+  const proof = token.parse((item ?? voided)?.purchaseToken);
   return {
     platform: 'android',
     id: message.messageId,
     reference: playReference(proof),
     proof,
-    type: sub ? 'subscription' : item ? 'cancelled' : 'voided',
+    type: item ? 'cancelled' : 'voided',
   };
 }
 
@@ -120,30 +120,21 @@ async function reconcileObservation(notice: Notice) {
     {
       id: string;
       user_id: string;
-      slug: string;
       sku: string;
       purchase_id: string | null;
       amount_cents: number | null;
       currency: string | null;
       previous: string | null;
     }[]
-  >`SELECT i.id,i.user_id,i.slug,i.sku,i.purchase_id,p.amount_cents,p.currency,i.checked_at::text AS previous
+  >`SELECT i.id,i.user_id,i.sku,i.purchase_id,p.amount_cents,p.currency,i.checked_at::text AS previous
       FROM native_store_intents i LEFT JOIN store_purchases p ON p.id=i.purchase_id AND p.user_id=i.user_id
-      WHERE i.platform=${platform} AND i.sandbox=${sandbox} AND i.reference=${reference}
+      WHERE i.platform=${platform} AND i.sandbox=${sandbox} AND i.reference=${reference} AND i.product_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM store_webhook_events WHERE event_id=${event.id})`;
   if (!intent) return;
-  const sub = subscription(intent.slug);
-  const receipt = await readStorePurchase(platform, proof, intent.user_id, intent.sku, sub, true);
-  if (receipt.reference !== reference || receipt.intent !== intent.id || sub !== !!receipt.until)
-    throw Error('Purchase binding mismatch');
-  const stamp = await sql.begin(async (tx) => {
-    const applied = await saveNativeObservation(tx, receipt, intent.previous);
-    if (!applied) return null;
-    if (receipt.until) await realMoneyRepo.recordWebhookEventInTx(tx, event.id, event.type, intent.id);
-    return applied;
-  });
+  const receipt = await readStorePurchase(platform, proof, intent.user_id, intent.sku, true);
+  if (receipt.reference !== reference || receipt.intent !== intent.id) throw Error('Purchase binding mismatch');
+  const stamp = await sql.begin((tx) => saveNativeObservation(tx, receipt, intent.previous));
   if (!stamp) return 'retry';
-  if (receipt.until) return;
   // A bound consumable may still be awaiting its first grant. The changed
   // observation forces any in-flight verification to read the provider again.
   if (!intent.purchase_id) {

@@ -10,9 +10,6 @@ if (not picks) or (#picks < 2) then
   return {}
 end
 
--- Reserve the first seat for the longest waiting Premium player, preserving random opponents.
-local priority = redis.call('ZRANGEBYSCORE', queueKey, '-inf', '-1', 'LIMIT', 0, 1)
-if priority[1] and priority[1] ~= picks[2] then picks[1] = priority[1] end
 local searchIdA = picks[1]
 local searchIdB = picks[2]
 if searchIdA == searchIdB then

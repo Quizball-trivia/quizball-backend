@@ -283,7 +283,7 @@ vi.mock('../../src/modules/auction/index.js', async (importOriginal) => {
 // This fixture supplies the three-seat content pool and a queue-only fake Redis.
 vi.mock('../../src/core/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/core/config.js')>();
-  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true, AUCTION_V2_ENABLED: false, SEASON3_TICKETS_OFF: true } };
+  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true, AUCTION_V2_ENABLED: false } };
 });
 
 vi.mock('../../src/realtime/redis.js', () => ({
@@ -377,7 +377,7 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
   });
 
-  it('starts a 3-human auction match immediately without ticket or ranked side effects', async () => {
+  it('starts a 3-human auction match immediately without ranked side effects', async () => {
     const { io, roomEmit } = createIo();
 
     await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });

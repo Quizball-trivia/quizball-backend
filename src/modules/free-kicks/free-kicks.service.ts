@@ -220,7 +220,7 @@ async function settleCashout(
     throw error;
   }
 
-  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout, 0);
+  const wallet = await storeRepo.adjustWalletInTx(tx, row.user_id, payout);
   if (!wallet) throw new AppError('Wallet credit failed', 500);
 
   await freeKicksRepo.insertEvent(tx, {
@@ -392,7 +392,7 @@ export const freeKicksService = {
         }
       }
 
-      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -stakeCoins, 0);
+      const wallet = await storeRepo.adjustWalletInTx(tx, userId, -stakeCoins);
       if (!wallet) throw new BadRequestError('Not enough coins');
       await assertRosterBotMayStartInTx(tx, userId);
 

@@ -1,23 +1,24 @@
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
 import { categoryStatsRepo } from '../../room.category-stats.js';
-import { ZONE_NUMERICS_WANTED } from './zone-match.room.js';
+import { ZONE_STATS_PER_CATEGORY } from './zone-match.room.js';
 import { ZONE_DRAFT_MIN } from './zone-match.engine.js';
 
 /**
  * The categories a Quiz Match draft can offer: those of the private pool (room_pool, game zone_match, tag mcq) with at
- * least ZONE_PICKABLE_MIN well-formed questions. The floor is well above the ten a match deals, so someone who keeps
- * drafting the same categories keeps meeting questions they haven't seen. Names, art and how often players get a
+ * least ZONE_PICKABLE_MIN well-formed questions and ZONE_PICKABLE_STATS_MIN number questions of their own (tag stat).
+ * The floors are well above what a match deals, so someone who keeps drafting the same categories keeps meeting
+ * questions they haven't seen. Names, art and how often players get a
  * category right — never a question or an answer. Cached per replica.
  */
 
 /** Questions a category needs before a draft may offer it. */
 export const ZONE_PICKABLE_MIN = 30;
-/** Categories with at least the dealt ten that a match needs in all (its hands plus spares), and number questions. */
-const MATCH_CATEGORIES = 12;
-const MATCH_PER_CATEGORY = 10;
-/** Number questions the dealer must end up with (it takes ZONE_NUMERICS_WANTED per difficulty at most). */
-const MATCH_NUMERICS = 10;
+/** Number questions of its own a category needs before a draft may offer it. */
+export const ZONE_PICKABLE_STATS_MIN = 12;
+/** Categories with at least the dealt ten (and their number questions) that a match needs in all. */
+export const MATCH_CATEGORIES = 12;
+export const MATCH_PER_CATEGORY = 10;
 const CACHE_MS = 10 * 60_000;
 
 export interface ZoneCategoryEntry {
@@ -36,9 +37,16 @@ export interface ZoneCategoryCatalog {
   ready: boolean;
   /** Enough categories to draft from; when not, matches are dealt at random. */
   choosable: boolean;
+  /** Every category a random deal can fill (ten questions and its number questions), draftable or not. */
+  dealable?: string[];
 }
 
 let cached: { at: number; value: ZoneCategoryCatalog } | null = null;
+/** The last catalog read (up to an hour old), kept through forget(): a failed read serves it, so random deals still fill twelve categories. */
+let lastGood: { at: number; value: ZoneCategoryCatalog } | null = null;
+const LAST_GOOD_MS = 60 * 60_000;
+/** Bumped by forget(): a read begun before a change is not kept as the catalog after it. */
+let generation = 0;
 let inflight: Promise<ZoneCategoryCatalog> | null = null;
 
 async function load(): Promise<ZoneCategoryCatalog> {
@@ -57,19 +65,21 @@ async function load(): Promise<ZoneCategoryCatalog> {
       AND coalesce(p.payload->'prompt'->>'en', '') <> ''
     GROUP BY 1
   `;
-  const numericRows = await sql<Array<{ difficulty: string; n: number }>>`
-    SELECT difficulty, count(*)::int AS n FROM room_pool WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['numeric']::text[]
-    GROUP BY difficulty
+  const statRows = await sql<Array<{ id: string; n: number }>>`
+    SELECT payload->'category'->>'id' AS id, count(*)::int AS n FROM room_pool
+    WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['stat']::text[] AND payload->'category'->>'id' IS NOT NULL
+      AND jsonb_typeof(payload->'value') = 'number' AND coalesce(payload->'prompt'->>'en', '') <> ''
+    GROUP BY 1
   `;
+  const stats = new Map(statRows.map((r) => [r.id, r.n]));
+  const statsOf = (id: string) => stats.get(id) ?? 0;
   // The counts are a nicety: without them the catalog still serves (no accuracy shown).
   const accuracy = await categoryStatsRepo.globalAccuracy('zone_match').catch((error: unknown) => {
     logger.warn({ err: error }, 'Zone match category accuracy unavailable');
     return new Map<string, number>();
   });
-  const wanted = ZONE_NUMERICS_WANTED as Record<string, number>;
-  const numerics = numericRows.reduce((sum, r) => sum + Math.min(r.n, wanted[r.difficulty] ?? 0), 0);
   const categories = rows
-    .filter((r) => r.questions >= ZONE_PICKABLE_MIN)
+    .filter((r) => r.questions >= ZONE_PICKABLE_MIN && statsOf(r.id) >= ZONE_PICKABLE_STATS_MIN)
     .map((r) => {
       const c = r.category ?? {};
       const name = c.name && typeof c.name === 'object' ? (c.name as Record<string, string>) : {};
@@ -83,22 +93,56 @@ async function load(): Promise<ZoneCategoryCatalog> {
       };
     })
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));
-  const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY).length;
-  const ready = dealable >= MATCH_CATEGORIES && numerics >= MATCH_NUMERICS;
-  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN };
+  const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
+  const ready = dealable.length >= MATCH_CATEGORIES;
+  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable };
+}
+
+/**
+ * Just the ids of the categories a random match can fill, in one small query: what the dealer uses when the catalog
+ * cannot be read, so it still deals each category its own quota (a global sample over 70+ categories rarely fills twelve).
+ */
+export async function zoneDealableIdsDirect(): Promise<string[]> {
+  const rows = await sql<Array<{ id: string }>>`
+    SELECT payload->'category'->>'id' AS id FROM room_pool
+     WHERE game = 'zone_match' AND enabled AND payload->'category'->>'id' IS NOT NULL
+     GROUP BY 1
+    HAVING count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]) >= ${MATCH_PER_CATEGORY}
+       AND count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]) >= ${ZONE_STATS_PER_CATEGORY}`;
+  return rows.map((r) => r.id);
 }
 
 export const zoneCategoryCatalog = {
+  /** A question was switched on or off: this replica reads the pool again (the others within CACHE_MS). */
+  forget(): void {
+    cached = null;
+    inflight = null;
+    generation += 1;
+  },
   async get(): Promise<ZoneCategoryCatalog> {
     if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
-    inflight ??= load()
+    if (inflight) return inflight;
+    const started = generation;
+    // A replica with no catalog yet tries a failed read once more before dealing without one.
+    const read = load().catch((error: unknown) => (lastGood ? Promise.reject(error) : load()));
+    const current: Promise<ZoneCategoryCatalog> = read
       .then((value) => {
-        cached = { at: Date.now(), value };
+        if (started === generation) {
+          cached = { at: Date.now(), value };
+          lastGood = { at: Date.now(), value };
+        }
         return value;
       })
+      .catch((error: unknown) => {
+        if (!lastGood || Date.now() - lastGood.at > LAST_GOOD_MS) throw error;
+        // Not cached: the next call reads again.
+        logger.warn({ err: error }, 'Zone match catalog read failed: serving the last one read');
+        return lastGood.value;
+      })
       .finally(() => {
-        inflight = null;
+        if (inflight === current) inflight = null;
       });
-    return inflight;
+    inflight = current;
+    return current;
   },
 };

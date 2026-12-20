@@ -21,6 +21,7 @@
  */
 
 import { sql } from '../../db/index.js';
+import { inKickOffPool } from '../room/content-checks.js';
 import { logger } from '../../core/logger.js';
 import { WL_QUESTIONS_PER_ROUND, WL_ROUND_ORDER, type WlRoundKind } from './wl-rules.js';
 
@@ -125,6 +126,7 @@ export async function drawSources(
         AND q.type = ${sourceType}
         AND ${visibility}
         AND (${minMatchups} = 0 OR jsonb_array_length(qp.payload->'matchups') >= ${minMatchups})
+        AND NOT ${inKickOffPool(sql`q.id`, sql`q.prompt`)}
         AND NOT EXISTS (
           SELECT 1 FROM wl_questions w
           JOIN wl_tournaments wt ON wt.id = w.tournament_id
@@ -302,12 +304,32 @@ export async function wlSourcesTakenElsewhere(tx: typeof sql, tournamentId: stri
   const rows = await tx<{ id: string }[]>`
     SELECT DISTINCT w.source_question_id AS id FROM wl_questions w JOIN wl_tournaments t ON t.id = w.tournament_id
     WHERE w.source_question_id = ANY(${tx.array([...sourceIds])}::uuid[]) AND t.id <> ${tournamentId} AND t.is_test = false
-      AND t.created_at > NOW() - make_interval(days => ${WL_REPEAT_AVOID_DAYS})`;
+      AND t.created_at > NOW() - make_interval(days => ${WL_REPEAT_AVOID_DAYS})
+    UNION
+    SELECT q.id FROM questions q WHERE q.id = ANY(${tx.array([...sourceIds])}::uuid[]) AND ${inKickOffPool(sql`q.id`, sql`q.prompt`)}`;
   return rows.map((r) => r.id);
 }
 
 /** Insert planned slots (exported so a reseed can do it inside its own transaction). */
-export async function wlInsertTournamentSlots(tx: typeof sql, tournamentId: string, slots: readonly SlotInsert[]): Promise<void> {
+/** A league question Kick Off also has: refused at the one place every lineup, seed and reseed is written. */
+export class WlKickOffClashError extends Error {
+  constructor(count: number) {
+    super(`${count} question(s) of this lineup are in Kick Off (same bank question or the same wording in any language); the league would reveal their answers. Replace them; nothing was saved`);
+    this.name = 'WlKickOffClashError';
+  }
+}
+
+export async function wlInsertTournamentSlots(tx: typeof sql, tournamentId: string, slots: readonly SlotInsert[], opts: { storedShowPack?: boolean } = {}): Promise<void> {
+  // The questions as the league will deal them (a lineup's own uploads included), checked under the caller's allocation
+  // lock, which Kick Off's publishers also take: what passes here cannot be published to Kick Off before it is stored.
+  // A stored show pack is itself the reservation (Kick Off keeps its questions off), so installing it is not refused.
+  const dealt = opts.storedShowPack ? [] : slots.map((s) => ({ id: s.sourceQuestionId, prompt: (s.payload as { prompt?: unknown } | null)?.prompt ?? null }));
+  if (dealt.length > 0) {
+    const [{ clash }] = await tx<{ clash: number }[]>`
+      SELECT count(*)::int AS clash FROM jsonb_to_recordset(${sql.json(dealt as never)}::jsonb) AS d(id text, prompt jsonb)
+       WHERE ${inKickOffPool(sql`d.id`, sql`d.prompt`)}`;
+    if (clash > 0) throw new WlKickOffClashError(clash);
+  }
   for (const slot of slots) {
     await tx`
       INSERT INTO wl_questions (

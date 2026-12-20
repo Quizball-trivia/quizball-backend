@@ -10,7 +10,7 @@
  * Consumed from a vitest test (fake timers live there). `vi` is injected.
  */
 import { FakeIo, createTrace, type EventTrace, type FakeSocket } from './adapter.mjs';
-import { seedFixtures, seedTestUserWithTicket, type SeededFixtures } from './fixtures.mjs';
+import { seedFixtures, seedTestUser, type SeededFixtures } from './fixtures.mjs';
 
 // Engine imports (resolved against backend-node/src).
 import { sql } from '../../src/db/index.js';
@@ -376,9 +376,9 @@ export async function bootMatch(options: RunMatchOptions = {}): Promise<RunMatch
   const trace = createTrace(now);
   const io = new FakeIo(trace);
 
-  // 1. Seed fixtures + ticketed bot user.
+  // 1. Seed fixtures + a 0-ticket bot user (ranked is free).
   const fixtures = await seedFixtures({ categoryCount: 3, mcqPerCategory: 5 });
-  await seedTestUserWithTicket({ userId: botUserId, nickname: 'RegressionBot', tickets: 1 });
+  await seedTestUser({ userId: botUserId, nickname: 'RegressionBot' });
   const economyBaseline = await readTicketBaselines([botUserId]);
 
   // 2. Redis + the durable timer scheduler + the matchmaking loop.
@@ -1511,8 +1511,7 @@ export async function bootFriendlyLobbyMatch(opts: FriendlyLobbyOptions = {}): P
   const trace = createTrace(now);
   const io = new FakeIo(trace);
 
-  // 1. Fixtures + the two (or more) ticketed bot users. Friendly doesn't spend a
-  //    ranked ticket, but seedTestUserWithTicket also creates the users row.
+  // 1. Fixtures + the two (or more) bot users (seedTestUser creates the users row).
   const fixtures = await seedFixtures({
     categoryCount: 3,
     friendlyCategoryCount: opts.friendlyCategoryCount,
@@ -1525,7 +1524,7 @@ export async function bootFriendlyLobbyMatch(opts: FriendlyLobbyOptions = {}): P
     playerIds.push(`00000000-0000-0000-0000-0000000000b${i + 2}`);
   }
   for (let i = 0; i < playerIds.length; i++) {
-    await seedTestUserWithTicket({ userId: playerIds[i], nickname: `LobbyBot${i + 1}`, tickets: 1 });
+    await seedTestUser({ userId: playerIds[i], nickname: `LobbyBot${i + 1}` });
   }
 
   // 2. Redis + scheduler (no matchmaking loop needed for friendly).

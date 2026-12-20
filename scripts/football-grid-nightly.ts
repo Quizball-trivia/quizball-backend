@@ -77,15 +77,30 @@ function parseArgs(argv: string[]): Args {
   return args;
 }
 
-const EMPTY_NIGHT = { right_typed: 0, right_in_game: 0, right_before: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0 };
+const EMPTY_NIGHT = { right_typed: 0, right_in_game: 0, right_before: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0, sources: null };
+
+/** What the fill says it read: the football database's build date and how many nights of typed names. Anything else is dropped. */
+export type NightSources = Record<string, string | number>;
+export function nightSources(value: unknown): NightSources | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const out: Record<string, string | number> = {};
+  if (typeof raw.footballDb === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.footballDb)) out.footballDb = raw.footballDb;
+  for (const key of ['typedNights', 'freshPlayers'] as const) {
+    if (Number.isInteger(raw[key]) && (raw[key] as number) >= 0) out[key] = raw[key] as number;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
 
 /** A night run again replaces the whole row: no count is left over from the earlier run. */
-export function nightRow(night: string, row: Record<string, string | number | null>): Record<string, string | number | null | Date> {
+type NightValue = string | number | null | NightSources;
+export function nightRow(night: string, row: Record<string, NightValue>): Record<string, NightValue | Date> {
   return { night, ran_at: new Date(), version_label: null, note: null, ...EMPTY_NIGHT, ...row };
 }
 
-async function record(sql: postgres.Sql, night: string, row: Record<string, string | number | null>): Promise<void> {
-  const values = nightRow(night, row);
+export async function record(sql: postgres.Sql, night: string, row: Record<string, NightValue>): Promise<void> {
+  const values: Record<string, unknown> = nightRow(night, row);
+  if (values.sources) values.sources = sql.json(values.sources as postgres.JSONValue);
   await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}`;
 }
 
@@ -131,15 +146,15 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
 
 async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> {
   const night = args.night!;
-  const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as { waiting?: number };
+  const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as { waiting?: number; sources?: unknown };
   const counts = { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length };
   const square = (name: TypedName) => `${name.row}|${name.column}`;
   const typed = readJsonl<TypedName>(join(dir, 'typed.jsonl')).sort((a, b) => square(a).localeCompare(square(b)));
   const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id, label FROM football_grid_judge_versions WHERE status = 'active'`;
   if (!active) throw new Error('No answers are active');
-  const common = { waiting: summary.waiting ?? 0 };
+  const common = { waiting: summary.waiting ?? 0, sources: nightSources(summary.sources) };
   const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
-  const save = async (row: Record<string, string | number | null>): Promise<void> => {
+  const save = async (row: Record<string, NightValue>): Promise<void> => {
     console.log(JSON.stringify({ night, ...common, ...row }));
     if (!args.dryRun) await record(sql, night, { ...common, ...row });
   };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, nightRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { measureNight, NIGHT_MAX, nightRow, nightSources, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
@@ -34,5 +34,11 @@ describe('the nightly update of the answers', () => {
     expect(nightRow('2001-01-01', { status: 'failed', note: 'boom' })).toMatchObject({
       status: 'failed', note: 'boom', version_label: null, right_typed: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0,
     });
+  });
+
+  it('keeps only the dates and counts of what a night read', () => {
+    expect(nightSources({ footballDb: '2026-11-18', typedNights: 14, freshPlayers: -1, player: 'x' })).toEqual({ footballDb: '2026-11-18', typedNights: 14 });
+    expect(nightSources({ footballDb: 'yesterday' })).toBeNull();
+    expect(nightSources(null)).toBeNull();
   });
 });

@@ -445,8 +445,9 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await hq.updates(50)).some((row) => row.label === label)).toBe(false);
     await activateVersion(joined);
     expect((await hq.updates(50))[0]).toMatchObject({ label, active: true, nightly: false });
-    await db`INSERT INTO football_grid_answer_nights (night, status, right_typed, right_in_game, right_before, right_after) VALUES ('2001-01-01', 'updated', 10, 8, 8, 10) ON CONFLICT (night) DO NOTHING`;
-    expect((await hq.nights(1000)).some((row) => row.rightAfter === 10)).toBe(true);
+    const nightly = await import('../../scripts/football-grid-nightly.js');
+    await nightly.record(db, '2001-01-01', { status: 'updated', right_typed: 10, right_in_game: 8, right_before: 8, right_after: 10, sources: nightly.nightSources({ footballDb: '2000-12-30', typedNights: 14, name: 'dropped' }) });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-01')).toMatchObject({ rightAfter: 10, sources: { footballDb: '2000-12-30', typedNights: 14 } });
     await db`DELETE FROM football_grid_answer_nights WHERE night = '2001-01-01'`;
 
     // A stopped nightly update is revoked: its new footballers leave the typeahead, and it can never be switched on.

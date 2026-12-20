@@ -39,6 +39,8 @@ export interface HqGridUpdate {
 export interface HqGridNight {
   night: string; ranAt: string; status: 'updated' | 'nothing_new' | 'stopped' | 'failed'; note: string | null;
   rightTyped: number; rightInGame: number; rightBefore: number; rightAfter: number; playersAdded: number; factsAdded: number; waiting: number;
+  /** What the night read: the football database's build date, nights of typed names. */
+  sources: { footballDb?: string; typedNights?: number; freshPlayers?: number } | null;
 }
 
 export const footballGridHqRepo = {
@@ -61,7 +63,7 @@ export const footballGridHqRepo = {
   async nights(limit: number): Promise<HqGridNight[]> {
     return sql<HqGridNight[]>`
       SELECT night::text AS night, to_json(ran_at) #>> '{}' AS "ranAt", status, note, right_typed AS "rightTyped", right_in_game AS "rightInGame",
-             right_before AS "rightBefore", right_after AS "rightAfter", players_added AS "playersAdded", facts_added AS "factsAdded", waiting
+             right_before AS "rightBefore", right_after AS "rightAfter", players_added AS "playersAdded", facts_added AS "factsAdded", waiting, sources
         FROM football_grid_answer_nights ORDER BY night DESC LIMIT ${limit}`;
   },
 

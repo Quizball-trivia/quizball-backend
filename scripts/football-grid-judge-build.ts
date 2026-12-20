@@ -181,12 +181,17 @@ export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
   if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version; nothing revoked`);
 }
 
-export async function activate(sql: postgres.Sql, label: string): Promise<void> {
+/** `replacing`: the version this one was built on must still be the one in use (an update never undoes a newer one). */
+export async function activate(sql: postgres.Sql, label: string, replacing?: string): Promise<void> {
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     const [version] = await tx<Array<{ id: string; status: string }>>`SELECT id, status FROM football_grid_judge_versions WHERE label = ${label} FOR UPDATE`;
     if (!version) throw new Error(`No judge version ${label}`);
     if (version.status !== 'ready') throw new Error(`Judge version ${label} is ${version.status}; only a ready version can be activated`);
+    if (replacing !== undefined) {
+      const [inUse] = await tx<Array<{ label: string }>>`SELECT label FROM football_grid_judge_versions WHERE status = 'active' FOR UPDATE`;
+      if (inUse?.label !== replacing) throw new Error(`The answers in use changed to ${inUse?.label ?? 'none'} while ${label} was built on ${replacing}`);
+    }
     // Boards players can be dealt, by pack: now, and under this version. A version that empties a pack is refused.
     await tx`SET LOCAL statement_timeout = '60s'`;
     const packs = await tx<Array<{ theme: string; now: number; next: number }>>`
@@ -769,7 +774,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
     if (found.size > 1) throw new Error(`${player.player_id}: his numbers belong to ${found.size} different records`);
     recordOf.set(player.player_id, [...found][0] ?? player.player_id);
   }
-  for (const entry of [...newPlayers, ...facts, ...aliases]) entry.player_id = recordOf.get(entry.player_id) ?? entry.player_id;
+  for (const entry of [...newPlayers, ...facts, ...aliases, ...names]) entry.player_id = recordOf.get(entry.player_id) ?? entry.player_id;
   const joining = newPlayers.filter((player, i) => !known.has(player.player_id) && newPlayers.findIndex((other) => other.player_id === player.player_id) === i);
   for (const player of joining) known.add(player.player_id);
   const unplaced = joining.filter((player) => !facts.some((fact) => fact.player_id === player.player_id));

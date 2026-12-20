@@ -78,14 +78,16 @@ function usedConditions(data: Loaded): HqCondition[] {
     const axes = data.bindingsOf.get(board.id)!;
     for (const id of [...axes.rows, ...axes.columns]) {
       const row = data.criteria.get(id);
-      if (!row?.definitionId) continue;
-      const entry = seen.get(row.definitionId);
+      if (!row) continue;
+      // An unbound row has no shared meaning yet: counted on its own, so its missing languages still show.
+      const group = row.definitionId ?? `criterion:${id}`;
+      const entry = seen.get(group);
       const missing = labelGaps(row.family, row.labels);
       if (entry) {
         entry.boards += 1;
         // The packs hold their own copy of a label: a language any of them lacks is missing.
         for (const locale of missing) if (!entry.missing.includes(locale)) entry.missing.push(locale);
-      } else seen.set(row.definitionId, { key: row.key, label: row.label, family: row.family, players: row.members, boards: 1, missing });
+      } else seen.set(group, { key: row.key, label: row.label, family: row.family, players: row.members, boards: 1, missing });
     }
   }
   return [...seen.values()].sort((a, b) => b.boards - a.boards);
@@ -143,7 +145,7 @@ export const footballGridHqService = {
       if (!board.inPool) return false;
       if (query.theme && board.theme !== query.theme) return false;
       // A pointless square is listed whether or not the active answers already stop the board.
-      if (query.state === 'pointless' ? board.pointless.length === 0 || !['live', 'pointless'].includes(board.state) : query.state && board.state !== query.state) return false;
+      if (query.state === 'pointless' ? board.pointless.length === 0 || !['live', 'pointless', 'daily'].includes(board.state) : query.state && board.state !== query.state) return false;
       const text = [...board.rows, ...board.columns].join(' | ').toLowerCase();
       return words.every((word) => text.includes(word)) || board.id === query.q;
     });
@@ -167,7 +169,8 @@ export const footballGridHqService = {
     if (!find(data, boardId).judged) throw new ConflictError('The active answers do not cover this board, so a name cannot be tried on it');
     const judged = await footballGridJudge.getJudgedBoard(boardId, data.versionId);
     const result = footballGridJudge.resolveTyped(judged, cell, text, []);
-    const playerId = result.playerId ?? (result.diagnostics.candidateCount === 1 ? result.diagnostics.candidatePlayerIds[0] : null);
+    // A typo near someone outside the square is a suggestion, not the player typed.
+    const playerId = result.playerId ?? (result.diagnostics.reason === 'recognized_not_in_cell' && result.diagnostics.candidateCount === 1 ? result.diagnostics.candidatePlayerIds[0] : null);
     const player = playerId ? await footballGridHqRepo.playerName(data.versionId, playerId) : null;
     const axes = data.bindingsOf.get(boardId)!;
     const conditions = [axes.rows[Math.floor(cell / 3)], axes.columns[cell % 3]].map((id) => data.criteria.get(id)!);

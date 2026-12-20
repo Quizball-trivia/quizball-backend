@@ -156,24 +156,28 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     await save({ status: 'stopped', note: gaps, ...measured(now), version_label: active.label });
     return;
   }
+  // Without the day's typed names nothing could be measured, and "no right answer lost" would hold for nothing.
+  if (!existsSync(join(dir, 'typed.jsonl'))) throw new Error('typed.jsonl is missing: the update cannot be measured');
   const label = `nightly-${night}-${Date.now().toString(36)}`;
   const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
-  const numbers = measureNight(typed, before, await footballGridSquareJudge(versionId));
-  const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
+  let numbers: NightNumbers | null = null;
   const refuse = async (note: string): Promise<void> => {
     await revoke(sql, label);
-    await save({ status: 'stopped', note, ...measured({ ...numbers, after: numbers.before }), version_label: active.label });
+    await save({ status: 'stopped', note: note.slice(0, 500), ...(numbers ? measured({ ...numbers, after: numbers.before }) : measured(now)), version_label: active.label });
   };
-  if (stopped) return refuse(stopped);
+  // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    await activate(sql, label);
+    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId));
+    const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
+    if (stopped) return refuse(stopped);
+    await activate(sql, label, active.label);
   } catch (error) {
-    return refuse(`Not switched on: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500));
+    return refuse(`Not switched on: ${error instanceof Error ? error.message : String(error)}`);
   }
   const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
     SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
   const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
-  await save({ status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') });
+  await save({ status: 'updated', ...measured(numbers!), version_label: label, players_added: grown('players'), facts_added: grown('memberships') });
 }
 
 async function main(): Promise<void> {

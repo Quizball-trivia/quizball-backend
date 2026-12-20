@@ -92,11 +92,18 @@ describe('Tic Tac Toe in HQ', () => {
 
   it('says which condition a refused footballer lacks', async () => {
     judge.getJudgedBoard.mockResolvedValue({});
-    judge.resolveTyped.mockReturnValue({ outcome: 'wrong', playerId: null, diagnostics: { candidateCount: 1, candidatePlayerIds: ['p1'] } });
+    judge.resolveTyped.mockReturnValue({ outcome: 'wrong', playerId: null, diagnostics: { reason: 'recognized_not_in_cell', candidateCount: 1, candidatePlayerIds: ['p1'] } });
     repo.playerName.mockResolvedValue('Ivo Quill');
     repo.definitionsHeld.mockResolvedValue(new Set(['d1']));
     expect(await footballGridHqService.test('b1', 4, 'Quill')).toEqual({ accepted: false, ambiguous: false, player: 'Ivo Quill', sharedBy: 1, lacks: ['Vesper'] });
     expect(repo.definitionsHeld).toHaveBeenCalledWith('v1', 'p1', ['d1', 'd4']);
+  });
+
+  it('a typo near someone outside the square is not reported as that footballer', async () => {
+    judge.getJudgedBoard.mockResolvedValue({});
+    judge.resolveTyped.mockReturnValue({ outcome: 'wrong', playerId: null, diagnostics: { reason: 'nearest_typo_not_in_cell', candidateCount: 1, candidatePlayerIds: ['p1'] } });
+    expect(await footballGridHqService.test('b1', 4, 'Quil')).toMatchObject({ accepted: false, player: null });
+    expect(repo.playerName).not.toHaveBeenCalled();
   });
 
   it('opens a switched-off board the active answers do not cover, without its names', async () => {

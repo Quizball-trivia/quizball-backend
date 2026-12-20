@@ -457,6 +457,8 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await activateVersion(factVersion);
     const label = `it-empty-${Date.now()}`;
     await db`INSERT INTO football_grid_judge_versions (label, status, ready_at) VALUES (${label}, 'ready', now())`;
+    // An update built on answers that are no longer in use never replaces the newer ones.
+    await expect(m.builder.activate(db, label, 'it-not-in-use')).rejects.toThrow(/answers in use changed/);
     await expect(m.builder.activate(db, label)).rejects.toThrow(/no board to deal/);
     const [active] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
     expect(active.id).toBe(factVersion);

@@ -2102,6 +2102,7 @@ export const footballGridRepo = {
         await this.selectBoardIdForUsers(tx, humanUserIds, pack, exclude, profile)
           ?? (narrow ? await this.selectBoardIdForUsers(tx, humanUserIds, pack, exclude, 'gentle') : null)
       );
+      const requested = theme;
       let boardId = await pick(theme, usedBoardIds);
       if (!boardId && theme !== 'european') {
         // A pack whose boards are not yet published (or got quarantined) must
@@ -2114,9 +2115,14 @@ export const footballGridRepo = {
       // failing — which can repeat a board already played in this series.
       // Only reachable for tiny packs (a bo3 needs three boards).
       if (!boardId && usedBoardIds.length > 0) boardId = await pick(theme, []);
-      if (!boardId) {
-        boardId = await this.selectBoardIdForUsers(tx, humanUserIds, theme, [], 'gentle', true);
-        if (boardId) logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board of this pack; dealt one they never looked at');
+      // Last resort, the requested pack first: a board the active answers never looked at.
+      for (const pack of boardId ? [] : [...new Set([requested, 'european'])]) {
+        boardId = await this.selectBoardIdForUsers(tx, humanUserIds, pack, [], 'gentle', true);
+        if (boardId) {
+          theme = pack;
+          logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board of this pack; dealt one they never looked at');
+          break;
+        }
       }
       if (!boardId) throw new Error('No published Football Grid board is available');
       const boards = await tx.unsafe<GridBoardRow[]>(

@@ -93,10 +93,11 @@ async function main(): Promise<void> {
       // Never today or tomorrow: somewhere in the world that day is already open.
       const blocked = !args.redoBlocked ? [] : (await tx<Array<{ day: string }>>`
         SELECT g.day::text AS day FROM grid_daily_days g
-          JOIN football_grid_judge_versions jv ON jv.status = 'active'
+          LEFT JOIN football_grid_judge_versions jv ON jv.status = 'active'
           LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = jv.id AND jc.board_id = (g.board->>'boardId')::uuid
          WHERE g.day = ANY(${tx.array(wanted)}::date[]) AND g.day > current_date + 1
-           AND (jc.status IS DISTINCT FROM 'certified' OR jc.metrics->>'dealable' = 'false'
+           -- Certification only counts when there are answers in use; a board switched off counts always.
+           AND ((jv.id IS NOT NULL AND (jc.status IS DISTINCT FROM 'certified' OR jc.metrics->>'dealable' = 'false'))
                 -- Switched off by a person. A whole release switched off was only replaced by a newer one: its days stand.
                 OR (SELECT q.action FROM football_grid_content_quarantines q
                      WHERE q.board_id = (g.board->>'boardId')::uuid AND (q.expires_at IS NULL OR q.expires_at > now())

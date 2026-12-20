@@ -23,4 +23,9 @@ describe('solo Tic Tac Toe dealing', () => {
     await expect(footballGridSoloService.dealBoard({ theme: 'south-america', difficulty: 'hard', excludeBoardIds: ['b1'] })).resolves.toEqual({ boardId: 'unchecked' });
     expect(mocks.select).toHaveBeenLastCalledWith(expect.objectContaining({ allowUnjudged: true }));
   });
+
+  it('the last resort tries the requested pack before the European one', async () => {
+    mocks.select.mockImplementation(async (input: { theme: string; allowUnjudged?: boolean }) => (input.allowUnjudged && input.theme === 'brazil' ? 'brazil-unchecked' : null));
+    await expect(footballGridSoloService.dealBoard({ theme: 'brazil', difficulty: null, excludeBoardIds: [] })).resolves.toEqual({ boardId: 'brazil-unchecked' });
+  });
 });

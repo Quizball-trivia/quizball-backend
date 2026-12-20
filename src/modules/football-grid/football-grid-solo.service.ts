@@ -288,9 +288,13 @@ export const footballGridSoloService = {
     if (!boardId && input.theme !== 'european') {
       boardId = await pick('european', input.excludeBoardIds) ?? await pick('european', []);
     }
-    if (!boardId) {
-      boardId = await footballGridRepo.selectSoloBoardId({ theme: 'european', profile: 'gentle', excludeBoardIds: [], allowUnjudged: true });
-      if (boardId) logger.error({ theme: input.theme, boardId }, 'Football Grid: the active answers cover no board; dealt one they never looked at');
+    // Last resort, the requested pack first: a board the active answers never looked at.
+    for (const theme of boardId ? [] : [...new Set([input.theme, 'european'])]) {
+      boardId = await footballGridRepo.selectSoloBoardId({ theme, profile: 'gentle', excludeBoardIds: [], allowUnjudged: true });
+      if (boardId) {
+        logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board; dealt one they never looked at');
+        break;
+      }
     }
     if (!boardId) throw new NotFoundError('No Football Grid board is available');
     return footballGridRepo.getBoardView(boardId);

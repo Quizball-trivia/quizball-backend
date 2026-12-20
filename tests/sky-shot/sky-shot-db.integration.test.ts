@@ -18,7 +18,7 @@ import { learn } from '../../src/modules/sky-shot/sky-shot.learn.js';
 import { reviewedVersion } from '../../src/modules/sky-shot/sky-shot.origin.js';
 import { askBuilder, builderView } from '../../src/modules/sky-shot/sky-shot.builder.js';
 import { createSkyShotHq } from '../../src/modules/sky-shot/sky-shot.questions.js';
-import { contentHash } from '../../src/modules/sky-shot/sky-shot.seed.js';
+import { buildDays, contentHash } from '../../src/modules/sky-shot/sky-shot.seed.js';
 import { LOCALES, type SkyShotPrompt } from '../../src/modules/sky-shot/sky-shot.rules.js';
 
 const url = process.env.SKY_SHOT_TEST_DATABASE_URL;
@@ -63,6 +63,38 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     const [question] = (await hq().questions()).questions;
     expect(question).toMatchObject({ usedOn: '2026-12-13', tiers: [1, 1, 1, 0, 0] });
     expect(question.missingLanguages).toEqual([]);
+  });
+
+  it('keeps a number of days ahead: builds only what is missing, once, and deals builder questions both reviewers approved', async () => {
+    for (let n = 0; n < 14; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    const long = 'x'.repeat(900);
+    const approved = { reviews: [
+      { by: 'Opus 5.5 (facts)', verdict: 'approved', note: long, at: '2026-12-20T01:00:00Z', slot: 'facts' },
+      { by: 'Opus 5.5 (players and languages)', verdict: 'approved', note: long, at: '2026-12-20T02:00:00Z', slot: 'players' },
+    ] };
+    for (let n = 14; n < 21; n += 1) await db.sql`INSERT INTO sky_shot_questions (id, status, source, content, origin) VALUES (${`league-${n}`}, 'ready', 'agent', ${db.sql.json(content(n))}, ${db.sql.json(approved as never)})`;
+    const ahead = () => buildDays(db.sql as never, { count: 0, ahead: 3, dryRun: false, now: NOW });
+    expect(await ahead()).toMatchObject({ built: 3, from: '2026-12-21', through: '2026-12-23' });
+    expect(await ahead()).toMatchObject({ built: 0 });
+    const [day] = await db.sql<Array<{ ids: string[] }>>`SELECT ARRAY(SELECT p->>'id' FROM jsonb_array_elements(prompts->'prompts') p) AS ids FROM sky_shot_days WHERE day = '2026-12-23'`;
+    expect(day.ids).toEqual(Array.from({ length: 7 }, (_, i) => `league-${14 + i}`));
+  });
+
+  it('fills a missing day inside the days ahead, and never deals a builder question whose review log is damaged', async () => {
+    for (let n = 0; n < 14; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    const pack = (from: number) => ({ prompts: Array.from({ length: 7 }, (_, i) => ({ ...content(from + i), id: `league-${from + i}` })) });
+    await db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES ('2026-12-21', 9, 1, ${db.sql.json(pack(0))}), ('2026-12-23', 11, 2, ${db.sql.json(pack(7))})`;
+    const damaged = { reviews: [
+      { by: 'Opus 5.5 (facts)', verdict: 'approved', note: null, at: '2026-12-20T01:00:00Z', slot: 'facts' },
+      { by: 'Opus 5.5 (players and languages)', verdict: 'approved', note: '', at: '2026-12-20T02:00:00Z', slot: 'players' },
+    ] };
+    for (let n = 14; n < 21; n += 1) await db.sql`INSERT INTO sky_shot_questions (id, status, source, content, origin) VALUES (${`league-${n}`}, 'ready', 'agent', ${db.sql.json(content(n))}, ${db.sql.json(damaged as never)})`;
+    const ahead = () => buildDays(db.sql as never, { count: 0, ahead: 3, dryRun: false, now: NOW });
+    expect(await ahead()).toMatchObject({ built: 0, ready: 0 });
+    for (let n = 21; n < 28; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    expect(await ahead()).toMatchObject({ built: 1, from: '2026-12-22', through: '2026-12-22' });
+    const days = await db.sql<Array<{ day: string }>>`SELECT day::text AS day FROM sky_shot_days ORDER BY day`;
+    expect(days.map((d) => d.day)).toEqual(['2026-12-21', '2026-12-22', '2026-12-23']);
   });
 
   it('never deals a builder question nobody reviewed, even one Ready since before the review rule', async () => {

@@ -14,6 +14,7 @@ import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { judge, type JudgeOptions } from './sky-shot.judge.js';
 import { buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
+import { buildDays } from './sky-shot.seed.js';
 import { STREAK_WINDOW_DAYS, streakOf, type Streak } from './sky-shot.streak.js';
 
 const SETTLE_BATCH = 100;
@@ -238,9 +239,34 @@ export function startSkyShotSweep(): void {
   settleTimer.unref?.();
 }
 
+const KEEP_DAYS_EVERY_MS = 60 * 60_000;
+let keepTimer: NodeJS.Timeout | null = null;
+
+/** Keeps SKY_SHOT_DAYS_AHEAD days built from the reviewed library (the content lock lets every replica try). */
+export async function keepDaysAhead(): Promise<number> {
+  if (config.SKY_SHOT_DAYS_AHEAD === 0) return 0;
+  const outcome = await buildDays(sql, { count: 0, ahead: config.SKY_SHOT_DAYS_AHEAD, dryRun: false, now: new Date() });
+  if (outcome.built > 0) {
+    skyShotContent.invalidate();
+    logger.info({ built: outcome.built, from: outcome.from, through: outcome.through }, 'Sky Shot days built ahead');
+  } else if (outcome.ready > 0 && outcome.ready < rules.KICKS_PER_DAY) {
+    logger.warn({ ready: outcome.ready }, 'Sky Shot library has too few reviewed questions for another day');
+  }
+  return outcome.built;
+}
+
+function startKeepingDays(): void {
+  if (keepTimer || config.SKY_SHOT_DAYS_AHEAD === 0) return;
+  const run = () => void keepDaysAhead().catch((error: unknown) => logger.warn({ err: error }, 'Sky Shot days could not be built ahead'));
+  keepTimer = setInterval(run, KEEP_DAYS_EVERY_MS);
+  keepTimer.unref?.();
+  setTimeout(run, 30_000).unref?.();
+}
+
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export function startSkyShotReadinessCheck(): void {
   startSkyShotSweep();
+  startKeepingDays();
   void skyShotContent.get().then(
     (index) => {
       if (index.size === 0) logger.warn('No Sky Shot days loaded (sky_shot_days is empty)');

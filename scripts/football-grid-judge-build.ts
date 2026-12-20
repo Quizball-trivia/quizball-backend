@@ -24,6 +24,7 @@ import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { nameSuffixForms, normalizeFootballGridAnswer } from '../src/modules/football-grid/football-grid.answer-resolver.js';
 import { labelGaps, playerNameGaps } from '../src/modules/football-grid/football-grid.languages.js';
+import { DEALS_CHECKED_BOARDS_ONLY } from '../src/modules/football-grid/football-grid-dealing.js';
 import { ROOM_LOCALES } from '../src/modules/room/room.types.js';
 import {
   certifyBoard,
@@ -184,6 +185,14 @@ export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
   if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version that was never in use; nothing revoked`);
 }
 
+/**
+ * Packs a version would leave with no board to deal. Only where the picker deals checked boards only: elsewhere a board
+ * failing the check is still dealt, so the counts are shown but never refuse a switch.
+ */
+export function emptiedPacks(packs: Array<{ theme: string; now: number; next: number }>, checkedOnly: boolean): string[] {
+  return checkedOnly ? packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme) : [];
+}
+
 /** A switch the checks refused (a pack left empty, the answers in use changed meanwhile), not something that broke. */
 export class ActivationRefused extends Error {}
 
@@ -227,7 +236,7 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
        GROUP BY 1 ORDER BY 1`;
   }) as unknown as Array<{ theme: string; now: number; next: number; active: string | null }>;
   console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
-  const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);
+  const emptied = emptiedPacks(packs, DEALS_CHECKED_BOARDS_ONLY);
   if (emptied.length > 0) throw new ActivationRefused(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
   const counted = packs[0]?.active ?? null;
   await sql.begin(async (transaction) => {

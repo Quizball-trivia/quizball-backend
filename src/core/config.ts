@@ -310,6 +310,13 @@ const configSchema = z.object({
     .transform((val) => val !== "false" && val !== "0"),
   // Tic Tac Toe "Prove it" trial: one challenge per player per series against the rival's last answer. Needs the
   // football_grid_challenge migration; with the flag off neither its column nor its table is touched.
+  /** Tic Tac Toe: a known footballer the square's list lacks is checked by a model before he is refused. */
+  FOOTBALL_GRID_LIVE_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
+  FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
   FOOTBALL_GRID_CHALLENGE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")

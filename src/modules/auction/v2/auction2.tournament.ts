@@ -319,7 +319,7 @@ function playFixture(input: {
 }
 
 /** Up to this many squads play everyone home and away; more play everyone once. */
-export const AUCTION2_DOUBLE_LEAGUE_MAX_SEATS = 4;
+export const AUCTION2_DOUBLE_LEAGUE_MAX_SEATS = 6;
 
 /** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
 function roundRobin(seatIds: readonly string[]): [string, string][][] {

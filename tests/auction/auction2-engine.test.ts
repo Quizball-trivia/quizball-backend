@@ -477,7 +477,7 @@ describe('auction 2.0 engine', () => {
       expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
     }
     const tournament = state.tournament!;
-    const games = (count - 1) * (count <= 4 ? 2 : 1);
+    const games = (count - 1) * (count <= 6 ? 2 : 1);
     expect(tournament.league).toHaveLength(count * games / 2);
     expect(tournament.table.map((row) => row.played)).toEqual(Array(count).fill(games));
     expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([

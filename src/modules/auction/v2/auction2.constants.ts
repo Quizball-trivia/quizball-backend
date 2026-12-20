@@ -99,7 +99,7 @@ export function auction2ChangeWindowMs(
 }
 
 /**
- * The January transfer window: after the last matchday of the first round of a home-and-away league (four managers
+ * The January transfer window: after the last matchday of the first round of a home-and-away league (six managers
  * or fewer: everyone meets twice). Null for a single round, which has no halfway point.
  */
 export function auction2TransferMatchday(seatCount: number): number | null {
@@ -107,7 +107,7 @@ export function auction2TransferMatchday(seatCount: number): number | null {
   return seatCount >= 2 && seatCount <= AUCTION2_DOUBLE_LEAGUE_SEATS ? (seatCount % 2 === 0 ? seatCount - 1 : seatCount) : null;
 }
 /** Up to this many squads play everyone home and away (auction2.tournament.ts keeps the same number). */
-const AUCTION2_DOUBLE_LEAGUE_SEATS = 4;
+const AUCTION2_DOUBLE_LEAGUE_SEATS = 6;
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;

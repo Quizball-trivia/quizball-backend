@@ -685,13 +685,19 @@ const configSchema = z.object({
   OPENAI_IMAGE_MODEL: z.string().min(1).default('gpt-image-2'),
   OPENAI_IMAGE_QUALITY: z.enum(['low', 'medium', 'high']).default('high'),
 
-  // Anthropic (the Sky Shot judge: reads a typed answer the stored list does not know). Without a key the judge is off.
+  // Anthropic (live checks of typed answers the stored list does not know). Without a key they are off.
   ANTHROPIC_API_KEY: z.preprocess(
     (value) => value === '' ? undefined : value,
     z.string().min(1).optional(),
   ),
-  SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
-  SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  /** The longest a player waits for a verdict; a web search that takes longer finishes without them. */
+  ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+  /** Checks a day per game, over all servers: what the model knows, and web searches (the costly ones). */
+  ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
+  ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
+  /** Whether checked answers are looked at again and added to the lists by themselves. Off: they wait for HQ. */
+  ANSWER_LEARNING_ENABLED: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
 
   // No native sales until the provider credentials and an explicit SKU map are present.
   NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),

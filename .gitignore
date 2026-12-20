@@ -62,6 +62,7 @@ scripts/badges/*
 !scripts/run-migrations.mjs
 !scripts/sky-shot-seed-days.ts
 !scripts/sky-shot-import-questions.ts
+!scripts/sky-shot-builder-inventory.ts
 !scripts/migration-safety.mjs
 # Zone-match engine parity — imported by tests/room/zone-match.parity.test.ts; must ship or the test cannot run.
 !scripts/zone-engine-parity.ts

@@ -185,12 +185,16 @@ export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
   if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version that was never in use; nothing revoked`);
 }
 
+/** A pack's boards that passed the check (certified) and may be dealt (certified, no pointless square): now and under a version. */
+export interface PackCount { theme: string; now: number; next: number; nowCertified: number; nextCertified: number }
+
 /**
- * Packs a version would leave with no board to deal. Only where the picker deals checked boards only: elsewhere a board
- * failing the check is still dealt, so the counts are shown but never refuse a switch.
+ * Packs a version would empty. Where the picker deals checked boards only, of boards to deal. Elsewhere every board is
+ * dealt, but only a certified one is judged by the version (the others fall back to their release's old answer list):
+ * there a pack must keep a certified board, pointless or not.
  */
-export function emptiedPacks(packs: Array<{ theme: string; now: number; next: number }>, checkedOnly: boolean): string[] {
-  return checkedOnly ? packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme) : [];
+export function emptiedPacks(packs: PackCount[], checkedOnly: boolean): string[] {
+  return packs.filter((pack) => (checkedOnly ? pack.now > 0 && pack.next === 0 : pack.nowCertified > 0 && pack.nextCertified === 0)).map((pack) => pack.theme);
 }
 
 /** A switch the checks refused (a pack left empty, the answers in use changed meanwhile), not something that broke. */
@@ -202,7 +206,9 @@ export class ActivationRefused extends Error {}
  * The boards are counted before any lock: every answer typed in a pinned game takes a share lock on the version in
  * use, so the switch holds its locks only for two updates, and gives up after a few seconds rather than queue.
  */
-export async function activate(sql: postgres.Sql, label: string, replacing?: string, withSwitch?: (tx: postgres.Sql) => Promise<void>): Promise<void> {
+export async function activate(
+  sql: postgres.Sql, label: string, replacing?: string, withSwitch?: (tx: postgres.Sql) => Promise<void>, checkedOnly = DEALS_CHECKED_BOARDS_ONLY,
+): Promise<void> {
   const [version] = await sql<Array<{ id: string; status: string }>>`SELECT id, status FROM football_grid_judge_versions WHERE label = ${label}`;
   if (!version) throw new Error(`No judge version ${label}`);
   if (version.status !== 'ready') throw new Error(`Judge version ${label} is ${version.status}; only a ready version can be activated`);
@@ -217,7 +223,7 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
   const packs = await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     await tx`SET LOCAL statement_timeout = '60s'`;
-    return tx<Array<{ theme: string; now: number; next: number; active: string | null }>>`
+    return tx<Array<PackCount & { active: string | null }>>`
       WITH active AS (SELECT id FROM football_grid_judge_versions WHERE status = 'active'),
       off AS (
         SELECT DISTINCT ON (release_id, board_id) release_id, board_id, action FROM football_grid_content_quarantines
@@ -225,7 +231,9 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
       )
       SELECT b.theme, (SELECT id::text FROM active) AS active,
              (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM active) OR (a.status = 'certified' AND a.metrics->>'dealable' IS DISTINCT FROM 'false')))::int AS now,
-             (count(*) FILTER (WHERE n.status = 'certified' AND n.metrics->>'dealable' IS DISTINCT FROM 'false'))::int AS next
+             (count(*) FILTER (WHERE n.status = 'certified' AND n.metrics->>'dealable' IS DISTINCT FROM 'false'))::int AS next,
+             (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM active) OR a.status = 'certified'))::int AS "nowCertified",
+             (count(*) FILTER (WHERE n.status = 'certified'))::int AS "nextCertified"
         FROM football_grid_boards b
         JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
         LEFT JOIN football_grid_board_certifications a ON a.judge_version_id = (SELECT id FROM active) AND a.board_id = b.id
@@ -234,10 +242,14 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
          -- A daily day's board is never dealt in a match (the live picker leaves it out the same way).
          AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)
        GROUP BY 1 ORDER BY 1`;
-  }) as unknown as Array<{ theme: string; now: number; next: number; active: string | null }>;
-  console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
-  const emptied = emptiedPacks(packs, DEALS_CHECKED_BOARDS_ONLY);
-  if (emptied.length > 0) throw new ActivationRefused(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
+  }) as unknown as Array<PackCount & { active: string | null }>;
+  console.log(`Boards passing the check (certified / dealable), now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.nowCertified}/${pack.now} -> ${pack.nextCertified}/${pack.next}`).join(', ')}`);
+  const emptied = emptiedPacks(packs, checkedOnly);
+  if (emptied.length > 0) {
+    throw new ActivationRefused(checkedOnly
+      ? `${label} would leave no board to deal in: ${emptied.join(', ')}`
+      : `${label} would leave no board it judges (new games would fall back to the old answers) in: ${emptied.join(', ')}`);
+  }
   const counted = packs[0]?.active ?? null;
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;

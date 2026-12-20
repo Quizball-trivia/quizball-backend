@@ -15,15 +15,17 @@ is **paused for the switch-over**: no match starts between the new backend and a
    (`scripts/migration-safety.mjs` refuses 6543). In order:
    `20261221120000` → `120100` → `120200` (indexes, `CONCURRENTLY`, one per file) → `130000` → `130100` → `140000`
    (validates the two job rules added `NOT VALID`) → `150000` (one live copy per wording: a trigger on `room_pool`)
-   → `150100` (its index, `CONCURRENTLY`). Every file sets its own lock and statement timeouts; on a lock timeout,
+   → `150100` (its index, `CONCURRENTLY`) → `150200` (the every-language wording function) → `150300` (its index on
+   `room_pool`, `CONCURRENTLY`). Every file sets its own lock and statement timeouts; on a lock timeout,
    run it again when the queue is quiet.
    **After a failed or interrupted `CONCURRENTLY` file** the index can be left INVALID, and `IF NOT EXISTS` would then
    skip it on the retry. Before retrying, check and drop it:
    ```sql
    SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
     WHERE NOT i.indisvalid AND c.relname IN ('harness_jobs_one_live_per_content_round', 'harness_jobs_content_round',
-                                             'harness_jobs_one_live_per_write_request', 'room_pool_zone_prompt');
-   -- for each one listed:  DROP INDEX CONCURRENTLY <schema>.<name>;   (harness.… or public.room_pool_zone_prompt)
+                                             'harness_jobs_one_live_per_write_request', 'room_pool_zone_prompt',
+                                             'room_pool_zone_wordings');
+   -- for each one listed:  DROP INDEX CONCURRENTLY <schema>.<name>;   (harness.… or public.room_pool_zone_prompt / public.room_pool_zone_wordings)
    ```
 3. **Backend.** Wait until every replica runs the new code (Kick Off still paused).
 4. **Agents (omarchy).** Deploy the agents branch **before anything can queue `content_check` or `content_write`

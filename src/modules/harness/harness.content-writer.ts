@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { config } from '../../core/config.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { checkReady, writtenPerDay } from './harness.content-care.js';
 
@@ -171,9 +172,9 @@ export const contentWriter = {
   },
 
   /** `checkOn`: the daily check can run (on, its agents active, the agents not paused); `checkWhy` says why not. Without it the daily writer adds no requests (dailyRequests). */
-  async status(): Promise<{ on: boolean; perDay: Record<string, number>; checkOn: boolean; checkWhy: string | null }> {
+  async status(): Promise<{ on: boolean; perDay: Record<string, number>; checkOn: boolean; checkWhy: string | null; runsHere: boolean }> {
     const [on, perDay, check] = await Promise.all([policy(sql, 'on', false), policy<Record<string, number>>(sql, 'per_day', {}), checkReady()]);
-    return { on: Boolean(on), perDay, checkOn: check.ready, checkWhy: check.why };
+    return { on: Boolean(on), perDay, checkOn: check.ready, checkWhy: check.why, runsHere: config.NODE_ENV !== 'staging' };
   },
 
   async switchOn(on: boolean, by: string): Promise<{ on: boolean }> {

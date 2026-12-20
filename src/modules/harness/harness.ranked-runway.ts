@@ -177,32 +177,45 @@ async function kickOffRow(): Promise<RankedRow> {
     added7d: changes?.added ?? null,
     off7d: changes?.off ?? null,
     state: !catalog.ready ? 'empty' : !catalog.choosable || offered < active.length || thinnest.some((t) => t.have < t.need * 1.25) ? 'short' : 'healthy',
-    canWrite: true,
+    canWrite: config.NODE_ENV !== 'staging',
     facts,
   };
 }
 
 async function ticTacToeRow(): Promise<RankedRow | null> {
   if (!(await exists('public.football_grid_boards'))) return null;
-  const [daily, quarantine] = await Promise.all([exists('public.grid_daily_days'), exists('public.football_grid_content_quarantines')]);
-  // What a match can be dealt, by the dealer's rules (football-grid.repo.ts): not a daily's board (its answers are
-  // public), not a quarantined one.
-  const rows = await sql<Array<{ theme: string; boards: number; all: number }>>`
-    SELECT b.theme, count(*) FILTER (WHERE
-             ${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
+  const [daily, quarantine, judged] = await Promise.all([exists('public.grid_daily_days'), exists('public.football_grid_content_quarantines'), exists('public.football_grid_board_certifications')]);
+  // What a match can be dealt, by the dealer's rules (football-grid.repo.ts selectBoardIdForUsers): not a daily's board
+  // (its answers are public), not a quarantined one, and, while a judge version is active, one it certified as dealable.
+  // Boards it never looked at are the dealer's last resort only: counted apart.
+  const active = judged ? sql`(SELECT id FROM football_grid_judge_versions WHERE status = 'active')` : sql`NULL::uuid`;
+  const rows = await sql<Array<{ theme: string; boards: number; unjudged: number; all: number }>>`
+    WITH b AS (
+      SELECT b.*, ${judged ? sql`jc.board_id IS NOT NULL AS seen, (jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false') AS certified`
+                           : sql`false AS seen, false AS certified`}
+        FROM football_grid_boards b
+        ${judged ? sql`LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = ${active} AND jc.board_id = b.id` : sql``}
+    ), open AS (
+      SELECT b.*, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
          AND ${quarantine ? sql`NOT EXISTS (
                SELECT 1 FROM football_grid_content_quarantines q
                 WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable' AND (q.expires_at IS NULL OR q.expires_at > now())
                   AND NOT EXISTS (SELECT 1 FROM football_grid_content_quarantines newer WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
-                                    AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)))` : sql`true`})::int AS boards,
+                                    AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)))` : sql`true`}) AS usable
+        FROM b JOIN football_grid_content_releases r ON r.id = b.release_id WHERE r.status = 'published'
+    )
+    SELECT theme,
+           count(*) FILTER (WHERE usable AND (${active} IS NULL OR certified))::int AS boards,
+           count(*) FILTER (WHERE usable AND ${active} IS NOT NULL AND NOT seen)::int AS unjudged,
            count(*)::int AS all
-      FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id
-     WHERE r.status = 'published' GROUP BY b.theme ORDER BY boards`;
+      FROM open GROUP BY theme ORDER BY boards`;
   const live = rows.reduce((a, r) => a + r.boards, 0);
   const all = rows.reduce((a, r) => a + r.all, 0);
+  const unjudged = rows.reduce((a, r) => a + r.unjudged, 0);
   return {
     key: 'football-grid', label: 'Tic Tac Toe', unit: 'boards', live,
-    detail: [`${rows.length} themes`, `${(all - live).toLocaleString('en')} more published but left out (used by a daily or quarantined)`],
+    detail: [`${rows.length} themes`, `${(all - live).toLocaleString('en')} more published but left out (used by a daily, quarantined, or not certified by the answer judge)`,
+      ...(unjudged > 0 ? [`${unjudged.toLocaleString('en')} of those never judged: dealt only when no certified board is left`] : [])],
     source: 'Boards built from the footballer data (clubs, countries, trophies) with every right answer listed.',
     how: 'Content releases are checked by scripts and loaded by a person.',
     // The game has no minimum per theme: the counts are shown as they are.
@@ -313,6 +326,8 @@ export const rankedRunway = {
   },
 
   async ask(body: z.infer<typeof writeRequestBodySchema>, by: string): Promise<WriteRequest> {
+    // The writer and the jobs that expire requests run on production only: a request here would wait forever.
+    if (config.NODE_ENV === 'staging') throw new ConflictError('The writer runs on the live site only. Ask in the live HQ.');
     const names = await categoryNames();
     if (body.categoryId !== null && !names.has(body.categoryId)) throw new NotFoundError('No such Kick Off category');
     const askedAs = `${body.kind}|${body.categoryId ?? ''}|${body.wanted}`;

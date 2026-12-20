@@ -373,6 +373,8 @@ export function applyResolvedAnswer(
   if (!Number.isInteger(input.cellIndex) || input.cellIndex < 0 || input.cellIndex > 8) {
     throw new FootballGridRuleError('INVALID_CELL', 'Cell index must be between 0 and 8');
   }
+  const won = standingWin(inputState, input.nowMs);
+  if (won) return won;
   if (inputState.claims.some((claim) => claim.cellIndex === input.cellIndex)) {
     throw new FootballGridRuleError('CELL_OCCUPIED', 'Cell is already occupied');
   }
@@ -492,6 +494,20 @@ export function respondToDrawOffer(
   return state;
 }
 
+/**
+ * A board that already holds a line with no challenge open over it is won: the "Prove it" trial switched off while a
+ * winning answer's window was open leaves exactly that. The line's owner wins before anyone moves again.
+ */
+function standingWin(inputState: FootballGridState, nowMs: number): FootballGridState | null {
+  if (inputState.status !== 'active' || inputState.phase !== 'turn' || isChallengeOpen(inputState)) return null;
+  const winner = detectWinningUser(inputState.claims);
+  if (!winner) return null;
+  const state = cloneState(inputState);
+  state.challenge = null;
+  complete(state, winner, 'line', nowMs);
+  return state;
+}
+
 export function passTurn(
   inputState: FootballGridState,
   userId: string,
@@ -499,6 +515,8 @@ export function passTurn(
   nowMs: number,
 ): FootballGridState {
   assertTurn(inputState, userId, expectedStateVersion);
+  const won = standingWin(inputState, nowMs);
+  if (won) return won;
   const state = cloneState(inputState);
   resetActionTimeouts(state, userId);
   advanceTurn(state, userId, nowMs);
@@ -515,6 +533,8 @@ export function expireTurn(
   if (inputState.status !== 'active' || inputState.phase !== 'turn' || !inputState.currentPlayerUserId) {
     throw new FootballGridRuleError('INVALID_STATE', 'Turn cannot expire in the current state');
   }
+  const won = standingWin(inputState, nowMs);
+  if (won) return won;
   // A challenge owns the clock while it is open: an unused window lets the win stand, an unanswered quiz fails.
   if (inputState.challenge?.status === 'window') return waiveChallenge(inputState, null, expectedStateVersion, nowMs);
   if (inputState.challenge?.status === 'quiz') {

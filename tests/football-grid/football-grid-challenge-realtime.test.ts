@@ -125,7 +125,7 @@ describe('"Prove it" realtime: one answer at a time', () => {
     expect(mocks.pickChallenge).toHaveBeenLastCalledWith(expect.objectContaining({ expectedStateVersion: 8, question: 1 }));
   });
 
-  it('an answer saved but not sent (the clock failed to set) is sent on the next try, and the bot goes on', async () => {
+  it('an answer saved while the clock failed to set still goes out at once, the clock is set again, and the bot goes on', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
     current = quizState(5);
     mocks.callChallenge.mockResolvedValue(current);
@@ -133,13 +133,28 @@ describe('"Prove it" realtime: one answer at a time', () => {
     const { io, emit } = fakeIo();
     await footballGridRealtimeService.handleChallengeCall(io, { data: { user: { id: 'human' } }, emit: vi.fn() } as never, { matchId: 'm1', commandId: 'c1', expectedStateVersion: 4 });
     timers.schedule.mockRejectedValueOnce(new Error('redis down'));
+    const scheduledBefore = timers.schedule.mock.calls.length;
     await vi.advanceTimersByTimeAsync(4_100);
     expect(mocks.pickChallenge).toHaveBeenCalledTimes(1);
-    expect(emit).not.toHaveBeenCalledWith('grid:state', expect.objectContaining({ state: expect.objectContaining({ stateVersion: 6 }) }));
-    await vi.advanceTimersByTimeAsync(1_100);
     expect(emit).toHaveBeenCalledWith('grid:state', expect.objectContaining({ state: expect.objectContaining({ stateVersion: 6 }) }));
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(timers.schedule.mock.calls.length).toBeGreaterThan(scheduledBefore + 1);
     await vi.advanceTimersByTimeAsync(3_100);
     expect(mocks.pickChallenge).toHaveBeenLastCalledWith(expect.objectContaining({ expectedStateVersion: 6, question: 1 }));
+  });
+
+  it('a challenge saved while the clock failed to set still reaches both players, and the bot still answers', async () => {
+    current = quizState(5);
+    mocks.callChallenge.mockResolvedValue(current);
+    serverAnswers(quizState(6, [2], 'resolved'));
+    const { io, emit } = fakeIo();
+    timers.schedule.mockRejectedValueOnce(new Error('redis down'));
+    const socket = { data: { user: { id: 'human' } }, emit: vi.fn() };
+    await footballGridRealtimeService.handleChallengeCall(io, socket as never, { matchId: 'm1', commandId: 'c1', expectedStateVersion: 4 });
+    expect(emit).toHaveBeenCalledWith('grid:state', expect.objectContaining({ state: expect.objectContaining({ stateVersion: 5 }) }));
+    expect(socket.emit).toHaveBeenCalledWith('grid:command_result', expect.objectContaining({ outcome: 'challenge_called' }));
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(mocks.pickChallenge).toHaveBeenCalledTimes(1);
   });
 
   it('a failed state read is retried', async () => {

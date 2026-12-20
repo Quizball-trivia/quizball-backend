@@ -60,10 +60,10 @@ import {
   type FootballGridJudgedBoard,
 } from './football-grid-judge.service.js';
 import type { FootballGridBoardPlayers } from './football-grid-options.js';
+import { challengeQuizPossible } from './football-grid-challenge-eligibility.js';
 import type {
   FootballGridAliasRecord,
   FootballGridOrigin,
-  FootballGridResolutionOutcome,
   FootballGridResolvedAnswer,
   FootballGridState,
   FootballGridSeriesFormat,
@@ -111,21 +111,6 @@ type AliasReleaseCacheEntry = {
   value: Promise<Map<string, FootballGridAliasRecord[]>>;
 };
 const aliasReleaseCache = new Map<string, AliasReleaseCacheEntry>();
-
-/**
- * "Prove it": whether a right answer could be challenged at all, i.e. a quiz can be built about the footballer. Asked
- * only while the trial is on, so the winning-answer window and the button are never offered for nothing.
- */
-async function challengeQuizPossible(
-  tx: TransactionSql,
-  previous: FootballGridState,
-  cellIndex: number,
-  resolution: { outcome: FootballGridResolutionOutcome; playerId: string | null },
-): Promise<boolean> {
-  if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED || resolution.outcome !== 'correct' || !resolution.playerId) return true;
-  const subject = await footballGridRepo.getChallengeSubjectInTx(tx, resolution.playerId);
-  return Boolean(subject && buildChallengeQuiz(subject, cellCriteria(previous.board, cellIndex)));
-}
 
 function trimBoardAnswerCache(): void {
   while (boardAnswerCache.size > BOARD_ANSWER_CACHE_MAX_ENTRIES) {
@@ -530,7 +515,7 @@ async function processInbox(
           outcome: resolution.outcome,
           footballPlayerId: resolution.playerId,
           nowMs: databaseNowMs,
-          challengeable: await challengeQuizPossible(tx, previous, leased.cell_index!, resolution),
+          challengeable: await challengeQuizPossible(tx, previous.board, leased.cell_index!, resolution),
         });
       } else {
         throw new BadRequestError('Unsupported Football Grid command');

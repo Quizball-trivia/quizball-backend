@@ -496,7 +496,18 @@ async function applyAndBroadcast(
   operation: () => Promise<FootballGridState>,
 ): Promise<FootballGridState> {
   const state = await operation();
-  await scheduleStateDeadline(state);
+  // The state is saved: it goes out even if its clock could not be set, and the clock is set again from the latest
+  // saved state a moment later. Otherwise a saved move could stay unseen by both players.
+  try {
+    await scheduleStateDeadline(state);
+  } catch (error) {
+    logger.warn({ error, matchId: state.matchId }, 'Football Grid deadline not set; trying again');
+    setTimeout(() => {
+      void footballGridRepo.loadState(state.matchId)
+        .then((latest) => (latest ? scheduleStateDeadline(latest) : undefined))
+        .catch((retryError) => logger.error({ error: retryError, matchId: state.matchId }, 'Football Grid deadline still not set'));
+    }, 1_000);
+  }
   await emitState(io, state);
   return state;
 }

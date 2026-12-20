@@ -150,6 +150,8 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
     JOIN football_grid_board_certifications bc ON bc.board_id = b.id AND bc.judge_version_id = ${ACTIVE} AND bc.status = 'certified'
     CROSS JOIN unnest(b.row_criteria) x(id) CROSS JOIN unnest(b.column_criteria) y(id)
     JOIN football_grid_criteria rc ON rc.id = x.id JOIN football_grid_criteria cc ON cc.id = y.id`);
+  // A footballer listed under another id (the same person, two records): the fill must not offer him as new.
+  await write('identities.tsv', `SELECT stub_player_id, canonical_player_id FROM football_grid_judge_player_identities WHERE judge_version_id = ${ACTIVE}`);
   await write('players.csv', `SELECT p.football_player_id AS id, p.name_en, f.transfermarkt_id, f.wikidata_id, f.date_of_birth FROM football_grid_judge_players p
     JOIN football_players f ON f.id = p.football_player_id WHERE p.judge_version_id = ${ACTIVE}`, true);
   // The footballers of the word games change only with their release: exported when asked.

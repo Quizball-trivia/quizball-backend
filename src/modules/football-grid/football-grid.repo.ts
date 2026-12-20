@@ -473,7 +473,8 @@ async function loadStateRecordWithExecutor(
     reconnectDeadlineAt: match.reconnect_deadline_at,
     completionReason: match.completion_reason,
     drawOffer: match.draw_offer ?? null,
-    ...(challengeOn ? { challenge: match.challenge ?? null } : {}),
+    // Switched off, the trial still lets an open winning window run out, so the win it holds stands.
+    ...(challengeOn ? { challenge: match.challenge ?? null } : match.challenge?.status === 'window' ? { challenge: match.challenge } : {}),
     settings: parseFootballGridSettings(match.settings),
   };
   return { state, databaseNowMs };
@@ -2438,7 +2439,7 @@ export const footballGridRepo = {
       pendingCommandId?: string;
     },
   ): Promise<void> {
-    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED;
+    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED || previous.challenge !== undefined;
     const updated = await tx.unsafe<Array<{ match_id: string; last_event_sequence: string | number }>>(
       `UPDATE football_grid_matches
           SET status = $2, phase = $3, opener_user_id = $4,

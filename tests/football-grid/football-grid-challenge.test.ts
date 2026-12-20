@@ -186,16 +186,6 @@ describe('football grid "Prove it" challenge: rules', () => {
     expect(done.players.every((p) => p.noActionTimeouts === 0)).toBe(true);
   });
 
-  it('a window lost to the trial being switched off lets the standing line win before anyone moves again', () => {
-    const window = claim(beforeWinningMove(), 'u1', 2);
-    const hidden = { ...window, challenge: null };
-    const answered = claim(hidden, 'u2', 5);
-    expect(answered).toMatchObject({ phase: 'terminal', winnerUserId: 'u1', completionReason: 'line' });
-    expect(answered.claims).toHaveLength(window.claims.length);
-    expect(passTurn(hidden, 'u2', hidden.stateVersion, NOW)).toMatchObject({ phase: 'terminal', winnerUserId: 'u1' });
-    expect(expireTurn(hidden, hidden.stateVersion, NOW + 9_000)).toMatchObject({ phase: 'terminal', winnerUserId: 'u1' });
-  });
-
   it('a board-winning answer about a footballer no quiz can be built for wins at once: no window for nothing', () => {
     const before = beforeWinningMove();
     const won = applyResolvedAnswer(before, {

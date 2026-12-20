@@ -19,6 +19,7 @@ import {
 } from './football-grid-options.js';
 import { footballGridRepo } from './football-grid.repo.js';
 import { footballGridJudge, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { getAliasesByPlayerForRelease } from './football-grid.service.js';
 import type {
   FootballGridAliasRecord,
@@ -398,10 +399,12 @@ export const footballGridSoloService = {
    * the pool online matches use); the daily grid shows them for a day that has closed, whose board is its own.
    */
   async samples(boardId: string, perCell = 3): Promise<Array<{ cellIndex: number; players: FootballGridSoloPlayer[] }>> {
-    // The answers in use when they cover the board; the board's own list only for a board they never looked at.
-    const versionId = await footballGridRepo.activeJudgeVersionFor(boardId);
+    // The answers in use when they judge daily runs and cover the board; else the board's own list, which judges then.
+    const judging = (await footballGridEligibilityRepo.getRollout()).daily > 0;
+    const versionId = judging ? await footballGridRepo.activeJudgeVersionFor(boardId) : null;
+    const judged = versionId ? await footballGridJudge.getBoardAnswers(boardId, versionId) : null;
     let players: FootballGridBoardPlayers;
-    if (versionId) players = (await footballGridJudge.getJudgedBoard(boardId, versionId)).boardPlayers;
+    if (judged) players = judged;
     else {
       await boardContent(boardId);
       players = await getFootballGridBoardPlayers(boardId);

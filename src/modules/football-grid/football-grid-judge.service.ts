@@ -152,6 +152,16 @@ async function assertServable(versionId: string): Promise<void> {
   if (status !== 'ready' && status !== 'active') throw new FootballGridJudgeUnavailableError(`version ${status ?? 'missing'}`);
 }
 
+function cellPlayers(rows: Awaited<ReturnType<typeof footballGridEligibilityRepo.getBoardCells>>): Map<number, FootballGridBoardPlayer[]> {
+  const boardPlayers = new Map<number, FootballGridBoardPlayer[]>();
+  for (const row of rows) {
+    const shown = boardPlayers.get(row.cellIndex) ?? [];
+    shown.push({ cellIndex: row.cellIndex, playerId: row.playerId, name: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr, imageUrl: row.imageUrl });
+    boardPlayers.set(row.cellIndex, shown);
+  }
+  return boardPlayers;
+}
+
 async function loadJudgedBoard(boardId: string, versionId: string): Promise<FootballGridJudgedBoard> {
   // Only a board the version certified (every cell answerable): bound criteria with empty cells never judge.
   if (!await footballGridEligibilityRepo.isBoardCertified(boardId, versionId)) {
@@ -167,16 +177,13 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   ]);
   const validPlayerIdsByCell = new Map<number, string[]>();
   const playerNamesById = new Map<string, PlayerNames>();
-  const boardPlayers = new Map<number, FootballGridBoardPlayer[]>();
   for (const row of rows) {
     const cell = validPlayerIdsByCell.get(row.cellIndex) ?? [];
     cell.push(row.playerId);
     validPlayerIdsByCell.set(row.cellIndex, cell);
     playerNamesById.set(row.playerId, { nameEn: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr });
-    const shown = boardPlayers.get(row.cellIndex) ?? [];
-    shown.push({ cellIndex: row.cellIndex, playerId: row.playerId, name: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr, imageUrl: row.imageUrl });
-    boardPlayers.set(row.cellIndex, shown);
   }
+  const boardPlayers = cellPlayers(rows);
   const boardPlayerIds = [...playerNamesById.keys()];
   const checksum = createHash('sha256')
     .update(JSON.stringify([versionId, boardId, [...validPlayerIdsByCell.entries()].sort((a, b) => a[0] - b[0])]))
@@ -278,6 +285,17 @@ export const footballGridJudge = {
     // Every call, warm cache or not: a revoked version stops judging at once on every surface.
     await assertServable(versionId);
     return memo(boardCache, BOARD_CACHE_MAX, `${boardId}:${versionId}`, () => loadJudgedBoard(boardId, versionId));
+  },
+
+  /**
+   * The answers of each cell under a version, for showing them once a game is over: what the game was judged by,
+   * even if that version was revoked since. Reads the board's cells only, never the version's name index.
+   * Null when the version does not bind every row and column of the board.
+   */
+  async getBoardAnswers(boardId: string, versionId: string): Promise<Map<number, FootballGridBoardPlayer[]> | null> {
+    const bindings = await footballGridEligibilityRepo.getBoardBindings(boardId, versionId);
+    if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) return null;
+    return cellPlayers(await footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]));
   },
 
   /**

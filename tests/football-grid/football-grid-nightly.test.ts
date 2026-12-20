@@ -39,6 +39,8 @@ describe('the nightly update of the answers', () => {
   it('keeps only the dates and counts of what a night read', () => {
     expect(nightSources({ footballDb: '2026-11-18', typedNights: 14, freshPlayers: -1, player: 'x' })).toEqual({ footballDb: '2026-11-18', typedNights: 14 });
     expect(nightSources({ footballDb: 'yesterday' })).toBeNull();
+    expect(nightSources({ footballDb: '2026-02-30', typedNights: 1e25 })).toBeNull();
+    expect(nightSources({ footballDb: '2026-99-99', freshPlayers: 2.5 })).toBeNull();
     expect(nightSources(null)).toBeNull();
   });
 });

@@ -3384,10 +3384,8 @@ export const footballGridRepo = {
     // A match judged by a shared version shows that version's answers: the board may have no frozen list at all.
     const [pin] = await sql<Array<{ board_id: string; judge_version_id: string | null }>>`
       SELECT board_id, judge_version_id FROM football_grid_matches WHERE match_id = ${matchId}`;
-    if (pin?.judge_version_id) {
-      const judged = await footballGridJudge.getJudgedBoard(pin.board_id, pin.judge_version_id);
-      return selectDiverseFootballGridSamples(judgedSampleCandidates(judged));
-    }
+    const judged = pin?.judge_version_id ? await footballGridJudge.getBoardAnswers(pin.board_id, pin.judge_version_id) : null;
+    if (judged) return selectDiverseFootballGridSamples(judgedSampleCandidates({ boardPlayers: judged }));
     const rows = await sql<Array<{
       cell_index: number;
       football_player_id: string;

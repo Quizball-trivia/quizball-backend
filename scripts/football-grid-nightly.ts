@@ -81,13 +81,18 @@ const EMPTY_NIGHT = { right_typed: 0, right_in_game: 0, right_before: 0, right_a
 
 /** What the fill says it read: the football database's build date and how many nights of typed names. Anything else is dropped. */
 export type NightSources = Record<string, string | number>;
+const calendarDay = (day: string): boolean => {
+  const time = Date.parse(`${day}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === day;
+};
 export function nightSources(value: unknown): NightSources | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
   const out: Record<string, string | number> = {};
-  if (typeof raw.footballDb === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.footballDb)) out.footballDb = raw.footballDb;
+  const day = raw.footballDb;
+  if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && calendarDay(day)) out.footballDb = day;
   for (const key of ['typedNights', 'freshPlayers'] as const) {
-    if (Number.isInteger(raw[key]) && (raw[key] as number) >= 0) out[key] = raw[key] as number;
+    if (Number.isSafeInteger(raw[key]) && (raw[key] as number) >= 0) out[key] = raw[key] as number;
   }
   return Object.keys(out).length > 0 ? out : null;
 }

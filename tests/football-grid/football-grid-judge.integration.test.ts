@@ -370,9 +370,25 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     for (const cell of samples) {
       for (const player of cell.players) expect(judged.validPlayerIdsByCell.get(cell.cellIndex)).toContain(player.playerId);
     }
+    // The early match shows what judged it: the older answers, without the footballer added since.
+    const older = await m.judge.getJudgedBoard(early.boardId, compatVersion);
+    const earlySamples = await m.repo.getCuratedResultSamples(early.matchId);
+    expect(earlySamples.length).toBeGreaterThan(0);
+    for (const cell of earlySamples) {
+      for (const player of cell.players) expect(older.validPlayerIdsByCell.get(cell.cellIndex)).toContain(player.playerId);
+    }
+    expect(earlySamples.flatMap((cell) => cell.players.map((player) => player.playerId))).not.toContain(ADDED_PLAYER);
     expect(await m.repo.activeJudgeVersionFor(late.boardId)).toBe(factVersion);
     const review = await m.solo.footballGridSoloService.samples(late.boardId, 50);
     expect(review[0].players.map((player) => player.playerId)).toEqual(expect.arrayContaining([ADDED_PLAYER]));
+    // Daily runs judged by the board's own list again (rollout back to 0): the review shows that list.
+    await db`UPDATE football_grid_judge_rollout SET daily_percent = 0 WHERE id = 1`;
+    try {
+      const legacy = await m.solo.footballGridSoloService.samples(late.boardId, 50);
+      expect(legacy[0].players.map((player) => player.playerId)).not.toContain(ADDED_PLAYER);
+    } finally {
+      await setRollout(100);
+    }
   });
 
   it('never deals a board the active version cannot judge or marks not dealable, and still judges it', async (context) => {
@@ -460,6 +476,10 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(await listed()).toBe(true);
     await m.builder.revoke(db, stopped);
     expect(await listed()).toBe(false);
+    // A game it judged still shows its answers afterwards; it judges nothing new.
+    const [revoked] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE label = ${stopped}`;
+    expect((await m.judge.getBoardAnswers(BOARD_IDS[0], revoked.id))?.size).toBeGreaterThan(0);
+    await expect(m.judge.getJudgedBoard(BOARD_IDS[0], revoked.id)).rejects.toThrow();
     await expect(m.builder.revoke(db, stopped)).rejects.toThrow(/not a ready version/);
     await expect(m.builder.activate(db, stopped)).rejects.toThrow(/only a ready version/);
   });

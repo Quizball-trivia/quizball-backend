@@ -153,6 +153,43 @@ describe('content exhaustion never replays a revealed answer', () => {
   });
 });
 
+describe('the number question is about the round\'s category', () => {
+  const stat = (categoryId: string | undefined, n: number) => ({ id: `${categoryId ?? 'old'}-n${n}`, ...(categoryId ? { categoryId } : {}), prompt: text(`Invented ${n}?`), unit: text('u'), value: n, step: 1, precision: 0 });
+  /** Both answer the first question of `categoryId` right; what the engine goes to next. */
+  const bothRight = (numerics: ReturnType<typeof stat>[], categoryId: string, used: string[] = []) => {
+    const pack = { ...machineContent, numerics };
+    let s: MatchState = {
+      ...IDLE, stage: 'play', battleStep: 'category', categoryPool: engineCategories, usedNumericIds: used,
+      categories: { player: engineCategories.slice(0, 5), opponent: engineCategories.slice(5, 10) }, possession: { attacker: 'player', zone: 'centre' },
+    };
+    s = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId, content: pack, now: 0 });
+    s = reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+    const index = machineContent.mcqByCategory[categoryId].find((q) => q.id === s.mcq!.question.id)!.correctIndex;
+    const opened = s.mcq!.startedAt;
+    s = reducer(s, { type: 'ANSWER', side: 'player', index, now: opened + 100 });
+    s = reducer(s, { type: 'ANSWER', side: 'opponent', index, now: opened + 200 });
+    s = reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+    return reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+  };
+  const numerics = ['cat0', 'cat1', 'cat2'].flatMap((id) => [0, 1, 2, 3].map((n) => stat(id, n)));
+
+  it('always comes from that category, whichever it is', () => {
+    for (const id of ['cat0', 'cat1', 'cat2']) {
+      for (let i = 0; i < 25; i += 1) expect(bothRight(numerics, id).numeric!.question.categoryId).toBe(id);
+    }
+  });
+
+  it('is settled by lot when the category has none left, never by another category\'s', () => {
+    const s = bothRight(numerics, 'cat1', [0, 1, 2, 3].map((n) => `cat1-n${n}`));
+    expect(s.numeric).toBeNull();
+    expect(s.outcomeNote).toBe('out-of-numerics');
+  });
+
+  it('a match dealt before number questions had a category plays on', () => {
+    expect(bothRight([stat(undefined, 1), stat(undefined, 2)], 'cat0').numeric).not.toBeNull();
+  });
+});
+
 describe('cards obey the answer clock', () => {
   it('a live card after the deadline is rejected', () => {
     let s: MatchState = {

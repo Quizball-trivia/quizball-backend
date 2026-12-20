@@ -37,10 +37,10 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
         await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${id}, ${diff[n % 3]}, ${`fp-${id}`}, ${db.sql.json(payload)}, ${['mcq']})`;
       }
     }
-    for (let n = 0; n < 30; n += 1) {
+    for (let n = 0; n < 14 * 6; n += 1) {
       const id = `zmtest-n${n}`;
-      const payload = { prompt: L(`Invented number ${n}?`), unit: L('u'), value: n * 3, precision: 0 };
-      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${id}, ${diff[n % 3]}, ${`fp-${id}`}, ${db.sql.json(payload)}, ${['numeric']})`;
+      const payload = { category: { id: `zmtest-cat${n % 14}` }, kind: 'invented', source: 'Invented data', prompt: L(`Invented number ${n}?`), unit: L('u'), value: n * 3, precision: 0 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${id}, ${diff[Math.floor(n / 14) % 3]}, ${`fp-${id}`}, ${db.sql.json(payload)}, ${['stat']})`;
     }
   });
   afterAll(async () => {

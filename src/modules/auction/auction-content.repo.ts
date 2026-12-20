@@ -4,6 +4,7 @@ import { POSITION_GROUPS } from './auction.constants.js';
 import type { PositionGroup } from './auction.types.js';
 
 export type AuctionContentLocale = 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
+export const AUCTION_CONTENT_LOCALES: readonly AuctionContentLocale[] = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 export type AuctionContentDifficulty = 'easy' | 'medium' | 'hard';
 
 /**
@@ -165,6 +166,33 @@ function parseCount(value: string | number | null | undefined): number {
 }
 
 export const auctionContentRepo = {
+  /**
+   * For HQ: per language, the players the dealer can deal and its usable cards (every hard filter of the selection
+   * query; the cards are what matchmaking compares with English). A language without a dealable card is there with 0.
+   */
+  async dealableCoverage(): Promise<Array<{ locale: AuctionContentLocale; players: number; cards: number }>> {
+    const rows = await sql<Array<{ locale: AuctionContentLocale; players: number; cards: number }>>`
+      SELECT locale, count(DISTINCT football_player_id)::int AS players, count(*)::int AS cards
+      FROM player_clue_card_content_view
+      WHERE ${publishedEligiblePredicate} AND ${usablePricePredicate} AND ${snapshotReadyPredicate}
+        AND locale = ANY(${sql.array([...AUCTION_CONTENT_LOCALES])}::text[])
+      GROUP BY locale`;
+    const by = new Map(rows.map((r) => [r.locale, r]));
+    return AUCTION_CONTENT_LOCALES.map((locale) => ({ locale, players: by.get(locale)?.players ?? 0, cards: by.get(locale)?.cards ?? 0 }));
+  },
+
+  /** Players with a dealable card in each of these languages. */
+  async dealablePlayersInEvery(locales: readonly AuctionContentLocale[]): Promise<number> {
+    if (locales.length === 0) return 0;
+    const [all] = await sql<Array<{ n: number }>>`
+      SELECT count(*)::int AS n FROM (
+        SELECT football_player_id FROM player_clue_card_content_view
+        WHERE ${publishedEligiblePredicate} AND ${usablePricePredicate} AND ${snapshotReadyPredicate}
+          AND locale = ANY(${sql.array([...locales])}::text[])
+        GROUP BY football_player_id HAVING count(DISTINCT locale) = ${new Set(locales).size}) x`;
+    return all?.n ?? 0;
+  },
+
   async getPublishedCardCount(locale: AuctionContentLocale): Promise<number> {
     // Mirrors EVERY hard filter of the selection query (incl. snapshot
     // readiness) — an availability gate that passes cards selection would

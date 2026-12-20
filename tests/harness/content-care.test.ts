@@ -1,0 +1,178 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
+vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
+import { decide, fromBank, judge, judgeWithEvidence, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { contentHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
+
+const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
+const SAMPLE: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
+const text = (en: string) => Object.fromEntries(L.map((l) => [l, SAMPLE[l] ? `${SAMPLE[l]} ${en.length}${en.slice(0, 1)}` : en]));
+const category = { id: '11111111-1111-4111-8111-111111111111', name: text('Moon League'), imageUrl: null, icon: null };
+const asked: Asked = { id: 'q', hash: 'h', order: [2, 0, 3, 1], correctIndex: 3 };
+const said = (answer: string | null, verdict = 'ok', how = 'known') => ({ id: 'q', answer, verdict, how, note: null, url: null, translations: [] as Array<{ lang: string; problem: string }> });
+const two = (codex: CheckVerdict, claude: CheckVerdict) => [{ checker: 'codex', verdict: codex }, { checker: 'claude', verdict: claude }];
+
+describe('the daily check of questions', () => {
+  it('compares the letter with our answer through the shuffled order', () => {
+    expect(judge(asked, said('C')).verdict).toBe('ok');
+    // No report on the other languages at all: not an approval; an objection without one still stands.
+    expect(judge(asked, { ...said('C'), translations: undefined }).verdict).toBe('unsure');
+    expect(judge(asked, { ...said('A'), translations: undefined }).verdict).toBe('other_answer');
+    expect(judge(asked, said('A')).verdict).toBe('other_answer');
+  });
+  it('never reads a missing, unreadable or unsure answer as fine', () => {
+    expect(judge(asked, undefined).verdict).toBe('unsure');
+    expect(judge(asked, said(null)).verdict).toBe('unsure');
+    expect(judge(asked, said('C', 'great')).verdict).toBe('unsure');
+    expect(judge(asked, said('C', 'ok', 'unsure')).verdict).toBe('unsure');
+    // An unsure checker that names another letter has not objected.
+    expect(judge(asked, said('A', 'unsure')).verdict).toBe('unsure');
+    // "Looked it up" without the page is not evidence.
+    expect(judge(asked, said('C', 'ok', 'web')).verdict).toBe('unsure');
+    expect(judge(asked, { ...said('C', 'ok', 'web'), url: 'https://stats.moonleague.org/a' }).verdict).toBe('ok');
+  });
+  it('has a number question answered blind: the checker\'s own number must be ours', () => {
+    const n: Asked = { id: 'q', hash: 'h', order: null, correctIndex: null, value: 41 };
+    expect(judge(n, { ...said(null), value: 41 }).verdict).toBe('ok');
+    expect(judge(n, { ...said(null), value: 42 })).toMatchObject({ verdict: 'other_answer', note: 'Their number: 42' });
+    expect(judge(n, said(null)).verdict).toBe('unsure');
+    // Never "close enough", at any size: the game scores against our exact number.
+    const crowd: Asked = { ...n, value: 10_000 };
+    expect(judge(crowd, { ...said(null), value: 9_900 }).verdict).toBe('other_answer');
+    expect(judge(crowd, { ...said(null), value: 10_100 }).verdict).toBe('other_answer');
+    expect(judge({ ...n, value: 1998 }, { ...said(null), value: 1997 }).verdict).toBe('other_answer');
+    // To the decimals the question is played with.
+    const tenths: Asked = { ...n, value: 1.8, precision: 1 };
+    expect(judge(tenths, { ...said(null), value: 1.80001 }).verdict).toBe('ok');
+    expect(judge(tenths, { ...said(null), value: 1.9 }).verdict).toBe('other_answer');
+    // Scored as the game scores: 2.5 and 2.55 are 25 and 26 tenths there, so not the same answer.
+    expect(judge({ ...n, value: 2.5, precision: 1 }, { ...said(null), value: 2.55 }).verdict).toBe('other_answer');
+  });
+  it('takes a wrong translation as an objection, also where the checker agrees with the answer or is unsure of it', () => {
+    const fault = { ...said('C'), translations: [{ lang: 'tr', problem: 'asks about another cup' }] };
+    expect(judge(asked, fault)).toMatchObject({ verdict: 'translation', note: 'tr: asks about another cup' });
+    expect(judge(asked, { ...fault, verdict: 'unsure' }).verdict).toBe('translation');
+    expect(judge(asked, { ...said('A'), translations: fault.translations }).verdict).toBe('other_answer');
+    // A fault it cannot place (no language of ours, or no problem named) is no approval.
+    expect(judge(asked, { ...said('C'), translations: [{ lang: 'xx', problem: 'no such language' }] }).verdict).toBe('unsure');
+    expect(judge(asked, { ...said('C'), translations: [{ lang: 'tr', problem: '' }] }).verdict).toBe('unsure');
+    expect(judge(asked, { ...said('C'), translations: [{ lang: 'tr-TR', problem: 'another cup' }] })).toMatchObject({ verdict: 'translation', note: 'tr: another cup' });
+    // No answer, an unreadable one, or no number: the translation fault still stands.
+    const tr = [{ lang: 'tr', problem: 'asks about another cup' }];
+    expect(judge(asked, { ...said(null), translations: tr }).verdict).toBe('translation');
+    expect(judge(asked, { ...said('Z'), translations: tr }).verdict).toBe('translation');
+    expect(judge(asked, { ...said('C', 'banana'), translations: tr }).verdict).toBe('translation');
+    expect(judge({ id: 'n', hash: 'h', value: 7, precision: 0 }, { ...said(null), value: null, translations: tr } as never).verdict).toBe('translation');
+    expect(judge({ id: 'n', hash: 'h', value: 7, precision: 0 }, { ...said(null), value: null } as never).verdict).toBe('unsure');
+    expect(decide(two('ok', 'translation'), { candidate: true})).toBe('turnedDown');
+  });
+  it('reads a translation list it cannot read as unsure, and a language code in capitals as that language', () => {
+    expect(judge(asked, { ...said('C'), translations: { tr: 'x' } as never }).verdict).toBe('unsure');
+    expect(judge(asked, { ...said('C'), translations: [{ lang: 'TR', problem: 'asks about another cup' }] })).toMatchObject({ verdict: 'translation', note: 'tr: asks about another cup' });
+  });
+  it('lets an unreadable translation report stop only an approval: a different answer, an objection or a readable fault stand', () => {
+    const marker = { lang: '?', problem: 'unreadable report' };
+    for (const bad of [{ tr: 'x' }, 'none', [marker], [{ lang: 7 }]] as never[]) {
+      expect(judge(asked, { ...said('A'), translations: bad }).verdict).toBe('other_answer');
+      expect(judge(asked, { ...said('C', 'stale'), translations: bad }).verdict).toBe('stale');
+      expect(judge(asked, { ...said('C'), translations: bad }).verdict).toBe('unsure');
+      expect(judge({ id: 'n', hash: 'h', order: null, correctIndex: null, value: 7, precision: 0 }, { ...said(null), value: 9, translations: bad } as never).verdict).toBe('other_answer');
+    }
+    expect(judge(asked, { ...said('C'), translations: [{ lang: 'tr', problem: 'another cup' }, marker] })).toMatchObject({ verdict: 'translation', note: 'tr: another cup' });
+    expect(judgeWithEvidence(asked, { ...said('A'), translations: [marker] }).verdict).toBe('other_answer');
+  });
+  it('counts an objection or an approval only with evidence; a translation fault needs none', () => {
+    expect(judgeWithEvidence(asked, said('A', 'ok', 'unsure')).verdict).toBe('unsure');
+    expect(judgeWithEvidence(asked, said('C', 'wrong', 'unsure')).verdict).toBe('unsure');
+    expect(judgeWithEvidence(asked, said('C', 'wrong', 'known')).verdict).toBe('wrong');
+    expect(judgeWithEvidence(asked, { ...said('C', 'ok', 'unsure'), translations: [{ lang: 'tr', problem: 'another cup' }] }).verdict).toBe('translation');
+    // Another answer without evidence: the answer part counts for nothing, the translation fault still stands.
+    expect(judgeWithEvidence(asked, { ...said('A', 'wrong', 'unsure'), translations: [{ lang: 'tr', problem: 'another cup' }] }).verdict).toBe('translation');
+  });
+  it('keeps the checker\'s objection, and only a real web address', () => {
+    expect(judge(asked, { ...said('C', 'stale'), url: 'javascript:x' })).toMatchObject({ verdict: 'stale', url: null });
+    expect(judge(asked, { ...said('C'), url: 'https://stats.moonleague.org/a' }).url).toBe('https://stats.moonleague.org/a');
+  });
+  it('needs both to confirm, and both checkers to object before anything is switched off', () => {
+    const live = { candidate: false};
+    expect(decide(two('ok', 'ok'), live)).toBe('confirmed');
+    expect(decide([{ checker: 'codex', verdict: 'ok' }], live)).not.toBe('confirmed');
+    expect(decide(two('wrong', 'other_answer'), live)).toBe('switchedOff');
+    expect(decide(two('ok', 'stale'), live)).toBe('secondLook');
+    // Objections in turns (Codex last time, Claude now) are not both objecting: it stays on, for a person to look at.
+    expect(decide(two('ok', 'stale'), live)).toBe('secondLook');
+    expect(decide(two('stale', 'ok'), live)).toBe('secondLook');
+  });
+  it('treats "could not confirm it" as no opinion, never as an objection', () => {
+    expect(decide(two('unsure', 'unsure'), { candidate: false })).toBe('secondLook');
+    expect(decide(two('ok', 'unsure'), { candidate: false })).toBe('secondLook');
+    expect(decide(two('wrong', 'unsure'), { candidate: false })).toBe('secondLook');
+  });
+  it('takes a round that looks like a broken checker for what it is', () => {
+    type V = CheckVerdict;
+    const live = (n: number, of: (i: number) => [V, V, Outcome]) => Array.from({ length: n }, (_, i) => {
+      const [codex, claude, outcome] = of(i); const j = (checker: string, verdict: V) => ({ checker, verdict, how: 'web' as const, note: null, url: null });
+      return { outcome, judged: [j('codex', codex), j('claude', claude)] };
+    });
+    expect(trouble(live(20, (i) => (i < 3 ? ['wrong', 'wrong', 'switchedOff'] : ['ok', 'ok', 'confirmed'])), 0)).toBeNull();
+    expect(trouble(live(20, (i) => (i < 7 ? ['wrong', 'wrong', 'switchedOff'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: true });
+    expect(trouble(live(20, (i) => (i < 7 ? ['wrong', 'ok', 'secondLook'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: true, why: expect.stringContaining('codex') });
+    expect(trouble(live(20, (i) => (i < 11 ? ['ok', 'unsure', 'secondLook'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: false, why: expect.stringContaining('claude') });
+    expect(trouble(live(10, () => ['ok', 'ok', 'confirmed']), 10)).toMatchObject({ hold: false });
+    expect(trouble(live(3, () => ['wrong', 'wrong', 'switchedOff']), 0)).toBeNull();
+  });
+  it('adds a new question only when both agree', () => {
+    expect(decide(two('ok', 'ok'), { candidate: true})).toBe('added');
+    expect(decide(two('ok', 'weak'), { candidate: true})).toBe('turnedDown');
+  });
+  it('never shows the checkers our number', () => {
+    const n: Asked = { id: 'q', hash: 'h', order: null, correctIndex: null, value: 41 };
+    const given = shown(n, { prompt: text('How many goals did Crater City score?'), unit: text('goals'), value: 41 }, 'Moon League');
+    expect(given).toMatchObject({ id: 'q', numberQuestion: 'How many goals did Crater City score?', unit: 'goals' });
+    expect(JSON.stringify(given)).not.toMatch(/41|weSay|value/);
+  });
+  it('never shows the checkers our answer to a multiple-choice question', () => {
+    const payload = { prompt: text('Which moon club?'), options: ['Ann', 'Ben', 'Cas', 'Dee'].map(text), correctIndex: 3 };
+    const given = shown(asked, payload, 'Moon League');
+    expect(given).toEqual({ id: 'q', category: 'Moon League', question: 'Which moon club?', options: { A: 'Cas', B: 'Ann', C: 'Dee', D: 'Ben' }, otherLanguages: expect.any(Object) });
+    expect(Object.keys(given.otherLanguages).sort()).toEqual(L.filter((l) => l !== 'en').sort());
+    expect(given.otherLanguages.es).toBe('Which moon club? | A: Cas | B: Ann | C: Dee | D: Ben');
+    expect(JSON.stringify(given)).not.toMatch(/correct|order/i);
+  });
+  it('shuffles by question and round', () => {
+    expect([...optionOrder('a', '1')].sort()).toEqual([0, 1, 2, 3]);
+    expect(new Set(Array.from({ length: 40 }, (_, i) => optionOrder(`q${i}`, '1').join(''))).size).toBeGreaterThan(8);
+  });
+  it('says why in plain words', () => {
+    expect(reasonOf([{ checker: 'codex', verdict: 'stale', how: 'web', note: 'beaten in May', url: null }, { checker: 'claude', verdict: 'ok', how: 'known', note: null, url: null }]))
+      .toBe('Codex: no longer true, or will not stay true (beaten in May)');
+  });
+  it('counts a question rewritten since its check as unchecked, a translation included', () => {
+    const p = { prompt: { en: 'A?', ka: 'ა?' }, options: [{ en: '1', ka: '1' }], correctIndex: 0, category: { id: 'c' } };
+    expect(contentHash(p)).toBe(contentHash({ ...p, id: 'other-id' }));
+    expect(contentHash(p)).not.toBe(contentHash({ ...p, prompt: { en: 'A?', ka: 'ბ?' } }));
+    expect(contentHash(p)).not.toBe(contentHash({ ...p, options: [{ en: '1', ka: '2' }] }));
+    expect(contentHash(p)).not.toBe(contentHash({ ...p, correctIndex: 1 }));
+    expect(contentHash(p)).not.toBe(contentHash({ ...p, category: { id: 'd' } }));
+  });
+  it('takes a bank question only when it is whole, lasting and in every language', () => {
+    const bank = (over: object = {}, prompt = 'Which club did Zorb captain in the Lunar Final?') => ({
+      id: '22222222-2222-4222-8222-222222222222', category_id: category.id, difficulty: 'easy', prompt: text(prompt),
+      payload: { options: ['Crater City', 'Dust United', 'Orbit Town', 'Rover FC'].map((en, i) => ({ text: text(en), is_correct: i === 1 })), ...over },
+    });
+    expect(fromBank(bank(), category)?.payload).toMatchObject({ correctIndex: 1, category });
+    expect(fromBank(bank({}, 'Who is the current captain of Crater City?'), category)).toBeNull();
+    expect(fromBank(bank({}, 'Which club is pictured?'), category)).toBeNull();
+    expect(fromBank(bank({ image: { url: 'x' } }), category)).toBeNull();
+    // A row of another shape is passed over, not thrown on: one bad bank row must not lose the round.
+    expect(fromBank(bank({ options: { a: 1 } } as never), category)).toBeNull();
+    expect(fromBank(bank({ options: [null, null, null, null] } as never), category)).toBeNull();
+    expect(fromBank({ ...bank(), prompt: { en: 7 } } as never, category)).toBeNull();
+    expect(fromBank({ ...bank(), prompt: { en: 'Only English?' } }, category)).toBeNull();
+  });
+  it('recognises the same question in other words', () => {
+    expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who won the Lunar Cup in 3010?')).toBe(true);
+    expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who scored first in the Mars derby?')).toBe(false);
+  });
+});

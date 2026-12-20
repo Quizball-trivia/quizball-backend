@@ -305,6 +305,8 @@ export interface MatchState {
 /** A number question for the tiebreak (the answer is `value`; it reaches a player only at the reveal). */
 export interface NumericItem {
   id: string;
+  /** The category it belongs to. Absent only in packs dealt before number questions had one. */
+  categoryId?: string;
   /** Text per language. */
   prompt: Record<string, string>;
   unit: Record<string, string>;
@@ -777,9 +779,17 @@ function applyCategoryPick(s: MatchState, side: DuelSide, categoryId: string | n
   return schedule(picked, { battleStep: 'categoryShown' }, now + CATEGORY_SHOWN_MS);
 }
 
+/** The number questions that can decide the question both just got right: its own category's, never another's. */
+function numericsFor(s: MatchState, content: Content): NumericItem[] {
+  // A pack dealt before number questions had a category plays on as it began.
+  if (!content.numerics.some((question) => question.categoryId)) return content.numerics;
+  return content.numerics.filter((question) => question.categoryId === s.mcq?.question.categoryId);
+}
+
 function newNumeric(s: MatchState, content: Content, now: number): Pick<MatchState, 'numeric' | 'usedNumericIds'> {
-  const unused = content.numerics.filter((question) => !s.usedNumericIds.includes(question.id));
-  const pool = unused.length > 0 ? unused : content.numerics;
+  const numerics = numericsFor(s, content);
+  const unused = numerics.filter((question) => !s.usedNumericIds.includes(question.id));
+  const pool = unused.length > 0 ? unused : numerics;
   const question = pool[Math.floor(rand() * pool.length)];
   return {
     numeric: {
@@ -1266,7 +1276,7 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
           const decision = decideDuel(s.possession, correct, activeCards(s), faster);
           if (decision.kind === 'numeric') {
             // No unused number question left: a repeat would hand its answer to whoever remembers the reveal.
-            if (!content.numerics.some((question) => !logged.usedNumericIds.includes(question.id))) {
+            if (!numericsFor(logged, content).some((question) => !logged.usedNumericIds.includes(question.id))) {
               return applyBattle(logged, coinFlip(), correct, now, 'out-of-numerics');
             }
             const numeric = newNumeric(logged, content, now);

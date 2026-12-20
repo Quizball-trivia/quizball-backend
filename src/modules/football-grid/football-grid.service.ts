@@ -445,7 +445,7 @@ async function liveChecked(
 ): Promise<FootballGridResolvedAnswer> {
   if (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell') return resolution;
   const used = usedBefore ?? await footballGridRepo.getClaimedPlayerIds(leased.match_id);
-  const playerId = liveCheckCandidate(resolution, used);
+  const playerId = liveCheckCandidate(resolution, used, content.canonicalOf);
   if (!playerId) return resolution;
   const accept = (): FootballGridResolvedAnswer => ({
     ...resolution, outcome: 'correct', playerId, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'accepted' },

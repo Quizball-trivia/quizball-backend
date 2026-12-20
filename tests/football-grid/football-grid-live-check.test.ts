@@ -53,6 +53,9 @@ describe('Tic Tac Toe live check: which answers are checked', () => {
     expect(liveCheckCandidate(refused('nearest_typo_not_in_cell', ['p1']), [])).toBeNull();
     expect(liveCheckCandidate(refused('recognized_not_in_cell', ['p1', 'p2']), [])).toBeNull();
     expect(liveCheckCandidate(refused('recognized_not_in_cell', ['p1']), ['p1'])).toBeNull();
+    const identities = new Map([['stub', 'p1']]);
+    expect(liveCheckCandidate(refused('recognized_not_in_cell', ['p1']), ['stub'], identities)).toBeNull();
+    expect(liveCheckCandidate(refused('recognized_not_in_cell', ['stub']), ['p1'], identities)).toBeNull();
     expect(liveCheckCandidate(refused('player_already_used', ['p1'], 'already_used'), [])).toBeNull();
     expect(liveCheckCandidate(refused('multiple_cell_candidates', ['p1'], 'ambiguous'), [])).toBeNull();
   });
@@ -139,7 +142,7 @@ describe('Tic Tac Toe live check: one move', () => {
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
       { match: 'AS in_match', reply: () => [{ in_match: 0, today: 0 }] },
-      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: values.includes('cache') ? 'accepted' : 'pending', cutoff_at: new Date(Date.now() + 10_000) }] },
+      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: values.includes('cache') ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
       { match: 'UPDATE football_grid_live_checks lc', reply: (_query, values) => { decided = String(values[0]); return [{ outcome: decided }]; } },
     );
   });

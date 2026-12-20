@@ -22,7 +22,7 @@ function fakeIo() {
 
 const event = () => ({
   matchId: 'm1', actorUserId: 'mover', cellIndex: 4, typed: 'Ivo Lumen',
-  turnNumber: 3, stateVersion: 7, until: '2026-12-21T00:00:10.000Z',
+  turnNumber: 3, stateVersion: 7, startedAt: '2026-12-21T00:00:00.000Z', until: '2026-12-21T00:00:10.000Z',
 });
 
 describe('Tic Tac Toe live check over the socket', () => {

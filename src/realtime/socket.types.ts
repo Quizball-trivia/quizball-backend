@@ -1819,6 +1819,7 @@ export type WlEventPayload =
 
 /** A typed Tic Tac Toe answer is being live-checked. `typed` is the mover's own text; a rival always gets null. */
 export interface GridCheckingPayload {
+  startedAt: string;
   matchId: string;
   actorUserId: string;
   cellIndex: number;

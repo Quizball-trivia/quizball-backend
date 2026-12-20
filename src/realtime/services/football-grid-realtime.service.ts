@@ -132,7 +132,7 @@ function checkingFor(event: LiveCheckEvent, viewerUserId: string | null): GridCh
   return {
     matchId: event.matchId, actorUserId: event.actorUserId, cellIndex: event.cellIndex,
     typed: own ? event.typed : null,
-    turnNumber: event.turnNumber, stateVersion: event.stateVersion, until: event.until,
+    turnNumber: event.turnNumber, stateVersion: event.stateVersion, startedAt: event.startedAt, until: event.until,
   };
 }
 
@@ -1171,7 +1171,8 @@ export const footballGridRealtimeService = {
     const checking = state.phase === 'turn' ? await activeLiveCheck(matchId).catch(() => null) : null;
     socket.emit('grid:state', { matchId, state, series, serverNow: new Date().toISOString() });
     if (checking) socket.emit('grid:checking', checkingFor(checking, socket.data.user.id));
-    else if (state.phase === 'turn') socket.emit('grid:checking_ended', { matchId, stateVersion: state.stateVersion });
+    // A negative snapshot can predate a concurrent check on this turn. Only a real cancellation,
+    // a newer state or the cutoff can clear it.
     if (state.phase === 'terminal') {
       // A reconnect must rebuild the complete result payload even if a prior
       // server emit happened just before the transport disconnected. Receipt

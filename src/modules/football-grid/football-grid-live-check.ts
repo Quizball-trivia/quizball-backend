@@ -22,6 +22,7 @@ export interface LiveCheckEvent {
   typed: string;
   turnNumber: number;
   stateVersion: number;
+  startedAt: string;
   until: string;
 }
 
@@ -50,12 +51,14 @@ export const LIVE_CHECKS_PER_MATCH = 4;
 export const LIVE_CHECKS_PER_DAY = 30;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
-export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[]): string | null {
+export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
   const { diagnostics } = resolution;
   if (resolution.outcome !== 'wrong' || diagnostics.reason !== 'recognized_not_in_cell') return null;
   if (diagnostics.candidateCount !== 1 || diagnostics.candidatesTruncated) return null;
   const playerId = diagnostics.candidatePlayerIds[0];
-  return playerId && !usedPlayerIds.includes(playerId) ? playerId : null;
+  if (!playerId) return null;
+  const canonical = canonicalOf?.get(playerId) ?? playerId;
+  return usedPlayerIds.some((id) => (canonicalOf?.get(id) ?? id) === canonical) ? null : canonical;
 }
 
 // The same membership rules the game explains to players (web criterionExplanation.ts); keep the two in step. The derby
@@ -176,9 +179,9 @@ export async function liveAcceptedPlayers(matchId: string, cellIndex: number):
 export async function activeLiveCheck(matchId: string): Promise<LiveCheckEvent | null> {
   const [row] = await sql<Array<{
     actor_user_id: string; cell_index: number; typed: string; turn_number: number; state_version: number;
-    cutoff_at: Date;
+    started_at: Date; cutoff_at: Date;
   }>>`
-    SELECT lc.actor_user_id, lc.cell_index, lc.typed, lc.turn_number, lc.state_version, lc.cutoff_at
+    SELECT lc.actor_user_id, lc.cell_index, lc.typed, lc.turn_number, lc.state_version, lc.started_at, lc.cutoff_at
       FROM football_grid_live_checks lc
       JOIN football_grid_matches gm ON gm.match_id = lc.match_id
      WHERE lc.match_id = ${matchId} AND lc.outcome = 'pending' AND lc.cutoff_at > now()
@@ -187,7 +190,7 @@ export async function activeLiveCheck(matchId: string): Promise<LiveCheckEvent |
   if (!row) return null;
   return {
     matchId, actorUserId: row.actor_user_id, cellIndex: row.cell_index, typed: row.typed, turnNumber: row.turn_number,
-    stateVersion: row.state_version, until: new Date(row.cutoff_at).toISOString(),
+    stateVersion: row.state_version, startedAt: new Date(row.started_at).toISOString(), until: new Date(row.cutoff_at).toISOString(),
   };
 }
 
@@ -252,10 +255,10 @@ export async function runFootballGridLiveCheck(input: {
          AND model IS DISTINCT FROM 'cache'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
     if ((spent?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (spent?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
-  if (!known && left() < 2_000) return false;
+  if (!known && left() < Math.min(2_000, waitMs * 0.75)) return false;
 
   // Starting a check also stretches the command's lease past the check's cutoff, so no other worker takes it over.
-  const inserted = await sql<Array<{ outcome: StoredOutcome; cutoff_at: Date }>>`
+  const inserted = await sql<Array<{ outcome: StoredOutcome; started_at: Date; cutoff_at: Date }>>`
     WITH lease AS (
       UPDATE football_grid_command_inbox
          SET processing_lease_until = GREATEST(processing_lease_until, now() + make_interval(secs => ${waitMs / 1000 + 15}))
@@ -275,7 +278,7 @@ export async function runFootballGridLiveCheck(input: {
            CASE WHEN ${known ? 'decided' : 'pending'} = 'decided' THEN now() END
       FROM lease
     ON CONFLICT (command_inbox_id) DO NOTHING
-    RETURNING outcome, cutoff_at`;
+    RETURNING outcome, started_at, cutoff_at`;
   const fresh = inserted[0];
   if (!fresh) return (await storedLiveCheck(input.commandInboxId, input.processingFence)) === true;
   if (fresh.outcome !== 'pending') return fresh.outcome === 'accepted';
@@ -283,7 +286,7 @@ export async function runFootballGridLiveCheck(input: {
   started?.({
     matchId: input.state.matchId, actorUserId: input.actorUserId, cellIndex: input.cellIndex, typed: input.typed,
     turnNumber: input.state.turnNumber,
-    stateVersion: input.state.stateVersion, until: new Date(fresh.cutoff_at).toISOString(),
+    stateVersion: input.state.stateVersion, startedAt: new Date(fresh.started_at).toISOString(), until: new Date(fresh.cutoff_at).toISOString(),
   });
   const pool = `football_grid_${policy}`;
   const isSame = input.sameFootballer;

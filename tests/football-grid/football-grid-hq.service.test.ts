@@ -5,7 +5,7 @@ const repo = vi.hoisted(() => ({
   version: vi.fn(), boards: vi.fn(), criteria: vi.fn(), offBoards: vi.fn(), playerNames: vi.fn(), days: vi.fn(), disagreements: vi.fn(),
   answerCounts: vi.fn(), refusals: vi.fn(), shortNames: vi.fn(), definitionsHeld: vi.fn(), playerName: vi.fn(), updates: vi.fn(), nights: vi.fn(),
 }));
-const judge = vi.hoisted(() => ({ getJudgedBoard: vi.fn(), resolveTyped: vi.fn() }));
+const judge = vi.hoisted(() => ({ getJudgedBoard: vi.fn(), getBoardAnswers: vi.fn(), resolveTyped: vi.fn() }));
 vi.mock('../../src/modules/football-grid/football-grid-hq.repo.js', () => ({ footballGridHqRepo: repo }));
 vi.mock('../../src/modules/football-grid/football-grid-judge.service.js', () => ({ footballGridJudge: judge }));
 
@@ -49,7 +49,7 @@ describe('Tic Tac Toe in HQ', () => {
   });
 
   it('counts each pack by state, and names a live board whose pointless square no version marked', async () => {
-    repo.days.mockResolvedValue([{ day: '2030-01-01', boardId: 'b2' }, { day: '2030-01-02', boardId: 'gone' }, { day: '2030-01-03', boardId: 'old' }]);
+    repo.days.mockResolvedValue([{ day: '2030-01-01', boardId: 'b2', reserved: false }, { day: '2030-01-02', boardId: 'gone', reserved: false }, { day: '2030-01-03', boardId: 'old', reserved: false }]);
     repo.answerCounts.mockResolvedValue([
       { outcome: 'correct', reason: 'accepted', n: 8 }, { outcome: 'wrong', reason: 'recognized_not_in_cell', n: 3 }, { outcome: 'wrong', reason: 'no_matching_alias', n: 1 },
     ]);
@@ -57,7 +57,52 @@ describe('Tic Tac Toe in HQ', () => {
     expect(overview.packs).toEqual([{ theme: 'european', boards: 5, live: 2, daily: 0, pointless: 1, unanswerable: 1, off: 1 }]);
     expect(overview.liveWithPointless).toBe(1);
     expect(overview.typed).toEqual({ accepted: 8, known: 3, unknown: 1 });
-    expect(overview.days).toEqual([{ day: '2030-01-01', boardId: 'b2', pointless: true, state: 'pointless' }, { day: '2030-01-02', boardId: 'gone', pointless: false, state: null }, { day: '2030-01-03', boardId: 'old', pointless: true, state: 'pointless' }]);
+    expect(overview.days).toEqual([
+      { day: '2030-01-01', boardId: 'b2', reserved: false, pointless: true, state: 'pointless' }, { day: '2030-01-02', boardId: 'gone', reserved: false, pointless: false, state: null },
+      { day: '2030-01-03', boardId: 'old', reserved: false, pointless: true, state: 'pointless' },
+    ]);
+  });
+
+  it('counts every wrong typed name, a typo near someone outside the square as not known, and leaves out ambiguous and used ones', async () => {
+    repo.days.mockResolvedValue([]);
+    repo.answerCounts.mockResolvedValue([
+      { outcome: 'correct', reason: 'accepted', n: 80 }, { outcome: 'wrong', reason: 'recognized_not_in_cell', n: 10 },
+      { outcome: 'wrong', reason: 'nearest_typo_not_in_cell', n: 6 }, { outcome: 'wrong', reason: 'no_matching_alias', n: 4 },
+      { outcome: 'ambiguous', reason: 'multiple_cell_candidates', n: 7 }, { outcome: 'already_used', reason: 'player_already_used', n: 3 },
+    ]);
+    // The counts are kept 15 minutes: a fresh copy of the service, so an earlier test's counts are not read.
+    vi.resetModules();
+    const { footballGridHqService: fresh } = await import('../../src/modules/football-grid/football-grid-hq.service.js');
+    expect((await fresh.overview()).typed).toEqual({ accepted: 80, known: 10, unknown: 10 });
+  });
+
+  it('daily boards are ready up to the first day players cannot get, a reserved or missing one, counted from the daily game\'s today', async () => {
+    repo.answerCounts.mockResolvedValue([]);
+    repo.days.mockResolvedValue([
+      { day: '2030-01-01', boardId: 'b1', reserved: false }, { day: '2030-01-02', boardId: 'b1', reserved: false },
+      { day: '2030-01-03', boardId: null, reserved: true }, { day: '2030-01-04', boardId: 'b1', reserved: false },
+    ]);
+    // 02:00 UTC on Jan 1 is still Dec 31 for the daily game (Buenos Aires); 05:00 UTC is Jan 1.
+    await footballGridHqService.overview(new Date('2030-01-01T02:00:00Z'));
+    expect(repo.days).toHaveBeenLastCalledWith('2029-12-31');
+    const overview = await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'));
+    expect(repo.days).toHaveBeenLastCalledWith('2030-01-01');
+    expect(repo.boards).toHaveBeenCalledWith('v1', '2030-01-01');
+    expect(overview.readyUntil).toBe('2030-01-02');
+    expect(overview.days[2]).toMatchObject({ day: '2030-01-03', reserved: true, state: null });
+    repo.days.mockResolvedValue([{ day: '2030-01-02', boardId: 'b1', reserved: false }]);
+    expect((await footballGridHqService.overview(new Date('2030-01-01T05:00:00Z'))).readyUntil).toBeNull();
+  });
+
+  it('says why a blocked board is blocked', async () => {
+    repo.boards.mockResolvedValue([
+      board('b1', null, null), board('b2', {}, 'unbound'), board('b3', { errors: ['Cell 4 has fewer than two recognizable answers'] }, 'rejected'),
+    ]);
+    repo.offBoards.mockResolvedValue([]);
+    const { boards } = await footballGridHqService.boards({ limit: 10, offset: 0 });
+    expect(boards.map((item) => item.blockedWhy)).toEqual([
+      ['The answers in use were not checked against this board.'], ['A row or column is not linked to the answers.'], ['Cell 4 has fewer than two recognizable answers'],
+    ]);
   });
 
   it('names the languages a label or a footballer lacks, a Latin name left in Georgian among them', async () => {
@@ -69,6 +114,16 @@ describe('Tic Tac Toe in HQ', () => {
     const { conditions, unnamed } = await footballGridHqService.conditions();
     expect(conditions.filter((row) => row.missing.length > 0)).toMatchObject([{ label: 'Lumen Athletic', missing: ['ka', 'el'] }]);
     expect(unnamed).toEqual([{ player: 'Ivo Quill', missing: ['ru', 'el'] }]);
+  });
+
+  it('gives a row or column no list size when it is not linked, a key of its own, and the full count of unnamed footballers', async () => {
+    repo.criteria.mockResolvedValue(criteria.map((row, i) => (i === 0 ? { ...row, definitionId: null, members: null } : row)));
+    repo.playerNames.mockResolvedValue(Array.from({ length: 501 }, (_, i) => ({ name: `Quill ${i}`, names: { ka: null, ru: 'Иво', el: 'Ίβο', ar: 'إيفو' } })));
+    const result = await footballGridHqService.conditions();
+    expect(result.conditions.find((row) => row.label === 'Lumen Athletic')).toMatchObject({ id: 'criterion:c0', players: null });
+    expect(new Set(result.conditions.map((row) => row.id)).size).toBe(result.conditions.length);
+    expect(result.unnamed).toHaveLength(500);
+    expect(result.unnamedTotal).toBe(501);
   });
 
   it('shows what each update added to the one before, and says when the nightly check did not run', async () => {
@@ -83,11 +138,27 @@ describe('Tic Tac Toe in HQ', () => {
     expect((await footballGridHqService.updates()).late).toBe(false);
   });
 
+  it('works out a change only from counts both updates recorded', async () => {
+    const version = (label: string, players: number | null, facts: number | null) => ({ label, at: '2030-01-02T04:00:00Z', active: false, nightly: false, players, facts, names: null, boards: null, blocked: null });
+    repo.updates.mockResolvedValue([version('new', 12, 130), version('old', null, 100)]);
+    repo.nights.mockResolvedValue([]);
+    expect((await footballGridHqService.updates()).versions[0].added).toEqual({ players: null, facts: 30, names: null });
+  });
+
   it('finds boards by the words of their conditions and by state', async () => {
     expect((await footballGridHqService.boards({ q: 'vesper title', limit: 2, offset: 0 }))).toMatchObject({ total: 5, boards: [{ id: 'b1' }, { id: 'b2' }] });
     expect((await footballGridHqService.boards({ state: 'off', limit: 10, offset: 0 })).boards).toMatchObject([{ id: 'b3', offReason: 'Wrong label' }]);
     expect((await footballGridHqService.boards({ state: 'pointless', limit: 10, offset: 0 })).boards.map((item) => item.id)).toEqual(['b2', 'b5']);
     expect((await footballGridHqService.boards({ q: 'nowhere', limit: 10, offset: 0 })).total).toBe(0);
+  });
+
+  it('lists the live boards with a pointless square on their own, and counts each list as it is filtered', async () => {
+    repo.days.mockResolvedValue([]);
+    repo.answerCounts.mockResolvedValue([]);
+    expect((await footballGridHqService.boards({ state: 'live', pointless: true, limit: 10, offset: 0 })).boards.map((item) => item.id)).toEqual(['b5']);
+    const overview = await footballGridHqService.overview();
+    expect(overview.liveWithPointless).toBe(1);
+    expect(overview.withPointless).toBe((await footballGridHqService.boards({ state: 'pointless', limit: 10, offset: 0 })).total);
   });
 
   it('says which condition a refused footballer lacks', async () => {
@@ -104,6 +175,16 @@ describe('Tic Tac Toe in HQ', () => {
     judge.resolveTyped.mockReturnValue({ outcome: 'wrong', playerId: null, diagnostics: { reason: 'nearest_typo_not_in_cell', candidateCount: 1, candidatePlayerIds: ['p1'] } });
     expect(await footballGridHqService.test('b1', 4, 'Quil')).toMatchObject({ accepted: false, player: null });
     expect(repo.playerName).not.toHaveBeenCalled();
+  });
+
+  it('shows the names of each square from the squares alone, without loading the name index', async () => {
+    judge.getBoardAnswers.mockResolvedValue(new Map([[0, [{ cellIndex: 0, playerId: 'p1', name: 'Ivo Quill' }]], [4, [{ cellIndex: 4, playerId: 'p2', name: 'Bo Quill' }]]]));
+    const { squares } = await footballGridHqService.board('b1');
+    expect(squares[0]).toEqual(['Ivo Quill']);
+    expect(squares[4]).toEqual(['Bo Quill']);
+    expect(squares[8]).toEqual([]);
+    expect(judge.getBoardAnswers).toHaveBeenCalledWith('b1', 'v1');
+    expect(judge.getJudgedBoard).not.toHaveBeenCalled();
   });
 
   it('opens a switched-off board the active answers do not cover, without its names', async () => {
@@ -124,15 +205,20 @@ describe('Tic Tac Toe in HQ', () => {
   });
 
   it('puts the disagreements players actually hit first', async () => {
-    repo.refusals.mockResolvedValue([{ playerId: 'p2', player: 'Bo Quill', lacksId: 'd3', lacks: 'Lumen League', withLabel: 'Vesper', times: 4, people: 3 }]);
+    repo.refusals.mockResolvedValue([
+      { playerId: 'p2', player: 'Bo Quill', lacksId: 'd3', lacks: 'Lumen League', withId: 'd4', withLabel: 'Vesper', times: 4, people: 3 },
+      { playerId: 'p2', player: 'Bo Quill', lacksId: 'd3', lacks: 'Lumen League', withId: 'd5', withLabel: 'Forward', times: 2, people: 2 },
+    ]);
     repo.shortNames.mockResolvedValue([]);
     repo.disagreements.mockResolvedValue([
       { playerId: 'p1', player: 'Ivo Quill', hasId: 'd0', lacksId: 'd3' }, { playerId: 'p2', player: 'Bo Quill', hasId: 'd2', lacksId: 'd3' },
     ]);
     const refused = await footballGridHqService.refused();
     expect(refused.doubts).toEqual({ total: 2, rows: [
-      { player: 'Bo Quill', has: 'Lumen Rovers', lacks: 'Lumen League', refused: 4 }, { player: 'Ivo Quill', has: 'Lumen Athletic', lacks: 'Lumen League', refused: 0 },
+      { player: 'Bo Quill', has: 'Lumen Rovers', lacks: 'Lumen League', refused: 6 }, { player: 'Ivo Quill', has: 'Lumen Athletic', lacks: 'Lumen League', refused: 0 },
     ] });
-    expect(refused.most).toEqual([{ player: 'Bo Quill', lacks: 'Lumen League', withLabel: 'Vesper', times: 4, people: 3 }]);
+    expect(refused.most).toEqual([
+      { player: 'Bo Quill', lacks: 'Lumen League', withLabel: 'Vesper', times: 4, people: 3 }, { player: 'Bo Quill', lacks: 'Lumen League', withLabel: 'Forward', times: 2, people: 2 },
+    ]);
   });
 });

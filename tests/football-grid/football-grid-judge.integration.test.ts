@@ -456,6 +456,24 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(joined))(typed)).toBe(true);
     expect((await footballGridSquareJudge(joined))({ ...typed, row: 'judge-it:club:nowhere' })).toBeNull();
 
+    // Files that add nothing the version lacks build nothing.
+    const [joinedLabel] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${joined}`;
+    const again = `it-join-again-${stamp}`;
+    expect(await m.builder.extend(db, { label: again, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false })).toBeNull();
+    expect((await db`SELECT 1 FROM football_grid_judge_versions WHERE label = ${again}`).length).toBe(0);
+
+    // A typo accepted in its square is not accepted once a footballer with a near name joins the board elsewhere.
+    const tolla = { player_id: randomUUID(), name_en: 'Fenn Tolla', name_ka: 'ფენ ტოლა', name_ru: 'Фенн Толла', name_el: 'Φεν Τόλα', name_ar: 'فين تولا' };
+    put('facts.jsonl', [{ player_id: tolla.player_id, criterion_key: ROW_KEYS[1], family: 'club' }]);
+    put('players.jsonl', [tolla]);
+    const near = await m.builder.extend(db, { label: `it-join-near-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    const typo = { ...typed, text: 'Fenn Toll' };
+    expect((await footballGridSquareJudge(near!))(typo)).toBe(true);
+    expect((await footballGridSquareJudge(near!, [tolla.player_id]))(typo)).toBe(false);
+    expect((await footballGridSquareJudge(near!, [tolla.player_id]))(typed)).toBe(true);
+    put('players.jsonl', [orrin, fenn]);
+    put('facts.jsonl', [otherId, freshId].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));
+
     // HQ lists the update and the night.
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
     expect((await hq.updates(50)).some((row) => row.label === label)).toBe(false);
@@ -464,7 +482,23 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const nightly = await import('../../scripts/football-grid-nightly.js');
     await nightly.record(db, '2001-01-01', { status: 'updated', right_typed: 10, right_in_game: 8, right_before: 8, right_after: 10, sources: nightly.nightSources({ footballDb: '2000-12-30', typedNights: 14, name: 'dropped' }) });
     expect((await hq.nights(1000)).find((row) => row.night === '2001-01-01')).toMatchObject({ rightAfter: 10, sources: { footballDb: '2000-12-30', typedNights: 14 } });
-    await db`DELETE FROM football_grid_answer_nights WHERE night = '2001-01-01'`;
+    // A morning whose answers went into use keeps its row: a failure after it, or an empty rerun, does not erase it.
+    await nightly.record(db, '2001-01-01', { status: 'failed', note: 'boom' });
+    await nightly.record(db, '2001-01-01', { status: 'nothing_new' });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-01')).toMatchObject({ status: 'updated', rightAfter: 10 });
+    await nightly.record(db, '2001-01-02', { status: 'failed', note: 'boom' });
+    await nightly.record(db, '2001-01-02', { status: 'nothing_new' });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-02')).toMatchObject({ status: 'nothing_new' });
+    await db`DELETE FROM football_grid_answer_nights WHERE night IN ('2001-01-01', '2001-01-02')`;
+
+    // A night that stopped half way leaves its version behind: the next one clears it, but never one that was in use.
+    const [sealedLeft, onceUsed] = [`nightly-2001-01-03-${stamp}`, `nightly-2001-01-04-${stamp}`];
+    await db`INSERT INTO football_grid_judge_versions (label, status, ready_at) VALUES (${sealedLeft}, 'ready', now())`;
+    await db`INSERT INTO football_grid_judge_versions (label, status, ready_at, activated_at) VALUES (${onceUsed}, 'ready', now(), now())`;
+    await nightly.clearLeftovers(db);
+    expect(await db`SELECT label, status FROM football_grid_judge_versions WHERE label IN (${sealedLeft}, ${onceUsed}) ORDER BY label`).toEqual([
+      { label: sealedLeft, status: 'revoked' }, { label: onceUsed, status: 'ready' },
+    ]);
 
     // A stopped nightly update is revoked: its new footballers leave the typeahead, and it can never be switched on.
     const ulla = { player_id: randomUUID(), name_en: 'Ulla Brin', name_ka: 'ულა ბრინი', name_ru: 'Улла Брин', name_el: 'Ούλα Μπριν', name_ar: 'أولا برين' };
@@ -514,14 +548,24 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await activateVersion(factVersion);
     await setRollout(100);
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
-    const mine = (await hq.boards(factVersion)).filter((row) => BOARD_IDS.includes(row.id));
+    const all = await hq.boards(factVersion, '2099-01-01');
+    expect(all.map((row) => row.id)).toEqual((await hq.boards(factVersion, '2099-01-01')).map((row) => row.id));
+    const mine = all.filter((row) => BOARD_IDS.includes(row.id));
     expect(mine.length).toBeGreaterThan(0);
     expect(mine[0]).toMatchObject({ status: 'certified', inPool: true, daily: false });
-    expect((await hq.criteria(factVersion)).some((row) => row.definitionId && row.members > 0)).toBe(true);
-    await hq.days();
+    const criteria = await hq.criteria(factVersion);
+    expect(criteria.some((row) => row.definitionId && (row.members ?? 0) > 0)).toBe(true);
+    expect(criteria.filter((row) => !row.definitionId).every((row) => row.members === null)).toBe(true);
+    // A day the seed script holds but has not published is listed as reserved.
+    await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-02', 2099002, 1, '{"reserved": true}'::jsonb)`;
+    try {
+      expect((await hq.days('2099-01-01')).find((row) => row.day === '2099-01-02')).toEqual({ day: '2099-01-02', boardId: null, reserved: true });
+    } finally {
+      await db`DELETE FROM grid_daily_days WHERE day = '2099-01-02'`;
+    }
     await hq.offBoards();
     await hq.disagreements(factVersion, 0.9, 20);
-    const refusedNow = async () => (await hq.refusals(factVersion, 1)).filter((row) => row.playerId === ADDED_PLAYER).reduce((sum, row) => sum + row.times, 0);
+    const refusedNow = async () => (await hq.refusals(factVersion, 1)).filter((row) => row.playerId === ADDED_PLAYER && row.withId).reduce((sum, row) => sum + row.times, 0);
     const shortNow = async () => (await hq.shortNames(factVersion, 1)).filter((row) => row.typed === 'quillfact').reduce((sum, row) => sum + row.times, 0);
     const before = [await refusedNow(), await shortNow()];
     const match = await startMatch();

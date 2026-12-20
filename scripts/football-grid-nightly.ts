@@ -3,8 +3,9 @@
  *
  *   npx tsx scripts/football-grid-nightly.ts --target staging --export <dir>
  *       the active answers, conditions and squares, for the private script that looks for what is missing
- *   npx tsx scripts/football-grid-nightly.ts --target staging --apply <dir> --night YYYY-MM-DD --origins <a,b> [--dry-run]
- *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), typed.jsonl (names players typed), summary.json
+ *   npx tsx scripts/football-grid-nightly.ts --target staging --apply <dir> --manifest <export dir>/manifest.json --night YYYY-MM-DD --origins <a,b> [--dry-run]
+ *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), typed.jsonl (names players typed), summary.json;
+ *       the manifest names the version the export read, which must still be the one in use
  *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
  *
  * The new answers go live only when every guard holds: additions of an ordinary size, every language written, no pack
@@ -12,25 +13,29 @@
  * why in HQ. Prints counts only. Back to an older version: football-grid-judge-build.ts --activate <label>.
  */
 import 'dotenv/config';
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { footballGridSquareJudge, type TypedName } from '../src/modules/football-grid/football-grid-square-judge.js';
-import { activate, extend, languageProblems, revoke } from './football-grid-judge-build.js';
+import { activate, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
 export const NIGHT_MAX = { facts: 4_000, players: 400 };
 
-export interface NightNumbers { typed: number; inGame: number; before: number; after: number; lost: number }
+/** `skipped`: typed names in a square one of the versions does not know, so not measured. */
+export interface NightNumbers { typed: number; inGame: number; before: number; after: number; lost: number; skipped: number }
 
 /** How many right names each version accepts; `lost` are the ones the new one would start refusing. */
 export function measureNight(typed: TypedName[], before: (name: TypedName) => boolean | null, after: (name: TypedName) => boolean | null): NightNumbers {
-  const numbers: NightNumbers = { typed: 0, inGame: 0, before: 0, after: 0, lost: 0 };
+  const numbers: NightNumbers = { typed: 0, inGame: 0, before: 0, after: 0, lost: 0, skipped: 0 };
   for (const name of typed) {
     const [was, is] = [before(name), after(name)];
-    if (was === null || is === null) continue;
+    if (was === null || is === null) {
+      numbers.skipped += name.n;
+      continue;
+    }
     numbers.typed += name.n;
     if (name.kind === 'accepted') numbers.inGame += name.n;
     if (was) numbers.before += name.n;
@@ -43,6 +48,8 @@ export function measureNight(typed: TypedName[], before: (name: TypedName) => bo
 /** Why a night's additions must not go out on their own; null when they may. */
 export function stopReason(counts: { facts: number; players: number }, numbers: NightNumbers | null, languages: string[]): string | null {
   if (counts.facts > NIGHT_MAX.facts || counts.players > NIGHT_MAX.players) return `Unusually many additions (${counts.facts} facts, ${counts.players} footballers). A person checks them first.`;
+  if (numbers && numbers.typed === 0) return 'No typed name could be measured, so no right answer can be shown to stay accepted.';
+  if (numbers && numbers.skipped > numbers.typed) return `Most typed names (${numbers.skipped} of ${numbers.skipped + numbers.typed}) are in squares the answers do not know, so the check would prove little.`;
   if (numbers && numbers.lost > 0) return `Right names that would no longer be accepted: ${numbers.lost}.`;
   if (languages.length > 0) return `Not written in every language: ${languages.join(', ')}.`;
   return null;
@@ -50,7 +57,7 @@ export function stopReason(counts: { facts: number; players: number }, numbers: 
 
 const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as T) : []);
 
-interface Args { target?: PistasSeedTarget; export?: string; apply?: string; failed?: string; night?: string; origins: string[]; candidates: boolean; dryRun: boolean; allowProduction: boolean }
+interface Args { target?: PistasSeedTarget; export?: string; apply?: string; failed?: string; night?: string; manifest?: string; origins: string[]; candidates: boolean; dryRun: boolean; allowProduction: boolean }
 function parseArgs(argv: string[]): Args {
   const args: Args = { origins: [], candidates: false, dryRun: false, allowProduction: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -65,6 +72,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === '--apply') args.apply = value();
     else if (flag === '--failed') args.failed = value();
     else if (flag === '--night') args.night = value();
+    else if (flag === '--manifest') args.manifest = value();
     else if (flag === '--origins') args.origins = value().split(',').filter(Boolean);
     else if (flag === '--candidates') args.candidates = true;
     else if (flag === '--dry-run') args.dryRun = true;
@@ -74,6 +82,7 @@ function parseArgs(argv: string[]): Args {
   if (!args.target || !SEED_TARGETS.includes(args.target)) throw new Error(`--target must be one of ${SEED_TARGETS.join(', ')}`);
   if ([args.export, args.apply, args.failed].filter(Boolean).length !== 1) throw new Error('Pass one of --export, --apply, --failed');
   if (!args.export && !/^\d{4}-\d{2}-\d{2}$/.test(args.night ?? '')) throw new Error('--night must be a date');
+  if (args.apply && !args.manifest) throw new Error('--apply needs --manifest <export dir>/manifest.json');
   return args;
 }
 
@@ -103,10 +112,12 @@ export function nightRow(night: string, row: Record<string, NightValue>): Record
   return { night, ran_at: new Date(), version_label: null, note: null, ...EMPTY_NIGHT, ...row };
 }
 
+/** A morning whose new answers went into use keeps its row: a later failure or an empty rerun the same day does not erase it. */
 export async function record(sql: postgres.Sql, night: string, row: Record<string, NightValue>): Promise<void> {
   const values: Record<string, unknown> = nightRow(night, row);
   if (values.sources) values.sources = sql.json(values.sources as postgres.JSONValue);
-  await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}`;
+  await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}
+    WHERE football_grid_answer_nights.status <> 'updated' OR ${values.status as string} = 'updated'`;
 }
 
 async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean): Promise<void> {
@@ -127,7 +138,10 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
     await new Promise<void>((resolve, reject) => { out.on('error', reject); out.end(() => resolve()); });
     console.log(`${file}: ${rows.length}`);
   };
-  const ACTIVE = `(SELECT id FROM football_grid_judge_versions WHERE status = 'active')`;
+  // Every file from one version, read once: a switch half way through the export would mix two.
+  const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id::text AS id, label FROM football_grid_judge_versions WHERE status = 'active'`;
+  if (!active || !/^[0-9a-f-]{36}$/.test(active.id)) throw new Error('No answers are active');
+  const ACTIVE = `'${active.id}'::uuid`;
   const bound = `football_grid_criterion_bindings b JOIN football_grid_criteria c ON c.id = b.criterion_id WHERE b.status = 'bound' AND b.judge_version_id = ${ACTIVE}`;
   await write('members.tsv', `SELECT DISTINCT k.key, p.football_player_id FROM (SELECT DISTINCT c.criterion_key AS key, b.definition_id FROM ${bound}) k
     JOIN football_grid_criterion_players p ON p.judge_version_id = ${ACTIVE} AND p.definition_id = k.definition_id`);
@@ -147,39 +161,96 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
     LEFT JOIN wordgame_ar_names ar ON ar.pid = w.pid AND ar.version = (SELECT version FROM wordgame_ar_versions WHERE active)
     LEFT JOIN football_grid_ar_names fa ON fa.football_player_id = f.id
     WHERE w.release_id = (SELECT id FROM wordgame_releases ORDER BY created_at DESC LIMIT 1)`, true);
+  const manifest: NightManifest = { versionId: active.id, label: active.label };
+  writeFileSync(join(dir, 'manifest.json'), `${JSON.stringify(manifest)}\n`);
+  console.log(`manifest.json: ${active.label}`);
+}
+
+/** What the export read: the one version every exported file comes from. */
+export interface NightManifest { versionId: string; label: string }
+
+/** The fill's files, checked before anything is measured or built: a missing or broken file stops the night, never reads as zero. */
+export function readNightInputs(dir: string): { summary: { waiting: number; sources: unknown }; counts: { facts: number; players: number }; typed: TypedName[] } {
+  for (const file of ['summary.json', 'facts.jsonl', 'players.jsonl', 'typed.jsonl']) {
+    if (!existsSync(join(dir, file))) throw new Error(`${file} is missing: the night cannot be measured`);
+  }
+  const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as { waiting?: unknown; sources?: unknown };
+  if (!Number.isSafeInteger(summary.waiting) || (summary.waiting as number) < 0) throw new Error('summary.json has no count of names waiting for proof');
+  const typed = readJsonl<TypedName>(join(dir, 'typed.jsonl'));
+  typed.forEach((name, i) => {
+    const fine = typeof name?.row === 'string' && typeof name.column === 'string' && typeof name.text === 'string' && name.text.trim() !== ''
+      && (name.kind === 'accepted' || name.kind === 'refused') && Number.isSafeInteger(name.n) && name.n > 0;
+    if (!fine) throw new Error(`typed.jsonl line ${i + 1} is not a typed name with a count`);
+  });
+  if (typed.length === 0) throw new Error('typed.jsonl is empty: the update cannot be measured');
+  const square = (name: TypedName) => `${name.row}|${name.column}`;
+  return {
+    summary: { waiting: summary.waiting as number, sources: summary.sources },
+    counts: { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length },
+    typed: typed.sort((a, b) => square(a).localeCompare(square(b))),
+  };
+}
+
+/** Every footballer the files touch: the stricter judge of a new version puts them on the board around each square. */
+export function touchedPlayers(dir: string): string[] {
+  const ids = (file: string) => readJsonl<{ player_id?: unknown }>(join(dir, file)).flatMap((row) => (typeof row.player_id === 'string' ? [row.player_id] : []));
+  return [...new Set(['facts.jsonl', 'players.jsonl', 'aliases.jsonl', 'names.jsonl'].flatMap(ids))];
+}
+
+/**
+ * A night run before this one that stopped half way (killed, timed out) leaves its version behind: a build is discarded,
+ * a sealed one that was never switched on is revoked. One that was in use once stays, as games may still be pinned to it.
+ */
+export async function clearLeftovers(sql: postgres.Sql): Promise<void> {
+  const left = await sql<Array<{ label: string; status: string }>>`
+    SELECT label, status FROM football_grid_judge_versions WHERE label LIKE 'nightly-%' AND activated_at IS NULL AND status IN ('building', 'ready')`;
+  for (const version of left) {
+    if (version.status === 'building') await discard(sql, version.label);
+    else await revoke(sql, version.label);
+    console.log(`Left over from an earlier night: ${version.label} (${version.status}), cleared`);
+  }
 }
 
 async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> {
   const night = args.night!;
-  const summary = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')) as { waiting?: number; sources?: unknown };
-  const counts = { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length };
-  const square = (name: TypedName) => `${name.row}|${name.column}`;
-  const typed = readJsonl<TypedName>(join(dir, 'typed.jsonl')).sort((a, b) => square(a).localeCompare(square(b)));
+  const { summary, counts, typed } = readNightInputs(dir);
+  const manifest = JSON.parse(readFileSync(args.manifest!, 'utf8')) as NightManifest;
   const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id, label FROM football_grid_judge_versions WHERE status = 'active'`;
   if (!active) throw new Error('No answers are active');
-  const common = { waiting: summary.waiting ?? 0, sources: nightSources(summary.sources) };
+  const common = { waiting: summary.waiting, sources: nightSources(summary.sources) };
   const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
   const save = async (row: Record<string, NightValue>): Promise<void> => {
     console.log(JSON.stringify({ night, ...common, ...row }));
     if (!args.dryRun) await record(sql, night, { ...common, ...row });
   };
+  if (!args.dryRun) await clearLeftovers(sql);
   const before = await footballGridSquareJudge(active.id);
   const now = measureNight(typed, before, before);
-  const tooMany = stopReason(counts, null, []);
-  if (counts.facts === 0 || tooMany || args.dryRun) {
+  // The fill worked from the export: answers switched since then would be judged against the wrong base.
+  if (manifest.versionId !== active.id) {
+    await save({ status: 'stopped', note: `The answers in use changed to ${active.label} after the export of ${manifest.label}. The next morning starts again from them.`, ...measured(now), version_label: active.label });
+    return;
+  }
+  const tooMany = stopReason(counts, now, []);
+  if (tooMany || args.dryRun) {
     await save({ status: tooMany ? 'stopped' : 'nothing_new', note: tooMany, ...measured(now), version_label: active.label });
     return;
   }
-  // Nothing is ever deleted from a version, so a gap the active one has would stop the new one too: said before building it.
-  const gaps = stopReason(counts, null, await languageProblems(sql, active.label));
-  if (gaps) {
-    await save({ status: 'stopped', note: gaps, ...measured(now), version_label: active.label });
-    return;
+  // Nothing is ever deleted from a version, so a gap the active one has would stop the new one too: said before building
+  // it, unless the night brings names, which may be what fills the gap (then the new version is checked instead).
+  if (!existsSync(join(dir, 'names.jsonl'))) {
+    const gaps = stopReason(counts, null, await languageProblems(sql, active.label));
+    if (gaps) {
+      await save({ status: 'stopped', note: gaps, ...measured(now), version_label: active.label });
+      return;
+    }
   }
-  // Without the day's typed names nothing could be measured, and "no right answer lost" would hold for nothing.
-  if (!existsSync(join(dir, 'typed.jsonl'))) throw new Error('typed.jsonl is missing: the update cannot be measured');
   const label = `nightly-${night}-${Date.now().toString(36)}`;
   const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
+  if (!versionId) {
+    await save({ status: 'nothing_new', ...measured(now), version_label: active.label });
+    return;
+  }
   let numbers: NightNumbers | null = null;
   const refuse = async (note: string): Promise<void> => {
     await revoke(sql, label);
@@ -187,17 +258,19 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   };
   // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId));
+    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, touchedPlayers(dir)));
     const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
     if (stopped) return refuse(stopped);
-    await activate(sql, label, active.label);
+    const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
+      SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
+    const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
+    const row = { ...common, status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') };
+    // Saved in the switch's own transaction: the morning says "updated" exactly when the new answers are in use.
+    await activate(sql, label, active.label, (tx) => record(tx, night, row));
+    console.log(JSON.stringify({ night, ...row }));
   } catch (error) {
     return refuse(`Not switched on: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
-    SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
-  const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
-  await save({ status: 'updated', ...measured(numbers!), version_label: label, players_added: grown('players'), facts_added: grown('memberships') });
 }
 
 async function main(): Promise<void> {

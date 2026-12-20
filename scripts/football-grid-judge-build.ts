@@ -181,26 +181,34 @@ export async function revoke(sql: postgres.Sql, label: string): Promise<void> {
   if (rows.length !== 1) throw new Error(`Judge version ${label} is not a ready version; nothing revoked`);
 }
 
-/** `replacing`: the version this one was built on must still be the one in use (an update never undoes a newer one). */
-export async function activate(sql: postgres.Sql, label: string, replacing?: string): Promise<void> {
-  await sql.begin(async (transaction) => {
+/**
+ * `replacing`: the version this one was built on must still be the one in use (an update never undoes a newer one).
+ * `withSwitch`: written in the same transaction as the switch, so it is saved exactly when the switch is.
+ * The boards are counted before any lock: every answer typed in a pinned game takes a share lock on the version in
+ * use, so the switch holds its locks only for two updates, and gives up after a few seconds rather than queue.
+ */
+export async function activate(sql: postgres.Sql, label: string, replacing?: string, withSwitch?: (tx: postgres.Sql) => Promise<void>): Promise<void> {
+  const [version] = await sql<Array<{ id: string; status: string }>>`SELECT id, status FROM football_grid_judge_versions WHERE label = ${label}`;
+  if (!version) throw new Error(`No judge version ${label}`);
+  if (version.status !== 'ready') throw new Error(`Judge version ${label} is ${version.status}; only a ready version can be activated`);
+  const inUse = async (db: postgres.Sql, lock: boolean) => (await (lock
+    ? db<Array<{ id: string; label: string }>>`SELECT id::text AS id, label FROM football_grid_judge_versions WHERE status = 'active' FOR UPDATE`
+    : db<Array<{ id: string; label: string }>>`SELECT id::text AS id, label FROM football_grid_judge_versions WHERE status = 'active'`))[0];
+  const changed = (current: { label: string } | undefined) => new Error(`The answers in use changed to ${current?.label ?? 'none'} while ${label} was built on ${replacing}`);
+  // Said before the long count, and again under the lock.
+  const first = await inUse(sql, false);
+  if (replacing !== undefined && first?.label !== replacing) throw changed(first);
+  // Boards players can be dealt, by pack: now, and under this version. A version that empties a pack is refused.
+  const packs = await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
-    const [version] = await tx<Array<{ id: string; status: string }>>`SELECT id, status FROM football_grid_judge_versions WHERE label = ${label} FOR UPDATE`;
-    if (!version) throw new Error(`No judge version ${label}`);
-    if (version.status !== 'ready') throw new Error(`Judge version ${label} is ${version.status}; only a ready version can be activated`);
-    if (replacing !== undefined) {
-      const [inUse] = await tx<Array<{ label: string }>>`SELECT label FROM football_grid_judge_versions WHERE status = 'active' FOR UPDATE`;
-      if (inUse?.label !== replacing) throw new Error(`The answers in use changed to ${inUse?.label ?? 'none'} while ${label} was built on ${replacing}`);
-    }
-    // Boards players can be dealt, by pack: now, and under this version. A version that empties a pack is refused.
     await tx`SET LOCAL statement_timeout = '60s'`;
-    const packs = await tx<Array<{ theme: string; now: number; next: number }>>`
+    return tx<Array<{ theme: string; now: number; next: number; active: string | null }>>`
       WITH active AS (SELECT id FROM football_grid_judge_versions WHERE status = 'active'),
       off AS (
         SELECT DISTINCT ON (release_id, board_id) release_id, board_id, action FROM football_grid_content_quarantines
          WHERE expires_at IS NULL OR expires_at > now() ORDER BY release_id, board_id, created_at DESC, id DESC
       )
-      SELECT b.theme,
+      SELECT b.theme, (SELECT id::text FROM active) AS active,
              (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM active) OR (a.status = 'certified' AND a.metrics->>'dealable' IS DISTINCT FROM 'false')))::int AS now,
              (count(*) FILTER (WHERE n.status = 'certified' AND n.metrics->>'dealable' IS DISTINCT FROM 'false'))::int AS next
         FROM football_grid_boards b
@@ -211,11 +219,23 @@ export async function activate(sql: postgres.Sql, label: string, replacing?: str
          -- A daily day's board is never dealt in a match (the live picker leaves it out the same way).
          AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)
        GROUP BY 1 ORDER BY 1`;
-    console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
-    const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);
-    if (emptied.length > 0) throw new Error(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
+  }) as unknown as Array<{ theme: string; now: number; next: number; active: string | null }>;
+  console.log(`Boards dealt, now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.now} -> ${pack.next}`).join(', ')}`);
+  const emptied = packs.filter((pack) => pack.now > 0 && pack.next === 0).map((pack) => pack.theme);
+  if (emptied.length > 0) throw new Error(`${label} would leave no board to deal in: ${emptied.join(', ')}`);
+  const counted = packs[0]?.active ?? null;
+  await sql.begin(async (transaction) => {
+    const tx = transaction as unknown as postgres.Sql;
+    await tx`SET LOCAL lock_timeout = '5s'`;
+    const [locked] = await tx<Array<{ status: string }>>`SELECT status FROM football_grid_judge_versions WHERE id = ${version.id} FOR UPDATE`;
+    if (locked?.status !== 'ready') throw new Error(`Judge version ${label} is ${locked?.status ?? 'gone'}; only a ready version can be activated`);
+    const current = await inUse(tx, true);
+    if (replacing !== undefined && current?.label !== replacing) throw changed(current);
+    // The boards were counted against the version in use then: another switch since means counting again.
+    if (packs.length > 0 && (current?.id ?? null) !== counted) throw new Error(`The answers in use changed while the boards of ${label} were counted; try again`);
     await tx`UPDATE football_grid_judge_versions SET status = 'ready' WHERE status = 'active'`;
     await tx`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version.id}`;
+    if (withSwitch) await withSwitch(tx);
   });
   console.log(`Activated ${label}. New matches and runs pin it as the rollout percentages allow (football_grid_judge_rollout).`);
 }
@@ -722,7 +742,8 @@ async function seal(sql: postgres.Sql, versionId: string, certification: Record<
  * fact or name on a footballer or criterion neither the base nor players.jsonl holds, or a retraction, is refused before
  * anything is written.
  */
-export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
+/** The new version's id; null when the files add nothing the base lacks (then nothing is built). */
+export async function extend(sql: postgres.Sql, args: Args): Promise<string | null> {
   const bytes = readFileSync(join(args.facts!, 'facts.jsonl'));
   const facts = parseJsonl<FactRecord>(bytes);
   const aliasPath = join(args.facts!, 'aliases.jsonl');
@@ -799,6 +820,10 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
     for (const locale of ['ka', 'ru', 'el'] as const) {
       if (name[locale] !== undefined && playerNameGaps({ [locale]: name[locale] }).includes(locale)) throw new Error(`${name.player_id}: the ${locale} name is not written in its language`);
     }
+  }
+  if (!(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
+    console.log(`Nothing new for ${args.extend}: every fact, name and footballer is in it already. No version built.`);
+    return null;
   }
 
   const [version] = await sql<Array<{ id: string }>>`
@@ -884,6 +909,32 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string> {
   await seal(sql, version.id, await certifyBoards(sql, version.id, releaseIds, args.reportDir, log));
   log(`Sealed ${args.label}: ready. Activate with --activate ${args.label}`);
   return version.id;
+}
+
+/** Whether an extension adds anything: a footballer, a fact, a spelling, or a name a footballer lacks in a language. */
+async function addsSomething(
+  sql: postgres.Sql, baseId: string,
+  extension: { joining: number; facts: Array<{ definitionId: string; playerId: string }>; aliases: AliasRecord[]; names: NameRecord[] },
+): Promise<boolean> {
+  if (extension.joining > 0) return true;
+  const touched = [...new Set([...extension.facts.map((fact) => fact.playerId), ...extension.aliases.map((alias) => alias.player_id), ...extension.names.map((name) => name.player_id)])];
+  if (touched.length === 0) return false;
+  const held = new Set((await sql<Array<{ key: string }>>`
+    SELECT definition_id::text || ':' || football_player_id::text AS key FROM football_grid_criterion_players
+     WHERE judge_version_id = ${baseId} AND football_player_id = ANY(${touched}::uuid[])`).map((row) => row.key));
+  if (extension.facts.some((fact) => !held.has(`${fact.definitionId}:${fact.playerId}`))) return true;
+  const spelled = new Set((await sql<Array<{ key: string }>>`
+    SELECT football_player_id::text || '|' || normalized_alias || '|' || locale AS key FROM football_grid_judge_aliases
+     WHERE judge_version_id = ${baseId} AND acceptance_policy = 'exact' AND football_player_id = ANY(${touched}::uuid[])`).map((row) => row.key));
+  if (extension.aliases.some((alias) => !spelled.has(`${alias.player_id}|${normalizedAliasOf(alias.alias)}|${alias.locale}`))) return true;
+  if (extension.names.length === 0) return false;
+  const current = new Map((await sql<Array<{ id: string; ka: string | null; ru: string | null; el: string | null }>>`
+    SELECT football_player_id::text AS id, name_ka AS ka, name_ru AS ru, name_el AS el FROM football_grid_judge_players
+     WHERE judge_version_id = ${baseId} AND football_player_id = ANY(${extension.names.map((name) => name.player_id)}::uuid[])`).map((row) => [row.id, row]));
+  return extension.names.some((name) => {
+    const gaps = playerNameGaps(current.get(name.player_id) ?? {});
+    return (['ka', 'ru', 'el'] as const).some((locale) => name[locale] !== undefined && gaps.includes(locale));
+  });
 }
 
 async function upsertDefinitions(sql: postgres.Sql, definitions: DefinitionSpec[]): Promise<Map<string, string>> {

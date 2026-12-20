@@ -365,18 +365,13 @@ describe('football grid "Prove it" challenge: the quiz', () => {
   it('asks two questions with the right answer among four options', () => {
     for (let seed = 1; seed <= 40; seed += 1) {
       const quiz = buildChallengeQuiz(subject, [criterion('club:lumen-fc'), criterion('club:quill-united')], seeded(seed))!;
-      expect(quiz.questions).toHaveLength(2);
+      expect(quiz.questions.map((q) => q.kind).sort()).toEqual(['nationality', 'position']);
       quiz.questions.forEach((question, index) => {
         expect(question.options).toHaveLength(4);
         expect(new Set(question.options).size).toBe(4);
         const right = question.options[quiz.correct[index]];
         if (question.kind === 'nationality') expect(right).toBe('Nigeria');
         if (question.kind === 'position') expect(right).toBe('MID');
-        if (question.kind === 'birth_decade') {
-          expect(right).toBe('1970');
-          expect(question.options.map(Number)).toEqual([...question.options.map(Number)].sort((a, b) => a - b));
-          expect(Math.max(...question.options.map(Number))).toBeLessThanOrEqual(2010);
-        }
       });
     }
   });
@@ -384,8 +379,14 @@ describe('football grid "Prove it" challenge: the quiz', () => {
   it('never asks what the cell\'s own clues give away', () => {
     const clues = [criterion('country:ng', 'country'), criterion('wildcard:position-mid', 'wildcard')];
     expect([...challengeKindsGivenAway(clues)].sort()).toEqual(['nationality', 'position']);
-    const quiz = buildChallengeQuiz(subject, clues, seeded())!;
-    expect(quiz.questions.map((q) => q.kind)).toEqual(['birth_decade']);
+    expect(buildChallengeQuiz(subject, clues, seeded())).toBeNull();
+    const quiz = buildChallengeQuiz(subject, clues.slice(0, 1), seeded())!;
+    expect(quiz.questions.map((q) => q.kind).sort()).toEqual(['birth_decade', 'position']);
+    const index = quiz.questions.findIndex((q) => q.kind === 'birth_decade');
+    const options = quiz.questions[index].options.map(Number);
+    expect(options[quiz.correct[index]]).toBe(1970);
+    expect(options).toEqual([...options].sort((a, b) => a - b));
+    expect(Math.max(...options)).toBeLessThanOrEqual(2010);
     expect(challengeKindsGivenAway([criterion('wildcard:born-1970s', 'wildcard')]).has('birth_decade')).toBe(true);
   });
 
@@ -396,10 +397,11 @@ describe('football grid "Prove it" challenge: the quiz', () => {
 
   it('asks a country in the pool\'s own spelling, never twice under another one', () => {
     for (let seed = 1; seed <= 60; seed += 1) {
-      const quiz = buildChallengeQuiz({ nationality: 'USA', positionGroup: null, dateOfBirth: null }, [], seeded(seed))!;
-      expect(quiz.questions[0].options).not.toContain('USA');
-      expect(quiz.questions[0].options.filter((option) => option === 'United States')).toHaveLength(1);
-      expect(quiz.questions[0].options[quiz.correct[0]]).toBe('United States');
+      const quiz = buildChallengeQuiz({ nationality: 'USA', positionGroup: 'MID', dateOfBirth: null }, [], seeded(seed))!;
+      const index = quiz.questions.findIndex((q) => q.kind === 'nationality');
+      expect(quiz.questions[index].options).not.toContain('USA');
+      expect(quiz.questions[index].options.filter((option) => option === 'United States')).toHaveLength(1);
+      expect(quiz.questions[index].options[quiz.correct[index]]).toBe('United States');
     }
   });
 

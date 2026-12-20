@@ -100,8 +100,7 @@ export function challengeKindsGivenAway(criteria: ReadonlyArray<Pick<FootballGri
 }
 
 /**
- * Up to two questions about the footballer, skipping any the cell's clues already answer. Null when nothing can be
- * asked (no usable facts): that answer cannot be challenged.
+ * Require two facts the clues do not reveal. Prefer nationality and position over a birth decade.
  */
 export function buildChallengeQuiz(
   subject: ChallengeSubject,
@@ -114,8 +113,8 @@ export function buildChallengeQuiz(
     given.has('position') ? null : positionQuestion(subject),
     given.has('birth_decade') ? null : birthDecadeQuestion(subject, random),
   ].filter((entry): entry is NonNullable<typeof entry> => entry !== null && entry.correct >= 0);
-  if (built.length === 0) return null;
-  const chosen = shuffled(built, random).slice(0, CHALLENGE_QUESTION_COUNT);
+  if (built.length < CHALLENGE_QUESTION_COUNT) return null;
+  const chosen = shuffled(built.slice(0, CHALLENGE_QUESTION_COUNT), random);
   return { questions: chosen.map((entry) => entry.question), correct: chosen.map((entry) => entry.correct) };
 }
 

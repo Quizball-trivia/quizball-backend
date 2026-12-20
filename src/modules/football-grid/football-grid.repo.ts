@@ -1,4 +1,5 @@
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../core/logger.js';
@@ -101,6 +102,7 @@ interface GridParticipantRow {
 }
 
 interface GridClaimRow {
+  subject?: ChallengeSubject;
   cell_index: number;
   football_player_id: string;
   display_name: string;
@@ -421,7 +423,8 @@ async function loadStateRecordWithExecutor(
              'display_name', fp.name,
              'image_url', fp.image_url,
              'claimant_user_id', c.claimant_user_id,
-             'turn_number', c.turn_number
+             'turn_number', c.turn_number${challengeOn ? `,
+             'subject', jsonb_build_object('nationality', fp.nationality, 'positionGroup', fp.position_group, 'dateOfBirth', fp.date_of_birth::text)` : ''}
            ) ORDER BY c.created_at, c.cell_index)
              FROM football_grid_claims c
              JOIN football_players fp ON fp.id = c.football_player_id
@@ -462,6 +465,9 @@ async function loadStateRecordWithExecutor(
       displayName: claim.display_name,
       imageUrl: claim.image_url,
       claimantUserId: claim.claimant_user_id,
+      ...(challengeOn && claim.turn_number === match.turn_number - 1 && claim.subject
+        && !buildChallengeQuiz(claim.subject, cellCriteria(board, claim.cell_index), () => 0)
+        ? { challengeable: false } : {}),
       turnNumber: claim.turn_number,
     })),
     phaseDeadlineAt: match.phase_deadline_at,
@@ -472,7 +478,8 @@ async function loadStateRecordWithExecutor(
     reconnectDeadlineAt: match.reconnect_deadline_at,
     completionReason: match.completion_reason,
     drawOffer: match.draw_offer ?? null,
-    ...(challengeOn ? { challenge: match.challenge ?? null } : {}),
+    // Switched off, the trial still lets an open winning window run out, so the win it holds stands.
+    ...(challengeOn ? { challenge: match.challenge ?? null } : match.challenge?.status === 'window' ? { challenge: match.challenge } : {}),
     settings: parseFootballGridSettings(match.settings),
   };
   return { state, databaseNowMs };
@@ -2427,7 +2434,7 @@ export const footballGridRepo = {
       pendingCommandId?: string;
     },
   ): Promise<void> {
-    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED;
+    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED || previous.challenge !== undefined;
     const updated = await tx.unsafe<Array<{ match_id: string; last_event_sequence: string | number }>>(
       `UPDATE football_grid_matches
           SET status = $2, phase = $3, opener_user_id = $4,
@@ -2654,6 +2661,12 @@ export const footballGridRepo = {
     // atomic snapshot. The previous implementation opened a transaction only
     // for these two statements, adding BEGIN/SET LOCAL/COMMIT pool occupancy to
     // every gameplay command before the real state-transition transaction.
+    // The "Prove it" trial's column is read only while it is switched on, like everywhere else.
+    const challengeAdmission = config.FOOTBALL_GRID_CHALLENGE_ENABLED
+      ? `WHEN $5 <> 'forfeit' AND (SELECT challenge ->> 'status' FROM locked_match) IN ('window', 'quiz')
+             THEN 'CHALLENGE_PENDING'
+           `
+      : '';
     const rows = await sql.unsafe<GridCommandAdmissionResultRow[]>(
       `WITH locked_match AS MATERIALIZED (
          SELECT gm.*, clock_timestamp() AS database_now
@@ -2679,7 +2692,7 @@ export const footballGridRepo = {
              OR (SELECT phase FROM locked_match) <> 'turn'
            ) THEN 'INVALID_STATE'
            WHEN $5 <> 'forfeit' AND (SELECT current_player_user_id FROM locked_match) <> $2 THEN 'NOT_YOUR_TURN'
-           WHEN $5 <> 'forfeit' AND (
+${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
              (SELECT turn_deadline_at FROM locked_match) IS NULL
              OR (SELECT database_now FROM locked_match) > (SELECT turn_deadline_at FROM locked_match)
            ) THEN 'LATE_COMMAND'

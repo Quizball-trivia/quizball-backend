@@ -127,8 +127,12 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     // It could name a different number of footballers of the square: on a board, which one it takes, or whether one
     // of them was played already, may have changed.
     if (was.cellCount !== reading.cellCount) return false;
+    // A Russian name of three words or more is also read without its middle name, and only the winning reading's count
+    // is known: unless it is one of his spellings whole, a night that changed anyone may have changed it.
+    const ownSpelling = (data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput);
+    if (aroundIds.length > 0 && !ownSpelling && /\p{Script=Cyrillic}/u.test(result.normalizedInput) && result.normalizedInput.split(' ').length >= 3) return false;
     // His name was replaced: only a spelling he still has, whole as typed, is sure to read the same on any board.
-    if (renamed.has(credited) && !(data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput)) return false;
+    if (renamed.has(credited) && !ownSpelling) return false;
     const plain = resolve(true);
     const typo = !(plain.outcome === 'correct' && plain.playerId === credited);
     return nearChanged(text, credited, !typo) ? false : reading;

@@ -12,18 +12,10 @@ export async function saveNativeObservation(
 ) {
   const [saved] = await tx.unsafe<{ stamp: string }[]>(
     `UPDATE native_store_intents
-       SET checked_at=greatest(clock_timestamp(), checked_at + interval '1 microsecond'),
-           paid_until=$4, renewing=$5, billing_hold=$6
+       SET checked_at=greatest(clock_timestamp(), checked_at + interval '1 microsecond')
      WHERE id=$1 AND reference=$2 AND checked_at IS NOT DISTINCT FROM $3::text::timestamptz
      RETURNING (extract(epoch FROM checked_at)*1000000)::bigint::text AS stamp`,
-    [
-      receipt.intent,
-      receipt.reference,
-      previous,
-      receipt.until ?? null,
-      receipt.renewing ?? null,
-      !!receipt.billingHold,
-    ],
+    [receipt.intent, receipt.reference, previous],
   );
   return saved?.stamp;
 }

@@ -629,7 +629,8 @@ export const completeDailyChallengeResponseSchema = z.object({
   xpAwarded: z.number().int().nonnegative(),
   wallet: z.object({
     coins: z.number().int().nonnegative(),
-    tickets: z.number().int().nonnegative(),
+    tickets: z.number().int().nonnegative()
+      .describe('Deprecated: always 5. Kept only for clients cached before tickets were removed.'),
   }).optional(),
 });
 

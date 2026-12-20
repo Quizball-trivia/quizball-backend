@@ -58,7 +58,6 @@ export default defineConfig({
       'tests/regression/auction-lifecycle-scenarios.test.ts',
       'tests/regression/auction-disconnect-scenarios.test.ts',
       'tests/regression/auction-ranked-parity-scenarios.test.ts',
-      'tests/regression/ticket-refill-cron.test.ts',
     ],
     setupFiles: ['tests/setup.ts'],
     // Stream progress: the `verbose` reporter prints each scenario name as it

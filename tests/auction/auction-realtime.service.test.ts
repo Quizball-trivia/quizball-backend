@@ -5,7 +5,7 @@ import '../setup.js';
 // Keep it independent of the local API's Auction 2 rollout.
 vi.mock('../../src/core/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/core/config.js')>();
-  return { ...actual, config: { ...actual.config, AUCTION_V2_ENABLED: false, SEASON3_TICKETS_OFF: true } };
+  return { ...actual, config: { ...actual.config, AUCTION_V2_ENABLED: false } };
 });
 
 const auctionContentServiceMock = vi.hoisted(() => ({

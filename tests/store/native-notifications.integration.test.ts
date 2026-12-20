@@ -20,13 +20,10 @@ const { nativeCatalog, verifyNativePurchase } = await import('../../src/modules/
 const { reconcileNative } = await import('../../src/modules/store/native-notifications.js');
 const { accountId, playReference, bundle } = await import('../../src/modules/store/native-receipts.js');
 const { nativeQuote, deliverNativeIntent } = await import('../../src/modules/store/real-money.service.js');
-const { rankedAdmission } = await import('../../src/modules/store/ranked-entry.js');
-const { membership, lockPremiumCheckout } = await import('../../src/modules/store/premium.js');
 
 const flags = {
   NATIVE_IAP_ENABLED: true,
   SEASON3_PLAY_ENABLED: true,
-  SEASON3_TICKETS_OFF: false,
   SEASON3_ITEMS_ENABLED: true,
   REAL_MONEY_ENABLED: false,
   GOOGLE_PLAY_SERVICE_EMAIL: 'play@example.invalid',
@@ -67,7 +64,7 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
     );
     Object.assign(config, flags);
     vi.stubGlobal('fetch', fakeFetch);
-    await sql`INSERT INTO users(id,nickname,tickets,coins) VALUES (${owner},'MobileTest',0,0)`;
+    await sql`INSERT INTO users(id,nickname,coins) VALUES (${owner},'MobileTest',0)`;
   });
   afterEach(async () => {
     fakeFetch.mockReset();
@@ -83,126 +80,31 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
     await sql`DELETE FROM users WHERE id=${owner}`;
     await sql.end();
   });
-  const premium = async (event: ReturnType<typeof notice>) =>
+  // A Premium subscription intent left from the removed sandbox: no product, bound to a subscription SKU.
+  const leftoverSubscription = async (event: ReturnType<typeof notice>, reference: string | null = event.reference) =>
     (
       await sql`INSERT INTO native_store_intents
     (user_id,sandbox,platform,sku,slug,reference) VALUES
-    (${owner},true,${event.platform},'monthly','premium_month',${event.reference}) RETURNING id`
+    (${owner},true,${event.platform},'monthly','premium_month',${reference}) RETURNING id`
     )[0].id;
-  it('reserves a pending plan across Stripe and native checkouts, allowing retry and expiry', async () => {
-    const plan = { platform: 'ios', sku: 'monthly' };
-    const reserve = (item?: typeof plan) => sql.begin((tx) => lockPremiumCheckout(tx, owner, item));
-    const id = await sql.begin(async (tx) => {
-      expect(await lockPremiumCheckout(tx, owner, plan)).toBeUndefined();
-      const [row] = await tx.unsafe(
-        `INSERT INTO native_store_intents
-        (user_id,sandbox,platform,sku,slug) VALUES ($1,true,'ios','monthly','premium_month') RETURNING id`,
-        [owner],
-      );
-      return row.id;
-    });
-    await expect(reserve()).rejects.toThrow('Existing subscription');
-    await expect(reserve({ ...plan, platform: 'android' })).rejects.toThrow('Existing subscription');
-    expect(await reserve(plan)).toBe(id);
-    await sql`UPDATE native_store_intents SET created_at=now()-interval '16 minutes' WHERE id=${id}`;
-    expect(await reserve()).toBeUndefined();
-    await sql`INSERT INTO premium_test_subscriptions(user_id,plan) VALUES (${owner},'month')`;
-    try {
-      await expect(reserve(plan)).rejects.toThrow('Existing subscription');
-    } finally {
-      await sql`DELETE FROM premium_test_subscriptions WHERE user_id=${owner}`;
-    }
+  it('ignores a leftover Premium subscription notice without contacting the store', async () => {
+    const event = notice('android', 'voided');
+    await leftoverSubscription(event);
+    await reconcileNative(event);
+    expect(fakeFetch).not.toHaveBeenCalled();
+    expect(await coins()).toBe(0);
   });
-
-  const googleSub = (intent: string, state = 'ACTIVE') => ({
-    subscriptionState: 'SUBSCRIPTION_STATE_' + state,
-    testPurchase: {},
-    externalAccountIdentifiers: {
-      obfuscatedExternalAccountId: accountId(owner),
-      obfuscatedExternalProfileId: intent,
-    },
-    lineItems: [
-      {
-        productId: 'monthly',
-        expiryTime: new Date(Date.now() + 86400000).toISOString(),
-        autoRenewingPlan: { autoRenewEnabled: state === 'ACTIVE' },
-      },
-    ],
+  it('refuses to verify a leftover Premium subscription intent', async () => {
+    const event = notice('android', 'voided');
+    const id = await leftoverSubscription(event, null);
+    await expect(verifyNativePurchase(owner, 'android', 'monthly', event.proof)).rejects.toMatchObject({ statusCode: 404 });
+    expect(fakeFetch).not.toHaveBeenCalled();
+    expect((await sql`SELECT reference FROM native_store_intents WHERE id=${id}`)[0].reference).toBeNull();
   });
   it('ignores an unbound proof without contacting the store or fulfilling anything', async () => {
     await reconcileNative(notice('android', 'voided'));
     expect(fakeFetch).not.toHaveBeenCalled();
     expect(await coins()).toBe(0);
-  });
-  it('rechecks Play ownership, allows retries and updates zero-ticket ranked admission', async () => {
-    const event = notice('android', 'subscription');
-    const intent = await premium(event);
-    play(googleSub(randomUUID()));
-    await expect(reconcileNative(event)).rejects.toThrow();
-    expect((await rankedAdmission(owner)).allowed).toBe(false);
-    play(googleSub(intent));
-    await reconcileNative(event);
-    expect(await membership(owner)).toMatchObject({ active: true, provider: 'android', cancelAtEnd: false });
-    expect(await rankedAdmission(owner)).toEqual({ allowed: true, priority: true });
-    await reconcileNative(event);
-    expect(fakeFetch).toHaveBeenCalledTimes(4);
-    play(googleSub(intent, 'CANCELED'));
-    await reconcileNative({ ...event, id: randomUUID() });
-    expect(await membership(owner)).toMatchObject({ active: true, cancelAtEnd: true });
-    play(googleSub(intent, 'EXPIRED'));
-    await reconcileNative({ ...event, id: randomUUID() });
-    expect((await rankedAdmission(owner)).allowed).toBe(false);
-  });
-  it('prevents an older Play response from reinstating access after a newer revocation', async () => {
-    const event = notice('android', 'subscription');
-    const intent = await premium(event);
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    fakeFetch
-      .mockResolvedValueOnce(Response.json({ access_token: 'fixture' }))
-      .mockReturnValueOnce(wait.then(() => Response.json(googleSub(intent))));
-    const slow = reconcileNative(event);
-    await vi.waitFor(() => expect(fakeFetch).toHaveBeenCalledTimes(2));
-    play(googleSub(intent, 'ON_HOLD'));
-    await reconcileNative({ ...event, id: randomUUID() });
-    play(googleSub(intent, 'ON_HOLD'));
-    release();
-    await slow;
-    expect((await rankedAdmission(owner)).allowed).toBe(false);
-  });
-  it('blocks competing checkout during account hold and honors paid terms with sales disabled', async () => {
-    const event = notice('android', 'subscription');
-    const id = await premium(event);
-    play(googleSub(id, 'ON_HOLD'));
-    await reconcileNative(event);
-    expect((await rankedAdmission(owner)).allowed).toBe(false);
-    await expect(sql.begin((tx) => lockPremiumCheckout(tx, owner))).rejects.toThrow('Existing subscription');
-    Object.assign(config, { NATIVE_IAP_ENABLED: false });
-    try {
-      play(googleSub(id));
-      await reconcileNative({ ...event, id: randomUUID() });
-      expect(await membership(owner)).toMatchObject({ active: true, provider: 'android' });
-      expect(await rankedAdmission(owner)).toEqual({ allowed: true, priority: true });
-    } finally {
-      Object.assign(config, flags);
-    }
-  });
-  it('refuses late binding after a Stripe checkout opened', async () => {
-    const event = notice('android', 'subscription');
-    const id = await premium(event);
-    await sql`UPDATE native_store_intents SET reference=NULL, created_at=now()-interval '16 minutes' WHERE id=${id}`;
-    await sql`INSERT INTO premium_test_subscriptions(user_id,plan) VALUES (${owner},'month')`;
-    try {
-      play(googleSub(id));
-      await expect(verifyNativePurchase(owner, 'android', 'monthly', event.proof)).rejects.toThrow(
-        'Existing subscription',
-      );
-      expect((await sql`SELECT reference FROM native_store_intents WHERE id=${id}`)[0].reference).toBeNull();
-    } finally {
-      await sql`DELETE FROM premium_test_subscriptions WHERE user_id=${owner}`;
-    }
   });
   it.each(['CANCELLED', 'PURCHASED'])(
     'checks a removed SKU again after binding before granting (%s)',
@@ -221,7 +123,6 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
         sku: 'removed',
         slug: 's3_coins_8500',
         enabled: false,
-        subscription: false,
       });
       const coin = (purchaseState: string) => ({
         obfuscatedExternalAccountId: accountId(owner),
@@ -245,70 +146,6 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
       }
     },
   );
-  it('rechecks a stale hold returned during recovery', async () => {
-    const event = notice('android', 'subscription');
-    const id = await premium(event);
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    play(googleSub(id, 'ON_HOLD'));
-    fakeFetch
-      .mockResolvedValueOnce(Response.json({ access_token: 'fixture' }))
-      .mockReturnValueOnce(wait.then(() => Response.json(googleSub(id, 'ON_HOLD'))));
-    const slow = verifyNativePurchase(owner, 'android', 'monthly', event.proof);
-    await vi.waitFor(() => expect(fakeFetch).toHaveBeenCalledTimes(4));
-    play(googleSub(id));
-    await reconcileNative(event);
-    play(googleSub(id));
-    release();
-    expect(await slow).toMatchObject({ premium: { active: true } });
-    expect((await rankedAdmission(owner)).allowed).toBe(true);
-  });
-  it('follows the latest Apple term through grace and revocation', async () => {
-    const event = notice('ios', 'DID_RENEW');
-    const intent = await premium(event);
-    const original = {
-      originalTransactionId: event.reference,
-      transactionId: event.proof,
-      appAccountToken: intent,
-      bundleId: bundle,
-      productId: 'monthly',
-      quantity: 1,
-      environment: 'Sandbox',
-      inAppOwnershipType: 'PURCHASED',
-      expiresDate: Date.now() - 1000,
-    };
-    for (const status of [4, 5]) {
-      fakeFetch
-        .mockResolvedValueOnce(Response.json({ signedTransactionInfo: jwt(original) }))
-        .mockResolvedValueOnce(
-          Response.json({
-            data: [
-              {
-                lastTransactions: [
-                  {
-                    status,
-                    originalTransactionId: event.reference,
-                    signedTransactionInfo: jwt({
-                      ...original,
-                      revocationDate: status === 5 ? Date.now() : undefined,
-                    }),
-                    signedRenewalInfo: jwt({
-                      originalTransactionId: event.reference,
-                      autoRenewStatus: 1,
-                      gracePeriodExpiresDate: Date.now() + 86400000,
-                    }),
-                  },
-                ],
-              },
-            ],
-          }),
-        );
-      await reconcileNative({ ...event, id: randomUUID() });
-      expect((await rankedAdmission(owner)).allowed).toBe(status === 4);
-    }
-  });
   it.each(['ios', 'android'] as const)(
     'reverses a verified %s grant once and only restores on confirmed reversal',
     async (platform) => {

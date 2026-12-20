@@ -622,7 +622,8 @@ export const storeService = {
         // Season 3 cash products (its coin packs and chests) are listed only while the cash switch is on. Nothing else
         // is touched by the cash switch. Never advertise a coin-priced ticket pack.
         if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && (nativeCatalogue ? !nativeCatalogue.has(row.slug) : !isRealMoneyEnabled()))) return [];
-        if (row.type === 'ticket_pack' && (isTicketsOff() || row.currency.toLowerCase() === 'coins')) return [];
+        // Tickets are no longer sold (owner 12-20): no ticket pack is ever listed, whatever the tickets switch says.
+        if (row.type === 'ticket_pack') return [];
         // Auction packs are sold from the Auction room and the Auction packs endpoints, never from this list.
         if (isAuctionPackRow(row)) return [];
         if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
@@ -671,45 +672,12 @@ export const storeService = {
     if (product.type === 'coin_pack' && isSeason3ItemsEnabled()) {
       throw new NotFoundError('Store product not found');
     }
-    if (product.type === 'ticket_pack' && isTicketsOff()) throw ticketPackUnavailable(product);
+    // Tickets are no longer sold (owner 12-20); a paid pack already in flight is still fulfilled by the webhook.
+    if (product.type === 'ticket_pack') throw ticketPackUnavailable(product);
     // With Season 3 on, the cash switch also covers the legacy Stripe path; with it off, that path is unchanged.
     if (isSeason3ItemsEnabled()) assertRealMoneyEnabled();
-    if (product.type !== 'coin_pack' && product.type !== 'ticket_pack') {
-      throw new BadRequestError('Only coin packs and ticket packs are purchasable via Stripe checkout');
-    }
-
-    if (product.type === 'ticket_pack') {
-      if (product.currency.toLowerCase() === 'coins') throw ticketPackUnavailable(product);
-      const parsed = ticketPackMetadataSchema.safeParse(product.metadata);
-      if (!parsed.success) {
-        throw new AppError(
-          'Invalid ticket pack metadata',
-          500,
-          ErrorCode.INTERNAL_ERROR,
-          { productId: product.id, slug: product.slug }
-        );
-      }
-
-      const wallet = await storeRepo.getWallet(userId);
-      if (!wallet) {
-        throw new NotFoundError('User not found');
-      }
-      const hydratedWallet = resolveHydratedTicketState(wallet);
-      const availableSpace = Math.max(0, MAX_TICKETS - hydratedWallet.tickets);
-      if (availableSpace === 0 || parsed.data.tickets > availableSpace) {
-        throw new AppError(
-          'Tickets are already full',
-          400,
-          ErrorCode.TICKETS_FULL,
-          {
-            userId,
-            requestedAmount: parsed.data.tickets,
-            availableSpace,
-            maxTickets: MAX_TICKETS,
-            productSlug,
-          }
-        );
-      }
+    if (product.type !== 'coin_pack') {
+      throw new BadRequestError('Only coin packs are purchasable via Stripe checkout');
     }
     let purchase: StorePurchaseRow | null = null;
 

@@ -66,9 +66,9 @@ export const judgementStore: JudgementStore = {
 };
 
 /**
- * One statement, so it is decided under the row's lock. A searched verdict takes the place of a doubt nobody in HQ
- * decided: of the model's doubt (not searched) always, of a searched doubt when it settles the answer (from another
- * server, say). Anything else keeps the first verdict. Every player is counted once, whichever write they made.
+ * One statement, so it is decided under the row's lock. A doubt nobody in HQ decided gives way: the model's doubt (not
+ * searched) to a searched verdict or to a reading of a listed answer, a searched doubt to a search that settles it
+ * (from another server, say). Anything else keeps the first verdict. Every player is counted once, whichever write they made.
  */
 async function insert(db: Sql, questionId: string, key: string, row: NewJudgement): Promise<StoredJudgement> {
   const counted = row.counted ? 0 : 1;
@@ -76,15 +76,15 @@ async function insert(db: Sql, questionId: string, key: string, row: NewJudgemen
     INSERT INTO sky_shot_judgements AS j (question_id, key, typed, fits, name, tier, answer_id, refused, unsure, searched, source_url, model)
     VALUES (${questionId}, ${key}, ${row.typed}, ${row.fits}, ${row.name}, ${row.tier}, ${row.answerId}, ${row.refused}, ${row.unsure}, ${row.searched}, ${row.source}, ${row.model})
     ON CONFLICT (question_id, key) DO UPDATE SET
-      fits = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.fits ELSE j.fits END,
-      name = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.name ELSE j.name END,
-      tier = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.tier ELSE j.tier END,
-      answer_id = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.answer_id ELSE j.answer_id END,
-      refused = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.refused ELSE j.refused END,
-      unsure = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.unsure ELSE j.unsure END,
-      source_url = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.source_url ELSE j.source_url END,
-      model = CASE WHEN (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) THEN EXCLUDED.model ELSE j.model END,
-      searched = j.searched OR (j.unsure AND j.review = 'pending' AND EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)),
+      fits = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.fits ELSE j.fits END,
+      name = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.name ELSE j.name END,
+      tier = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.tier ELSE j.tier END,
+      answer_id = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.answer_id ELSE j.answer_id END,
+      refused = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.refused ELSE j.refused END,
+      unsure = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.unsure ELSE j.unsure END,
+      source_url = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.source_url ELSE j.source_url END,
+      model = CASE WHEN (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))) THEN EXCLUDED.model ELSE j.model END,
+      searched = j.searched OR (j.unsure AND j.review = 'pending' AND ((EXCLUDED.searched AND (NOT j.searched OR NOT EXCLUDED.unsure)) OR (NOT j.searched AND EXCLUDED.fits AND EXCLUDED.answer_id IS NOT NULL))),
       asked = j.asked + ${counted}
     RETURNING fits, name, tier, answer_id, unsure, searched, review`;
   return stored(saved);

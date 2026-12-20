@@ -45,6 +45,16 @@ export const slotOf = (review: Origin['reviews'][number]): string =>
   review.slot ?? (/fable|\(facts\)/i.test(review.by) ? 'facts' : /neon|\(players/i.test(review.by) ? 'players' : review.by);
 
 /** A question built by agents may be played only when the newest review in both places is "approved", of this version. */
+/**
+ * Both reviewers approved it at some point (HQ may have fixed a spelling or dropped an answer since). A question the
+ * builder made that nobody reviewed never goes into a day.
+ */
+export function everApproved(origin: Origin): boolean {
+  const ordered = [...origin.reviews].sort((a, b) => a.at.localeCompare(b.at));
+  const latest = new Map(ordered.map((review) => [slotOf(review), review]));
+  return latest.size >= 2 && [...latest.values()].every((review) => review.verdict === 'approved');
+}
+
 export function approvedAsItStands(origin: Origin, content: Reviewed): boolean {
   const ordered = [...origin.reviews].sort((a, b) => a.at.localeCompare(b.at));
   const latest = new Map(ordered.map((review) => [slotOf(review), review]));

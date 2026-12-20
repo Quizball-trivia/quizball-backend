@@ -13,7 +13,7 @@ import { approvedAsItStands, editDetail, logChange, originOf, reviewsOf, type Ac
 import { buildMatcher } from './sky-shot.match.js';
 import { isPeople, KICKS_PER_DAY, TIERS, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 import { RANKED_START } from './sky-shot.days.js';
-import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, type LibraryQuestion } from './sky-shot.seed.js';
+import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, reviewedEnough, type LibraryQuestion } from './sky-shot.seed.js';
 import { skyShotContent } from './sky-shot.service.js';
 
 /**
@@ -225,8 +225,8 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
         const [row] = await tx<Array<{ prompts: { prompts: SkyShotPrompt[] } }>>`SELECT prompts FROM sky_shot_days WHERE day = ${day} FOR UPDATE`;
         if (!row) throw new NotFoundError('Day not found');
         if (row.prompts.prompts[kick]?.id !== replaces) throw new ConflictError('Someone changed this day; reload it');
-        const [question] = await tx<Array<{ id: string; content: unknown; status: Status }>>`SELECT id, content, status FROM sky_shot_questions WHERE id = ${questionId}`;
-        const prompt = question?.status === 'ready' && isPlayable(question) ? promptOf(question) : null;
+        const [question] = await tx<Array<{ id: string; content: unknown; status: Status; source: string; origin: unknown }>>`SELECT id, content, status, source, origin FROM sky_shot_questions WHERE id = ${questionId}`;
+        const prompt = question?.status === 'ready' && isPlayable(question) && reviewedEnough(question) ? promptOf(question) : null;
         if (!prompt) throw new ValidationError('That question is not ready to be played');
         const [used] = await tx<Array<{ day: string }>>`SELECT day::text AS day FROM sky_shot_days WHERE prompts->'prompts' @> ${tx.json([{ id: questionId }] as never)} LIMIT 1`;
         if (used) throw new ValidationError(`That question is already in the day of ${used.day}`);

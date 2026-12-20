@@ -14,8 +14,10 @@ export interface MatchAnswer { name: Record<string, string | undefined>; alt?: r
 export const answerKey = (text: string): string => normalizeAnswer(text).replace(/ /g, '');
 
 export interface Matcher {
-  /** The index of the stored answer typed, or null. */
+  /** The index of the stored answer typed, or null (a typo of one counts). */
   find(typed: string): number | null;
+  /** The same without typos: a whole spelling or a surname as stored. A typo may be another thing the rule excludes. */
+  exact(typed: string): number | null;
   /**
    * The index of the stored answer a model or a search named, or null: only a whole stored spelling counts, never a surname
    * or a typo, so a name the model gives for something else is never read as a listed answer.
@@ -110,6 +112,10 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
   return {
     identify(name: string): number | null {
       return whole.get(answerKey(name)) ?? null;
+    },
+    exact(typed: string): number | null {
+      const key = answerKey(typed);
+      return key ? exact.get(key) ?? null : null;
     },
     find(typed: string): number | null {
       const key = answerKey(typed);

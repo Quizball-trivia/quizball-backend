@@ -4,6 +4,7 @@ import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { CONTENT_START, RANKED_START, skyShotCalendar } from './sky-shot.days.js';
 import { problemsOf, type QuestionContent } from './sky-shot.library.js';
+import { everApproved, originOf } from './sky-shot.origin.js';
 import { KICKS_PER_DAY, skyShotPackSchema, skyShotPromptSchema, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 
 /**
@@ -29,6 +30,9 @@ export function promptOf(question: LibraryQuestion): SkyShotPrompt | null {
 export function isPlayable(question: LibraryQuestion): boolean {
   return promptOf(question) !== null && problemsOf(question.id, question.content as QuestionContent).length === 0;
 }
+
+/** A question the builder made goes into a day only once both reviewers approved it. */
+export const reviewedEnough = (row: { source: string; origin: unknown }): boolean => row.source !== 'agent' || everApproved(originOf(row.origin));
 
 /** Pure: the next days' questions, seven each, in library order; a remainder under seven waits for more questions. */
 export function planDays(ready: readonly SkyShotPrompt[], count: number): SkyShotPrompt[][] {
@@ -75,9 +79,9 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       SELECT day::text AS day, ARRAY(SELECT p->>'id' FROM jsonb_array_elements(prompts->'prompts') AS p) AS ids FROM sky_shot_days ORDER BY day`;
     const used = new Set(stored.flatMap((row) => row.ids));
     // The owner's own questions first, then in the order they entered the library.
-    const rows = await tx<LibraryQuestion[]>`
-      SELECT id, content FROM sky_shot_questions WHERE status = 'ready' ORDER BY (source = 'owner') DESC, seq`;
-    const ready = rows.filter((row) => !used.has(row.id) && isPlayable(row)).map(promptOf).filter((prompt): prompt is SkyShotPrompt => prompt !== null);
+    const rows = await tx<Array<LibraryQuestion & { source: string; origin: unknown }>>`
+      SELECT id, content, source, origin FROM sky_shot_questions WHERE status = 'ready' ORDER BY (source = 'owner') DESC, seq`;
+    const ready = rows.filter((row) => !used.has(row.id) && isPlayable(row) && reviewedEnough(row)).map(promptOf).filter((prompt): prompt is SkyShotPrompt => prompt !== null);
     const outcome: BuildOutcome = { ready: ready.length, from: null, through: null, built: 0, stored: stored.length };
     const first = nextBuildDay(stored.at(-1)?.day ?? null, releaseDay(opts.now), opts.from);
     for (const [i, prompts] of planDays(ready, opts.count).entries()) {

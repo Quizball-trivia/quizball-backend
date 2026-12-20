@@ -134,7 +134,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
         // One answer at a time: while a verdict is awaited nothing else may settle the kick or lengthen the wait.
         if (rules.pending(s, now)) throw rejected('answer_pending');
         // Also without a model: a verdict stored earlier (a spelling accepted once, one HQ set) still answers.
-        if (s.open && now >= s.lock && matcher.find(text) === null) {
+        if (s.open && now >= s.lock && matcher.exact(text) === null) {
           // Never longer than the clock can give back. Out of checks, or of waiting time: only a stored verdict answers.
           const room = rules.GIVE_BACK_MS - (s.gb ?? 0);
           const waitMs = (s.ja ?? 0) < JUDGED_PER_KICK ? Math.max(0, Math.min(deps.judgeWaitMs(), room)) : 0;

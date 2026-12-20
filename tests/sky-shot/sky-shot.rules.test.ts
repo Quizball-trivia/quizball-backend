@@ -96,6 +96,15 @@ describe('sky shot rules', () => {
     expect(() => rules.next(s, 2_000)).toThrow(/kick_open/);
   });
 
+  it('takes a typo only when the judge was not asked or could not settle it; its "no" refuses the typo', () => {
+    expect(matcher.exact('Dunmar Athletik')).toBeNull();
+    expect(matcher.exact('Dunmar Athletic')).toBe(4);
+    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000).result).toBe('ok');
+    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000, null).result).toBe('ok');
+    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletik', 3_000, { fits: false }).result).toBe('wrong');
+    expect(rules.answer(open(), prompts[0], matcher, 'Dunmar Athletic', 3_000, { fits: false }).result).toBe('ok');
+  });
+
   it('scores an answer by its rarity tier', () => {
     const obvious = rules.answer(open(), prompts[0], matcher, 'Northfield', 3_000);
     expect(obvious.result).toBe('ok');
@@ -233,7 +242,7 @@ describe('sky shot judge', () => {
           const k = `${q}|${key}`;
           const had = rows.get(k);
           // As the store's upsert: a searched verdict replaces an undecided doubt (a searched one only when it settles it).
-          if (!had || (had.unsure && had.pending !== false && row.searched && (!had.searched || !row.unsure))) rows.set(k, row);
+          if (!had || (had.unsure && had.pending !== false && ((row.searched && (!had.searched || !row.unsure)) || (!had.searched && row.fits && row.answerId !== null)))) rows.set(k, row);
           count(k, had && row.counted ? 0 : 1);
           return rows.get(k)!;
         },
@@ -362,6 +371,16 @@ describe('sky shot judge', () => {
     await Promise.all([1, 2, 3].map(() => judge(prompt(0, true), matcher, 'brenmoor', WAIT, deps)));
     await new Promise((r) => setTimeout(r, 0));
     expect(asked.get('clubs-0|brenmoor')).toBe(3);
+  });
+
+  it('a doubt stored by one pool gives way to another pool reading the typed text as a listed answer', async () => {
+    const doubt = { typed: 'varenn citi', fits: false, name: 'Varenn', tier: null, answerId: null, unsure: true, searched: false, refused: false, source: null, model: 'test' };
+    const { rows, deps } = fixture();
+    const stored = await deps.store.put('clubs-0', 'varenncity', doubt);
+    expect(stored).toMatchObject({ unsure: true });
+    const again = await deps.store.put('clubs-0', 'varenncity', { ...doubt, fits: true, name: 'Varen City', tier: 1, answerId: 'varen', unsure: false });
+    expect(again).toMatchObject({ fits: true, answerId: 'varen' });
+    expect(rows.get('clubs-0|varenncity')).toMatchObject({ fits: true, unsure: false });
   });
 
   it('a search slower than the wait gives this player no verdict and the next one the answer', async () => {

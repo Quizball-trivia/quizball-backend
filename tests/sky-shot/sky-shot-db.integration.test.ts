@@ -65,6 +65,15 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(question.missingLanguages).toEqual([]);
   });
 
+  it('never deals a builder question nobody reviewed, even one Ready since before the review rule', async () => {
+    for (let n = 0; n < 7; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    expect(await hq().buildDays(5)).toMatchObject({ built: 1 });
+    for (let n = 9; n < 16; n += 1) await db.sql`INSERT INTO sky_shot_questions (id, status, source, content) VALUES (${`league-${n}`}, 'ready', 'agent', ${db.sql.json(content(n))})`;
+    expect(await hq().buildDays(5)).toMatchObject({ built: 0 });
+    await db.sql`UPDATE sky_shot_days SET day = '2026-12-25'`;
+    await expect(hq().swap('2026-12-25', 0, 'league-9', 'league-0')).rejects.toThrow(/not ready/);
+  });
+
   it('plays nothing that lacks a language: it cannot be approved, built into a day or swapped into one', async () => {
     for (let n = 0; n < 7; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
     expect(await hq().buildDays(5)).toMatchObject({ built: 1 });
@@ -156,6 +165,9 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(await judgementStore.put('league-0', 'tarnwick', verdict({ typed: 'tarnwick', name: 'Tarnwick', searched: true, source: 'https://example.test/t' }))).toMatchObject({ fits: true, unsure: false });
     const [row] = await db.sql<Array<{ asked: number }>>`SELECT asked FROM sky_shot_judgements WHERE key = 'tarnwick'`;
     expect(row.asked).toBe(3);
+    // The model's doubt gives way to another reading that names a listed answer (no search needed for that).
+    await judgementStore.put('league-0', 'nrthfield', verdict({ typed: 'nrthfield', fits: false, name: 'Nrthfield', tier: null, unsure: true }));
+    expect(await judgementStore.put('league-0', 'nrthfield', verdict({ typed: 'nrthfield', name: 'Northfield', answerId: 'northfield' }))).toMatchObject({ fits: true, unsure: false });
   });
 
   it('on a closed list HQ adds an answer to the list instead of accepting it beside the list', async () => {

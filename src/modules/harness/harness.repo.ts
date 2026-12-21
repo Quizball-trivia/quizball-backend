@@ -42,14 +42,20 @@ export const harnessRepo = {
   async accounts() {
     // secret_ref is only the name of an environment variable on the worker, never the secret.
     return sql<
-      Array<{ id: string; provider: string; label: string; secret_ref: string; status: string; reserved_for_people: boolean; soft_pct: number; state: string; blocked_until: Date | null; windows: unknown; last_error: string | null; max_parallel: number; running: string; runs_today: string }>
+      Array<{ id: string; provider: string; label: string; secret_ref: string; status: string; reserved_for_people: boolean; soft_pct: number; state: string; blocked_until: Date | null; windows: unknown; last_error: string | null; max_parallel: number; email: string | null; running: string; runs_today: string }>
     >`
-      SELECT a.id, a.provider, a.label, a.secret_ref, a.status, a.reserved_for_people, a.soft_pct, a.state, a.blocked_until, a.windows, a.last_error, a.max_parallel,
+      SELECT a.id, a.provider, a.label, a.secret_ref, a.status, a.reserved_for_people, a.soft_pct, a.state, a.blocked_until, a.windows, a.last_error, a.max_parallel, a.email,
              -- A run older than 15 minutes is a leftover, not a live one (the same rule the seat limit uses).
              (SELECT count(*) FROM harness.runs r WHERE r.account_id = a.id AND r.status = 'running' AND r.started_at > now() - interval '15 minutes') AS running,
              (SELECT count(*) FROM harness.runs r WHERE r.account_id = a.id
                 AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi') AS runs_today
         FROM harness.accounts a ORDER BY a.reserved_for_people, a.id`;
+  },
+
+  async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {
+    const [row] = await sql<Array<{ id: string; email: string | null }>>`
+      UPDATE harness.accounts SET email = ${email} WHERE id = ${id} RETURNING id, email`;
+    return row ?? null;
   },
 
   /** What the queue is doing right now: jobs ready to run, jobs waiting for a later time, and today's claims against the daily limit. */

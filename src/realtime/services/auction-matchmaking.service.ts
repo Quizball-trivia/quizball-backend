@@ -1,6 +1,6 @@
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
-import { trackAuctionMatchFound } from '../../core/analytics/game-events.js';
+import { emitAuctionMatchFound, botPlayerSummaries } from './auction-prematch.js';
 import { ErrorCode } from '../../core/errors.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -15,15 +15,12 @@ import {
   type AuctionContentLocale,
 } from '../../modules/auction/index.js';
 import { AuctionContentUnavailableError, AuctionStartingPriceUnavailableError } from '../../modules/auction/auction.errors.js';
-import type { AuctionPlayer, FormationName } from '../../modules/auction/auction.types.js';
+import type { FormationName } from '../../modules/auction/auction.types.js';
 import { FORMATION_BY_NAME } from '../../modules/auction/auction.constants.js';
 import {
   parseStoredAvatarCustomization,
   type AvatarCustomization,
 } from '../../modules/users/avatar-customization.js';
-import {
-  type AuctionMatchHumanPlayer,
-} from './auction-realtime.service.js';
 import {
   AUCTION_QUEUE_MAX_SEATS,
   activeAuctionMatchIdForUser,
@@ -38,7 +35,6 @@ import {
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import type {
-  AuctionMatchFoundPayload,
   AuctionSearchCancelledPayload,
   AuctionSearchStartedPayload,
   AuctionSearchStatusPayload,
@@ -84,14 +80,6 @@ function randomFallbackDelayMs(): number {
     1_000
   );
 }
-// Server-authoritative ranked-style pre-match sequence once all 3 seats fill.
-// The full connected lineup stays visible first, followed by the showdown and
-// then a three-second countdown shared by every browser (was 5s: the extra
-// two "get ready" ticks were dead time). Keep in sync with auction-prematch.ts.
-const AUCTION_PREMATCH_LINEUP_MS = 2_500;
-// 3s minimum so the showdown always reads, even when every client acks fast.
-const AUCTION_PREMATCH_SHOWDOWN_MS = 3_000;
-const AUCTION_PREMATCH_COUNTDOWN_MS = 3_000;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
 
 interface QueuedAuctionSearch {
@@ -726,13 +714,15 @@ async function startClaimedGroup(
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
       beforeStartEvents: (prepared) => {
-        return emitMatchFound(
+        return emitAuctionMatchFound(
           io,
           prepared.matchId,
           humans,
           botPlayerSummaries(prepared.seats),
           locale,
           prepared.formation,
+          'queue',
+          prepared.roomIntro,
         );
       },
     });
@@ -1287,71 +1277,6 @@ function claimKey(claimToken: string): string {
 
 function sharedPairingUserKey(userId: string): string {
   return `${SHARED_PAIRING_USER_KEY_PREFIX}${userId}`;
-}
-
-function emitMatchFound(
-  io: QuizballServer,
-  matchId: string,
-  humans: readonly AuctionMatchHumanPlayer[],
-  botPlayers: AuctionMatchFoundPayload['botPlayers'],
-  locale: AuctionContentLocale,
-  formation: FormationName
-): { countdownEndsAtMs: number } {
-  const serverNowMs = Date.now();
-  // Bots pop into the lineup at staggered, randomized moments — sometimes
-  // together, usually seconds apart — instead of materializing as a block.
-  // The lineup stage stretches to cover the last arrival.
-  const togetherRoll = Math.random();
-  let previousDelayMs = 0;
-  const staggeredBots = botPlayers.map((bot, index) => {
-    const joinDelayMs = index === 0
-      ? Math.round(Math.random() * 1_500)
-      : togetherRoll < 0.25
-        ? previousDelayMs
-        : previousDelayMs + Math.round(1_000 + Math.random() * 4_000);
-    previousDelayMs = joinDelayMs;
-    return { ...bot, joinDelayMs };
-  });
-  const maxJoinDelayMs = staggeredBots.reduce((max, bot) => Math.max(max, bot.joinDelayMs), 0);
-  const lineupEndsAtMs = serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
-  const showdownEndsAtMs = lineupEndsAtMs + AUCTION_PREMATCH_SHOWDOWN_MS;
-  const payload: AuctionMatchFoundPayload = {
-    matchId,
-    humanUserIds: humans.map((human) => human.userId),
-    botCount: staggeredBots.length,
-    botPlayers: staggeredBots,
-    locale,
-    formation,
-    serverNow: new Date(serverNowMs).toISOString(),
-    lineupEndsAt: new Date(lineupEndsAtMs).toISOString(),
-    showdownEndsAt: new Date(showdownEndsAtMs).toISOString(),
-    // Single server-chosen instant so all clients finish the countdown in sync.
-    countdownEndsAt: new Date(showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS).toISOString(),
-  };
-  const foundAt = new Date(serverNowMs);
-  for (const human of humans) {
-    io.to(`user:${human.userId}`).emit('auction:match_found', payload);
-    trackAuctionMatchFound({
-      origin: 'queue',
-      userId: human.userId,
-      matchId,
-      humanCount: humans.length,
-      botCount: staggeredBots.length,
-      locale,
-      formation,
-      occurredAt: foundAt,
-    });
-  }
-  return { countdownEndsAtMs: showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS };
-}
-
-function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundPayload['botPlayers'] {
-  return seats
-    .filter((seat) => seat.isBot)
-    .map((seat) => ({
-      seatId: seat.seatId,
-      displayName: seat.displayName,
-    }));
 }
 
 /**

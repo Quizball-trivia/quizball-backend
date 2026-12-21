@@ -76,12 +76,15 @@ export interface CreateAuction2MatchInput {
     displayName: string;
     ballId?: string;
     avatarCustomization?: unknown | null;
+    country?: string | null;
+    favoriteClub?: string | null;
     tier?: string | null;
     rp?: number | null;
     isGuest?: boolean;
   }[];
   /** Profiles for the seats no human fills (see the legacy engine for the roster-bot contract). */
   bots?: readonly {
+    avatarCustomization?: unknown | null;
     ballId?: string;
     userId?: string | null;
     displayName: string;
@@ -132,6 +135,8 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       displayName: human.displayName,
       avatarCustomization: human.avatarCustomization ?? null,
       ballId: human.ballId,
+      country: human.country,
+      favoriteClub: human.favoriteClub,
       tier: human.tier ?? null,
       rp: human.rp ?? null,
       isBot: false,
@@ -143,6 +148,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
+      avatarCustomization: input.bots?.[index]?.avatarCustomization ?? null,
       ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,

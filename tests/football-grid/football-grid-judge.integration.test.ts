@@ -273,6 +273,40 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(answers.n).toBe(81);
   });
 
+  it('requires exact, current all-year evidence for either a whole list or one career', async context => {
+    if (!ready(context)) return;
+    const { certify } = await import('../../scripts/football-grid-coverage.js');
+    const { coveredMiss } = await import('../../src/modules/football-grid/football-grid-coverage.js');
+    const club = criterionId(0, 'r', 1);
+    const country = criterionId(0, 'c', 0);
+    const [binding] = await db`SELECT definition_id FROM football_grid_criterion_bindings
+      WHERE judge_version_id=${factVersion} AND criterion_id=${club}`;
+    const member = playerOf(3, 0);
+    const other = playerOf(0, 1);
+    const check = (id: string) => coveredMiss(db, factVersion, id, club, country);
+    const evidence = { version: factVersion, scope: 'list', subject: binding.definition_id, family: 'club',
+      members: PLAYER_IDS.slice(9, 18), coverage: 'all-years', source: 'fixture', reviewer: 'test',
+      expiresAt: new Date(Date.now() + 3600000).toISOString() };
+    try {
+      await expect(certify(db, { ...evidence, members: evidence.members.slice(1) }, true)).rejects.toThrow('mismatch');
+      await certify(db, evidence);
+      expect(await check(other)).toBeNull();
+      await certify(db, evidence, true);
+      expect(await check(member)).toBeNull();
+      expect(await check(other)).toBe('list');
+      expect(await coveredMiss(db, compatVersion, other, club, country)).toBeNull();
+      await db`DELETE FROM football_grid_coverage WHERE judge_version_id=${factVersion}`;
+      await certify(db, { ...evidence, scope: 'career', subject: member, members: [binding.definition_id] }, true);
+      expect(await coveredMiss(db, factVersion, member, country, criterionId(0, 'r', 2))).toBe('career');
+      expect(await check(other)).toBeNull();
+      await db`UPDATE football_grid_coverage SET reviewed_at=now()-interval '2 days',
+        expires_at=now()-interval '1 day' WHERE judge_version_id=${factVersion}`;
+      expect(await coveredMiss(db, factVersion, member, country, criterionId(0, 'r', 2))).toBeNull();
+    } finally {
+      await db`DELETE FROM football_grid_coverage WHERE judge_version_id=${factVersion}`;
+    }
+  });
+
   it('propagates a fact added once to the old, themed and new boards, without touching their releases', async (context) => {
     if (!ready(context)) return;
     for (const boardId of BOARD_IDS) {

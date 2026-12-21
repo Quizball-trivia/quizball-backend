@@ -1,4 +1,4 @@
-import { dressAuctionBots } from './auction-card-balls.js';
+import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -490,10 +490,8 @@ export async function startAuction2MatchForHumans(
 
   let saved: Auction2MatchState;
   try {
-    const [humans, dressedBots] = await Promise.all([
-      resolveHumanAvatars(input.humanPlayers),
-      dressAuctionBots(bots, Boolean(options.anonymousBots)),
-    ]);
+    const humans = await resolveHumanAvatars(input.humanPlayers);
+    const dressedBots = dressAuctionManagers(bots);
     const initial = createAuction2Match({
       matchId,
       humans,
@@ -526,9 +524,9 @@ export async function startAuction2MatchForHumans(
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.
   await Promise.all(input.humanPlayers.map((player) => armDisconnectIfAbsent(io, saved.matchId, player.userId)));
 
-  const prematch = options.beforeStartEvents?.({ matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
+  const prematch = options.beforeStartEvents?.({ roomIntro: true, matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
   if (prematch && Number.isFinite(prematch.countdownEndsAtMs) && !FAST) {
-    // The clients are now showing lineup → showdown → countdown: the first lot waits for it to end.
+    // The clients are introducing the managers: the first lot waits for it to end.
     saved = await auction2StateStore.mutate(saved.matchId, (current) => saveAuction2(
       { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
       (next) => next

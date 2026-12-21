@@ -547,7 +547,7 @@ export const onlineQueueService = {
   },
 
   /** The asker's own result of a rated match (pending until settled). */
-  async handleResultGet(socket: QuizballSocket, data: { source: 'room'; matchId: string }): Promise<void> {
+  async handleResultGet(socket: QuizballSocket, data: { source: 'room' | 'grid'; matchId: string }): Promise<void> {
     socket.emit('rank:result', await rankService.resultFor(socket.data.user.id, data.source, data.matchId));
   },
 

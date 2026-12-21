@@ -15,6 +15,7 @@ const getCachedUserMock = vi.fn();
 const setCachedUserMock = vi.fn();
 const updateCachedUserMock = vi.fn();
 const invalidateByUserIdMock = vi.fn();
+const invalidateUserMock = vi.fn();
 const getProfileMock = vi.fn();
 const getUserRankMock = vi.fn();
 const getUserStatsSummaryMock = vi.fn();
@@ -87,6 +88,7 @@ vi.mock('../../src/modules/users/user-cache.js', () => ({
   setCachedUser: (...args: unknown[]) => setCachedUserMock(...args),
   updateCachedUser: (...args: unknown[]) => updateCachedUserMock(...args),
   invalidateByUserId: (...args: unknown[]) => invalidateByUserIdMock(...args),
+  invalidateUser: (...args: unknown[]) => invalidateUserMock(...args),
 }));
 
 const disconnectUserSocketsMock = vi.fn();
@@ -739,17 +741,28 @@ describe('usersService.getOrCreateGuest country recovery', () => {
     getCachedUserMock.mockReset();
   });
 
-  it('fills a cached guest once and refreshes the cached user', async () => {
+  it.each([true, false])('does not cache an old nickname when country is filled (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
-    getCachedUserMock.mockResolvedValueOnce(guest);
+    getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
+    if (!cached) getByProviderSubjectMock.mockResolvedValueOnce({ user: guest });
     fillGuestCountryMock.mockResolvedValueOnce(true);
     const result = await usersService.getOrCreateGuest(identity, 'ge', { allowCreate: false });
     expect(fillGuestCountryMock).toHaveBeenCalledWith(guest.id, identity.subject, 'GE');
     expect(result).toEqual({ created: false, user: { ...guest, country: 'GE' } });
-    expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, result.user);
+    expect(invalidateUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, guest.id);
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
+
+    // A profile update committed while the country write was pending.
+    const updated = { ...guest, nickname: 'Updated', country: 'GE' };
+    getCachedUserMock.mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce({ user: updated });
+    expect((await usersService.getOrCreateGuest(identity, 'BR')).user).toEqual(updated);
+    expect(setCachedUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, updated);
+    expect(fillGuestCountryMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([true, false])('returns and caches the winning country after a concurrent fill (cache hit: %s)', async (cached) => {
+  it.each([true, false])('returns the winning country without caching a snapshot after a concurrent fill (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
     const winner = { ...guest, country: 'GE', nickname: 'Updated' };
     getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
@@ -759,8 +772,9 @@ describe('usersService.getOrCreateGuest country recovery', () => {
 
     expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: winner, created: false });
     expect(getByProviderSubjectMock).toHaveBeenLastCalledWith(identity.provider, identity.subject);
-    if (cached) expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, winner);
-    else expect(setCachedUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, winner);
+    expect(invalidateUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, guest.id);
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -785,11 +799,13 @@ describe('usersService.getOrCreateGuest country recovery', () => {
     expect(fillGuestCountryMock).not.toHaveBeenCalled();
   });
 
-  it('still admits a returning guest if country persistence fails', async () => {
+  it.each([true, false])('still admits a guest if country persistence fails (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
-    getCachedUserMock.mockResolvedValueOnce(guest);
+    getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
+    if (!cached) getByProviderSubjectMock.mockResolvedValueOnce({ user: guest });
     fillGuestCountryMock.mockRejectedValueOnce(new Error('unavailable'));
     expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: guest, created: false });
     expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
   });
 });

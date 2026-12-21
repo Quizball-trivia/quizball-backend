@@ -177,9 +177,10 @@ interface CertifiedCriterion {
   id: string;
   key: string;
   difficulty: 'easy' | 'normal' | 'hard';
-  family: string;
+  /** For the pointless-square check; a caller without them gets no square marked by them. */
+  family?: string;
   /** Footballers the version holds for it. */
-  members: number;
+  members?: number;
 }
 
 export interface CertificationInput {
@@ -259,16 +260,20 @@ export function certifyBoard(input: CertificationInput): { status: 'certified' |
   } as unknown as FootballGridBoardCandidate;
   const result = validateFootballGridBoard(candidate);
   const cellSizes = input.cells.map((cell) => cell.length);
-  const implied = impliedSquares(input.rows, input.columns, cellSizes);
+  const square = (criterion: CertifiedCriterion) => ({ key: criterion.key, family: criterion.family ?? '', members: criterion.members ?? 0 });
+  const shaped = input.rows.length === 3 && input.columns.length === 3 && cellSizes.length === 9;
+  if (!shaped) result.errors.unshift(`A board has three rows, three columns and nine cells (this one ${input.rows.length}, ${input.columns.length}, ${cellSizes.length})`);
+  const implied = shaped ? impliedSquares(input.rows.map(square), input.columns.map(square), cellSizes) : [];
+  const valid = shaped && result.valid;
   const choiceOk = input.cells.every((_cell, cellIndex) => choiceAvailable(input.cells, cellIndex, input.names));
   return {
-    status: result.valid ? 'certified' : 'rejected',
+    status: valid ? 'certified' : 'rejected',
     metrics: {
       errors: result.errors.slice(0, 12),
       cellSizes,
       choiceOk,
       implied,
-      dealable: result.valid && implied.length === 0,
+      dealable: valid && implied.length === 0,
     },
   };
 }

@@ -198,7 +198,7 @@ describe('Tic Tac Toe live check: one move', () => {
     it.each(['club-quill-united', 'league:serie-a'])('accepts a single bound %s appearance in ranked, even after an unreviewed refusal', async key => {
       const env = config.NODE_ENV;
       try {
-        config.NODE_ENV = 'staging';
+        config.NODE_ENV = 'prod';
         const m = input('ranked');
         m.state.board.columns[1] = criterion(key, 'Test', key.startsWith('club') ? 'club' : 'league');
         db.replies[0].reply = () => [{ outcome: 'refused', searched: true, source_url: page, review: 'pending' }];
@@ -257,10 +257,10 @@ describe('Tic Tac Toe live check: one move', () => {
         .toMatchObject({ input: 700, output: 40, searches: 1 });
     });
 
-    it('uses a reviewed staging fact before the ranked clock pauses even with broad rules off', async () => {
+    it.each(['staging', 'prod'] as const)('uses a reviewed %s fact before the ranked clock pauses even with broad rules off', async environment => {
       const env = config.NODE_ENV;
       try {
-        config.NODE_ENV = 'staging';
+        config.NODE_ENV = environment;
         config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
         db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{ excluded: true, proof: null }] });
         await expect(runFootballGridLiveCheck(move())).resolves.toBe(false);

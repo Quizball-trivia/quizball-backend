@@ -18,7 +18,7 @@ describe('the show default pack', () => {
   it('is one Sky Shot round of ten questions, in library order', () => {
     const pack = defaultShowPack('orshabatoba', '2026-12-28', library(14), new Set());
     expect(pack).not.toBeNull();
-    expect(showPackLayout(pack!)).toEqual([{ kind: 'sky_shot', count: DEFAULT_SHOW_QUESTIONS, title: { ka: 'Sky Shot', en: 'Sky Shot' } }]);
+    expect(showPackLayout(pack!)).toEqual([{ kind: 'sky_shot', count: DEFAULT_SHOW_QUESTIONS, title: { ka: 'Longshot', en: 'Longshot' } }]);
     expect(pack!.rounds[0]!.questions.map((q) => q.prompt.en)).toEqual(Array.from({ length: 10 }, (_, i) => `Name a player ${i + 1}`));
   });
 

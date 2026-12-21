@@ -312,7 +312,7 @@ export class SupabaseAuthClient implements AuthClient {
         span.setAttribute('http.response.status_code', response.status);
 
         if (!response.ok) {
-          this.handleError(response.status, data);
+          this.handleError(path, response.status, data);
         }
 
         return data;
@@ -343,7 +343,7 @@ export class SupabaseAuthClient implements AuthClient {
   /**
    * Handle Supabase error responses.
    */
-  private handleError(status: number, data: unknown): never {
+  private handleError(path: string, status: number, data: unknown): never {
     const errorData = data as {
       code?: string;
       error_code?: string;
@@ -358,6 +358,10 @@ export class SupabaseAuthClient implements AuthClient {
       errorData.error ||
       errorData.message ||
       'Unknown error';
+
+    if (path === '/auth/v1/verify' && status === 403 && errorData.error_code === 'otp_expired') {
+      throw new BadRequestError('This verification code is invalid or expired. Check the code or request a new one.');
+    }
 
     logger.warn({ status, error: errorData }, 'Supabase error response');
 

@@ -132,6 +132,35 @@ describe('SupabaseAuthClient error mapping', () => {
     );
   }
 
+  it.each(['login', 'link'])('returns 400 for an expired phone %s code', async (flow) => {
+    stubResponse(403, { code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' });
+    const client = new SupabaseAuthClient();
+    const request = flow === 'login'
+      ? client.verifyPhoneOtp('+995500000000', '000000')
+      : client.verifyPhoneChange('access', '+995500000000', '000000');
+
+    await expect(request).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'BAD_REQUEST',
+      message: 'This verification code is invalid or expired. Check the code or request a new one.',
+    });
+  });
+
+  it.each([
+    [403, 'unexpected_failure'],
+    [500, 'otp_expired'],
+  ] as const)('keeps upstream failures visible for %i %s', async (status, error_code) => {
+    stubResponse(status, { error_code });
+    await expect(new SupabaseAuthClient().verifyPhoneOtp('+995500000000', '000000'))
+      .rejects.toMatchObject({ statusCode: 502, details: { statusCode: status } });
+  });
+
+  it('keeps 403 handling unchanged outside OTP verification', async () => {
+    stubResponse(403, { error_code: 'otp_expired' });
+    await expect(new SupabaseAuthClient().resetPassword('token', 'password123'))
+      .rejects.toMatchObject({ statusCode: 502 });
+  });
+
   it('maps a Supabase 429 to our RateLimitError (429), not a 502', async () => {
     stubResponse(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
     const client = new SupabaseAuthClient();

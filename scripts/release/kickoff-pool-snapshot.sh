@@ -39,6 +39,8 @@ check() {
   grep 'WARNING' "$tmp/check.out" >&2 || true
   # The strict check deals from what the restore would leave live (the agreed held rows off); a fresh copy as it is.
   local agreed=no; [ "$capture" = no ] && agreed=${KICKOFF_LEAVE_HELD_OFF:-no}
+  # Production before Season 3 has no dealer verifier (docs/KICKOFF-CONTENT-RELEASE.md): the restore's checks only.
+  [ -f "$root/scripts/release/kickoff-pool-verify.ts" ] || { echo "(no dealer verifier on this backend: dealing not checked)" >&2; return 0; }
   if ! (cd "$root" && KICKOFF_LEAVE_HELD_OFF="$agreed" npx --no-install tsx scripts/release/kickoff-pool-verify.ts "$p" "$copy/pool.csv"); then
     [ "${KICKOFF_SNAPSHOT_SMALL:-no}" = yes ] && { echo "(KICKOFF_SNAPSHOT_SMALL=yes: kept anyway)" >&2; return 0; }
     echo "$p copy: that backend cannot deal every match from it" >&2; return 1

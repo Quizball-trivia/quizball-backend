@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
+import { isRoomGameEnabled } from '../room/room.config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { auctionContentRepo } from '../auction/auction-content.repo.js';
@@ -9,7 +10,7 @@ import { auction2ContentService } from '../auction/v2/auction2-content.service.j
 import { kickOffHq } from '../room/games/zone-match/zone-match.hq.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { checkReady } from './harness.content-care.js';
-import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK } from './harness.content-writer.js';
+import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK, writerRunsHere } from './harness.content-writer.js';
 
 // The ranked games' Runway: they draw from a pool, not a calendar, so their runway is how much is in the pool, where
 // it comes from, and its thinnest parts. Kick Off can ask the writer for more ("Write more"); what the writer makes
@@ -168,6 +169,7 @@ async function kickOffRow(): Promise<RankedRow> {
     unit: 'questions',
     live: playable,
     detail: [
+      ...(isRoomGameEnabled('zone_match') ? [] : ['Off for players: these counts are what the Season 3 Kick Off will deal from']),
       catalog.choosable ? `Draft: ready, ${offered} of ${active.length} categories can be drafted` : `Draft: not ready (${offered} of ${o.rules.draftMin} categories needed)`,
       catalog.ready ? `Random matches: ready, ${dealable.size} categories can be dealt` : 'Random matches: not ready, fewer than 12 categories can be dealt',
       `${(questions + stats).toLocaleString('en')} in all: ${questions.toLocaleString('en')} four-option, ${stats.toLocaleString('en')} number questions`],
@@ -177,7 +179,7 @@ async function kickOffRow(): Promise<RankedRow> {
     added7d: changes?.added ?? null,
     off7d: changes?.off ?? null,
     state: !catalog.ready ? 'empty' : !catalog.choosable || offered < active.length || thinnest.some((t) => t.have < t.need * 1.25) ? 'short' : 'healthy',
-    canWrite: config.NODE_ENV !== 'staging',
+    canWrite: writerRunsHere(),
     facts,
   };
 }
@@ -326,8 +328,8 @@ export const rankedRunway = {
   },
 
   async ask(body: z.infer<typeof writeRequestBodySchema>, by: string): Promise<WriteRequest> {
-    // The writer and the jobs that expire requests run on production only: a request here would wait forever.
-    if (config.NODE_ENV === 'staging') throw new ConflictError('The writer runs on the live site only. Ask in the live HQ.');
+    // The writer and the jobs that expire requests run only where writerRunsHere: a request elsewhere would wait forever.
+    if (!writerRunsHere()) throw new ConflictError('The writer is not running here: it runs on the live site once Kick Off is on there.');
     const names = await categoryNames();
     if (body.categoryId !== null && !names.has(body.categoryId)) throw new NotFoundError('No such Kick Off category');
     const askedAs = `${body.kind}|${body.categoryId ?? ''}|${body.wanted}`;

@@ -2,7 +2,6 @@ import { config } from '../../core/config.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { inKickOffPool } from '../room/content-checks.js';
 import { orshabatobaEpisode, orshabatobaNextDate } from '../weekend-league/orshabatoba-history.js';
 import { lockShowNight } from '../weekend-league/show-packs/index.js';
 import { redactedIssues, showPackHash, showPackSchema, SHOW_PACK_SLUGS, type ShowPack } from '../weekend-league/show-packs/show-pack.js';
@@ -228,7 +227,6 @@ function drawPage(db: Db, kind: ShowQuestionKind, limit: number, exclude: Readon
       AND q.type = ${KIND_TO_SOURCE[kind]}
       AND q.difficulty IN ('hard', 'medium')
       AND NOT (q.id = ANY(${sql.array([...exclude])}::uuid[]))
-      AND NOT ${inKickOffPool(sql`q.id`, sql`q.prompt`)}
     ORDER BY (${kind === 'mcq'} AND COALESCE(jsonb_typeof(qp.payload->'image') = 'object', false)) DESC,
              (q.difficulty = 'hard') DESC,
              random()

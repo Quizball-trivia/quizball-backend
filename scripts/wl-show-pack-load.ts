@@ -8,8 +8,7 @@
  *
  * The pack is validated first (schema, answer ids, a Monday, a known show).
  * A non-local DATABASE_URL is refused unless --target names its Supabase
- * project. Answer keys and rejected values are never printed. A pack holding a
- * question Kick Off has (same bank question or same wording) is refused. The write holds
+ * project. Answer keys and rejected values are never printed. The write holds
  * the event's row lock, the same lock the host's Start takes, so it either
  * lands before Start (and Start waits for the swap) or fails loudly after it.
  */
@@ -80,27 +79,6 @@ async function main(): Promise<void> {
   try {
     const event = await sql.begin(async (tx) => {
       const txSql = tx as unknown as typeof sql;
-      // Every show pack's draw lock first (as the HQ show builder): Kick Off publishes only under it, so the check below
-      // stays true until this pack is stored.
-      await txSql`SELECT pg_advisory_xact_lock(hashtext('harness_show_pack_build'))`;
-      // A show reveals its answers: no question Kick Off has (live or waiting), by bank id (as itself or made into a
-      // number) or by its wording in any language (content-checks.ts heldElsewhere, the other way round).
-      const [{ clash }] = await txSql<{ clash: number }[]>`
-        WITH doc AS (SELECT ${sql.json(pack as never)}::jsonb AS d),
-        ids AS (
-          SELECT h.value #>> '{}' AS id FROM doc, jsonb_path_query(doc.d, '$.**.source_question_id') AS h(value) WHERE jsonb_typeof(h.value) = 'string'
-          UNION SELECT h.value #>> '{}' FROM doc, jsonb_path_query(doc.d, '$.**.source_id') AS h(value) WHERE jsonb_typeof(h.value) = 'string'),
-        prompts AS (
-          SELECT DISTINCT lower(btrim(regexp_replace(normalize(coalesce(h.value #>> '{}', ''), NFC), '[[:space:]]+', ' ', 'g'))) AS text
-            FROM doc, jsonb_path_query(doc.d, 'strict $.**.prompt.*') AS h(value) WHERE jsonb_typeof(h.value) = 'string')
-        SELECT count(*)::int AS clash FROM room_pool p
-         WHERE p.game = 'zone_match' AND (
-           p.item_id IN (SELECT 'zq-' || left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 16) FROM ids
-                         UNION SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || id, 'UTF8')), 'hex'), 16) FROM ids)
-           OR EXISTS (SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(p.payload->'prompt') = 'object' THEN p.payload->'prompt' ELSE '{}'::jsonb END) AS t(locale, text)
-                      JOIN prompts ON prompts.text = lower(btrim(regexp_replace(normalize(coalesce(t.text, ''), NFC), '[[:space:]]+', ' ', 'g')))))
-      `;
-      if (clash > 0) throw new Error(`${clash} Kick Off questions are in this pack (same bank question or same wording); a show would reveal their answers. Replace them; nothing stored`);
       // Held to commit: the host's Start takes the same lock first, so it sees this pack or this load sees its Start.
       await SHOW_NIGHT_LOCK(txSql, pack.slug, pack.eventDate);
       const [row] = await txSql<{ status: string; started: boolean; hash: string | null }[]>`

@@ -15,6 +15,15 @@ questions are strict `numeric` items), so **never lift the pause on production b
 there**. Steps 1–3, 5 and 6 below apply as written. Step 4 (agents) and step 8 wait: nothing queues a check or a write while both switches are off. The dealing checks (the pool verifier and `zone-match-deal-check.ts`) come
 with the Season 3 backend and are run then.
 
+Production held **no** Kick Off rows before this release (`SELECT count(*) FROM room_pool WHERE game = 'zone_match'`
+was 0 on 2026-12-21): check that again just before step 5. While it is still 0 there is no old pool to keep, and the
+way back is to take the new rows out (the game being off, nobody plays them), then the migration rollbacks below:
+```
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "BEGIN; SET LOCAL lock_timeout = '5s'; DELETE FROM room_pool WHERE game = 'zone_match'; COMMIT;"
+```
+Run the migrations when the job queue is quiet: `20261221120000` and `20261221130000` hold `harness.jobs` while they
+also change `room_pool`/add tables, for at most their lock timeout; on a timeout run them again.
+
 ## Release order (staging first, then the same on prod)
 
 1. **Pause Kick Off.** Add `zone_match` to `ROOM_GAMES_DISABLED` on the backend service (Railway variable; keep what

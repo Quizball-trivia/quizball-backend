@@ -34,6 +34,7 @@ import {
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
 import { registerFriendsHandlers } from './handlers/friends.handler.js';
+import { recordLastSeen } from './friend-presence.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -248,7 +249,7 @@ async function trackUserOnline(userId: string): Promise<void> {
   }
 }
 
-async function trackUserOffline(io: QuizballServer, userId: string): Promise<void> {
+async function trackUserOffline(io: QuizballServer, userId: string, member: boolean): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
 
@@ -267,7 +268,7 @@ async function trackUserOffline(io: QuizballServer, userId: string): Promise<voi
     // Only remove if user has no other connected sockets
     const userSockets = await io.in(`user:${userId}`).fetchSockets();
     if (userSockets.length === 0) {
-      await redis.sRem(ONLINE_COUNT_KEY, userId);
+      await Promise.all([redis.sRem(ONLINE_COUNT_KEY, userId), member ? recordLastSeen(userId) : undefined]);
     }
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user offline in Redis');
@@ -933,7 +934,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
-      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id));
+      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));
       scheduleOnlineCountBroadcast(io);
     });
 

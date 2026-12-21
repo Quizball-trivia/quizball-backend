@@ -71,7 +71,7 @@ import type {
 } from '../socket.types.js';
 import type { AuctionPlayer } from '../../modules/auction/auction.types.js';
 import { releaseAuctionReservations } from './auction-bot-reservation.service.js';
-import { reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
+import { countRatedAuctionBots, reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
 import {
   AuctionPracticeStartAbandonedError,
   anonymizeAuctionBots,
@@ -81,7 +81,7 @@ import {
   type AuctionStartAiMatchOptions,
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
-import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank, withSeatAccounts } from '../../modules/auction/v2/auction2.rank.js';
+import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { persistFinishedAuction2Match } from './auction2-persistence.service.js';
 import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
@@ -478,14 +478,27 @@ export async function startAuction2MatchForHumans(
   const botCount = seatCount - input.humanPlayers.length;
 
   if (options.stillWanted && !options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
+  const rated = (input.origin ?? 'queue') === 'queue' && auctionRankedOn();
   const persistentBots = botCount === 0 ? [] : await reserveAuctionPersistentBots({
     matchId,
     count: botCount,
     humanUserIds: input.humanPlayers.map((player) => player.userId),
+    rated,
   });
-  const thrownIn = await generateAuctionBotProfiles(botCount - persistentBots.length);
-  const rated = (input.origin ?? 'queue') === 'queue' && auctionRankedOn();
-  const ephemeralBots = rated ? await withSeatAccounts(thrownIn) : thrownIn;
+  // A rated table seats roster players only: a one-off seat would never have a rank, a profile or a history.
+  // Short of them (the whole roster busy), the table is not played, like any table the rank layer cannot admit.
+  if (rated && persistentBots.length < botCount) {
+    if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
+    throw new AuctionRankedAdmissionError(matchId);
+  }
+  // A rated table's roster bots count their match for the day once the table is on (once).
+  let counted = false;
+  const countRatedBots = async () => {
+    if (!rated || counted) return;
+    counted = true;
+    await countRatedAuctionBots(matchId, persistentBots.flatMap((bot) => (bot.userId ? [bot.userId] : [])));
+  };
+  const ephemeralBots = await generateAuctionBotProfiles(botCount - persistentBots.length);
   const bots = options.anonymousBots
     ? anonymizeAuctionBots(matchId, [...persistentBots, ...ephemeralBots])
     : [...persistentBots, ...ephemeralBots];
@@ -494,7 +507,8 @@ export async function startAuction2MatchForHumans(
   try {
     const [humans, dressedBots] = await Promise.all([
       resolveHumanAvatars(input.humanPlayers).then((players) => (rated ? withAuctionRank(players) : players)),
-      dressAuctionBots(bots, Boolean(options.anonymousBots)),
+      // A rated table shows a computer player's rank as anybody's: none until its placement games are played.
+      dressAuctionBots(bots, Boolean(options.anonymousBots)).then((dressed) => (rated && !options.anonymousBots ? withAuctionRank(dressed) : dressed)),
     ]);
     const created = createAuction2Match({
       matchId,
@@ -534,11 +548,15 @@ export async function startAuction2MatchForHumans(
       ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), Boolean(options.claimKey))
       : await save();
   } catch (error) {
-    // Reservations held with no match state would strand those bots until the sweeper.
-    if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
+    // Saved after all (a failure after the write, e.g. its indexes): the table is on, its bots stay seated and count.
+    // Unknown (the lookup failed): they stay reserved for the sweeper to judge. Not saved: released at once.
+    const live = persistentBots.length > 0 ? await auction2StateStore.load(matchId).catch(() => undefined) : null;
+    if (live) await countRatedBots();
+    else if (live === null && persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
     throw error;
   }
 
+  await countRatedBots();
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
   }

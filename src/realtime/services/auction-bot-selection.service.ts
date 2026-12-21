@@ -6,7 +6,7 @@ import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.r
 import { generateRankedAiAvatarUrl } from '../ai-ranked.constants.js';
 import { tierFromRp } from '../../modules/ranked/season-rp-formula.js';
 import { auctionReservationKey, releaseAuctionReservations } from './auction-bot-reservation.service.js';
-import { auctionRankedOn, AUCTION_RANK_KEY } from '../../modules/auction/v2/auction2.rank.js';
+import { AUCTION_RANK_KEY } from '../../modules/auction/v2/auction2.rank.js';
 import { auctionSkillAtElo } from '../../modules/auction/v2/auction2.bot.js';
 import { loadBotTuning } from '../../modules/bots/tuning/tuning-config.service.js';
 import { drawWish, opponentCandidates, standingOf, type Opponent } from '../../modules/matchmaking/opponent-pick.js';
@@ -118,6 +118,8 @@ export async function reserveAuctionPersistentBots(params: {
   matchId: string;
   count: number;
   humanUserIds: readonly string[];
+  /** A rated Auction table: bots picked by Elo, counted for the day only once it starts (countRatedAuctionBots); none without an open season. */
+  rated?: boolean;
 }): Promise<AuctionBotSeatProfile[]> {
   const { matchId, count, humanUserIds } = params;
   if (count <= 0 || !reservationService.isEnabled()) return [];
@@ -125,8 +127,10 @@ export async function reserveAuctionPersistentBots(params: {
   const primaryHumanId = humanUserIds[0];
   if (!primaryHumanId) return [];
 
-  const season = auctionRankedOn() ? await rankRepo.openSeason().catch(() => null) : null;
-  if (season) return reserveRatedBots(matchId, count, humanUserIds, season.id);
+  if (params.rated) {
+    const season = await rankRepo.openSeason().catch(() => null);
+    return season ? reserveRatedBots(matchId, count, humanUserIds, season.id) : [];
+  }
 
   const seats: AuctionBotSeatProfile[] = [];
   try {
@@ -196,6 +200,13 @@ export async function reserveAuctionPersistentBots(params: {
   return seats;
 }
 
+/** A rated table's roster bots count a match for the day once the table has started (a table that never did costs none). */
+export async function countRatedAuctionBots(matchId: string, botUserIds: readonly string[]): Promise<void> {
+  for (const botUserId of botUserIds) {
+    await syntheticBotsRepo.bumpMatchesTodayForAuction(botUserId).catch((err) => logger.warn({ err, botUserId, matchId }, 'auction persistent-bot daily bump failed'));
+  }
+}
+
 /**
  * The rated queue's computer managers, seat by seat from the shared picker (each seat its own draw: near, stronger or,
  * once a table at most, one of the best; no two from one country). Around the average Elo of the people at the table.
@@ -216,7 +227,6 @@ async function reserveRatedBots(matchId: string, count: number, humans: readonly
       }
       if (!taken) break;
       seated.push(taken);
-      await syntheticBotsRepo.bumpMatchesTodayForAuction(taken.userId).catch((err) => logger.warn({ err, botUserId: taken.userId, matchId }, 'auction persistent-bot daily bump failed'));
     }
     const cards = await usersRepo.getByIds(seated.map((bot) => bot.userId));
     return seated.map((bot) => {

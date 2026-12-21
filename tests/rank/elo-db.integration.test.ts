@@ -23,6 +23,7 @@ const { pinStakes } = await import('../../src/modules/rank/rank.admission.js');
 const { rankService } = await import('../../src/modules/rank/rank.service.js');
 const { rankSettleService } = await import('../../src/modules/rank/rank.settle.js');
 const { rankRepo } = await import('../../src/modules/rank/rank.repo.js');
+const { placementLeftFor } = await import('../../src/modules/rewards/rewards.ranked.js');
 const { setRankLayerKnownForTests } = await import('../../src/modules/rank/rank.db.js');
 setRankLayerKnownForTests(true);
 
@@ -72,6 +73,10 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     const me = await user();
     await rated(me, 'auction', 1000);
     const computers = bots.slice(0, 3);
+    // Computer players who have played their placement games this season show their tier like anybody.
+    for (const [id, elo] of [[computers[0], 1000], [computers[1], 1200], [computers[2], 1300]] as const) {
+      await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played, games) VALUES ('bot', ${id}, 'auction', ${seasonId}, ${elo}, ${elo}, ${elo}, 3, 3)`;
+    }
     const t = table([me], computers) as Table;
     expect(await admitAuctionTable(t as never, roster([[computers[0], 1000], [computers[1], 1200], [computers[2], 1300]]))).toBe(true);
 
@@ -150,7 +155,9 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     const a = await rankService.stakesFor(me, 'auction', first.matchId);
     const b = await rankService.stakesFor(me, 'auction', second.matchId);
     expect(a.placement).toBeDefined();
-    expect(b.placement).toBeUndefined();
+    // Priced as the game after placement; its Elo still hidden until the third result is in.
+    expect(b.placement).toEqual({ played: 3, needed: 3 });
+    expect(b.elo).toBeUndefined();
     expect(b.stakes![0]).toBeLessThan(a.stakes![0]);
     // Finished but not settled yet still counts.
     const other = await user();
@@ -160,9 +167,52 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     await db.sql`INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at) SELECT source, match_id, game_key, seat_user_ids, ${db.sql.json({ kind: 'result', cause: 'score', sides: [other, ...bots.slice(26, 29)].map((id, i) => ({ userId: id, result: i === 0 ? 'win' : 'loss', forfeit: false, points: 9 - i, place: i + 1 })) } as never)}, now() FROM rated_admissions WHERE source = 'auction' AND match_id = ${done.matchId}`;
     const next = table([other], bots.slice(29, 32)) as Table;
     await admitAuctionTable(next as never, roster(bots.slice(29, 32).map((id) => [id, 1000])));
-    expect((await rankService.stakesFor(other, 'auction', next.matchId)).placement).toBeUndefined();
+    const priced = await rankService.stakesFor(other, 'auction', next.matchId);
+    expect(priced.placement).toEqual({ played: 3, needed: 3 });
+    expect(priced.stakes![0]).toBeLessThan(30);
     await rankSettleService.settle('auction', done.matchId);
     expect(await rankService.resultFor(other, 'auction', done.matchId)).toMatchObject({ state: 'settled', place: 1 });
+  });
+
+  it('placement receipts say how far placement is, whatever order the tables finish in', async () => {
+    const me = await user();
+    const first = table([me], bots.slice(40, 43)) as Table;
+    await admitAuctionTable(first as never, roster(bots.slice(40, 43).map((id) => [id, 1000])));
+    const second = table([me], bots.slice(43, 46)) as Table;
+    await admitAuctionTable(second as never, roster(bots.slice(43, 46).map((id) => [id, 1000])));
+    const finish = (t: Table, mine: number) => finishAuctionRank({
+      ...t, phase: 'finished',
+      rankings: t.seats.map((s, i) => ({ seatId: s.seatId, rank: s.userId === me ? mine : i + (i < mine ? 0 : 1), userId: s.userId, isBot: s.isBot, points: 9 - i, forfeited: false })),
+    } as never);
+    // Left the first table, which plays on; the second ends before it: two played, one left (the first is still on).
+    await finish(second, 1);
+    const hidden = (r: object) => { expect(r).not.toHaveProperty('rp'); expect(r).not.toHaveProperty('tier'); };
+    const afterSecond = await rankService.resultFor(me, 'auction', second.matchId);
+    expect(afterSecond).toMatchObject({ placement: { played: 2, needed: 3, waiting: 1 }, placed: false });
+    hidden(afterSecond);
+    // The next-goal line: one more to play (the first still counts as played).
+    expect(await placementLeftFor(me, 'rank:auction', second.matchId)).toBe(1);
+    // A third while the first still plays on: all three played, the rank waits for the first; its Elo stays hidden meanwhile.
+    const third = table([me], bots.slice(46, 49)) as Table;
+    await admitAuctionTable(third as never, roster(bots.slice(46, 49).map((id) => [id, 1000])));
+    await finish(third, 1);
+    const afterThird = await rankService.resultFor(me, 'auction', third.matchId);
+    expect(afterThird).toMatchObject({ placement: { played: 3, needed: 3, waiting: 1 }, placed: false });
+    hidden(afterThird);
+    // Nothing left to play, only a result to wait for: no "N more" goal.
+    expect(await placementLeftFor(me, 'rank:auction', third.matchId)).toBeNull();
+    const fourth = table([me], bots.slice(49, 52)) as Table;
+    await admitAuctionTable(fourth as never, roster(bots.slice(49, 52).map((id) => [id, 1000])));
+    const before = await rankService.stakesFor(me, 'auction', fourth.matchId);
+    expect(before.elo).toBeUndefined();
+    expect(before.placement).toBeDefined();
+    // The first ends: placed; reading the second again now says so too.
+    await finish(first, 2);
+    expect(await rankService.resultFor(me, 'auction', first.matchId)).toMatchObject({ placed: true });
+    const now = await eloOf(me, 'auction');
+    for (const t of [second, third]) {
+      expect(await rankService.resultFor(me, 'auction', t.matchId)).toMatchObject({ placed: true, rp: now, placement: { played: 3, needed: 3 } });
+    }
   });
 
   it('a result written but not settled yet counts as a meeting', async () => {
@@ -170,7 +220,7 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     const t = table([a, b], bots.slice(32, 34)) as Table;
     await admitAuctionTable(t as never, roster(bots.slice(32, 34).map((id) => [id, 1000])));
     const sides = [a, b, ...bots.slice(32, 34)].map((id, i) => ({ userId: id, result: i === 0 ? 'win' : 'loss', forfeit: false, points: 9 - i, place: i + 1 }));
-    await db.sql`INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at) SELECT source, match_id, game_key, seat_user_ids, ${db.sql.json({ kind: 'result', cause: 'score', sides } as never)}, now() FROM rated_admissions WHERE source = 'auction' AND match_id = ${t.matchId}`;
+    await db.sql`INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at) SELECT source, match_id, game_key, seat_user_ids, ${db.sql.json({ kind: 'result', cause: 'score', sides } as never)}, now() - interval '1 second' FROM rated_admissions WHERE source = 'auction' AND match_id = ${t.matchId}`;
     const metNow = () => db.sql.begin((tx) => rankRepo.meetings(tx as never, [a, b], new Date()));
     expect((await metNow())(a, b)).toBe(1);
     await rankSettleService.settle('auction', t.matchId);
@@ -243,6 +293,8 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
   it('friends\' tables and practice are not rated; a guest plays a rated table with a provisional rank', async () => {
     const [me, guest] = [await user(), await user(true)];
     expect(await admitAuctionTable(table([me], bots.slice(0, 3), { origin: 'friendly' }), new Map())).toBe(false);
+    // A computer seat with no roster Elo behind it: the table is not rated at all (never a one-off rated seat).
+    expect(await admitAuctionTable(table([me], bots.slice(0, 3)) as never, roster(bots.slice(0, 2).map((id) => [id, 1000])))).toBe(false);
     const t = table([], bots.slice(0, 3)) as Table;
     t.seats.unshift({ seatId: 'g', userId: guest, isBot: false, isGuest: true } as never);
     expect(await admitAuctionTable(t as never, roster(bots.slice(0, 3).map((id) => [id, 1000])))).toBe(true);
@@ -313,14 +365,20 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     expect(repeats / met.length).toBeLessThan(0.1);
   });
 
-  it('the roster: a strength is worth the same Elo in SQL and in code, and its first match gives it a past that fits', async () => {
+  it('the roster: a strength is worth the same Elo in SQL and in code; a season starts it like a person, Elo hidden until placed', async () => {
     const all = await opponentCandidates(undefined, { gameKey: 'auction', seasonId, humans: [await user()], wish: { lo: 0, hi: 9999 }, limit: 50 });
     for (const bot of all) expect(Math.abs(bot.strength - botStrengthElo(bot.baseSkill))).toBeLessThanOrEqual(61);
     const me = await user();
     await db.sql.begin((tx) => pinStakes(tx as never, 'auction', seasonId, [{ userId: me, kind: 'user' }, { userId: all[0].userId, kind: 'bot', mmr: all[0].elo }]));
-    const [row] = await db.sql<Array<{ rp: number; games: number; wins: number; losses: number; placement_played: number }>>`SELECT rp, games, wins, losses, placement_played FROM game_ratings WHERE subject_id = ${all[0].userId}`;
-    expect(row).toMatchObject({ rp: all[0].elo, placement_played: 3 });
-    expect(row.wins + row.losses).toBe(row.games);
-    expect(row.games).toBeGreaterThanOrEqual(3);
+    const [row] = await db.sql<Array<{ rp: number; games: number; placement_played: number }>>`SELECT rp, games, placement_played FROM game_ratings WHERE subject_id = ${all[0].userId}`;
+    expect(row).toMatchObject({ rp: all[0].elo, games: 0, placement_played: 0 });
+    // No tier for it yet, like a person in placement; three real results and it shows.
+    const bot = all[0].userId;
+    const t = table([me], [bot, ...bots.slice(60, 62)]) as Table;
+    await admitAuctionTable(t as never, roster([[bot, all[0].elo], [bots[60], 1000], [bots[61], 1000]]));
+    expect((await rankService.stakesFor(me, 'auction', t.matchId)).rivals.find((r) => r.userId === bot)).toEqual({ userId: bot });
+    expect((await rankService.badges('auction', [bot]))?.get(bot)).toEqual({});
+    await db.sql`UPDATE game_ratings SET placement_played = 3 WHERE subject_id = ${bot}`;
+    expect((await rankService.badges('auction', [bot]))?.get(bot)).toMatchObject({ rp: all[0].elo });
   });
 });

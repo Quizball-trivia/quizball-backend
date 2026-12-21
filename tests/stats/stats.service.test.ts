@@ -214,6 +214,43 @@ describe('statsService.getRecentMatchesForUser', () => {
     ]);
   });
 
+  it('labels Tic Tac Toe queue games ranked or placement, not friendly', async () => {
+    const base = {
+      mode: 'friendly', status: 'completed', winner_user_id: null, ended_at: '2026-12-20T10:00:00.000Z',
+      started_at: '2026-12-20T09:55:00.000Z', player_score: 0, opponent_score: 0, player_goals: 0, player_penalty_goals: 0,
+      opponent_goals: 0, opponent_penalty_goals: 0, winner_decision_method: null, ranked_delta_rp: null, ranked_is_placement: null,
+      opponent_id: null, opponent_username: 'Rival', opponent_avatar_url: null, opponent_is_ai: false,
+    };
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      { ...base, match_id: 'a', grid_ranked: true, grid_placement: false },
+      { ...base, match_id: 'b', grid_ranked: true, grid_placement: true },
+      { ...base, match_id: 'c', grid_ranked: false, grid_placement: false },
+    ]);
+
+    const matches = await statsService.getRecentMatchesForUser('00000000-0000-0000-0000-000000000061', 10);
+
+    expect(matches.map((m) => [m.competition, m.rpDelta])).toEqual([['ranked', null], ['placement', null], ['friendly', null]]);
+  });
+
+  it('reads Auction history like form: 1st wins, a shared 1st with no winner draws, below it loses', async () => {
+    const base = {
+      mode: 'auction', status: 'completed', ended_at: '2026-12-20T10:00:00.000Z', started_at: '2026-12-20T09:55:00.000Z',
+      player_score: 0, opponent_score: 0, player_goals: 0, player_penalty_goals: 0, opponent_goals: 0, opponent_penalty_goals: 0,
+      winner_decision_method: null, ranked_delta_rp: null, ranked_is_placement: null, opponent_id: null, opponent_username: 'Rival',
+      opponent_avatar_url: null, opponent_is_ai: false, grid_ranked: null, grid_placement: null,
+    };
+    const me = '00000000-0000-0000-0000-000000000071';
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      { ...base, match_id: 'a', winner_user_id: me, player_placement: 1 },
+      { ...base, match_id: 'b', winner_user_id: null, player_placement: 1 },
+      { ...base, match_id: 'c', winner_user_id: null, player_placement: 4 },
+    ]);
+
+    const matches = await statsService.getRecentMatchesForUser(me, 10);
+
+    expect(matches.map((m) => m.result)).toEqual(['win', 'draw', 'loss']);
+  });
+
   it('maps cancelled no-contest abandoned matches', async () => {
     const userId = '00000000-0000-0000-0000-000000000051';
     (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
@@ -262,9 +299,9 @@ describe('statsService.getRecentFormsForUsers', () => {
 
   it('maps wins, losses, and draws for every requested user', async () => {
     (statsRepo.listRecentFormsForUsers as Mock).mockResolvedValue([
-      { user_id: 'u1', winner_user_id: 'u1', ended_at: '2026-07-19T10:00:00Z' },
-      { user_id: 'u1', winner_user_id: null, ended_at: '2026-07-18T10:00:00Z' },
-      { user_id: 'u2', winner_user_id: 'u1', ended_at: '2026-07-19T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: 'u1', mode: 'ranked', placement: null, ended_at: '2026-07-19T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: null, mode: 'ranked', placement: null, ended_at: '2026-07-18T10:00:00Z' },
+      { user_id: 'u2', winner_user_id: 'u1', mode: 'ranked', placement: null, ended_at: '2026-07-19T10:00:00Z' },
     ]);
 
     const forms = await statsService.getRecentFormsForUsers(['u1', 'u2', 'u3', 'u1'], 3);
@@ -275,5 +312,16 @@ describe('statsService.getRecentFormsForUsers', () => {
       ['u3', []],
     ]));
     expect(statsRepo.listRecentFormsForUsers).toHaveBeenCalledWith(['u1', 'u2', 'u3'], 3);
+  });
+
+  it('counts an Auction without a winner as a loss below first place (everyone walked out)', async () => {
+    (statsRepo.listRecentFormsForUsers as Mock).mockResolvedValue([
+      { user_id: 'u1', winner_user_id: null, mode: 'auction', placement: 4, ended_at: '2026-12-20T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: null, mode: 'auction', placement: 1, ended_at: '2026-12-19T10:00:00Z' },
+    ]);
+
+    const forms = await statsService.getRecentFormsForUsers(['u1'], 3);
+
+    expect(forms.get('u1')).toEqual(['L', 'D']);
   });
 });

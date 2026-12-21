@@ -363,7 +363,19 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const [receipt] = await db.sql<Array<{ rated_user_id: string; coins: number }>>`SELECT rated_user_id, coins FROM rating_changes WHERE match_id = ${late.effects.matchId} AND seat_user_id = ${guest}`;
     expect(receipt).toMatchObject({ rated_user_id: account, coins: 0 });
     expect(await rankService.resultFor(account, 'room', late.effects.matchId)).toMatchObject({ state: 'settled', result: 'win', provisional: false });
-    expect(await rankService.resultFor(account, 'room', first.effects.matchId)).toMatchObject({ state: 'settled', result: 'win' });
+    // The guest's first receipt, read by the account: the account's progress (two of three), the rank still hidden.
+    const firstNow = await rankService.resultFor(account, 'room', first.effects.matchId);
+    expect(firstNow).toMatchObject({ state: 'settled', result: 'win', placed: false, placement: { played: 2, needed: 3 } });
+    expect(firstNow).not.toHaveProperty('rp');
+    // The guest's old session still sees the result only, never the account's rank.
+    expect(await rankService.resultFor(guest, 'room', first.effects.matchId)).not.toHaveProperty('placement');
+    // The third placement game as the account: that first receipt now says placed, with the account's rank.
+    const third = await seat([await search(account), await search(member)], false);
+    if (!('effects' in third)) throw new Error('not seated');
+    await playToForfeit(third.effects.matchId, [account, member], member);
+    await rankSettleService.settle('room', third.effects.matchId);
+    const [placedRating] = await db.sql<Array<{ rp: number }>>`SELECT rp FROM game_ratings WHERE subject_id = ${account}`;
+    expect(await rankService.resultFor(account, 'room', first.effects.matchId)).toMatchObject({ placed: true, rp: placedRating.rp, placement: { played: 3, needed: 3 } });
     // The claimed guest is not seated again.
     const stale = await search(guest, -1, true);
     await bot();

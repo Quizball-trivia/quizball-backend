@@ -773,7 +773,7 @@ export interface RankResultPayload {
   /** Finishing place, at a table of more than two (Auction). */
   place?: number;
   /** Placement: games played of the games needed; RP and tier are shown once placed. */
-  placement?: { played: number; needed: number };
+  placement?: { played: number; needed: number; waiting?: number };
   placed?: boolean;
   rp?: number;
   deltaRp?: number;

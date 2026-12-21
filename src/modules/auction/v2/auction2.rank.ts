@@ -1,18 +1,13 @@
-import { randomInt } from 'node:crypto';
 import { sql, type TransactionSql } from '../../../db/index.js';
 import { logger } from '../../../core/logger.js';
 import { db, rankLayerReady, rankLayerCheckFailed } from '../../rank/rank.db.js';
 import { admitRatedTable } from '../../rank/rank.admission.js';
-import { START_MMR, tierOf } from '../../rank/rank.formula.js';
 import { rankService } from '../../rank/rank.service.js';
 import { isRankedAdmissionOn } from '../../rank/rank.games.js';
 import { rankRepo } from '../../rank/rank.repo.js';
 import { rankSettleService } from '../../rank/rank.settle.js';
 import type { RatedSide } from '../../rank/rank.types.js';
-import { usersRepo } from '../../users/users.repo.js';
-import type { AuctionBotProfile } from '../auction.types.js';
 import { auction2StateStore } from './auction2-state.store.js';
-import { auctionSkillAtElo } from './auction2.bot.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
 /**
@@ -29,22 +24,14 @@ export const auctionRankedOn = (): boolean => isRankedAdmissionOn(AUCTION_RANK_K
 /** A rated table plays on to its end even with no person left (whatever the switch says now): its result is rated. */
 export const auctionPlaysOn = (state: Pick<Auction2MatchState, 'rated'>): boolean => state.rated === true;
 
-interface BotSeat { userId?: string | null; displayName: string; avatarUrl: string | null; tier?: string | null; rp?: number | null; botProfile?: AuctionBotProfile | null }
-
-/** A computer seat with no roster player behind it gets its account now (the rank layer names every seat) and plays around the start. */
-export async function withSeatAccounts<T extends BotSeat>(bots: readonly T[]): Promise<T[]> {
-  return Promise.all(bots.map(async (bot) => {
-    if (bot.userId) return bot;
-    const elo = START_MMR - 100 + randomInt(201);
-    const { id } = await usersRepo.create({ nickname: bot.displayName, avatarUrl: bot.avatarUrl, isAi: true, aiKind: 'auction' });
-    return { ...bot, userId: id, rp: elo, tier: tierOf(AUCTION_RANK_KEY, elo), ...(bot.botProfile ? { botProfile: { ...bot.botProfile, baseSkill: auctionSkillAtElo(elo) } } : {}) };
-  }));
-}
-
-/** The managers with their Auction rank in place of the old ladder's (none while their Elo is hidden); unrated tables: as they were. */
-export async function withAuctionRank<T extends { userId: string; tier?: string | null; rp?: number | null }>(managers: readonly T[]): Promise<T[]> {
-  const badges = await rankService.badges(AUCTION_RANK_KEY, managers.map((m) => m.userId)).catch(() => null);
-  return managers.map((m) => (badges ? { ...m, tier: badges.get(m.userId)?.tier ?? null, rp: badges.get(m.userId)?.rp ?? null } : m));
+/** The managers of a rated table with their Auction rank in place of the old ladder's (none while their Elo is hidden). */
+export async function withAuctionRank<T extends { userId?: string | null; tier?: string | null; rp?: number | null }>(managers: readonly T[]): Promise<T[]> {
+  const badges = await rankService.badges(AUCTION_RANK_KEY, managers.flatMap((m) => (m.userId ? [m.userId] : []))).catch(() => null);
+  // (Asked only for rated tables: no answer shows no rank at all, never a seat's own made-up one.)
+  return managers.map((m) => {
+    const badge = m.userId ? badges?.get(m.userId) : undefined;
+    return { ...m, tier: badge?.tier ?? null, rp: badge?.rp ?? null };
+  });
 }
 
 export class AuctionRankedAdmissionError extends Error {
@@ -55,6 +42,8 @@ export class AuctionRankedAdmissionError extends Error {
 export async function admitAuctionTable(state: Auction2MatchState, rosterElo: ReadonlyMap<string, { elo: number; skill: number }>): Promise<boolean> {
   if ((state.origin ?? 'queue') !== 'queue' || !auctionRankedOn() || !(await rankLayerReady())) return false;
   if (state.seats.some((seat) => !seat.userId)) return false;
+  // Every computer seat of a rated table is a roster player with its Elo: none is rated as a one-off.
+  if (state.seats.some((seat) => seat.isBot && !rosterElo.has(seat.userId!))) return false;
   try {
     return await sql.begin(async (tx) => {
       // The table's tickets are already paid and its start is waiting: a slow database fails it rather than holding it.
@@ -67,8 +56,8 @@ export async function admitAuctionTable(state: Auction2MatchState, rosterElo: Re
       for (const seat of state.seats) {
         const userId = seat.userId!;
         if (seat.isBot) {
-          const known = rosterElo.get(userId);
-          seats.push({ userId, kind: 'bot', ...(known ? { mmr: known.elo, botSkill: known.skill } : { mmr: seat.rp ?? START_MMR, ephemeral: true }) });
+          const known = rosterElo.get(userId)!;
+          seats.push({ userId, kind: 'bot', mmr: known.elo, botSkill: known.skill });
           continue;
         }
         const closed = seat.isGuest ? (await rankRepo.claimState(tx as unknown as TransactionSql, userId)) !== null : false;

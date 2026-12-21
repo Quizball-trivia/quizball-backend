@@ -20,6 +20,8 @@ export interface AdmittedSeat {
   stakes?: number[];
   /** Placement games this player had behind them when the table formed. */
   placementPlayed?: number;
+  /** Of those, the ones already settled: the Elo shows once these reach the placement games (others may still be playing). */
+  placementSettled?: number;
   /** Below 1: this pair met again and again, the match is worth less. */
   repeat?: number;
   /** A computer seat's pinned strength (the game's own scale), and the model and governor trim it came from. */

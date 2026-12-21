@@ -13,11 +13,10 @@ vi.mock('../../src/modules/store/ranked-entry.js', async (importOriginal) => ({
 }));
 
 // The rank layer is the database's: here only whether Auction is ranked, and what the table did at its end.
-const rank = vi.hoisted(() => ({ on: false, admit: undefined as boolean | undefined, withdrawn: [] as string[], finished: [] as Array<{ matchId: string; phase: string }> }));
+const rank = vi.hoisted(() => ({ on: false, admit: undefined as boolean | undefined, rosterShort: false, withdrawn: [] as string[], finished: [] as Array<{ matchId: string; phase: string }> }));
 vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/modules/auction/v2/auction2.rank.js')>(),
   auctionRankedOn: () => rank.on,
-  withSeatAccounts: async <T,>(bots: T) => bots,
   withAuctionRank: async <T,>(players: T) => players,
   admitAuctionTable: async () => rank.admit ?? rank.on,
   withdrawAuctionTable: async (matchId: string) => { rank.withdrawn.push(matchId); },
@@ -36,8 +35,14 @@ const store = vi.hoisted(() => {
     userIndex,
     async load(matchId: string) { const s = states.get(matchId); return s ? clone(s) : null; },
     failSave: false,
+    failAfterSave: false,
     async save(state: any, options: { now?: Date } = {}) {
       if (api.failSave) throw new Error('claim lost');
+      if (api.failAfterSave) {
+        api.failAfterSave = false;
+        states.set(state.matchId, clone(state));
+        throw new Error('index write failed');
+      }
       const saved = { ...state, updatedAt: (options.now ?? new Date()).toISOString() };
       states.set(saved.matchId, clone(saved));
       for (const seat of saved.seats) {
@@ -113,8 +118,16 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   rejoinAuctionMatch: vi.fn(async () => false),
   startAuctionMatchForHumans: vi.fn(),
 }));
+const countRated = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/realtime/services/auction-bot-selection.service.js', () => ({
-  reserveAuctionPersistentBots: vi.fn(async () => []),
+  countRatedAuctionBots: countRated,
+  // A rated table seats roster players (all of them, unless the test says the roster runs short); others: one-off seats.
+  reserveAuctionPersistentBots: vi.fn(async ({ count }: { count: number }) => (rank.on
+    ? Array.from({ length: rank.rosterShort ? count - 1 : count }, (_, i) => ({
+      userId: `roster-${i}`, displayName: `Roster${i}`, avatarUrl: null, elo: 1000,
+      botProfile: { baseSkill: 0.5, consistency: 0.5, personalitySeed: i },
+    }))
+    : [])),
 }));
 vi.mock('../../src/realtime/services/auction-bot-reservation.service.js', () => ({
   releaseAuctionReservations: vi.fn(async () => undefined),
@@ -422,6 +435,8 @@ describe('auction 2.0 realtime', () => {
       const a = makeSocket('u1');
       connected.set('u1', [a.raw]);
       const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+      // Its roster bots count the match for their day once it is on.
+      expect(countRated).toHaveBeenCalledWith(started.matchId, ['roster-0', 'roster-1', 'roster-2']);
       a.raw.data.matchId = started.matchId;
       await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 2);
       await service.handleAuction2Forfeit(io, a.socket, started.matchId);
@@ -446,6 +461,42 @@ describe('auction 2.0 realtime', () => {
     } finally {
       rank.on = false;
       rank.admit = undefined;
+    }
+  });
+
+  it('a ranked table the roster cannot fill does not start (no one-off seat at a rated table)', async () => {
+    rank.on = true;
+    rank.rosterShort = true;
+    countRated.mockClear();
+    const { releaseAuctionReservations } = await import('../../src/realtime/services/auction-bot-reservation.service.js');
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/could not be rated/);
+      expect(store.states.size).toBe(0);
+      expect(releaseAuctionReservations).toHaveBeenCalledWith(expect.any(String), 'seating_failed');
+      // Nobody played: no bot used up a match of its day.
+      expect(countRated).not.toHaveBeenCalled();
+    } finally {
+      rank.on = false;
+      rank.rosterShort = false;
+    }
+  });
+
+  it('a rated table saved before its start failed keeps its bots seated and counts them once', async () => {
+    rank.on = true;
+    store.failAfterSave = true;
+    countRated.mockClear();
+    const { releaseAuctionReservations } = await import('../../src/realtime/services/auction-bot-reservation.service.js');
+    vi.mocked(releaseAuctionReservations).mockClear();
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/index write failed/);
+      expect(releaseAuctionReservations).not.toHaveBeenCalled();
+      expect(countRated).toHaveBeenCalledTimes(1);
+      expect(countRated).toHaveBeenCalledWith(expect.any(String), ['roster-0', 'roster-1', 'roster-2']);
+    } finally {
+      rank.on = false;
+      store.failAfterSave = false;
     }
   });
 

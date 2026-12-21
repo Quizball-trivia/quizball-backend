@@ -5,6 +5,8 @@ import { RANKED_GAMES, rankedGamesOn } from './rank.games.js';
 import { usersRepo } from '../users/users.repo.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { isRoomGame } from '../room/room.types.js';
+import { sql, type TransactionSql } from '../../db/index.js';
+import { placementProgress } from './rank.admission.js';
 import { rankLayerReady } from './rank.db.js';
 import { rankRepo } from './rank.repo.js';
 import type { AdmittedSeat, GameRatingRow, RatedSource } from './rank.types.js';
@@ -17,7 +19,7 @@ export interface RankStakes {
   /** `unrated`: nothing is at stake for the asker. */
   state: 'rated' | 'unrated';
   /** Placement games behind them, while in placement: their Elo stays hidden until it ends, what a match moves it by is shown. */
-  placement?: { played: number; needed: number };
+  placement?: { played: number; needed: number; waiting?: number };
   elo?: number;
   tier?: string;
   /** One value per finishing place (first .. last). */
@@ -40,7 +42,7 @@ export interface RankResult {
   forfeit?: boolean;
   /** Finishing place, at a table of more than two. */
   place?: number;
-  placement?: { played: number; needed: number };
+  placement?: { played: number; needed: number; waiting?: number };
   placed?: boolean;
   rp?: number;
   deltaRp?: number;
@@ -53,6 +55,18 @@ export interface RankResult {
   provisional?: boolean;
   guestCoins?: number;
   bands?: Array<{ tier: string; minRp: number }>;
+}
+
+/**
+ * A placement receipt as it stands when read: the games settled by now and the player's other placement games still
+ * being played or waiting for their result (one left early plays on), in one snapshot. "N more matches" is never said
+ * to someone who only has to wait; once every placement result is in, the receipt says placed, with the rank now.
+ */
+async function placementNow(ownerId: string, change: { game_key: string; season_id: number }, matchId: string) {
+  const ids = await rankRepo.ownedSeats(undefined, ownerId);
+  const now = await placementProgress(sql as unknown as TransactionSql, ids, change.game_key, change.season_id, matchId);
+  if (now.settled >= PLACEMENT_GAMES && now.rp !== null) return { placed: true as const, rp: now.rp, placement: { played: PLACEMENT_GAMES, needed: PLACEMENT_GAMES } };
+  return { placed: false as const, placement: { played: Math.min(PLACEMENT_GAMES, now.settled + now.open), needed: PLACEMENT_GAMES, ...(now.open > 0 ? { waiting: now.open } : {}) } };
 }
 
 export const rankService = {
@@ -84,14 +98,16 @@ export const rankService = {
     const me = table?.seats.find((s) => s.userId === userId && s.kind !== 'bot');
     if (!table || !me) return none;
     const { game_key: game } = table;
-    const placing = (s: AdmittedSeat) => s.kind !== 'bot' && (s.placementPlayed ?? PLACEMENT_GAMES) < PLACEMENT_GAMES;
-    const standing = (s: AdmittedSeat) => (placing(s) || (s.unrated && s.kind !== 'bot') ? {} : { elo: Math.round(s.mmr), tier: tierOf(game, Math.round(s.mmr)) });
+    // A computer player too: its Elo shows once its placement games are played, as anybody's.
+    const placing = (s: AdmittedSeat) => (s.placementSettled ?? s.placementPlayed ?? PLACEMENT_GAMES) < PLACEMENT_GAMES;
+    // A per-match computer seat has no rating behind it: no tier, like a newcomer.
+    const standing = (s: AdmittedSeat) => (placing(s) || s.ephemeral || (s.unrated && s.kind !== 'bot') ? {} : { elo: Math.round(s.mmr), tier: tierOf(game, Math.round(s.mmr)) });
     const rivals = table.seats.filter((s) => s !== me).map((s) => ({ userId: s.userId, ...standing(s) }));
     if (me.unrated || !me.stakes) return { source, matchId, game, state: 'unrated', rivals };
     const shared = { source, matchId, game, state: 'rated' as const, rivals, ...((me.repeat ?? 1) < 1 ? { half: true } : {}) };
     // What the match can win or cost is always shown before it, placement games included (the owner's rule).
     const priced = { stakes: shownStakes(me.stakes, me.mmr), ...(me.stakes.length === 2 && !RANKED_GAMES[game]?.noDraws ? { draw: drawStake(me.stakes, me.mmr) } : {}) };
-    if (placing(me)) return { ...shared, placement: { played: me.placementPlayed ?? 0, needed: PLACEMENT_GAMES }, ...priced };
+    if (placing(me)) return { ...shared, placement: { played: Math.min(me.placementPlayed ?? 0, PLACEMENT_GAMES), needed: PLACEMENT_GAMES }, ...priced };
     return { ...shared, ...standing(me), ...priced };
   },
 
@@ -117,14 +133,22 @@ export const rankService = {
     // Settled without this seat's receipt: the result moved nothing (an invalid pairing): final, like a no contest.
     if (!change) return { ...base, state: 'no_contest', cause: 'invalid' };
     // The seat of a guest whose rank lives on an account now: the result only (the account's rank is not this session's to see).
-    if (change.rated_user_id !== userId && change.seat_user_id === userId) return { ...base, state: 'settled', result: change.result, forfeit: change.forfeit, coins: 0 };
-    const placed = change.placement_game_no === null || change.placement_game_no >= PLACEMENT_GAMES;
+    // (A receipt from before the claim names the guest still; the claim row says where the rank went.)
+    const claimedAway = change.seat_user_id === userId && (change.rated_user_id !== userId || (change.subject_kind === 'guest' && (await rankRepo.claimedBy(undefined, userId)) !== null));
+    if (claimedAway) return { ...base, state: 'settled', result: change.result, forfeit: change.forfeit, coins: 0 };
+    const receiptPlaced = change.placement_game_no === null || change.placement_game_no >= PLACEMENT_GAMES;
     const wasPlaced = change.placement_game_no === null;
+    // Read for the reader's own rank (a claimed guest's receipt: the account's, where that rank lives now). Unreadable:
+    // still being worked out, never a guessed count.
+    const live = receiptPlaced ? null : await placementNow(userId, change, matchId).catch(() => undefined);
+    if (live === undefined) return { ...base, state: 'pending' };
+    const placed = receiptPlaced || live?.placed === true;
+    const rp = live?.placed ? live.rp : change.new_rp;
     return {
       ...base, state: 'settled', result: change.result, forfeit: change.forfeit, placed, ...(change.place ? { place: change.place } : {}),
-      ...(change.placement_game_no !== null ? { placement: { played: change.placement_game_no, needed: PLACEMENT_GAMES } } : {}),
-      // RP and tier are shown once placed (the last placement game reveals them).
-      ...(placed ? { rp: change.new_rp, tier: tierOf(change.game_key, change.new_rp), bands: tierBands(change.game_key) } : {}),
+      ...(change.placement_game_no !== null ? { placement: live ? live.placement : { played: change.placement_game_no, needed: PLACEMENT_GAMES } } : {}),
+      // RP and tier are shown once placed (the last placement result reveals them; a receipt read later, the rank now).
+      ...(placed ? { rp, tier: tierOf(change.game_key, rp), bands: tierBands(change.game_key) } : {}),
       // The change is shown after every rated match, as it was before it; the tier before only once there was one.
       deltaRp: change.delta_rp,
       ...(wasPlaced ? { previousTier: tierOf(change.game_key, change.old_rp) } : {}),

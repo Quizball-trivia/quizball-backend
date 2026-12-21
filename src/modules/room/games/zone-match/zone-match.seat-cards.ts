@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
 import { leaderboardClubs } from '../../../leaderboards/leaderboard-clubs.js';
+import { rankLayerReady } from '../../../rank/rank.db.js';
 
 /**
  * What a Quiz Match seat card shows besides the name and avatar: the player's form and their club's crest.
  *
- * Form: the last FORM_LENGTH completed queue matches (origin 'queue'; friends rooms don't count), newest first,
- * W/D/L from the player's side. A match won or lost by a walkover (the other left or went idle) counts like any other:
+ * Form: the last FORM_LENGTH completed queue matches of the open season (origin 'queue'; friends rooms don't count;
+ * a new season starts everybody, people and roster bots alike, with none), newest first, W/D/L from the player's side. A match won or lost by a walkover (the other left or went idle) counts like any other:
  * the engine already places the leaver second. Cancelled matches never count.
  * Country: the profile's, for the flag on the versus screen.
  * Club: the canonical id (the leaderboard's CLUB board, the web catalogue's `getClub`) of the profile's favourite club.
@@ -44,18 +45,9 @@ const seeded = (key: string) => {
   return (i: number) => bytes[i] / 256;
 };
 
-/**
- * A bot's card: bots are never marked as bots, so theirs reads like a player's, made up from the bot (its club) and
- * the match (its form) — the same on every screen and every replica, never stored. Each bot gets its own strength; a
- * queue match is never drawn (a level score goes to penalties), so neither is a bot's.
- */
-export function botSeatCard(botUserId: string, matchId: string): SeatCard {
-  const unit = seeded(`zone-form:${botUserId}:${matchId}`);
-  const length = unit(0) < 0.8 ? 3 : unit(0) < 0.9 ? 2 : 1;
-  const winRate = 0.3 + unit(1) * 0.35;
-  const form = Array.from({ length }, (_, i): FormResult => (unit(2 + i) < winRate ? 'W' : 'L'));
-  const club = seeded(`zone-club:${botUserId}`);
-  return { form, clubId: BOT_CLUBS[Math.floor(club(0) * BOT_CLUBS.length)], country: null };
+/** A computer player with no club on its profile supports one of these, the same one on every screen and replica. */
+export function botClub(botUserId: string): string {
+  return BOT_CLUBS[Math.floor(seeded(`zone-club:${botUserId}`)(0) * BOT_CLUBS.length)];
 }
 
 /**
@@ -65,6 +57,7 @@ export function botSeatCard(botUserId: string, matchId: string): SeatCard {
 export async function loadSeatCards(userIds: readonly string[], before: string | null): Promise<Map<string, SeatCard>> {
   const out = new Map<string, SeatCard>();
   if (userIds.length === 0) return out;
+  const seasons = await rankLayerReady();
   const rows = await sql<Array<{ user_id: string; favorite_club: string | null; country: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
     SELECT u.user_id, p.favorite_club, p.country, p.is_guest, f.place, f.other_place
     FROM unnest(${[...userIds]}::uuid[]) AS u(user_id)
@@ -79,6 +72,8 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
         AND m.game = 'zone_match' AND m.status = 'completed'
         -- A queue match: marked so since matches carry their origin; older ones by their (unpurged) ranked lobby.
         AND (m.origin = 'queue' OR (m.origin IS NULL AND l.mode = 'ranked'))
+        -- Between seasons (none open), or before the season tables exist, nobody has form.
+        ${seasons ? sql`AND m.created_at >= (SELECT starts_at FROM seasons WHERE status = 'open' ORDER BY starts_at DESC LIMIT 1)` : sql`AND false`}
         ${before ? sql`AND m.id <> ${before} AND m.created_at < (SELECT created_at FROM room_matches WHERE id = ${before})` : sql``}
       ORDER BY m.created_at DESC
       LIMIT ${FORM_LENGTH}
@@ -140,10 +135,9 @@ export async function seatCards(
   if (!known) return out;
   for (const s of seats) {
     if (s.is_ai) {
-      // A roster player supports the club on its profile and, with enough matches behind it, shows its own form.
-      const own = known?.get(s.user_id);
-      const made = botSeatCard(s.user_id, matchId);
-      out.set(s.user_id, { form: own && own.form.length >= FORM_LENGTH ? own.form : made.form, clubId: own?.clubId ?? made.clubId, country: own?.country ?? null });
+      // A computer player's form is the one it really played, like anybody's; only a missing club is made up.
+      const own = known.get(s.user_id);
+      out.set(s.user_id, { form: own?.form ?? [], clubId: own?.clubId ?? botClub(s.user_id), country: own?.country ?? null });
     }
     else out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
   }

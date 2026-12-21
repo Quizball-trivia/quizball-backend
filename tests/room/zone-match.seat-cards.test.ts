@@ -15,7 +15,7 @@ vi.mock('../../src/modules/leaderboards/leaderboard-clubs.js', () => ({
   leaderboardClubs: { resolve: async (name: string | null) => (name === 'Invented United' ? 'invented-united' : null) },
 }));
 
-const { BOT_CLUBS, botSeatCard, formResultOf, resetSeatCardCache, seatCards } = await import('../../src/modules/room/games/zone-match/zone-match.seat-cards.js');
+const { BOT_CLUBS, botClub, formResultOf, resetSeatCardCache, seatCards } = await import('../../src/modules/room/games/zone-match/zone-match.seat-cards.js');
 
 const HUMAN = '00000000-0000-4000-8000-000000000001';
 const BOT = '00000000-0000-4000-8000-0000000000b0';
@@ -37,26 +37,13 @@ describe('zone match seat cards', () => {
     expect(formResultOf(1, null)).toBe('W');
   });
 
-  it('gives a bot the same believable card every time, never a draw, a real catalogue club', () => {
-    const a = botSeatCard(BOT, 'match-1');
-    expect(botSeatCard(BOT, 'match-1')).toEqual(a);
-    expect(a.form.length).toBeGreaterThanOrEqual(1);
-    expect(a.form.length).toBeLessThanOrEqual(3);
-    expect(BOT_CLUBS).toContain(a.clubId);
-    // The club is the bot's own; the form is per match.
-    const forms = new Set<string>();
-    for (let i = 0; i < 40; i += 1) {
-      const card = botSeatCard(BOT, `match-${i}`);
-      expect(card.clubId).toBe(a.clubId);
-      expect(card.form.every((r) => r === 'W' || r === 'L')).toBe(true);
-      forms.add(card.form.join(''));
-    }
-    expect(forms.size).toBeGreaterThan(3);
-    const clubs = new Set(Array.from({ length: 60 }, (_, i) => botSeatCard(`bot-${i}`, 'm').clubId));
-    expect(clubs.size).toBeGreaterThan(10);
+  it('a bot with no club on its profile supports the same real catalogue club everywhere', () => {
+    expect(botClub(BOT)).toBe(botClub(BOT));
+    expect(BOT_CLUBS).toContain(botClub(BOT));
+    expect(new Set(Array.from({ length: 60 }, (_, i) => botClub(`bot-${i}`))).size).toBeGreaterThan(10);
   });
 
-  it('reads a match once per replica, newest first; a bot with no history of its own gets a made-up card', async () => {
+  it('reads a match once per replica, newest first; a bot shows only the form it really played (none yet: none)', async () => {
     db.rows = [
       { user_id: HUMAN, favorite_club: 'Invented United', is_guest: false, place: 1, other_place: 2 },
       { user_id: HUMAN, favorite_club: 'Invented United', is_guest: false, place: 2, other_place: 1 },
@@ -65,7 +52,7 @@ describe('zone match seat cards', () => {
     const seats = [{ user_id: HUMAN, is_ai: false }, { user_id: BOT, is_ai: true }];
     const first = await seatCards('m1', seats);
     expect(first.get(HUMAN)).toEqual({ form: ['W', 'L', 'W'], clubId: 'invented-united', country: null });
-    expect(first.get(BOT)).toEqual(botSeatCard(BOT, 'm1'));
+    expect(first.get(BOT)).toEqual({ form: [], clubId: botClub(BOT), country: null });
     await seatCards('m1', seats);
     await seatCards('m1', seats);
     expect(db.calls).toBe(1);
@@ -95,7 +82,7 @@ describe('zone match seat cards', () => {
     open();
     const later = await seatCards('m4', seats, 20);
     expect(later.get(HUMAN)).toEqual({ form: ['W'], clubId: null, country: null });
-    expect(later.get(BOT)).toEqual(botSeatCard(BOT, 'm4'));
+    expect(later.get(BOT)).toEqual({ form: [], clubId: botClub(BOT), country: null });
     expect(db.calls).toBe(1);
   });
 });

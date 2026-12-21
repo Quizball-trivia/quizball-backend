@@ -76,7 +76,7 @@ export const rankRepo = {
       SELECT subject_id, subject_kind, rp, placement_played FROM game_ratings
       WHERE subject_id = ANY(${[...userIds]}::uuid[]) AND game_key = ${gameKey} AND season_id = ${seasonId}`;
     const out = new Map<string, number | null>(userIds.map((id) => [id, null]));
-    for (const r of rows) if (r.subject_kind === 'bot' || r.placement_played >= PLACEMENT_GAMES) out.set(r.subject_id, r.rp);
+    for (const r of rows) if (r.placement_played >= PLACEMENT_GAMES) out.set(r.subject_id, r.rp);
     return out;
   },
 
@@ -201,18 +201,13 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   },
 
   /**
-   * A roster player's first rated match in a game this season: it did not start today, so its row tells of the matches
-   * behind its Elo, as a person's would (a share of wins that fits it). Kept from here on by its real results.
+   * A roster player's first rated match in a game this season: it starts the season like a person, at its own
+   * strength, with no games behind it and its Elo hidden until its placement games are played.
    */
   async openBotRating(tx: TransactionSql, userId: string, gameKey: string, seasonId: number, elo: number): Promise<void> {
     await db(tx)`
-      INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played, games, wins, losses, last_played_at)
-      SELECT 'bot', ${userId}, ${gameKey}, s.id, ${elo}, ${elo}, ${elo} + (h.n % 35), ${PLACEMENT_GAMES}, g.games, w.wins, g.games - w.wins, now() - make_interval(hours => 2 + h.n % 60)
-      FROM seasons s
-      CROSS JOIN LATERAL (SELECT abs(hashtext(${userId}::text || ${gameKey}::text || s.number::text)) AS n) h
-      CROSS JOIN LATERAL (SELECT 4 + h.n % (4 + LEAST(60, 3 * GREATEST(0, extract(day FROM now() - s.starts_at)::int))) AS games) g
-      CROSS JOIN LATERAL (SELECT round(g.games * LEAST(0.8, GREATEST(0.2, 0.5 + (${elo} - 1000) / 1800.0)))::int AS wins) w
-      WHERE s.id = ${seasonId}
+      INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played)
+      VALUES ('bot', ${userId}, ${gameKey}, ${seasonId}, ${elo}, ${elo}, ${elo}, 0)
       ON CONFLICT (subject_id, game_key, season_id) DO NOTHING`;
   },
 

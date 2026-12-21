@@ -761,7 +761,8 @@ export const footballGridRealtimeService = {
           rp: rpByUserId.get(opponent.userId),
         }),
         capabilities: {
-          canAddFriend: !opponent.isBot,
+          // Anyone met in a match can be added: a button that showed only for people would say who was a computer player.
+          canAddFriend: true,
           canChallenge: !opponent.isBot,
         },
         serverNow: new Date().toISOString(),
@@ -1076,7 +1077,7 @@ export const footballGridRealtimeService = {
           viewerIsGuest: socket.data.user.is_guest === true,
           rp,
         }),
-        capabilities: { canAddFriend: !opponent.isBot, canChallenge: !opponent.isBot },
+        capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
       });
     }
     socket.emit('grid:state', { matchId, state, series, serverNow: new Date().toISOString() });

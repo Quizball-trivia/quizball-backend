@@ -122,3 +122,13 @@ describe('a match records what its players answered', () => {
     expect(JSON.stringify(viewOf(s, content, 0, 'en'))).not.toContain('"picks"');
   });
 });
+
+describe('a roster bot keeps its category history', () => {
+  it('shows the same record in every match on a day, and never less on a later day', () => {
+    const day = Date.UTC(2026, 11, 21, 12);
+    const a = botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day);
+    expect(botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day + 3_600_000)).toEqual(a);
+    const later = botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day + 30 * 86_400_000);
+    for (const [id, [answered]] of Object.entries(a)) expect(later[id]![0]).toBeGreaterThanOrEqual(answered);
+  });
+});

@@ -122,7 +122,7 @@ async function seatStats(players: RoomDealContext['players'], pool: readonly str
   const leans = new Map(await Promise.all(seats.flatMap((p) => (p?.isBot ? [topicLeans(p.userId, pool).then((l) => [p.userId, l] as const)] : []))));
   const of = (p: (typeof seats)[number]): Record<string, [number, number]> => {
     if (!p || p.isGuest) return {};
-    if (p.isBot) return botCategoryStats(pool, p.skill, leans.get(p.userId));
+    if (p.isBot) return botCategoryStats(pool, p.skill, leans.get(p.userId), p.userId);
     const rec = known.get(p.userId) ?? {};
     return Object.fromEntries(pool.flatMap((id) => {
       const r = rec[id];

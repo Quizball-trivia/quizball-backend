@@ -1,7 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { RoomResult } from '../room/room.types.js';
-import { applyStake, canSettle, eloScaleOf, FORMULA_VERSION, stakeOf, stakesFor } from './rank.formula.js';
+import { applyStake, canSettle, eloScaleOf, FORMULA_VERSION, shownStakes, stakeOf, stakesFor } from './rank.formula.js';
 import { coinsFor, rankedGame } from './rank.games.js';
 import { claimGuestRankTx, rankClaimsOn } from './rank.claim.js';
 import { writeRoomOutcomeTx } from './rank.outcome.js';
@@ -78,7 +78,8 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     const stakes = seat.stakes ?? stakesFor({ ...state, bot: seat.kind === 'bot' }, rivals.map((x) => x.owner.seat.mmr), repeat, eloScaleOf(admission.game_key));
     // Walking out never gains, however strong the table it left.
     const shared = stakeOf(stakes, place, level);
-    const moved = applyStake(state, me.side.forfeit ? Math.min(shared, -1) : shared);
+    // Never a deeper loss than the floor let the seat see when the table formed (a result settled since can't deepen it).
+    const moved = applyStake(state, shownStakes([me.side.forfeit ? Math.min(shared, -1) : shared], seat.mmr)[0]);
     // A receipt has room for one opponent: at a bigger table it names none and keeps the rivals' average Elo.
     const other = rivals.length === 1 ? rivals[0] : null;
     const opponentMmr = rivals.reduce((sum, x) => sum + x.owner.seat.mmr, 0) / rivals.length;

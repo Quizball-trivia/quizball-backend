@@ -1,4 +1,4 @@
-import { withSeatCards } from './auction-card-balls.js';
+import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
 import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
@@ -486,7 +486,7 @@ export async function startAuction2MatchForHumans(
   const botCount = seatCount - input.humanPlayers.length;
 
   if (options.stillWanted && !options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
-  const rated = (input.origin ?? 'queue') === 'queue' && auctionRankedOn();
+  const rated = (input.origin ?? 'queue') === 'queue' && !options.unrated && auctionRankedOn();
   const persistentBots = botCount === 0 ? [] : await reserveAuctionPersistentBots({
     matchId,
     count: botCount,
@@ -513,7 +513,7 @@ export async function startAuction2MatchForHumans(
 
   let saved: Auction2MatchState;
   try {
-    const managers = dressAuctionManagers(bots);
+    const managers = dressAuctionManagers(await dressAuctionBots(bots, Boolean(options.anonymousBots)));
     const [humans, dressedBots] = await Promise.all([
       resolveHumanAvatars(input.humanPlayers).then((players) => (rated ? withAuctionRank(players) : players)),
       // A rated table shows a computer player's rank as anybody's: none until its placement games are played.

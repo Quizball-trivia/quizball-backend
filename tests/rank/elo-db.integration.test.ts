@@ -134,6 +134,17 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     for (const id of people) expect(await eloOf(id, 'auction')).toBe(1000 + stakes![3]);
   });
 
+  it('a loss is never deeper than the floor let the seat see when the table formed, even if a result settled since', async () => {
+    const people = [await user(), await user(), await user(), await user()];
+    for (const id of people) await rated(id, 'auction', 105);
+    const t = table(people, []) as Table;
+    await admitAuctionTable(t as never, roster([]));
+    // An earlier table settles in between: +20.
+    await db.sql`UPDATE game_ratings SET mmr = 125, rp = 125 WHERE subject_id = ${people[0]} AND game_key = 'auction'`;
+    await finishAuctionRank({ ...t, seats: t.seats.map((s, i) => (i === 0 ? { ...s, forfeited: true } : s)) } as never);
+    expect(await eloOf(people[0], 'auction')).toBe(120);
+  });
+
   it('Auction: walking out never gains, even from a table far stronger than you', async () => {
     const [weak, ...strong] = [await user(), await user(), await user(), await user()];
     await rated(weak, 'auction', 1000);

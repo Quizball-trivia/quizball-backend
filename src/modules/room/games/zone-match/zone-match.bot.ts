@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
 import { rankLayerKnown } from '../../../rank/rank.db.js';
@@ -121,20 +121,41 @@ const mostlyFirst = <T>(xs: readonly T[]): T | undefined => {
   return xs[r < 0.65 || xs.length === 1 ? 0 : r < 0.9 || xs.length === 2 ? 1 : 2];
 };
 
+/** Repeatable "random" numbers for one key: the same bot shows the same history wherever it is asked. */
+function seeded(key: string): () => number {
+  const bytes = createHash('sha256').update(key).digest();
+  let at = 0;
+  return () => {
+    const n = bytes.readUInt32BE(at % 28);
+    at += 4;
+    return n / 2 ** 32;
+  };
+}
+
+const HISTORY_FROM = Date.UTC(2026, 11, 1);
+const DAY_MS = 86_400_000;
+
 /**
  * A bot's record in each draft category: bots are never marked as bots, so it must read like a player's — some
- * history (more in a few categories, nothing in some), right about as often as the bot answers right there.
+ * history (more in a few categories, nothing in some), right about as often as the bot answers right there. A roster
+ * bot's record is its own: the same from match to match, and growing a little day by day like anybody's.
  */
-export function botCategoryStats(categoryIds: readonly string[], strength?: number, leans: Readonly<Record<string, number>> = {}): Record<string, [number, number]> {
+export function botCategoryStats(categoryIds: readonly string[], strength?: number, leans: Readonly<Record<string, number>> = {}, botId?: string, now = Date.now()): Record<string, [number, number]> {
   const { ability } = zoneBotPlay(strength);
-  const experience = 4 + Math.random() * 30;
+  const random = botId ? seeded(`zone-history:${botId}`) : Math.random;
+  const experience = 4 + random() * 30;
+  const days = Math.max(0, Math.floor((now - HISTORY_FROM) / DAY_MS));
   const out: Record<string, [number, number]> = {};
   for (const id of categoryIds) {
+    const r = botId ? seeded(`zone-history:${botId}:${id}`) : Math.random;
     const lean = leans[id] ?? 0;
-    const answered = Math.round(experience * Math.random() * (1.6 + Math.max(0, lean)));
+    const base = experience * r() * (1.6 + Math.max(0, lean));
+    // Played since: a share of days, more where the bot already plays a lot.
+    const grown = botId && base >= 1 ? Math.floor(days * r() * 0.4 * (1 + Math.max(0, lean))) : 0;
+    const answered = Math.round(base) + grown;
     if (answered === 0) continue;
-    const skill = Math.min(0.95, Math.max(0.2, averageRight(ability + lean) + (Math.random() - 0.5) * 0.1));
-    const correct = Math.min(answered, Math.max(0, Math.round(answered * skill + (Math.random() - 0.5) * 2)));
+    const skill = Math.min(0.95, Math.max(0.2, averageRight(ability + lean) + (r() - 0.5) * 0.1));
+    const correct = Math.min(answered, Math.max(0, Math.round(answered * skill + (r() - 0.5) * 2)));
     out[id] = [answered, correct];
   }
   return out;

@@ -14,6 +14,8 @@ export function dressAuctionManagers(bots: readonly AuctionBotSeatProfile[]) {
   const skins = ['skin_male_white', 'skin_male_dark_alt', 'skin_male_white_alt', 'skin_male_dark'];
   const firstSkin = randomInt(skins.length);
   return bots.map((bot, index) => {
+    // A roster player with a look of its own keeps it (and its own ball): the same account looks the same every match.
+    if (bot.avatarCustomization && typeof bot.avatarCustomization === 'object') return bot;
     const { ballId, ...items } = KITS[(start + index) % KITS.length];
     const skin = skins[(firstSkin + index) % skins.length];
     return { ...bot, ballId, avatarCustomization: { ...items, skin, socks: 'socks_ever_present_s3' } };

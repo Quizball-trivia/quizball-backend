@@ -62,6 +62,8 @@ const question = z.object({
   /** sky_shot: every right answer, typed; the rarer (tier 0..4), the more points. */
   sky: z.object({
     people: z.boolean().default(false),
+    /** The question's id in the Sky Shot library, when it came from there: a library question plays in one show only. */
+    library_id: z.string().min(1).max(80).optional(),
     answers: z.array(z.object({
       n: z.record(z.string().trim().min(1).max(120)).refine((n) => Boolean(n['ka'] ?? n['en']), 'an answer needs a ka or en name'),
       a: z.array(z.string().trim().min(1).max(120)).max(80).default([]),

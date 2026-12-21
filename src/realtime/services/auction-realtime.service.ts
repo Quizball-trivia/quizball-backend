@@ -101,6 +101,7 @@ export interface AuctionStartAiMatchOptions {
    * (it waits for the clients' own "ready" acks).
    */
   beforeStartEvents?: (match: {
+    roomIntro?: boolean;
     matchId: string;
     formation: FormationName;
     seats: readonly AuctionPlayer[];
@@ -113,6 +114,8 @@ export interface AuctionMatchHumanPlayer {
   displayName: string;
   avatarCustomization?: unknown | null;
   /** Ranked identity for the pre-match showdown cards. */
+  country?: string | null;
+  favoriteClub?: string | null;
   tier?: string | null;
   rp?: number | null;
   /** Account-less friend-room guest: no ranked identity is created for the card. */
@@ -306,7 +309,7 @@ async function handleStartPracticeMatch(
         ...options,
         anonymousBots: true,
         beforeStartEvents: (prepared) => {
-          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice');
+          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice', prepared.roomIntro);
         },
         stillWanted: () => current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
@@ -555,9 +558,12 @@ export async function resolveHumanAvatars(
       // Independent best-effort enrichments: a failed avatar lookup must not
       // also cost the player their tier frame (and vice versa).
       try {
-        if (resolved.avatarCustomization == null) {
+        if (!player.isGuest || resolved.avatarCustomization == null) {
           const user = await usersRepo.getById(player.userId);
-          resolved = { ...resolved, avatarCustomization: user?.avatar_customization ?? null };
+          resolved = {
+            ...resolved, avatarCustomization: resolved.avatarCustomization ?? user?.avatar_customization ?? null,
+            country: user?.country ?? null, favoriteClub: user?.favorite_club ?? null,
+          };
         }
       } catch (error) {
         logger.warn({ error, userId: player.userId }, 'Auction: failed to load human avatar');

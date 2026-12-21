@@ -82,6 +82,8 @@ function randomFallbackDelayMs(): number {
     1_000
   );
 }
+/** How long joining the queue waits for the card's stats beyond its own checks. */
+const QUEUED_CARD_WAIT_MS = 150;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
 
 type QueuedCard = Pick<AuctionQueuedPlayerSummary, 'country' | 'favoriteClub' | 'tier' | 'rp' | 'ballId'>;
@@ -273,8 +275,8 @@ export const auctionMatchmakingService = {
       return;
     }
 
-    // Read before the locks: it only dresses the waiting room and must never hold up the queue.
-    const card = isAuction2Enabled() ? await loadQueuedCard(user.id, user.nickname ?? 'Player') : undefined;
+    // It only dresses the waiting room: read alongside the queue checks, and dropped if it is not ready with them.
+    const cardRead = isAuction2Enabled() ? loadQueuedCard(user.id, user.nickname ?? 'Player') : Promise.resolve(undefined);
 
     const completed = await userSessionGuardService.runWithUserTransitionLock(
       io,
@@ -292,6 +294,10 @@ export const auctionMatchmakingService = {
           return;
         }
 
+        const card = await Promise.race([
+          cardRead,
+          new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), QUEUED_CARD_WAIT_MS); }),
+        ]);
         const lockOutcome = await withAuctionMatchmakingLock(async () => {
           // The pre-lock guards are STALE by now (the bounded wait can be
           // seconds; a previous search may have committed into a match in the

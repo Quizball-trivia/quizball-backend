@@ -33,10 +33,12 @@ import {
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
-import { AUCTION_RANK_KEY, auctionRankedOn } from '../../modules/auction/v2/auction2.rank.js';
+import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
+import { resolveHumanAvatars } from './auction-realtime.service.js';
 import type {
+  AuctionQueuedPlayerSummary,
   AuctionSearchCancelledPayload,
   AuctionSearchStartedPayload,
   AuctionSearchStatusPayload,
@@ -82,7 +84,11 @@ function randomFallbackDelayMs(): number {
     1_000
   );
 }
+/** How long joining the queue waits for the card's stats beyond its own checks. */
+const QUEUED_CARD_WAIT_MS = 150;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
+
+type QueuedCard = Pick<AuctionQueuedPlayerSummary, 'country' | 'favoriteClub' | 'tier' | 'rp' | 'ballId'>;
 
 interface QueuedAuctionSearch {
   searchId: string;
@@ -90,6 +96,8 @@ interface QueuedAuctionSearch {
   displayName: string;
   /** Database-backed layered avatar shown to every player in the waiting room. */
   avatarCustomization?: AvatarCustomization | null;
+  /** Auction 2.0: the stats shown over his head while the table fills. */
+  card?: QueuedCard;
   locale: AuctionContentLocale;
   formation?: FormationName;
   queuedAt: number;
@@ -269,6 +277,9 @@ export const auctionMatchmakingService = {
       return;
     }
 
+    // It only dresses the waiting room: read alongside the queue checks, and dropped if it is not ready with them.
+    const cardRead = isAuction2Enabled() ? loadQueuedCard(user.id, user.nickname ?? 'Player') : Promise.resolve(undefined);
+
     const completed = await userSessionGuardService.runWithUserTransitionLock(
       io,
       socket,
@@ -285,6 +296,10 @@ export const auctionMatchmakingService = {
           return;
         }
 
+        const card = await Promise.race([
+          cardRead,
+          new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), QUEUED_CARD_WAIT_MS); }),
+        ]);
         const lockOutcome = await withAuctionMatchmakingLock(async () => {
           // The pre-lock guards are STALE by now (the bounded wait can be
           // seconds; a previous search may have committed into a match in the
@@ -338,6 +353,7 @@ export const auctionMatchmakingService = {
             userId: user.id,
             displayName: user.nickname ?? 'Player',
             avatarCustomization: parseStoredAvatarCustomization(user.avatar_customization),
+            ...(card ? { card } : {}),
             locale: input.locale,
             formation: input.formation,
             queuedAt: now,
@@ -1360,8 +1376,26 @@ function queueGroupForSearch(
   return searches.slice(start, start + size);
 }
 
-function queuePlayerSummaries(group: readonly QueuedAuctionSearch[]) {
+async function loadQueuedCard(userId: string, displayName: string): Promise<QueuedCard | undefined> {
+  try {
+    // The rank shown is their Auction Elo, as at the table: none while it is hidden or ranked is off, never the old ladder's.
+    const [player] = await withAuctionRank(await resolveHumanAvatars([{ userId, displayName }]));
+    return {
+      country: player.country ?? null,
+      favoriteClub: player.favoriteClub ?? null,
+      tier: player.tier ?? null,
+      rp: player.rp ?? null,
+      ballId: player.ballId ?? null,
+    };
+  } catch (error) {
+    logger.warn({ error, userId }, 'Auction search: failed to load the manager card');
+    return undefined;
+  }
+}
+
+function queuePlayerSummaries(group: readonly QueuedAuctionSearch[]): AuctionQueuedPlayerSummary[] {
   return group.map((search) => ({
+    ...search.card,
     userId: search.userId,
     displayName: search.displayName,
     ...(search.avatarCustomization
@@ -1416,6 +1450,7 @@ async function readSearch(
     userId: row.userId,
     displayName: row.displayName,
     avatarCustomization: parseQueuedAvatarCustomization(row.avatarCustomization),
+    card: parseQueuedCard(row.card),
     locale: row.locale,
     formation: isFormationName(row.formation) ? row.formation : undefined,
     queuedAt,
@@ -1436,6 +1471,7 @@ function searchHashFields(
     avatarCustomization: search.avatarCustomization
       ? JSON.stringify(search.avatarCustomization)
       : '',
+    card: search.card ? JSON.stringify(search.card) : '',
     locale: search.locale,
     formation: search.formation ?? '',
     status,
@@ -1444,6 +1480,15 @@ function searchHashFields(
     startFailures: String(search.startFailures ?? 0),
     humanWaitExtended: search.humanWaitExtended ? '1' : '0',
   };
+}
+
+function parseQueuedCard(value: string | undefined): QueuedCard | undefined {
+  if (!value) return undefined;
+  try {
+    return JSON.parse(value) as QueuedCard;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseQueuedAvatarCustomization(value: string | undefined): AvatarCustomization | null {

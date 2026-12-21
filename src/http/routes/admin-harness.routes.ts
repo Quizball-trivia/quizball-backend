@@ -35,6 +35,8 @@ import {
   policyKeyParamSchema,
   setDirectionBodySchema,
   setPolicyBodySchema,
+  seatParamSchema,
+  setSeatEmailBodySchema,
   setSteeringBodySchema,
   swapShowQuestionBodySchema,
   updateHarnessSettingsBodySchema,
@@ -78,6 +80,7 @@ router.post('/games/changes/:id/build', validate({ params: idParamSchema }), har
 router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: mergeGameChangeBodySchema }), harnessController.mergeGameChange);
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);
 router.patch('/settings', validate({ body: updateHarnessSettingsBodySchema }), harnessController.updateSettings);
+router.put('/accounts/:id/email', validate({ params: seatParamSchema, body: setSeatEmailBodySchema }), harnessController.setSeatEmail);
 router.put('/policies/:key', validate({ params: policyKeyParamSchema, body: setPolicyBodySchema }), harnessController.setPolicy);
 
 router.put('/steering/:categoryId', validate({ params: categoryParamSchema, body: setSteeringBodySchema }), harnessController.setSteering);

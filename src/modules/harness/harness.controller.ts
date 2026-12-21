@@ -32,6 +32,8 @@ import type {
   SetSteeringBody,
   SwapShowQuestionBody,
   UpdateHarnessSettingsBody,
+  SeatParam,
+  SetSeatEmailBody,
 } from './harness.schemas.js';
 
 const userId = (req: Request) => req.user?.id ?? null;
@@ -160,6 +162,10 @@ export const harnessController = {
   },
   async updateSettings(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.updateSettings(req.validated.body as UpdateHarnessSettingsBody, userId(req)));
+  },
+  async setSeatEmail(req: Request, res: Response): Promise<void> {
+    const { id } = req.validated.params as SeatParam;
+    res.json(await harnessService.setSeatEmail(id, (req.validated.body as SetSeatEmailBody).email, userId(req)));
   },
   async setPolicy(req: Request, res: Response): Promise<void> {
     const { key } = req.validated.params as PolicyKeyParam;

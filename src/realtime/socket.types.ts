@@ -1561,7 +1561,7 @@ export interface ClientToServerEvents {
     ack?: (result:
       /** carry: money-drop only — the amount that survived this question. */
       | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number }
-      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'locked'; lock_ms?: number }
+      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
   'lobby:resync': () => void;

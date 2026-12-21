@@ -51,7 +51,8 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
-import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyRevealEvaluation, wlSkyScore } from './wl-sky-shot.js';
+import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
+import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore, wlSkyTierPoints } from './wl-sky-shot.js';
 
 export const WL_MIN_REMAINING_LEAD_MS = 400;
 const REDIS_TTL_SECONDS = 48 * 3600;
@@ -897,7 +898,7 @@ function hotCacheSet<T>(map: Map<string, HotCacheEntry<T>>, key: string, value: 
 }
 const runHotCache = new Map<string, HotCacheEntry<WlRunRow>>();
 const contentHotCache = new Map<string, HotCacheEntry<{
-  kind: WlRoundKind; evaluation: Record<string, unknown>; config: Record<string, unknown>;
+  kind: WlRoundKind; evaluation: Record<string, unknown>; prompt: string | null; config: Record<string, unknown>;
 }>>();
 const participantHotCache = new Map<string, HotCacheEntry<Set<string>>>();
 // In-flight coalescing: without it a fresh dispatch stampedes — every
@@ -1001,7 +1002,7 @@ export async function wlAcceptAnswer(input: {
   answer: unknown;
 }): Promise<
   | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
-  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'locked'; lock_ms?: number }
+  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
 > {
   const runKey = `${input.tournamentId}:${input.attemptId}`;
   // Cache only the live shape: window stamps are immutable, and closure is
@@ -1087,8 +1088,8 @@ export async function wlAcceptAnswer(input: {
   }
 
   const content = await hotLoad(contentHotCache, 'content', run.question_id, async () => {
-    const [row] = await sql<Array<{ kind: WlRoundKind; evaluation: Record<string, unknown>; config: Record<string, unknown> }>>`
-      SELECT q.kind, q.evaluation, t.config
+    const [row] = await sql<Array<{ kind: WlRoundKind; evaluation: Record<string, unknown>; prompt: string | null; config: Record<string, unknown> }>>`
+      SELECT q.kind, q.evaluation, COALESCE(q.payload->'prompt'->>'en', q.payload->'prompt'->>'ka') AS prompt, t.config
       FROM wl_questions q
       JOIN wl_tournaments t ON t.id = q.tournament_id
       WHERE q.question_id = ${run.question_id}
@@ -1099,7 +1100,7 @@ export async function wlAcceptAnswer(input: {
 
   const elapsedMs = Math.max(0, redisNow - playable);
   if (content.kind === 'sky_shot') {
-    return acceptSkyShot(input, content.evaluation, elapsedMs, deadline);
+    return acceptSkyShot({ ...input, questionId: run.question_id, prompt: content.prompt ?? '' }, content.evaluation, elapsedMs, redisNow, deadline);
   }
   // Money drop is stateful across the round: the budget entering this question
   // is server-derived from the prior frozen answer, never client-claimed.
@@ -1191,7 +1192,7 @@ export async function wlAcceptAnswer(input: {
  * Sky Shot admission, atomic: closure, deadline, an answer already stored, the wrong-answer lock and the lock itself
  * are all decided in one script, so a wrong guess and a right one racing each other can never disagree.
  * KEYS: [answersKey, closedKey, lockKey, lastWrongKey]; ARGV: [userId, packed ('' = wrong), deadlineMs, ttl, lockMs, guessKey]
- * Returns {1} stored | {0} already answered | {-1} closed | {-2, pttl} locked | {-3, lockMs} wrong (0: the same wrong
+ * Returns {1} stored | {0} already answered | {-1} closed | {-2, pttl} locked | {-3, lockMs} not taken (0: the same
  * guess resent — no new lock, so a retried send never doubles the penalty).
  */
 export const SKY_ADMIT_SCRIPT = `
@@ -1216,9 +1217,10 @@ export const SKY_ADMIT_SCRIPT = `
 type AcceptResult = Awaited<ReturnType<typeof wlAcceptAnswer>>;
 
 async function acceptSkyShot(
-  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown },
+  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown; questionId: string; prompt: string },
   evaluation: Record<string, unknown>,
   elapsedMs: number,
+  redisNow: number,
   deadline: number,
 ): Promise<AcceptResult> {
   const redis = wlRedis();
@@ -1240,29 +1242,50 @@ async function acceptSkyShot(
   if (already) return already;
   if (pttl > 0) return { accepted: false, reason: 'locked', lock_ms: pttl };
 
-  const typed = typeof input.answer === 'string' ? input.answer : '';
-  const sky = wlSkyScore(evaluation, typed);
-  const packed = sky.correct && sky.index != null
-    ? JSON.stringify({ answer: String(sky.index), correct: true, points: sky.points, elapsedMs })
-    : '';
-  const out = await redis.eval(SKY_ADMIT_SCRIPT, {
-    keys: [aKey, closedKey(input.tournamentId, input.attemptId), lockKey, lastKey],
-    arguments: [input.userId, packed, String(deadline), String(REDIS_TTL_SECONDS), String(WL_SKY_WRONG_LOCK_MS), wlSkyGuessKey(typed) || '-'],
-  }) as number[];
-  const code = Number(out[0]);
-  if (code === 1) return priorResult(packed)!;
-  if (code === 0 || code === -1) {
-    const stored = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
-    if (stored) return stored;
-    return { accepted: false, reason: code === 0 ? 'duplicate' : 'closed' };
-  }
-  if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
-  return { accepted: false, reason: 'wrong', lock_ms: Number(out[1]) || 0 };
+  const typed = typeof input.answer === 'string' && input.answer.length <= 120 ? input.answer.trim() : '';
+  // The answer counts from the moment it was sent (elapsedMs), however long its check took.
+  const admit = async (hit: { answer: string; points: number } | null, miss: 'wrong' | 'unsure', until: number): Promise<AcceptResult> => {
+    const packed = hit ? JSON.stringify({ answer: hit.answer, correct: true, points: hit.points, elapsedMs }) : '';
+    const out = await redis.eval(SKY_ADMIT_SCRIPT, {
+      keys: [aKey, closedKey(input.tournamentId, input.attemptId), lockKey, lastKey],
+      arguments: [input.userId, packed, String(until), String(REDIS_TTL_SECONDS), String(WL_SKY_WRONG_LOCK_MS), wlSkyGuessKey(typed) || '-'],
+    }) as number[];
+    const code = Number(out[0]);
+    if (code === 1) return priorResult(packed)!;
+    if (code === 0 || code === -1) {
+      const stored = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
+      if (stored) return stored;
+      return { accepted: false, reason: code === 0 ? 'duplicate' : 'closed' };
+    }
+    if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
+    return { accepted: false, reason: miss, lock_ms: Number(out[1]) || 0 };
+  };
+  const listed = (index: number) => ({ answer: String(index), points: wlSkyTierPoints(question.prompt.answers[index]?.tier ?? 0) });
+
+  const question = wlSkyQuestion(input.questionId, input.prompt, evaluation);
+  // Sent in time, but read a moment after the whistle: the question stays open that long (WL_SKY_GRACE_MS).
+  const graced = deadline + WL_SKY_GRACE_MS;
+  // As in the daily game: a spelling the list holds counts at once, anything else (a typo too) goes to the live check.
+  const index = question.matcher.exact(typed);
+  if (index !== null) return admit(listed(index), 'wrong', graced);
+  if (!wlSkyGuessKey(typed)) return admit(null, 'wrong', graced);
+  return wlSkyCheck({ tournamentId: input.tournamentId, attemptId: input.attemptId, userId: input.userId, typed, now: redisNow, deadline }, question, async (checked: WlSkyChecked) => {
+    const until = deadline + WL_SKY_CLOSE_MS;
+    if (checked === 'closed') return { accepted: false, reason: 'closed' };
+    if (checked === 'busy') return { accepted: false, reason: 'locked', lock_ms: 500 };
+    if (checked === 'off' || checked === 'unsure') {
+      // Nobody could tell: a typo of a listed answer still counts, and nothing else is called wrong for it.
+      const near = question.matcher.find(typed);
+      return admit(near !== null ? listed(near) : null, checked === 'off' ? 'wrong' : 'unsure', until);
+    }
+    if (!checked.fits) return admit(null, 'wrong', until);
+    return admit(checked.answer !== null ? listed(checked.answer) : { answer: wlSkyJudgedAnswer(checked.name, checked.tier), points: wlSkyTierPoints(checked.tier) }, 'wrong', until);
+  });
 }
 
 function skyNameOf(evaluation: Record<string, unknown>, answer: unknown): Record<string, unknown> {
   if (typeof answer !== 'string') return {};
-  const named = wlSkyAnswerName(evaluation, Number(answer));
+  const named = wlSkyAnswerName(evaluation, answer);
   return named ? { sky: named } : {};
 }
 
@@ -1367,11 +1390,12 @@ export async function wlSubscribeSnapshot(
         LIMIT 1
       `
     : [];
-  if (run && Number(run.deadline_at_ms) > redisNow) {
+  // A Sky Shot question can still be open past its deadline (answers being checked): a point earned there must not vanish.
+  if (run && Number(run.deadline_at_ms) + WL_SKY_CLOSE_MS > redisNow) {
     const [content] = await sql<Array<{ kind: WlRoundKind; payload: unknown; evaluation: unknown }>>`
       SELECT kind, payload, evaluation FROM wl_questions WHERE question_id = ${run.question_id}
     `;
-    if (content) {
+    if (content && (content.kind === 'sky_shot' || Number(run.deadline_at_ms) > redisNow)) {
       attempt = {
         attempt_id: run.attempt_id,
         game_index: run.game_index,

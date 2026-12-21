@@ -1,4 +1,5 @@
 import { careerDecision } from '../open-answers/career-facts.js';
+import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
 import { coveredMiss } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
@@ -134,7 +135,7 @@ export function liveCheckOutcome(policy: LiveCheckPolicy, recalled: Reading | nu
     if (searched.verdict === 'no' && searched.source) return 'refused';
   }
   if (policy === 'unranked' && recalled?.verdict === 'yes') return 'accepted';
-  if (recalled?.verdict === 'no' && !searched) return 'refused';
+  if (policy === 'unranked' && recalled?.verdict === 'no' && !searched) return 'refused';
   return 'unsure';
 }
 
@@ -145,6 +146,15 @@ export function liveCheckPolicy(origin: string | null): LiveCheckPolicy {
 
 type StoredOutcome = 'pending' | 'accepted' | 'refused' | 'unsure' | 'timeout' | 'unavailable';
 
+// Use the normal retryable command cancellation path. Replays must never
+// turn an expired check into an incorrect attempt, even after a restart.
+function settled(outcome: StoredOutcome): boolean {
+  if (outcome === 'timeout' || outcome === 'unsure') {
+    throw new FootballGridJudgeUnavailableError('live check ' + outcome);
+  }
+  return outcome === 'accepted';
+}
+
 /**
  * The decision already stored for this command, or null when there is none. Called only by the worker holding the
  * command's lease: a check another worker left pending can no longer be decided by it (its write is fenced), so it
@@ -154,7 +164,7 @@ export async function storedLiveCheck(commandInboxId: string, processingFence: s
   const [row] = await sql<Array<{ outcome: StoredOutcome }>>`
     SELECT outcome FROM football_grid_live_checks WHERE command_inbox_id = ${commandInboxId}`;
   if (!row) return null;
-  if (row.outcome !== 'pending') return row.outcome === 'accepted';
+  if (row.outcome !== 'pending') return settled(row.outcome);
   const [closed] = await sql<Array<{ outcome: StoredOutcome }>>`
     UPDATE football_grid_live_checks lc SET outcome = 'timeout', decided_at = now()
      WHERE lc.command_inbox_id = ${commandInboxId} AND lc.outcome = 'pending'
@@ -163,7 +173,7 @@ export async function storedLiveCheck(commandInboxId: string, processingFence: s
           WHERE i.id = lc.command_inbox_id AND i.status = 'processing' AND i.processing_fence = ${processingFence}
        )
     RETURNING outcome`;
-  return closed ? false : null;
+  return closed ? settled(closed.outcome) : null;
 }
 
 /** Footballers the live check accepted for a square of a match whose move was played (the square may have changed hands since). */
@@ -266,14 +276,14 @@ export async function runFootballGridLiveCheck(input: {
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked')))
      ORDER BY decided_at DESC LIMIT 1`, []);
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
-  let known: Known | undefined = cached;
+  // A previous unsourced rejection cannot settle a ranked exception.
+  let known: Known | undefined = policy === 'ranked' && cached?.outcome === 'refused'
+    && cached.review !== 'confirmed' && !(cached.searched && cached.source_url) ? undefined : cached;
   let career = false;
   let verifyCareer = false;
-  const reconsider = policy === 'ranked' && cached?.outcome === 'refused' &&
-    cached.review === 'pending' && !cached.searched && !cached.source_url;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
-  if ((!known || reconsider) && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
+  if (!known && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
       left() > Math.min(2_000, waitMs * 0.75) + 400) {
     const evidence = careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId,
       e.dob, input.typed, [row, column], input.resolvedExactly).catch(() => null);
@@ -286,11 +296,10 @@ export async function runFootballGridLiveCheck(input: {
         logger.info({ commandInboxId: input.commandInboxId, policy, pilot, conflict, refused }, 'Grid career evidence');
       }
       if (pilot === 'on' && !conflict) {
-        if (refused && !known) return false;
+        if (refused) return false;
         // A memory-only refusal cannot overrule positive match evidence.
         // Ranked play still requires an independent sourced verdict.
         if (decision && policy === 'ranked') {
-          known = undefined;
           verifyCareer = true;
         }
         if (decision && policy === 'unranked') {
@@ -363,13 +372,13 @@ export async function runFootballGridLiveCheck(input: {
   let unavailable = false;
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
-    if (!verifyCareer) {
+    if (policy === 'unranked') {
       if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
       else if (left() > 1_000) {
         recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000)));
       }
     }
-    const needsSearch = policy === 'ranked' ? recalled?.verdict !== 'no' : recalled?.verdict === 'unsure';
+    const needsSearch = policy === 'ranked' || recalled?.verdict === 'unsure';
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left()));
@@ -392,5 +401,5 @@ export async function runFootballGridLiveCheck(input: {
           WHERE i.id = lc.command_inbox_id AND i.status = 'processing' AND i.processing_fence = ${input.processingFence}
        )
     RETURNING outcome`;
-  return stored?.outcome === 'accepted';
+  return stored ? settled(stored.outcome) : false;
 }

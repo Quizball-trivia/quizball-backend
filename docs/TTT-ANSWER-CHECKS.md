@@ -54,3 +54,11 @@ Tenable and Darts 501 use the same full-name spellings in the staging player dir
 Tic Tac Toe runs both career reads in parallel with a shared 400 ms limit. Timeouts, conflicting evidence and errors fall through to the existing checks. Set FOOTBALL_CAREER_PILOT=shadow to log proposed grid decisions without applying them. This disables the other games' career integrations. Teammate evidence requires minutes on the same club side in two distinct matches. Title evidence requires a confirmed winning campaign and minutes for that team in the competition.
 
 The shared short-list matcher uses exact career spellings as a fallback for its existing typo veto. This covers Pistas, Último, Squad Spin and Pass Chain. A known footballer should never become a typo of another footballer. The index does not award extra points or invent new answers. Letter games and games with immutable releases must import and validate spellings at release time.
+
+## Ranked exception handling
+
+After local checks, ranked exceptions go directly to web search. A memory-only rejection from another game cannot decide a ranked move unless HQ confirmed it. A fresh yes or no needs a source and the same player. Unranked checks still start with recall.
+
+A timeout or an uncertain result cancels the answer through the existing retryable judge error. Replaying the command returns the same error. A new submission uses a new command and remains subject to the clock and check limits. No automated retry runs during play. With exhausted allowances the original answer list still decides the move.
+
+Watch search consumption per UTC day in open_answer_checks for football_grid_ranked. Direct searches may use its allocation sooner. Separate unavailable results from sourced rejections, timeouts and uncertain results when measuring accuracy.

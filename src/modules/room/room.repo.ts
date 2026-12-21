@@ -391,6 +391,11 @@ export const roomRepo = {
     }
   },
 
+  /** The result of an ended match, completed later (its online table's coins, when the finish could not pay them). */
+  async saveResult(tx: TransactionSql, id: string, result: RoomResult): Promise<void> {
+    await exec(tx)`UPDATE room_matches SET result = ${exec(tx).json(result as never)} WHERE id = ${id}`;
+  },
+
   async setPhase(tx: TransactionSql, id: string, deadlineAt: Date): Promise<{ phase_token: number; phase_deadline_at: Date }> {
     const [row] = await exec(tx)<Array<{ phase_token: number; phase_deadline_at: Date }>>`
       UPDATE room_matches SET phase_token = phase_token + 1, phase_deadline_at = ${deadlineAt}::timestamptz, state_version = state_version + 1

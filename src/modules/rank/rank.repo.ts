@@ -239,11 +239,12 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
    * Rated room matches that ended without an outcome row (ended by a replica from before the rank layer): the
    * reconciler writes their outcome from the stored result.
    */
-  async endedWithoutOutcome(limit: number): Promise<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>> {
+  async endedWithoutOutcome(limit: number, skip: readonly string[] = []): Promise<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>> {
     return sql<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>>`
       SELECT m.id AS match_id, m.status, m.state, m.result FROM rated_admissions a
       JOIN room_matches m ON m.id = a.match_id
       WHERE a.source = 'room' AND m.status IN ('completed', 'cancelled') AND m.ended_at < clock_timestamp() - interval '10 seconds'
+        AND NOT (m.id = ANY(${[...skip]}::uuid[]))
         AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
       ORDER BY m.ended_at LIMIT ${limit}`;
   },

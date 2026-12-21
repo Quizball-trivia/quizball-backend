@@ -132,6 +132,8 @@ async function recoverBotsAndStats(io: QuizballServer): Promise<void> {
   const stats = await roomService.retryCategoryStats().catch((error) => { logger.warn({ error }, 'Category stats retry failed'); return 0; });
   await roomService.retryBadgeFacts().catch((error) => { logger.warn({ error }, 'Badge facts retry failed'); return 0; });
   if (stats > 0) logger.info({ matches: stats }, 'Category stats retried');
+  const tables = await roomService.retryTablePayouts().catch((error) => { logger.warn({ error }, 'Online table payout sweep failed'); return 0; });
+  if (tables > 0) logger.info({ tables }, 'Online table payouts retried');
 }
 
 let recoveryTimer: NodeJS.Timeout | null = null;

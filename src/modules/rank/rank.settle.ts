@@ -127,6 +127,9 @@ const listeners = new Set<Listener>();
 let reconcileTimer: NodeJS.Timeout | null = null;
 let reconciling = false;
 const RECONCILE_MS = 5_000;
+/** Matches whose outcome could not be written, and when each is tried again (they must not fill every pass's batch). */
+const outcomeRetryAt = new Map<string, number>();
+const OUTCOME_RETRY_MS = 60_000;
 
 export const rankSettleService = {
   /** Realtime subscribes here to tell the players once a result is in. */
@@ -157,13 +160,18 @@ export const rankSettleService = {
   async reconcile(limit = 25): Promise<number> {
     if (!(await rankLayerReady())) return 0;
     let done = 0;
-    for (const missing of await rankRepo.endedWithoutOutcome(limit)) {
+    const waiting = [...outcomeRetryAt].filter(([, at]) => at > Date.now()).map(([id]) => id);
+    for (const missing of await rankRepo.endedWithoutOutcome(limit, waiting)) {
+      // One at a time: a match whose outcome cannot be written must not hold up the others or the settlements below.
       await sql.begin(async (tx) => {
         const admission = await rankRepo.admission(tx, 'room', missing.match_id);
         if (!admission) return;
         // The same writer as the match's own end: dated by when the match really ended, walk-outs counted.
         await writeRoomOutcomeTx(tx, missing.match_id, admission, { status: missing.status, state: missing.state, result: missing.result as RoomResult | null });
         await db(tx)`DELETE FROM synthetic_bot_reservations WHERE match_id = ${missing.match_id} AND holder LIKE 'room:%'`;
+      }).then(() => { outcomeRetryAt.delete(missing.match_id); }, (error) => {
+        outcomeRetryAt.set(missing.match_id, Date.now() + OUTCOME_RETRY_MS);
+        logger.error({ err: error, matchId: missing.match_id }, 'Missing rated outcome could not be written; retried in a minute');
       });
     }
     for (const due of await rankRepo.dueOutcomes(limit)) if (await this.settle(due.source, due.match_id)) done += 1;

@@ -27,7 +27,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 
 const { onlineQueueService } = await import('../../src/realtime/services/online-queue.service.js');
 const { onlineQueueRepo } = await import('../../src/modules/online/online-queue.repo.js');
-const { finishOnlineTable, seatOnlineTable, tableReservationKey } = await import('../../src/modules/online/online-tables.js');
+const { finishOnlineTable, releaseTableBots, seatOnlineTable, tableReservationKey } = await import('../../src/modules/online/online-tables.js');
 const { reconcileRoomReservation } = await import('../../src/modules/online/online-bots.js');
 const { onlineTable, TABLE_QUEUE, TABLE_DAILY_COINS } = await import('../../src/modules/online/online.registry.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
@@ -519,5 +519,25 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     await db.sql.begin((tx) => finishOnlineTable(tx as never, matchId, 'cancelled', { reason: 'cancelled', standings: [] }, null));
     expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations`).toHaveLength(0);
     expect(await db.sql`SELECT 1 FROM room_online_payouts`).toHaveLength(0);
+  });
+
+  it('a table whose finish failed still frees its own bots (and no other table\'s)', async () => {
+    const [a, b] = [await user(), await user()];
+    for (let i = 0; i < 6; i += 1) await bot();
+    const sa = await search(a, true);
+    await pass();
+    const sb = await search(b, true);
+    await pass();
+    const [ma, mb] = [(await row(sa.id)).match_id!, (await row(sb.id)).match_id!];
+    expect(ma).not.toBe(mb);
+    const keysOf = async (matchId: string) => (await db.sql<Array<{ keys: string[] }>>`SELECT reservation_keys AS keys FROM room_online_tables WHERE match_id = ${matchId}`)[0].keys;
+    const [ka, kb] = [await keysOf(ma), await keysOf(mb)];
+    expect(ka.length).toBeGreaterThan(0);
+    await db.sql.begin((tx) => releaseTableBots(tx as never, ma));
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${ka}::uuid[])`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${kb}::uuid[])`).toHaveLength(kb.length);
+    // A match that is not a table: nothing.
+    await db.sql.begin((tx) => releaseTableBots(tx as never, randomUUID()));
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${kb}::uuid[])`).toHaveLength(kb.length);
   });
 });

@@ -11,6 +11,25 @@ process.env.FOOTBALL_GRID_XP_ENABLED = 'true';
 process.env.FOOTBALL_GRID_RISK_HASH_SECRET = 'integration-football-grid-risk-secret-0001';
 });
 
+/** Season 3 rank writes inside the settlement: real by default; a test can make them fail with a real SQL error. */
+const rankFault = vi.hoisted(() => ({ season: false, seasonId: null as number | null, contest: false }));
+vi.mock('../../src/modules/football-grid/football-grid.rank.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/modules/football-grid/football-grid.rank.js')>();
+  const fault = async (tx: unknown) => { await (tx as postgres.Sql)`SELECT 1 / 0`; };
+  return {
+    ...real,
+    gridRatedSeason: async (...args: Parameters<typeof real.gridRatedSeason>) => {
+      if (rankFault.season) await fault(args[0]);
+      if (rankFault.seasonId !== null) return rankFault.seasonId;
+      return real.gridRatedSeason(...args);
+    },
+    recordGridContestTx: async (...args: Parameters<typeof real.recordGridContestTx>) => {
+      if (rankFault.contest) await fault(args[0]);
+      return real.recordGridContestTx(...args);
+    },
+  };
+});
+
 const DB_URL = process.env.DATABASE_URL ?? 'postgresql://test:test@localhost:5432/test';
 const REQUIRE_DB = process.env.FOOTBALL_GRID_REQUIRE_DB === 'true';
 const RELEASE_ID = '00000000-0000-4000-8000-000000990001';
@@ -721,6 +740,87 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     });
     expect(await rebuildCacheFromDB(match.matchId)).toBeNull();
     expect(await buildFinalResultsPayload(match.matchId, 1)).toBeNull();
+  });
+
+  describe('a Season 3 rank write that fails', () => {
+    afterEach(() => { rankFault.season = false; rankFault.seasonId = null; rankFault.contest = false; });
+    const settledState = async (matchId: string) => (await db<{ settled: boolean; outbox: string }[]>`
+      SELECT m.state_payload @> '{"footballGridRewardsSettled":true}'::jsonb AS settled, o.status AS outbox
+        FROM matches m JOIN football_grid_settlement_outbox o ON o.match_id = m.id WHERE m.id = ${matchId}`)[0];
+
+    it('a failed season lookup settles the match by Grid\'s own rules (XP, coins, TP)', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const match = await playWinningLine('random');
+      rankFault.season = true;
+      const rewards = await footballGridSettlementService.settleMatch(match.matchId);
+      expect(rewards.get(match.playerA)).toMatchObject({ xp: 70, coins: 700, tp: 50, eligibilityReason: 'eligible' });
+      expect(rewards.get(match.playerB)).toMatchObject({ xp: 50, coins: 250, tp: 10, eligibilityReason: 'eligible' });
+      expect(await settledState(match.matchId)).toEqual({ settled: true, outbox: 'completed' });
+    });
+
+    it('a failed rated-contest write still commits the settlement (XP and TP paid, outbox done)', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const match = await playWinningLine('random');
+      rankFault.seasonId = 2_147_000_000;
+      rankFault.contest = true;
+      const before = await db<{ xp: number }[]>`SELECT total_xp::int AS xp FROM users WHERE id = ${match.playerA}`;
+      const rewards = await footballGridSettlementService.settleMatch(match.matchId);
+      expect(rewards.get(match.playerA)).toMatchObject({ xp: 70, tp: 50, coinEligibilityReason: 'ranked_layer_pays' });
+      expect(rewards.get(match.playerB)).toMatchObject({ xp: 50, tp: 10 });
+      expect(await settledState(match.matchId)).toEqual({ settled: true, outbox: 'completed' });
+      const after = await db<{ xp: number }[]>`SELECT total_xp::int AS xp FROM users WHERE id = ${match.playerA}`;
+      expect(after[0].xp).toBeGreaterThan(before[0].xp);
+      expect(await db`SELECT 1 FROM rated_admissions WHERE source = 'grid' AND season_id = ${rankFault.seasonId}`).toHaveLength(0);
+    });
+
+    it('the contest it could not write is kept and written later, once, with the settlement\'s own facts', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const [season] = await db<{ id: number }[]>`INSERT INTO seasons (number, status, ends_at) VALUES (${900_000 + Math.floor(Math.random() * 90_000)}, 'closed', now()) RETURNING id`;
+      const match = await playWinningLine('random');
+      const [{ contest: contestId }] = await db<{ contest: string }[]>`SELECT COALESCE(series_id, match_id) AS contest FROM football_grid_matches WHERE match_id = ${match.matchId}`;
+      const parked = async () => (await db<{ parked: boolean; waiting: boolean; status: string }[]>`
+        SELECT payload ? 'rankContest' AS parked, next_retry_at > now() AS waiting, status FROM football_grid_settlement_outbox WHERE match_id = ${match.matchId}`)[0];
+      const due = () => db`UPDATE football_grid_settlement_outbox SET next_retry_at = now() - interval '1 second' WHERE match_id = ${match.matchId}`;
+      const outcomes = () => db<{ outcome: { sides: Array<Record<string, unknown>> } }[]>`SELECT outcome FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
+      try {
+        rankFault.seasonId = season.id;
+        rankFault.contest = true;
+        // Both players' rewards are held for a check, which leaves held points events.
+        await db`INSERT INTO football_grid_reward_risk_decisions (match_id, user_id, evaluator_version, decision, reason, signals, source)
+          VALUES (${match.matchId}, ${match.playerA}, 1, 'held', 'linked_device', '{}', 'test'), (${match.matchId}, ${match.playerB}, 1, 'held', 'linked_device', '{}', 'test')`;
+        await footballGridSettlementService.settleMatch(match.matchId);
+        expect(await parked()).toEqual({ parked: true, waiting: true, status: 'completed' });
+
+        // Still failing: it stays, and waits longer.
+        await due();
+        await footballGridSettlementService.writeParkedContests();
+        expect(await parked()).toEqual({ parked: true, waiting: true, status: 'completed' });
+        expect(await outcomes()).toHaveLength(0);
+
+        // An admin decides both holds before the contest exists.
+        const events = await db<{ id: string; user_id: string }[]>`SELECT id, user_id FROM football_grid_point_events WHERE match_id = ${match.matchId}`;
+        const eventOf = (userId: string) => events.find((e) => e.user_id === userId)!.id;
+        await footballGridAdminService.releaseHeldPoints(eventOf(match.playerA), match.playerA, 'cleared');
+        await footballGridAdminService.reversePoints(eventOf(match.playerB), match.playerA, 'refused');
+
+        rankFault.contest = false;
+        await due();
+        await Promise.all([footballGridSettlementService.writeParkedContests(), footballGridSettlementService.writeParkedContests()]);
+        expect((await parked()).parked).toBe(false);
+        const [row, ...more] = await outcomes();
+        expect(more).toHaveLength(0);
+        const side = (userId: string) => row.outcome.sides.find((x) => x.userId === userId)!;
+        expect(side(match.playerA)).toMatchObject({ result: 'win', forfeit: false, scored: true });
+        expect(side(match.playerA)).not.toHaveProperty('hold');
+        expect(side(match.playerB)).toMatchObject({ result: 'loss', withhold: true });
+        await footballGridSettlementService.settleMatch(match.matchId);
+        expect(await outcomes()).toHaveLength(1);
+      } finally {
+        await db`DELETE FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
+        await db`DELETE FROM rated_admissions WHERE source = 'grid' AND match_id = ${contestId}`;
+        await db`DELETE FROM seasons WHERE id = ${season.id}`;
+      }
+    });
   });
 
   it('does not count the settling match as a prior same-network pairing', async (context) => {

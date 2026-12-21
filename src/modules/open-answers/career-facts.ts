@@ -39,3 +39,46 @@ export async function skyFact(db: Sql, prompt: SkyShotPrompt, typed: string): Pr
   }
   return fact.excluded.includes(questionKey(prompt)) ? { fits: false } : null;
 }
+
+type CareerRow = { exactAlias: boolean; canonical: string; proof: Record<string, string>; listed: string[] };
+type Axis = { key: string; family: string; id: string };
+
+export async function careerDecision(db: Sql, version: string, player: string, source: string,
+  dob: string, typed: string, axes: [Axis, Axis]) {
+  const [fact] = await db<CareerRow[]>`
+    SELECT p.name AS canonical, f.proof, EXISTS (
+      SELECT 1 FROM football_answer_facts a
+      WHERE a.judge_version_id=f.judge_version_id AND a.player_id=f.player_id
+        AND a.alias=${typed.trim().normalize('NFC').toLowerCase()} AND a.expires_at>now()
+        AND a.source_id=f.source_id AND a.dob=f.dob AND a.canonical=p.name
+    ) AS "exactAlias", ARRAY(
+      SELECT d.entity_ref FROM football_grid_criterion_players cp
+      JOIN football_grid_criterion_definitions d ON d.id=cp.definition_id
+      WHERE cp.judge_version_id=f.judge_version_id AND cp.football_player_id=f.player_id
+        AND (d.entity_ref IN (${axes[0].key},${axes[1].key}) OR d.entity_ref LIKE 'wildcard:born-%')
+    ) AS listed
+    FROM football_career_snapshot f JOIN football_players p ON p.id=f.player_id
+    WHERE f.judge_version_id=${version} AND f.player_id=${player} AND f.source_id=${source}
+      AND f.dob=${dob} AND f.expires_at>now()
+      AND 2=(SELECT count(DISTINCT b.criterion_id) FROM football_grid_criterion_bindings b
+        JOIN football_grid_criterion_definitions d ON d.id=b.definition_id
+        WHERE b.judge_version_id=f.judge_version_id AND b.status='bound'
+          AND ((b.criterion_id=${axes[0].id} AND d.entity_ref=${axes[0].key})
+            OR (b.criterion_id=${axes[1].id} AND d.entity_ref=${axes[1].key})))`;
+  const normalize = (s: string) => s.trim().normalize('NFC').toLowerCase();
+  if (!fact || (!fact.exactAlias && normalize(typed) !== normalize(fact.canonical))) return null;
+  const decade = Math.floor(Number(dob.slice(0, 4)) / 10) * 10;
+  const born = 'wildcard:born-' + decade + 's';
+  let game: string | undefined;
+  let missing = false;
+  for (const { key, family } of axes) {
+    if (fact.listed.includes(key)) continue;
+    if (family === 'teammate' && key === 'teammate:' + player) return false;
+    if (family === 'wildcard' && /^wildcard:born-\d{3}0s$/.test(key) && fact.listed.includes(born) &&
+        fact.listed.filter(k => k.startsWith('wildcard:born-')).length === 1) return false;
+    const id = fact.proof[key];
+    if (['club', 'league', 'manager'].includes(family) && key.startsWith(family + ':') && /^\d+$/.test(id)) game = id;
+    else missing = true;
+  }
+  return game && !missing ? { game } : null;
+}

@@ -1,4 +1,4 @@
-import { gridConflict } from '../open-answers/career-facts.js';
+import { careerDecision, gridConflict } from '../open-answers/career-facts.js';
 import { coveredMiss } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
@@ -251,22 +251,31 @@ export async function runFootballGridLiveCheck(input: {
   ]);
 
   type Known = { outcome: 'accepted' | 'refused'; verdict: string | null; searched: boolean; source_url: string | null };
-  const [known] = await within<readonly Known[]>(sql<Known[]>`
+  let [known] = await within<readonly Known[]>(sql<Known[]>`
     SELECT outcome, verdict, searched, source_url
       FROM football_grid_live_checks
      WHERE judge_version_id = ${input.judgeVersionId}
        AND ((row_key = ${row.key} AND column_key = ${column.key})
          OR (row_key = ${column.key} AND column_key = ${row.key}))
        AND football_player_id = ${input.footballPlayerId} AND review <> 'refused'
-       AND model IS DISTINCT FROM 'cache' AND decided_at > now() - interval '30 days'
+       AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career' AND decided_at > now() - interval '30 days'
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked')))
      ORDER BY decided_at DESC LIMIT 1`, []);
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
+  let career = false;
   const e = input.evidence;
   if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
       e?.usable && e.sourceId && e.dob) {
+    const decision = await within(careerDecision(sql, input.judgeVersionId, input.footballPlayerId,
+      e.sourceId, e.dob, input.typed, [row, column]).catch(() => null), null);
+    if (decision === false) return false;
+    if (decision && policy === 'unranked') {
+      career = true;
+      known = { outcome: 'accepted', verdict: 'yes', searched: false,
+        source_url: 'https://www.transfermarkt.com/spielbericht/index/spielbericht/' + decision.game };
+    }
     const keys = [row, column].filter(c => c.family === 'club' || c.family === 'wildcard').map(c => c.key);
-    if (keys.length && await within(gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys)
+    if (!career && keys.length && await within(gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys)
       .catch(() => false), false)) return false;
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
@@ -288,7 +297,7 @@ export async function runFootballGridLiveCheck(input: {
       SELECT count(*) FILTER (WHERE match_id = ${input.state.matchId})::int AS in_match, count(*)::int AS today
         FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
-         AND model IS DISTINCT FROM 'cache'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
+         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
     if ((spent?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (spent?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
   if (!known && left() < Math.min(2_000, waitMs * 0.75)) return false;
@@ -310,7 +319,7 @@ export async function runFootballGridLiveCheck(input: {
            ${input.cellIndex}, ${input.footballPlayerId}, ${input.judgeVersionId}, ${row.key}, ${column.key},
            ${input.typed.slice(0, 120)}, ${policy}, now() + make_interval(secs => ${Math.max(left(), 1_000) / 1000}),
            ${known?.outcome ?? 'pending'}, ${known?.verdict ?? null}, ${known?.searched ?? false},
-           ${known?.source_url ?? null}, ${known ? 'cache' : null},
+           ${known?.source_url ?? null}, ${career ? 'career' : known ? 'cache' : null},
            CASE WHEN ${known ? 'decided' : 'pending'} = 'decided' THEN now() END
       FROM lease
     ON CONFLICT (command_inbox_id) DO NOTHING

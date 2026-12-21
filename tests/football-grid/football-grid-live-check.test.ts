@@ -144,7 +144,7 @@ describe('Tic Tac Toe live check: one move', () => {
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
       { match: 'AS in_match', reply: () => [{ in_match: 0, today: 0 }] },
-      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: values.includes('cache') ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
+      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: (values.includes('cache') || values.includes('career')) ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
       { match: 'UPDATE football_grid_live_checks lc', reply: (_query, values) => { decided = String(values[0]); return [{ outcome: decided }]; } },
     );
   });
@@ -172,6 +172,24 @@ describe('Tic Tac Toe live check: one move', () => {
         expect(events).toHaveLength(0);
         expect(model.takeCheck).not.toHaveBeenCalled();
         expect(db.queries.some(q => q.query.includes('INSERT'))).toBe(false);
+      } finally { config.NODE_ENV = env; }
+    });
+
+    it.each(['ranked', 'unranked'] as const)('preserves %s policy on match evidence', async policy => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+        const m = input(policy);
+        m.state.board.columns[1] = criterion('manager:someone', 'Someone', 'manager');
+        db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+          canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
+        }] });
+        model.recall.mockResolvedValue(no);
+        const result = await runFootballGridLiveCheck({ ...m, evidence });
+        expect(result).toBe(policy === 'unranked');
+        expect(model.takeCheck.mock.calls.length > 0).toBe(policy === 'ranked');
+        if (policy === 'unranked') expect(events).toHaveLength(0);
       } finally { config.NODE_ENV = env; }
     });
 

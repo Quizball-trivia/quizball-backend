@@ -7,6 +7,10 @@ import '../setup.js';
 
 vi.mock('../../src/modules/hq/hq.main-numbers.js', () => ({ hqMainNumbers: { get: vi.fn() } }));
 vi.mock('../../src/modules/partner-stats/index.js', () => ({ getTableDerbyDashboard: vi.fn() }));
+vi.mock('../../src/modules/hq-money/hq-money.service.js', async (original) => ({
+  ...(await original<typeof import('../../src/modules/hq-money/hq-money.service.js')>()),
+  hqMoneyService: { sales: vi.fn(), purchases: vi.fn(), stripe: vi.fn() },
+}));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({
   assertValidCron: vi.fn(),
   assertValidTimezone: vi.fn(),
@@ -121,6 +125,19 @@ describe('admin HQ routes', () => {
     const res = await request(app).get('/api/v1/admin/hq/partners/table-derby');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ day: '2026-12-17', totalUsers: 2000 });
+  });
+
+  it('GET /money: sales, purchases and Stripe, with checked queries', async () => {
+    const { hqMoneyService } = await import('../../src/modules/hq-money/index.js');
+    for (const fn of [hqMoneyService.sales, hqMoneyService.purchases, hqMoneyService.stripe]) (fn as Mock).mockResolvedValue({ ok: true });
+    expect((await request(app).get('/api/v1/admin/hq/money')).body).toEqual({ ok: true });
+    expect(hqMoneyService.sales).toHaveBeenCalledWith({ days: 30 });
+    await request(app).get('/api/v1/admin/hq/money/purchases?filter=returned&page=2');
+    expect(hqMoneyService.purchases).toHaveBeenCalledWith({ filter: 'returned', page: 2 });
+    await request(app).get('/api/v1/admin/hq/money/stripe?days=7');
+    expect(hqMoneyService.stripe).toHaveBeenCalledWith({ days: 7 });
+    expect((await request(app).get('/api/v1/admin/hq/money?days=0')).status).toBe(422);
+    expect((await request(app).get('/api/v1/admin/hq/money/purchases?filter=x')).status).toBe(422);
   });
 
   it('POST /tasks validates and returns 201', async () => {

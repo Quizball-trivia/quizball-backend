@@ -36,5 +36,13 @@ describe('ttlCache', () => {
     expect(await c.get('k', async () => { calls++; return 3; })).toBe(2);
     expect(calls).toBe(1);
   });
-});
 
+  it('does not keep a result the caller rejects, and still shares one running computation', async () => {
+    const cache = ttlCache<string, string>(1000, () => 0, (v) => v !== 'error');
+    const compute = vi.fn().mockResolvedValueOnce('error').mockResolvedValueOnce('ok');
+    expect(await Promise.all([cache.get('k', compute), cache.get('k', compute)])).toEqual(['error', 'error']);
+    expect(await cache.get('k', compute)).toBe('ok');
+    expect(await cache.get('k', compute)).toBe('ok');
+    expect(compute).toHaveBeenCalledTimes(2);
+  });
+});

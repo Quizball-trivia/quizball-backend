@@ -60,6 +60,11 @@ describe('config guard: REGRESSION_* flags are local-only', () => {
   });
 });
 
+it('takes any card at the shown price unless the card country check is switched on', () => {
+  expect(parseConfig(baseEnv()).STORE_CARD_COUNTRY_CHECK_ENABLED).toBe(false);
+  expect(parseConfig(baseEnv({ STORE_CARD_COUNTRY_CHECK_ENABLED: 'true' })).STORE_CARD_COUNTRY_CHECK_ENABLED).toBe(true);
+});
+
 describe('database resilience configuration', () => {
   it('rejects unsafe or nonsensical database limits', () => {
     expect(() => parseConfig(baseEnv({ DB_POOL_MAX: '0' }))).toThrow(/DB_POOL_MAX/);

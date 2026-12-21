@@ -93,11 +93,12 @@ export const realMoneyRepo = {
     return rows.length > 0;
   },
 
-  /** A Season 3 purchase marked failed (its session response was lost) that Stripe reports paid after all. */
+  /** A Season 3 purchase marked failed (its session response was lost) that Stripe reports paid after all; never one already refunded. */
   async markFailedPaidCompletedInTx(tx: TransactionSql, checkoutId: string, paymentIntentId: string | null): Promise<RealMoneyPurchaseRow | null> {
     const [row] = await tx.unsafe<RealMoneyPurchaseRow[]>(
       `UPDATE store_purchases SET status = 'completed', stripe_payment_intent = $2, fulfilled_at = NOW()
-       WHERE stripe_checkout_id = $1 AND status = 'failed' AND grant_quote IS NOT NULL RETURNING *`,
+       WHERE stripe_checkout_id = $1 AND status = 'failed' AND grant_quote IS NOT NULL
+         AND tier_check->>'outcome' IS DISTINCT FROM 'refunded' RETURNING *`,
       [checkoutId, paymentIntentId]
     );
     return row ?? null;

@@ -7,6 +7,14 @@ pool and the check records come from the private store (`kickoff/`), loaded per 
 The new dealer needs number questions that carry their category (tag `stat`); the old one used `numeric`. So Kick Off
 is **paused for the switch-over**: no match starts between the new backend and a checked new pool.
 
+## Production before Season 3 (HQ only)
+
+Production gets the HQ view, the check records and the checked pool ahead of the Season 3 dealer, with Kick Off kept
+off (`ROOM_GAMES_DISABLED` keeps `zone_match`). Production's dealer is older: it cannot deal the new pool (its number
+questions are strict `numeric` items), so **never lift the pause on production before the Season 3 backend is live
+there**. Steps 1–3, 5 and 6 below apply as written. Step 4 (agents) and step 8 wait: nothing queues a check or a write while both switches are off. The dealing checks (the pool verifier and `zone-match-deal-check.ts`) come
+with the Season 3 backend and are run then.
+
 ## Release order (staging first, then the same on prod)
 
 1. **Pause Kick Off.** Add `zone_match` to `ROOM_GAMES_DISABLED` on the backend service (Railway variable; keep what

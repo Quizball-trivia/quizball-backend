@@ -11,7 +11,7 @@ vi.mock('../../src/modules/room/content-checks.js', async (original) => ({
   ...(await original<object>()),
   heldElsewhere: async (_db: unknown, items: ReadonlyArray<{ item_id: string }>) => new Set(items.map((i) => i.item_id).filter((id) => h.held.has(id))),
 }));
-vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({ ZONE_PICKABLE_MIN: 30, ZONE_PICKABLE_STATS_MIN: 12, zoneCategoryCatalog: { forget: h.forget } }));
+vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({ ZONE_DRAFT_MIN: 14, ZONE_DRAFT_POOL: 14, ZONE_PICKABLE_MIN: 30, ZONE_PICKABLE_STATS_MIN: 12, zoneCategoryCatalog: { forget: h.forget } }));
 const { contentHash } = await import('../../src/modules/room/content-checks.js');
 const { kickOffHq } = await import('../../src/modules/room/games/zone-match/zone-match.hq.js');
 

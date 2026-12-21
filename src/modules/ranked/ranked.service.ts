@@ -294,6 +294,9 @@ export const rankedService = {
         profilesReset: reset.profilesReset,
         profilesArchived: reset.profilesArchived,
       } as unknown as Json,
+    }).catch((error: unknown) => {
+      // The reset is committed (its batch row names the admin): a failed audit row must not stop the copy below.
+      logger.error({ error, actorId: options.actorId, batchId: reset.batchId }, 'Leaderboard reset done, but its audit row could not be written');
     });
 
     // The board is already reset: a failed copy must not read as a failed reset (someone would reset twice).

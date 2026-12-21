@@ -602,20 +602,21 @@ export const rankedRepo = {
     boardTrophies: number;
   }> {
     return sql.begin(async (tx) => {
+      // The rows below share-lock all these players and the admin (foreign keys): taken first and in id order, as
+      // settlement locks them, so a match settling meanwhile waits a moment instead of deadlocking.
+      await tx.unsafe(
+        `SELECT count(*) FROM (
+          SELECT u.id FROM users u WHERE u.id = $1 OR EXISTS (SELECT 1 FROM ranked_profiles rp WHERE rp.user_id = u.id)
+          ORDER BY u.id FOR KEY SHARE OF u
+        ) locked`,
+        [actorUserId]
+      );
+
       const batchRows = await tx.unsafe<{ id: string }[]>(
         `INSERT INTO ranked_reset_batches (triggered_by, notes, season_number) VALUES ($1, $2, $3) RETURNING id`,
         [actorUserId, notes, seasonNumber]
       );
       const batchId = batchRows[0].id;
-
-      // The archive's foreign keys share-lock every one of these players: taken first and in id order, as settlement
-      // locks them, so a match settling meanwhile waits a moment instead of deadlocking.
-      await tx.unsafe(
-        `SELECT count(*) FROM (
-          SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM ranked_profiles rp WHERE rp.user_id = u.id)
-          ORDER BY u.id FOR KEY SHARE OF u
-        ) locked`
-      );
 
       // The archive snapshots only the profiles the reset will actually zero —
       // settle-eligible users (humans + persistent bots), excluding seed/deleted/
@@ -670,15 +671,9 @@ export const rankedRepo = {
           current_win_streak = 0,
           updated_at = NOW()
         WHERE EXISTS (
-          SELECT 1 FROM users u
-          WHERE u.id = rp.user_id
-            AND (u.is_ai = false OR u.ai_kind = 'persistent') AND u.is_guest = false
-            AND u.is_seed = false
-            AND u.is_deleted = false
-            AND u.deleted_at IS NULL
-            AND u.pending_deletion_at IS NULL
+          SELECT 1 FROM ranked_profiles_archive pa WHERE pa.reset_batch_id = $1 AND pa.user_id = rp.user_id
         )`,
-        []
+        [batchId]
       );
 
       await tx.unsafe(

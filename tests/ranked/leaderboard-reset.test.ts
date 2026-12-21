@@ -33,4 +33,11 @@ describe('leaderboard reset', () => {
     await expect(rankedService.resetLeaderboard({ actorId: 'a1', seasonNumber: 2 })).resolves.toMatchObject({ ...reset, rpChangesArchived: null });
     expect(log).toHaveBeenCalledOnce();
   });
+
+  it('a failed audit row does not stop the copy', async () => {
+    vi.spyOn(rankedRepo, 'resetLeaderboard').mockResolvedValue(reset);
+    vi.spyOn(rankedRepo, 'archiveRpChanges').mockResolvedValue(7);
+    vi.spyOn(storeRepo, 'insertTransactionLog').mockRejectedValue(new Error('statement timeout'));
+    await expect(rankedService.resetLeaderboard({ actorId: 'a1' })).resolves.toMatchObject({ rpChangesArchived: 7 });
+  });
 });

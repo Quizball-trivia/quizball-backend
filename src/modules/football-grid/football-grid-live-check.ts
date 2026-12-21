@@ -1,4 +1,4 @@
-import { careerDecision, gridConflict } from '../open-answers/career-facts.js';
+import { careerDecision } from '../open-answers/career-facts.js';
 import { coveredMiss } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
@@ -247,9 +247,12 @@ export async function runFootballGridLiveCheck(input: {
   // The wait starts now: lookups before the model share it, and none of them may run long.
   const until = Date.now() + waitMs;
   const left = (): number => until - Date.now();
-  const within = <T>(work: PromiseLike<T>, fallback: T): Promise<T> => Promise.race([
-    Promise.resolve(work), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, left()))),
-  ]);
+  const within = <T>(work: PromiseLike<T>, fallback: T, limit = left()): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([Promise.resolve(work), new Promise<T>(resolve => {
+      timer = setTimeout(() => resolve(fallback), Math.max(0, limit));
+    })]).finally(() => clearTimeout(timer));
+  };
 
   type Known = { review?: string; outcome: 'accepted' | 'refused'; verdict: string | null; searched: boolean; source_url: string | null };
   const [cached] = await within<readonly Known[]>(sql<Known[]>`
@@ -272,15 +275,9 @@ export async function runFootballGridLiveCheck(input: {
   const pilot = config.FOOTBALL_CAREER_PILOT;
   if ((!known || reconsider) && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
       left() > Math.min(2_000, waitMs * 0.75) + 400) {
-    const keys = [row, column].filter(c => c.family === 'club' || c.family === 'wildcard').map(c => c.key);
-    const evidence = Promise.all([
-      careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, [row, column], input.resolvedExactly),
-      keys.length ? gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys, input.resolvedExactly) : false,
-    ]).catch(() => null);
-    let timer: NodeJS.Timeout | undefined;
-    const result = await Promise.race([evidence, new Promise<null>(resolve => {
-      timer = setTimeout(() => resolve(null), 400);
-    })]).finally(() => clearTimeout(timer));
+    const evidence = careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId,
+      e.dob, input.typed, [row, column], input.resolvedExactly).catch(() => null);
+    const result = await within(evidence, null, 400);
     if (result) {
       const [decision, excluded] = result;
       const conflict = Boolean(decision && excluded);

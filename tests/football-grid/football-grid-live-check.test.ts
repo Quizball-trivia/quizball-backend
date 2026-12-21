@@ -167,11 +167,27 @@ describe('Tic Tac Toe live check: one move', () => {
       try {
         config.NODE_ENV = 'staging';
         config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
-        db.replies.push({ match: 'SELECT excluded FROM football_answer_facts', reply: () => [{ excluded: ['grid:club:lumen-fc'] }] });
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{ excluded: true, proof: null }] });
         await expect(runFootballGridLiveCheck(move())).resolves.toBe(false);
         expect(events).toHaveLength(0);
         expect(model.takeCheck).not.toHaveBeenCalled();
         expect(db.queries.some(q => q.query.includes('INSERT'))).toBe(false);
+      } finally { config.NODE_ENV = env; }
+    });
+
+    it('falls back when a reviewed exclusion contradicts positive match evidence', async () => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+        const m = input('unranked');
+        m.state.board.columns[1] = criterion('manager:someone', 'Someone', 'manager');
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
+          canonical: 'Ivo Lumen', excluded: true, listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
+        }] });
+        model.recall.mockResolvedValue(no);
+        await runFootballGridLiveCheck({ ...m, evidence });
+        expect(model.takeCheck).toHaveBeenCalledOnce();
       } finally { config.NODE_ENV = env; }
     });
 
@@ -182,12 +198,13 @@ describe('Tic Tac Toe live check: one move', () => {
         config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
         const m = input(policy);
         m.state.board.columns[1] = criterion('manager:someone', 'Someone', 'manager');
-        db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
           canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
         }] });
         model.recall.mockResolvedValue(no);
         const result = await runFootballGridLiveCheck({ ...m, evidence });
         expect(result).toBe(policy === 'unranked');
+        expect(db.queries.filter(q => /football_career_snapshot|football_answer_facts/.test(q.query))).toHaveLength(1);
         expect(model.takeCheck.mock.calls.length > 0).toBe(policy === 'ranked');
         if (policy === 'unranked') expect(events).toHaveLength(0);
       } finally { config.NODE_ENV = env; }
@@ -206,7 +223,7 @@ describe('Tic Tac Toe live check: one move', () => {
             outcome: 'refused', verdict: 'no', review: status === 'confirmed' ? 'confirmed' : 'pending',
             searched: status === 'searched', source_url: status === 'searched' ? page : null,
           }];
-          db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+          db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
             canonical: 'Ivo Lumen', listed: [], proof: { 'manager:first': '1234', 'manager:second': '5678' },
           }] });
           model.recall.mockResolvedValue(no);
@@ -224,7 +241,7 @@ describe('Tic Tac Toe live check: one move', () => {
       try {
         config.NODE_ENV = 'staging';
         config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
-        db.replies.push({ match: 'FROM football_career_snapshot', reply: () => new Promise(() => {}) as never });
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => new Promise(() => {}) as never });
         model.recall.mockResolvedValue(yes);
         await expect(runFootballGridLiveCheck({ ...input('unranked'), evidence })).resolves.toBe(true);
         expect(model.recall).toHaveBeenCalledOnce();
@@ -239,7 +256,7 @@ describe('Tic Tac Toe live check: one move', () => {
           config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
           const m = input('unranked');
           m.state.board.columns[1] = criterion(key, 'Test', family);
-          db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+          db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
             canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { [key]: '1234' },
           }] });
           expect(await runFootballGridLiveCheck({ ...m, typed: 'Lumen', resolvedExactly: true, evidence })).toBe(true);
@@ -266,7 +283,7 @@ describe('Tic Tac Toe live check: one move', () => {
     it('uses a stored role exclusion on either axis before pausing or spending', async () => {
       const env = config.NODE_ENV;
       config.NODE_ENV = 'staging';
-      db.replies.push({ match: 'SELECT excluded FROM football_answer_facts', reply: () => [{ excluded: ['grid:wildcard:position-def'] }] });
+      db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{ excluded: true, proof: null }] });
       try {
         for (const reverse of [false, true]) {
           const m = move();

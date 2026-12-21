@@ -11,6 +11,7 @@ import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
 import { withRandom } from './engine/zoneMatch.random.js';
 import { shootoutGoals } from './engine/zoneMatch.shootout.js';
 import { seatView } from './engine/zoneMatch.view.js';
+import { answerCheck, type AnswerCheck } from './zone-match.answer-check.js';
 
 /**
  * Zone match (Ranked 2.0 beta) on the room runtime: a 1v1, server-run with the web's own engine (engine/, copied).
@@ -624,6 +625,8 @@ export interface ZoneMatchView {
   idleForfeitAt: number | null;
   /** Season 3 (v7): both seats' goal celebration and tifo (the scene plays each for both viewers). Absent on every other match. */
   loadouts?: { you: ZoneSeatLoadout; them: ZoneSeatLoadout };
+  /** The open question's check for this seat's tap, until it has answered (see zone-match.answer-check). */
+  answerCheck?: AnswerCheck;
 }
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
@@ -665,6 +668,7 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     opponentAnswered: seen.opponentAnswered,
     opponentGuessed: seen.opponentGuessed,
     question: match.mcq ? { prompt: match.mcq.question.prompt, options: match.mcq.question.options } : null,
+    ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { answerCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),
     categories: categoriesOf(content, locale),
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',

@@ -3,6 +3,7 @@ import { POSITION_GROUPS } from '../../src/modules/auction/auction.constants.js'
 import { getEmptySlots, getFilledCount, isTeamComplete } from '../../src/modules/auction/auction-rules.js';
 import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction/auction.types.js';
 import type { AuctionEngineContext } from '../../src/modules/auction/auction-context.js';
+import type { AuctionMatchOrigin } from '../../src/modules/auction/auction-match-state.js';
 import {
   AUCTION2_BID_STEP,
   AUCTION2_MIN_PLAYER_COST,
@@ -73,11 +74,12 @@ function context(seed = 1): AuctionEngineContext {
 /** Most tests are about the auction: they go straight through the tactics step with everyone on balanced. */
 const openNextLotOrFinish: typeof openNextLot = (state, cards, ctx) => beginTournament(openNextLot(state, cards, ctx), ctx);
 
-function newMatch(ctx: AuctionEngineContext, humans = 4): Auction2MatchState {
+function newMatch(ctx: AuctionEngineContext, humans = 4, origin?: AuctionMatchOrigin): Auction2MatchState {
   return createAuction2Match({
     matchId: 'match-1',
     humans: Array.from({ length: humans }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
     context: ctx,
+    ...(origin ? { origin } : {}),
   });
 }
 
@@ -748,7 +750,7 @@ describe('auction 2.0 engine', () => {
 
     it('opens a team talk before every match that is left, the final included', () => {
       const ctx = context(23);
-      let state = newMatch(ctx);
+      let state = newMatch(ctx, 4, 'lobby');
       for (let steps = 0; state.phase !== 'tactics'; steps++) {
         if (steps > 5000) throw new Error('auction did not finish');
         if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
@@ -763,7 +765,7 @@ describe('auction 2.0 engine', () => {
       expect(auction2ChangeWindows(6)).toBe(6);
 
       const picks = ['counter', 'aggressive', 'balanced', 'counter', 'aggressive', 'balanced'] as const;
-      // The league starts with its January window: the talk after matchday 3 (four squads), longer than the others.
+      // A friendly league starts with its January window: the talk after matchday 3 (four squads), longer than the others.
       const window = state.transferWindow?.matchday ?? null;
       expect(window).toBe(3);
       for (let matchday = 1; matchday <= 6; matchday++) {
@@ -838,6 +840,26 @@ describe('auction 2.0 engine', () => {
       for (const seatId of [b, c, d]) state = applyTactic(state, seatId, 'balanced', true, ctx);
       expect(state.phase).toBe('tournament');
       expect(state.seats[0].tactic).toBe('manager');
+    });
+
+    it('starts a ranked league without the January window: every talk is the usual length', () => {
+      const ctx = context(23);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      expect(state.origin).toBe('queue');
+      state = beginTournament(state, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.transferWindow).toBeUndefined();
+      expect(toPublicAuction2MatchState(state).transferWindow).toBeNull();
+      for (let matchday = 1; matchday <= 6; matchday++) {
+        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, state.transferWindow?.matchday ?? null);
+        expect(closesMs - opensMs).toBe(AUCTION2_TOURNAMENT_TIMELINE.changeMs);
+      }
     });
 
     it('refuses the manager tactic to a seat without a manager, and runs without the stage when there are none', () => {

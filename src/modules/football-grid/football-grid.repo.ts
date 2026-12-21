@@ -447,7 +447,7 @@ async function loadStateRecordWithExecutor(
       turnNumber: claim.turn_number,
     })),
     phaseDeadlineAt: match.phase_deadline_at,
-    turnDeadlineAt: match.turn_deadline_at,
+    turnDeadlineAt: match.turn_deadline_at == null ? null : new Date(match.turn_deadline_at).toISOString(),
     turnRemainingMs: match.turn_remaining_ms,
     pausedAt: match.paused_at,
     pausedFromPhase: match.paused_from_phase,

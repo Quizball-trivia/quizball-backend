@@ -271,6 +271,21 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  FOOTBALL_GRID_LIVE_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
+  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce"]).default("off"),
+  /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
+  FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
+  ANTHROPIC_API_KEY: z.preprocess(
+    (value) => value === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
+  ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
   FOOTBALL_GRID_QUEUE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")

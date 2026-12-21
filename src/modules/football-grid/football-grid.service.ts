@@ -52,6 +52,10 @@ import {
   type FootballGridJudgedBoard,
 } from './football-grid-judge.service.js';
 import type { FootballGridBoardPlayers } from './football-grid-options.js';
+import {
+  liveCheckCandidate, liveCheckContext, liveCheckEnded, liveCheckOn, runFootballGridLiveCheck,
+  storedLiveCheck,
+} from './football-grid-live-check.js';
 import type {
   FootballGridAliasRecord,
   FootballGridOrigin,
@@ -410,6 +414,68 @@ function replayTerminalCommandError(inbox: FootballGridCommandInboxRow): Error |
   });
 }
 
+/**
+ * A typed footballer we know but the square's list lacks gets a live check before he is refused (see
+ * football-grid-live-check.ts). Accepted, he is credited like a listed answer; the claim trigger checks the stored
+ * decision. A decision already stored for this command stands even when checks have since been switched off. Only a
+ * move that would be legal is checked, and bots never type, so only players' answers come here.
+ */
+async function liveChecked(
+  leased: FootballGridCommandInboxRow,
+  processingFence: string,
+  content: Awaited<ReturnType<typeof getBoardAnswerContent>>,
+  judgeVersionId: string,
+  resolution: FootballGridResolvedAnswer,
+  usedBefore: string[] | null,
+  recovering: boolean,
+): Promise<FootballGridResolvedAnswer> {
+  if (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell') return resolution;
+  const used = usedBefore ?? await footballGridRepo.getClaimedPlayerIds(leased.match_id);
+  const playerId = liveCheckCandidate(resolution, used, content.canonicalOf);
+  if (!playerId) return resolution;
+  const accept = (): FootballGridResolvedAnswer => ({
+    ...resolution, outcome: 'correct', playerId, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'accepted' },
+  });
+  const on = liveCheckOn();
+  // Only a retried command can have a stored decision; switched off, a first attempt never touches the table (it may
+  // not exist yet while the migration rolls out).
+  if (!on && leased.retry_count <= 1) return resolution;
+  // Only a missing table (switched off before the migration ran) means "nothing stored"; any other failure is retried,
+  // so a stored acceptance can never turn into a miss.
+  const stored = await storedLiveCheck(leased.id, processingFence).catch((error: unknown) => {
+    if (!on && (error as { code?: string }).code === '42P01') return null;
+    throw error;
+  });
+  if (stored !== null) return stored ? accept() : resolution;
+  // A recovered command is judged without a new check, so recovery never waits on the model.
+  if (!on || recovering) return resolution;
+  const state = await footballGridRepo.loadState(leased.match_id);
+  if (!state || state.players.some((player) => player.isBot && player.userId === leased.actor_user_id)) return resolution;
+  try {
+    applyResolvedAnswer(state, {
+      userId: leased.actor_user_id, expectedStateVersion: leased.expected_state_version, cellIndex: leased.cell_index!,
+      outcome: 'correct', footballPlayerId: playerId, nowMs: Date.now(),
+    });
+  } catch {
+    return resolution;
+  }
+  const context = await liveCheckContext(leased.match_id, playerId);
+  if (!context.playerName) return resolution;
+  const accepted = await runFootballGridLiveCheck({
+    commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
+    cellIndex: leased.cell_index!, footballPlayerId: playerId, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
+    typed: leased.submitted_text ?? '',
+    resolvedExactly: resolution.diagnostics.method === 'exact' || resolution.diagnostics.method === 'orthographic',
+    sameFootballer: async (name) => {
+      const read = await judgeAnswer(content, leased.cell_index!, name, null, async () => []);
+      if (read.playerId) return read.playerId === playerId;
+      const { candidatePlayerIds, candidateCount, candidatesTruncated } = read.diagnostics;
+      return candidateCount === 1 && !candidatesTruncated && candidatePlayerIds[0] === playerId;
+    },
+  });
+  return accepted ? accept() : resolution;
+}
+
 async function processInbox(
   inbox: FootballGridCommandInboxRow,
   admittedProcessingFence?: string,
@@ -470,6 +536,11 @@ async function processInbox(
           reason: resolution.diagnostics.reason, playerId: resolution.playerId,
           candidatePlayerIds: resolution.diagnostics.candidatePlayerIds,
         });
+      }
+      if (!pickedPlayerId && content.judgeVersionId) {
+        resolution = await liveChecked(
+          leased, processingFence, content, content.judgeVersionId, resolution, usedBefore, !admittedProcessingFence,
+        );
       }
     }
 
@@ -543,6 +614,8 @@ async function processInbox(
       }).catch((cancelError) => {
         logger.error({ cancelError, commandInboxId: inbox.id }, 'Failed to clear rejected Football Grid command');
       });
+      // A move that was being checked and is now cancelled sends no new state: tell both players the check is over.
+      if (leased.command_type === 'answer') liveCheckEnded(leased.match_id, leased.expected_state_version);
     } else {
       await footballGridRepo.markCommandFailed({
         commandInboxId: inbox.id,

@@ -1684,6 +1684,18 @@ export type WlEventPayload =
   | WlRevealEventPayload | WlVoidEventPayload | WlGameResultEventPayload
   | WlFinalResultEventPayload | WlCancellationEventPayload;
 
+/** A typed Tic Tac Toe answer is being live-checked. `typed` is the mover's own text; a rival always gets null. */
+export interface GridCheckingPayload {
+  startedAt: string;
+  matchId: string;
+  actorUserId: string;
+  cellIndex: number;
+  typed: string | null;
+  turnNumber: number;
+  stateVersion: number;
+  until: string;
+}
+
 export interface ServerToClientEvents {
   'error': (data: ErrorPayload) => void;
   /** A Freecroco socket's partner session ended (blocked, replaced, expired); the socket closes right after. */
@@ -1784,6 +1796,10 @@ export interface ServerToClientEvents {
   'grid:loading_state': (data: FootballGridStatePayload) => void;
   'grid:countdown': (data: FootballGridStatePayload & { countdownEndsAt: string }) => void;
   'grid:state': (data: FootballGridStatePayload) => void;
+  /** A typed answer is being live-checked; the next state ends it. */
+  'grid:checking': (data: GridCheckingPayload) => void;
+  /** No check is running for this state version (any shown one is over). */
+  'grid:checking_ended': (data: { matchId: string; stateVersion: number }) => void;
   'grid:command_result': (data: FootballGridCommandResultPayload) => void;
   'grid:turn_resolved': (data: FootballGridTurnResolvedPayload) => void;
   'grid:paused': (data: FootballGridStatePayload) => void;

@@ -22,6 +22,7 @@ import {
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
 import type { FootballGridResultDeliveryRow } from '../../modules/football-grid/football-grid.repo.js';
+import { activeLiveCheck, onFootballGridLiveCheck, type LiveCheckEvent } from '../../modules/football-grid/football-grid-live-check.js';
 import type { FootballGridRewardResult } from '../../modules/football-grid/football-grid-settlement.service.js';
 import {
   cancelRealtimeTimer,
@@ -34,6 +35,7 @@ import type {
   FootballGridDrawRespondPayload,
   FootballGridSeriesInfo,
   FootballGridVersionedCommandPayload,
+  GridCheckingPayload,
   OpponentInfo,
 } from '../socket.types.js';
 import { footballGridPresenceService } from './football-grid-presence.service.js';
@@ -118,6 +120,27 @@ async function scheduleStateDeadline(state: FootballGridState): Promise<void> {
       expectedStateVersion: botSchedule.expectedStateVersion,
       turnNumber: botSchedule.turnNumber,
     },
+  );
+}
+
+/** What a player is told about a running live check: only the mover sees what was typed (it may yet be right). */
+function checkingFor(event: LiveCheckEvent, viewerUserId: string | null): GridCheckingPayload {
+  const own = viewerUserId === event.actorUserId;
+  return {
+    matchId: event.matchId, actorUserId: event.actorUserId, cellIndex: event.cellIndex,
+    typed: own ? event.typed : null,
+    turnNumber: event.turnNumber, stateVersion: event.stateVersion, startedAt: event.startedAt, until: event.until,
+  };
+}
+
+/** A Tic Tac Toe move is being live-checked: both players see "checking" and stop their clocks until the state comes. */
+export function wireFootballGridLiveChecks(io: QuizballServer): void {
+  onFootballGridLiveCheck(
+    (event) => {
+      io.to(`user:${event.actorUserId}`).emit('grid:checking', checkingFor(event, event.actorUserId));
+      io.to(gridRoom(event.matchId)).except(`user:${event.actorUserId}`).emit('grid:checking', checkingFor(event, null));
+    },
+    (event) => io.to(gridRoom(event.matchId)).emit('grid:checking_ended', event),
   );
 }
 
@@ -996,7 +1019,12 @@ export const footballGridRealtimeService = {
         capabilities: { canAddFriend: !opponent.isBot, canChallenge: !opponent.isBot },
       });
     }
+    // Looked up before the board is sent, so the check follows it at once and no move can slip in between.
+    const checking = state.phase === 'turn' ? await activeLiveCheck(matchId).catch(() => null) : null;
     socket.emit('grid:state', { matchId, state, series, serverNow: new Date().toISOString() });
+    if (checking) socket.emit('grid:checking', checkingFor(checking, socket.data.user.id));
+    // A negative snapshot can predate a concurrent check on this turn. Only a real cancellation,
+    // a newer state or the cutoff can clear it.
     if (state.phase === 'terminal') {
       // A reconnect must rebuild the complete result payload even if a prior
       // server emit happened just before the transport disconnected. Receipt

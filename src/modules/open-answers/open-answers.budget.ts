@@ -1,0 +1,20 @@
+import { config } from '../../core/config.js';
+import { sql } from '../../db/index.js';
+
+export type CheckStep = 'recall' | 'search';
+
+const capOf = (step: CheckStep): number => (step === 'recall' ? config.ANSWER_CHECK_DAILY_RECALLS : config.ANSWER_CHECK_DAILY_SEARCHES);
+
+/**
+ * Takes one check from today's allowance (UTC day, shared by every server); false when it is used up. A game splits its
+ * allowance over several pools by giving each its `share`, so that one kind of use cannot eat what another needs.
+ */
+export async function takeCheck(pool: string, step: CheckStep, share = 1): Promise<boolean> {
+  const cap = Math.floor(capOf(step) * share);
+  if (cap <= 0) return false;
+  const rows = await sql`
+    INSERT INTO open_answer_checks (day, game, step, used) VALUES ((now() AT TIME ZONE 'UTC')::date, ${pool}, ${step}, 1)
+    ON CONFLICT (day, game, step) DO UPDATE SET used = open_answer_checks.used + 1 WHERE open_answer_checks.used < ${cap}
+    RETURNING used`;
+  return rows.length > 0;
+}

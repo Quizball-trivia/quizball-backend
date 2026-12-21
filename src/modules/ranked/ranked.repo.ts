@@ -608,6 +608,15 @@ export const rankedRepo = {
       );
       const batchId = batchRows[0].id;
 
+      // The archive's foreign keys share-lock every one of these players: taken first and in id order, as settlement
+      // locks them, so a match settling meanwhile waits a moment instead of deadlocking.
+      await tx.unsafe(
+        `SELECT count(*) FROM (
+          SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM ranked_profiles rp WHERE rp.user_id = u.id)
+          ORDER BY u.id FOR KEY SHARE OF u
+        ) locked`
+      );
+
       // The archive snapshots only the profiles the reset will actually zero —
       // settle-eligible users (humans + persistent bots), excluding seed/deleted/
       // pending-deletion — so it matches the live-reset predicate below and never
@@ -687,42 +696,56 @@ export const rankedRepo = {
   },
 
   /**
-   * Copies the RP changes a reset closed into the archive (the live rows stay). Outside the reset's transaction and a
-   * few at a time: each copied row share-locks its players (foreign keys), so one big copy holds up purchases and
-   * match settlements (`users … FOR UPDATE`) until it commits. Safe to stop and run again: copied rows are skipped.
+   * Copies the RP changes a reset closed into the archive (the live rows stay): those of the profiles it archived, up to
+   * its start. Outside the reset's transaction and a few at a time: each copied row share-locks its players (foreign
+   * keys), so one big copy holds up purchases and match settlements (`users … FOR UPDATE`) until it commits. The players
+   * are locked first and in id order, as settlement locks them, so the two cannot deadlock. Safe to stop and run again:
+   * copied rows are skipped, and two copies at once take turns.
    */
-  async archiveRpChanges(batchId: string, size = 2_000): Promise<number> {
+  async archiveRpChanges(batchId: string, size = 500, pauseMs = 100): Promise<number> {
     let after = '00000000-0000-0000-0000-000000000000';
     let copied = 0;
     for (;;) {
-      const [page] = await sql<Array<{ last: string | null; n: number }>>`
-        WITH page AS (
-          SELECT rc.* FROM ranked_rp_changes rc WHERE rc.id > ${after} ORDER BY rc.id LIMIT ${size}
-        ), copied AS (
-          INSERT INTO ranked_rp_changes_archive (
-            reset_batch_id, match_id, user_id, opponent_user_id, opponent_is_ai,
-            old_rp, delta_rp, new_rp, result, is_placement, placement_game_no,
-            placement_anchor_rp, placement_perf_score, calculation_method, source_created_at
-          )
-          SELECT b.id, p.match_id, p.user_id, p.opponent_user_id, p.opponent_is_ai,
-            p.old_rp, p.delta_rp, p.new_rp, p.result, p.is_placement, p.placement_game_no,
-            p.placement_anchor_rp, p.placement_perf_score, p.calculation_method, p.created_at
-          FROM page p
-          JOIN ranked_reset_batches b ON b.id = ${batchId} AND p.created_at <= b.started_at
-          JOIN users u ON u.id = p.user_id
-            AND (u.is_ai = false OR u.ai_kind = 'persistent') AND u.is_guest = false
-            AND u.is_seed = false AND u.is_deleted = false
-            AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
-          WHERE NOT EXISTS (
-            SELECT 1 FROM ranked_rp_changes_archive a
-            WHERE a.match_id = p.match_id AND a.user_id = p.user_id AND a.reset_batch_id = b.id
-          )
-          RETURNING 1
-        )
-        SELECT (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last, (SELECT count(*)::int FROM copied) AS n`;
-      if (!page?.last) return copied;
-      copied += page.n;
+      const page = await sql.begin(async (tx) => {
+        await tx.unsafe(`SELECT pg_advisory_xact_lock(hashtextextended('ranked_rp_changes_archive', 0))`);
+        const [{ last }] = await tx.unsafe<Array<{ last: string | null }>>(
+          `WITH page AS MATERIALIZED (
+             SELECT id, user_id, opponent_user_id FROM ranked_rp_changes WHERE id > $1 ORDER BY id LIMIT $2
+           ), locked AS MATERIALIZED (
+             SELECT id FROM users
+             WHERE id = ANY(ARRAY(SELECT user_id FROM page UNION SELECT opponent_user_id FROM page))
+             ORDER BY id FOR KEY SHARE
+           )
+           SELECT (SELECT id FROM page ORDER BY id DESC LIMIT 1) AS last, (SELECT count(*) FROM locked) AS players`,
+          [after, size]
+        );
+        if (!last) return null;
+        const rows = await tx.unsafe(
+          `INSERT INTO ranked_rp_changes_archive (
+             reset_batch_id, match_id, user_id, opponent_user_id, opponent_is_ai,
+             old_rp, delta_rp, new_rp, result, is_placement, placement_game_no,
+             placement_anchor_rp, placement_perf_score, calculation_method, source_created_at
+           )
+           SELECT b.id, rc.match_id, rc.user_id, rc.opponent_user_id, rc.opponent_is_ai,
+             rc.old_rp, rc.delta_rp, rc.new_rp, rc.result, rc.is_placement, rc.placement_game_no,
+             rc.placement_anchor_rp, rc.placement_perf_score, rc.calculation_method, rc.created_at
+           FROM ranked_rp_changes rc
+           JOIN ranked_reset_batches b ON b.id = $3 AND rc.created_at <= b.started_at
+           WHERE rc.id > $1 AND rc.id <= $2
+             AND EXISTS (SELECT 1 FROM ranked_profiles_archive pa WHERE pa.reset_batch_id = b.id AND pa.user_id = rc.user_id)
+             AND NOT EXISTS (
+               SELECT 1 FROM ranked_rp_changes_archive a
+               WHERE a.match_id = rc.match_id AND a.user_id = rc.user_id AND a.reset_batch_id = b.id
+             )`,
+          [after, last, batchId]
+        );
+        return { last, copied: rows.count };
+      });
+      if (!page) return copied;
+      copied += page.copied;
       after = page.last;
+      // Whoever waits for one of these players goes first; without the gap the next batch can lock them again at once.
+      await new Promise((resolve) => setTimeout(resolve, pauseMs));
     }
   },
 

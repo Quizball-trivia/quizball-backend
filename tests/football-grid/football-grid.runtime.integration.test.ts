@@ -12,7 +12,7 @@ process.env.FOOTBALL_GRID_RISK_HASH_SECRET = 'integration-football-grid-risk-sec
 });
 
 /** Season 3 rank writes inside the settlement: real by default; a test can make them fail with a real SQL error. */
-const rankFault = vi.hoisted(() => ({ season: false, seasonId: null as number | null, contest: false }));
+const rankFault = vi.hoisted(() => ({ season: false, seasonId: null as number | null, contest: false, hold: null as null | { matchId: string; reached: () => void; released: Promise<void> } }));
 vi.mock('../../src/modules/football-grid/football-grid.rank.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/modules/football-grid/football-grid.rank.js')>();
   const fault = async (tx: unknown) => { await (tx as postgres.Sql)`SELECT 1 / 0`; };
@@ -24,6 +24,8 @@ vi.mock('../../src/modules/football-grid/football-grid.rank.js', async (importOr
       return real.gridRatedSeason(...args);
     },
     recordGridContestTx: async (...args: Parameters<typeof real.recordGridContestTx>) => {
+      const hold = rankFault.hold?.matchId === args[1].matchId ? rankFault.hold : null;
+      if (hold) { hold.reached(); await hold.released; }
       if (rankFault.contest) await fault(args[0]);
       return real.recordGridContestTx(...args);
     },
@@ -743,7 +745,7 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
   });
 
   describe('a Season 3 rank write that fails', () => {
-    afterEach(() => { rankFault.season = false; rankFault.seasonId = null; rankFault.contest = false; });
+    afterEach(() => { rankFault.season = false; rankFault.seasonId = null; rankFault.contest = false; rankFault.hold = null; });
     const settledState = async (matchId: string) => (await db<{ settled: boolean; outbox: string }[]>`
       SELECT m.state_payload @> '{"footballGridRewardsSettled":true}'::jsonb AS settled, o.status AS outbox
         FROM matches m JOIN football_grid_settlement_outbox o ON o.match_id = m.id WHERE m.id = ${matchId}`)[0];
@@ -804,46 +806,46 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     it('a worker that had picked a parked contest leaves it alone once another worker has tried and postponed it', async (context) => {
       if (!hasRuntimeDb(context)) return;
       const [season] = await db<{ id: number }[]>`INSERT INTO seasons (number, status, ends_at) VALUES (${900_000 + Math.floor(Math.random() * 90_000)}, 'closed', now()) RETURNING id`;
-      const match = await playWinningLine('random');
-      const [{ contest: contestId }] = await db<{ contest: string }[]>`SELECT COALESCE(series_id, match_id) AS contest FROM football_grid_matches WHERE match_id = ${match.matchId}`;
-      const outbox = async () => (await db<{ parked: boolean; waiting: boolean; attempts: number; retry: string }[]>`
+      const [first, second] = [await playWinningLine('random'), await playWinningLine('random')];
+      const contestOf = async (matchId: string) => (await db<{ contest: string }[]>`SELECT COALESCE(series_id, match_id) AS contest FROM football_grid_matches WHERE match_id = ${matchId}`)[0].contest;
+      const [firstContest, secondContest] = [await contestOf(first.matchId), await contestOf(second.matchId)];
+      const outcomes = (contestId: string) => db`SELECT 1 FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
+      const outbox = async (matchId: string) => (await db<{ parked: boolean; waiting: boolean; attempts: number; retry: string }[]>`
         SELECT payload ? 'rankContest' AS parked, next_retry_at > now() AS waiting, attempt_count AS attempts, next_retry_at::text AS retry
-          FROM football_grid_settlement_outbox WHERE match_id = ${match.matchId}`)[0];
-      const { sql } = await import('../../src/db/index.js');
-      const begin = sql.begin.bind(sql) as (...args: unknown[]) => Promise<unknown>;
+          FROM football_grid_settlement_outbox WHERE match_id = ${matchId}`)[0];
       let release = (): void => undefined;
       const released = new Promise<void>((resolve) => { release = resolve; });
-      const beginSpy = vi.spyOn(sql, 'begin');
       let late: Promise<void> | undefined;
       try {
         rankFault.seasonId = season.id;
         rankFault.contest = true;
-        await footballGridSettlementService.settleMatch(match.matchId);
-        await db`UPDATE football_grid_settlement_outbox SET next_retry_at = now() - interval '1 second' WHERE match_id = ${match.matchId}`;
-        const { attempts } = await outbox();
+        for (const [match, age] of [[first, '2 seconds'], [second, '1 second']] as const) {
+          await footballGridSettlementService.settleMatch(match.matchId);
+          await db`UPDATE football_grid_settlement_outbox SET next_retry_at = now() - ${age}::interval WHERE match_id = ${match.matchId}`;
+        }
+        const { attempts } = await outbox(second.matchId);
 
-        // The late worker has read the due list and stops before it takes the row.
-        const picked = new Promise<void>((resolve) => {
-          beginSpy.mockImplementationOnce((async (...args: unknown[]) => { resolve(); await released; return begin(...args); }) as never);
-        });
+        // The late worker has picked both and is still busy with the first one.
+        const busy = new Promise<void>((resolve) => { rankFault.hold = { matchId: first.matchId, reached: resolve, released }; });
         late = footballGridSettlementService.writeParkedContests();
-        await picked;
+        await busy;
+        // Another worker passes over the first, and tries and postpones the second.
         await footballGridSettlementService.writeParkedContests();
-        const postponed = await outbox();
+        const postponed = await outbox(second.matchId);
         expect(postponed).toMatchObject({ parked: true, waiting: true, attempts: attempts + 1 });
 
-        // It could write the contest now, but it is not due again yet.
+        // The late worker could write both now; the second is not due again yet.
         rankFault.contest = false;
         release();
         await late;
-        expect(await outbox()).toEqual(postponed);
-        expect(await db`SELECT 1 FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`).toHaveLength(0);
+        expect(await outcomes(firstContest)).toHaveLength(1);
+        expect(await outbox(second.matchId)).toEqual(postponed);
+        expect(await outcomes(secondContest)).toHaveLength(0);
       } finally {
         release();
         await late;
-        beginSpy.mockRestore();
-        await db`DELETE FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
-        await db`DELETE FROM rated_admissions WHERE source = 'grid' AND match_id = ${contestId}`;
+        await db`DELETE FROM rated_outcomes WHERE source = 'grid' AND match_id IN (${firstContest}, ${secondContest})`;
+        await db`DELETE FROM rated_admissions WHERE source = 'grid' AND match_id IN (${firstContest}, ${secondContest})`;
         await db`DELETE FROM seasons WHERE id = ${season.id}`;
       }
     });

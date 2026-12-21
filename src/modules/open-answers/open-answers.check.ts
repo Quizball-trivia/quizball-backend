@@ -17,7 +17,8 @@ export interface Reading {
   /** The page that settled it (search only). */
   source: string | null;
 }
-export type Check = (question: OpenQuestion, typed: string, timeoutMs: number) => Promise<Reading | null>;
+export type CheckUsage = Pick<Anthropic.Usage, 'input_tokens' | 'output_tokens' | 'cache_creation_input_tokens' | 'cache_read_input_tokens' | 'server_tool_use'>;
+export type Check = (question: OpenQuestion, typed: string, timeoutMs: number, onUsage?: (usage: CheckUsage) => void) => Promise<Reading | null>;
 
 const TASK = `You judge one answer in a football quiz game. A player is shown a question that has many right answers and types one, in any language or script, often misspelled or shortened.
 
@@ -96,7 +97,7 @@ async function guarded(step: string, run: () => Promise<Reading | null>): Promis
 }
 
 /** What the model knows, without looking anything up. Null: switched off, too slow, refused or unreadable. */
-export const recall: Check = (question, typed, timeoutMs) => guarded('recall', async () => {
+export const recall: Check = (question, typed, timeoutMs, onUsage) => guarded('recall', async () => {
   const response = await api().messages.create({
     model: config.ANSWER_CHECK_MODEL,
     max_tokens: 2_000,
@@ -104,13 +105,14 @@ export const recall: Check = (question, typed, timeoutMs) => guarded('recall', a
     output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', properties: READING, required: Object.keys(READING), additionalProperties: false } } },
     messages: [{ role: 'user', content: asked(question, typed) }],
   }, { timeout: timeoutMs });
+  onUsage?.(response.usage);
   if (response.stop_reason !== 'end_turn') return null;
   const block = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text');
   return readingOf(JSON.parse(block?.text ?? 'null'));
 });
 
 /** The same question with one web search. The verdict comes back as a tool call: search results carry citations, which a JSON reply format does not allow. */
-export const search: Check = (question, typed, timeoutMs) => guarded('search', async () => {
+export const search: Check = (question, typed, timeoutMs, onUsage) => guarded('search', async () => {
   const response = await api().messages.create({
     model: config.ANSWER_CHECK_MODEL,
     max_tokens: 3_000,
@@ -125,5 +127,6 @@ export const search: Check = (question, typed, timeoutMs) => guarded('search', a
     ],
     messages: [{ role: 'user', content: asked(question, typed) }],
   }, { timeout: timeoutMs });
+  onUsage?.(response.usage);
   return searchedReading(response.content);
 });

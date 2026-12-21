@@ -1,7 +1,11 @@
+-- Undoes Elo itself. To undo only the renumbering (staging had Elo under 20261220140000 already), run nothing.
+-- To apply Elo again later, delete this file's version from supabase_migrations.schema_migrations too.
+-- Run with psql -v ON_ERROR_STOP=1: it is one transaction, all or nothing.
 -- Back to the old scale. Run with the code from before Elo deployed and no rated match running, before
--- 20261220140000_elo_ratings_rollback.sql. Receipts (written once) converted by the backfill get their kept values
+-- 20261221200000_elo_ratings_rollback.sql. Receipts (written once) converted by the backfill get their kept values
 -- back; a rating that played no game since the backfill too. Everything that moved on Elo is converted by the old formula,
 -- as is a guest rating claimed by an account since (its key changed). Only staging holds old-scale rows.
+BEGIN;
 SET LOCAL lock_timeout = '3s';
 UPDATE public.rating_changes c SET
   old_rp = GREATEST(0, 600 + 2 * (c.old_rp - 1000)), new_rp = GREATEST(0, 600 + 2 * (c.new_rp - 1000)),
@@ -17,3 +21,4 @@ WHERE NOT EXISTS (SELECT 1 FROM untouched u WHERE (u.subject_id, u.game_key, u.s
 UPDATE public.game_ratings g SET mmr = u.mmr, rp = u.rp, peak_rp = u.peak_rp
 FROM untouched u WHERE (u.subject_id, u.game_key, u.season_id) = (g.subject_id, g.game_key, g.season_id);
 DROP TABLE public.elo_backfill_rating_changes, public.elo_backfill_game_ratings;
+COMMIT;

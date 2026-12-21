@@ -1,0 +1,43 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
+afterEach(() => vi.unstubAllEnvs());
+
+it('preserves sessions on a reset, recovers, and verifies cached keys without publishing OAuth names', async () => {
+  const { privateKey, publicKey } = await generateKeyPair('ES256');
+  const key = { ...await exportJWK(publicKey), kid: 'qa', alg: 'ES256', use: 'sig' };
+  let requests = 0;
+  const server = createServer((req, res) => {
+    if (++requests === 1) return req.socket.destroy();
+    res.end(JSON.stringify({ keys: [key] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const issuer = 'https://test.supabase.co/auth/v1';
+    vi.stubEnv('SUPABASE_JWKS_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks`);
+    vi.stubEnv('SUPABASE_JWT_ISSUER', issuer);
+    vi.stubEnv('SUPABASE_JWT_AUDIENCE', 'authenticated');
+    const { SupabaseAuthProvider } = await import('../../src/modules/auth/supabase-auth-provider.js');
+    const provider = new SupabaseAuthProvider();
+    const sign = (iss = issuer, aud = 'authenticated', exp: string | number = '5m') =>
+      new SignJWT({ sub: 'qa', user_metadata: { full_name: 'Private Name' } })
+        .setIssuer(iss).setAudience(aud).setExpirationTime(exp)
+        .setProtectedHeader({ alg: 'ES256', kid: key.kid }).sign(privateKey);
+    const valid = await sign();
+    await expect(provider.verifyToken(valid)).rejects.toMatchObject({ statusCode: 503 });
+    const identity = await provider.verifyToken(valid);
+    expect(identity.name).toBeUndefined();
+    expect(identity.subject).toBe('qa');
+    server.close();
+    await expect(provider.verifyToken(valid)).resolves.toMatchObject({ subject: 'qa' });
+    for (const token of [await sign('wrong'), await sign(issuer, 'wrong'), await sign(issuer, 'authenticated', 1), 'malformed']) {
+      await expect(provider.verifyToken(token)).rejects.toMatchObject({ statusCode: 401 });
+    }
+    expect(requests).toBe(2);
+  } finally {
+    if (server.listening) server.close();
+  }
+});

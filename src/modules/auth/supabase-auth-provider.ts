@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { JwksShadow } from './jwks-shadow.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { AppError, AuthenticationError, ErrorCode } from '../../core/errors.js';
@@ -67,6 +68,8 @@ export class SupabaseAuthProvider implements AuthProvider {
   private readonly baseUrl: string;
   private readonly anonKey: string;
   private readonly jwks: ReturnType<typeof createRemoteJWKSet> | null;
+  private readonly shadow = new JwksShadow();
+  private shadowKeys?: ReturnType<typeof createRemoteJWKSet>;
   private readonly issuer: string | undefined;
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
@@ -108,12 +111,12 @@ export class SupabaseAuthProvider implements AuthProvider {
   /**
    * Verify token using JWKS (preferred method).
    */
-  private async verifyWithJwks(token: string): Promise<AuthIdentity> {
+  private async verifyWithJwks(token: string, keys = this.jwks!): Promise<AuthIdentity> {
     return withSpan('auth.verify_token.jwks', {
       'quizball.auth_provider': 'supabase',
     }, async () => {
       try {
-        const { payload } = await jwtVerify(token, this.jwks!, {
+        const { payload } = await jwtVerify(token, keys, {
           issuer: this.issuer || `${this.baseUrl}/auth/v1`,
           audience: this.audience || 'authenticated',
           requiredClaims: ['exp', 'sub'],
@@ -171,6 +174,10 @@ export class SupabaseAuthProvider implements AuthProvider {
       });
 
     this.introspectionInFlight.set(cacheKey, verification);
+    this.shadow.observe(verification, () => {
+      this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+      return this.verifyWithJwks(token, this.shadowKeys);
+    });
     return cloneIdentity(await verification);
   }
 

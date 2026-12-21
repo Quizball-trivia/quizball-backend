@@ -23,3 +23,18 @@ Before enforce, replay past accepted checks and review every contradiction again
 2. Replace the small reviewed list with versioned evidence published by the content pipeline. Store the player, criterion, evidence URL, reviewer, effective period and coverage scope. Only explicitly reviewed exclusions or genuinely complete records may establish a negative. Expire time-sensitive evidence on transfers and invalidate affected caches on corrections.
 3. Promote verified positive findings into the next answer version across all boards and languages. Check prior accepted answers before activating a new version. Matches in progress keep their original answer version.
 4. Keep the existing report option. Show a specific reason only to the submitting player when the evidence establishes one. Never expose a pending typed answer to the opponent.
+
+## Reviewing all-time lists and player histories
+
+Run `npx tsx scripts/football-grid-coverage.ts export <private-file.json>` against the desired database. Each list has a definition ID, exact rule key, label and canonical player IDs. Each player points back to their lists. Country groups are deduplicated by football confederation for inspection only. Multiple historical rules may have the same display label. Use IDs when reviewing them.
+
+Review against independent records. For clubs include all senior appearances, including cups, loans and early seasons. For managers verify actual periods in charge and player appearances. For country rules check other citizenships and national sides. A single primary position or a league-only history cannot establish a career. If there are gaps, keep the scope uncertified.
+
+The review file is a single JSON object with the following fields.
+
+- `version` is the sealed answer version UUID.
+- For `scope` of `list`, `subject` is the definition UUID and `members` is the independently verified full set of player UUIDs.
+- For `scope` of `career`, `subject` is the canonical player UUID and `members` is the complete set of definition UUIDs applicable to that player in the specified family. Review all definitions, including legacy rules. A position review alone cannot certify the entire wildcard family.
+- Include `family`, `coverage` set to `all-years`, a traceable `source`, the `reviewer`, and UTC `expiresAt` within 31 days. Never generate the review from the export alone.
+
+Run `npx tsx scripts/football-grid-coverage.ts check <review.json>` to compare sets. The tool checks equality, not the reliability of the source. Missing or extra members require a content correction first. After the coverage migration, appending `--apply` records a matching review. A new version requires fresh evidence. Remove an invalid review immediately. When a review expires, the list stops proving exclusions. The ordinary answer path remains authoritative. Keep FOOTBALL_GRID_CONTRADICTIONS off until shadow testing.

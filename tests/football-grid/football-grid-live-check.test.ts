@@ -162,6 +162,22 @@ describe('Tic Tac Toe live check: one move', () => {
       return { ...m, playerName: 'Lionel Messi', evidence };
     };
 
+    it.each(['list', 'career'])('uses a current %s exclusion for a club without a lookup', async scope => {
+      db.replies.push({ match: 'JOIN football_grid_coverage', reply: () => [{ scope }] });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(false);
+      expect(events).toHaveLength(0);
+      expect(model.takeCheck).not.toHaveBeenCalled();
+      expect(model.recall).not.toHaveBeenCalled();
+      expect(model.search).not.toHaveBeenCalled();
+    });
+
+    it('leaves a missing club on an incomplete list eligible for web verification', async () => {
+      model.recall.mockResolvedValue(yes);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
     it('rejects Messi on either axis before any clock pause, spending or check write', async () => {
       for (const reverse of [false, true]) {
         const m = move();

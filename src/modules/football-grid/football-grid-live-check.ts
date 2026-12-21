@@ -1,3 +1,4 @@
+import { coveredMiss } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
@@ -262,7 +263,12 @@ export async function runFootballGridLiveCheck(input: {
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
   if (!known && input.evidence && (mode === 'shadow' || mode === 'enforce')) {
-    const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column);
+    const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column)
+      ?? await within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id)
+        .catch((err: unknown) => {
+          logger.warn({ err }, 'Football Grid coverage unavailable');
+          return null;
+        }), null);
     if (reason) {
       logger.info({ commandInboxId: input.commandInboxId, mode, reason }, 'Football Grid clue contradiction');
       if (mode === 'enforce') return false;

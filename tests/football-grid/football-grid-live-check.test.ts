@@ -149,6 +149,39 @@ describe('Tic Tac Toe live check: one move', () => {
     );
   });
 
+  describe('reviewed web evidence', () => {
+    const pair = { first: 'wildcard:position-mid', second: 'club:lumen-fc', source: page };
+    it.each(['ranked', 'unranked'] as const)('records the sourced %s acceptance against the current command', async policy => {
+      const move = input(policy);
+      expect(await runFootballGridLiveCheck({ ...move, reviews: [{ ...pair, decision: 'accept' }] })).toBe(true);
+      const insert = db.queries.find(q => q.query.includes('INSERT INTO football_grid_live_checks'))!;
+      expect(insert.values).toEqual(expect.arrayContaining(['cmd1', 'accepted', 'yes', true, page, 'cache', policy]));
+      expect(model.takeCheck).not.toHaveBeenCalled();
+      expect(events).toHaveLength(0);
+    });
+    it('rejects a reviewed miss immediately for an exact alias', async () => {
+      expect(await runFootballGridLiveCheck({ ...input('ranked'), typed: 'Lumen', resolvedExactly: true,
+        reviews: [{ ...pair, decision: 'reject' }] })).toBe(false);
+      expect(db.queries).toHaveLength(0);
+      expect(model.takeCheck).not.toHaveBeenCalled();
+    });
+    it('requests a spelling correction without revealing a different answer or starting a check', async () => {
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), locale: 'es',
+        reviews: [{ ...pair, decision: 'clarify' }] })).rejects.toMatchObject({
+        message: 'Revisa la ortografía y prueba con el nombre completo.', details: { gridCode: 'GRID_CHECK_SPELLING' },
+      });
+      expect(db.queries).toHaveLength(0);
+      expect(events).toHaveLength(0);
+    });
+    it.each([{ first: 'club:other' }, { source: '' }, { typed: 'Ivo Lumenn' }])(
+      'falls through for a different clue, missing source, or fuzzy identity %j', async change => {
+        model.search.mockResolvedValue({ ...no, source: page });
+        expect(await runFootballGridLiveCheck({ ...input('ranked'), ...change,
+          reviews: [{ ...pair, ...change, decision: 'accept' }] })).toBe(false);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
+  });
+
   describe('evidence before asking Sonnet', () => {
     const original = config.FOOTBALL_GRID_CONTRADICTIONS;
     beforeEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = 'enforce'; });

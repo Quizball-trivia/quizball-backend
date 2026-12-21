@@ -1,5 +1,5 @@
 -- Back to the old scale. Run with the code from before Elo deployed and no rated match running, before
--- 20261220140000_elo_ratings_rollback.sql. Receipts (written once) converted by the backfill get their kept values
+-- 20261221200000_elo_ratings_rollback.sql. Receipts (written once) converted by the backfill get their kept values
 -- back; a rating that played no game since the backfill too. Everything that moved on Elo is converted by the old formula,
 -- as is a guest rating claimed by an account since (its key changed). Only staging holds old-scale rows.
 SET LOCAL lock_timeout = '3s';

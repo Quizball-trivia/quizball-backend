@@ -2,7 +2,7 @@
 -- only where Season 3 opened before Elo (staging: about 200 ratings and 230 receipts); elsewhere nothing matches.
 -- The old values are kept in two side tables first, so the rollback restores them exactly. Receipts keep the formula
 -- version that computed them. Only rows still on the old scale change: a rerun is a no-op.
--- Rollback: supabase/rollback/20261220140050_elo_ratings_backfill_rollback.sql
+-- Rollback: supabase/rollback/20261221200050_elo_ratings_backfill_rollback.sql
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 

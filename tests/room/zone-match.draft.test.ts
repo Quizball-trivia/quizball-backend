@@ -148,6 +148,13 @@ describe('zone match draft: the deal', () => {
     expect(zoneMatchPackSchema.parse(random!.content).categories.filter((c) => catalog.merged!.ids.includes(c.id)).length).toBeLessThanOrEqual(1);
   });
 
+  it('a broken row of a joined category costs that row, never the match', async () => {
+    catalog.merged = { into: 'cat0', ids: ['cat0', 'cat1', 'cat2'] };
+    const long = { ...CATS[0], name: { en: 'Category 0', es: 'x'.repeat(5_000) } };
+    const pool = [{ ...POOL[0], item_id: 'cat0-broken', seen_at: null, payload: { ...(POOL[0].payload as object), category: long } } as Row, ...POOL];
+    for (let i = 0; i < 10; i += 1) expect((await deal([HUMAN, OTHER], pool)).draft!.pool).toHaveLength(14);
+  });
+
   it("a joined category's record adds up all of its parts", async () => {
     catalog.merged = { into: 'cat0', ids: ['cat0', 'cat1', 'cat2'] };
     stats.mockImplementation(async (users: string[]) => new Map(users.map((u) => [u, { cat1: { answered: 10, correct: 4 }, cat2: { answered: 5, correct: 5 } }])));

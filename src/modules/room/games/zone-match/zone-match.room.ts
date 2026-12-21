@@ -78,9 +78,10 @@ const shuffled = <T>(xs: readonly T[]): T[] => {
 
 /**
  * Groups pool rows by their embedded category; each row checked on its own (a bad one is left out, not the deal).
- * `shownAs`: the category a part of a joined one is asked under.
+ * A part of a joined category goes into that category's own bucket, which opens with the category's own first row: read
+ * those first (see dealDraft), and without any of them the joined card is simply not dealt.
  */
-function collector(shownAs: ReadonlyMap<string, Bucket['category']> = new Map()) {
+function collector(merged: MergedTopic | null = null) {
   const byCategory = new Map<string, Bucket>();
   const seenAt = new Map<string, number>();
   const add = (item: RoomPoolItem) => {
@@ -88,8 +89,10 @@ function collector(shownAs: ReadonlyMap<string, Bucket['category']> = new Map())
     const parsed = zoneMcqPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
     if (!parsed.success) return;
     const { category: own, ...q } = parsed.data;
-    const category = shownAs.get(own.id) ?? own;
-    const bucket = byCategory.get(category.id) ?? { category, mcqs: [] };
+    const part = merged !== null && own.id !== merged.into && merged.ids.includes(own.id);
+    const bucket = byCategory.get(part ? merged.into : own.id) ?? (part ? null : { category: own, mcqs: [] });
+    if (!bucket) return;
+    const { category } = bucket;
     if (bucket.mcqs.some((m) => m.id === q.id)) return;
     bucket.mcqs.push({ id: q.id, categoryId: category.id, prompt: q.prompt, options: q.options, correctIndex: q.correctIndex });
     seenAt.set(q.id, item.seen_at ? new Date(item.seen_at).getTime() : 0);
@@ -99,19 +102,14 @@ function collector(shownAs: ReadonlyMap<string, Bucket['category']> = new Map())
 }
 
 /** The draftable categories (30+ valid questions), from the per-replica catalog; empty when it can't be read. */
-async function draftable(): Promise<{ ids: string[]; merged: MergedTopic | null; shownAs: Map<string, Bucket['category']> }> {
-  const none = { ids: [], merged: null, shownAs: new Map() };
+async function draftable(): Promise<{ ids: string[]; merged: MergedTopic | null }> {
+  const none = { ids: [], merged: null };
   try {
     // Imported here: the catalog module reads this one's constants.
     const { zoneCategoryCatalog } = await import('./zone-match.categories.js');
     const catalog = await zoneCategoryCatalog.get();
     if (!catalog.choosable) return none;
-    const merged = catalog.merged ?? null;
-    const into = merged && catalog.categories.find((c) => c.id === merged.into);
-    const ids = catalog.categories.map((c) => c.id);
-    if (!merged || !into) return { ids, merged: null, shownAs: new Map() };
-    const category = { id: into.id, name: into.name, imageUrl: into.imageUrl, icon: into.icon } as Bucket['category'];
-    return { ids, merged, shownAs: new Map(merged.ids.map((id) => [id, category])) };
+    return { ids: catalog.categories.map((c) => c.id), merged: catalog.merged ?? null };
   } catch (error) {
     logger.warn({ err: error }, 'Zone match draft catalog unavailable: dealing at random');
     return none;
@@ -150,7 +148,7 @@ async function seatStats(players: RoomDealContext['players'], pool: readonly str
 }
 
 /** Each category's number questions, ZONE_STATS_PER_CATEGORY of them, unseen first; a category short of that is left out. */
-async function dealStats(pick: RoomPoolPick, categories: string[], shownAs: ReadonlyMap<string, Bucket['category']> = new Map()): Promise<Map<string, ZoneMatchContent['numerics']>> {
+async function dealStats(pick: RoomPoolPick, categories: string[], merged: MergedTopic | null = null): Promise<Map<string, ZoneMatchContent['numerics']>> {
   const byCategory = new Map<string, ZoneMatchContent['numerics']>();
   const seenAt = new Map<string, number>();
   for (const item of await pick(ZONE_STATS_WANTED, 'stat', { categories })) {
@@ -158,7 +156,7 @@ async function dealStats(pick: RoomPoolPick, categories: string[], shownAs: Read
     const parsed = zoneStatPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
     if (!parsed.success) continue;
     const { category, kind: _kind, source: _source, ...q } = parsed.data;
-    const id = shownAs.get(category.id)?.id ?? category.id;
+    const id = merged?.ids.includes(category.id) ? merged.into : category.id;
     seenAt.set(q.id, item.seen_at ? new Date(item.seen_at).getTime() : 0);
     byCategory.set(id, [...(byCategory.get(id) ?? []), { ...q, categoryId: id, step: q.step ?? 10 ** -q.precision }]);
   }
@@ -170,15 +168,18 @@ type Dealt = Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'numerics' | 'draft'
 
 /** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
 async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): Promise<Dealt | null> {
-  const { ids, merged, shownAs } = await draftable();
+  const { ids, merged } = await draftable();
   // The World Cup is always offered, once: every other category competes for the rest of the cards.
   const single = shuffled(ids.filter((id) => !merged?.ids.includes(id)));
   const candidates = [...(merged ? [merged.into] : []), ...single].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
   if (candidates.length < ZONE_DRAFT_MIN) return null;
   const parts = merged ? shuffled(merged.ids.filter((id) => id !== merged.into)).slice(0, MERGED_PARTS - 1) : [];
-  const { byCategory, seenAt, add } = collector(shownAs);
-  for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: [...candidates, ...parts] })) add(item);
-  const stats = await dealStats(pick, [...candidates, ...parts], shownAs);
+  const { byCategory, seenAt, add } = collector(merged);
+  const drawn = await pick(ZONE_PICKED_WANTED, 'mcq', { categories: [...candidates, ...parts] });
+  const ofPart = (item: RoomPoolItem) => parts.includes(String((item.payload as { category?: { id?: unknown } } | null)?.category?.id));
+  for (const item of drawn) if (!ofPart(item)) add(item);
+  for (const item of drawn) if (ofPart(item)) add(item);
+  const stats = await dealStats(pick, [...candidates, ...parts], merged);
   // A candidate retired (or emptied for this audience) since the catalog was read is passed over.
   const pool = shuffled(candidates.filter((id) => (byCategory.get(id)?.mcqs.length ?? 0) >= PER_CATEGORY && stats.has(id)).slice(0, ZONE_DRAFT_POOL));
   if (pool.length < ZONE_DRAFT_MIN) return null;

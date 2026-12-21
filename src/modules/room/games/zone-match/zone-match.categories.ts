@@ -105,9 +105,11 @@ async function load(): Promise<ZoneCategoryCatalog> {
     logger.warn({ err: error }, 'Zone match category slugs unavailable: the World Cup is not joined');
     return [];
   });
-  const merged = worldCupTopic(slugs);
-  const shown = categories.length - (merged ? merged.ids.length - 1 : 0);
-  return { categories, ready, choosable: ready && shown >= ZONE_DRAFT_MIN, dealable, merged };
+  const topic = worldCupTopic(slugs);
+  // Joined only while enough cards are left for both kinds of deal: a match that can start always beats a tidier screen.
+  const left = (ids: string[]) => ids.filter((id) => id === topic?.into || !topic?.ids.includes(id)).length;
+  const merged = topic && left(categories.map((c) => c.id)) >= ZONE_DRAFT_MIN && left(dealable) >= MATCH_CATEGORIES ? topic : null;
+  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, merged };
 }
 
 /**

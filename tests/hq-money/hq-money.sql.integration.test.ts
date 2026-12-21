@@ -149,17 +149,23 @@ describe.skipIf(!ADMIN_URL)('HQ money on real Postgres', () => {
       made: await buy({ status: 'failed', at: day, tier }),
       lost: await buy({ at: day, clawback: { receivedCents: 999, refundedCents: 0, disputedCents: 999, provisional: false } }),
       partly: await buy({ at: day, cents: 299, result: { duplicateOf: ANA }, clawback: { receivedCents: 299, refundedCents: 100, disputedCents: 0 } }),
+      // All but one unit of the local currency: rounds to the whole price, but is not all of it.
+      almost: await buy({ at: day, cents: 299, result: { duplicateOf: ANA }, clawback: { receivedCents: 805, refundedCents: 804, disputedCents: 0 } }),
+      now: await buy({ at: day, quote: { coins: 22000 } }),
       resized: await buy({ at: day, quote: { coins: 18000 } }),
     };
     await db.sql`INSERT INTO store_transaction_logs (purchase_id, reason) VALUES (${ids.made}, 'ineligible_capture_refunded')`;
     const { rows } = await hqMoneyRepo.purchases(LIVE, 'all', 50, 0);
     const by = (id: string) => rows.find((r) => r.id === id)!;
     expect(by(ids.asked)).toMatchObject({ state: 'refund_owed', payment_intent: 'pi_caught' });
-    expect(by(ids.made).state).toBe('refunded');
+    expect(by(ids.made).state).toBe('refund_sent');
+    expect(by(ids.almost).state).toBe('refund_owed');
     expect(by(ids.lost).state).toBe('dispute_lost');
     expect(by(ids.partly)).toMatchObject({ state: 'refund_owed', returned: 100 });
     expect(by(ids.resized).name).toBe('18,000 Coins');
-    expect((await hqMoneyRepo.sales(LIVE, range)).attention).toEqual({ disputed: before.disputed, refund_owed: before.refund_owed + 2 });
+    const after = await hqMoneyRepo.sales(LIVE, range);
+    expect(after.attention).toEqual({ disputed: before.disputed, refund_owed: before.refund_owed + 3 });
+    expect(after.products.filter((p) => ['18,000 Coins', '22,000 Coins'].includes(p.name)).map((p) => p.name).sort()).toEqual(['18,000 Coins', '22,000 Coins']);
     await db.sql`DELETE FROM store_purchases WHERE id = ANY(${Object.values(ids)}::uuid[])`;
   });
 

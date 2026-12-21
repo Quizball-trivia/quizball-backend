@@ -10,7 +10,7 @@ import { sql, withStatementTimeout } from '../../db/index.js';
  * app stores do not tell us what they charged: an App Store or Google Play sale counts at our own price.
  */
 
-export type SaleState = 'paid' | 'part_refunded' | 'refunded' | 'disputed' | 'dispute_lost' | 'refund_owed' | 'open' | 'not_paid' | 'card_country';
+export type SaleState = 'paid' | 'part_refunded' | 'refunded' | 'disputed' | 'dispute_lost' | 'refund_owed' | 'refund_sent' | 'open' | 'not_paid' | 'card_country';
 export type PurchaseFilter = 'all' | 'bought' | 'returned' | 'unpaid';
 export type Platform = 'web' | 'ios' | 'android';
 
@@ -74,16 +74,18 @@ const cash = (tx: Tx, mode: MoneyMode) => tx`
   cash AS MATERIALIZED (
     SELECT r.*,
            CASE
-             -- Charged but never granted: the refund is only asked for after this is written, and may fail and be retried.
+             -- Charged but never granted. The log says a refund was asked for, not that it arrived: only Stripe knows that.
              WHEN NOT r.was_paid AND r.tier_check->>'outcome' = 'refunded' THEN
                CASE WHEN EXISTS (SELECT 1 FROM store_transaction_logs l WHERE l.purchase_id = r.id AND l.reason = 'ineligible_capture_refunded')
-                    THEN 'refunded' ELSE 'refund_owed' END
+                    THEN 'refund_sent' ELSE 'refund_owed' END
              WHEN NOT r.was_paid AND r.tier_check->>'reason' = 'tier_mismatch' THEN 'card_country'
              WHEN r.status = 'failed' THEN 'not_paid'
              WHEN r.status = 'pending' THEN 'open'
+             -- A lost dispute with a refund still on its way also reads as open until the refund settles: the row keeps
+             -- one flag for both, and hiding an open dispute would be worse.
              WHEN r.disputed AND r.provisional THEN 'disputed'
              WHEN r.disputed THEN 'dispute_lost'
-             WHEN r.returned >= r.amount_cents THEN 'refunded'
+             WHEN r.all_back THEN 'refunded'
              WHEN r.grant_result ? 'duplicateOf' OR r.grant_result ? 'redundantOf' OR r.grant_result @> '{"nothingLeft":true}' THEN 'refund_owed'
              WHEN r.returned > 0 THEN 'part_refunded'
              ELSE 'paid'
@@ -99,6 +101,10 @@ const cash = (tx: Tx, mode: MoneyMode) => tx`
                (p.created_at AT TIME ZONE 'Asia/Tbilisi')::date AS opened_day,
                COALESCE((p.clawback->>'disputedCents')::numeric, 0) > 0 AS disputed,
                p.clawback @> '{"provisional":true}' AS provisional,
+               -- In the currency charged: as a share of the price, all but a few cents would round up to all of it.
+               p.status = 'refunded' OR (COALESCE((p.clawback->>'receivedCents')::numeric, 0) > 0
+                 AND COALESCE((p.clawback->>'refundedCents')::numeric, 0) + COALESCE((p.clawback->>'disputedCents')::numeric, 0)
+                     >= (p.clawback->>'receivedCents')::numeric) AS all_back,
                CASE
                  WHEN p.status = 'refunded' THEN p.amount_cents
                  WHEN p.status = 'completed' AND COALESCE((p.clawback->>'receivedCents')::numeric, 0) > 0 THEN
@@ -121,9 +127,14 @@ const sums = (tx: Tx) => tx`
 
 const productName = (tx: Tx) => tx`COALESCE(NULLIF(s.name->>'en', ''), s.slug)`;
 
+/** A coin pack keeps its row when it is resized: name the one that was sold. */
+const soldName = (tx: Tx) => tx`
+  CASE WHEN s.type = 'coin_pack' AND (c.grant_quote->>'coins')::int > 0
+       THEN to_char((c.grant_quote->>'coins')::int, 'FM999,999,999') || ' Coins' ELSE ${productName(tx)} END`;
+
 const inFilter = (tx: Tx, filter: PurchaseFilter) => {
   if (filter === 'bought') return tx`c.was_paid`;
-  if (filter === 'returned') return tx`c.state IN ('disputed', 'dispute_lost', 'refunded', 'part_refunded', 'refund_owed')`;
+  if (filter === 'returned') return tx`c.state IN ('disputed', 'dispute_lost', 'refunded', 'part_refunded', 'refund_owed', 'refund_sent')`;
   if (filter === 'unpaid') return tx`c.state IN ('open', 'not_paid', 'card_country')`;
   return tx`true`;
 };
@@ -152,9 +163,9 @@ export const hqMoneyRepo = {
                FROM generate_series(${from}::date, ${today}::date, interval '1 day') d
                LEFT JOIN now_paid c ON c.paid_day = d::date
               GROUP BY d) x) AS days,
-          (SELECT COALESCE(jsonb_agg(x ORDER BY x.gross DESC, x.sales DESC, x.slug), '[]') FROM (
-             SELECT s.slug, ${productName(tx)} AS name, s.type, ${sums(tx)}
-               FROM now_paid c JOIN store_products s ON s.id = c.product_id GROUP BY s.id) x) AS products,
+          (SELECT COALESCE(jsonb_agg(x ORDER BY x.gross DESC, x.sales DESC, x.slug, x.name), '[]') FROM (
+             SELECT s.slug, ${soldName(tx)} AS name, s.type, ${sums(tx)}
+               FROM now_paid c JOIN store_products s ON s.id = c.product_id GROUP BY s.id, 2) x) AS products,
           (SELECT COALESCE(jsonb_agg(x ORDER BY x.gross DESC, x.country), '[]') FROM (
              SELECT NULLIF(upper(btrim(u.country)), '') AS country, ${sums(tx)}
                FROM now_paid c JOIN users u ON u.id = c.user_id GROUP BY 1) x) AS countries,
@@ -204,9 +215,7 @@ export const hqMoneyRepo = {
                c.grant_quote->>'tier' AS tier, c.tier_check->>'cardCountry' AS card_country,
                c.created_at AS opened_at, CASE WHEN c.was_paid THEN c.paid_at END AS paid_at,
                c.payment_intent,
-               -- A coin pack keeps its row when it is resized: name the one that was sold.
-               CASE WHEN s.type = 'coin_pack' AND (c.grant_quote->>'coins')::int > 0
-                    THEN to_char((c.grant_quote->>'coins')::int, 'FM999,999,999') || ' Coins' ELSE ${productName(tx)} END AS name,
+               ${soldName(tx)} AS name,
                (c.grant_result->>'totalCoins')::int AS coins, (c.grant_result->>'freezes')::int AS freezes,
                (SELECT array_agg(COALESCE(NULLIF(i.name->>'en', ''), g.item->>'slug') ORDER BY g.n)
                   FROM jsonb_array_elements(c.grant_result->'items') WITH ORDINALITY g(item, n)

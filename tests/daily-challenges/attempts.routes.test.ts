@@ -18,6 +18,7 @@ vi.mock('../../src/http/middleware/auth.js', async (orig) => {
 
 const { dailyChallengesRoutes } = await import('../../src/http/routes/daily-challenges.routes.js');
 const { dailyChallengeAttempts } = await import('../../src/modules/daily-challenges/verified/attempt.service.js');
+const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 const { setRewardsEnabledForTests } = await import('../../src/modules/rewards/rewards.service.js');
 const { config } = await import('../../src/core/config.js');
 const { authCalls } = (await import('../../src/http/middleware/auth.js')) as unknown as { authCalls: { n: number } };
@@ -102,6 +103,26 @@ describe('/api/v1/daily-challenges attempt routes', () => {
     get.mockRestore();
     expect((await request(app).get(base).set(MEMBER)).status).toBe(500);
     expect(db.calls.length).toBeGreaterThan(0);
+  });
+
+  describe('the store app from before Season 3 keeps the browser-judged flow', () => {
+    const APP = { ...MEMBER, 'x-quizball-platform': 'android' };
+    const session = '/api/v1/daily-challenges/statSniper/session';
+    const complete = '/api/v1/daily-challenges/statSniper/complete';
+    it('the app starts and completes the classic way; the web, and the packaged Season 3 client, get attempts', async () => {
+      const start = vi.spyOn(dailyChallengeAttempts, 'start').mockResolvedValue(view as never);
+      const legacyStart = vi.spyOn(dailyChallengesService, 'getChallengeSession').mockResolvedValue({ legacy: true } as never);
+      const legacyComplete = vi.spyOn(dailyChallengesService, 'completeChallenge').mockResolvedValue({ completedToday: true } as never);
+      expect((await request(app).post(session).set(APP)).body).toEqual({ legacy: true });
+      expect((await request(app).post(complete).set(APP).send({ score: 73 })).body).toEqual({ completedToday: true });
+      expect(start).not.toHaveBeenCalled();
+      for (const headers of [MEMBER, { ...MEMBER, 'x-quizball-platform': 'web' }, { ...APP, Origin: 'http://127.0.0.1:49731' }]) {
+        expect((await request(app).post(session).set(headers)).body).toMatchObject({ id: attemptId });
+        expect((await request(app).post(complete).set(headers).send({ score: 73 })).status).toBe(409);
+      }
+      expect(legacyStart).toHaveBeenCalledTimes(1);
+      expect(legacyComplete).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('needs a signed-in caller before anything runs', async () => {

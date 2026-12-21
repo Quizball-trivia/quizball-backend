@@ -18,7 +18,8 @@ import { startAuction2MatchForHumans, syncAuction2Socket } from './auction2-real
 /**
  * The cutover seam between the legacy auction and Auction 2.0.
  *
- * Which mode a NEW match starts in is one flag (AUCTION_V2_ENABLED). A match
+ * Which mode a NEW match starts in is one flag (AUCTION_V2_ENABLED), except for a
+ * client that can only draw the legacy auction (`legacyClient`: the store app). A match
  * already running is found in whichever store holds it, so flipping the flag
  * never strands anyone: legacy matches finish as legacy, 2.0 matches as 2.0.
  */
@@ -30,8 +31,8 @@ export function isAuction2Enabled(): boolean {
 }
 
 /** Humans the queue gathers before it starts a match without bots. */
-export function auctionQueueSeatCount(): number {
-  return isAuction2Enabled() ? AUCTION2_SEAT_COUNT : AUCTION_SEAT_COUNT;
+export function auctionQueueSeatCount(legacyClient = false): number {
+  return isAuction2Enabled() && !legacyClient ? AUCTION2_SEAT_COUNT : AUCTION_SEAT_COUNT;
 }
 
 export interface StartedAuctionMatch {
@@ -44,14 +45,21 @@ export interface StartedAuctionMatch {
 export async function startAuctionMatchInCurrentMode(
   io: QuizballServer,
   input: StartAuctionMatchForHumansInput,
-  options: AuctionStartAiMatchOptions = {}
+  options: AuctionStartAiMatchOptions = {},
+  legacyClient = false
 ): Promise<StartedAuctionMatch> {
-  if (isAuction2Enabled()) {
+  if (isAuction2Enabled() && !legacyClient) {
     const saved = await startAuction2MatchForHumans(io, input, options);
     return { matchId: saved.matchId, formation: saved.formation, seats: saved.seats, mode: 'v2' };
   }
   const saved = await startAuctionMatchForHumans(io, input, options);
   return { matchId: saved.matchId, formation: saved.formation, seats: saved.seats, mode: 'legacy' };
+}
+
+/** Someone here is online only on clients that cannot draw Auction 2.0. A failed lookup reads as nobody. */
+export async function anyLegacyAuctionClient(io: QuizballServer, userIds: readonly string[]): Promise<boolean> {
+  const tabs = await Promise.all(userIds.map((userId) => io.in(`user:${userId}`).fetchSockets().catch(() => [])));
+  return tabs.some((sockets) => sockets.length > 0 && sockets.every((socket) => (socket.data as { legacyClient?: boolean }).legacyClient === true));
 }
 
 /** True once a match with this id has been saved, in either mode (the queue's "did the start commit?" check). */

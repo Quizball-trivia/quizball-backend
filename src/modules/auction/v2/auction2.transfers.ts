@@ -88,10 +88,17 @@ export interface Auction2TransferWindow {
 
 const LINE_OF: Record<Pos, PositionGroup> = { GK: 'GK', DEF: 'DEF', MID: 'MID', FWD: 'FWD' };
 
-/** The window of a match that has started its league, or null when its league has no halfway point. */
+/** The matchday whose talk will be this table's window, or null: a league with no halfway point, or not a friendly room. */
+export function plannedTransferMatchday(state: Pick<Auction2MatchState, 'origin' | 'seats' | 'format'>): number | null {
+  // Friendly rooms only (owner 2026-12-21): ranked, the queue and practice play the league without a window.
+  if (state.origin !== 'lobby') return null;
+  return auction2TransferMatchday(state.seats.length, auction2FormatOf(state.seats.length, state.format).rounds);
+}
+
+/** The window of a match that has started its league, when it has one coming (plannedTransferMatchday). */
 export function openTransferWindow(state: Auction2MatchState): Auction2MatchState {
   if (state.transferWindow || state.phase !== 'tournament') return state;
-  const matchday = auction2TransferMatchday(state.seats.length, auction2FormatOf(state.seats.length, state.format).rounds);
+  const matchday = plannedTransferMatchday(state);
   return matchday === null ? state : { ...state, transferWindow: { matchday } };
 }
 

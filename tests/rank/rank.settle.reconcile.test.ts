@@ -15,7 +15,7 @@ vi.mock('../../src/modules/rank/rank.db.js', () => ({
   rankLayerReady: async () => true,
 }));
 vi.mock('../../src/modules/rank/rank.repo.js', () => ({
-  rankRepo: { endedWithoutOutcome: m.endedWithoutOutcome, admission: m.admission, dueOutcomes: m.dueOutcomes, unclaimedSignups: async () => [] },
+  rankRepo: { endedWithoutOutcome: m.endedWithoutOutcome, admission: m.admission, dueOutcomes: m.dueOutcomes, unclaimedSignups: async () => [], closeLostAuctions: async () => undefined },
 }));
 vi.mock('../../src/modules/rank/rank.outcome.js', () => ({ writeRoomOutcomeTx: m.writeRoomOutcomeTx }));
 vi.mock('../../src/modules/rank/rank.claim.js', () => ({ claimGuestRankTx: vi.fn(), rankClaimsOn: () => false }));

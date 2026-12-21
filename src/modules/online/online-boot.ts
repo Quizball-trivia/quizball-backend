@@ -11,7 +11,7 @@ import { onlineGame } from './online.registry.js';
  * search ending unseated. Run again by the caller until the pack could be read.
  */
 export async function checkOnlineTables(): Promise<'ok' | 'closed' | 'unknown'> {
-  if (!config.SEASON3_RANKED_GAMES.includes('draft')) return 'ok';
+  if (!config.SEASON3_RANKED_ENABLED && !config.SEASON3_RANKED_GAMES.includes('draft')) return 'ok';
   const options = onlineGame('draft')?.options as { leagueId: string; era: 'all' | 'modern' | 'legends' } | undefined;
   if (!options) return 'ok';
   let pack;

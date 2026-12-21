@@ -64,6 +64,8 @@ export const recentMatchResponseSchema = z.object({
   matchId: z.string().uuid(),
   mode: z.enum(['friendly', 'ranked', 'auction']),
   competition: z.enum(['friendly', 'placement', 'ranked', 'auction']),
+  /** The game, when the mode does not say it (Tic Tac Toe is stored as a friendly match). */
+  game: z.enum(['football_grid']).nullable().optional(),
   status: z.enum(['completed', 'abandoned']),
   result: recentMatchResultSchema,
   endedAt: z.string().datetime().nullable(),

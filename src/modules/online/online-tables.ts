@@ -9,7 +9,7 @@ import { roomRepo } from '../room/room.repo.js';
 import { ROOM_READY_MS, type RoomEffects } from '../room/room.service.js';
 import type { RoomResult } from '../room/room.types.js';
 import { storeRepo } from '../store/store.repo.js';
-import { drawPreference, sameLanguageCountries } from '../synthetic-bots/country-affinity.js';
+import { sameLanguageCountries } from '../synthetic-bots/country-affinity.js';
 import { syntheticBotsRepo } from '../synthetic-bots/synthetic-bots.repo.js';
 import { ROOM_RESERVATION_HOLDER_PREFIX } from './online-bots.js';
 import { lockBucket, type Bucket } from './online-queue.repo.js';
@@ -101,8 +101,8 @@ const SESSION_GAP_MIN = 20;
  */
 async function reserveBots(tx: TransactionSql, tuning: ResolvedBotTuning, input: { game: string; matchId: string; humans: string[]; count: number; firstSeat: number }): Promise<ReservedBot[]> {
   if (input.count === 0) return [];
-  // One draw per seat, as in Auction: a table's bots do not all come from one country.
-  const preferences = Array.from({ length: input.count }, () => drawPreference(rand(), tuning));
+  // Opponents from everywhere (owner 2026-12-19): no preference for the player's own country or language.
+  const preferences = Array.from({ length: input.count }, () => 'any' as const);
   const [who] = await db(tx)<Array<{ rp: number | null; countries: string[] }>>`
     SELECT (SELECT avg(r.rp)::float8 FROM ranked_profiles r WHERE r.user_id = ANY(${input.humans}::uuid[]) AND r.placement_status = 'placed') AS rp,
       COALESCE((SELECT array_agg(DISTINCT upper(u.country)) FROM users u WHERE u.id = ANY(${input.humans}::uuid[]) AND u.country IS NOT NULL), '{}') AS countries`;

@@ -440,6 +440,20 @@ export const realMoneyRepo = {
     return taken;
   },
 
+  /**
+   * Takes an avatar part off the figure when it is the one worn in its slot: an item whose ownership was taken back (a
+   * refund, a lost dispute) must not stay on the avatar. The slot falls back to the default look. True when it was worn.
+   */
+  async unequipAvatarPartInTx(tx: TransactionSql, userId: string, slot: string, partId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ id: string }>>(
+      `UPDATE users SET avatar_customization = avatar_customization - $2::text, updated_at = now()
+        WHERE id = $1 AND avatar_customization->>$2::text = $3
+        RETURNING id`,
+      [userId, slot, partId],
+    );
+    return rows.length > 0;
+  },
+
   async getPurchaseStatusForUser(userId: string, checkoutId: string): Promise<PurchaseStatusRow | null> {
     const [row] = await sql<PurchaseStatusRow[]>`
       SELECT sp.*, p.slug AS product_slug, p.type AS product_type

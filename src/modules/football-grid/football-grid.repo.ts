@@ -28,7 +28,7 @@ import {
 } from './football-grid.engine.js';
 import { config } from '../../core/config.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
-import { pinGridRankSeasonTx } from './football-grid.rank.js';
+import { pinGridRankSeasonTx, type GridRankPlayer } from './football-grid.rank.js';
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import {
   DEFAULT_FOOTBALL_GRID_SETTINGS,
@@ -1972,7 +1972,7 @@ export const footballGridRepo = {
     lobbyId: string | null;
     origin: FootballGridOrigin;
     theme?: string;
-    players: Array<{ userId: string; seat: 1 | 2; isBot?: boolean }>;
+    players: Array<GridRankPlayer & { seat: 1 | 2 }>;
     openerUserId: string;
     seriesId?: string | null;
     rematchOfMatchId?: string | null;
@@ -2084,7 +2084,7 @@ export const footballGridRepo = {
           [input.origin, input.lobbyId, theme, seriesFormat, sql.json(storedFootballGridSettings(settings) as Json)],
         );
         seriesId = created[0].id;
-        await pinGridRankSeasonTx(tx, seriesId, input.origin);
+        await pinGridRankSeasonTx(tx, seriesId, input.origin, input.players);
       }
       const usedBoardIds = (await tx.unsafe<Array<{ board_id: string }>>(
         `SELECT board_id FROM football_grid_matches WHERE series_id = $1`,
@@ -2157,10 +2157,11 @@ export const footballGridRepo = {
       const bot = input.players.find((player) => player.isBot);
       const botModelVersion = bot ? input.botModelVersion ?? 1 : null;
       const botConfigVersion = bot ? input.botConfigVersion ?? 1 : null;
-      const botTier = bot && botModelVersion === 2 && botConfigVersion === 1
+      const botTier = bot && botModelVersion === 2
         ? input.botTier ?? 'Reserve'
         : input.botTier ?? null;
-      const botStrengthAdjustment = bot && botModelVersion === 2 && botConfigVersion === 1
+      const trimmed = bot && botModelVersion === 2 && botConfigVersion === 1;
+      const botStrengthAdjustment = trimmed
         ? await footballGridBotGovernorService.pinStrengthAdjustmentInTx(tx, {
             modelVersion: botModelVersion,
             configVersion: botConfigVersion,

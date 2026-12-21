@@ -8,6 +8,7 @@ import { roomRealtimeService } from '../services/room-realtime.service.js';
 import { onlineQueueService } from '../services/online-queue.service.js';
 
 const matchId = z.string().uuid();
+const ratedSource = z.enum(['room', 'grid', 'auction']);
 const locale = z.string().max(8).optional();
 /** The room games this client can draw. */
 // (The same bound as the handshake's declaration: a list one entry longer than this refuses every room event.)
@@ -57,6 +58,7 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
       logger.warn({ error, source, matchId }, 'Rank preview unavailable');
     }
   });
-  on('rank:result_get', z.object({ source: z.enum(['room', 'grid']), matchId }), 'sync', (data) => onlineQueueService.handleResultGet(socket, data));
+  on('rank:result_get', z.object({ source: ratedSource, matchId }), 'sync', (data) => onlineQueueService.handleResultGet(socket, data));
+  on('rank:stakes_get', z.object({ source: ratedSource, matchId }), 'sync', (data) => onlineQueueService.handleStakesGet(socket, data));
   on('room:pointer', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => roomRealtimeService.handlePointer(socket));
 }

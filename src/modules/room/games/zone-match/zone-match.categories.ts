@@ -3,6 +3,7 @@ import { logger } from '../../../../core/logger.js';
 import { categoryStatsRepo } from '../../room.category-stats.js';
 import { ZONE_STATS_PER_CATEGORY } from './zone-match.room.js';
 import { ZONE_DRAFT_MIN } from './zone-match.engine.js';
+import { worldCupTopic, type MergedTopic } from './zone-match.topics.js';
 
 /**
  * The categories a Quiz Match draft can offer: those of the private pool (room_pool, game zone_match, tag mcq) with at
@@ -39,6 +40,8 @@ export interface ZoneCategoryCatalog {
   choosable: boolean;
   /** Every category a random deal can fill (ten questions and its number questions), draftable or not. */
   dealable?: string[];
+  /** Categories a match shows as one (the World Cup). */
+  merged?: MergedTopic | null;
 }
 
 let cached: { at: number; value: ZoneCategoryCatalog } | null = null;
@@ -95,7 +98,16 @@ async function load(): Promise<ZoneCategoryCatalog> {
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));
   const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
   const ready = dealable.length >= MATCH_CATEGORIES;
-  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable };
+  // Without the slugs every category stands on its own, as before.
+  const slugs = await sql<Array<{ id: string; slug: string | null }>>`
+    SELECT id::text AS id, slug FROM categories WHERE id::text = ANY(${categories.map((c) => c.id)}::text[])
+  `.catch((error: unknown) => {
+    logger.warn({ err: error }, 'Zone match category slugs unavailable: the World Cup is not joined');
+    return [];
+  });
+  const merged = worldCupTopic(slugs);
+  const shown = categories.length - (merged ? merged.ids.length - 1 : 0);
+  return { categories, ready, choosable: ready && shown >= ZONE_DRAFT_MIN, dealable, merged };
 }
 
 /**

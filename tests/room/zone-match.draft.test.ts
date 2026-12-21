@@ -13,11 +13,11 @@ import { roomOptionsToken, roomOptionsVersion } from '../../src/realtime/client-
 import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
 
 // The catalog and the stats store are the database's; here they are invented stand-ins.
-const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], dealable: null as string[] | null, down: false, direct: null as string[] | null }, stats: vi.fn() }));
+const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], merged: null as { into: string; ids: string[] } | null, dealable: null as string[] | null, down: false, direct: null as string[] | null }, stats: vi.fn() }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({
   zoneCategoryCatalog: { get: async () => {
     if (catalog.down) throw new Error('catalog read failed');
-    return { categories: catalog.ids.map((id) => ({ id })), ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
+    return { categories: catalog.ids.map((id) => ({ id, name: { en: `Category ${id.slice(3)}` }, imageUrl: null, icon: null })), merged: catalog.merged, ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
   } },
   zoneDealableIdsDirect: async () => {
     if (!catalog.direct) throw new Error('pool read failed');
@@ -72,6 +72,7 @@ async function deal(players = [HUMAN, OTHER], pool = POOL): Promise<ZoneMatchCon
 beforeEach(() => {
   catalog.ids = CATS.map((c) => c.id);
   catalog.dealable = null;
+  catalog.merged = null;
   catalog.down = false;
   catalog.direct = null;
   stats.mockReset();
@@ -118,6 +119,40 @@ describe('zone match draft: the deal', () => {
     const pack = zoneMatchPackSchema.parse(random!.content);
     expect(pack.categories.map((c) => c.id)).not.toContain(without);
     expect(pack.numerics.every((n) => pack.categories.some((c) => c.id === n.categoryId))).toBe(true);
+  });
+
+  it('shows joined categories as one, always there, with questions from several of its parts', async () => {
+    const cats = Array.from({ length: 40 }, (_, i) => ({ id: `cat${i}`, name: text(`Category ${i}`), imageUrl: null, icon: null }));
+    const pool = [...mcqRows(cats), ...statRows(cats)];
+    catalog.ids = cats.map((c) => c.id);
+    catalog.merged = { into: 'cat0', ids: catalog.ids.slice(0, 20) };
+    const parts = new Set<string>();
+    const places = new Set<number>();
+    for (let i = 0; i < 25; i += 1) {
+      const pack = await deal([HUMAN, OTHER], pool);
+      expect(pack.draft!.pool).toHaveLength(14);
+      expect(pack.draft!.pool.filter((id) => catalog.merged!.ids.includes(id))).toEqual(['cat0']);
+      expect(pack.categories.map((c) => c.id)).toEqual(pack.draft!.pool);
+      expect(pack.categories.find((c) => c.id === 'cat0')!.name.en).toBe('Category 0');
+      const cup = pack.mcqs.filter((q) => q.categoryId === 'cat0');
+      expect(cup).toHaveLength(10);
+      expect(new Set(cup.map((q) => q.id)).size).toBe(10);
+      expect(pack.numerics.filter((n) => n.categoryId === 'cat0')).toHaveLength(ZONE_STATS_PER_CATEGORY);
+      for (const q of cup) parts.add(q.id.split('-')[0]);
+      places.add(pack.draft!.pool.indexOf('cat0'));
+    }
+    expect(parts.size).toBeGreaterThan(8);
+    expect([...parts].every((id) => catalog.merged!.ids.includes(id))).toBe(true);
+    expect(places.size).toBeGreaterThan(3); // not always the first card
+    const random = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 2 });
+    expect(zoneMatchPackSchema.parse(random!.content).categories.filter((c) => catalog.merged!.ids.includes(c.id)).length).toBeLessThanOrEqual(1);
+  });
+
+  it("a joined category's record adds up all of its parts", async () => {
+    catalog.merged = { into: 'cat0', ids: ['cat0', 'cat1', 'cat2'] };
+    stats.mockImplementation(async (users: string[]) => new Map(users.map((u) => [u, { cat1: { answered: 10, correct: 4 }, cat2: { answered: 5, correct: 5 } }])));
+    const pack = await deal([HUMAN, GUEST]);
+    expect(pack.draft!.stats[0]).toEqual({ cat0: [15, 9] });
   });
 
   it('snapshots each signed-in seat its own record in the pool, a guest none, and a bot believable numbers', async () => {

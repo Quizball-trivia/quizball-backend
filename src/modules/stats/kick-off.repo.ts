@@ -159,6 +159,37 @@ export const kickOffStatsRepo = {
     `;
   },
 
+  /**
+   * The finished games neither the mode totals nor the Kick Off reads hold: Tic Tac Toe, and every other room game by its
+   * final places (a first place shared is a draw, except between Codenames teammates).
+   */
+  async otherGames(userId: string): Promise<Array<{ result: KickOffResult; played: number }>> {
+    if (!(await rankLayerReady())) return [];
+    return sql<Array<{ result: KickOffResult; played: number }>>`
+      SELECT result, COUNT(*)::int AS played
+      FROM (
+        SELECT CASE WHEN m.winner_user_id = mp.user_id THEN 'win' WHEN m.winner_user_id IS NOT NULL THEN 'loss' ELSE 'draw' END AS result
+        FROM match_players mp
+        JOIN matches m ON m.id = mp.match_id
+        JOIN football_grid_matches fg ON fg.match_id = m.id
+        WHERE mp.user_id = ${userId} AND m.game_variant = 'football_grid' AND m.status = 'completed' AND NOT m.is_dev AND m.partner_pool IS NULL
+          AND NOT (m.winner_user_id IS NULL AND fg.status = 'cancelled')
+        UNION ALL
+        SELECT CASE WHEN rs.place <> 1 THEN 'loss' WHEN final.firsts > 1 AND rm.game <> 'codenames' THEN 'draw' ELSE 'win' END
+        FROM room_seats rs
+        JOIN room_matches rm ON rm.id = rs.match_id
+        JOIN LATERAL (
+          SELECT COUNT(*) AS seats, COUNT(*) FILTER (WHERE e->>'place' = '1') AS firsts
+          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e
+        ) final ON final.seats > 1
+        WHERE rs.user_id = ${userId} AND rs.admitted AND rs.place IS NOT NULL
+          AND rm.game <> 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL
+          AND NOT ${againstSelf(userId, sql`rm.id`, sql`rs.user_id`)}
+      ) plays
+      GROUP BY 1
+    `;
+  },
+
   async recent(userId: string, limit: number): Promise<RecentMatchRow[]> {
     if (!(await rankLayerReady())) return [];
     const rows = await sql<KickOffRoomRow[]>`

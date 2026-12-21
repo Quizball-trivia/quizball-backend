@@ -17,8 +17,16 @@ vi.mock('../../src/realtime/services/auction2-realtime.service.js', () => start)
 vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore: store }));
 vi.mock('../../src/realtime/lobby-utils.js', () => ({ emitLobbyState }));
 vi.mock('../../src/realtime/services/warmup-realtime.service.js', () => ({ warmupRealtimeService: { cleanupLobby: vi.fn() } }));
+const legacyRoom = vi.hoisted(() => ({ on: false }));
+const legacyStart = vi.hoisted(() => vi.fn());
+vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({ startAuctionMatchForHumans: legacyStart }));
+vi.mock('../../src/modules/auction/auction-match-state.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/modules/auction/auction-match-state.js')>()),
+  toPublicAuctionMatchState: () => ({}),
+}));
 vi.mock('../../src/realtime/services/auction-mode.js', () => ({
   isAuction2Enabled: () => true,
+  anyLegacyAuctionClient: async () => legacyRoom.on,
   activeAuctionMatchIdForUser: vi.fn(async () => null),
   isUserInLiveAuctionMatchAnyMode: vi.fn(async () => false),
 }));
@@ -38,6 +46,7 @@ const socket = () => ({ emit: vi.fn(), data: { user: { id: 'host' } } }) as neve
 describe('Auction 2.0 start from a room: recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    legacyRoom.on = false;
     config.AUCTION_ENABLED = true;
     repo.listMembersWithUser.mockResolvedValue(MEMBERS);
     repo.getById.mockResolvedValue({ id: 'room', host_user_id: 'host', status: 'waiting' });
@@ -79,5 +88,29 @@ describe('Auction 2.0 start from a room: recovery', () => {
     expect(repo.setLobbyStatus).not.toHaveBeenCalledWith('room', 'waiting');
     expect(repo.setAllReady).not.toHaveBeenCalled();
     expect(emitLobbyState).toHaveBeenCalledWith(io, 'room');
+  });
+
+  it('a member on the store app: the room plays the legacy auction that app can draw, at most three people', async () => {
+    legacyRoom.on = true;
+    legacyStart.mockResolvedValue({ matchId: 'legacy-1', version: 1, seats: [] });
+    await startAuctionMatchFromLobby(io, socket(), { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
+    expect(start.startAuction2MatchForHumans).not.toHaveBeenCalled();
+    expect(legacyStart).toHaveBeenCalledWith(io, expect.objectContaining({ origin: 'lobby', sourceLobbyId: 'room' }));
+    expect(repo.setLobbyStatus).toHaveBeenCalledWith('room', 'active');
+
+    legacyStart.mockClear();
+    repo.listMembersWithUser.mockResolvedValue([...MEMBERS, { ...MEMBERS[1], user_id: 'c' }, { ...MEMBERS[1], user_id: 'd' }]);
+    const s = socket();
+    await startAuctionMatchFromLobby(io, s, { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
+    expect(legacyStart).not.toHaveBeenCalled();
+    expect((s as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_NOT_READY' }));
+  });
+
+  it('Auction 2.0 needs two people: a host alone is told so', async () => {
+    repo.listMembersWithUser.mockResolvedValue([MEMBERS[0]]);
+    const s = socket();
+    await startAuctionMatchFromLobby(io, s, { lobbyId: 'room', lobbyLockToken: 'lease', hostUserId: 'host', roomOptions: null });
+    expect(start.startAuction2MatchForHumans).not.toHaveBeenCalled();
+    expect((s as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_NOT_READY' }));
   });
 });

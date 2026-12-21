@@ -163,7 +163,7 @@ export const auctionRealtimeService = {
         formation: input.formation,
         locale: input.locale,
         sourceSocket: socket,
-      }, { ...options, unrated: true });
+      }, { ...options, unrated: true }, socket.data.legacyClient);
 
       logger.info(
         {
@@ -266,7 +266,7 @@ async function handleStartPracticeMatch(
       searchId: randomUUID(),
       locale: input.locale,
       queuedUserCount: 1,
-      seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount() - 1,
+      seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount(socket.data.legacyClient) - 1,
       fallbackAt: new Date(searchStartedAt + delayMs).toISOString(),
       queuedPlayers: [{ userId: user.id, displayName: humans[0].displayName, avatarCustomization }],
       botCount: 0,
@@ -316,7 +316,7 @@ async function handleStartPracticeMatch(
         },
         stillWanted: () => current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
-      });
+      }, socket.data.legacyClient);
       logger.info(
         { matchId: saved.matchId, userId: user.id, locale: input.locale, formation: saved.formation },
         'Auction guest practice match started'

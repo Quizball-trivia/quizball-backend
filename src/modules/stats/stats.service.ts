@@ -277,7 +277,7 @@ export const statsService = {
 
   async getUserStatsSummary(userId: string): Promise<UserStatsSummary> {
     const seasonBoundary = await getSeasonBoundary();
-    const [rows, split, kickOff] = await Promise.all([
+    const [rows, split, kickOff, otherGames] = await Promise.all([
       statsRepo.getUserModeStats(userId),
       statsRepo.getRankedStatsSplitAtBoundary(
         userId,
@@ -285,6 +285,7 @@ export const statsService = {
         seasonBoundary.previousStartIso,
       ),
       kickOffStatsRepo.totals(userId, seasonBoundary.currentSeasonNumber),
+      kickOffStatsRepo.otherGames(userId),
     ]);
 
     const ranked = emptyModeStats();
@@ -313,6 +314,11 @@ export const statsService = {
         target.gamesPlayed += row.played;
         target[RESULT_FIELD[row.result]] += row.played;
       }
+    }
+    // Lifetime totals only, as Auction: the splits below are Quiz Match's.
+    for (const row of otherGames) {
+      overall.gamesPlayed += row.played;
+      overall[RESULT_FIELD[row.result]] += row.played;
     }
     for (const stats of [overall, ranked, friendly, current, previous]) stats.winRate = toWinRate(stats.wins, stats.gamesPlayed);
 

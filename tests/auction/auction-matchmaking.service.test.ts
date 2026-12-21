@@ -11,6 +11,7 @@ type FakeSocket = {
     };
     matchId?: string;
     lobbyId?: string;
+    legacyClient?: boolean;
   };
   emit: Mock;
 };
@@ -319,11 +320,19 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   rejoinAuctionMatch: startMatchMock.rejoinAuctionMatch,
 }));
 
+const start2Mock = vi.hoisted(() => vi.fn(async (_io: unknown, input: { humanPlayers: Array<{ userId: string; displayName: string }> }) => ({
+  matchId: 'match-v2', formation: '2-2-2', seats: input.humanPlayers.map((player, index) => ({ seatId: `seat-${index}`, displayName: player.displayName, isBot: false })),
+})));
+vi.mock('../../src/realtime/services/auction2-realtime.service.js', () => ({ startAuction2MatchForHumans: start2Mock, syncAuction2Socket: vi.fn(async () => false) }));
+
 vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
   userSessionGuardService: sessionGuardMock.userSessionGuardService,
 }));
 
 import { auctionMatchmakingService } from '../../src/realtime/services/auction-matchmaking.service.js';
+import { config } from '../../src/core/config.js';
+import { auction2ContentService } from '../../src/modules/auction/v2/auction2-content.service.js';
+import { anyLegacyAuctionClient } from '../../src/realtime/services/auction-mode.js';
 import { AuctionContentUnavailableError } from '../../src/modules/auction/index.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
@@ -1087,5 +1096,81 @@ describe('auctionMatchmakingService', () => {
       releases.forEach((release) => release());
       await vi.advanceTimersByTimeAsync(0);
     }
+  });
+
+  describe('Auction 2.0 on, with the store app still on the legacy auction', () => {
+    const app = (userId: string): FakeSocket => { const s = socket(userId); s.data.legacyClient = true; return s; };
+    const seated = (mock: Mock) => mock.mock.calls.map(([, input]) => (input as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((player) => player.userId));
+    beforeEach(() => {
+      (config as { AUCTION_V2_ENABLED: boolean }).AUCTION_V2_ENABLED = true;
+      vi.spyOn(auction2ContentService, 'pickRankedPool').mockResolvedValue({} as never);
+    });
+    afterEach(() => { (config as { AUCTION_V2_ENABLED: boolean }).AUCTION_V2_ENABLED = false; vi.restoreAllMocks(); });
+
+    it('never seats an app player with web players: two queues, each with its own table size and auction', async () => {
+      const { io, roomEmit } = createIo();
+      startMatchMock.startAuctionMatchForHumans.mockImplementation(async (_io, input) => ({
+        matchId: 'match-legacy', formation: '2-2-2', seats: input.humanPlayers.map((player, index) => ({ seatId: `seat-${index}`, displayName: player.displayName, isBot: false })),
+      }));
+      const join = async (s: FakeSocket) => { await auctionMatchmakingService.handleSearchStart(io, s, { locale: 'en' }); await vi.advanceTimersByTimeAsync(200); };
+      const joining = async (s: FakeSocket) => { const done = join(s); await vi.advanceTimersByTimeAsync(400); await done; };
+      await joining(app('a1'));
+      await joining(socket('w1'));
+      await joining(socket('w2'));
+      await joining(app('a2'));
+      await joining(socket('w3'));
+      expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+      expect(start2Mock).not.toHaveBeenCalled();
+      const status = (user: string) => roomEmit.mock.calls.filter(([room, event]) => room === `user:${user}` && event === 'auction:search_status').at(-1)![2] as { queuedPlayers: Array<{ userId: string }>; seatsNeeded: number };
+      expect(status('a1').queuedPlayers.map((player) => player.userId)).toEqual(['a1', 'a2']);
+      expect(status('a1').seatsNeeded).toBe(1);
+      expect(status('w1').queuedPlayers.map((player) => player.userId)).toEqual(['w1', 'w2', 'w3']);
+
+      await joining(app('a3'));
+      expect(seated(startMatchMock.startAuctionMatchForHumans as unknown as Mock)).toEqual([['a1', 'a2', 'a3']]);
+      expect(start2Mock).not.toHaveBeenCalled();
+      await joining(socket('w4'));
+      expect(seated(start2Mock as unknown as Mock)).toEqual([['w1', 'w2', 'w3', 'w4']]);
+      expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(1);
+    });
+
+    it('an app player alone gets the legacy auction with bots when the wait ends, beside a waiting web player', async () => {
+      const { io } = createIo();
+      const first = auctionMatchmakingService.handleSearchStart(io, app('a1'), { locale: 'en' });
+      await vi.advanceTimersByTimeAsync(400);
+      await first;
+      const second = auctionMatchmakingService.handleSearchStart(io, socket('w1'), { locale: 'en' });
+      await vi.advanceTimersByTimeAsync(400);
+      await second;
+      vi.setSystemTime(new Date('2026-06-20T10:01:00.000Z'));
+      void auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId: redisMock.client!.hashes.get('auction:mm:user')!.a1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seated(startMatchMock.startAuctionMatchForHumans as unknown as Mock)).toEqual([['a1']]);
+      expect(start2Mock).not.toHaveBeenCalled();
+      expect(contentServiceMock.assertPublishedAuctionContentAvailable).toHaveBeenCalledTimes(1);
+    });
+
+    it('a room is legacy as soon as one device in it is the app', async () => {
+      const { io, roomSockets } = createIo();
+      roomSockets.set('user:web', [socket('web')]);
+      expect(await anyLegacyAuctionClient(io, ['web', 'offline'])).toBe(false);
+      roomSockets.set('user:both', [socket('both'), app('both')]);
+      expect(await anyLegacyAuctionClient(io, ['web', 'both'])).toBe(true);
+      expect(await anyLegacyAuctionClient({ in: () => ({ fetchSockets: async () => { throw new Error('timeout'); } }) } as never, ['web'])).toBe(true);
+    });
+
+    it('searching on the app and the web at once keeps the auction both can draw', async () => {
+      const { io } = createIo();
+      for (const s of [app('a1'), socket('a1')]) {
+        const done = auctionMatchmakingService.handleSearchStart(io, s, { locale: 'en' });
+        await vi.advanceTimersByTimeAsync(400);
+        await done;
+      }
+      vi.setSystemTime(new Date('2026-06-20T10:01:00.000Z'));
+      void auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId: redisMock.client!.hashes.get('auction:mm:user')!.a1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seated(startMatchMock.startAuctionMatchForHumans as unknown as Mock)).toEqual([['a1']]);
+      expect(start2Mock).not.toHaveBeenCalled();
+    });
   });
 });

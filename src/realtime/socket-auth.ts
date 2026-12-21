@@ -31,6 +31,8 @@ export interface SocketAuthData {
   lobbyId?: string;
   /** Room games this tab can draw (handshake `auth.games`); see client-games.ts. */
   games?: string[];
+  /** The client declares no games at all: the store app from before Auction 2.0, which can only draw the legacy auction. */
+  legacyClient?: boolean;
   /** Counts this socket's Ready / Un-ready commands: one that waited for the room lock gives way to a later one. */
   lobbyReadySeq?: number;
   matchId?: string;
@@ -201,6 +203,7 @@ export async function socketAuthMiddleware(
         identity,
         currentCountry: detectedCountry ?? cached?.country ?? user.country ?? null,
         games: declaredGames(socket.handshake.auth?.games),
+        legacyClient: !Array.isArray(socket.handshake.auth?.games),
       };
       socket.data = { ...(socket.data ?? {}), ...data };
 

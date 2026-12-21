@@ -1535,6 +1535,7 @@ export interface DuelCommandResultPayload {
 }
 
 export interface ClientToServerEvents {
+  'presence:idle': (data: { idle: boolean }) => void;
   'friends:command': (command: import('./friend-chat.types.js').FriendsCommand, ack: (result: import('./friend-chat.types.js').FriendsResult) => void) => void;
   'wl:subscribe': (
     data: { tournament_id: string; role: 'player' | 'spectator'; last_seq?: number },

@@ -409,7 +409,7 @@ export const weekendLeagueRepo = {
    * UPDATE that row): every entry either lands before the Start sweep checks
    * entrants in, or sees the new phase and seats itself:
    *  - entry_open (window open): a plain free entry, checked in at Start;
-   *  - Start pressed, kickoff not reached (the 1-minute countdown): entered
+   *  - Start pressed, kickoff not reached (the 30-second countdown): entered
    *    and checked in now, so the engine seats it at kickoff.
    * Registration closes at kickoff: once the game is live, nobody joins.
    * An existing unchecked entry is healed the same way, so a retry after a

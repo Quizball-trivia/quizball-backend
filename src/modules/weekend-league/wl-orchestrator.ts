@@ -393,7 +393,7 @@ async function filterTestTournamentIds(ids: string[], hostRunOnly: boolean): Pro
  * tops them up to candidate exhaustion. Crash anywhere ⇒ healed next pass.
  */
 async function reconcileWaves(t: WlOrchestratorTournament): Promise<void> {
-  // Host-run events (podcast night) send nothing: their "kickoff" is a 60s
+  // Host-run events (podcast night) send nothing: their "kickoff" is a 30s
   // countdown the hosts start live, so time-to-kickoff reminders would all
   // fire at once, and Weekend League copy doesn't fit them anyway.
   if (wlIsHostRun(t.config)) return;
@@ -518,6 +518,8 @@ async function reconcileWaves(t: WlOrchestratorTournament): Promise<void> {
 const HOST_RUN_SLUG = SHOW_PACK_SLUGS[0];
 /** Weak bots added on top of the registered players at each show night's kickoff. */
 const WL_SHOW_BOTS = 35;
+/** The show is Longshot: every answer is typed, so each question stays open this long. */
+export const WL_SHOW_QUESTION_TIME_MS = 25_000;
 
 /**
  * Orshabatoba: there is always an upcoming show to register for. Each Monday's
@@ -551,6 +553,8 @@ async function ensureWeeklyHostRunEvent(nowMs: number): Promise<void> {
   }
   const existing = await wlOrchestratorRepo.getHostRunEvent(HOST_RUN_SLUG, week.eventDate);
   if (existing) {
+    // An event opened before the show's clock changed gets today's value, as long as the host has not pressed Start.
+    await wlOrchestratorRepo.setHostRunQuestionTime(existing.id, WL_SHOW_QUESTION_TIME_MS);
     await applyWeeklyShowPack(existing.id, week.eventDate);
     return;
   }
@@ -562,7 +566,7 @@ async function ensureWeeklyHostRunEvent(nowMs: number): Promise<void> {
       launch_edition: true,
       free_entry: true,
       qp_target: 0,
-      question_time_ms: 10_000,
+      question_time_ms: WL_SHOW_QUESTION_TIME_MS,
       dispatch_lead_ms: 3_000,
       break_ms: 45_000,
       checkin_window_ms: 600_000,

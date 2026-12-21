@@ -2,7 +2,7 @@
  * Host-run events: a live quiz night (e.g. the Orshabatoba podcast) that has
  * no scheduled kickoff. Players register on the Events tab; ONE named account
  * (config.host_email) presses Start; everyone registered is checked in and
- * the same WL live engine kicks the game off after a 1-minute countdown, so the
+ * the same WL live engine kicks the game off after a 30-second countdown, so the
  * whole room gets the same question at the same moment.
  *
  * The row is an is_test tournament (free entry, single game, public bank,
@@ -20,7 +20,7 @@ import { scheduleWlTick } from './wl-timer.js';
 
 /** The countdown between Start and the first question. Registration stays
  *  open through it (late registrants are seated at once) and closes at 0. */
-export const WL_HOST_COUNTDOWN_MS = 60_000;
+export const WL_HOST_COUNTDOWN_MS = 30_000;
 
 export type WlHostStartResult = {
   started: boolean;

@@ -13,7 +13,7 @@ import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGri
 /**
  * Tic Tac Toe live check. A typed name we recognise as exactly one footballer, refused only because the square's list
  * (the pinned judge version) does not hold him, is put to the shared answer check before the move is judged:
- * - ranked: a cited page or, on staging, a bound match sheet is required;
+ * - ranked: a cited page or a bound match sheet is required;
  * - other games: the model's own "yes" counts, and a search settles an "unsure".
  * The decision is stored once per move (football_grid_live_checks); the claim trigger accepts the footballer only with
  * an accepted row of the command being completed. Nothing here writes judge data.
@@ -319,7 +319,7 @@ export async function runFootballGridLiveCheck(input: {
   // A previous unsourced rejection cannot settle a ranked exception.
   let known: Known | undefined = policy === 'ranked' && cached?.outcome === 'refused'
     && cached.review !== 'confirmed' && !(cached.searched && cached.source_url) ? undefined : cached;
-  const staging = config.NODE_ENV === 'staging';
+  const deployed = config.NODE_ENV === 'staging' || config.NODE_ENV === 'prod';
   const exact = Boolean(input.resolvedExactly || exactName);
   let route = review ? 'reviewed' : known ? 'cache' : 'no_profile';
   let career = false;
@@ -327,8 +327,8 @@ export async function runFootballGridLiveCheck(input: {
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
   // A model refusal is not proof against a newly imported appearance.
-  const recheck = staging && known?.outcome === 'refused' && known.review !== 'confirmed';
-  if ((!known || recheck) && staging && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
+  const recheck = deployed && known?.outcome === 'refused' && known.review !== 'confirmed';
+  if ((!known || recheck) && deployed && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
       left() > Math.min(2_000, waitMs * 0.75) + 400) {
     const evidence = careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId,
       e.dob, input.typed, [row, column], input.resolvedExactly, true).catch(() => null);
@@ -387,7 +387,7 @@ export async function runFootballGridLiveCheck(input: {
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
          AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
     if ((spent?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (spent?.today ?? 0) >= LIVE_CHECKS_PER_DAY) {
-      if (staging) throw new FootballGridJudgeUnavailableError('check allowance');
+      if (deployed) throw new FootballGridJudgeUnavailableError('check allowance');
       return false;
     }
   }

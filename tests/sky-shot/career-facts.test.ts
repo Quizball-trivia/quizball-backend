@@ -32,11 +32,16 @@ it('requires the reviewed question revision and a unique identity', async () => 
   db.mockRejectedValue(new Error('offline'));
   expect(await run()).toBeNull();
 });
-it('skips surnames, unrelated questions and production', async () => {
+it('skips surnames, unrelated questions and a local server', async () => {
   config.NODE_ENV = 'staging';
   await run(prompt, 'Лумен');
   await run({ ...prompt, kind: 'club' });
-  config.NODE_ENV = 'prod';
+  config.NODE_ENV = 'local';
   await run();
   expect(db).not.toHaveBeenCalled();
+});
+it('reads the facts on production as on staging', async () => {
+  config.NODE_ENV = 'prod';
+  db.mockResolvedValue([{ canonical: 'Ivo Lumen', excluded: [] }]);
+  expect(await run()).toEqual({ fits: true, answer: 0, name: 'Ivo Lumen', tier: 3 });
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
+import { isRoomGameEnabled } from '../room/room.config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { auctionContentRepo } from '../auction/auction-content.repo.js';
@@ -9,7 +10,7 @@ import { auction2ContentService } from '../auction/v2/auction2-content.service.j
 import { kickOffHq } from '../room/games/zone-match/zone-match.hq.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { checkReady } from './harness.content-care.js';
-import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK } from './harness.content-writer.js';
+import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK, writerRunsHere } from './harness.content-writer.js';
 
 // The ranked games' Runway: they draw from a pool, not a calendar, so their runway is how much is in the pool, where
 // it comes from, and its thinnest parts. Kick Off can ask the writer for more ("Write more"); what the writer makes
@@ -136,9 +137,8 @@ async function factStock(names: Map<string, string>): Promise<FactStock | null> 
 }
 
 async function kickOffRow(): Promise<RankedRow> {
-  const [o, changes, catalog, [fromBank]] = await Promise.all([kickOffHq.overview(), kickOffChanges(), zoneCategoryCatalog.get(),
-    sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM room_pool WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['stat']::text[] AND payload->>'source' = 'Question bank'`]);
-  const bankStats = fromBank?.n ?? 0;
+  const [o, changes, catalog] = await Promise.all([kickOffHq.overview(), kickOffChanges(), zoneCategoryCatalog.get()]);
+  const { bank: bankStats, matchData: matchStats } = o.statSources;
   const sum = (d: Record<string, number>) => Object.values(d).reduce((a, b) => a + b, 0);
   const cats = o.categories.map((c) => ({ id: c.id, name: c.name.en ?? c.id, questions: sum(c.questions), stats: sum(c.stats), offered: c.offered }));
   const questions = cats.reduce((a, c) => a + c.questions, 0);
@@ -168,16 +168,17 @@ async function kickOffRow(): Promise<RankedRow> {
     unit: 'questions',
     live: playable,
     detail: [
+      ...(isRoomGameEnabled('zone_match') ? [] : ['Off for players: these counts are what the Season 3 Kick Off will deal from']),
       catalog.choosable ? `Draft: ready, ${offered} of ${active.length} categories can be drafted` : `Draft: not ready (${offered} of ${o.rules.draftMin} categories needed)`,
       catalog.ready ? `Random matches: ready, ${dealable.size} categories can be dealt` : 'Random matches: not ready, fewer than 12 categories can be dealt',
       `${(questions + stats).toLocaleString('en')} in all: ${questions.toLocaleString('en')} four-option, ${stats.toLocaleString('en')} number questions`],
-    source: `Four-option questions: the question bank and HQ's writer. Number questions: ${(stats - bankStats).toLocaleString('en')} counted from match data (World Cup database, international results, Transfermarkt match, player and transfer data, Wikipedia), ${bankStats.toLocaleString('en')} from the question bank.`,
+    source: `Four-option questions: the question bank and HQ's writer. Number questions: ${matchStats.toLocaleString('en')} counted from match data (World Cup database, international results, Transfermarkt match, player and transfer data, Wikipedia), ${bankStats.toLocaleString('en')} from the question bank.`,
     how: `Two checkers of different AI families work out every answer without seeing ours (a number has to come out exactly ours); only what both agree with goes live. The daily check looks again every day. Every question is in all ${o.rules.languages} languages.`,
     thinnest,
     added7d: changes?.added ?? null,
     off7d: changes?.off ?? null,
     state: !catalog.ready ? 'empty' : !catalog.choosable || offered < active.length || thinnest.some((t) => t.have < t.need * 1.25) ? 'short' : 'healthy',
-    canWrite: config.NODE_ENV !== 'staging',
+    canWrite: writerRunsHere(),
     facts,
   };
 }
@@ -326,8 +327,8 @@ export const rankedRunway = {
   },
 
   async ask(body: z.infer<typeof writeRequestBodySchema>, by: string): Promise<WriteRequest> {
-    // The writer and the jobs that expire requests run on production only: a request here would wait forever.
-    if (config.NODE_ENV === 'staging') throw new ConflictError('The writer runs on the live site only. Ask in the live HQ.');
+    // The writer and the jobs that expire requests run only where writerRunsHere: a request elsewhere would wait forever.
+    if (!writerRunsHere()) throw new ConflictError('The writer is not running here: it runs on the live site once Kick Off is on there.');
     const names = await categoryNames();
     if (body.categoryId !== null && !names.has(body.categoryId)) throw new NotFoundError('No such Kick Off category');
     const askedAs = `${body.kind}|${body.categoryId ?? ''}|${body.wanted}`;
@@ -365,7 +366,9 @@ export const rankedRunway = {
     if (!row) {
       const [any] = await sql<Array<{ status: string }>>`SELECT status FROM harness.content_write_requests WHERE id = ${id}`;
       if (!any) throw new NotFoundError('No such request');
-      throw new BadRequestError('The writer has already started this request.');
+      if (any.status === 'cancelled') throw new ConflictError('This request was already cancelled.');
+      if (any.status === 'writing' || any.status === 'checking') throw new BadRequestError('The writer has already started this request.');
+      throw new BadRequestError(`This request is already ${any.status}.`);
     }
     return requestOf(row, await categoryNames());
   },

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
+import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
 import { harnessService } from './harness.service.js';
 import type {
@@ -101,6 +102,22 @@ export const harnessController = {
   async restoreDayRound(req: Request, res: Response): Promise<void> {
     const { game, id } = req.validated.params as { game: string; id: string };
     res.json(await harnessService.restoreDayRound(game, id, (req.validated.body as { version: string }).version, userId(req)));
+  },
+  /** Investor outreach (founders only). */
+  async outreach(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.outreach(userId(req)));
+  },
+  async outreachMessages(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.outreachMessages((req.validated.params as IdParam).id, userId(req)));
+  },
+  async updateOutreach(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.updateOutreach(req.validated.body as OutreachSettings, userId(req)));
+  },
+  async setInvestor(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.setInvestor((req.validated.params as IdParam).id, req.validated.body as SetInvestorBody, userId(req)));
+  },
+  async decideInvestorReply(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.decideInvestorReply((req.validated.params as IdParam).id, req.validated.body as DecideReplyBody, userId(req)));
   },
   /** What players wrote to us, with the Feedback Reader's recap. */
   async feedback(_req: Request, res: Response): Promise<void> {

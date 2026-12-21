@@ -8,12 +8,13 @@ import type { Names } from './football-grid.languages.js';
  */
 
 export interface HqGridVersion { id: string; activatedAt: string | null; players: number }
-export interface HqGridCriterion { id: string; key: string; family: string; label: string; labels: Names; definitionId: string | null; members: number }
+/** `members`: null when the row or column is not linked to the answers, so it has no list at all. */
+export interface HqGridCriterion { id: string; key: string; family: string; label: string; labels: Names; definitionId: string | null; members: number | null }
 export interface HqGridBoardRow {
   id: string; releaseId: string; theme: string; difficulty: string; inPool: boolean; daily: boolean; rows: string[]; columns: string[];
   status: string | null; metrics: { cellSizes?: number[]; implied?: Array<{ cell: number; why: 'rule' | 'measured' }>; dealable?: boolean; errors?: string[] } | null;
 }
-export interface HqGridRefusal { playerId: string; player: string; lacksId: string; lacks: string; withLabel: string; times: number; people: number }
+export interface HqGridRefusal { playerId: string; player: string; lacksId: string; lacks: string; withId: string; withLabel: string; times: number; people: number }
 export interface HqGridShortName { typed: string; player: string; times: number }
 
 /** Switches in force: the latest event of a board or release that has not expired (as the board picker reads them). */
@@ -34,11 +35,14 @@ async function activityRead<T>(query: string, values: Array<string | number>): P
 
 export interface HqGridUpdate {
   label: string; at: string; active: boolean; nightly: boolean;
-  players: number; facts: number; names: number; boards: number; blocked: number | null;
+  /** Null when the version did not record the count. */
+  players: number | null; facts: number | null; names: number | null; boards: number | null; blocked: number | null;
 }
 export interface HqGridNight {
   night: string; ranAt: string; status: 'updated' | 'nothing_new' | 'stopped' | 'failed'; note: string | null;
   rightTyped: number; rightInGame: number; rightBefore: number; rightAfter: number; playersAdded: number; factsAdded: number; waiting: number;
+  /** What the night read: the football database's build date, nights of typed names. */
+  sources: { footballDb?: string; typedNights?: number; freshPlayers?: number } | null;
 }
 
 export const footballGridHqRepo = {
@@ -61,11 +65,12 @@ export const footballGridHqRepo = {
   async nights(limit: number): Promise<HqGridNight[]> {
     return sql<HqGridNight[]>`
       SELECT night::text AS night, to_json(ran_at) #>> '{}' AS "ranAt", status, note, right_typed AS "rightTyped", right_in_game AS "rightInGame",
-             right_before AS "rightBefore", right_after AS "rightAfter", players_added AS "playersAdded", facts_added AS "factsAdded", waiting
+             right_before AS "rightBefore", right_after AS "rightAfter", players_added AS "playersAdded", facts_added AS "factsAdded", waiting, sources
         FROM football_grid_answer_nights ORDER BY night DESC LIMIT ${limit}`;
   },
 
-  async boards(versionId: string): Promise<HqGridBoardRow[]> {
+  /** `today`: the daily game's day (its calendar, not the database clock). */
+  async boards(versionId: string, today: string): Promise<HqGridBoardRow[]> {
     return sql.unsafe<HqGridBoardRow[]>(
       `WITH replaced AS (SELECT release_id FROM (${SWITCHED_OFF}) off WHERE off.board_id IS NULL)
        SELECT b.id, b.release_id AS "releaseId", b.theme, COALESCE(d.applied, b.difficulty) AS difficulty,
@@ -79,8 +84,9 @@ export const footballGridHqRepo = {
          LEFT JOIN football_grid_board_certifications c ON c.judge_version_id = $1 AND c.board_id = b.id
         -- A release switched off as a whole was replaced by a newer one; a daily day can still hold one of its boards.
         WHERE b.release_id NOT IN (SELECT release_id FROM replaced)
-           OR b.id IN (SELECT (board->>'boardId')::uuid FROM grid_daily_days WHERE day >= current_date)`,
-      [versionId],
+           OR b.id IN (SELECT (board->>'boardId')::uuid FROM grid_daily_days WHERE day >= $2::date)
+        ORDER BY b.theme, b.id`,
+      [versionId, today],
     );
   },
 
@@ -90,7 +96,8 @@ export const footballGridHqRepo = {
          SELECT definition_id, count(*)::int AS n FROM football_grid_criterion_players WHERE judge_version_id = $1 GROUP BY 1
        )
        SELECT c.id, c.criterion_key AS key, c.family, c.label_en AS label,
-              jsonb_build_object(${ROOM_LOCALES.map((locale) => `'${locale}', c.label_${locale}`).join(', ')}) AS labels, b.definition_id AS "definitionId", COALESCE(m.n, 0) AS members
+              jsonb_build_object(${ROOM_LOCALES.map((locale) => `'${locale}', c.label_${locale}`).join(', ')}) AS labels, b.definition_id AS "definitionId",
+              CASE WHEN b.definition_id IS NULL THEN NULL ELSE COALESCE(m.n, 0) END AS members
          FROM football_grid_criteria c
          JOIN football_grid_content_releases r ON r.id = c.release_id AND r.status = 'published'
          LEFT JOIN football_grid_criterion_bindings b ON b.judge_version_id = $1 AND b.criterion_id = c.id AND b.status = 'bound'
@@ -113,9 +120,20 @@ export const footballGridHqRepo = {
     );
   },
 
-  async days(): Promise<Array<{ day: string; boardId: string }>> {
-    return sql<Array<{ day: string; boardId: string }>>`
-      SELECT day::text AS day, board->>'boardId' AS "boardId" FROM grid_daily_days WHERE day >= current_date ORDER BY day`;
+  /** Why one board is switched off now, or null: read fresh, as another server's copy of the page may be older. */
+  async offBoard(boardId: string): Promise<string | null> {
+    const [row] = await sql.unsafe<Array<{ reason: string }>>(`SELECT off.reason FROM (${SWITCHED_OFF}) off WHERE off.board_id = $1`, [boardId]);
+    return row ? row.reason : null;
+  },
+
+  /** `reserved`: the seed script holds the day but has not published it, so players do not get it. */
+  async days(today: string): Promise<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown; found: boolean }>> {
+    // `found`: the board is there to load, in any release (the daily game reads a day's board by id, retired or not).
+    return sql<Array<{ day: string; boardId: string | null; reserved: boolean; board: unknown; found: boolean }>>`
+      SELECT day::text AS day, board->>'boardId' AS "boardId", board ? 'reserved' AS reserved, board,
+             CASE WHEN board->>'boardId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                  THEN EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id = (board->>'boardId')::uuid) ELSE false END AS found
+        FROM grid_daily_days WHERE day >= ${today}::date ORDER BY day`;
   },
 
   /**
@@ -185,11 +203,12 @@ export const footballGridHqRepo = {
        SELECT h.player_id AS "playerId", jp.name_en AS player,
               CASE WHEN has_row THEN col_def ELSE row_def END AS "lacksId",
               min(CASE WHEN has_row THEN col_label ELSE row_label END) AS lacks,
+              CASE WHEN has_row THEN row_def ELSE col_def END AS "withId",
               min(CASE WHEN has_row THEN row_label ELSE col_label END) AS "withLabel",
               count(*)::int AS times, count(DISTINCT actor_user_id)::int AS people
          FROM held h JOIN football_grid_judge_players jp ON jp.judge_version_id = $1 AND jp.football_player_id = h.player_id
         WHERE has_row <> has_col
-        GROUP BY 1, 2, 3 ORDER BY people DESC, times DESC, player LIMIT 2000`,
+        GROUP BY 1, 2, 3, 5 ORDER BY people DESC, times DESC, player LIMIT 2000`,
       [versionId, days],
     );
   },

@@ -88,6 +88,7 @@ describe('evidenceUrl: a page a checker names as proof', () => {
   });
   it('takes only what the database keeps as written: lowercase http(s)://, real host labels', () => {
     expect(evidenceUrl('HTTPS://moonleague.org')).toBeNull();
+    expect(evidenceUrl(`https://moonleague.org/${'a'.repeat(600)}`)).toBeNull();
     expect(evidenceUrl('https:moonleague.org')).toBeNull();
     expect(evidenceUrl('https://a..moonleague.org')).toBeNull();
     expect(evidenceUrl('https://-a.moonleague.org')).toBeNull();

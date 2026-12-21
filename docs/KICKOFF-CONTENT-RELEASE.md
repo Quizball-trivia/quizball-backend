@@ -21,6 +21,9 @@ the snapshot in step 5** (its checks refuse an empty pool), and the way back is 
 ```
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "BEGIN; SET LOCAL lock_timeout = '5s'; DELETE FROM room_pool WHERE game = 'zone_match'; COMMIT;"
 ```
+To put the release's rows back after that way back, seed the same release build again (step 5): there is no
+at-rollback copy on this path, and switches or daily-check changes made after the load are not kept.
+
 Run the migrations when the job queue is quiet: `20261221120000` and `20261221130000` hold `harness.jobs` while they
 also change `room_pool` and add tables. Their lock timeout applies to each lock they wait for, not to the whole file,
 so the queue can wait for a few of those in a row; on a timeout run them again.
@@ -118,7 +121,7 @@ question a show or the league holds by then.
    - **The seed's dry run** does the whole load in a transaction and rolls it back, so it needs `DATABASE_URL` and shows
      exactly what would change. The separate `retire.sql` from the private builder is **not** used any more.
 6. **CMS.** HQ's switch now sends the version the editor saw; an older HQ page gets a 400 until reloaded.
-7. **Smoke test while still paused, then reopen.**
+7. **Smoke test while still paused, then reopen.** (Production before Season 3: not run, and Kick Off stays paused; see the top.)
    - `npx tsx scripts/zone-match-deal-check.ts --deals 50` with the environment's backend variables. It deals drafted
      and random matches from the live pool exactly as a room does, without creating one (reads only), and exits 1 on
      any fault (`zone-match.pack-check.ts`): a deal that fails; a draft whose categories differ from the pack; not 12

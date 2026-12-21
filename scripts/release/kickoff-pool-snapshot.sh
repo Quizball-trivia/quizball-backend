@@ -48,8 +48,10 @@ check() {
 }
 
 if [ "$purpose" = at-rollback ]; then check before-release "$dir/before-release" no || exit 3; fi
-psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -v purpose="$purpose" -v release="$release" \
-  -f "$here/kickoff-pool-snapshot.sql" > "$tmp/pool.csv" 2> "$tmp/psql.err"
+if ! psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -v purpose="$purpose" -v release="$release" \
+  -f "$here/kickoff-pool-snapshot.sql" > "$tmp/pool.csv" 2> "$tmp/psql.err"; then
+  echo "the snapshot query failed (psql said):" >&2; cat "$tmp/psql.err" >&2; exit 3
+fi
 # The seal is psql's only output on stderr: exactly one well-formed line, nothing else (a notice or warning stops it).
 seal_re="^v2:$purpose:${release//./\\.}:[0-9]+:[0-9]+:[0-9]+:[0-9a-f]{32}:[0-9]+:[A-Za-z0-9_]+\$"
 if [ "$(wc -l < "$tmp/psql.err" | tr -d ' ')" != 1 ] || ! grep -Eq "$seal_re" "$tmp/psql.err"; then

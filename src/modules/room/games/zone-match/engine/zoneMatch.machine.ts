@@ -31,8 +31,8 @@ import { answerPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTie
 // ── Timings ──────────────────────────────────────────────────────────────────
 
 /** The found → VS reveal before the draft (owner 2026-11-27): the search's stadium turns the "???" card into the
- *  opponent's and both cards fly to the VS. */
-export const SHOWDOWN_MS = 3000;
+ *  opponent's and both cards fly to the VS. At least 5 s (owner 2026-12-21: 3 s was too short to take in). */
+export const SHOWDOWN_MS = 5000;
 /** After the VS screen, the showdown shows both decks so each player knows what the other can play: its length is the
  *  reveal's schedule (zoneMatch.reveal — every card's reaction in turn, then time to read). */
 /** Both sides' five categories shown, then a short countdown to the coin toss. */

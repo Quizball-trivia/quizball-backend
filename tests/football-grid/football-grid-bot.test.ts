@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FOOTBALL_GRID_EASY_BOT_CAPS,
+  RATED_GRID_BOT,
   footballGridBotShouldAcceptDraw,
   chooseFootballGridBotCell,
   footballGridBotActionIsOnTime,
@@ -33,6 +34,17 @@ describe('Football Grid bot tier model', () => {
     expect(() => footballGridBotTierPolicyForVersion(3, 1, 'Captain')).toThrow(
       'Unsupported Football Grid bot policy 3/1',
     );
+  });
+
+  it('rated games use a ladder of their own, wider than v2, same at the middle of the field', () => {
+    const rated = (tier: string) => footballGridBotTierPolicyForVersion(RATED_GRID_BOT.modelVersion, RATED_GRID_BOT.configVersion, tier);
+    expect(rated('Bench').accuracy).toBe(footballGridBotTierPolicyV2('Bench').accuracy);
+    expect(rated('Academy').accuracy).toBeLessThan(footballGridBotTierPolicyV2('Academy').accuracy);
+    expect(rated('GOAT').accuracy).toBeGreaterThan(footballGridBotTierPolicyV2('GOAT').accuracy);
+    const ladder = ['Academy', 'Youth Prospect', 'Reserve', 'Bench', 'Rotation', 'Starting11', 'Key Player', 'Captain', 'World-Class', 'Legend'].map((tier) => rated(tier).accuracy);
+    expect(ladder).toEqual([...ladder].sort((a, b) => a - b));
+    expect(footballGridBotEffectiveAccuracy({ modelVersion: 2, configVersion: 2, tier: 'Bench', strengthAdjustment: 0, chosenCellUnusedAnswerCount: 20 }).effectiveAccuracy).toBe(0.54);
+    expect(footballGridBotRecognizableCandidates(2, 2, ['a', 'b', 'c', 'd', 'e', 'f'])).toHaveLength(5);
   });
 
   it('uses chosen-cell scarcity and never lets the governor strengthen a v2 tier', () => {

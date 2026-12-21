@@ -1,23 +1,18 @@
 /**
- * The per-game rating formula, pure and versioned: every receipt stores the version it was computed with, so a later
- * change never rewrites history. Hidden MMR is Elo for 1v1 (a draw is half); visible RP moves by the result against
- * the expected score and is pulled slowly towards the RP its MMR is worth, so it is flat at 50 % wins.
+ * The per-game rating: Elo, pure and versioned. One number per player and game, shown as it is (`rp` and `mmr` hold the
+ * same Elo). What a match is worth is worked out when its table forms, one value per finishing place, shown to the
+ * player and applied as shown: `stakesFor` is the only place a rating change is decided.
  */
-export const FORMULA_VERSION = 1;
+export const FORMULA_VERSION = 2;
 export const START_MMR = 1000;
+export const ELO_FLOOR = 100;
 export const PLACEMENT_GAMES = 3;
-const K_PLACEMENT = 32;
-const K_PLACED = 16;
-const RP_AT_START_MMR = 600;
-const RP_PER_MMR = 2;
-const RESULT_SCALE = 40;
-const RESULT_MIN = 5;
-const RESULT_MAX = 35;
-const DRAW_BONUS = 2;
-/** The pull never outweighs a result: it takes at most this much off a win (or adds it to a loss). */
-const PULL_MAX = 4;
-const PULL = 0.05;
-/** The same two people meeting again and again: from this meeting in 24 h on, their RP moves by half. */
+const K_PLACEMENT = 64;
+const K_PLACED = 40;
+/** From this Elo on results move a player less (the top settles). */
+const K_TOP_FROM = 1900;
+const K_TOP = 24;
+/** The same two people meeting again and again: from this meeting in 24 h on, a match is worth half. */
 export const REPEAT_FROM_MEETING = 3;
 export const REPEAT_FACTOR = 0.5;
 
@@ -33,62 +28,75 @@ export interface RatingStep {
   placementGameNo: number | null;
 }
 
-export const expectedScore = (mmr: number, opponentMmr: number): number => 1 / (1 + 10 ** ((opponentMmr - mmr) / 400));
+/**
+ * The Elo gap that makes a win ten times likelier than a loss. Auction has more luck (the cards that come up, the
+ * tournament): the best possible manager wins far less often than in a 1v1, so there the same gap says less.
+ */
+const ELO_SCALE = 400;
+const GAME_ELO_SCALE: Readonly<Record<string, number>> = { auction: 1000 };
+export const eloScaleOf = (gameKey: string): number => GAME_ELO_SCALE[gameKey] ?? ELO_SCALE;
 
-/** What an MMR is worth in RP: where placement lands a player and where the slow pull leads. */
-export const rpFromMmr = (mmr: number): number => Math.max(0, Math.round(RP_AT_START_MMR + (mmr - START_MMR) * RP_PER_MMR));
+export const expectedScore = (mmr: number, opponentMmr: number, scale = ELO_SCALE): number => 1 / (1 + 10 ** ((opponentMmr - mmr) / scale));
 
-const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
-const SCORE: Record<RatedResult, number> = { win: 1, draw: 0.5, loss: 0 };
+const kOf = (seat: { mmr: number; placementPlayed: number; bot?: boolean }): number => {
+  // A computer seat moves like a placed player: its rating starts where it belongs.
+  if (!seat.bot && seat.placementPlayed < PLACEMENT_GAMES) return K_PLACEMENT;
+  return seat.mmr >= K_TOP_FROM ? K_TOP : K_PLACED;
+};
 
-function resultTerm(result: RatedResult, expected: number): number {
-  if (result === 'win') return clamp(Math.round(RESULT_SCALE * (1 - expected)), RESULT_MIN, RESULT_MAX);
-  if (result === 'loss') return -clamp(Math.round(RESULT_SCALE * expected), RESULT_MIN, RESULT_MAX);
-  // A draw is never a loss on its own: at least +1, more against a stronger opponent.
-  return clamp(Math.round(RESULT_SCALE * (0.5 - expected)) + DRAW_BONUS, 1, RESULT_MAX);
+/**
+ * What each finishing place is worth to one seat: `[win, loss]` at a table of two, `[1st, 2nd, 3rd, 4th]` at four. Every
+ * rival is a pair of its own and the pairs share one K, so a table of four moves as much as a 1v1.
+ *
+ * Placed, all equal: ±20 at two seats, +20 / +7 / −7 / −20 at four. 1000 against 1400: +36 / −4; the 1400 side +4 / −36.
+ */
+export function stakesFor(seat: { mmr: number; placementPlayed: number; bot?: boolean }, rivalMmrs: readonly number[], repeatFactor = 1, scale = ELO_SCALE): number[] {
+  const rivals = rivalMmrs.length;
+  const expected = rivalMmrs.reduce((sum, mmr) => sum + expectedScore(seat.mmr, mmr, scale), 0);
+  const k = (kOf(seat) * repeatFactor) / rivals;
+  return Array.from({ length: rivals + 1 }, (_, i) => {
+    const step = Math.round(k * (rivals - i - expected));
+    // Winning the table always gains and coming last always costs, however uneven it was.
+    if (i === 0) return Math.max(1, step);
+    if (i === rivals) return Math.min(-1, step);
+    return step + 0;
+  });
 }
 
 /**
- * One rated result for one side. `opponentMmr` is the opponent's MMR before the match (both sides are stepped from the
- * pre-match values). `repeatFactor` (the same two people meeting again and again) scales everything the match is worth:
- * the hidden MMR step, the RP change (and with it the peak), and, in the settlement, the coins. A consumer of receipts
- * (achievements for wins) must read `repeat_factor` the same way: a result below 1 is not a full win.
- *
- * Worked cases (placed players, equal MMR, RP at what the MMR is worth): win +20, loss −20, draw +2. 1000 v 1200: the
- * weaker side wins +30 / loses −10 / draws +10; the stronger wins +10 / loses −30 / draws +1. A win is always at least
- * +1 and a loss at most −1 whatever the pull; a draw far above the RP its MMR is worth can come to 0 or −1 (the pull),
- * so two equal players drawing forever settle about 40 RP above their MMR's worth instead of climbing.
+ * The stakes as the seat will feel them: nobody falls through the floor. Kept apart from the pinned ones, which stay
+ * whole, so a shared place or a draw is worked out first and only then meets the floor (applyStake clamps it there).
  */
-export function stepRating(state: RatingState, opponentMmr: number, result: RatedResult, repeatFactor = 1): RatingStep {
-  const expected = expectedScore(state.mmr, opponentMmr);
-  const inPlacement = state.placementPlayed < PLACEMENT_GAMES;
-  // The repeat factor reaches the hidden MMR too: two people feeding each other results move nothing in full.
-  const k = (inPlacement ? K_PLACEMENT : K_PLACED) * repeatFactor;
-  const mmr = state.mmr + k * (SCORE[result] - expected);
-  const placementPlayed = inPlacement ? state.placementPlayed + 1 : state.placementPlayed;
-  if (inPlacement) {
-    // Placement: RP is simply what the MMR is worth (shown once the last placement game is in).
-    const rp = rpFromMmr(mmr);
-    return { mmr, rp, deltaRp: rp - state.rp, placementPlayed, placementGameNo: placementPlayed };
-  }
-  const pull = clamp(Math.trunc(PULL * (rpFromMmr(mmr) - state.rp)), -PULL_MAX, PULL_MAX);
-  const raw = (resultTerm(result, expected) + pull) * repeatFactor;
-  let moved = raw > 0 ? Math.ceil(raw) : Math.floor(raw);
-  if (result === 'win') moved = Math.max(1, moved);
-  if (result === 'loss') moved = Math.min(-1, moved);
-  const rp = Math.max(0, state.rp + moved);
-  return { mmr, rp, deltaRp: rp - state.rp, placementPlayed, placementGameNo: null };
+export function shownStakes(stakes: readonly number[], mmr: number): number[] {
+  const room = Math.max(0, Math.round(mmr) - ELO_FLOOR);
+  return stakes.map((v) => Math.max(v, -room) + 0);
 }
 
-/** Every formula a stored admission may name: a result is always computed with the version its table was admitted under. */
-const FORMULAS: Readonly<Record<number, typeof stepRating>> = { [FORMULA_VERSION]: stepRating };
-export const formulaFor = (version: number): typeof stepRating | null => FORMULAS[version] ?? null;
+/** The value of finishing `place` (1 = first) level with `tied` seats in all: level seats share their places' values. */
+export function stakeOf(stakes: readonly number[], place: number, tied = 1): number {
+  const shared = stakes.slice(place - 1, place - 1 + tied);
+  return shared.length === 0 ? 0 : Math.round(shared.reduce((sum, v) => sum + v, 0) / shared.length) + 0;
+}
 
-/** Tier names are the ranked ladder's; the thresholds are per game and versioned (v1 is provisional). */
+/** What a draw is worth at a table of two (with `mmr`: as the seat will feel it). */
+export const drawStake = (stakes: readonly number[], mmr = Infinity): number => shownStakes([stakeOf(stakes, 1, 2)], mmr)[0];
+
+export function applyStake(state: RatingState, delta: number): RatingStep {
+  const before = Math.round(state.rp);
+  const elo = Math.max(ELO_FLOOR, before + delta);
+  const inPlacement = state.placementPlayed < PLACEMENT_GAMES;
+  const placementPlayed = inPlacement ? state.placementPlayed + 1 : state.placementPlayed;
+  return { mmr: elo, rp: elo, deltaRp: elo - before, placementPlayed, placementGameNo: inPlacement ? placementPlayed : null };
+}
+
+/** Admissions this build can settle. (One from before Elo carries no stakes: they are worked out when it settles.) */
+export const canSettle = (version: number): boolean => version === 1 || version === FORMULA_VERSION;
+
+/** Tier names are the ranked ladder's; the thresholds are per game and versioned (provisional until real results). */
 export const TIER_NAMES = ['Academy', 'Youth Prospect', 'Reserve', 'Bench', 'Rotation', 'Starting11', 'Key Player', 'Captain', 'World-Class', 'Legend', 'GOAT'] as const;
 export type TierName = (typeof TIER_NAMES)[number];
-export const TIER_BANDS_VERSION = 1;
-const DEFAULT_THRESHOLDS = [0, 200, 400, 600, 800, 1000, 1200, 1450, 1700, 2000, 2400] as const;
+export const TIER_BANDS_VERSION = 2;
+const DEFAULT_THRESHOLDS = [0, 800, 900, 1000, 1100, 1200, 1300, 1425, 1550, 1700, 1900] as const;
 
 export interface TierBand { tier: TierName; minRp: number }
 /** The bands of one game (every game uses the default until its own are set from real results). */

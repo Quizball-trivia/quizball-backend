@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  botCharacter, botEstimatedRating, botFavourite, botFormation, botLimit, botOpeningTactic, botTalkTactic, botUnit, botView,
+  auctionSkillAtElo, botCharacter, botEstimatedRating, botFavourite, botFormation, botLimit, botOpeningTactic, botTalkTactic, botUnit, botView,
   decideAuction2Bot,
 } from '../../src/modules/auction/v2/auction2.bot.js';
 import { AUCTION2_BID_STEP, AUCTION2_MIN_PLAYER_COST, AUCTION2_STARTING_BUDGET } from '../../src/modules/auction/v2/auction2.constants.js';
@@ -285,5 +285,24 @@ describe('auction 2.0 bot characters', () => {
     const shaken = strangers.map((seat) => botTalkTactic('talk-seed', { ...seat, ...managed }, true, opponent));
     expect(shaken.filter((tactic) => tactic === 'manager').length).toBeGreaterThan(strangers.length * 0.6);
     expect(shaken).toContain('aggressive');
+  });
+
+  it('a stronger bot knows the players better', () => {
+    const at = (skill: number, rating: number) => {
+      const state = openLot(rating, `skill-${rating}`);
+      const seat = { ...state.seats.find((entry) => entry.isBot)!, botProfile: { baseSkill: skill, consistency: 0.5, personalitySeed: 1 } };
+      return { error: Math.abs(botEstimatedRating(state.matchId, seat, state.currentLot!) - rating) };
+    };
+    expect(at(0.95, 84).error).toBeLessThan(at(0.5, 84).error);
+    expect(at(0.5, 84).error).toBeLessThan(at(0.1, 84).error);
+  });
+
+  it('turns an Elo into bidding skill, rising all the way and level past the ends', () => {
+    expect(auctionSkillAtElo(1000)).toBe(0.5);
+    expect(auctionSkillAtElo(100)).toBe(auctionSkillAtElo(500));
+    expect(auctionSkillAtElo(2400)).toBe(auctionSkillAtElo(1900));
+    const skills = Array.from({ length: 15 }, (_, i) => auctionSkillAtElo(500 + i * 100));
+    expect(skills).toEqual([...skills].sort((a, b) => a - b));
+    expect(new Set(skills).size).toBe(15);
   });
 });

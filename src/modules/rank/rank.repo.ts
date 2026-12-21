@@ -62,6 +62,24 @@ export const rankRepo = {
     return row ?? null;
   },
 
+  /** A player's hidden Elo before their first match of the season, for last season's best; null: the ordinary start. */
+  async headStart(q: Q | undefined, userId: string, gameKey: string, seasonId: number): Promise<number | null> {
+    const [row] = await db(q)<Array<{ elo: number }>>`
+      SELECT h.elo FROM rank_head_starts h JOIN seasons s ON s.id = ${seasonId} AND s.number = h.season_number
+      WHERE h.user_id = ${userId} AND h.game_key = ${gameKey}`;
+    return row?.elo ?? null;
+  },
+
+  /** These people's standing in a game: their Elo once placed (a computer player always is), null while it is hidden. */
+  async shownElo(gameKey: string, seasonId: number, userIds: readonly string[]): Promise<Map<string, number | null>> {
+    const rows = await sql<Array<{ subject_id: string; subject_kind: SubjectKind; rp: number; placement_played: number }>>`
+      SELECT subject_id, subject_kind, rp, placement_played FROM game_ratings
+      WHERE subject_id = ANY(${[...userIds]}::uuid[]) AND game_key = ${gameKey} AND season_id = ${seasonId}`;
+    const out = new Map<string, number | null>(userIds.map((id) => [id, null]));
+    for (const r of rows) if (r.placement_played >= PLACEMENT_GAMES) out.set(r.subject_id, r.rp);
+    return out;
+  },
+
   /**
    * Everyone these seats are, as far as ranks go: the seats, the accounts that claimed them (when a seat is a guest),
    * and the guests they claimed (when a seat is an account). One person's results are ordered across all of these.
@@ -182,6 +200,17 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
       VALUES (${data.source}, ${data.matchId}, ${data.gameKey}, ${data.seasonId}, ${data.ruleset}, ${data.formulaVersion}, ${db(tx).json(data.seats as never)}, ${data.seats.map((seat) => seat.userId)}::uuid[], ${data.signals ? db(tx).json(data.signals as never) : null})`;
   },
 
+  /**
+   * A roster player's first rated match in a game this season: it starts the season like a person, at its own
+   * strength, with no games behind it and its Elo hidden until its placement games are played.
+   */
+  async openBotRating(tx: TransactionSql, userId: string, gameKey: string, seasonId: number, elo: number): Promise<void> {
+    await db(tx)`
+      INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played)
+      VALUES ('bot', ${userId}, ${gameKey}, ${seasonId}, ${elo}, ${elo}, ${elo}, 0)
+      ON CONFLICT (subject_id, game_key, season_id) DO NOTHING`;
+  },
+
   async admission(q: Q | undefined, source: RatedSource, matchId: string): Promise<RatedAdmissionRow | null> {
     const [row] = await db(q)<RatedAdmissionRow[]>`
       SELECT source, match_id, game_key, season_id, ruleset, formula_version, seats, created_at FROM rated_admissions WHERE source = ${source} AND match_id = ${matchId}`;
@@ -248,42 +277,99 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
       ORDER BY m.ended_at LIMIT ${limit}`;
   },
 
+  /** A Tic Tac Toe match's rated contest: its series (one result for a best-of-N), or itself. */
+  async gridContest(matchId: string): Promise<string> {
+    const [row] = await sql<Array<{ series_id: string | null }>>`SELECT series_id FROM football_grid_matches WHERE match_id = ${matchId}`;
+    return row?.series_id ?? matchId;
+  },
+
+  /** A rated table's seats as they were fixed when it formed (a Tic Tac Toe series is admitted only once it ends). */
+  async pinnedTable(source: RatedSource, matchId: string): Promise<{ game_key: string; seats: AdmittedSeat[] } | null> {
+    if (source !== 'grid') return this.admission(undefined, source, matchId);
+    const [row] = await sql<Array<{ seats: AdmittedSeat[] | null }>>`
+      SELECT s.rank_seats AS seats FROM football_grid_matches m JOIN football_grid_series s ON s.id = m.series_id WHERE m.match_id = ${matchId}`;
+    return row?.seats ? { game_key: 'football_grid', seats: row.seats } : null;
+  },
+
+  /** Rated Auction tables of the last hours without an outcome: still being played, or their end was not written. */
+  async openAuctions(): Promise<string[]> {
+    const rows = await sql<Array<{ match_id: string }>>`
+      SELECT a.match_id FROM rated_admissions a
+      WHERE a.source = 'auction' AND a.created_at BETWEEN now() - interval '3 hours' AND now() - interval '2 minutes'
+        AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
+      ORDER BY a.created_at LIMIT 500`;
+    return rows.map((r) => r.match_id);
+  },
+
+  /**
+   * Auction tables whose live state was lost (it only lives in Redis) never reach an end: after the longest one could
+   * still be running they count as no contest, so nothing waits for them.
+   */
+  async closeLostAuctions(): Promise<void> {
+    await sql`
+      INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at)
+      SELECT a.source, a.match_id, a.game_key, a.seat_user_ids, '{"kind":"no_contest","cause":"cancelled"}'::jsonb, clock_timestamp()
+      FROM rated_admissions a
+      WHERE a.source = 'auction' AND a.created_at < now() - interval '3 hours'
+        AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
+      ON CONFLICT (source, match_id) DO NOTHING`;
+  },
+
   /** Both sides' rows, created when missing, locked in id order (every settlement takes them in the same order). */
   async lockRatings(tx: TransactionSql, gameKey: string, seasonId: number, subjects: Array<{ userId: string; kind: SubjectKind; startMmr: number }>): Promise<Map<string, GameRatingRow>> {
     for (const s of [...subjects].sort((a, b) => a.userId.localeCompare(b.userId))) {
       await db(tx)`
-        INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr)
-        VALUES (${s.kind}, ${s.userId}, ${gameKey}, ${seasonId}, ${s.startMmr})
+        INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp)
+        VALUES (${s.kind}, ${s.userId}, ${gameKey}, ${seasonId}, ${Math.round(s.startMmr)}, ${Math.round(s.startMmr)})
         ON CONFLICT (subject_id, game_key, season_id) DO NOTHING`;
     }
     const rows = await db(tx)<GameRatingRow[]>`
       SELECT ${sql.unsafe(RATING_COLUMNS)} FROM game_ratings
       WHERE subject_id = ANY(${subjects.map((s) => s.userId)}::uuid[]) AND game_key = ${gameKey} AND season_id = ${seasonId}
       ORDER BY subject_id FOR UPDATE`;
-    return new Map(rows.map((r) => [r.subject_id, { ...r, mmr: Number(r.mmr) }]));
+    // (`rp` is the same Elo: a row last written before ratings were Elo is brought to it here.)
+    return new Map(rows.map((r) => [r.subject_id, { ...r, mmr: Math.round(Number(r.mmr)), rp: Math.round(Number(r.mmr)) }]));
   },
 
   /**
-   * How often these two met in the 24 h before `at` (rated results only). Each side is everyone that person is (a guest
-   * and the account that claimed it), so signing up does not reset the count.
+   * How often any two of these people met in the 24 h before `at` (rated results, settled or not, at tables of any size). Everyone
+   * is everybody they are (a guest and the account that claimed it), so signing up does not reset the count.
    */
-  async meetings(tx: TransactionSql | undefined, userId: string, opponentId: string, at: Date): Promise<number> {
-    const [mine, theirs] = [await this.identities(tx, [userId]), await this.identities(tx, [opponentId])];
-    const [row] = await db(tx)<Array<{ n: number }>>`
-      SELECT count(DISTINCT (source, match_id))::int AS n FROM rating_changes
-      WHERE (rated_user_id = ANY(${mine}::uuid[]) OR seat_user_id = ANY(${mine}::uuid[])) AND opponent_user_id = ANY(${theirs}::uuid[])
-        AND event_at > ${at}::timestamptz - interval '24 hours' AND event_at <= ${at}::timestamptz`;
-    return row?.n ?? 0;
+  async meetings(tx: TransactionSql | undefined, userIds: readonly string[], at: Date): Promise<(a: string, b: string) => number> {
+    if (userIds.length < 2) return () => 0;
+    const rows = await db(tx)<Array<{ a: string; b: string; n: number }>>`
+      WITH who AS (
+        SELECT u.id, COALESCE(c.member_user_id, u.id) AS person FROM unnest(${[...userIds]}::uuid[]) AS u(id) LEFT JOIN rank_claims c ON c.guest_user_id = u.id
+      ), ids AS (
+        SELECT person, id FROM who UNION SELECT person, person FROM who
+        UNION SELECT w.person, c.guest_user_id FROM who w JOIN rank_claims c ON c.member_user_id = w.person
+      ), receipts AS MATERIALIZED (
+        SELECT r.source, r.match_id, r.rated_user_id, r.opponent_user_id FROM rating_changes r
+        WHERE r.rated_user_id = ANY(ARRAY(SELECT id FROM ids)) AND r.event_at > ${at}::timestamptz - interval '24 hours' AND r.event_at <= ${at}::timestamptz
+      ), played AS (
+        -- (A table of two names the rival, who may have no receipt; a bigger one has a receipt per seat.)
+        SELECT r.source, r.match_id, i.person FROM receipts r JOIN ids i ON i.id = r.rated_user_id
+        UNION SELECT r.source, r.match_id, i.person FROM receipts r JOIN ids i ON i.id = r.opponent_user_id
+        -- A result written but not settled yet is a meeting too.
+        UNION SELECT o.source, o.match_id, i.person FROM rated_outcomes o CROSS JOIN LATERAL unnest(o.seat_user_ids) AS s(id) JOIN ids i ON i.id = s.id
+        WHERE o.seat_user_ids && ARRAY(SELECT id FROM ids) AND o.settled_at IS NULL AND o.outcome->>'kind' <> 'no_contest'
+          AND o.finished_at > ${at}::timestamptz - interval '24 hours' AND o.finished_at <= ${at}::timestamptz
+      )
+      SELECT a.id AS a, b.id AS b, count(*)::int AS n
+      FROM played p JOIN played q USING (source, match_id) JOIN who a ON a.person = p.person JOIN who b ON b.person = q.person
+      WHERE a.person <> b.person GROUP BY a.id, b.id`;
+    const count = new Map(rows.map((r) => [`${r.a}|${r.b}`, r.n]));
+    return (a, b) => count.get(`${a}|${b}`) ?? 0;
   },
 
   /** False when the receipt was there already (the settlement then changes nothing). */
   async insertChange(tx: TransactionSql, c: RatingChangeRow): Promise<boolean> {
     const inserted = await db(tx)`
       INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit, old_mmr, new_mmr,
-        old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_user_id, opponent_mmr, opponent_skill, coins, coin_rule, held_coins, pending_coins, formula_version, event_at)
+        old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_user_id, opponent_mmr, opponent_skill, coins, coin_rule, held_coins, pending_coins, formula_version, event_at, place)
       VALUES (${c.source}, ${c.match_id}, ${c.seat_user_id}, ${c.rated_user_id}, ${c.subject_kind}, ${c.game_key}, ${c.season_id}, ${c.result}, ${c.forfeit},
         ${c.old_mmr}, ${c.new_mmr}, ${c.old_rp}, ${c.new_rp}, ${c.delta_rp}, ${c.placement_game_no}, ${c.repeat_factor}, ${c.opponent_kind},
-        ${c.opponent_user_id}, ${c.opponent_mmr}, ${c.opponent_skill}, ${c.coins}, ${c.coin_rule ?? null}, ${c.held_coins}, ${c.pending_coins ?? 0}, ${c.formula_version}, ${c.event_at})
+        ${c.opponent_user_id}, ${c.opponent_mmr}, ${c.opponent_skill}, ${c.coins}, ${c.coin_rule ?? null}, ${c.held_coins}, ${c.pending_coins ?? 0}, ${c.formula_version}, ${c.event_at}, ${c.place ?? null})
       ON CONFLICT (source, match_id, seat_user_id) DO NOTHING`;
     return inserted.count > 0;
   },

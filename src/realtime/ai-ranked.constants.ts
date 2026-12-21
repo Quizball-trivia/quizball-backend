@@ -27,30 +27,23 @@ import { getRandom } from '../core/rng.js';
 
 export const RANKED_AI_CORRECTNESS = 0.45;
 
+/** Only for a table no roster player is free for: handles as players of our countries write them. */
 const AI_NICKNAMES = [
-  // surname-style
-  'lukaberidze', 'giorgimenbde', 'sandroavaliani', 'giorgizandukeli',
-  'temogujejiani', 'datokhmaladze', 'nilogiorgadze', 'beaborjgali',
-  'lazareishvili', 'tornibakuradze', 'gaborchiladze', 'leaborjgali',
-  // stretched / repeated letters
-  'sabaaa', 'romeoooo12', 'cotneee', 'benzooo', 'tamazaa', 'kobaaaa',
-  'gagoshaa13', 'nikushaa', 'zukaaaa', 'datunaaaa', 'gioooo', 'beckaaaa',
-  'lukaaaa7', 'shotaaaa', 'rezooo99', 'nugziii', 'giooo777', 'bekaaa11',
-  // classic nicknames
-  'elosha89', 'talakha', 'murtalo', 'somekhii', 'chatlakhi0000',
-  'zveri007', 'nadiri99', 'khvedela', 'rostika', 'asata1111',
-  'bitchiko', 'papunaa', 'makvala22', 'kachua', 'tsikaaa', 'batooo',
-  'gujoo', 'dzmaaaa', 'bosikoo', 'jigaroo', 'zaqoo', 'patioo',
-  // number combos
-  'gio_2003', 'saba_04', 'luka2005', 'dato_99', 'beka777', 'tornike_01',
-  'nika2004', 'gela_ge', 'levo_tb', 'sandro_11', 'giorgi_33', 'temoo_07',
-  // stylized
-  'xinkali_king', 'tbiliseli', 'kartuli_bichi', 'mziuri_park',
-  'dinamo_fan', 'vefxistyao', 'rustaveli99', 'qartlosii',
-  'kolxida', 'borjgalo', 'didostati', 'suliko_ge',
-  // short punchy
-  'zuraa', 'mamuka', 'otari', 'nodari', 'archili', 'tamazi',
-  'vakhooo', 'zuraaa', 'jamboo', 'gotcha', 'mimino', 'kakhaberi',
+  // Spain, Latin America
+  'javi_92', 'alvaroo7', 'sergiogr', 'pablo.mtz', 'nachooo', 'dani_rm', 'ruben1998', 'carlitoss', 'mateo_10', 'santi.ar', 'leandrooo', 'fede_22',
+  'nico.perez', 'elmatias', 'cristobal_cl', 'juampi', 'andresmx', 'chuy_mty',
+  // Brazil, Portugal
+  'gabrielzinho', 'joaopedro_', 'vitor.sp', 'thiagoo', 'caio_rj', 'rafinha88', 'matheus.s', 'diogo_pt', 'tiago91', 'duarteee',
+  // Italy, France, Germany
+  'marco_to', 'lorenzo.b', 'matteoo', 'fede_napoli', 'ale1999', 'antho.69', 'hugoo_', 'theo_lyon', 'maxime13', 'nicolas.r', 'jonas_bln', 'lukas.m', 'timo95', 'felixx',
+  // Britain
+  'ollie_w', 'jack.h', 'callum99', 'harryy', 'tomb_7', 'lewis_lfc',
+  // Turkey
+  'emre1905', 'burakk', 'mert_34', 'kerem.y', 'yusuff', 'can_izmir', 'oguzhan61', 'furkan_01',
+  // Georgia
+  'saba_04', 'luka2005', 'dato_99', 'tornike_01', 'nika2004', 'sandro_11', 'giorgi_33', 'temoo_07', 'bekaaa', 'zuraa', 'beaborjgali', 'leaborjgali',
+  // Elsewhere
+  'nikos_ath', 'giorgosss', 'kostas.k', 'artem_spb', 'dimaaa', 'sashaa7', 'omar_dz', 'youssef.m', 'karimm', 'rizky_10', 'bagasss', 'dika.jkt', 'milan_ns', 'marekk',
 ];
 
 // Keep this in sync with frontend-web-next/src/lib/avatars.ts.

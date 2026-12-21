@@ -284,6 +284,13 @@
                     "auction"
                   ]
                 },
+                "game": {
+                  "type": "string",
+                  "nullable": true,
+                  "enum": [
+                    "football_grid"
+                  ]
+                },
                 "status": {
                   "type": "string",
                   "enum": [
@@ -19039,6 +19046,13 @@
                               "placement",
                               "ranked",
                               "auction"
+                            ]
+                          },
+                          "game": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "football_grid"
                             ]
                           },
                           "status": {

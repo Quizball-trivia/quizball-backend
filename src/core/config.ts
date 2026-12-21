@@ -424,9 +424,14 @@ const configSchema = z.object({
   SEASON_PASS_PRICE_CENTS: z.coerce.number().int().min(99).default(799),
   SEASON_PASS_REDUCED_PRICE_CENTS: z.coerce.number().int().min(99).default(449),
   /**
-   * Season 3 ranked 1v1 per game: the games whose ranked queue admits new matches, comma-separated rank keys (e.g.
-   * "tenable"). Empty = no ranked admission anywhere (today's product). Admitted matches finish and settle either way.
+   * Season 3 ranked Elo: on = every ranked game is rated (Kick Off, Tic Tac Toe, Auction and the room games), no list.
+   * Off = no ranked admission anywhere (the product before Season 3). Admitted matches finish and settle either way.
    */
+  SEASON3_RANKED_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Old per-game list (rank keys, comma-separated), still read so a deploy before SEASON3_RANKED_ENABLED changes nothing. */
   SEASON3_RANKED_GAMES: z
     .string()
     .default('')
@@ -962,3 +967,6 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
 }
 
 export const config = parseConfig(process.env);
+
+/** Some ranked game admits matches: the switch on, or a game left in the old list. */
+export const rankedLayerConfigured = (): boolean => config.SEASON3_RANKED_ENABLED || config.SEASON3_RANKED_GAMES.length > 0;

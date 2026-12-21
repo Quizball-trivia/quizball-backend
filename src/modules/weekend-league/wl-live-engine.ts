@@ -1267,11 +1267,10 @@ async function acceptSkyShot(
   const graced = deadline + WL_SKY_GRACE_MS;
   // As in the daily game: a spelling the list holds counts at once, anything else (a typo too) goes to the live check.
   const index = question.matcher.exact(typed);
-  if (index !== null) {
+  if (index !== null || !wlSkyGuessKey(typed)) {
     if (await wlSkyCheckRunning(input.tournamentId, input.attemptId, input.userId)) return { accepted: false, reason: 'locked', lock_ms: 500 };
-    return admit(listed(index), 'wrong', graced);
+    return admit(index !== null ? listed(index) : null, 'wrong', graced);
   }
-  if (!wlSkyGuessKey(typed)) return admit(null, 'wrong', graced);
   return wlSkyCheck({ tournamentId: input.tournamentId, attemptId: input.attemptId, userId: input.userId, typed, now: redisNow, deadline }, question, async (checked: WlSkyChecked) => {
     const until = deadline + WL_SKY_CLOSE_MS;
     if (checked === 'closed') return { accepted: false, reason: 'closed' };

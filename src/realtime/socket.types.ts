@@ -1641,7 +1641,7 @@ export interface ClientToServerEvents {
   'room:search_cancel': (data: { searchId: string | null }) => void;
   'room:search_sync': () => void;
   /** The asker's own result of a rated match: answered with rank:result. */
-  'rank:result_get': (data: { source: 'room'; matchId: string }) => void;
+  'rank:result_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
   'grid:search_start': (data?: FootballGridSearchStartPayload) => void;

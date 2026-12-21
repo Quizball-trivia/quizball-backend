@@ -13,7 +13,7 @@ The server checks both clues. A single contradiction suffices. A missing club, m
 
 ## Staging rollout
 
-Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. The production default is off. Staging defaults to verified. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
+Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. Staging and production default to verified; only a local run defaults to off. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
 
 Before enforce, replay past accepted checks and review every contradiction against verified answers. Exercise both axes, translated names, reconnects, clock behavior, multiple roles and current transfers. Leave uncertain rules off if valid answers would be lost. Use off to stop the local refusals. No production configuration change is part of this work.
 

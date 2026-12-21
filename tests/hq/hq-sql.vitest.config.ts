@@ -9,7 +9,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['tests/hq/hq.sql.integration.test.ts'],
+    include: ['tests/hq/hq.sql.integration.test.ts', 'tests/hq-money/hq-money.sql.integration.test.ts'],
     setupFiles: ['tests/setup.ts'],
     env: { HQ_SQL_TEST_DB_URL: process.env.HQ_SQL_TEST_DB_URL ?? 'postgresql://127.0.0.1:55436/postgres' },
   },

@@ -12,6 +12,7 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
+import { profileCards } from './room.profile-cards.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
 import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
 import { finishOnlineTable } from '../online/online-tables.js';
@@ -407,6 +408,16 @@ function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content:
 }
 
 
+/**
+ * The seat cards a snapshot carries. Kick Off reads its own (with its form). Any other game's queue match of two, at
+ * its ready gate, gets the profile part (flag and club) for the Season 3 showdown drawn there.
+ */
+function cardsOf(engine: AnyRoomEngine | null, row: Pick<RoomMatchRow, 'id' | 'lobby_id' | 'status'>, seats: ReadonlyArray<{ user_id: string; is_ai?: boolean }>, waitMs?: number): Promise<Map<string, RoomSeatCard>> | null {
+  if (engine?.seatCards) return engine.seatCards(row.id, seats, waitMs);
+  if (row.lobby_id !== null || row.status !== 'ready' || seats.length !== 2) return null;
+  return profileCards(row.id, seats, waitMs);
+}
+
 const publicDeadlineIso = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineState | null, content: unknown, engine: AnyRoomEngine | null, userId: string, localeOverride?: RoomLocale, cards: Map<string, RoomSeatCard> | null = null, flair: Map<string, Flair> | null = null, items: Map<string, StageItems> | null = null) {
@@ -419,7 +430,7 @@ function projectSnapshot(row: RoomMatchRow, seats: RoomSeatRow[], state: EngineS
     avatarCustomization: s.avatar_customization, isGuest: s.is_guest, ready: isReady(s), connected: s.connected,
     admitted: s.admitted, active: s.active,
     // A seat whose card is still being read goes without it (a later snapshot carries it).
-    ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId } : {}),
+    ...(cards?.has(s.user_id) ? { form: cards.get(s.user_id)!.form, clubId: cards.get(s.user_id)!.clubId, country: cards.get(s.user_id)!.country } : {}),
     // Season 3 frame + stamp, title and pin 1 (a seat whose flair isn't read yet goes without).
     // No pins at a queue match (as at its found moment): computer seats never have any, so they would set one apart.
     ...(flair?.has(s.user_id) ? { flair: row.lobby_id === null ? { ...flair.get(s.user_id)!, pins: [] } : flair.get(s.user_id) } : {}),
@@ -742,7 +753,7 @@ export const roomService = {
     const content = parsed !== null && engine ? await hydrated(engine, parsed, state) : null;
     const signedIn = seats.filter((s) => !s.is_guest).map((s) => s.user_id);
     const [cards, flair, items] = await Promise.all([
-      engine?.seatCards ? engine.seatCards(row.id, seats) : null,
+      cardsOf(engine, row, seats),
       flairForMatch(row.id, signedIn),
       // Quiz Match deals its own celebration and tifo into the view (zone-match.loadouts): one source per match, or a bot's
       // two sets could disagree.

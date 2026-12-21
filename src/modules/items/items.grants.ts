@@ -2,7 +2,6 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { recordItemUnlockInTx } from '../unlocks/unlocks.record.js';
-import { TIER_NAMES } from '../rank/rank.formula.js';
 import { itemMetaOf, type EarnPath } from './items.meta.js';
 
 /**
@@ -86,12 +85,12 @@ export async function grantEarnedItemInTx(q: Q, userId: string, productId: strin
 
 /** The season_tier grant: its grade is the peak tier (1 = Academy … 11 = GOAT), written by the season close only. */
 export const SEASON_TIER_BADGE = 'season_tier';
-/** A tier's key in season_tier earn paths ('Key Player' → 'key_player', 'GOAT' → 'goat'). */
-export const seasonTierKey = (grade: number): string | null => TIER_NAMES[grade - 1]?.toLowerCase().replace(/[^a-z0-9]+/g, '_') ?? null;
 
-/** Does this badge grant (key, scope, grade) earn the item? A season_tier grant earns exactly its tier's item. */
+/**
+ * Does this badge grant (key, scope, grade) earn the item? Frames are not tied to rank (owner 2026-12-20: ranks get
+ * their own emblems), so a season_tier path earns nothing.
+ */
 export async function badgeEarns(q: Q, earn: EarnPath, badgeKey: string, scopeKey: string, grade: number): Promise<boolean> {
-  if (earn.source === 'season_tier') return badgeKey === SEASON_TIER_BADGE && seasonTierKey(grade) === earn.tier;
   if (earn.source !== 'badge' || earn.badge !== badgeKey || grade < earn.grade) return false;
   return earn.season === undefined || scopeInSeason(q, scopeKey, earn.season);
 }

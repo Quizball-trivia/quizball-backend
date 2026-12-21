@@ -5,8 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
  * Opt-in, real PostgreSQL: a dedicated schema clone (it opens and closes seasons, so it must not be shared with suites
  * that need "the" open season), with 20261201100020 (season frames) and 20261205170000…170020 applied, e.g.
  *   SEASON_CLOSE_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_season_close_test
- * The season-close job: who is paid (placed human peaks only), what (stamp, season_tier grant + frame per game, coins
- * by the best peak), and that it is idempotent, resumable, read-only in a dry run and refused with its switches off.
+ * The season-close job: who is paid (placed human peaks only), what (stamp, season_tier grant per game, coins by the best
+ * peak; never a frame), and that it is idempotent, resumable, read-only in a dry run and refused with its switches off.
  * Invented data only.
  */
 const db = await vi.hoisted(async () => {
@@ -127,7 +127,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     await placed(season, 'darts501', 1025);
     const before = await footprint();
     const report = await runSeasonClose({ seasonNumber: season.number, apply: false });
-    expect(report).toMatchObject({ mode: 'dry_run', preview: true, placements: 2, accounts: 2, rewards: { recipients: 2, stamps: 2, tierGrants: 2, frames: { newlyOwned: 2, alreadyOwned: 0 }, coins: { total: 5_500 } } });
+    expect(report).toMatchObject({ mode: 'dry_run', preview: true, placements: 2, accounts: 2, rewards: { recipients: 2, stamps: 2, tierGrants: 2, coins: { total: 5_500 } } });
     expect(report.byTier.GOAT).toEqual({ placements: 1, best: 1 });
     expect(report.byTier.Bench).toEqual({ placements: 1, best: 1 });
     expect(report.rewards.coins.byBand).toEqual({ top: { accounts: 1, coins: 5_000 }, placed: { accounts: 1, coins: 500 } });
@@ -155,32 +155,31 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect((await grants(u)).map((g) => [g.scope_key, g.grade])).toEqual([[`S${season.number}:tenable`, 6]]);
   });
 
-  it('GOAT: grade 11 stamp, the GOAT frame (one unlock event), the top coins band', async () => {
+  it('GOAT: grade 11 stamp, no frame and nothing announced, the top coins band', async () => {
     const season = await newSeason();
     const u = await placed(season, 'tenable', 1950, 1750);
     const report = await close(season);
     expect(report.byTier.GOAT).toEqual({ placements: 1, best: 1 });
     const [g] = await grants(u);
     expect(g).toMatchObject({ scope_key: `S${season.number}:tenable`, grade: 11 });
-    expect(await frames(u)).toEqual([{ slug: 'avatar_frame_season_goat', quantity: 1 }]);
-    const [itemReceipt] = await db.sql<Array<{ source_ref: string }>>`
-      SELECT r.source_ref FROM item_grant_receipts r JOIN store_products p ON p.id = r.product_id WHERE r.user_id = ${u} AND p.slug = 'avatar_frame_season_goat'`;
-    expect(itemReceipt!.source_ref).toBe(`grant:${g!.id}`);
-    expect((await db.sql`SELECT kind FROM unlock_events WHERE user_id = ${u}`).map((r) => r.kind)).toEqual(['item']);
+    expect(await frames(u)).toEqual([]);
+    expect(await db.sql`SELECT 1 FROM item_grant_receipts WHERE user_id = ${u}`).toEqual([]);
+    expect(await db.sql`SELECT kind FROM unlock_events WHERE user_id = ${u}`).toEqual([]);
     expect((await coinsOf(u)).coins).toBe(5_000);
     const r = await receipts(season, u);
     expect(r.map((x) => x.reward_key)).toEqual(['coins', 'item:tenable', 'stamp', 'tier:tenable']);
+    expect(r.find((x) => x.kind === 'item')).toMatchObject({ ref: null, detail: { withheld: 'not_rank_tied' } });
     expect(r.find((x) => x.kind === 'stamp')!.detail).toMatchObject({ game: 'tenable', grade: 11, tier: 'GOAT', peakRp: 1950, finalRp: 1750 });
   });
 
-  it('pays by the season peak, not the final RP; several games: a stamp + frame each, coins once by the best', async () => {
+  it('pays by the season peak, not the final RP; several games: a tier grant each, coins once by the best', async () => {
     const season = await newSeason();
     const u = await newUser();
     await rate(u, 'tenable', season.id, { rp: 1050, peak: 1430 }); // final Bench, peak Captain (8)
     await rate(u, 'darts501', season.id, { rp: 1110, peak: 1115 }); // Rotation (5)
     await close(season);
     expect((await grants(u)).map((g) => [g.scope_key, g.grade])).toEqual([[`S${season.number}:darts501`, 5], [`S${season.number}:tenable`, 8]]);
-    expect((await frames(u)).map((f) => f.slug)).toEqual(['avatar_frame_season_captain', 'avatar_frame_season_rotation']);
+    expect(await frames(u)).toEqual([]);
     expect((await coinsOf(u)).coins).toBe(2_000);
     const stamp = (await receipts(season, u)).find((x) => x.reward_key === 'stamp')!;
     expect(stamp.detail).toMatchObject({ game: 'tenable', grade: 8, finalRp: 1050 });
@@ -248,10 +247,21 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
     const before = await footprint();
     const rerun = await close(season);
-    expect(rerun).toMatchObject({ completed: true, rewards: { recipients: 0, stamps: 0, tierGrants: 0, frames: { newlyOwned: 0, alreadyOwned: 0 }, coins: { total: 0 } } });
+    expect(rerun).toMatchObject({ completed: true, rewards: { recipients: 0, stamps: 0, tierGrants: 0, coins: { total: 0 } } });
     expect(await footprint()).toBe(before);
     const dry = await runSeasonClose({ seasonNumber: season.number, apply: false });
     expect(dry).toMatchObject({ preview: false, completed: true, rewards: { recipients: 0 } });
+  });
+
+  it('a member missing only the withheld frame receipt counts as one recipient in the dry run and in the apply', async () => {
+    const season = await newSeason();
+    const u = await placed(season, 'tenable', 1150);
+    await close(season);
+    await db.sql`DELETE FROM season_close_receipts WHERE season_id = ${season.id} AND user_id = ${u} AND kind = 'item'`;
+    const nothingPaid = { recipients: 1, stamps: 0, tierGrants: 0, coins: { total: 0 } };
+    expect(await runSeasonClose({ seasonNumber: season.number, apply: false })).toMatchObject({ remaining: 1, rewards: nothingPaid });
+    expect(await close(season)).toMatchObject({ completed: true, remaining: 0, rewards: nothingPaid });
+    expect(await close(season)).toMatchObject({ rewards: { recipients: 0 } });
   });
 
   it('a later rating change does not move a frozen snapshot; limit stops a run early', async () => {
@@ -279,19 +289,15 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect((await db.sql`SELECT amount_minor FROM store_coin_debts WHERE user_id = ${u} AND reason = 'repaid'`).map((r) => Number(r.amount_minor))).toEqual([-150_000]);
   });
 
-  it('a frame already owned keeps its earn receipt but adds nothing and announces nothing', async () => {
+  it('a tier frame already owned stays with its owner; nobody gets a new one', async () => {
     const season = await newSeason();
     const owner = await placed(season, 'tenable', 1430);
     const fresh = await placed(season, 'tenable', 1430);
     const [captain] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug = 'avatar_frame_season_captain'`;
     await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${owner}, ${captain!.id}, 1)`;
-    const report = await close(season);
-    expect(report.rewards.frames).toEqual({ newlyOwned: 1, alreadyOwned: 1 });
+    expect(await close(season)).toMatchObject({ completed: true, remaining: 0, rewards: { recipients: 2, tierGrants: 2 } });
     expect(await frames(owner)).toEqual([{ slug: 'avatar_frame_season_captain', quantity: 1 }]);
-    expect((await db.sql`SELECT source_ref FROM item_grant_receipts WHERE user_id = ${owner} AND product_id = ${captain!.id}`).length).toBe(1);
-    expect(await db.sql`SELECT kind FROM unlock_events WHERE user_id = ${owner}`).toEqual([]);
-    expect((await db.sql`SELECT kind FROM unlock_events WHERE user_id = ${fresh}`).map((r) => r.kind)).toEqual(['item']);
-    expect((await receipts(season, owner)).find((x) => x.kind === 'item')!.detail).toMatchObject({ slug: 'avatar_frame_season_captain', alreadyOwned: true });
+    expect(await frames(fresh)).toEqual([]);
   });
 
   it('badges in shadow: everything is granted, nothing is announced', async () => {
@@ -300,7 +306,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     const u = await placed(season, 'darts501', 1575);
     await close(season);
     expect((await grants(u)).map((g) => g.grade)).toEqual([9]);
-    expect((await frames(u)).map((f) => f.slug)).toEqual(['avatar_frame_season_world_class']);
+    expect(await frames(u)).toEqual([]);
     expect(await db.sql`SELECT 1 FROM unlock_events WHERE user_id = ${u}`).toEqual([]);
   });
 

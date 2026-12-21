@@ -1,3 +1,5 @@
+import { config } from '../../core/config.js';
+
 /**
  * The games a Play page card can stand for, by the web's card slug (web `features/play/playCatalog.ts` daily + coin
  * rows, `season3Cards.ts` ONLINE_MODE_SLUG, the Season 3 page cards). Favourites accept only these. A new Play page card
@@ -16,6 +18,10 @@ export const PLAY_GAME_SLUGS: ReadonlySet<string> = new Set([
   // Coin row
   'mini-final-third', 'mini-squad-spin',
 ]);
+
+/** Hidden games: a pin is refused and not handed back while the game's switch is off; one already stored stays. */
+export const hiddenPlayGames = (): string[] => (config.SEASON3_FOOTBALL_CHESS_ENABLED ? [] : ['football-chess']);
+export const isPlayGame = (slug: string): boolean => PLAY_GAME_SLUGS.has(slug) && !hiddenPlayGames().includes(slug);
 
 export const MAX_FAVOURITES = 30;
 

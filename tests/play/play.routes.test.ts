@@ -138,6 +138,7 @@ describe('Play routes', () => {
 
   it.each([
     ['an unknown game', { games: ['minuto', 'not-a-game'] }],
+    ['a hidden game (Football Chess, off by default)', { games: ['minuto', 'football-chess'] }],
     ['a duplicate', { games: ['minuto', 'minuto'] }],
     ['more than 30', { games: Array.from({ length: 31 }, () => 'minuto') }],
     ['a missing list', {}],

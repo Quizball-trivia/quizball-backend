@@ -1,4 +1,4 @@
-import { dressAuctionBots } from './auction-card-balls.js';
+import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -490,10 +490,8 @@ export async function startAuction2MatchForHumans(
 
   let saved: Auction2MatchState;
   try {
-    const [humans, dressedBots] = await Promise.all([
-      resolveHumanAvatars(input.humanPlayers),
-      dressAuctionBots(bots, Boolean(options.anonymousBots)),
-    ]);
+    const humans = await resolveHumanAvatars(input.humanPlayers);
+    const dressedBots = dressAuctionManagers(bots);
     const initial = createAuction2Match({
       matchId,
       humans,

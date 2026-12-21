@@ -30,3 +30,17 @@ describe('Auction card balls', () => {
     expect(bot).not.toHaveProperty('ballId');
   });
 });
+
+it('gives all three Auction 2 bots distinct premium kits without changing the human or bot ratings', async () => {
+  const { dressAuctionManagers } = await import('../../src/realtime/services/auction-manager-kits.js');
+  const bots = dressAuctionManagers(['A', 'B', 'C'].map(displayName => ({ displayName, avatarUrl: null, rp: 403 })));
+  const state = createAuction2Match({ humans: [{ userId: 'one', displayName: 'One', ballId: 'classic' }], bots });
+  const [human, ...others] = toPublicAuction2MatchState(state).seats;
+  expect(human.ballId).toBe('classic');
+  expect(new Set(others.map(seat => seat.ballId)).size).toBe(3);
+  expect(new Set(bots.map(bot => bot.avatarCustomization.jersey)).size).toBe(3);
+  others.forEach((seat, index) => {
+    expect(seat.avatarCustomization).toEqual(bots[index].avatarCustomization);
+    expect(seat.rp).toBe(403);
+  });
+});

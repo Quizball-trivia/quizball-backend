@@ -172,7 +172,7 @@ export interface RoomSeatBadgeFacts {
   perfectTen?: string[];
 }
 
-export interface RoomSeatCard { form: Array<'W' | 'D' | 'L'>; clubId: string | null }
+export interface RoomSeatCard { form: Array<'W' | 'D' | 'L'>; clubId: string | null; country?: string | null }
 
 export interface RoomRefusal { release: string; subject: string | null; resolvedPid: string | null }
 

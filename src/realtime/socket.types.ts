@@ -1640,8 +1640,9 @@ export interface ClientToServerEvents {
   'room:search_start': (data: { game: string; searchId: string; locale?: string }) => void;
   'room:search_cancel': (data: { searchId: string | null }) => void;
   'room:search_sync': () => void;
+  'rank:preview_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
   /** The asker's own result of a rated match: answered with rank:result. */
-  'rank:result_get': (data: { source: 'room'; matchId: string }) => void;
+  'rank:result_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
   'grid:search_start': (data?: FootballGridSearchStartPayload) => void;
@@ -1928,6 +1929,7 @@ export interface ServerToClientEvents {
   /** A full snapshot (envelope + per-viewer game view); a resync rebuilds the screen from it. */
   'room:state': (data: RoomStatePayload) => void;
   'room:search_state': (data: RoomSearchStatePayload) => void;
+  'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;
   'room:command_result': (data: { matchId: string; commandId: string; ok: boolean; code?: string }) => void;
@@ -1955,4 +1957,11 @@ export interface ServerToClientEvents {
   'warmup:over': (data: WarmupOverPayload) => void;
   'warmup:restarted': (data: WarmupRestartedPayload) => void;
   'warmup:scores': (data: WarmupScoresPayload) => void;
+}
+
+export interface RankPreviewPayload {
+  source: 'room' | 'grid';
+  matchId: string;
+  game: string;
+  deltas?: { win: number; loss: number; draw?: number };
 }

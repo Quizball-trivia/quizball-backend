@@ -17,6 +17,7 @@ export const FORM_LENGTH = 3;
 export interface SeatCard {
   form: FormResult[];
   clubId: string | null;
+  country?: string | null;
 }
 
 /** One finished match from a seat's side: its place and the other seat's (both first = a draw). */
@@ -46,13 +47,16 @@ const seeded = (key: string) => {
  * the match (its form) — the same on every screen and every replica, never stored. Each bot gets its own strength; a
  * queue match is never drawn (a level score goes to penalties), so neither is a bot's.
  */
+export function botClub(id: string): string {
+  return BOT_CLUBS[Math.floor(seeded(`zone-club:${id}`)(0) * BOT_CLUBS.length)];
+}
+
 export function botSeatCard(botUserId: string, matchId: string): SeatCard {
   const unit = seeded(`zone-form:${botUserId}:${matchId}`);
   const length = unit(0) < 0.8 ? 3 : unit(0) < 0.9 ? 2 : 1;
   const winRate = 0.3 + unit(1) * 0.35;
   const form = Array.from({ length }, (_, i): FormResult => (unit(2 + i) < winRate ? 'W' : 'L'));
-  const club = seeded(`zone-club:${botUserId}`);
-  return { form, clubId: BOT_CLUBS[Math.floor(club(0) * BOT_CLUBS.length)] };
+  return { form, clubId: botClub(botUserId) };
 }
 
 /**
@@ -62,8 +66,8 @@ export function botSeatCard(botUserId: string, matchId: string): SeatCard {
 export async function loadSeatCards(userIds: readonly string[], before: string | null): Promise<Map<string, SeatCard>> {
   const out = new Map<string, SeatCard>();
   if (userIds.length === 0) return out;
-  const rows = await sql<Array<{ user_id: string; favorite_club: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
-    SELECT u.user_id, p.favorite_club, p.is_guest, f.place, f.other_place
+  const rows = await sql<Array<{ user_id: string; favorite_club: string | null; country: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
+    SELECT u.user_id, p.favorite_club, p.country, p.is_guest, f.place, f.other_place
     FROM unnest(${[...userIds]}::uuid[]) AS u(user_id)
     LEFT JOIN users p ON p.id = u.user_id
     LEFT JOIN LATERAL (
@@ -87,7 +91,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
     if (!card) {
       // A club that doesn't resolve (free text from an old profile, or the alias table unreadable) shows no crest.
       const clubId = r.is_guest ? null : await leaderboardClubs.resolve(r.favorite_club).catch(() => null);
-      card = { form: [], clubId };
+      card = { form: [], clubId, ...(!r.is_guest && r.country ? { country: r.country.toUpperCase() } : {}) };
       out.set(r.user_id, card);
     }
     if (r.place !== null) card.form.push(formResultOf(r.place, r.other_place));

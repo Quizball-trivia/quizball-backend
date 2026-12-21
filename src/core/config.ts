@@ -421,6 +421,14 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * On: a lower-price checkout is charged only for a card issued in a lower-price country, else its hold is voided.
+   * Off (owner 2026-12-21): any card pays the price the page showed.
+   */
+  STORE_CARD_COUNTRY_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
    * PLACEHOLDER PRICE (owner 12-03: "will work on pricing later"). The Season 3 Season Pass in USD cents, standard and
    * reduced tier; the Season Set's numbers until the owner sets the real ones. The pass's quote reads these, not its
    * store_products row.

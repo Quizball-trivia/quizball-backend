@@ -67,6 +67,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     db.sql = postgres(url!, { max: 8, onnotice: () => undefined });
     config.SEASON3_ITEMS_ENABLED = true;
     config.REAL_MONEY_ENABLED = true;
+    config.STORE_CARD_COUNTRY_CHECK_ENABLED = true;
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
     cashBundlesActive = await db.sql<Array<{ slug: string; is_active: boolean }>>`SELECT slug, is_active FROM store_products WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
@@ -76,6 +77,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     oldCatalogue.enabled = true;
     config.SEASON3_ITEMS_ENABLED = true;
     config.REAL_MONEY_ENABLED = true;
+    config.STORE_CARD_COUNTRY_CHECK_ENABLED = true;
     stripe = fakeStripe();
     setRealMoneyStripeClientForTests(stripe.client as never);
   });
@@ -465,6 +467,40 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
   });
 
   describe('reduced tier: enforced by the card country', () => {
+    it('with the card check off, any card pays the reduced price and gets the purchase', async () => {
+      config.STORE_CARD_COUNTRY_CHECK_ENABLED = false;
+      const me = await user();
+      for (const [index, country] of ['US', null].entries()) {
+        const { sessionId } = await checkout(me, 's3_coins_18000', GE);
+        const session = stripe.authorized(sessionId, country);
+        expect(await settle(session)).toMatchObject({ cardCountry: country, status: 'succeeded', amountReceived: 599 });
+        await settle(session);
+        expect(await purchase(sessionId)).toMatchObject({ status: 'completed', tier_check: { outcome: 'captured', cardCountry: country } });
+        expect(await coins(me.id)).toBe(PACK_M * (index + 1));
+      }
+      expect(stripe.client.paymentIntents.cancel).not.toHaveBeenCalled();
+      const { sessionId } = await checkout(me, 's3_coins_8500', GE);
+      expect(await settle(stripe.authorized(sessionId, 'US', { amount_total: 1 }))).toBeNull();
+      expect(await purchase(sessionId)).toMatchObject({ status: 'failed', tier_check: { outcome: 'voided', reason: 'quote_mismatch' } });
+    });
+
+    it('a purchase refunded while the card check was on is never delivered by a later event once it is off', async () => {
+      const me = await user();
+      const { sessionId } = await checkout(me, 's3_coins_18000', GE);
+      const session = stripe.authorized(sessionId, 'US');
+      const intent = stripe.intents.get(session.payment_intent as string)!;
+      intent.status = 'succeeded';
+      intent.received = intent.amount;
+      expect(await settle(session)).toBeNull();
+      config.STORE_CARD_COUNTRY_CHECK_ENABLED = false;
+      expect(await settle(session)).toBeNull();
+      // Also when the refund was recorded while this event was already past its first read.
+      await expect(storeService.fulfillCheckout(session.id, session.payment_intent as string, { id: `evt_${randomUUID()}`, type: 'checkout.session.completed', session, captured: { paymentIntentId: session.payment_intent as string, cardCountry: 'US', status: 'succeeded', amountReceived: 599, currency: 'usd' } })).rejects.toBeDefined();
+      expect(await coins(me.id)).toBe(0);
+      expect(stripe.client.refunds.create).toHaveBeenCalledTimes(1);
+      expect(await purchase(sessionId)).toMatchObject({ status: 'failed', grant_result: null, tier_check: { outcome: 'refunded' } });
+    });
+
     it('a card from a reduced-tier country is captured and granted, once, even when the event is replayed', async () => {
       const me = await user();
       const { sessionId } = await checkout(me, 's3_coins_18000', GE);
@@ -1331,6 +1367,15 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const outcomes = await run();
       expect(outcomes.get(await idOf(ok.sessionId))).toBe('fulfilled');
       expect(outcomes.get(await idOf(no.sessionId))).toBe('voided');
+      expect(await coins(me.id)).toBe(PACK_S);
+    });
+
+    it('with the card check off, a reduced-tier hold is captured for any card', async () => {
+      config.STORE_CARD_COUNTRY_CHECK_ENABLED = false;
+      const me = await user();
+      const { sessionId } = await checkout(me, 's3_coins_8500', GE);
+      stripe.authorized(sessionId, 'DE');
+      expect((await run()).get(await idOf(sessionId))).toBe('fulfilled');
       expect(await coins(me.id)).toBe(PACK_S);
     });
 

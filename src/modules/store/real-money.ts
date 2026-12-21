@@ -30,7 +30,10 @@ export const SEASON3 = 3 as const;
 /** A bundle cosmetic the buyer already owns pays this share of its store price, rounded down to 25 (owner 2026-11-29). */
 export const OWNED_CONVERSION_PERCENT = 75;
 
-/** The coin pack whose rate turns a bundle's coin value into "≈ $" (research: $1 ≈ 1,800 coins, the $9.99 pack). */
+/**
+ * The coin pack whose rate turns a bundle's coin value into "≈ $": the $9.99 pack ($1 ≈ 2,200 coins). Its slug is an
+ * id and keeps its first amount; the pack holds 22,000 coins since 20261221210000.
+ */
 export const REFERENCE_PACK_SLUG = 's3_coins_18000';
 
 /** Stripe Checkout's page language for ours (Stripe has no Georgian: it picks from the browser). */

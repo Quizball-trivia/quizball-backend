@@ -956,6 +956,12 @@ export interface AuctionQueuedPlayerSummary {
   displayName: string;
   /** Saved layered avatar so every waiting-room client renders the same outfit. */
   avatarCustomization?: AvatarCustomization | null;
+  /** What the card over his head says while the table fills; the same facts the match state carries. */
+  country?: string | null;
+  favoriteClub?: string | null;
+  tier?: string | null;
+  rp?: number | null;
+  ballId?: string | null;
 }
 
 export interface AuctionMatchBotSummary {

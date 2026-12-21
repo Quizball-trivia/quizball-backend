@@ -252,4 +252,20 @@ describe.skipIf(!enabled)('local friends socket', () => {
     await sql`INSERT INTO friendships (user_low_id,user_high_id) VALUES (${a},${b})`;
     expect(await call(0, { op: 'history', friendId: b })).toEqual({ ok: true, messages: [] });
   });
+
+  it('records last seen on the final disconnect even while another disconnect holds the presence lock', async () => {
+    const user = randomUUID();
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    const { trackUserOffline } = await import('../../src/realtime/socket-server.js');
+    await redis.sAdd('presence:online_users', user);
+    expect((await acquireLock('presence:user:' + user, 2000)).acquired).toBe(true);
+    const io = { in: () => ({ fetchSockets: async () => [] }) } as unknown as Parameters<typeof trackUserOffline>[0];
+    try {
+      await trackUserOffline(io, user, true);
+      expect(await redis.sIsMember('presence:online_users', user)).toBe(false);
+      expect(Number(await redis.get('presence:seen:' + user))).toBeGreaterThan(Date.now() - 10_000);
+    } finally {
+      await redis.del(['presence:seen:' + user, 'presence:user:' + user]);
+    }
+  }, 10_000);
 });

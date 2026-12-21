@@ -249,26 +249,28 @@ async function trackUserOnline(userId: string): Promise<void> {
   }
 }
 
-async function trackUserOffline(io: QuizballServer, userId: string, member: boolean, attempt = 0): Promise<void> {
+export async function trackUserOffline(io: Pick<QuizballServer, 'in'>, userId: string, member: boolean): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
 
   const lockKey = `presence:user:${userId}`;
+  // Another tab's disconnect may hold the lock and have counted this socket as still connected, so wait for it
+  // to be released (it expires after PRESENCE_LOCK_TTL_MS at the latest) and check again.
+  const giveUpAt = Date.now() + PRESENCE_LOCK_TTL_MS + 1000;
   let lockResult;
-  try {
-    lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
-  } catch (error) {
-    logger.warn({ error, userId }, 'Failed to acquire presence lock');
-    return;
-  }
-
-  // Another tab's disconnect holds the lock and may have counted this socket as still connected: check again after.
-  if (!lockResult.acquired) {
-    if (attempt < 5) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      return trackUserOffline(io, userId, member, attempt + 1);
+  for (;;) {
+    try {
+      lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
+    } catch (error) {
+      logger.warn({ error, userId }, 'Failed to acquire presence lock');
+      return;
     }
-    return;
+    if (lockResult.acquired) break;
+    if (Date.now() >= giveUpAt) {
+      logger.warn({ userId }, 'Presence lock still held; offline update skipped');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
 
   try {

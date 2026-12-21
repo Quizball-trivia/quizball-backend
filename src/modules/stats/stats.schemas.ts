@@ -60,8 +60,12 @@ export const recentMatchOpponentSchema = z.object({
   placement: z.number().int().nullable(),
 });
 
+/** The game a recent match was played in, by the web's card slug (Kick Off, Tic Tac Toe, Auction). */
+export const recentMatchGameSchema = z.enum(['match', 'mini-football-grid', 'auction']);
+
 export const recentMatchResponseSchema = z.object({
   matchId: z.string().uuid(),
+  game: recentMatchGameSchema.default('match'),
   mode: z.enum(['friendly', 'ranked', 'auction']),
   competition: z.enum(['friendly', 'placement', 'ranked', 'auction']),
   status: z.enum(['completed', 'abandoned']),
@@ -76,6 +80,8 @@ export const recentMatchResponseSchema = z.object({
   winnerDecisionMethod: winnerDecisionMethodSchema.nullable(),
   cancelledNoContest: z.boolean().default(false),
   rpDelta: z.number().int().nullable(),
+  /** Auction: the Auction Points this match paid (queue only; null for a friend lobby or another game). */
+  apDelta: z.number().int().nonnegative().nullable().default(null),
   placement: z.number().int().nullable(),
   playerCount: z.number().int().nonnegative().default(2),
   opponents: z.array(recentMatchOpponentSchema).default([]),

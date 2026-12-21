@@ -267,6 +267,15 @@
                   "type": "string",
                   "format": "uuid"
                 },
+                "game": {
+                  "type": "string",
+                  "enum": [
+                    "match",
+                    "mini-football-grid",
+                    "auction"
+                  ],
+                  "default": "match"
+                },
                 "mode": {
                   "type": "string",
                   "enum": [
@@ -347,6 +356,12 @@
                 "rpDelta": {
                   "type": "integer",
                   "nullable": true
+                },
+                "apDelta": {
+                  "type": "integer",
+                  "nullable": true,
+                  "minimum": 0,
+                  "default": null
                 },
                 "placement": {
                   "type": "integer",
@@ -19024,6 +19039,15 @@
                             "type": "string",
                             "format": "uuid"
                           },
+                          "game": {
+                            "type": "string",
+                            "enum": [
+                              "match",
+                              "mini-football-grid",
+                              "auction"
+                            ],
+                            "default": "match"
+                          },
                           "mode": {
                             "type": "string",
                             "enum": [
@@ -19104,6 +19128,12 @@
                           "rpDelta": {
                             "type": "integer",
                             "nullable": true
+                          },
+                          "apDelta": {
+                            "type": "integer",
+                            "nullable": true,
+                            "minimum": 0,
+                            "default": null
                           },
                           "placement": {
                             "type": "integer",

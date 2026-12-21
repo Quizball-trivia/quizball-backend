@@ -5,6 +5,7 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
     getUserModeStats: vi.fn(),
     getRankedStatsSplitAtBoundary: vi.fn(),
     listRecentMatchesForUser: vi.fn(),
+    listRecentRoomMatchesForUser: vi.fn(),
     listRecentFormsForUsers: vi.fn(),
   },
 }));
@@ -124,6 +125,7 @@ describe('statsService.getUserStatsSummary', () => {
 describe('statsService.getRecentMatchesForUser', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    (statsRepo.listRecentRoomMatchesForUser as Mock).mockResolvedValue([]);
   });
 
   it('maps ranked wins with positive RP deltas correctly', async () => {
@@ -252,6 +254,135 @@ describe('statsService.getRecentMatchesForUser', () => {
         rpDelta: null,
       }),
     ]);
+  });
+});
+
+const ME = '00000000-0000-0000-0000-0000000000a1';
+const RIVAL = '00000000-0000-0000-0000-0000000000a2';
+const legacyRow = (over: Record<string, unknown>) => ({
+  match_id: '00000000-0000-0000-0000-0000000000b1',
+  mode: 'friendly',
+  status: 'completed',
+  winner_user_id: null,
+  ended_at: '2026-12-21T10:00:00.000Z',
+  started_at: '2026-12-21T09:55:00.000Z',
+  player_score: 0,
+  opponent_score: 0,
+  player_goals: 0,
+  player_penalty_goals: 0,
+  opponent_goals: 0,
+  opponent_penalty_goals: 0,
+  winner_decision_method: null,
+  cancelled_no_contest: false,
+  ranked_delta_rp: null,
+  ranked_is_placement: null,
+  opponent_id: RIVAL,
+  opponent_username: 'Rival Inventado',
+  opponent_avatar_url: null,
+  opponent_avatar_customization: null,
+  opponent_is_ai: false,
+  opponent_rp: null,
+  opponent_placement_status: null,
+  player_placement: null,
+  player_count: 2,
+  opponents: null,
+  game_variant: 'friendly_possession',
+  grid_origin: null,
+  grid_self_wins: null,
+  grid_opp_wins: null,
+  grid_series_status: null,
+  grid_series_winner: null,
+  grid_closed_reason: null,
+  rank_delta_rp: null,
+  rank_placement: null,
+  auction_origin: null,
+  auction_version: null,
+  auction_forfeited: null,
+  ...over,
+});
+
+describe('statsService.getRecentMatchesForUser per game (Season 3 profile)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (statsRepo.listRecentRoomMatchesForUser as Mock).mockResolvedValue([]);
+  });
+
+  it('shows a ranked Tic Tac Toe series as one ranked Tic Tac Toe row with the series tally and its RP', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      legacyRow({
+        game_variant: 'football_grid', winner_user_id: RIVAL, grid_origin: 'random', grid_self_wins: 0, grid_opp_wins: 2,
+        grid_series_status: 'closed', grid_series_winner: RIVAL, grid_closed_reason: 'decided', rank_delta_rp: -12, rank_placement: true,
+      }),
+    ]);
+    const [row] = await statsService.getRecentMatchesForUser(ME, 10);
+    expect(row).toEqual(expect.objectContaining({
+      game: 'mini-football-grid', mode: 'ranked', competition: 'placement', result: 'loss',
+      playerGoals: 0, opponentGoals: 2, winnerDecisionMethod: 'goals', rpDelta: -12, apDelta: null,
+    }));
+  });
+
+  it('keeps a friend Tic Tac Toe series friendly, and a forfeit as a forfeit', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      legacyRow({
+        game_variant: 'football_grid', winner_user_id: ME, grid_origin: 'code', grid_self_wins: 1, grid_opp_wins: 0,
+        grid_series_status: 'closed', grid_series_winner: ME, grid_closed_reason: 'forfeit', rank_delta_rp: 5,
+      }),
+    ]);
+    const [row] = await statsService.getRecentMatchesForUser(ME, 10);
+    expect(row).toEqual(expect.objectContaining({ game: 'mini-football-grid', competition: 'friendly', result: 'win', winnerDecisionMethod: 'forfeit', rpDelta: null }));
+  });
+
+  it('gives an Auction its place and the AP it paid (3rd of an Auction 2.0 queue table: +15 AP)', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      legacyRow({ mode: 'auction', game_variant: 'auction', player_placement: 3, player_count: 4, auction_origin: 'queue', auction_version: 2, auction_forfeited: false }),
+    ]);
+    const [row] = await statsService.getRecentMatchesForUser(ME, 10);
+    expect(row).toEqual(expect.objectContaining({ game: 'auction', competition: 'auction', result: 'loss', placement: 3, apDelta: 15 }));
+  });
+
+  it('pays no AP for a friend lobby Auction or a forfeit', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      legacyRow({ match_id: '00000000-0000-0000-0000-0000000000b2', mode: 'auction', game_variant: 'auction', player_placement: 1, auction_origin: 'lobby', auction_version: 2 }),
+      legacyRow({ match_id: '00000000-0000-0000-0000-0000000000b3', mode: 'auction', game_variant: 'auction', player_placement: 3, auction_origin: 'queue', auction_version: 2, auction_forfeited: true }),
+    ]);
+    const rows = await statsService.getRecentMatchesForUser(ME, 10);
+    expect(rows.map((r) => r.apDelta)).toEqual([null, 0]);
+  });
+
+  it('adds Kick Off room matches, newest first, with their rated result, goals, penalties and RP', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([legacyRow({ ended_at: '2026-12-21T09:00:00.000Z' })]);
+    (statsRepo.listRecentRoomMatchesForUser as Mock).mockResolvedValue([{
+      match_id: '00000000-0000-0000-0000-0000000000c1',
+      ended_at: new Date('2026-12-21T11:00:00.000Z'),
+      status: 'completed',
+      origin: 'queue',
+      standings: [
+        { userId: ME, place: 1, points: 2, roundWins: 3 },
+        { userId: RIVAL, place: 2, points: 2, roundWins: 1 },
+      ],
+      rated: { kind: 'result', cause: 'score', sides: [{ userId: ME, result: 'win', points: 2 }, { userId: RIVAL, result: 'loss', points: 2 }] },
+      seat_place: 1, seat_points: 2, seat_count: 2, seat_firsts: 1,
+      opponent_id: RIVAL, opponent_username: 'Rival Inventado', opponent_avatar_url: null, opponent_avatar_customization: null, opponent_is_ai: false,
+      rank_delta_rp: 21, rank_placement: false,
+    }]);
+    const rows = await statsService.getRecentMatchesForUser(ME, 10);
+    expect(rows.map((r) => r.game)).toEqual(['match', 'match']);
+    expect(rows[0]).toEqual(expect.objectContaining({
+      matchId: '00000000-0000-0000-0000-0000000000c1', mode: 'ranked', competition: 'ranked', result: 'win',
+      playerGoals: 2, opponentGoals: 2, playerPenaltyGoals: 3, opponentPenaltyGoals: 1, winnerDecisionMethod: 'penalty_goals', rpDelta: 21,
+      endedAt: '2026-12-21T11:00:00.000Z',
+    }));
+  });
+
+  it('leaves out a room match that was no contest', async () => {
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([]);
+    (statsRepo.listRecentRoomMatchesForUser as Mock).mockResolvedValue([{
+      match_id: '00000000-0000-0000-0000-0000000000c2', ended_at: new Date('2026-12-21T11:00:00.000Z'), status: 'cancelled', origin: 'queue',
+      standings: null, rated: { kind: 'no_contest' }, seat_place: null, seat_points: null, seat_count: 2, seat_firsts: 0,
+      opponent_id: RIVAL, opponent_username: 'Rival Inventado', opponent_avatar_url: null, opponent_avatar_customization: null, opponent_is_ai: false,
+      rank_delta_rp: null, rank_placement: null,
+    }]);
+    expect(await statsService.getRecentMatchesForUser(ME, 10)).toEqual([]);
   });
 });
 

@@ -8,12 +8,9 @@ import { matchesService } from '../../modules/matches/matches.service.js';
 import { isRewardsEnabled, recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { auctionCoinsForPlacement } from './auction-persistence.service.js';
+import { AUCTION2_POINTS_BY_RANK } from '../../modules/auction/auction.points.js';
 
-/**
- * Auction Points by final rank: champion, beaten finalist, third, fourth.
- * Never negative — a bad auction costs nothing.
- */
-export const AUCTION2_POINTS_BY_RANK: Readonly<Record<number, number>> = { 1: 50, 2: 30, 3: 15, 4: 5 };
+export { AUCTION2_POINTS_BY_RANK };
 
 export interface Auction2MatchRewards {
   persisted: boolean;

@@ -1,6 +1,7 @@
 import { isRewardsEnabled, recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { trackAuctionMatchCompleted } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
+import { AUCTION_POINTS_BY_PLACEMENT } from '../../modules/auction/auction.points.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { matchesService } from '../../modules/matches/matches.service.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
@@ -31,17 +32,7 @@ export function auctionCoinsForPlacement(placement: number): number {
   return placement === 1 ? AUCTION_WIN_COINS : AUCTION_FINISH_COINS;
 }
 
-/**
- * Auction Points by final placement — the auction leaderboard currency. All
- * positive: AP is never lost, so a bad match costs nothing and only the upside
- * varies. Any placement past 3rd pays 0 (a 3-seat match has no 4th, but the
- * lookup stays total rather than assuming seat count).
- */
-export const AUCTION_POINTS_BY_PLACEMENT: Readonly<Record<number, number>> = {
-  1: 50,
-  2: 30,
-  3: 10,
-};
+export { AUCTION_POINTS_BY_PLACEMENT };
 
 export function auctionPointsForPlacement(placement: number): number {
   return AUCTION_POINTS_BY_PLACEMENT[placement] ?? 0;

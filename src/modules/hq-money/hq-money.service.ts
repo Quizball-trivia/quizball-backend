@@ -77,7 +77,8 @@ interface PurchasesPage { total: number; page: number; pageSize: number; items: 
 
 const salesCache = ttlCache<string, HqMoney>(30_000);
 const purchasesCache = ttlCache<string, PurchasesPage>(20_000);
-const stripeCache = ttlCache<string, StripeMoney>(5 * 60_000);
+// A part Stripe did not answer is asked for again on the next load; a missing right stays.
+const stripeCache = ttlCache<string, StripeMoney>(5 * 60_000, Date.now, (m) => [m.balance, m.payouts, m.activity].every((part) => part.status !== 'error'));
 
 function rangeOf(days: number, now: Date) {
   const today = tbilisiDay(now);

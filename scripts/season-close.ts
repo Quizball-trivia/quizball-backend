@@ -11,7 +11,7 @@
  * SEASON3_BADGES_ENABLED (shadow or on) are set, the migrations are applied, and the season is closed or named with
  * --end-now. --apply: an open season is closed first (no new rated admissions), admitted matches are drained (the rank
  * reconciler, waiting up to --wait-seconds; refused if any is left), the placed human peaks are frozen once, then each
- * recipient gets the season stamp, a season_tier grant + frame per placed game and the coins by best peak, in one
+ * recipient gets the season stamp, a season_tier grant per placed game and the coins by best peak, in one
  * transaction with a receipt per reward. Interrupted: run again, it resumes; finished: run again, it writes nothing.
  * Reads DATABASE_URL (never a :6543 transaction pooler).
  */

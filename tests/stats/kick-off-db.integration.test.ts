@@ -84,6 +84,16 @@ describe.skipIf(!url)('Kick Off matches of a player on real Postgres', { timeout
     expect(await kickOffStatsRepo.recent(me, 10)).toMatchObject([{ mode: 'ranked', winner_user_id: me, ranked_delta_rp: 10 }]);
   });
 
+  it('does not count the account against its own claimed guest record', async () => {
+    const [me, guest] = [await user(), await user({ is_guest: true })];
+    await rate(await room(me, guest), me, guest, { receipts: [me, guest] });
+    await rate(await room(me, guest), me, guest, { settled: false });
+    await room(me, guest);
+    await db.sql`INSERT INTO rank_claims (guest_user_id, member_user_id, link_type) VALUES (${guest}, ${me}, 'signup')`;
+    expect(await kickOffStatsRepo.totals(me, 4)).toEqual([]);
+    expect(await kickOffStatsRepo.recent(me, 10)).toEqual([]);
+  });
+
   it('leaves out a ranked room settled without a receipt, and shows one still being settled', async () => {
     const [me, rival] = [await user(), await user()];
     await rate(await room(me, rival), me, rival);

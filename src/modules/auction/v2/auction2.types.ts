@@ -306,6 +306,8 @@ export interface Auction2MatchState {
   cannotPassOrder?: string[];
   /** A friendly table's own bid clock (the host's setting). Absent: the default clock. */
   bidClockMs?: number;
+  /** A friendly table's tournament format (the host's setting). Absent: the default for its size (ranked always). */
+  format?: { rounds: 1 | 2; semis: boolean };
   /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
   raiseClockMs?: number;
   tournament: Auction2Tournament | null;

@@ -17,7 +17,8 @@ import {
   AUCTION2_RED,
   AUCTION2_SWING,
   AUCTION2_TACTIC_EFFECT,
-  auction2HasSemis,
+  auction2FormatOf,
+  type Auction2Format,
 } from './auction2.constants.js';
 import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle } from './auction2.managers.js';
@@ -319,8 +320,6 @@ function playFixture(input: {
   };
 }
 
-/** Up to this many squads play everyone home and away; more play everyone once. */
-export const AUCTION2_DOUBLE_LEAGUE_MAX_SEATS = 6;
 
 /** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
 function roundRobin(seatIds: readonly string[]): [string, string][][] {
@@ -405,9 +404,10 @@ export function playTournament(
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
   calendarSeed: string = seed,
-  options?: { computeOdds?: boolean; computeStory?: boolean }
+  options?: { computeOdds?: boolean; computeStory?: boolean; format?: Partial<Auction2Format> | null }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
+  const format = auction2FormatOf(seats.length, options?.format);
   const teams = seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
   const bySeat = new Map(seats.map((seat) => [seat.seatId, seat]));
@@ -423,7 +423,7 @@ export function playTournament(
   // Home and away: every pair meets twice, the second half of the calendar mirroring the first (tables of up to four).
   const firstHalf = roundRobin(order);
   // A bigger (friendly) table meets once: nine matchdays for ten squads is a league already.
-  const calendar = seats.length > AUCTION2_DOUBLE_LEAGUE_MAX_SEATS
+  const calendar = format.rounds === 1
     ? firstHalf
     : [...firstHalf, ...firstHalf.map((games) => games.map(([homeId, awayId]): [string, string] => [awayId, homeId]))];
   // Played in order: who scored last time out, and who lost the first meeting, carry into the next match.
@@ -489,7 +489,7 @@ export function playTournament(
   };
 
   // Five or six managers: 1st v 4th and 2nd v 3rd, the higher-placed side listed first; the winners meet in the final.
-  const semis = auction2HasSemis(seats.length)
+  const semis = format.semis
     ? [knockout('semi-1', 'semi', table[0].seatId, table[3].seatId), knockout('semi-2', 'semi', table[1].seatId, table[2].seatId)]
     : null;
   const finalists = semis
@@ -520,9 +520,10 @@ export const AUCTION2_TITLE_CHANCE_RUNS = 400;
 export const AUCTION2_TITLE_CHANCE_MATCH_BUDGET = 5_200;
 
 /** Runs for a table of this many squads: as many as the match budget allows, never more than for four, never under 40. */
-export function titleChanceRuns(seatCount: number): number {
-  const league = seatCount <= AUCTION2_DOUBLE_LEAGUE_MAX_SEATS ? seatCount * (seatCount - 1) : (seatCount * (seatCount - 1)) / 2;
-  const knockouts = (auction2HasSemis(seatCount) ? 2 : 0) + 1;
+export function titleChanceRuns(seatCount: number, chosen?: Partial<Auction2Format> | null): number {
+  const format = auction2FormatOf(seatCount, chosen);
+  const league = (seatCount * (seatCount - 1)) / 2 * format.rounds;
+  const knockouts = (format.semis ? 2 : 0) + 1;
   return Math.max(40, Math.min(AUCTION2_TITLE_CHANCE_RUNS, Math.floor(AUCTION2_TITLE_CHANCE_MATCH_BUDGET / (league + knockouts))));
 }
 
@@ -530,10 +531,10 @@ export function titleChanceRuns(seatCount: number): number {
  * Each seat's chance to win the title, in whole percent (they add up to 100): the same league and final played
  * `runs` times on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
  */
-export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = titleChanceRuns(seats.length)): Record<string, number> {
+export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = titleChanceRuns(seats.length), format?: Partial<Auction2Format> | null): Record<string, number> {
   const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
   for (let run = 0; run < runs; run++) {
-    const played = playTournament(seats, `${seed}|chances|${run}`, [], `${seed}|chances|${run}`, { computeOdds: false, computeStory: false });
+    const played = playTournament(seats, `${seed}|chances|${run}`, [], `${seed}|chances|${run}`, { computeOdds: false, computeStory: false, format });
     wins.set(played.championSeatId, (wins.get(played.championSeatId) ?? 0) + 1);
   }
   // Largest remainder, so the shown percentages add up to exactly 100.

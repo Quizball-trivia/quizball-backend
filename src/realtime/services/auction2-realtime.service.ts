@@ -24,6 +24,7 @@ import {
   AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
+  auction2FormatOf,
   auction2TournamentDurationMs,
   auction2ChangeWindowMs,
   AUCTION2_TOURNAMENT_TIMELINE,
@@ -127,7 +128,8 @@ const lotResultMs = (resolution: 'sold' | 'assigned' | 'unsold' | null): number 
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
-  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length));
+  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null,
+    Boolean(state.tournament?.semis?.length), Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
 };
 
 export class Auction2ActionError extends Error {
@@ -440,6 +442,8 @@ export interface Auction2FriendlyTable {
   startingBudget: number;
   bidClockMs: number;
   managers: boolean;
+  /** What the host chose of the tournament format (rounds, semi-finals); the rest is the default for the table. */
+  format?: { rounds?: 1 | 2; semis?: boolean };
   /** The packs this table's host may put on it (paid Auction packs). Absent: every pack. */
   usablePacks?: (slug: string) => boolean;
   lobbyLockToken?: string;
@@ -504,6 +508,8 @@ export async function startAuction2MatchForHumans(
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
       ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
+      // Ranked never carries a format: it always plays the default for its table.
+      ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
     });
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();

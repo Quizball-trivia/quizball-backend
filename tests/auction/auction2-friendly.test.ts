@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AUCTION2_FORMATION } from '../../src/modules/auction/auction.constants.js';
 import { createEmptyTeam } from '../../src/modules/auction/auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../../src/modules/auction/auction.types.js';
-import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET } from '../../src/modules/auction/v2/auction2.constants.js';
+import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET, auction2FormatOf, auction2TransferMatchday } from '../../src/modules/auction/v2/auction2.constants.js';
 import { createAuction2Match } from '../../src/modules/auction/v2/auction2.engine.js';
 import { auction2FriendlyOptionsSchema, auction2FriendlyTableOf } from '../../src/modules/auction/v2/auction2.friendly.js';
 import { AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, packSeatLimit } from '../../src/modules/auction/v2/auction2.packs.js';
@@ -54,14 +54,35 @@ describe('auction 2.0 friendly tables', () => {
   });
 
   it('reads the room options, and plays the defaults for anything absent or broken', () => {
-    expect(auction2FriendlyTableOf(null)).toEqual({ packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, managers: true });
-    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false }))
-      .toEqual({ packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, managers: false });
+    expect(auction2FriendlyTableOf(null)).toEqual({ packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, managers: true, format: {} });
+    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false, rounds: 1, knockout: 'semis' }))
+      .toEqual({ packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, managers: false, format: { rounds: 1, semis: true } });
+    expect(auction2FriendlyTableOf({ knockout: 'final' }).format).toEqual({ semis: false });
+    expect(auction2FriendlyOptionsSchema.safeParse({ rounds: 3 }).success).toBe(false);
+    expect(auction2FriendlyOptionsSchema.safeParse({ knockout: 'quarters' }).success).toBe(false);
     expect(auction2FriendlyTableOf({ budget: 1 })).toEqual(auction2FriendlyTableOf(null));
     expect(auction2FriendlyOptionsSchema.safeParse({ budget: 123 }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ clock: 3 }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ pack: 'Bad Slug' }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ other: true }).success).toBe(false);
+  });
+
+  it('plays the host\'s format: rounds and semi-finals, the defaults for what is not chosen, and never semis below four', () => {
+    const table = (count: number) => Array.from({ length: count }, (_, index) => squad(`seat-${index + 1}`, 70 + index));
+    const play = (count: number, format?: { rounds?: 1 | 2; semis?: boolean }) => playTournament(table(count), 'fmt', [], 'fmt', { computeOdds: false, computeStory: false, format });
+    const days = (t: ReturnType<typeof play>) => new Set(t.league.map((fixture) => fixture.matchday)).size;
+    // Defaults: four plays home and away then the final (the ranked game); six adds semi-finals; eight plays once.
+    expect([days(play(4)), Boolean(play(4).semis)]).toEqual([6, false]);
+    expect([days(play(6)), Boolean(play(6).semis)]).toEqual([10, true]);
+    expect([days(play(8)), Boolean(play(8).semis)]).toEqual([7, false]);
+    // Chosen: four with one round and semi-finals; six with one round and straight to the final; eight home and away.
+    expect([days(play(4, { rounds: 1, semis: true })), play(4, { rounds: 1, semis: true }).semis?.length]).toEqual([3, 2]);
+    expect([days(play(6, { rounds: 1, semis: false })), Boolean(play(6, { rounds: 1, semis: false }).semis)]).toEqual([5, false]);
+    expect(days(play(8, { rounds: 2 }))).toBe(14);
+    expect(play(3, { semis: true }).semis).toBeUndefined();
+    expect(auction2FormatOf(6, { rounds: 1 })).toEqual({ rounds: 1, semis: true });
+    expect(auction2TransferMatchday(6, 1)).toBeNull();
+    expect(auction2TransferMatchday(8, 2)).toBe(7);
   });
 
   it('deals a bigger table a deck in proportion, and the ranked table the deck it always had', () => {

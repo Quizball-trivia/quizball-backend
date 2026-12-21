@@ -93,7 +93,7 @@ describe('Tic Tac Toe live check: what decides', () => {
     expect(liveCheckOutcome('ranked', yes, { ...yes, source: page })).toBe('accepted');
     expect(liveCheckOutcome('ranked', yes, { ...yes, source: null })).toBe('unsure');
     expect(liveCheckOutcome('ranked', unsure, { ...no, source: page })).toBe('refused');
-    expect(liveCheckOutcome('ranked', no, null)).toBe('refused');
+    expect(liveCheckOutcome('ranked', no, null)).toBe('unsure');
   });
 
   it('other games: the model\'s own yes counts, a search settles an unsure', () => {
@@ -201,7 +201,7 @@ describe('Tic Tac Toe live check: one move', () => {
         db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
           canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
         }] });
-        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...no, source: page });
         const result = await runFootballGridLiveCheck({ ...m, evidence });
         expect(result).toBe(policy === 'unranked');
         expect(db.queries.filter(q => /football_career_snapshot|football_answer_facts/.test(q.query))).toHaveLength(1);
@@ -319,9 +319,10 @@ describe('Tic Tac Toe live check: one move', () => {
 
     it.each(['shadow', 'off'] as const)('does not override Sonnet in %s mode', async mode => {
       config.FOOTBALL_GRID_CONTRADICTIONS = mode;
-      model.recall.mockResolvedValue(no);
-      await runFootballGridLiveCheck(move());
-      expect(model.recall).toHaveBeenCalledOnce();
+      model.search.mockResolvedValue({ ...no, source: page });
+      await expect(runFootballGridLiveCheck(move())).resolves.toBe(false);
+      expect(model.search).toHaveBeenCalledOnce();
+      expect(model.recall).not.toHaveBeenCalled();
     });
 
     it('does not generalize from a winger to all positions or exclude uncertain players', () => {
@@ -338,6 +339,24 @@ describe('Tic Tac Toe live check: one move', () => {
     });
   });
 
+  it('starts a ranked search directly even after a memory-only refusal', async () => {
+    db.replies[0].reply = () => [{ outcome: 'refused', verdict: 'no', review: 'pending', searched: false, source_url: null }];
+    model.search.mockResolvedValue({ ...yes, source: page });
+    await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+    expect(model.takeCheck).toHaveBeenCalledOnce();
+    expect(model.takeCheck).toHaveBeenCalledWith('football_grid_ranked', 'search', 0.25);
+    expect(model.recall).not.toHaveBeenCalled();
+  });
+
+  it('returns a retryable error for both fresh and replayed timeouts', async () => {
+    db.replies[3].reply = () => [{ outcome: 'timeout' }];
+    model.search.mockResolvedValue(null);
+    await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
+    db.replies.push({ match: 'SELECT outcome FROM football_grid_live_checks', reply: () => [{ outcome: 'timeout' }] });
+    await expect(storedLiveCheck('cmd1', 'f1')).rejects.toThrow('try again');
+    expect(model.search).toHaveBeenCalledOnce();
+  });
+
   it('ranked: a searched yes with a page about the same footballer accepts him', async () => {
     model.recall.mockResolvedValue(yes);
     model.search.mockResolvedValue({ ...yes, source: page });
@@ -348,14 +367,14 @@ describe('Tic Tac Toe live check: one move', () => {
   it('ranked: a page about a different footballer settles nothing', async () => {
     model.recall.mockResolvedValue({ ...yes, name: 'Vesper Quill' });
     model.search.mockResolvedValue({ ...yes, name: 'Vesper Quill', source: page });
-    await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+    await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
     expect(decided).toBe('unsure');
   });
 
   it('ranked: a recalled yes alone never accepts', async () => {
     model.recall.mockResolvedValue(yes);
     model.search.mockResolvedValue(null);
-    await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+    await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
     expect(decided).toBe('unsure');
   });
 
@@ -395,7 +414,7 @@ describe('Tic Tac Toe live check: one move', () => {
     // The allowance lookup itself eats the whole wait.
     model.takeCheck.mockImplementation(async () => { vi.setSystemTime(Date.now() + 60_000); return true; });
     try {
-      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+      await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
     } finally {
       vi.useRealTimers();
     }
@@ -413,7 +432,7 @@ describe('Tic Tac Toe live check: one move', () => {
   it('a reading of a brother or namesake settles nothing, even with a page', async () => {
     model.recall.mockResolvedValue({ ...yes, name: 'Jude Lumen' });
     model.search.mockResolvedValue({ ...yes, name: 'Jude Lumen', source: page });
-    await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+    await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
     expect(decided).toBe('unsure');
   });
 
@@ -430,7 +449,7 @@ describe('Tic Tac Toe live check: one move', () => {
       { match: 'SELECT outcome FROM football_grid_live_checks', reply: () => [{ outcome: 'pending' }] },
       { match: "SET outcome = 'timeout'", reply: () => [{ outcome: 'timeout' }] },
     );
-    await expect(storedLiveCheck('cmd1', 'f2')).resolves.toBe(false);
+    await expect(storedLiveCheck('cmd1', 'f2')).rejects.toThrow('try again');
     const close = db.queries.find((query) => query.query.includes("SET outcome = 'timeout'"))!;
     expect(close.query).toContain('i.processing_fence = ?');
     expect(close.values).toContain('f2');

@@ -15,6 +15,7 @@ const redis = {
     strings.set(key, value);
     return 'OK';
   },
+  exists: async (key: string) => (strings.has(key) ? 1 : 0),
   del: async (key: string) => { strings.delete(key); },
   expire: async () => true,
   hSetNX: async (key: string, field: string, value: string) => { if (!hash(key).has(field)) hash(key).set(field, value); },
@@ -56,7 +57,7 @@ const redis = {
 const scripts = { verdict: '', begin: '' };
 vi.mock('../../src/modules/weekend-league/wl-redis.js', () => ({ wlRedis: () => redis }));
 
-const { showJudgements, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyChecksPending, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
+const { showJudgements, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyCheckRunning, wlSkyChecksPending, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
 Object.assign(scripts, { verdict: SKY_VERDICT_SCRIPT, begin: SKY_BEGIN_SCRIPT });
 
 // Invented universe: none of these players exist.
@@ -85,6 +86,14 @@ describe('the live check of a show answer', () => {
     expect(question.prompt).toMatchObject({ id: 'q-1', kind: 'footballer', open: true, rule: 'Any footballer who wore the red shirt.' });
     expect(question.matcher.exact('volesko')).toBe(1);
     expect(question.matcher.exact('Voleskko')).toBeNull();
+  });
+
+  it('a question from before the check keeps to its list, unless it says otherwise', () => {
+    const { answers } = evaluation;
+    expect(wlSkyQuestion('q-2', 'x', { answers }).prompt.open).toBe(false);
+    expect(wlSkyQuestion('q-3', 'x', { answers, rule: 'Red shirts only.' }).prompt.open).toBe(true);
+    expect(wlSkyQuestion('q-4', 'x', { answers, open: true }).prompt.open).toBe(true);
+    expect(wlSkyQuestion('q-5', 'x', { answers, rule: 'Red shirts only.', open: false }).prompt.open).toBe(false);
   });
 
   it('credits the listed answer a typo or another spelling meant', async () => {
@@ -125,7 +134,7 @@ describe('the live check of a show answer', () => {
   it('asks a model about four answers of a player per question, not more', async () => {
     const recall = vi.fn(async () => said({ verdict: 'no', name: 'Nobody' }));
     for (const typed of ['aaa', 'bbb', 'ccc', 'ddd']) await wlSkyCheck(at(typed), question, async (c) => c, deps({ recall }));
-    expect(await wlSkyCheck(at('eee'), question, async (c) => c, deps({ recall }))).toBe('unsure');
+    expect(await wlSkyCheck(at('eee'), question, async (c) => c, deps({ recall }))).toBe('spent');
     expect(recall).toHaveBeenCalledTimes(4);
   });
 
@@ -146,9 +155,11 @@ describe('the live check of a show answer', () => {
     const { reading, release } = held(said({ verdict: 'no', name: 'Late One' }));
     const first = wlSkyCheck(at('Late One'), question, async (c) => c, deps({ recall: () => reading }));
     await tick();
+    expect(await wlSkyCheckRunning('t', 'a1', 'u1')).toBe(true);
     expect(await wlSkyCheck(at('Another'), question, async (c) => c, deps())).toBe('busy');
     release();
     expect(await first).toEqual({ fits: false });
+    expect(await wlSkyCheckRunning('t', 'a1', 'u1')).toBe(false);
   });
 
   it('the same answer sent again gets the first one\'s result and never lets go of its hold', async () => {

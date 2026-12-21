@@ -51,7 +51,7 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
-import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
+import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyCheckRunning, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
 import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore, wlSkyTierPoints } from './wl-sky-shot.js';
 
 export const WL_MIN_REMAINING_LEAD_MS = 400;
@@ -1267,16 +1267,22 @@ async function acceptSkyShot(
   const graced = deadline + WL_SKY_GRACE_MS;
   // As in the daily game: a spelling the list holds counts at once, anything else (a typo too) goes to the live check.
   const index = question.matcher.exact(typed);
-  if (index !== null) return admit(listed(index), 'wrong', graced);
+  if (index !== null) {
+    if (await wlSkyCheckRunning(input.tournamentId, input.attemptId, input.userId)) return { accepted: false, reason: 'locked', lock_ms: 500 };
+    return admit(listed(index), 'wrong', graced);
+  }
   if (!wlSkyGuessKey(typed)) return admit(null, 'wrong', graced);
   return wlSkyCheck({ tournamentId: input.tournamentId, attemptId: input.attemptId, userId: input.userId, typed, now: redisNow, deadline }, question, async (checked: WlSkyChecked) => {
     const until = deadline + WL_SKY_CLOSE_MS;
     if (checked === 'closed') return { accepted: false, reason: 'closed' };
     if (checked === 'busy') return { accepted: false, reason: 'locked', lock_ms: 500 };
-    if (checked === 'off' || checked === 'unsure') {
+    if (checked === 'off' || checked === 'unsure' || checked === 'spent') {
       // Nobody could tell: a typo of a listed answer still counts, and nothing else is called wrong for it.
       const near = question.matcher.find(typed);
-      return admit(near !== null ? listed(near) : null, checked === 'off' ? 'wrong' : 'unsure', until);
+      if (near !== null) return admit(listed(near), 'wrong', until);
+      // As in the daily game a doubt costs nothing; guesses past a player's checks do, or a script could try every name.
+      if (checked === 'unsure') return priorResult(await redis.hGet(aKey, input.userId).catch(() => null)) ?? { accepted: false, reason: 'unsure', lock_ms: 0 };
+      return admit(null, checked === 'off' ? 'wrong' : 'unsure', until);
     }
     if (!checked.fits) return admit(null, 'wrong', until);
     return admit(checked.answer !== null ? listed(checked.answer) : { answer: wlSkyJudgedAnswer(checked.name, checked.tier), points: wlSkyTierPoints(checked.tier) }, 'wrong', until);

@@ -44,12 +44,14 @@ export function wlSkyQuestion(questionId: string, promptEn: string, evaluation: 
   const people = evaluation['people'] === true;
   const kind = ANSWER_KINDS.includes(evaluation['kind'] as AnswerKind) ? (evaluation['kind'] as AnswerKind) : people ? 'person' : 'other';
   const stored = Array.isArray(evaluation['answers']) ? (evaluation['answers'] as WlSkyAnswer[]) : [];
+  const rule = typeof evaluation['rule'] === 'string' ? evaluation['rule'].trim() : '';
   const answers = stored.map((a, i) => ({ id: String(i), name: { ...a.n, en: a.n['en'] ?? a.n['ka'] ?? '' }, alt: a.a ?? [], tier: a.t }));
   const question: WlSkyQuestion = {
     prompt: {
       id: questionId, kind, question: { en: promptEn }, answers,
-      rule: typeof evaluation['rule'] === 'string' ? evaluation['rule'] : '',
-      open: evaluation['open'] !== false,
+      rule,
+      // A question that says neither (a pack made before the check) keeps to its list: nobody told the judge what counts.
+      open: typeof evaluation['open'] === 'boolean' ? evaluation['open'] : rule !== '',
     },
     matcher: buildMatcher(answers, people),
   };
@@ -150,9 +152,14 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 
 /**
  * `off`: no answers are checked here (no model key), the list alone decides. `unsure`: nobody could tell, or nobody
- * answered in time. `busy`: another answer of this player is still being checked. `closed`: the question is over.
+ * answered in time. `spent`: the same, but this player's checks for the question are used up. `busy`: another answer of this player is still being checked. `closed`: the question is over.
  */
-export type WlSkyChecked = Verdict | 'unsure' | 'off' | 'busy' | 'closed';
+export type WlSkyChecked = Verdict | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
+
+/** Whether another answer of this player is with the judge: the one sent first decides, a later one must wait. */
+export async function wlSkyCheckRunning(tournamentId: string, attemptId: string, userId: string): Promise<boolean> {
+  return (await wlRedis().exists(`${pendingKey(tournamentId, attemptId)}:${userId}`)) > 0;
+}
 
 /**
  * Checks an answer the list does not hold, sent at `now`, and holds the question open meanwhile. `settle` writes the
@@ -198,18 +205,20 @@ export async function wlSkyCheck<T>(
   try {
     // The whole check ends inside the hold, whatever it is waiting for (the model has its own, shorter, limit).
     const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs + HOLD_MARGIN_MS / 2); });
+    let spent = false;
     const checked = (async () => {
       const asked = Number(await redis.get(askedKey) ?? 0);
+      spent = asked >= CHECKS_PER_QUESTION;
       return judge(question.prompt, question.matcher, input.typed, {
         pool: 'ranked',
-        waitMs: asked < CHECKS_PER_QUESTION ? waitMs : 0,
+        waitMs: spent ? 0 : waitMs,
         admitted: () => { void redis.multi().incr(askedKey).expire(askedKey, TTL_SECONDS).exec().catch(() => undefined); },
       }, deps);
     })().catch((error: unknown) => {
       logger.warn({ err: error, attemptId: input.attemptId }, 'WL show: answer check failed');
       return null;
     });
-    result = await settle((await Promise.race([checked, late])) ?? 'unsure');
+    result = await settle((await Promise.race([checked, late])) ?? (spent ? 'spent' : 'unsure'));
     return result;
   } finally {
     clearTimeout(timer);

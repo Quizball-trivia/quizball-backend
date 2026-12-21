@@ -478,15 +478,74 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(near))(typo)).toBe(true);
     expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
     expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
+    // A namesake who joins another square cannot take a name read without typos: it still credits the same footballer.
+    const twin = { player_id: randomUUID(), name_en: 'Fenn Tollo', name_ka: 'ფენ ტოლო', name_ru: 'Фенн Толло', name_el: 'Φεν Τόλο', name_ar: 'فين تولو' };
+    put('facts.jsonl', [{ player_id: twin.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: twin.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);
+    put('players.jsonl', [twin]);
+    const namesake = (await m.builder.extend(db, { label: `it-join-twin-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const twinGuard = { ...(await nightly.versionChanges(db, joined, namesake)), before };
+    expect(twinGuard.changed).toEqual([twin.player_id]);
+    expect((await footballGridSquareJudge(namesake, twinGuard))(typed)).toBe(true);
+    // A namesake who joins the same square, listed after him: the name still credits him and names two of the square.
+    const sameSquare = { ...twin, player_id: `ffffffff-ffff-4fff-bfff-${randomUUID().slice(-12)}` };
+    put('facts.jsonl', [{ player_id: sameSquare.player_id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: sameSquare.player_id, criterion_key: COL_KEYS[0], family: 'country' }]);
+    put('players.jsonl', [sameSquare]);
+    const pair = (await m.builder.extend(db, { label: `it-join-pair-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const pairChanges = await nightly.versionChanges(db, joined, pair);
+    const readAs = (cell: string[] | null) => ({ ...pairChanges, before: () => ({ id: freshId, cellCount: 2, cell, whole: false }) });
+    expect((await footballGridSquareReader(pair))(typed)).toMatchObject({ id: freshId, cellCount: 2, cell: [freshId, sameSquare.player_id] });
+    expect((await footballGridSquareJudge(pair, readAs([freshId, sameSquare.player_id])))(typed)).toBe(true);
+    // The same count but another footballer beside him before: the changed one of that name may now take it.
+    expect((await footballGridSquareJudge(pair, readAs([freshId, recordId])))(typed)).toBe(false);
+    // Nor when the list was cut short and the footballers beside him are not known.
+    expect((await footballGridSquareJudge(pair, readAs(null)))(typed)).toBe(false);
+    // Namesakes enough elsewhere that the resolver's list of 20 is cut before him: alone in his square, he still keeps it.
+    const crowd = Array.from({ length: 21 }, (_, i) => ({ ...twin, player_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }));
+    put('facts.jsonl', crowd.flatMap((row) => [{ player_id: row.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: row.player_id, criterion_key: COL_KEYS[1], family: 'country' }]));
+    put('players.jsonl', crowd);
+    const crowded = (await m.builder.extend(db, { label: `it-join-crowd-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const crowdGuard = { ...(await nightly.versionChanges(db, joined, crowded)), before };
+    expect((await footballGridSquareReader(crowded))(typed)).toMatchObject({ id: freshId, cellCount: 1, cell: [freshId] });
+    expect((await footballGridSquareJudge(crowded, crowdGuard))(typed)).toBe(true);
+    // Two of the square's footballers behind the name, neither in the cut list: the square's own names tell which.
+    put('facts.jsonl', [sameSquare, ...crowd].flatMap((row, i) => [{ player_id: row.player_id, criterion_key: ROW_KEYS[i === 0 ? 0 : 1], family: 'club' }, { player_id: row.player_id, criterion_key: COL_KEYS[i === 0 ? 0 : 1], family: 'country' }]));
+    put('players.jsonl', [sameSquare, ...crowd]);
+    const crowdedPair = (await m.builder.extend(db, { label: `it-join-crowd-pair-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const crowdPairChanges = await nightly.versionChanges(db, joined, crowdedPair);
+    expect((await footballGridSquareReader(crowdedPair))(typed)).toMatchObject({ id: freshId, cellCount: 2, cell: [freshId, sameSquare.player_id] });
+    const pairBefore = (cell: string[]) => ({ ...crowdPairChanges, before: () => ({ id: freshId, cellCount: 2, cell, whole: false }) });
+    expect((await footballGridSquareJudge(crowdedPair, pairBefore([freshId, sameSquare.player_id])))(typed)).toBe(true);
+    expect((await footballGridSquareJudge(crowdedPair, pairBefore([freshId, recordId])))(typed)).toBe(false);
+    // A slip that still reads as him is lost once a changed footballer has a spelling near it.
+    const tallo = { player_id: randomUUID(), name_en: 'Fenn Tallo', name_ka: 'ფენ ტალო', name_ru: 'Фенн Талло', name_el: 'Φεν Τάλο', name_ar: 'فين تالو' };
+    put('facts.jsonl', [{ player_id: tallo.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: tallo.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);
+    put('players.jsonl', [tallo]);
+    const slip = (await m.builder.extend(db, { label: `it-join-slip-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const slipGuard = { ...(await nightly.versionChanges(db, joined, slip)), before };
+    expect((await footballGridSquareJudge(slip))(typo)).toBe(true);
+    expect((await footballGridSquareJudge(slip, slipGuard))(typo)).toBe(false);
+    expect((await footballGridSquareJudge(slip, slipGuard))(typed)).toBe(true);
     // Only a name the base version accepted can be lost: one it refused is read as the new version reads it.
     expect((await footballGridSquareJudge(near, { ...guard, before: () => false }))(typed)).toBe(true);
     // A name credited to another footballer than before counts as lost.
-    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: otherId, cellCount: 1 }) }))(typed)).toBe(false);
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: otherId, cellCount: 1, cell: null, whole: false }) }))(typed)).toBe(false);
     // A name that could name another footballer of the square before (or no longer can) counts as lost.
-    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: freshId, cellCount: 2 }) }))(typed)).toBe(false);
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: freshId, cellCount: 2, cell: null, whole: false }) }))(typed)).toBe(false);
     // A Russian name the game reads also without its middle name is lost on a night that changed anyone, unless whole his.
     expect((await footballGridSquareJudge(near))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(true);
     expect((await footballGridSquareJudge(near, guard))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(false);
+    // Even when it is his spelling whole now: before, it was read without the middle name, maybe as another footballer.
+    put('facts.jsonl', []);
+    put('players.jsonl', []);
+    put('aliases.jsonl', [{ player_id: freshId, alias: 'Фенн Иванович Толло', locale: 'ru' }]);
+    const spelled = (await m.builder.extend(db, { label: `it-join-whole-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    rmSync(join(dir, 'aliases.jsonl'));
+    const full = { ...typed, text: 'Фенн Иванович Толло' };
+    expect(before(full)).toMatchObject({ id: freshId, whole: false });
+    expect((await footballGridSquareReader(spelled))(full)).toMatchObject({ id: freshId, whole: true });
+    const spelledGuard = { ...(await nightly.versionChanges(db, joined, spelled)), before };
+    expect((await footballGridSquareJudge(spelled, spelledGuard))(full)).toBe(false);
+    expect((await footballGridSquareJudge(spelled, { ...spelledGuard, before: () => ({ id: freshId, cellCount: 1, cell: [freshId], whole: true }) }))(full)).toBe(true);
     // A renamed footballer keeps only his exact spellings: a typo of his name counts as lost.
     const renamed = { changed: [], renamed: [freshId], before };
     expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);

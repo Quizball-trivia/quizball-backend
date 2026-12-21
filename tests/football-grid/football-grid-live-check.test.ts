@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../../src/core/config.js';
+import { contradiction } from '../../src/modules/football-grid/football-grid-contradictions.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Reply = (query: string, values: unknown[]) => unknown[];
 const db = vi.hoisted(() => ({ replies: [] as Array<{ match: string; reply: Reply }>, queries: [] as Array<{ query: string; values: unknown[] }> }));
@@ -145,6 +147,72 @@ describe('Tic Tac Toe live check: one move', () => {
       { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: values.includes('cache') ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
       { match: 'UPDATE football_grid_live_checks lc', reply: (_query, values) => { decided = String(values[0]); return [{ outcome: decided }]; } },
     );
+  });
+
+  describe('evidence before asking Sonnet', () => {
+    const original = config.FOOTBALL_GRID_CONTRADICTIONS;
+    beforeEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = 'enforce'; });
+    afterEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = original; });
+    const defender = criterion('wildcard:position-def', 'Defender', 'wildcard');
+    const evidence = { sourceId: '28003', dob: '1987-06-24', position: 'FWD', sourcePosition: 'Attack',
+      usable: true, listed: ['wildcard:position-fwd', 'wildcard:born-1980s'] };
+    const move = () => {
+      const m = input('ranked');
+      m.state.board.columns[1] = defender;
+      return { ...m, playerName: 'Lionel Messi', evidence };
+    };
+
+    it('rejects Messi on either axis before any clock pause, spending or check write', async () => {
+      for (const reverse of [false, true]) {
+        const m = move();
+        const b = m.state.board;
+        if (reverse) [b.rows[0], b.columns[1]] = [b.columns[1], b.rows[0]];
+        await expect(runFootballGridLiveCheck(m)).resolves.toBe(false);
+      }
+      expect(events).toHaveLength(0);
+      expect(model.takeCheck).not.toHaveBeenCalled();
+      expect(model.recall).not.toHaveBeenCalled();
+      expect(model.search).not.toHaveBeenCalled();
+      expect(db.queries.some(q => q.query.includes('INSERT'))).toBe(false);
+    });
+
+    it('keeps a ranked, sourced Vinagre rescue when his primary position is midfielder', async () => {
+      const m = move();
+      m.state.board.rows[0] = criterion('manager:nuno-espirito-santo', 'Nuno Espírito Santo', 'manager');
+      model.recall.mockResolvedValue(yes);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck({ ...m, playerName: 'Rúben Vinagre',
+        evidence: { ...evidence, sourceId: '357158', dob: '1999-04-09', position: 'MID',
+          sourcePosition: 'Midfield', listed: ['wildcard:position-mid'] } })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('preserves accepted cache hits, including when axes are reversed', async () => {
+      db.replies[0].reply = () => [{ outcome: 'accepted', verdict: 'yes', searched: true, source_url: page }];
+      await expect(runFootballGridLiveCheck(move())).resolves.toBe(true);
+      expect(db.queries[0].query).toContain('OR (row_key = ? AND column_key = ?)');
+      expect(model.takeCheck).not.toHaveBeenCalled();
+    });
+
+    it.each(['shadow', 'off'] as const)('does not override Sonnet in %s mode', async mode => {
+      config.FOOTBALL_GRID_CONTRADICTIONS = mode;
+      model.recall.mockResolvedValue(no);
+      await runFootballGridLiveCheck(move());
+      expect(model.recall).toHaveBeenCalledOnce();
+    });
+
+    it('does not generalize from a winger to all positions or exclude uncertain players', () => {
+      for (const change of [{ sourceId: 'other' }, { dob: null }, { usable: false }, { sourcePosition: null },
+        { listed: [] }, { listed: [...evidence.listed, defender.key] }]) {
+        expect(contradiction({ ...evidence, ...change }, defender)).toBeNull();
+      }
+      expect(contradiction(evidence, criterion('country:es', 'Spain', 'country'))).toBeNull();
+      expect(contradiction(evidence, criterion('wildcard:position-gk', 'GK', 'wildcard'))).toBe('outfield');
+      const decade = criterion('wildcard:born-1990s', '1990s', 'wildcard');
+      expect(contradiction(evidence, decade)).toBe('birth_decade');
+      expect(contradiction({ ...evidence, listed: [] }, decade)).toBeNull();
+      expect(contradiction({ ...evidence, dob: '1990-01-01' }, decade)).toBeNull();
+    });
   });
 
   it('ranked: a searched yes with a page about the same footballer accepts him', async () => {

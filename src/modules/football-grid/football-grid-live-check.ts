@@ -1,3 +1,4 @@
+import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
@@ -196,12 +197,21 @@ export async function activeLiveCheck(matchId: string): Promise<LiveCheckEvent |
 
 /** What a check needs to know about the match and the footballer that the answer path does not carry. */
 export async function liveCheckContext(matchId: string, footballPlayerId: string):
-  Promise<{ policy: LiveCheckPolicy; playerName: string | null }> {
-  const [row] = await sql<Array<{ origin: string | null; name: string | null }>>`
-    SELECT gm.origin, (SELECT fp.name FROM football_players fp WHERE fp.id = ${footballPlayerId}) AS name
-      FROM football_grid_matches gm
+  Promise<{ policy: LiveCheckPolicy; playerName: string | null; evidence?: PlayerEvidence }> {
+  const [row] = await sql<Array<PlayerEvidence & { origin: string | null; name: string | null }>>`
+    SELECT gm.origin, fp.name, fp.transfermarkt_id AS "sourceId", fp.date_of_birth::text AS dob,
+           fp.position_group AS position, fp.source_payload->>'position' AS "sourcePosition",
+           fp.data_quality_status = 'usable' AS usable,
+           CASE WHEN ${config.FOOTBALL_GRID_CONTRADICTIONS !== 'off'} THEN ARRAY(
+             SELECT d.entity_ref FROM football_grid_criterion_definitions d
+              WHERE d.family = 'wildcard'
+                AND EXISTS (SELECT 1 FROM football_grid_criterion_players cp
+                  WHERE cp.judge_version_id = gm.judge_version_id AND cp.definition_id = d.id
+                    AND cp.football_player_id = fp.id)
+           ) ELSE ARRAY[]::text[] END AS listed
+      FROM football_grid_matches gm LEFT JOIN football_players fp ON fp.id = ${footballPlayerId}
      WHERE gm.match_id = ${matchId}`;
-  return { policy: liveCheckPolicy(row?.origin ?? null), playerName: row?.name ?? null };
+  return { policy: liveCheckPolicy(row?.origin ?? null), playerName: row?.name ?? null, evidence: row };
 }
 
 /**
@@ -219,6 +229,7 @@ export async function runFootballGridLiveCheck(input: {
   footballPlayerId: string;
   judgeVersionId: string;
   playerName: string;
+  evidence?: PlayerEvidence;
   typed: string;
   /** Whether a name the model read is, by our own name index, this very footballer. */
   sameFootballer: (name: string) => Promise<boolean>;
@@ -241,11 +252,22 @@ export async function runFootballGridLiveCheck(input: {
   const [known] = await within<readonly Known[]>(sql<Known[]>`
     SELECT outcome, verdict, searched, source_url
       FROM football_grid_live_checks
-     WHERE judge_version_id = ${input.judgeVersionId} AND row_key = ${row.key} AND column_key = ${column.key}
+     WHERE judge_version_id = ${input.judgeVersionId}
+       AND ((row_key = ${row.key} AND column_key = ${column.key})
+         OR (row_key = ${column.key} AND column_key = ${row.key}))
        AND football_player_id = ${input.footballPlayerId} AND review <> 'refused'
        AND model IS DISTINCT FROM 'cache' AND decided_at > now() - interval '30 days'
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked')))
      ORDER BY decided_at DESC LIMIT 1`, []);
+  // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
+  const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
+  if (!known && input.evidence && (mode === 'shadow' || mode === 'enforce')) {
+    const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column);
+    if (reason) {
+      logger.info({ commandInboxId: input.commandInboxId, mode, reason }, 'Football Grid clue contradiction');
+      if (mode === 'enforce') return false;
+    }
+  }
   if (!known) {
     // A lookup that does not answer in time counts as no allowance left.
     const [spent] = await within<ReadonlyArray<{ in_match: number; today: number }>>(sql<Array<{ in_match: number; today: number }>>`

@@ -16,13 +16,18 @@ there**. Steps 1–3, 5 and 6 below apply as written. Step 4 (agents) and step 8
 with the Season 3 backend and are run then.
 
 Production held **no** Kick Off rows before this release (`SELECT count(*) FROM room_pool WHERE game = 'zone_match'`
-was 0 on 2026-12-21): check that again just before step 5. While it is still 0 there is no old pool to keep, and the
-way back is to take the new rows out (the game being off, nobody plays them), then the migration rollbacks below:
+was 0 on 2026-12-21): check that again just before step 5. While it is still 0 there is no old pool to keep: **skip
+the snapshot in step 5** (its checks refuse an empty pool), and the way back is to take the new rows out (the game being off, nobody plays them), then the migration rollbacks below:
 ```
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -c "BEGIN; SET LOCAL lock_timeout = '5s'; DELETE FROM room_pool WHERE game = 'zone_match'; COMMIT;"
 ```
 Run the migrations when the job queue is quiet: `20261221120000` and `20261221130000` hold `harness.jobs` while they
-also change `room_pool`/add tables, for at most their lock timeout; on a timeout run them again.
+also change `room_pool` and add tables. Their lock timeout applies to each lock they wait for, not to the whole file,
+so the queue can wait for a few of those in a row; on a timeout run them again.
+
+Production keeps its own show and Weekend League draws until Season 3, so a show can take a question Kick Off has in
+the meantime. **Before switching Kick Off on there**, seed the pool again (dry run first): the seed switches off every
+question a show or the league holds by then.
 
 ## Release order (staging first, then the same on prod)
 

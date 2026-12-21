@@ -1,3 +1,4 @@
+import { skyFact } from '../open-answers/career-facts.js';
 import type { Sql } from 'postgres';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
@@ -160,6 +161,11 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   // The model's doubt, stored when another pool had no search left, may still be searched (by this player's pool).
   const doubt = known && known.unsure && known.searched === false && known.pending !== false && prompt.open;
   if (known && !doubt) return verdictOf(prompt, matcher, known);
+  if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
+      left() >= MIN_WAIT_MS && matcher.find(typed) === null) {
+    const fact = await within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left()));
+    if (fact) return fact;
+  }
   if (known) {
     // This player was counted when the doubt was read.
     const fallback = verdictOf(prompt, matcher, known);

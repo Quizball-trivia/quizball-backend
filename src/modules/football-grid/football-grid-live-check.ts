@@ -1,3 +1,4 @@
+import { gridConflict } from '../open-answers/career-facts.js';
 import { coveredMiss } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
@@ -261,6 +262,13 @@ export async function runFootballGridLiveCheck(input: {
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked')))
      ORDER BY decided_at DESC LIMIT 1`, []);
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
+  const e = input.evidence;
+  if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
+      e?.usable && e.sourceId && e.dob) {
+    const keys = [row, column].filter(c => c.family === 'club' || c.family === 'wildcard').map(c => c.key);
+    if (keys.length && await within(gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys)
+      .catch(() => false), false)) return false;
+  }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
   if (!known && input.evidence && (mode === 'shadow' || mode === 'enforce')) {
     const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column)

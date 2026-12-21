@@ -162,6 +162,19 @@ describe('Tic Tac Toe live check: one move', () => {
       return { ...m, playerName: 'Lionel Messi', evidence };
     };
 
+    it('uses a reviewed staging fact before the ranked clock pauses even with broad rules off', async () => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+        db.replies.push({ match: 'FROM football_answer_facts', reply: () => [{ excluded: ['grid:club:lumen-fc'] }] });
+        await expect(runFootballGridLiveCheck(move())).resolves.toBe(false);
+        expect(events).toHaveLength(0);
+        expect(model.takeCheck).not.toHaveBeenCalled();
+        expect(db.queries.some(q => q.query.includes('INSERT'))).toBe(false);
+      } finally { config.NODE_ENV = env; }
+    });
+
     it.each(['list', 'career'])('uses a current %s exclusion for a club without a lookup', async scope => {
       db.replies.push({ match: 'JOIN football_grid_coverage', reply: () => [{ scope }] });
       await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(false);

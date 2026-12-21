@@ -38,3 +38,11 @@ The review file is a single JSON object with the following fields.
 - Include `family`, `coverage` set to `all-years`, a traceable `source`, the `reviewer`, and UTC `expiresAt` within 31 days. Never generate the review from the export alone.
 
 Run `npx tsx scripts/football-grid-coverage.ts check <review.json>` to compare sets. The tool checks equality, not the reliability of the source. Missing or extra members require a content correction first. After the coverage migration, appending `--apply` records a matching review. A new version requires fresh evidence. Remove an invalid review immediately. When a review expires, the list stops proving exclusions. The ordinary answer path remains authoritative. Keep FOOTBALL_GRID_CONTRADICTIONS off until shadow testing.
+
+## Shared staging pilot for Tic Tac Toe and Sky Shot
+
+Only staging reads football_answer_facts. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch, which stays off.
+
+Publish from the private career store using a stable player ID and matching birth date. Keep only unique exact full names across the sealed version. Use NFC lowercase keys. Bind each reviewed negative to a grid clue key prefixed with grid: or to questionKey for a Sky Shot question. Keep the same exclusions on each alias of a player. Expire every row within 31 days. Refresh after review or let it lapse. Never copy answer lists or the source export into Git.
+
+Sky Shot only maps to a uniquely named answer already on the question and reuses its tier. A changed English question, rule or open setting invalidates negative evidence. A failed lookup falls through to normal checking. Test both games again when publishing a new version.

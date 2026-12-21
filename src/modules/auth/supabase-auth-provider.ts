@@ -102,10 +102,28 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_verify_method': this.jwks ? 'jwks' : 'introspection',
     }, async () => {
       if (this.jwks) {
-        return this.verifyWithJwks(token);
+        const identity = await this.verifyWithJwks(token);
+        // JWT phone claims can be stale. Shadow comparisons still inspect the raw claims.
+        identity.phoneVerifiedAt = null;
+        return this.withPhoneCheck(identity, token);
       }
       return this.verifyWithCachedIntrospection(token);
     });
+  }
+
+  private withPhoneCheck(identity: AuthIdentity, token: string): AuthIdentity {
+    const phone = normalizeOptionalText(identity.phoneNumber);
+    if (!phone) return identity;
+    const subject = identity.subject;
+    // Attach only to this request's identity, never to the cached value or serialized claims.
+    Object.defineProperty(identity, 'resolvePhoneConfirmation', {
+      value: async () => {
+        const current = await this.verifyWithIntrospection(token);
+        if (current.subject !== subject || normalizeOptionalText(current.phoneNumber) !== phone) return null;
+        return current.phoneVerifiedAt ?? null;
+      },
+    });
+    return identity;
   }
 
   /**
@@ -153,7 +171,7 @@ export class SupabaseAuthProvider implements AuthProvider {
     const cacheKey = tokenCacheKey(token);
     const cached = this.introspectionCache.get(cacheKey);
     if (cached && cached.expiresAtMs > Date.now()) {
-      return cloneIdentity(cached.identity);
+      return this.withPhoneCheck(cloneIdentity(cached.identity), token);
     }
     if (cached) {
       this.introspectionCache.delete(cacheKey);

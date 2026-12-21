@@ -198,6 +198,23 @@ export const wlOrchestratorRepo = {
   },
 
   /**
+   * The answer clock of a host-run event that has not started. A running or finished show keeps the clock it began
+   * with; a row that already has this value is not written.
+   */
+  async setHostRunQuestionTime(tournamentId: string, questionTimeMs: number): Promise<boolean> {
+    const rows = await sql`
+      UPDATE wl_tournaments
+         SET config = config || ${sql.json({ question_time_ms: questionTimeMs } as never)}, updated_at = NOW()
+       WHERE id = ${tournamentId} AND is_test = true AND config ? 'host_email'
+         AND qualifier_starts_at IS NULL
+         AND status IN ('scheduled', 'content_pending', 'ready', 'entry_open')
+         AND (config->>'question_time_ms') IS DISTINCT FROM ${String(questionTimeMs)}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  },
+
+  /**
    * Load a show pack into a host-run event, replacing whatever questions it
    * has — only before the show starts: the row lock serializes with the
    * host's Start (which claims qualifier_starts_at), and an event that has

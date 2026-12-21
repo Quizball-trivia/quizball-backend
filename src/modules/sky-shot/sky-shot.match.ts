@@ -1,0 +1,138 @@
+import { withinEdits } from '../footballers/footballers.text.js';
+import { normalizeAnswer, typoToleranceFor } from '../pistas/pistas.normalize.js';
+import { LOCALES } from './sky-shot.rules.js';
+
+/**
+ * How a typed Sky Shot answer is read against a question's stored answers. An answer can be anything (a footballer, a
+ * club, a brand, a kind of shot) and is typed in any supported language, so every stored answer carries its names
+ * in those languages and any other spelling worth knowing. The stored list answers first and at once; what it does
+ * not know goes to the judge (sky-shot.judge.ts).
+ */
+export interface MatchAnswer { name: Record<string, string | undefined>; alt?: readonly string[]; tier: number }
+
+/** Spaces and punctuation never decide a match: "North-Field", "northfield" and "north field" are one answer. */
+export const answerKey = (text: string): string => normalizeAnswer(text).replace(/ /g, '');
+
+export interface Matcher {
+  /** The index of the stored answer typed, or null (a typo of one counts). */
+  find(typed: string): number | null;
+  /** The same without typos: a whole spelling or a surname as stored. A typo may be another thing the rule excludes. */
+  exact(typed: string): number | null;
+  /**
+   * The index of the stored answer a model or a search named, or null: only a whole stored spelling counts, never a surname
+   * or a typo, so a name the model gives for something else is never read as a listed answer.
+   */
+  identify(name: string): number | null;
+}
+
+const wordsOf = (text: string): string[] => normalizeAnswer(text).split(' ').filter(Boolean);
+const digitsOf = (text: string): string => text.normalize('NFKC').replace(/\P{N}/gu, '');
+
+/**
+ * Whether `typed` is `stored` with typos. A number is never a typo ("Club 05" is not "Club 04"). Two typos are only
+ * forgiven in one long word or one in each of two words: "Teo Brava" is two letters from "Teo Grana".
+ */
+function isTypoOf(typed: readonly string[], stored: readonly string[]): boolean {
+  const [a, b] = [typed.join(''), stored.join('')];
+  if (digitsOf(a) !== digitsOf(b)) return false;
+  const budget = typoToleranceFor(a.length);
+  if (budget === 0 || !withinEdits(b, a, budget)) return false;
+  if (budget === 1 || withinEdits(b, a, 1)) return true;
+  return typed.length === stored.length && (typed.length === 1 || typed.every((word, i) => withinEdits(stored[i], word, 1)));
+}
+
+/** Endings many names share, in every script the game is played in: alone they name nobody, and the surname stands before them. */
+const GENERATION = new Set([
+  'junior', 'júnior', 'jr', 'senior', 'sr', 'filho', 'neto', 'sobrinho', 'ii', 'iii',
+  'жуниор', 'джуниор', 'юниор', 'младший', 'старший', 'филью', 'фильо', 'нету', 'нето',
+  'ჟუნიორი', 'ჯუნიორი', 'ჟუნიორ', 'უმცროსი', 'უფროსი', 'ფილიო', 'ნეტო',
+  'τζούνιορ', 'τζούνιορς', 'ζούνιορ', 'φίλιο', 'νέτο',
+  'جونيور', 'جونيور', 'جونيو', 'فيليو', 'نيتو',
+].flatMap((ending) => wordsOf(ending)));
+
+let countries: Set<string> | null = null;
+/** Every country's name in the game's languages: one of them is never a typo of another, however close the two are. */
+function countryKeys(): Set<string> {
+  if (countries) return countries;
+  countries = new Set();
+  for (const locale of LOCALES) {
+    const names = new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' });
+    for (let a = 65; a <= 90; a += 1) for (let b = 65; b <= 90; b += 1) {
+      const name = names.of(String.fromCharCode(a, b));
+      if (name) countries.add(answerKey(name));
+    }
+  }
+  return countries;
+}
+
+/** A typo is only forgiven against a spelling of five letters or more: a short one sits one edit from unrelated words. */
+const TYPO_MIN_KEY = 5;
+
+/**
+ * `people`: the answers are persons, so the end of a name names them ("Orlo", "van Orlo"). Only the names in each language give
+ * surnames: another spelling may carry a word that says which one is meant ("Orlo keeper") and is matched only whole. When several answers share what was
+ * typed (two footballers of one surname, both of whom fit), the answer is right either way: the best known one (the
+ * lowest tier, then the first stored) is the one credited.
+ */
+export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): Matcher {
+  const exact = new Map<string, number>();
+  const better = (a: number, b: number): number => (answers[a].tier < answers[b].tier || (answers[a].tier === answers[b].tier && a < b) ? a : b);
+  const add = (key: string, index: number, into: Map<string, number>) => {
+    if (!key) return;
+    const held = into.get(key);
+    into.set(key, held === undefined ? index : better(held, index));
+  };
+  const surnames = new Map<string, number>();
+  // The words of every spelling long enough to forgive a typo against.
+  const worded = new Map<string, string[]>();
+  const remember = (words: string[]) => { const key = words.join(''); if (key.length >= TYPO_MIN_KEY && !worded.has(key)) worded.set(key, words); };
+  answers.forEach((answer, index) => {
+    const names = Object.values(answer.name).filter((text): text is string => typeof text === 'string');
+    for (const spelling of [...names, ...(answer.alt ?? [])]) {
+      const words = wordsOf(spelling);
+      add(words.join(''), index, exact);
+      remember(words);
+    }
+    for (const spelling of people ? names : []) {
+      // "Tavo (born 1990)": what the brackets say tells two people apart; it is nobody's surname.
+      const words = wordsOf(spelling.replace(/\s*[([（][^)\]）]*[)\]）]/g, ' '));
+      const whole = people && words.length > 2 && GENERATION.has(words.at(-1)!) ? words.slice(0, -1) : null;
+      for (const name of whole ? [words, whole] : [words]) for (let from = 1; from < name.length; from += 1) {
+        const end = name.slice(from);
+        if (end.join('').length < 4 || (end.length === 1 && GENERATION.has(end[0]))) continue;
+        add(end.join(''), index, surnames);
+        remember(end);
+      }
+    }
+  });
+  const whole = new Map(exact);
+  // A full spelling always wins over a surname: "Orlo" typed in full is that answer, not another one's surname.
+  for (const [key, index] of surnames) if (!exact.has(key)) exact.set(key, index);
+
+  return {
+    identify(name: string): number | null {
+      return whole.get(answerKey(name)) ?? null;
+    },
+    exact(typed: string): number | null {
+      const key = answerKey(typed);
+      return key ? exact.get(key) ?? null : null;
+    },
+    find(typed: string): number | null {
+      const key = answerKey(typed);
+      if (!key) return null;
+      const hit = exact.get(key);
+      if (hit !== undefined) return hit;
+      if (countryKeys().has(key)) return null;
+      const words = wordsOf(typed);
+      let found: number | null = null;
+      for (const [candidate, stored] of worded) {
+        if (!isTypoOf(words, stored)) continue;
+        const index = exact.get(candidate)!;
+        // A typo that could be two different answers is nobody's: the judge (or the player) settles it.
+        if (found !== null && found !== index) return null;
+        found = index;
+      }
+      return found;
+    },
+  };
+}

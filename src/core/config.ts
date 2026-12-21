@@ -285,6 +285,8 @@ const configSchema = z.object({
     z.string().min(1).optional(),
   ),
   ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  /** How long a player's typed answer may wait for its live check. */
+  ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
   ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
   ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
   FOOTBALL_GRID_QUEUE_ENABLED: z

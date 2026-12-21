@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { AppError, AuthenticationError, ErrorCode } from '../../core/errors.js';
@@ -269,34 +269,6 @@ export class SupabaseAuthProvider implements AuthProvider {
     });
   }
 
-  /**
-   * Extract identity from JWT payload.
-   */
-  private extractIdentity(payload: JWTPayload): AuthIdentity {
-    if (!payload.sub) {
-      throw new AuthenticationError('Invalid token: no subject claim');
-    }
-
-    const userMetadata = payload.user_metadata as Record<string, unknown> | undefined;
-    const name =
-      (userMetadata?.full_name as string | undefined) ||
-      (userMetadata?.name as string | undefined) ||
-      (userMetadata?.preferred_username as string | undefined);
-    const avatarUrl =
-      (userMetadata?.avatar_url as string | undefined) ||
-      (userMetadata?.picture as string | undefined);
-
-    return {
-      provider: 'supabase',
-      subject: payload.sub,
-      email: typeof payload.email === 'string' ? payload.email : undefined,
-      phoneNumber: normalizeOptionalText(payload.phone),
-      phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
-      name,
-      avatarUrl,
-      claims: payload as Record<string, unknown>,
-    };
-  }
 }
 
 /**

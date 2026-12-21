@@ -208,10 +208,14 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   const lot = state.currentLot;
   if (state.phase !== 'bidding' || !lot?.clockEndsAt) return;
   const latest = Date.parse(lot.clockEndsAt) - BOT_CLOCK_MARGIN_MS;
+  // A bot's pause runs from the last bid (or from the lot opening), not from this call: a manager dropping out
+  // re-plans the others, and that must not make them start thinking all over again.
+  const since = Date.parse(lot.bids[lot.bids.length - 1]?.placedAt ?? lot.startedAt);
+  const from = Number.isFinite(since) ? since : now.getTime();
   await Promise.all(state.seats.filter((seat) => seat.isBot).map(async (seat) => {
     const decision = decideAuction2Bot(state, seat.seatId, BOT_TIMING);
     if (decision.action === 'wait') return;
-    const dueAt = Math.max(now.getTime() + 20, Math.min(now.getTime() + decision.delayMs, latest));
+    const dueAt = Math.max(now.getTime() + 20, Math.min(from + decision.delayMs, latest));
     await scheduleRealtimeTimer('auction2_bot', `${state.matchId}:${seat.seatId}`, new Date(dueAt), {
       kind: 'auction2_bot',
       matchId: state.matchId,

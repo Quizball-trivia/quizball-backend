@@ -34,6 +34,7 @@ const BOT_MATCH_DAILY_LIMIT = 5;
 const WORKER_INTERVAL_MS = 5_000;
 const WORKER_BATCH_SIZE = 20;
 const GOVERNOR_IDLE_INTERVAL_MS = 60_000;
+const PARKED_CONTEST_INTERVAL_MS = 60_000;
 
 interface SettlementRow {
   outbox_id: string;
@@ -77,6 +78,7 @@ export interface FootballGridRewardResult {
 let workerTimer: NodeJS.Timeout | null = null;
 let workerRunning = false;
 let nextGovernorScanAt = 0;
+let nextParkedContestScanAt = 0;
 
 function isForfeitReason(reason: string | null): boolean {
   return reason === 'forfeit' || reason === 'no_action_timeouts' || reason === 'disconnect_timeout';
@@ -777,7 +779,10 @@ async function processPending(): Promise<void> {
        LIMIT ${WORKER_BATCH_SIZE}
     `;
     for (const row of rows) await footballGridSettlementService.settleMatch(row.match_id);
-    await writeParkedContests().catch((error) => logger.error({ err: error }, 'Football Grid parked rated contests could not be read'));
+    if (Date.now() >= nextParkedContestScanAt) {
+      nextParkedContestScanAt = Date.now() + PARKED_CONTEST_INTERVAL_MS;
+      await writeParkedContests().catch((error) => logger.error({ err: error }, 'Football Grid parked rated contests could not be read'));
+    }
     await processGovernorBacklog(rows.length > 0);
   } finally {
     workerRunning = false;

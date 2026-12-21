@@ -36,7 +36,11 @@ describe('Football Grid governor recovery scheduling', () => {
     await start();
     expect(mocks.list).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(55_000);
-    expect(mocks.sql).toHaveBeenCalledTimes(12);
+    const calls = (part: string) => mocks.sql.mock.calls.filter(([text]) => (text as string[]).join('').includes(part)).length;
+    expect(calls("status IN ('pending','failed')")).toBe(12);
+    // Rated contests still to be written are looked for once a minute.
+    expect(calls('rankContest')).toBe(1);
+    expect(mocks.sql).toHaveBeenCalledTimes(13);
     expect(mocks.list).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(mocks.list).toHaveBeenCalledTimes(2);

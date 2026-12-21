@@ -4,18 +4,15 @@ import { z } from 'zod';
 import { errorResponseSchema } from '../../http/openapi/common-schemas.js';
 import { registerEndpoint } from '../../http/openapi/register-endpoint.js';
 import { storeProductTypeSchema } from '../store/store.schemas.js';
-import { ZONE_MATCH_HELPLINE_IDS } from '../store/store.types.js';
 import { zoneLoadoutBodySchema, zoneQuoteParamsSchema } from './zone-items.service.js';
 
 const slots = z.object({ celebration: z.string(), ball: z.string(), tifo: z.string() });
 
 export const zoneLockerResponseSchema = z.object({
   enabled: z.boolean(),
-  helplines: z.record(z.enum(ZONE_MATCH_HELPLINE_IDS), z.number().int().nonnegative()),
   owned: z.object({ celebration: z.array(z.string()), ball: z.array(z.string()), tifo: z.array(z.string()) }),
   defaults: slots,
   equipped: slots,
-  starterGiftGranted: z.boolean(),
 });
 
 export const zoneQuoteResponseSchema = z.object({
@@ -38,7 +35,7 @@ export function registerZoneItemsOpenApi(registry: OpenAPIRegistry): void {
   registerEndpoint(registry, {
     method: 'get',
     path: '/api/v1/zone-match/locker',
-    summary: "The caller's Quiz Match items (grants the starter helplines once when items are on)",
+    summary: "The caller's Quiz Match cosmetics: owned, defaults and equipped",
     tags: ['Zone match'],
     security: [{ bearerAuth: [] }],
     responses: { 200: { description: 'Locker', schema: zoneLockerResponseSchema }, ...common },
@@ -67,7 +64,7 @@ export function registerZoneItemsOpenApi(registry: OpenAPIRegistry): void {
     responses: {
       200: { description: 'Quote', schema: zoneQuoteResponseSchema },
       404: { description: 'Not a game item on sale, or items switched off', schema: errorResponseSchema },
-      409: { description: 'A pack/bundle item is off sale (item_unavailable)', schema: errorResponseSchema },
+      409: { description: 'A bundle item is off sale (item_unavailable)', schema: errorResponseSchema },
       ...common,
     },
   });

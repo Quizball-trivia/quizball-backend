@@ -17,7 +17,7 @@ const push = {
 const prior = Object.fromEntries(Object.keys(push).map((key) => [key, config[key as keyof typeof config]]));
 const { privateKey, publicKey } = await generateKeyPair('RS256');
 const keys = createLocalJWKSet({ keys: [await exportJWK(publicKey)] });
-const sample = { subscriptionNotification: { purchaseToken: 'test-once' } };
+const sample = { voidedPurchaseNotification: { purchaseToken: 'test-once' } };
 function envelope(event: unknown = sample, packageName = 'io.quizball.mobile') {
   return {
     subscription: push.GOOGLE_PLAY_PUSH_SUBSCRIPTION,
@@ -75,11 +75,10 @@ describe('Native provider notifications', () => {
       await expect(playNotice(body, jwt, keys)).rejects.toThrow();
     }
   });
-  it('handles subscription and void notices and ignores test and new order events', async () => {
+  it('handles void and cancel notices and ignores test, new order and leftover subscription events', async () => {
     const jwt = await sign();
     for (const event of [
       sample,
-      { voidedPurchaseNotification: { purchaseToken: 'test-once' } },
       { oneTimeProductNotification: { purchaseToken: 'test-once', notificationType: 2 } },
     ]) {
       expect(await playNotice(envelope(event), jwt, keys)).toMatchObject({
@@ -91,6 +90,7 @@ describe('Native provider notifications', () => {
     for (const event of [
       { testNotification: {} },
       { oneTimeProductNotification: { purchaseToken: 'test-once', notificationType: 1 } },
+      { subscriptionNotification: { purchaseToken: 'test-once' } },
     ]) {
       expect(await playNotice(envelope(event), jwt, keys)).toBeNull();
     }

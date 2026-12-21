@@ -213,7 +213,8 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       data: { state: State; stateVersion: number; contentVersion: number; completion: { score: number; stat: number } | null },
       /**
        * A write that only records what the clock already decided (a category lost to time) at `settledAt`: a ranked
-       * run that settled before its day closed is still written after the close. Never for a player's move.
+       * run that settled before its day closed is still written after the close. For a player's move only when an
+       * earlier write already took it in at that instant (an answer waiting for its verdict).
        */
       settledAt?: Date,
     ): Promise<Row | null> {

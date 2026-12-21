@@ -35,12 +35,8 @@ describe('memberLoadout', () => {
   it('brings the equipped celebration and tifo, every match the same', async () => {
     repo.getLoadout.mockResolvedValue({ celebration: 'siu', ball: null, tifo: 'inferno' });
     for (let i = 0; i < 5; i += 1) {
-      expect(await memberLoadout('u1', ['fans'])).toEqual({ helplines: ['fans'], celebration: 'siu', tifo: 'inferno' });
+      expect(await memberLoadout('u1')).toEqual({ celebration: 'siu', tifo: 'inferno' });
     }
   });
 
-  it('keeps the helplines when the equipped items cannot be read', async () => {
-    repo.getLoadout.mockRejectedValue(new Error('db down'));
-    expect(await memberLoadout('u1', ['fans'])).toEqual({ helplines: ['fans'], celebration: 'classic', tifo: 'matchday-mix' });
-  });
 });

@@ -165,10 +165,10 @@ describe('Road definitions', () => {
     expect(titleBadge.thresholds).toEqual([6, 25, 50]);
   });
 
-  it('places helplines at 12/22/32/42 and 50 coins on every other plain level', () => {
-    expect(SEASON3_ROAD.rewardsAt(12)).toEqual([{ key: 'helpline-fifty', kind: 'helpline', helpline: 'fifty' }]);
-    expect(SEASON3_ROAD.rewardsAt(42)[0]).toMatchObject({ helpline: 'second' });
+  it('pays 250 coins at the old helpline levels 12/22/32/42 (same receipt keys) and 50 on every other plain level', () => {
+    expect(SEASON3_ROAD.rewardsAt(12)).toEqual([{ key: 'helpline-fifty', kind: 'coins', coins: 250 }]);
+    expect(SEASON3_ROAD.rewardsAt(42)).toEqual([{ key: 'helpline-second', kind: 'coins', coins: 250 }]);
     expect(SEASON3_ROAD.rewardsAt(3)).toEqual([{ key: 'coins', kind: 'coins', coins: 50 }]);
-    expect(allRewards(SEASON3_ROAD).filter((r) => r.reward.kind === 'coins')).toHaveLength(32);
+    expect(allRewards(SEASON3_ROAD).filter((r) => r.reward.kind === 'coins')).toHaveLength(36);
   });
 });

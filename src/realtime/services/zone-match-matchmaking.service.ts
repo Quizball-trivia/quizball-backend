@@ -7,9 +7,7 @@ import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { isRoomGameEnabled } from '../../modules/room/room.config.js';
 import { clientCanPlay } from '../../modules/room/room.registry.js';
 import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION } from '../../modules/room/games/zone-match/zone-match.room.js';
-import { ownedPicks } from '../../modules/room/games/zone-match/zone-match.loadouts.js';
 import { isSeason3ItemsEnabled } from '../../modules/store/game-items.js';
-import type { ZoneMatchHelplineId } from '../../modules/store/store.types.js';
 import { roomService } from '../../modules/room/room.service.js';
 import { RoomError } from '../../modules/room/room.types.js';
 import { createZoneBotUser, deleteZoneBotUser, startZoneMatchBot } from '../../modules/room/games/zone-match/zone-match.bot.js';
@@ -29,7 +27,7 @@ import { userSessionGuardService } from './user-session-guard.service.js';
  * human; at a per-search random 10–20 s (a fixed delay reads as scripted) the durable fallback timer seats the
  * server practice bot instead. Both outcomes start an ordinary zone-match room: the queue mints a synthetic lobby
  * (ranked 1.0's reservation-anchor trick), so the room runtime, the web handoff and the reconnect pointer all work
- * unchanged. No RP, no tickets: the beta queue never touches live ranked.
+ * unchanged. No RP: the beta queue never touches live ranked.
  */
 
 const QUEUE_KEY = 'zone_match:mm:queue';
@@ -62,15 +60,10 @@ interface QueuedZoneSearch {
   socketId?: string;
   /** When this server received its start (an older screen's '*' cancel removes only searches started before it). */
   receivedAt?: number;
-  /**
-   * Season 3: the helplines this search takes into an items match (version 7) (owned when it queued; re-checked when the match is
-   * dealt). Absent for an older screen, a guest, or a tab that can't draw version 7.
-   */
-  helplines?: ZoneMatchHelplineId[];
 }
 
 /** What a start knows about itself: the screen's attempt id (if it sent one) and when this server received it. */
-export interface ZoneSearchStart { attemptId?: string; receivedAt: number; helplines?: ZoneMatchHelplineId[] }
+export interface ZoneSearchStart { attemptId?: string; receivedAt: number }
 
 const searchKey = (searchId: string) => `${SEARCH_PREFIX}${searchId}`;
 const searchExpiresAt = (search: QueuedZoneSearch) => search.queuedAt + MAX_SEARCH_AGE_MS;
@@ -189,7 +182,6 @@ const searchingPayload = (search: QueuedZoneSearch, attemptId: string | undefine
   queuedAt: new Date(search.queuedAt).toISOString(),
   fallbackAt: new Date(search.fallbackAt).toISOString(),
   ...(card ? { form: card.form, clubId: card.clubId } : {}),
-  ...(search.helplines ? { helplines: search.helplines } : {}),
 });
 
 async function expireSearch(io: QuizballServer, search: QueuedZoneSearch): Promise<void> {
@@ -254,7 +246,7 @@ async function scheduleFallback(search: QueuedZoneSearch): Promise<void> {
   );
 }
 
-/** The tab can play a queue match (paid helplines: zone_match@2) / can draw the ban-only category draft (zone_match@6). */
+/** The tab can play a queue match (zone_match@2) / can draw the ban-only category draft (zone_match@6). */
 const declaresVersion = (games: readonly string[] | undefined, version: number): boolean => clientCanPlay('zone_match', games, version);
 const canDrawQueueMatch = (games: readonly string[] | undefined): boolean => declaresVersion(games, ZONE_MATCH_PAID_VERSION);
 /** Season 3 items (version 7): the server switch on and the tab declares `zone_match@7`. */
@@ -297,7 +289,6 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
   const started = await userSessionGuardService.withUserSessionLocks(searches.map((s) => s.userId), async (): Promise<Delivery | null> => {
     let draft = true;
     let items = true;
-    const picks: Record<string, ZoneMatchHelplineId[]> = {};
     for (const search of searches) {
       const fresh = await readSearch(search.searchId);
       if (!fresh || fresh.userId !== search.userId) return null;
@@ -315,7 +306,6 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
       }
       draft &&= capability.draft;
       items &&= capability.items;
-      if (fresh.helplines) picks[fresh.userId] = fresh.helplines;
     }
     const [first, second] = searches;
     let lobbyId: string | null = null;
@@ -341,9 +331,8 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
       effects = await roomService.createFromLobby({
         lobbyId: lobby.id, game: 'zone_match', options: null, players, origin: 'queue',
         // The draft only when every searcher's screen can draw it; otherwise today's random deal (version 2). Season 3
-        // items (version 7) only when every searcher's screens draw them too: else the picks stay unused (nothing spent).
+        // items (version 7: celebrations and tifos) only when every searcher's screens draw them too.
         maxVersion: draft ? (items ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION) : ZONE_MATCH_PAID_VERSION,
-        ...(draft && items ? { helplines: picks } : {}),
         // Season 3 rank layer: the rated admission is written with the match (nothing unless Quiz Match's ranked switch is on).
         onCreatedTx: (tx, matchId) => admitZoneMatchTx(tx, matchId, players).then(() => undefined),
       });
@@ -421,7 +410,7 @@ async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
 }
 
 export const zoneMatchMatchmakingService = {
-  /** What this server's queue deals: 7 (helpline picks carried) only with the Season 3 items switch on. */
+  /** What this server's queue deals: 7 (Season 3 cosmetics) only with the Season 3 items switch on. */
   queueInfo(): { versions: number[] } {
     return { versions: [ZONE_MATCH_PAID_VERSION, ZONE_MATCH_DRAFT_VERSION, ...(isSeason3ItemsEnabled() ? [ZONE_MATCH_ITEMS_VERSION] : [])] };
   },
@@ -440,17 +429,6 @@ export const zoneMatchMatchmakingService = {
     const userId = socket.data.user.id;
     const { attemptId } = start;
     const isGuest = socket.data.user.is_guest === true;
-    // Season 3 picks: kept only for a signed-in player whose tab draws version 7, and only those owned now (each needs
-    // at least one; the match re-checks when it is dealt). A guest or an older tab searches without.
-    let helplines: ZoneMatchHelplineId[] | undefined;
-    if (start.helplines && itemsOn(socket.data.games)) {
-      try {
-        helplines = isGuest ? [] : await ownedPicks(userId, start.helplines);
-      } catch (error) {
-        logger.warn({ error, userId }, 'Zone queue picks could not be checked: searching without helplines');
-        helplines = [];
-      }
-    }
     if (!queueOpen()) {
       socket.emit('error', { code: 'ZONE_QUEUE_UNAVAILABLE', message: 'Ranked 2.0 search is not available right now' });
       return;
@@ -503,7 +481,6 @@ export const zoneMatchMatchmakingService = {
         ...(attemptId ? { attemptId } : {}),
         socketId: socket.id,
         receivedAt: start.receivedAt,
-        ...(helplines ? { helplines } : {}),
       };
       // The cancellation check and the insert are one atomic step: a cancel that came in while this start waited
       // (rate limits, the session lock) is never undone by it.

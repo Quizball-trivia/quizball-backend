@@ -7,20 +7,13 @@ import { MIN_QUESTIONS_PER_CATEGORY } from '../../modules/lobbies/lobbies.consta
 import { getRedisClient } from '../redis.js';
 import { acquireLock, releaseLock } from '../locks.js';
 import { logger } from '../../core/logger.js';
-import { rankedAiLobbyKey } from '../ai-ranked.constants.js';
-import { reservationService } from '../../modules/synthetic-bots/reservation.service.js';
 import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.repo.js';
 import { emitLobbyState } from '../lobby-utils.js';
 import { warmupRealtimeService } from './warmup-realtime.service.js';
-import { userSessionGuardService } from './user-session-guard.service.js';
 import { withSpan } from '../../core/tracing.js';
 import { isAnalyticsEventEnabled } from '../../core/analytics/disabled-events.js';
 import { trackDraftStarted } from '../../core/analytics/game-events.js';
-import {
-  detachAllSocketsFromLobby,
-  resolveRankedAiUserIdForDraft,
-} from './lobby-lifecycle.helpers.js';
-import { emitClosedLobbyStateForMode } from './lobby-membership.helpers.js';
+import { resolveRankedAiUserIdForDraft } from './lobby-lifecycle.helpers.js';
 
 const DRAFT_START_GUARD_PREFIX = 'draft:starting:';
 const DRAFT_START_GUARD_TTL_SEC = 15;
@@ -49,41 +42,6 @@ export async function releaseDraftStartGuard(lobbyId: string): Promise<void> {
     await redis.del(`${DRAFT_START_GUARD_PREFIX}${lobbyId}`);
   }
   draftStartingSet.delete(lobbyId);
-}
-
-export async function abortRankedDraftStartForTickets(
-  io: QuizballServer,
-  lobby: { id: string; mode: 'friendly' | 'ranked' },
-  humanUserIds: string[]
-): Promise<void> {
-  // Ticket failure fires POST-activation (committed_at is set), so it must be
-  // able to reclaim a genuinely-stuck draft → teardown-intent. The AUTHORITATIVE
-  // in-lock live-match check inside the locked abort decides: if a reconnect
-  // activated + created a match first, the abort no-ops (the live match keeps the
-  // bot); if the draft is truly stuck (no match), it reclaims + tears down.
-  await reservationService.abortLobby(lobby.id, 'abort_start_for_tickets', { draftTeardown: true });
-  await warmupRealtimeService.cleanupLobby(lobby.id);
-  const redis = getRedisClient();
-  if (redis) {
-    await redis.del(rankedAiLobbyKey(lobby.id));
-  }
-  await emitClosedLobbyStateForMode(io, lobby.id, lobby.mode);
-  await detachAllSocketsFromLobby(io, lobby.id);
-
-  for (const userId of humanUserIds) {
-    io.to(`user:${userId}`).emit('ranked:queue_left');
-    io.to(`user:${userId}`).emit('error', {
-      code: 'INSUFFICIENT_TICKETS',
-      message: 'A player does not have enough tickets to start ranked.',
-      meta: {
-        lobbyId: lobby.id,
-        source: 'ranked_ticket_check',
-      },
-    });
-    await userSessionGuardService.emitState(io, userId);
-  }
-
-  logger.info({ lobbyId: lobby.id, humanUserIds }, 'Ranked draft start aborted: insufficient tickets');
 }
 
 /**

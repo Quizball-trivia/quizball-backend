@@ -1,7 +1,7 @@
 import type { AvatarSlot } from '../users/avatar-customization.js';
 import type { Json } from '../../db/types.js';
 
-/** The four types every deployed backend parses strictly. */
+/** The four types every deployed backend parses strictly. `ticket_pack` stays only for historic rows: never listed or sold. */
 export const LEGACY_STORE_PRODUCT_TYPES = [
   'coin_pack',
   'ticket_pack',
@@ -11,11 +11,12 @@ export const LEGACY_STORE_PRODUCT_TYPES = [
 
 /** Season 3 game items (Quiz Match). Readers skip them unless SEASON3_ITEMS_ENABLED, and skip any unknown type. */
 export const GAME_ITEM_PRODUCT_TYPES = [
-  'helpline',
-  'helpline_pack',
   'cosmetic',
   'cosmetic_bundle',
 ] as const;
+
+/** Kick Off helplines and their packs (removed): kept only so historic rows still read; never listed, sold or granted. */
+export const RETIRED_PRODUCT_TYPES = ['helpline', 'helpline_pack'] as const;
 
 /**
  * Real-money products (Stripe) with their own fulfilment: Season 3 chests (fixed contents; skipped by readers unless
@@ -23,15 +24,13 @@ export const GAME_ITEM_PRODUCT_TYPES = [
  */
 export const REAL_MONEY_PRODUCT_TYPES = ['chest', 'auction_pack'] as const;
 
-export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES] as const;
+export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES, ...RETIRED_PRODUCT_TYPES] as const;
 
 export type StoreProductType = typeof STORE_PRODUCT_TYPES[number];
 export type LegacyStoreProductType = typeof LEGACY_STORE_PRODUCT_TYPES[number];
 export type GameItemProductType = typeof GAME_ITEM_PRODUCT_TYPES[number];
 
 export const ZONE_MATCH_GAME = 'zone_match' as const;
-export const ZONE_MATCH_HELPLINE_IDS = ['fifty', 'fans', 'freeze', 'second', 'swap', 'noise', 'shuffle', 'fog'] as const;
-export type ZoneMatchHelplineId = typeof ZONE_MATCH_HELPLINE_IDS[number];
 export const COSMETIC_SLOTS = ['celebration', 'ball', 'tifo'] as const;
 export type CosmeticSlot = typeof COSMETIC_SLOTS[number];
 /** Starter (600) sits below Common; Iconic is earn-only (never sold, ITEM-RARITY R-1). */
@@ -54,6 +53,7 @@ export const STORE_TX_EVENT_TYPES = [
   'objective_reward_succeeded',
   'admin_progression_adjustment',
   'leaderboard_reset',
+  /** Historical only: the admin ticket-window reset was removed with tickets. */
   'admin_ticket_window_reset',
   'admin_account_ban',
   'admin_account_unban',
@@ -140,6 +140,7 @@ export interface StoreTransactionLogRow {
   coins_delta: number;
   /** Nullable only for historic rows written before minor-unit support. */
   coins_delta_minor: string | null;
+  /** Historical only: tickets were removed; new rows keep the column default 0. */
   tickets_delta: number;
   inventory_delta: Json;
   reason: string | null;
@@ -157,21 +158,14 @@ export interface WalletRow {
   coin_fraction_minor?: number;
   /** Coins owed from a refund, in minor units (bigint, so a string from postgres.js). */
   coin_debt_minor?: number | string;
-  tickets: number;
 }
 
 export interface WalletStateRow extends WalletRow {
   coin_fraction_minor: number;
-  tickets_refill_started_at: string | null;
 }
 
 export interface CoinPackMetadata {
   coins: number;
-  bonusPercent?: number;
-}
-
-export interface TicketPackMetadata {
-  tickets: number;
   bonusPercent?: number;
 }
 
@@ -184,17 +178,6 @@ export interface AvatarMetadata {
 
 export interface ChanceCardMetadata {
   effect: 'fifty_fifty';
-}
-
-export interface HelplineMetadata {
-  game: typeof ZONE_MATCH_GAME;
-  helplineId: ZoneMatchHelplineId;
-}
-
-export interface HelplinePackMetadata {
-  game: typeof ZONE_MATCH_GAME;
-  packId: string;
-  contents: Partial<Record<ZoneMatchHelplineId, number>>;
 }
 
 export interface CosmeticMetadata {
@@ -229,8 +212,6 @@ export interface ProfileCosmeticBundleMetadata {
 }
 
 export type GameItemMetadata =
-  | HelplineMetadata
-  | HelplinePackMetadata
   | CosmeticMetadata
   | CosmeticBundleMetadata
   | ProfileCosmeticMetadata
@@ -238,7 +219,6 @@ export type GameItemMetadata =
 
 export type ProductMetadata =
   | CoinPackMetadata
-  | TicketPackMetadata
   | AvatarMetadata
   | ChanceCardMetadata
   | GameItemMetadata;
@@ -267,20 +247,20 @@ export interface StorePurchaseReceipt {
 }
 
 export interface StoreWalletResponse {
-  premium?: import('./premium.js').Membership;
   coins: number;
   /** Display coins still owed from a refund; the next coins gained repay it first. Absent on old replayed snapshots. */
   coinDebt?: number;
+  /** @deprecated Always 5: only for clients cached before tickets were removed. */
   tickets: number;
+  /** @deprecated Never buyable: only for clients cached before tickets were removed. */
   ticketPurchaseCooldown: {
     canBuy: boolean;
     nextAvailableAt: string | null;
     remainingSeconds: number;
-    /** Tickets still purchasable inside the rolling 24h window (cap 5). */
     ticketsRemainingInWindow: number;
   };
-  /** Present (false) only while SEASON3_TICKETS_OFF is on: the client hides every ticket surface. */
-  ticketsEnabled?: false;
+  /** @deprecated Always false: clients cached before tickets were removed hide every ticket surface on it. */
+  ticketsEnabled: false;
 }
 
 export interface StoreInventoryItemResponse {
@@ -303,7 +283,6 @@ export interface ManualInventoryGrant {
 export interface ManualAdjustmentInput {
   userId: string;
   coinsDelta?: number;
-  ticketsDelta?: number;
   inventoryGrants?: ManualInventoryGrant[];
   reason: string;
   idempotencyKey?: string;

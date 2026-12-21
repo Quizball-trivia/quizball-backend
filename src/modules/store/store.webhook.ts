@@ -1,4 +1,3 @@
-import { premiumEvent } from './premium-billing.js';
 import express from 'express';
 import type Stripe from 'stripe';
 import { config } from '../../core/config.js';
@@ -61,7 +60,8 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
       });
 
       try {
-        if (await premiumEvent(event) || (event.data.object.object === 'checkout.session' && event.data.object.mode === 'subscription')) {
+        // Premium subscriptions were removed; a leftover sandbox subscription's checkout is acknowledged, never fulfilled.
+        if (event.data.object.object === 'checkout.session' && event.data.object.mode === 'subscription') {
           res.status(200).json({ received: true });
           return;
         }

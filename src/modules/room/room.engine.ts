@@ -61,9 +61,7 @@ export interface RoomDealContext {
    * is a choice, such as the zone match draft, deals that version only within it). Absent: not checked.
    */
   maxVersion?: number;
-  /** Per user id: the items each human picked before a queue search (the zone match's Season 3 helplines). */
-  helplines?: Record<string, readonly string[]>;
-  /** 'queue': a matchmaking queue started it (a friends room has no pick step: nobody brings items). */
+  /** 'queue': a matchmaking queue started it. */
   origin?: 'queue' | null;
   /** A ranked table: content must suit every person at it (a game never relaxes its audience rule for one). */
   ranked?: boolean;
@@ -142,21 +140,6 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   refusal?(state: State, content: Content, round: number, text: string): RoomRefusal | null;
   /** A slow game's own absence allowance (one disconnection, and all of a seat's in a match); the runtime's otherwise. */
   absence?: { awayMs: number; budgetMs: number };
-  /**
-   * A move that costs the seat coins (a paid helpline): what `seat`'s accepted `command` took `before` → `after` to.
-   * The runtime debits it in the command's own transaction; a seat that can't pay has the command refused
-   * (`insufficient_coins`) and the state stays as it was. Bot seats (users.is_ai) are never charged.
-   */
-  charge?(before: State, after: State, seat: number, command: Command): { coins: number; item: string } | null;
-  /**
-   * A move that uses one of the seat's owned items (a Season 3 helpline): what `seat`'s accepted `command` took `before`
-   * → `after` to use. The runtime takes the item from the seat's inventory and records the spend in the command's own
-   * transaction; a seat that doesn't own it has the command refused (`helpline_not_owned`) and the state stays as it
-   * was. Bot seats never use items up.
-   */
-  consume?(before: State, after: State, seat: number, command: Command): { itemId: string } | null;
-  /** Items used in a completed match that never took effect (given back when it ends). */
-  unspent?(state: State): Array<{ seat: number; itemId: string }>;
   /**
    * Per seat and question category, what the seat answered (and got right) in a completed match; the runtime adds it to
    * the players' per-category stats once, when the match completes. Bots and guests are never counted.

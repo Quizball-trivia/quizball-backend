@@ -477,13 +477,22 @@ describe('auction 2.0 engine', () => {
       expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
     }
     const tournament = state.tournament!;
-    const games = (count - 1) * (count <= 4 ? 2 : 1);
+    const games = (count - 1) * (count <= 6 ? 2 : 1);
     expect(tournament.league).toHaveLength(count * games / 2);
     expect(tournament.table.map((row) => row.played)).toEqual(Array(count).fill(games));
-    expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
-      tournament.table[0].seatId,
-      tournament.table[1].seatId,
-    ]);
+    if (count === 5 || count === 6) {
+      // Semi-finals: 1st v 4th, 2nd v 3rd; the winners, better-placed first, play the final.
+      const seatAt = (position: number) => tournament.table[position - 1].seatId;
+      expect(tournament.semis!.map((tie) => [tie.homeSeatId, tie.awaySeatId])).toEqual([[seatAt(1), seatAt(4)], [seatAt(2), seatAt(3)]]);
+      const winners = tournament.semis!.map((tie) => tie.winnerSeatId!);
+      expect([tournament.final.homeSeatId, tournament.final.awaySeatId].sort()).toEqual([...winners].sort());
+    } else {
+      expect(tournament.semis).toBeUndefined();
+      expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
+        tournament.table[0].seatId,
+        tournament.table[1].seatId,
+      ]);
+    }
 
     const finished = finishAuction2Match(state, ctx);
     expect(finished.phase).toBe('finished');

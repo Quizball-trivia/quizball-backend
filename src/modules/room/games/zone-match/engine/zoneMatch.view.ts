@@ -10,13 +10,11 @@
  *  - the other side's loadout beyond what they have shown, when loadouts are hidden;
  *  - the other side's draft bans until the bans are shown (only how many), and their record where it is too thin to show;
  *  - who kicks off, until the coin toss;
- *  - the other side's Ask the Fans poll and Shuffle Press order (Season 3): theirs alone — a seat with a Shuffle
- *    Press on it gets the options, and every option index, in the order it sees them;
  *  - the match log (written from one side's point of view).
  */
 
 import { BLUFF_CARDS, type CardId } from './zoneMatch.cards.js';
-import { DRAFT_MIN_ANSWERED, draftBans, type MatchState, type Mcq } from './zoneMatch.machine.js';
+import { DRAFT_MIN_ANSWERED, draftBans, type MatchState } from './zoneMatch.machine.js';
 import type { ZoneSide as DuelSide } from './zoneMatch.rules.js';
 
 /** Fields whose value is a side. */
@@ -61,28 +59,6 @@ export interface SeatView {
   opponentGuessed: boolean;
 }
 
-/**
- * A question as a seat with a Shuffle Press on it sees it: the options in `order` (display position → option) and every
- * option index — right answer, answers, Second Ball misses, 50/50s, the fan poll — at its display position.
- */
-export function inDisplayOrder(mcq: Mcq, order: readonly number[]): Mcq {
-  const at = (option: number) => order.indexOf(option);
-  const index = (option: number | null) => (option === null || option < 0 ? option : at(option));
-  const fans = mcq.fans?.player;
-  return {
-    ...mcq,
-    question: {
-      ...mcq.question,
-      options: order.map((option) => mcq.question.options[option]),
-      correctIndex: index(mcq.question.correctIndex) as number,
-    },
-    answers: { player: index(mcq.answers.player), opponent: index(mcq.answers.opponent) },
-    firstMiss: { player: index(mcq.firstMiss.player), opponent: index(mcq.firstMiss.opponent) },
-    hidden: { player: mcq.hidden.player.map(at), opponent: mcq.hidden.opponent.map(at) },
-    ...(mcq.fans ? { fans: { player: fans ? order.map((option) => fans[option]) : null, opponent: null } } : {}),
-  };
-}
-
 /** `seat`'s view of the match: turned round so the seat is "player", with what it can't know yet removed. */
 export function seatView(full: MatchState, seat: DuelSide, hiddenLoadouts = false): SeatView {
   const s: MatchState = seat === 'player' ? structuredClone(full) : flipState(full);
@@ -105,16 +81,6 @@ export function seatView(full: MatchState, seat: DuelSide, hiddenLoadouts = fals
       hidden: { ...s.mcq.hidden, opponent: [] },
       hiddenAt: { ...s.mcq.hiddenAt, opponent: null },
     };
-  }
-  // Season 3: their fan poll and their option order are theirs; yours is drawn in your order.
-  if (s.mcq && (s.mcq.fans || s.mcq.order)) {
-    s.mcq = {
-      ...s.mcq,
-      ...(s.mcq.fans ? { fans: { player: s.mcq.fans.player, opponent: null } } : {}),
-      ...(s.mcq.order ? { order: { player: s.mcq.order.player, opponent: null } } : {}),
-    };
-    const order = s.mcq.order?.player;
-    if (order) s.mcq = inDisplayOrder(s.mcq, order);
   }
   // The number question: its value and their guess only with the result.
   if (s.numeric && !s.numeric.result) {

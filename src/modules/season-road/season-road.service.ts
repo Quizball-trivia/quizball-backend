@@ -7,12 +7,12 @@ import { BADGE_BY_KEY, badgesProjecting, badgesVisible } from '../badges/badges.
 import { badgesRepo } from '../badges/badges.repo.js';
 import { grantEarnedItemInTx, roadRef } from '../items/items.grants.js';
 import { PLACEMENT_GAMES, TIER_NAMES, tierOf } from '../rank/rank.formula.js';
-import { canonicalHelplineId, isSeason3ItemsEnabled, zoneHelplineSlug } from '../store/game-items.js';
+import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { storeRepo } from '../store/store.repo.js';
 import { isRewardsEnabled, rewardsReady, type FinishInput } from '../rewards/rewards.service.js';
 import { manifestEntry, type ManifestEntry } from './game-manifest.js';
 import {
-  HELPLINE_FALLBACK_COINS, ROAD_BADGE, ROAD_TITLE_BADGE, allRewards, levelForXp, roadByCatalogueSeason, roadForSeason, xpForLevel,
+  ROAD_BADGE, ROAD_TITLE_BADGE, allRewards, levelForXp, roadByCatalogueSeason, roadForSeason, xpForLevel,
   type RoadDefinition, type RoadReward,
 } from './road.definitions.js';
 import { roadFlagOn } from './season-road.flags.js';
@@ -317,23 +317,6 @@ interface ReceiptRow {
 const rewardOf = (r: Pick<ReceiptRow, 'road_season' | 'level' | 'reward_key'>): RoadReward | null =>
   roadByCatalogueSeason(r.road_season)?.rewardsAt(r.level).find((x) => x.key === r.reward_key) ?? null;
 
-/** Did the member finish Quiz Match in this season (the Road helpline's swap rule)? */
-async function playedQuizMatchIn(q: Q, userId: string, seasonId: number): Promise<boolean> {
-  const [known] = await db(q)<Array<{ ok: boolean; rank: boolean }>>`
-    SELECT to_regclass('public.reward_finishes') IS NOT NULL AND to_regclass('public.seasons') IS NOT NULL AS ok, to_regclass('public.rating_changes') IS NOT NULL AS rank`;
-  if (!known?.ok) return false;
-  const inWindow = sql`f.finished_at >= s.starts_at AND (s.ends_at IS NULL OR f.finished_at < s.ends_at)`;
-  // A rated match counts in the rank season it was admitted to, as for its XP (creditDayInTx).
-  const [row] = await db(q)<Array<{ ok: boolean }>>`
-    SELECT true AS ok FROM reward_finishes f JOIN seasons s ON s.id = ${seasonId}
-    WHERE f.user_id = ${userId} AND f.game_key = 'ranked:zone_match' AND f.outcome <> 'not_eligible'
-      AND ${known.rank ? sql`COALESCE((
-            SELECT rc.season_id = s.id FROM rating_changes rc
-            WHERE rc.rated_user_id = f.user_id AND rc.source = substr(f.source, 6) AND rc.match_id::text = f.ref LIMIT 1), ${inWindow})` : inWindow}
-    LIMIT 1`;
-  return Boolean(row);
-}
-
 async function addCoinsLogged(q: TransactionSql, userId: string, coins: number, receipt: ReceiptRow, why: string): Promise<void> {
   if (!(await storeRepo.addCoinsInTx(q, userId, coins))) throw new Error('Road coins not credited');
   await storeRepo.insertTransactionLogInTx(q, {
@@ -382,18 +365,6 @@ async function grantOne(q: TransactionSql, userId: string, receipt: ReceiptRow, 
     case 'coins':
       await addCoinsLogged(q, userId, reward.coins, receipt, 'level');
       return { coins: reward.coins, detail: {} };
-    case 'helpline': {
-      // Owed while Season 3 items are off (both outcomes: the swap is decided when it is handed over).
-      if (!isSeason3ItemsEnabled()) return null;
-      if (!(await playedQuizMatchIn(q, userId, receipt.season_id))) {
-        await addCoinsLogged(q, userId, HELPLINE_FALLBACK_COINS, receipt, 'helpline_swap');
-        return { coins: HELPLINE_FALLBACK_COINS, detail: { swapped: true } };
-      }
-      const [product] = await storeRepo.getProductsBySlugsInTx(q, [zoneHelplineSlug(reward.helpline)]);
-      if (!product || !product.is_active || canonicalHelplineId(product) !== reward.helpline) return null;
-      await storeRepo.upsertInventoryInTx(q, userId, product.id, 1);
-      return { coins: 0, detail: { helpline: reward.helpline } };
-    }
   }
 }
 
@@ -480,9 +451,6 @@ export interface RoadRewardView {
   titleId?: string;
   grade?: number;
   coins?: number;
-  helpline?: string;
-  /** A Road helpline paid as 100 coins (no Quiz Match finish this season). */
-  swapped?: boolean;
   /** The earned record a title or the badge points at (`grant:<id>`): the title equip ref and the pin ref. */
   ref?: string | null;
   /** The ownership-checked write that equips it, while it is held and its switch is on. */
@@ -657,11 +625,6 @@ async function readRoadInTx(tx: TransactionSql, userId: string, now: Date): Prom
         }
         case 'coins':
           return { ...base, state: reached ? 'earned' : 'locked', coins: reward.coins };
-        case 'helpline':
-          return {
-            ...base, state: reached ? 'earned' : 'locked', helpline: reward.helpline,
-            ...(receipt?.detail?.swapped ? { swapped: true, coins: HELPLINE_FALLBACK_COINS } : {}),
-          };
       }
     });
     view.levels.push({ level: at, xp: xpForLevel(at), rewards });

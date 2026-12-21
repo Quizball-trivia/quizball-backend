@@ -39,11 +39,6 @@ export const CARD_REACTION_S: Record<CardId, number> = {
   feint: 2.2,
   'poker-face': 2.2,
   screamer: 2.4,
-  // Season 3 helplines (live only: never in a showdown reveal).
-  'ask-the-fans': 1.6,
-  'freeze-frame': 1.6,
-  'crowd-noise': 1.6,
-  'shuffle-press': 1.6,
 };
 
 /** A beat before the first pair. */

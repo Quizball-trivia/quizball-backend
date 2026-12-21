@@ -17,7 +17,7 @@ import type { CheckoutLocale } from './checkout-locales.js';
 /**
  * Season 3 real-money products (Stripe Checkout), Lineup A (owner 2026-12-01): three coin packs (type coin_pack,
  * metadata.season 3) and two bundles (type chest): the Starter Kit (once per account, a ball picked from 3) and the
- * Season Set (once per season). Cosmetics and coins only: no helplines, no first-purchase bonus. Every product has a
+ * Season Set (once per season). Cosmetics and coins only, no first-purchase bonus. Every product has a
  * standard and a reduced USD price (price-tier.ts). Seeded by 20261129120050_store_coin_packs_chests_catalogue.sql.
  * What a checkout will grant is computed once (the quote), stored on the purchase row and hashed into the Stripe
  * session, and the webhook grants exactly that.

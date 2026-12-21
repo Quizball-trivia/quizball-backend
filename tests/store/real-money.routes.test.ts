@@ -28,7 +28,7 @@ const { storeService } = await import('../../src/modules/store/store.service.js'
 const { listEarnItems } = await import('../../src/modules/items/items.earn.js');
 
 const sessionId = 'cs_test_a1B2c3';
-const wallet = { coins: 100, tickets: 0, ticketPurchaseCooldown: { canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 10 } };
+const wallet = { coins: 100, tickets: 5, ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 }, ticketsEnabled: false };
 
 /** The Season 3 store reads: earned items, cash offers, a cash purchase's status. */
 describe('/api/v1/store Season 3 reads (earn, real-money)', () => {

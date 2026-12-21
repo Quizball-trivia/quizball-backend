@@ -8,7 +8,7 @@ import { registerRoomHandlers } from './handlers/room.handler.js';
 import { roomRealtimeService } from './services/room-realtime.service.js';
 import { onlineQueueService } from './services/online-queue.service.js';
 import { duelRealtimeService } from './services/duel-realtime.service.js';
-import { footballGridRealtimeService } from './services/football-grid-realtime.service.js';
+import { footballGridRealtimeService, wireFootballGridLiveChecks } from './services/football-grid-realtime.service.js';
 import { footballGridSettlementService } from '../modules/football-grid/football-grid-settlement.service.js';
 import { footballGridMaintenanceService } from '../modules/football-grid/football-grid-maintenance.service.js';
 import { footballGridDifficultyService } from '../modules/football-grid/football-grid-difficulty.service.js';
@@ -816,6 +816,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
 
   io.use(socketAuthMiddleware);
 
+  wireFootballGridLiveChecks(io);
   io.on('connection', async (socket: QuizballSocket) => {
     socketRuntimeTracker.connected();
     const user = socket.data.user;

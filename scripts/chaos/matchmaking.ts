@@ -1,7 +1,7 @@
 /* eslint-disable no-console */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { provisionUsers, ensureTickets } from './auth.js';
+import { provisionUsers } from './auth.js';
 import { startAppStatsCollector, type AppStatsSummary } from './app-stats.js';
 import {
   makeStatsClient,
@@ -191,14 +191,6 @@ async function main(): Promise<void> {
     concurrency: authConcurrency,
     loginIntervalMs: args.target === 'staging' ? 2_200 : 0,
     bypassToken: target.bypassToken,
-  });
-  await ensureTickets({
-    target: args.target,
-    apiBase: target.apiBase,
-    supabaseUrl: target.supabaseUrl,
-    databaseUrl: target.databaseUrl,
-    userIds: users.map((user) => user.userId),
-    tickets: 5,
   });
 
   const sql = args.dbStats ? makeStatsClient(target.databaseUrl) : null;

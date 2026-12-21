@@ -33,6 +33,10 @@ scripts/*
 !scripts/season-reset.ts
 !scripts/rank-season.ts
 !scripts/badges/
+# Kick Off: loads the checkers' records before the pool seed (room-seed-pool.ts leaves unchecked questions off).
+!scripts/content-checks-load.ts
+# Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
+!scripts/zone-match-deal-check.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
@@ -55,6 +59,7 @@ scripts/badges/*
 !scripts/import-turkish-content.ts
 !scripts/bench/
 !scripts/grant-dev-unlimited.ts
+!scripts/refund-removed-ticket-packs-2026-12-20.ts
 !scripts/seed-stickers.ts
 !scripts/wl-weekly-announcement-blast.ts
 !scripts/auction-beta-announcement-blast.ts
@@ -62,6 +67,7 @@ scripts/badges/*
 !scripts/run-migrations.mjs
 !scripts/sky-shot-seed-days.ts
 !scripts/sky-shot-import-questions.ts
+!scripts/sky-shot-builder-inventory.ts
 !scripts/migration-safety.mjs
 # Zone-match engine parity — imported by tests/room/zone-match.parity.test.ts; must ship or the test cannot run.
 !scripts/zone-engine-parity.ts
@@ -241,3 +247,19 @@ node_modules
 
 # Spanish (es) Football Tenable spellings (code only; the snapshot stays in scripts/.snapshots).
 !scripts/tenable-es-aliases.ts
+
+# Kick Off release copies are the pool's content (questions and answers): private store only, never this repo
+# (docs/KICKOFF-CONTENT-RELEASE.md). Ignored here too in case a command is run with a relative path.
+kickoff-pool-*.csv
+kickoff-pool-*.seal
+# Kick Off pool snapshots (kickoff-pool-snapshot.sh layout): private store only.
+before-release/
+at-rollback/
+.snapshot.*/
+content-checks.csv
+content-check-runs.csv
+content-changes.csv
+content-pending.csv
+content-write-requests.csv
+content-write-items.csv
+zone-pool*.json

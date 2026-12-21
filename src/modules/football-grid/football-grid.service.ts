@@ -19,6 +19,7 @@ import {
   callChallenge,
   challengeableClaim,
   challengePicksPass,
+  pickChallengeAnswer,
   resolveChallenge,
   waiveChallenge,
   cancelNoContest,
@@ -59,6 +60,11 @@ import {
   type FootballGridJudgedBoard,
 } from './football-grid-judge.service.js';
 import type { FootballGridBoardPlayers } from './football-grid-options.js';
+import {
+  liveAcceptedPlayers, liveCheckCandidate, liveCheckContext, liveCheckEnded, liveCheckOn, runFootballGridLiveCheck,
+  storedLiveCheck,
+} from './football-grid-live-check.js';
+import { challengeQuizPossible } from './football-grid-challenge-eligibility.js';
 import type {
   FootballGridAliasRecord,
   FootballGridOrigin,
@@ -369,6 +375,7 @@ function toDomainError(error: unknown): Error {
       || error.message === 'STALE_STATE'
       || error.message === 'INVALID_STATE'
       || error.message === 'NOT_YOUR_TURN'
+      || error.message === 'CHALLENGE_PENDING'
     ) {
       return new ConflictError('Football Grid command rejected', { gridCode: error.message });
     }
@@ -419,6 +426,67 @@ function replayTerminalCommandError(inbox: FootballGridCommandInboxRow): Error |
     gridCode: inbox.result_code ?? (inbox.status === 'failed' ? 'GRID_SERVICE_INTERRUPTION' : 'COMMAND_REJECTED'),
     duplicate: true,
   });
+}
+
+/**
+ * A typed footballer we know but the square's list lacks gets a live check before he is refused (see
+ * football-grid-live-check.ts). Accepted, he is credited like a listed answer; the claim trigger checks the stored
+ * decision. A decision already stored for this command stands even when checks have since been switched off. Only a
+ * move that would be legal is checked, and bots never type, so only players' answers come here.
+ */
+async function liveChecked(
+  leased: FootballGridCommandInboxRow,
+  processingFence: string,
+  content: Awaited<ReturnType<typeof getBoardAnswerContent>>,
+  judgeVersionId: string,
+  resolution: FootballGridResolvedAnswer,
+  usedBefore: string[] | null,
+  recovering: boolean,
+): Promise<FootballGridResolvedAnswer> {
+  if (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell') return resolution;
+  const used = usedBefore ?? await footballGridRepo.getClaimedPlayerIds(leased.match_id);
+  const playerId = liveCheckCandidate(resolution, used, content.canonicalOf);
+  if (!playerId) return resolution;
+  const accept = (): FootballGridResolvedAnswer => ({
+    ...resolution, outcome: 'correct', playerId, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'accepted' },
+  });
+  const on = liveCheckOn();
+  // Only a retried command can have a stored decision; switched off, a first attempt never touches the table (it may
+  // not exist yet while the migration rolls out).
+  if (!on && leased.retry_count <= 1) return resolution;
+  // Only a missing table (switched off before the migration ran) means "nothing stored"; any other failure is retried,
+  // so a stored acceptance can never turn into a miss.
+  const stored = await storedLiveCheck(leased.id, processingFence).catch((error: unknown) => {
+    if (!on && (error as { code?: string }).code === '42P01') return null;
+    throw error;
+  });
+  if (stored !== null) return stored ? accept() : resolution;
+  // A recovered command is judged without a new check, so recovery never waits on the model.
+  if (!on || recovering) return resolution;
+  const state = await footballGridRepo.loadState(leased.match_id);
+  if (!state || state.players.some((player) => player.isBot && player.userId === leased.actor_user_id)) return resolution;
+  try {
+    applyResolvedAnswer(state, {
+      userId: leased.actor_user_id, expectedStateVersion: leased.expected_state_version, cellIndex: leased.cell_index!,
+      outcome: 'correct', footballPlayerId: playerId, nowMs: Date.now(),
+    });
+  } catch {
+    return resolution;
+  }
+  const context = await liveCheckContext(leased.match_id, playerId);
+  if (!context.playerName) return resolution;
+  const accepted = await runFootballGridLiveCheck({
+    commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
+    cellIndex: leased.cell_index!, footballPlayerId: playerId, judgeVersionId, playerName: context.playerName,
+    typed: leased.submitted_text ?? '',
+    sameFootballer: async (name) => {
+      const read = await judgeAnswer(content, leased.cell_index!, name, null, async () => []);
+      if (read.playerId) return read.playerId === playerId;
+      const { candidatePlayerIds, candidateCount, candidatesTruncated } = read.diagnostics;
+      return candidateCount === 1 && !candidatesTruncated && candidatePlayerIds[0] === playerId;
+    },
+  });
+  return accepted ? accept() : resolution;
 }
 
 async function processInbox(
@@ -482,6 +550,11 @@ async function processInbox(
           candidatePlayerIds: resolution.diagnostics.candidatePlayerIds,
         });
       }
+      if (!pickedPlayerId && content.judgeVersionId) {
+        resolution = await liveChecked(
+          leased, processingFence, content, content.judgeVersionId, resolution, usedBefore, !admittedProcessingFence,
+        );
+      }
     }
 
     const result = await footballGridRepo.runInTransaction(async (tx) => {
@@ -512,6 +585,7 @@ async function processInbox(
           outcome: resolution.outcome,
           footballPlayerId: resolution.playerId,
           nowMs: databaseNowMs,
+          challengeable: await challengeQuizPossible(tx, previous.board, leased.cell_index!, resolution),
         });
       } else {
         throw new BadRequestError('Unsupported Football Grid command');
@@ -554,6 +628,8 @@ async function processInbox(
       }).catch((cancelError) => {
         logger.error({ cancelError, commandInboxId: inbox.id }, 'Failed to clear rejected Football Grid command');
       });
+      // A move that was being checked and is now cancelled sends no new state: tell both players the check is over.
+      if (leased.command_type === 'answer') liveCheckEnded(leased.match_id, leased.expected_state_version);
     } else {
       await footballGridRepo.markCommandFailed({
         commandInboxId: inbox.id,
@@ -795,12 +871,15 @@ export const footballGridService = {
     if (state.phase !== 'terminal') throw new ConflictError('This board is still being played', { gridCode: 'INVALID_STATE' });
     const content = await getBoardAnswerContent(input.matchId);
     const players = (content.boardPlayers ?? await getFootballGridBoardPlayers(state.board.boardId)).get(input.cellIndex) ?? [];
-    return {
-      total: players.length,
-      players: players.slice(0, FINISHED_CELL_ANSWERS_MAX).map((player) => ({
-        playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, nameAr: player.nameAr, imageUrl: player.imageUrl,
-      })),
-    };
+    const listed = players.map((player) => ({
+      playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, nameAr: player.nameAr, imageUrl: player.imageUrl,
+    }));
+    // Footballers the live check accepted are not in the board's list, even one whose square was later taken back.
+    const accepted = await liveAcceptedPlayers(input.matchId, input.cellIndex).catch(() => []);
+    const unlisted = accepted
+      .filter((player) => !listed.some((known) => known.playerId === player.playerId))
+      .map((player) => ({ ...player, nameKa: null, nameRu: null, nameEl: null, nameAr: null }));
+    return { total: listed.length + unlisted.length, players: [...unlisted, ...listed].slice(0, FINISHED_CELL_ANSWERS_MAX) };
   },
 
   /** The finished boards of a match's series up to and including this one, for the result's review. */
@@ -930,6 +1009,11 @@ export const footballGridService = {
         if (previous.stateVersion !== input.expectedStateVersion) throw new Error('STALE_STATE');
         // Checked before the trial's table is read: with the trial off there is no quiz, and maybe no table.
         if (previous.challenge?.status !== 'quiz') throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        // Answers already judged one at a time stand; a whole set sent from an older screen cannot replace them.
+        if ((previous.challenge.picks?.length ?? 0) > 0) throw new ConflictError('This quiz is being answered one at a time', { gridCode: 'NO_CHALLENGE' });
+        if (input.userId === null && !previous.players.find((player) => player.userId === previous.challenge?.targetUserId)?.isBot) {
+          throw new ConflictError('An answer is needed', { gridCode: 'NO_CHALLENGE' });
+        }
         const correct = await footballGridRepo.getPendingChallengeKeyInTx(tx, input.matchId);
         if (!correct) throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
         const passed = input.userId === null ? input.botPasses === true : challengePicksPass(input.picks, correct);
@@ -946,6 +1030,54 @@ export const footballGridService = {
         await footballGridRepo.persistStateInTx(tx, previous, next, {
           eventType: passed ? 'challenge_passed' : 'challenge_failed',
           eventPayload: { cellIndex: previous.challenge?.cellIndex ?? null },
+        });
+        return next;
+      });
+      if (state.phase === 'terminal') invalidateBoardAnswerContent(input.matchId);
+      return state;
+    } catch (error) {
+      throw toDomainError(error);
+    }
+  },
+
+  /**
+   * "Prove it", one answer at a time (`question` is the next one). A bot names no option of its own: `botRight` says
+   * whether its answer is the right one.
+   */
+  async pickChallenge(input: {
+    matchId: string;
+    userId: string;
+    expectedStateVersion: number;
+    question: number;
+    pick: number | null;
+    botRight?: boolean;
+  }): Promise<FootballGridState> {
+    if (!config.FOOTBALL_GRID_CHALLENGE_ENABLED) throw new ConflictError('Challenges are switched off', { gridCode: 'NO_CHALLENGE' });
+    try {
+      const state = await footballGridRepo.runInTransaction(async (tx) => {
+        const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
+        if (!previous) throw new NotFoundError('Football Grid match not found');
+        if (previous.stateVersion !== input.expectedStateVersion) throw new Error('STALE_STATE');
+        if (previous.challenge?.status !== 'quiz') throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        const correct = await footballGridRepo.getPendingChallengeKeyInTx(tx, input.matchId);
+        if (!correct) throw new ConflictError('There is no challenge to answer', { gridCode: 'NO_CHALLENGE' });
+        if (input.pick === null && !previous.players.find((player) => player.userId === previous.challenge?.targetUserId)?.isBot) {
+          throw new ConflictError('An answer is needed', { gridCode: 'NO_CHALLENGE' });
+        }
+        const right = correct[input.question];
+        const optionCount = previous.challenge.questions?.[input.question]?.options.length ?? 0;
+        const pick = input.pick ?? (input.botRight ? right : Array.from({ length: optionCount }, (_, index) => index).find((index) => index !== right));
+        const next = pickChallengeAnswer(previous, {
+          userId: input.userId, expectedStateVersion: input.expectedStateVersion, question: input.question,
+          pick: pick ?? -1, correct, nowMs: await footballGridRepo.databaseNowMs(tx),
+        });
+        if (await footballGridRepo.getPendingCommandIdInTx(tx, input.matchId)) {
+          throw new ConflictError('Football Grid command in progress', { gridCode: 'COMMAND_IN_PROGRESS' });
+        }
+        const decided = next.challenge?.status !== 'quiz';
+        await footballGridRepo.persistStateInTx(tx, previous, next, {
+          eventType: !decided ? 'challenge_picked' : next.challenge?.outcome === 'passed' ? 'challenge_passed' : 'challenge_failed',
+          eventPayload: { cellIndex: previous.challenge.cellIndex, question: input.question },
         });
         return next;
       });
@@ -989,7 +1121,8 @@ export const footballGridService = {
         const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
         if (!previous) throw new NotFoundError('Football Grid match not found');
         if (previous.phase === 'terminal') return previous;
-        if (previous.stateVersion !== input.expectedStateVersion) throw new ConflictError('Stale Football Grid state');
+        // A confirmed quit stands even if the state moved on meanwhile (a "Prove it" answer, say): the player
+        // already closed the game and nothing would ask them again.
         const next = forfeitMatch(previous, input.userId, 'forfeit', await footballGridRepo.databaseNowMs(tx));
         await footballGridRepo.persistStateInTx(tx, previous, next, {
           eventType: 'player_forfeited', eventPayload: { userId: input.userId },

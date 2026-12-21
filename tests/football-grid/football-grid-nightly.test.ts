@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
+import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -64,6 +64,21 @@ describe('the nightly update of the answers', () => {
     expect(nightRow('2001-01-01', { status: 'failed', note: 'boom' })).toMatchObject({
       status: 'failed', note: 'boom', version_label: null, right_typed: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0,
     });
+  });
+
+  it('keeps a run\'s after, lost and skipped only when the two sets were really compared', () => {
+    const numbers = { typed: 10, inGame: 8, before: 9, after: 9, lost: 1, skipped: 2 };
+    const row = { status: 'stopped', note: 'x'.repeat(600), players_added: 3, sources: { footballDb: '2030-01-01', typedNights: 14 } };
+    expect(runRow('2030-01-02', row, { kind: 'nightly', base: 'old', candidate: 'new', numbers, compared: true })).toMatchObject({
+      kind: 'nightly', status: 'stopped', base_label: 'old', candidate_label: 'new', compared: true, right_typed: 10, right_before: 9, right_after: 9,
+      lost: 1, skipped: 2, players_added: 3, facts_added: 0, typed_nights: 14, football_db: '2030-01-01',
+    });
+    expect((runRow('2030-01-02', row, { kind: 'nightly', base: 'old', candidate: 'new', numbers, compared: true }).note as string).length).toBe(500);
+    // The set in use measured against itself is no check: no "0 lost".
+    expect(runRow('2030-01-02', { status: 'nothing_new' }, { kind: 'nightly', base: 'old', candidate: null, numbers, compared: false })).toMatchObject({
+      compared: false, right_typed: 10, right_before: 9, right_after: null, lost: null, skipped: null, waiting: null, note: null,
+    });
+    expect(runRow('2030-01-02', { status: 'failed' }, { kind: 'sweep', base: null, candidate: null, numbers: null, compared: true })).toMatchObject({ compared: false, right_typed: null, lost: null });
   });
 
   it('keeps only the dates and counts of what a night read', () => {

@@ -605,7 +605,41 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await nightly.record(db, '2001-01-02', { status: 'failed', note: 'boom' });
     await nightly.record(db, '2001-01-02', { status: 'nothing_new' });
     expect((await hq.nights(1000)).find((row) => row.night === '2001-01-02')).toMatchObject({ status: 'nothing_new' });
-    await db`DELETE FROM football_grid_answer_nights WHERE night IN ('2001-01-01', '2001-01-02')`;
+    // Each run keeps its own row, a sweep beside the nightly run of the same day.
+    const compared = { typed: 10, inGame: 8, before: 8, after: 10, lost: 0, skipped: 1 };
+    const inTx = (fn: (tx: typeof db) => Promise<void>) => db.begin((tx) => fn(tx as unknown as typeof db));
+    await inTx((tx) => nightly.record(tx, '2001-01-03', { status: 'updated', right_typed: 10 }, { kind: 'nightly', base: label, candidate: `${label}-n`, numbers: compared, compared: true }));
+    await inTx((tx) => nightly.record(tx, '2001-01-03', { status: 'nothing_new' }, { kind: 'nightly', base: `${label}-n`, candidate: null, numbers: compared, compared: false }));
+    const runs = (await hq.runs(1000)).filter((run) => run.night === '2001-01-03');
+    expect(runs.map((run) => [run.kind, run.status, run.compared, run.lost])).toEqual([['nightly', 'nothing_new', false, null], ['nightly', 'updated', true, 0]]);
+    expect(await hq.lastNightly()).toBe(runs[0].ranAt);
+    // The database refuses numbers that cannot be: more lost than were accepted, a comparison without its numbers.
+    await expect(db`INSERT INTO football_grid_answer_runs (night, kind, status, base_label, candidate_label, compared, right_typed, right_before, right_after, lost, skipped)
+      VALUES ('2001-01-03', 'sweep', 'stopped', 'a', 'b', true, 10, 3, 3, 4, 0)`).rejects.toThrow(/check/);
+    await expect(db`INSERT INTO football_grid_answer_runs (night, kind, status, candidate_label, compared, right_typed) VALUES ('2001-01-03', 'sweep', 'updated', 'b', true, 10)`).rejects.toThrow(/check/);
+    await expect(db`INSERT INTO football_grid_answer_runs (night, kind, status, base_label, candidate_label, compared, right_typed, right_before, right_after, lost, skipped)
+      VALUES ('2001-01-03', 'sweep', 'stopped', 'a', 'b', true, 100, 100, 50, 0, 0)`).rejects.toThrow(/check/);
+    await expect(db`INSERT INTO football_grid_answer_runs (night, kind, status, right_typed, right_after) VALUES ('2001-01-03', 'nightly', 'stopped', 10, 9)`).rejects.toThrow(/check/);
+    // The run that switched a set on is the one written in the switch itself: a later switch back by hand has none.
+    const [{ label: joinedLabelNow }] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${joined}`;
+    await inTx(async (tx) => {
+      await tx`UPDATE football_grid_judge_versions SET activated_at = now() WHERE id = ${joined}`;
+      await nightly.record(tx, '2001-01-03', { status: 'updated' }, { kind: 'sweep', base: `${label}-n`, candidate: joinedLabelNow, numbers: compared, compared: true });
+    });
+    expect(await hq.switchedOnBy(joinedLabelNow)).toMatchObject({ kind: 'sweep', baseLabel: `${label}-n`, rightAfter: 10, skipped: 1 });
+    await db`UPDATE football_grid_judge_versions SET activated_at = now() + interval '1 minute' WHERE id = ${joined}`;
+    expect(await hq.switchedOnBy(joinedLabelNow)).toBeNull();
+    // The makeup counts what the version stores, each kind of proof as itself.
+    const makeup = await hq.makeup(joined);
+    const [stored] = await db<{ total: number; release: number; records: number; twin: number }[]>`
+      SELECT count(*)::int AS total, count(*) FILTER (WHERE proof_ref LIKE 'm:%')::int AS release, count(*) FILTER (WHERE proof_ref LIKE 'f:%')::int AS records,
+             count(*) FILTER (WHERE proof_ref LIKE 'twin:%')::int AS twin
+        FROM football_grid_criterion_players WHERE judge_version_id = ${joined}`;
+    expect(makeup).toMatchObject({ total: stored.total, proofs: { release: stored.release, records: stored.records, twin: stored.twin, other: 0 } });
+    expect(stored.records).toBeGreaterThan(0);
+    expect(Object.values(makeup.families).reduce((a, b) => a + b, 0)).toBe(stored.total);
+    await db`DELETE FROM football_grid_answer_runs WHERE night = '2001-01-03'`;
+    await db`DELETE FROM football_grid_answer_nights WHERE night IN ('2001-01-01', '2001-01-02', '2001-01-03')`;
 
     // A night that stopped half way leaves its version behind: the next one clears it, but never one that was in use.
     const [sealedLeft, onceUsed] = [`nightly-2001-01-03-${stamp}`, `nightly-2001-01-04-${stamp}`];

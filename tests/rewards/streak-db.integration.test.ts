@@ -135,14 +135,56 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     expect(await state(u, '2026-12-03T14:00:00Z')).toMatchObject({ days: 3, freezes: 0, lost: null });
   });
 
-  it('every-30 coins: when the later 30 wins settle first and the earlier ones join, both 1,500s are paid', async () => {
+  it('the day pays by the streak length it reaches: 300 · 300 · 400, a retry pays once, and a broken streak starts again at 300', async () => {
+    const u = await newUser();
+    const first = online(u, '2026-12-01T12:00:00Z');
+    expect((await rewards.recordFinish(first))?.streak).toMatchObject({ days: 1, extended: true, coins: 300 });
+    // The same finish again, and a second win the same day: nothing more.
+    expect((await rewards.recordFinish(first))?.streak).toMatchObject({ days: 1, coins: 300 });
+    expect((await win(u, '2026-12-01T15:00:00Z'))?.streak).toMatchObject({ extended: false, coins: 0 });
+    expect(await coinsOf(u)).toBe(300);
+    expect((await win(u, '2026-12-02T12:00:00Z'))?.streak).toMatchObject({ days: 2, coins: 300 });
+    expect((await win(u, '2026-12-03T12:00:00Z'))?.streak).toMatchObject({ days: 3, coins: 400 });
+    expect(await coinsOf(u)).toBe(1_000);
+    const paid = await db.sql<Array<{ key: string; coins: number; d: string; days: number; daily: boolean }>>`
+      SELECT key, coins, local_day::text AS d, (detail->>'days')::int AS days, (detail->>'daily')::boolean AS daily
+      FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' AND detail->>'daily' = 'true' ORDER BY local_day`;
+    expect(paid.map((r) => [r.d, r.days, r.coins, r.daily])).toEqual([['2026-12-01', 1, 300, true], ['2026-12-02', 2, 300, true], ['2026-12-03', 3, 400, true]]);
+    expect(paid[0]!.key).toBe(`streakday:${u}:2026-12-01`);
+    // What the streak tells the player: today done at 400, 4 more days to 500.
+    expect((await state(u, '2026-12-03T13:00:00Z')).pay).toMatchObject({ today: 400, todayDays: 3, next: { days: 7, coins: 500, inDays: 4 } });
+    // Tomorrow, before playing: today would pay 400 again (day 4).
+    expect((await state(u, '2026-12-04T09:00:00Z')).pay).toMatchObject({ today: 400, todayDays: 4 });
+    // Lost (no freezes): the next day played starts again at 300.
+    await db.sql`UPDATE streak_profiles SET freezes = 0 WHERE user_id = ${u}`;
+    expect((await win(u, '2026-12-08T12:00:00Z'))?.streak).toMatchObject({ days: 1, coins: 300 });
+  });
+
+  it('the ladder: days 7, 14, 30 and 60 pay 500, 650, 800 and 1,000; the top has no next tier', async () => {
+    const u = await newUser();
+    await winDays(u, '2026-09-01', 60);
+    const paid = await db.sql<Array<{ days: number; coins: number }>>`
+      SELECT (detail->>'days')::int AS days, coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' AND detail->>'daily' = 'true' ORDER BY local_day`;
+    expect(paid.length).toBe(60);
+    const at = (days: number) => paid.find((r) => r.days === days)!.coins;
+    expect([1, 2, 3, 6, 7, 13, 14, 29, 30, 59, 60].map(at)).toEqual([300, 300, 400, 400, 500, 500, 650, 650, 800, 800, 1_000]);
+    // 2·300 + 4·400 + 7·500 + 16·650 + 30·800 + 1,000
+    expect(await coinsOf(u)).toBe(41_100);
+    expect((await state(u, '2026-10-30T13:00:00Z')).pay).toMatchObject({ today: 1_000, todayDays: 60, next: null });
+    // The milestones (3, 7, 14) and the two 30s are still marked, for season XP, but pay no coins.
+    const marks = await db.sql<Array<{ kind: string; days: number; coins: number }>>`
+      SELECT kind, (detail->>'days')::int AS days, coins FROM reward_receipts WHERE user_id = ${u} AND key LIKE 'wstreak%' ORDER BY 2`;
+    expect(marks.map((m) => [m.kind, m.days, m.coins])).toEqual([['streak', 3, 0], ['streak', 7, 0], ['streak', 14, 0], ['streak_30', 30, 0], ['streak_30', 60, 0]]);
+  });
+
+  it('a late day that joins two runs is paid by the length it reaches; the days after it keep what they were paid', async () => {
     const u = await newUser();
     await winDays(u, '2026-09-01', 1);
     await db.sql`UPDATE streak_profiles SET freezes = 0 WHERE user_id = ${u}`;
-    await winDays(u, '2026-09-03', 59); // Sep 3 – Oct 31: 59 in a row, one award
-    await winDays(u, '2026-09-02', 1); // the late day joins them: 61 in a row
-    const rows = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak_30'`;
-    expect(rows[0]!.n).toBe(2);
+    await winDays(u, '2026-09-03', 3); // Sep 3–5: a new run of 3 (300, 300, 400)
+    const late = await win(u, '2026-09-02T12:00:00Z'); // joins them: 5 in a row, this day is its 2nd
+    expect(late?.streak).toMatchObject({ day: '2026-09-02', days: 2, coins: 300 });
+    expect(await coinsOf(u)).toBe(300 + 300 + 300 + 400 + 300);
   });
 
   it('a settled ranked result not yet told to the rewards keeps the repair waiting', async () => {
@@ -171,7 +213,7 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     expect((await streaks.repairStreak(u, randomUUID(), '2026-12-05', now)).state.days).toBe(4);
   });
 
-  it('repair then win, and win then repair, pay the same milestones', async () => {
+  it('repair then win, and win then repair, end the same: the repaired day pays nothing, the freeze at 7 is earned once', async () => {
     const a = await newUser('UTC', 5_000);
     const b = await newUser('UTC', 5_000);
     for (const u of [a, b]) {
@@ -185,11 +227,18 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     await win(b, '2026-12-08T10:00:00Z');
     await streaks.repairStreak(b, randomUUID(), '2026-12-07', new Date('2026-12-08T12:00:00Z'));
     for (const u of [a, b]) {
-      const kinds = await db.sql<Array<{ d: number }>>`SELECT (detail->>'days')::int AS d FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY 1`;
-      expect(kinds.map((k) => k.d)).toEqual([3, 7]);
+      const days = await db.sql<Array<{ d: string }>>`SELECT DISTINCT local_day::text AS d FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY 1`;
+      // Seven played days are paid; Dec 7 (covered by the repair, not played) is not.
+      expect(days.map((k) => k.d)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-08']);
       expect(await freezes(u)).toBe(1); // the 7-day freeze
       expect((await state(u, '2026-12-08T13:00:00Z')).days).toBe(7);
     }
+    // Either order ends with the same coins: the day played before the repair was paid as a new day 1 (300) and the
+    // repair tops it up to what day 7 pays (500). Both spent the same 1,000.
+    expect(await coinsOf(a)).toBe(5_000 + 2 * 300 + 4 * 400 - 1_000 + 500);
+    expect(await coinsOf(b)).toBe(await coinsOf(a));
+    const [topUp] = await db.sql<Array<{ coins: number; detail: { days: number; topUp: boolean } }>>`SELECT coins, detail FROM reward_receipts WHERE key = ${`streakday-topup:${b}:2026-12-08`}`;
+    expect(topUp).toMatchObject({ coins: 200, detail: { days: 7, topUp: true } });
   });
 
   it('play rule: a really-played loss counts; the day keeps the rule it was opened under', async () => {
@@ -369,24 +418,38 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     expect(healed).toMatchObject({ days: 4, lost: null });
   });
 
-  it('milestones: coins as approved, a freeze at 7 (even at the cap: the cap limits buying), the reward sheet sees the tick', async () => {
+  it('day 7: 500 coins and a freeze (even at the cap: the cap limits buying), and the reward sheet sees the tick', async () => {
     const u = await newUser();
     await winDays(u, '2026-12-01', 6);
     await db.sql`UPDATE streak_profiles SET freezes = 1 WHERE user_id = ${u}`;
     const seventh = online(u, '2026-12-07T12:00:00Z');
     const r = await rewards.recordFinish(seventh);
-    expect(r?.streak).toMatchObject({ days: 7, extended: true, milestone: 7, freezeEarned: true });
+    expect(r?.streak).toMatchObject({ days: 7, extended: true, milestone: 7, freezeEarned: true, coins: 500 });
+    // The 7-day mark (no coins, read for season XP) and the day's 500.
+    expect(r?.receipts.filter((x) => x.kind === 'streak').map((x) => [x.coins, x.detail])).toEqual([[0, expect.objectContaining({ days: 7 })], [500, { days: 7, daily: true }]]);
     expect(await freezes(u)).toBe(2);
-    const receipts = await db.sql<Array<{ d: number }>>`SELECT (detail->>'days')::int AS d FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY 1`;
-    expect(receipts.map((x) => x.d)).toEqual([3, 7]);
     const sheet = await rewardsState(u, { source: seventh.source, ref: seventh.ref }, new Date('2026-12-07T13:00:00Z'));
-    expect(sheet?.finish?.streak).toMatchObject({ days: 7, extended: true, milestone: 7, freezeEarned: true });
+    expect(sheet?.finish?.streak).toMatchObject({ days: 7, extended: true, milestone: 7, freezeEarned: true, coins: 500 });
     const full = await newUser();
     await winDays(full, '2026-12-01', 7);
     expect(await freezes(full)).toBe(4);
     const [earned] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM streak_ledger WHERE user_id = ${full} AND kind = 'earn'`;
     expect(earned!.n).toBe(1);
     await expect(streaks.buyStreakFreeze(full, randomUUID(), new Date('2026-12-07T13:00:00Z'))).rejects.toMatchObject({ code: 'freezes_full' });
+  });
+
+  it('a repair costs by the length lost: 1,000 under 14 days, 2,500 from 14, 4,000 from 30', async () => {
+    for (const [length, price] of [[13, 1_000], [14, 2_500], [30, 4_000]] as const) {
+      const u = await newUser('UTC', 0);
+      await winDays(u, '2026-08-01', length);
+      await db.sql`UPDATE streak_profiles SET freezes = 0 WHERE user_id = ${u}`;
+      await db.sql`UPDATE users SET coins = 10_000 WHERE id = ${u}`;
+      const lostDay = new Date(Date.parse('2026-08-01T00:00:00Z') + length * 86_400_000).toISOString().slice(0, 10);
+      const now = new Date(Date.parse(`${lostDay}T09:00:00Z`) + 86_400_000);
+      expect((await state(u, now.toISOString())).lost).toMatchObject({ days: length, lostDay, canRepair: true, repairCoins: price });
+      const done = await streaks.repairStreak(u, randomUUID(), lostDay, now);
+      expect(done).toMatchObject({ coins: 10_000 - price, state: { days: length, lost: null } });
+    }
   });
 
   it('nothing reveals the opponent: the streak state carries no opponent or source data', async () => {

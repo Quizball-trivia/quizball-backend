@@ -5,7 +5,7 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { getMatchXpReward } from '../progression/progression.logic.js';
 import { progressionRepo } from '../progression/progression.repo.js';
-import { recordFinishSafely } from '../rewards/rewards.service.js';
+import { isRewardsEnabled, recordFinishSafely } from '../rewards/rewards.service.js';
 import { reservationService } from '../synthetic-bots/reservation.service.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
 import { gridRatedSeason, recordGridContestTx } from './football-grid.rank.js';
@@ -407,6 +407,10 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
       if (ratedSeasonId !== null) {
         // One payout owner: the rank layer pays this result (through its daily allowance), never both.
         if (risk?.decision === 'ineligible') withheld.add(human.user_id);
+        coinReason = 'ranked_layer_pays';
+      } else if (isRewardsEnabled()) {
+        // Season 3 rewards on: this queue match is paid by the rewards (the flat ranked amount inside the day's
+        // ranked allowance, recorded below), never by Grid's own table as well.
         coinReason = 'ranked_layer_pays';
       } else if (!config.FOOTBALL_GRID_COINS_ENABLED) coinReason = 'coins_disabled';
       else if (row.origin !== 'random') coinReason = 'friend_match_no_coins';

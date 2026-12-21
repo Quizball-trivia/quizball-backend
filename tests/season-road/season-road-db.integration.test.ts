@@ -126,14 +126,16 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect((await play(u, at(s, 1, 11)))!.outcome).toBe('replay');
     await play(u, at(s, 1, 12), { source: 'ultimo', game: 'ultimo' });
     await play(u, at(s, 1, 13), { source: 'minuto', game: 'minuto' });
-    expect((await play(u, at(s, 1, 14), { source: 'conexiones', game: 'conexiones' }))!.outcome).toBe('capped');
+    // The day's four paid first finishes are used; the fifth game is capped for coins and still earns its XP.
+    expect((await play(u, at(s, 1, 14), { source: 'conexiones', game: 'conexiones' }))!.outcome).toBe('counted');
+    expect((await play(u, at(s, 1, 15), { source: 'dato_falso', game: 'dato_falso' }))!.outcome).toBe('capped');
     await rewards.recordFinish(first);
 
     const rows = await ledger(u);
-    // Debut 100 + Matchday 50 + 20 + good 10 + first game 20; then 20 + 10; then three new games at 50.
-    expect(rows.map((r) => r.xp)).toEqual([200, 30, 50, 50, 50]);
+    // Debut 100 + Matchday 50 + 20 + good 10 + first game 20; then 20 + 10; then four new games at 50.
+    expect(rows.map((r) => r.xp)).toEqual([200, 30, 50, 50, 50, 50]);
     expect(rows.every((r) => r.season_id === s.id && r.kind === 'finish' && !r.backfilled)).toBe(true);
-    expect(await progress(u, s)).toEqual({ xp: 380, level: 3 });
+    expect(await progress(u, s)).toEqual({ xp: 430, level: 3 });
     expect((await receipts(u)).map((r) => [r.level, r.reward_key, r.granted])).toEqual([[2, 'road-ball', true], [3, 'coins', true]]);
     expect(await heldRoadItems(u)).toEqual([{ slug: 'zm_ball_road', quantity: 1 }]);
     expect(await roadCoins(u)).toBe(50);

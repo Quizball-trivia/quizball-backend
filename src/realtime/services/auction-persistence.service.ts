@@ -1,4 +1,4 @@
-import { recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
+import { isRewardsEnabled, recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { trackAuctionMatchCompleted } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
@@ -20,6 +20,10 @@ function clampInt32(value: number): number {
 // Coin participation rewards, granted once per settled auction match to each
 // real human who reaches the finish (a forfeiter's seat is gone by then, so
 // they get nothing). Win (1st place) pays more; any other finish still pays.
+//
+// These are the amounts while the Season 3 rewards are OFF. With them on, a
+// queue match pays the flat ranked amount through the day's ranked allowance
+// (rewards.service: RANKED_FINISH_GAMES) and a friend room pays nothing.
 export const AUCTION_WIN_COINS = 500;
 export const AUCTION_FINISH_COINS = 300;
 
@@ -192,21 +196,26 @@ export async function persistFinishedAuctionMatch(
         continue;
       }
 
-      const coins = auctionCoinsForPlacement(row.placement);
-      await matchesRepo.addCoins(row.userId, coins);
-      coinsByUserId[row.userId] = coins;
-
-      // Season 3 rewards: a member's finished queue match counts for Matchday and first-finish pay (own transaction;
-      // never fails the persistence). Friend lobbies don't count.
-      if (awardsAuctionPoints) {
-        await recordFinishOrQueue({
-          userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
-          finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.placement === 1,
-          // A sole first place against at least one seat that stayed (a table everyone else walked out of is no win).
-          online: { win: row.userId === winnerId && seatRows.some((other) => other.userId !== row.userId && !other.forfeited)
-            && seatRows.every((other) => other.userId === row.userId || other.totalPoints < row.totalPoints) },
-        }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'));
+      // Season 3 rewards on: the rewards pay a member's finished queue match (the flat ranked amount inside the day's
+      // ranked allowance; own transaction, never fails the persistence) and nothing else pays. Friend lobbies pay
+      // nothing. Off: the placement amounts, in every auction match.
+      let coins = 0;
+      if (isRewardsEnabled()) {
+        if (awardsAuctionPoints) {
+          const counted = await recordFinishOrQueue({
+            userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.placement === 1,
+            // A sole first place against at least one seat that stayed (a table everyone else walked out of is no win).
+            online: { win: row.userId === winnerId && seatRows.some((other) => other.userId !== row.userId && !other.forfeited)
+              && seatRows.every((other) => other.userId === row.userId || other.totalPoints < row.totalPoints) },
+          }).catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'); return null; });
+          coins = counted?.coins ?? 0;
+        }
+      } else {
+        coins = auctionCoinsForPlacement(row.placement);
+        await matchesRepo.addCoins(row.userId, coins);
       }
+      coinsByUserId[row.userId] = coins;
 
       if (!apByUserId) continue;
       const points = auctionPointsForPlacement(row.placement);

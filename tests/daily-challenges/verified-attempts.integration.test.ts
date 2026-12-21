@@ -111,7 +111,7 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
     expect(JSON.stringify(cdOpen)).not.toContain('example.invalid');
   });
 
-  it('judges on the server, settles once: completion with the server score, XP, and the daily reward (perfect +50)', async () => {
+  it('judges on the server, settles once: completion with the server score, XP, and the token 25 coins of a daily', async () => {
     const u = await newUser();
     const { attempt } = await playTrueFalse(u, [true, false, true]);
     expect(attempt.state).toBe('finished');
@@ -121,17 +121,17 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
     expect(completion).toMatchObject({ score: 3, coins_awarded: 0 });
     expect(await finishesOf(attempt.id)).toEqual([expect.objectContaining({ outcome: 'counted', kind: 'daily', good: true, game_key: 'dc:trueFalse' })]);
     const [receipt] = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'first_finish'`;
-    expect(receipt!.coins).toBe(150);
+    expect(receipt!.coins).toBe(25);
     expect(attempt.reveals[0]).toMatchObject({ correctAnswer: true });
     await expect(dailyChallengeAttempts.start(member(u), 'trueFalse', 'en')).rejects.toMatchObject({ statusCode: 409 });
   });
 
-  it('a wrong answer is not perfect (+100 only)', async () => {
+  it('a wrong answer pays the same token 25 (no bonus for a perfect score any more)', async () => {
     const u = await newUser();
     const { attempt } = await playTrueFalse(u, [true, true, true]);
     expect(attempt.result).toMatchObject({ score: 2, perfect: false });
     const [receipt] = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'first_finish'`;
-    expect(receipt!.coins).toBe(100);
+    expect(receipt!.coins).toBe(25);
   });
 
   it('one attempt a day: a second start (or two at once) resumes the same set', async () => {

@@ -105,10 +105,10 @@ describe('Football Connections: ranked table', () => {
     const game = RANKED_GAMES.conexiones;
     const side = (result: 'win' | 'loss', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: scored ? 2 : 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 400_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 20, 20, true), at(5)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 20, 20, true), at(5)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 8, 8, true), at(2))).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, side('loss', 20, 21, false), at(5))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('loss', 20, 20, true), at(5)).coins).toBe(100);
+    expect(coinsFor(game, side('loss', 20, 20, true), at(5)).rule).toBe('paid');
     expect(coinsFor(game, side('loss', 5, 20, false), at(5))).toEqual({ coins: 0, rule: 'participation' });
   });
 });

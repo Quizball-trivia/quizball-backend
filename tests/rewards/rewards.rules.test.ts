@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calendarStep, currentStreak, firstFinishCoins, localDay, matchdayFor, nextGoal, nextMidnight, runContaining, streakRewardsFor,
+  STREAK_DAY_COINS, calendarStep, currentStreak, firstFinishCoins, localDay, matchdayFor, nextGoal, nextMidnight, nextStreakTier, runContaining, streakDayCoins,
 } from '../../src/modules/rewards/rewards.rules.js';
+import { repairCoins } from '../../src/modules/rewards/streak.rules.js';
 
 const at = (iso: string) => new Date(iso);
 
@@ -57,9 +58,9 @@ describe('Matchday day rule (player zone, windows)', () => {
 });
 
 describe('calendar', () => {
-  it('pays 100·100·100·100·125·150·550 and no helpline (the step-7 helpline became coins), then cycles', () => {
-    expect([1, 2, 3, 4, 5, 6, 7].map((n) => calendarStep(n).coins)).toEqual([100, 100, 100, 100, 125, 150, 550]);
-    expect(calendarStep(8)).toEqual({ step: 1, coins: 100 });
+  it('keeps its seven steps but no longer pays (the Sky Shot streak does)', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((n) => calendarStep(n).coins)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(calendarStep(8)).toEqual({ step: 1, coins: 0 });
     expect(calendarStep(14).step).toBe(7);
   });
 });
@@ -73,30 +74,46 @@ describe('streak', () => {
     expect(currentStreak(days, '2026-12-07')).toEqual({ length: 0, countedToday: false });
   });
 
-  it('milestones at 3, 7, 14 and every 30 days beyond those already paid in the run', () => {
-    const due = streakRewardsFor({ start: '2026-12-01', length: 30 }, 0);
-    expect(due.milestones.map((m) => m.days)).toEqual([3, 7, 14]);
-    expect(due.every).toEqual([{ reachedOn: '2026-12-30', days: 30 }]);
-    // Days 3–32 already paid one; a late day 2 joins them into 32 days: nothing more (Codex plan review #5).
-    expect(streakRewardsFor({ start: '2026-11-01', length: 32 }, 1).every).toEqual([]);
-    expect(streakRewardsFor({ start: '2026-11-01', length: 61 }, 1).every).toEqual([{ reachedOn: '2026-12-30', days: 60 }]);
+  it('the day\'s Sky Shot pays by the streak length it reaches: 300 · 400 · 500 · 650 · 800 · 1,000', () => {
+    expect(STREAK_DAY_COINS.map((tier) => [tier.from, tier.coins])).toEqual([[1, 300], [3, 400], [7, 500], [14, 650], [30, 800], [60, 1_000]]);
+    expect([1, 2, 3, 6, 7, 13, 14, 29, 30, 59, 60, 365].map(streakDayCoins)).toEqual([300, 300, 400, 400, 500, 500, 650, 650, 800, 800, 1_000, 1_000]);
+    // Never less than the first tier, whatever it is asked.
+    expect(streakDayCoins(0)).toBe(300);
+    // A full first month from nothing.
+    let month = 0;
+    for (let day = 1; day <= 30; day += 1) month += streakDayCoins(day);
+    expect(month).toBe(16_900);
+  });
+
+  it('the next streak length that pays more, and none at the top', () => {
+    expect(nextStreakTier(0)).toEqual({ days: 1, coins: 300 });
+    expect(nextStreakTier(1)).toEqual({ days: 3, coins: 400 });
+    expect(nextStreakTier(7)).toEqual({ days: 14, coins: 650 });
+    expect(nextStreakTier(59)).toEqual({ days: 60, coins: 1_000 });
+    expect(nextStreakTier(60)).toBeNull();
+  });
+
+  it('a repair costs more for a longer lost streak: 1,000 · 2,500 · 4,000', () => {
+    expect([3, 13, 14, 29, 30, 200].map(repairCoins)).toEqual([1_000, 1_000, 2_500, 2_500, 4_000, 4_000]);
   });
 });
 
 describe('first finish and next goal', () => {
-  it('pays 75 (+25 good) for a game and 100 (+50 perfect) for a daily', () => {
-    expect(firstFinishCoins('game', false)).toEqual({ base: 75, bonus: 0 });
-    expect(firstFinishCoins('game', true)).toEqual({ base: 75, bonus: 25 });
-    expect(firstFinishCoins('ranked', true)).toEqual({ base: 75, bonus: 25 });
-    expect(firstFinishCoins('daily', true)).toEqual({ base: 100, bonus: 50 });
+  it('pays a token 25 for a game or a daily; nothing for a ranked result, the streak game or a main ranked mode', () => {
+    expect(firstFinishCoins('game', 'pistas')).toEqual({ base: 25, bonus: 0 });
+    expect(firstFinishCoins('daily', 'conexiones')).toEqual({ base: 25, bonus: 0 });
+    expect(firstFinishCoins('ranked', 'ranked:zone_match')).toEqual({ base: 0, bonus: 0 });
+    expect(firstFinishCoins('daily', 'sky_shot')).toEqual({ base: 0, bonus: 0 });
+    expect(firstFinishCoins('game', 'auction')).toEqual({ base: 0, bonus: 0 });
+    expect(firstFinishCoins('game', 'tic_tac_toe')).toEqual({ base: 0, bonus: 0 });
   });
 
-  it('one next goal in the approved order', () => {
-    const none = new Set<number>();
-    expect(nextGoal({ placementLeft: 2, matchdays: 1, countedToday: true, streak: 1, paidMilestones: none })).toEqual({ kind: 'placement', left: 2 });
-    expect(nextGoal({ placementLeft: null, matchdays: 0, countedToday: false, streak: 0, paidMilestones: none }).kind).toBe('matchday_today');
-    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: none })).toEqual({ kind: 'streak', days: 3, coins: 100, inDays: 1 });
-    expect(nextGoal({ placementLeft: null, matchdays: 2, countedToday: true, streak: 2, paidMilestones: new Set([3]) })).toEqual({ kind: 'calendar', number: 3, step: 3, coins: 100 });
-    expect(nextGoal({ placementLeft: null, matchdays: 29, countedToday: true, streak: 29, paidMilestones: new Set([3, 7, 14]) }).kind).toBe('streak');
+  it('one next goal: placement, then today\'s Sky Shot, then the next streak length that pays more', () => {
+    expect(nextGoal({ placementLeft: 2, streak: 1, streakCountedToday: true })).toEqual({ kind: 'placement', left: 2 });
+    expect(nextGoal({ placementLeft: null, streak: 0, streakCountedToday: false })).toEqual({ kind: 'streak_today', days: 1, coins: 300 });
+    expect(nextGoal({ placementLeft: null, streak: 6, streakCountedToday: false })).toEqual({ kind: 'streak_today', days: 7, coins: 500 });
+    expect(nextGoal({ placementLeft: null, streak: 2, streakCountedToday: true })).toEqual({ kind: 'streak_next', days: 3, coins: 400, inDays: 1 });
+    expect(nextGoal({ placementLeft: null, streak: 20, streakCountedToday: true })).toEqual({ kind: 'streak_next', days: 30, coins: 800, inDays: 10 });
+    expect(nextGoal({ placementLeft: null, streak: 75, streakCountedToday: true })).toEqual({ kind: 'streak_keep', days: 76, coins: 1_000 });
   });
 });

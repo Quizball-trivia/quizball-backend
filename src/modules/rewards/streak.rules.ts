@@ -11,7 +11,20 @@ export const STREAK_FREEZE_CAP = 3;
 export const STREAK_FREEZE_COINS = 500;
 /** In-season streak lengths that add one freeze (once a season each, granted even at the cap). */
 export const STREAK_FREEZE_MILESTONES: readonly number[] = [7, 30, 100, 365];
-export const STREAK_REPAIR_COINS = 1_000;
+/**
+ * What repairing a lost streak costs, by the length that was lost: a longer streak pays more a day, so losing it costs
+ * more and bringing it back is priced to match (a 30-day streak is worth about 7,100 coins over the next month).
+ */
+export const STREAK_REPAIR_PRICES: ReadonlyArray<{ from: number; coins: number }> = [
+  { from: 1, coins: 1_000 },
+  { from: 14, coins: 2_500 },
+  { from: 30, coins: 4_000 },
+];
+export function repairCoins(lostLength: number): number {
+  let coins: number = STREAK_REPAIR_PRICES[0]!.coins;
+  for (const tier of STREAK_REPAIR_PRICES) if (lostLength >= tier.from) coins = tier.coins;
+  return coins;
+}
 /** A lost streak can be repaired until the end of this many local days after the day it was lost. */
 export const STREAK_REPAIR_DAYS = 2;
 export const STREAK_REPAIR_MIN_DAYS = 3;

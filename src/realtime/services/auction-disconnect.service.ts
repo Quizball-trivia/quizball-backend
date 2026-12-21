@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { finishCoinsByUser, isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { type AuctionEngineContext } from '../../modules/auction/auction-context.js';
 import { advanceTurnOrResolveRound, finishMatch, getTurnMs, stripSeatBidLeadership } from '../../modules/auction/auction-engine.js';
@@ -490,7 +491,7 @@ export async function handleAuctionRejoin(
   // rejoining live play is blocked for them below.
   if (state.phase === 'finished') {
     if (!state.rankings) return false;
-    emitAuctionMatchFinishedReplay(socket, state);
+    await emitAuctionMatchFinishedReplay(socket, state);
     return true;
   }
 
@@ -536,17 +537,23 @@ export async function handleAuctionRejoin(
  * persistence used when it paid out — so the replayed results screen shows the
  * coins/AP that were actually granted. Forfeiters earned nothing and show 0.
  */
-function emitAuctionMatchFinishedReplay(socket: QuizballSocket, state: AuctionMatchState): void {
+async function emitAuctionMatchFinishedReplay(socket: QuizballSocket, state: AuctionMatchState): Promise<void> {
   const rankings = state.rankings ?? [];
   const publicState = toPublicAuctionMatchState(state);
   const awardsAuctionPoints = auctionMatchOrigin(state) === 'queue';
   const coinsByUserId: Record<string, number> = {};
   const apByUserId: Record<string, number> | undefined = awardsAuctionPoints ? {} : undefined;
+  // Season 3 rewards on: the coins are whatever the rewards paid for this match (the day's allowance decides), read
+  // back from its receipts. Off: the placement amounts.
+  const rewardsOn = isRewardsEnabled();
+  const paidByRewards = rewardsOn
+    ? await finishCoinsByUser('auction', state.matchId, rankings.flatMap((r) => (r.isBot || !r.userId ? [] : [r.userId]))).catch(() => ({} as Record<string, number>))
+    : {};
   for (const ranking of rankings) {
     if (ranking.isBot || !ranking.userId) continue;
     const rankedSeat = state.seats.find((s) => s.seatId === ranking.seatId);
     const earned = rankedSeat && !rankedSeat.forfeited && !rankedSeat.isGuest;
-    coinsByUserId[ranking.userId] = earned ? auctionCoinsForPlacement(ranking.rank) : 0;
+    coinsByUserId[ranking.userId] = !earned ? 0 : rewardsOn ? paidByRewards[ranking.userId] ?? 0 : auctionCoinsForPlacement(ranking.rank);
     if (apByUserId) apByUserId[ranking.userId] = earned ? auctionPointsForPlacement(ranking.rank) : 0;
   }
   socket.emit('auction:state', {

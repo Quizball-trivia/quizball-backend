@@ -33,7 +33,7 @@ import {
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
-import { AUCTION_RANK_KEY, auctionRankedOn } from '../../modules/auction/v2/auction2.rank.js';
+import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import { resolveHumanAvatars } from './auction-realtime.service.js';
@@ -1378,7 +1378,8 @@ function queueGroupForSearch(
 
 async function loadQueuedCard(userId: string, displayName: string): Promise<QueuedCard | undefined> {
   try {
-    const [player] = await resolveHumanAvatars([{ userId, displayName }]);
+    // The rank shown is their Auction Elo, as at the table: none while it is hidden or ranked is off, never the old ladder's.
+    const [player] = await withAuctionRank(await resolveHumanAvatars([{ userId, displayName }]));
     return {
       country: player.country ?? null,
       favoriteClub: player.favoriteClub ?? null,

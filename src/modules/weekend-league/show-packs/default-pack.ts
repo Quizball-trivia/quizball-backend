@@ -12,7 +12,7 @@ import { logger } from '../../../core/logger.js';
 import { sql } from '../../../db/index.js';
 import { releaseDay } from '../../daily/daily.calendar.js';
 import { inKickOffPool } from '../../room/content-checks.js';
-import { isPeople } from '../../sky-shot/sky-shot.rules.js';
+import { isPeople, type AnswerKind } from '../../sky-shot/sky-shot.rules.js';
 import { isPlayable, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
 import { lockShowNight } from './index.js';
 import { showPackSchema, type ShowPack } from './show-pack.js';
@@ -20,7 +20,7 @@ import { showPackSchema, type ShowPack } from './show-pack.js';
 type Db = typeof sql;
 
 export const DEFAULT_SHOW_QUESTIONS = 10;
-const TITLE = { ka: 'Sky Shot', en: 'Sky Shot' };
+const TITLE = { ka: 'Longshot', en: 'Longshot' };
 
 export interface DefaultPackSource { id: string; content: unknown }
 type ShowQuestion = ShowPack['rounds'][number]['questions'][number];
@@ -30,16 +30,17 @@ export const promptKey = (text: unknown): string => (typeof text === 'string' ? 
 
 /** Pure: a library question as the show plays it; null when it has no Georgian or English wording. */
 export function skyShowQuestion(content: unknown, libraryId?: string): ShowQuestion | null {
-  const c = (content ?? {}) as { kind?: string; question?: Record<string, unknown>; answers?: Array<{ name?: Record<string, string>; alt?: string[]; tier?: number }> };
+  const c = (content ?? {}) as { kind?: AnswerKind; rule?: string; open?: boolean; question?: Record<string, unknown>; answers?: Array<{ name?: Record<string, string>; alt?: string[]; tier?: number }> };
   const ka = typeof c.question?.['ka'] === 'string' ? c.question['ka'].trim() : '';
   const en = typeof c.question?.['en'] === 'string' ? c.question['en'].trim() : '';
   if (!ka || !en || !Array.isArray(c.answers)) return null;
   return {
     prompt: { ka, en },
     sky: {
-      people: isPeople(c.kind as Parameters<typeof isPeople>[0]),
+      people: isPeople(c.kind as AnswerKind),
       ...(libraryId ? { library_id: libraryId } : {}),
       answers: c.answers.map((a) => ({ n: a.name ?? {}, a: a.alt ?? [], t: a.tier ?? 0 })),
+      ...(c.kind ? { kind: c.kind } : {}), ...(c.rule ? { rule: c.rule } : {}), ...(typeof c.open === 'boolean' ? { open: c.open } : {}),
     },
   };
 }

@@ -1,4 +1,5 @@
-import { statsRepo } from './stats.repo.js';
+import { statsRepo, type RecentMatchRow } from './stats.repo.js';
+import { kickOffStatsRepo } from './kick-off.repo.js';
 import { BadRequestError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
@@ -114,8 +115,10 @@ async function getSeasonBoundary(): Promise<SeasonBoundary> {
     return seasonBoundaryCache.value;
   }
 
-  seasonBoundaryLoad ??= rankedRepo.listRecentCompletedSeasonResets().then((resets) => {
-    const [latest, penultimate] = resets;
+  // The old ladder's resets, then the seasons closed on the shared calendar (from Season 3 on).
+  seasonBoundaryLoad ??= Promise.all([rankedRepo.listRecentCompletedSeasonResets(), kickOffStatsRepo.closedSeasons()]).then(([resets, closed]) => {
+    const [latest, penultimate] = [...resets, ...closed.filter((s) => !resets.some((reset) => reset.seasonNumber === s.seasonNumber))]
+      .sort((a, b) => b.seasonNumber - a.seasonNumber);
     const value = latest
       ? {
           boundaryIso: latest.completedAt,
@@ -158,6 +161,10 @@ function emptyModeStats(): ModeStatsSummary {
   };
 }
 
+const RESULT_FIELD = { win: 'wins', loss: 'losses', draw: 'draws' } as const;
+
+const modeStats = (wins: number, losses: number, draws: number): ModeStatsSummary => ({ gamesPlayed: wins + losses + draws, wins, losses, draws, winRate: 0 });
+
 /**
  * One result per match for history and form. Auction reads the player's place: 1st wins (1st shared with no winner,
  * an old tie, draws); below it loses, a table everyone walked out of (all last) included.
@@ -188,7 +195,14 @@ export const statsService = {
   },
 
   async getRecentMatchesForUser(userId: string, limit: number): Promise<RecentMatchSummary[]> {
-    const rows = await statsRepo.listRecentMatchesForUser(userId, limit);
+    const [matchRows, kickOffRows] = await Promise.all([
+      statsRepo.listRecentMatchesForUser(userId, limit),
+      kickOffStatsRepo.recent(userId, limit),
+    ]);
+    const playedAt = (row: RecentMatchRow) => new Date(row.ended_at ?? row.started_at).getTime();
+    const rows = kickOffRows.length === 0
+      ? matchRows
+      : [...matchRows, ...kickOffRows].sort((a, b) => playedAt(b) - playedAt(a)).slice(0, limit);
     return rows.map((row) => {
       const letter = formLetter({ winner_user_id: row.winner_user_id, mode: row.mode, placement: row.player_placement }, userId);
       const result: RecentMatchSummary['result'] = letter === 'W' ? 'win' : letter === 'D' ? 'draw' : 'loss';
@@ -263,18 +277,21 @@ export const statsService = {
 
   async getUserStatsSummary(userId: string): Promise<UserStatsSummary> {
     const seasonBoundary = await getSeasonBoundary();
-    const [rows, split] = await Promise.all([
+    const [rows, split, kickOff] = await Promise.all([
       statsRepo.getUserModeStats(userId),
       statsRepo.getRankedStatsSplitAtBoundary(
         userId,
         seasonBoundary.boundaryIso,
         seasonBoundary.previousStartIso,
       ),
+      kickOffStatsRepo.totals(userId, seasonBoundary.currentSeasonNumber),
     ]);
 
     const ranked = emptyModeStats();
     const friendly = emptyModeStats();
     const overall = emptyModeStats();
+    const current = modeStats(split.current_wins, split.current_losses, split.current_draws);
+    const previous = modeStats(split.previous_wins, split.previous_losses, split.previous_draws);
 
     for (const row of rows) {
       // Auction contributes to lifetime totals but has its own competition.
@@ -288,32 +305,24 @@ export const statsService = {
       target.wins = row.wins;
       target.losses = row.losses;
       target.draws = row.draws;
-      target.winRate = toWinRate(row.wins, row.games_played);
     }
-    overall.winRate = toWinRate(overall.wins, overall.gamesPlayed);
 
-    const currentGames = split.current_wins + split.current_losses + split.current_draws;
-    const previousGames = split.previous_wins + split.previous_losses + split.previous_draws;
+    for (const row of kickOff) {
+      const season = !row.ranked ? [] : row.season === 'current' ? [current] : row.season === 'previous' ? [previous] : [];
+      for (const target of [overall, row.ranked ? ranked : friendly, ...season]) {
+        target.gamesPlayed += row.played;
+        target[RESULT_FIELD[row.result]] += row.played;
+      }
+    }
+    for (const stats of [overall, ranked, friendly, current, previous]) stats.winRate = toWinRate(stats.wins, stats.gamesPlayed);
 
     return {
       overall,
       ranked,
       friendly,
       rankedSeasons: {
-        current: {
-          gamesPlayed: currentGames,
-          wins: split.current_wins,
-          losses: split.current_losses,
-          draws: split.current_draws,
-          winRate: toWinRate(split.current_wins, currentGames),
-        },
-        previous: {
-          gamesPlayed: previousGames,
-          wins: split.previous_wins,
-          losses: split.previous_losses,
-          draws: split.previous_draws,
-          winRate: toWinRate(split.previous_wins, previousGames),
-        },
+        current,
+        previous,
         currentSeasonNumber: seasonBoundary.currentSeasonNumber,
         previousSeasonNumber: seasonBoundary.previousSeasonNumber,
       },

@@ -819,6 +819,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const { me, sessionId, pi } = await paidBundle(0, 's3_season_set');
       expect(await coins(me.id)).toBe(SET_COINS);
       expect(await qty(me.id, 'avatar_jersey_gold_champion')).toBe(1);
+      // The buyer wears the bundle's jersey.
+      await db.sql`UPDATE users SET avatar_customization = ${db.sql.json({ jersey: 'jersey_gold_champion', hair: 'hair_boy_basic' })} WHERE id = ${me.id}`;
       await setCoins(me.id, SET_COINS - 2000);
       stripe.refund(pi);
       const refund = event('charge.refunded');
@@ -831,6 +833,9 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       // The card animation and the jersey go back with the rest.
       expect(await qty(me.id, 'card_anim_finger_spin')).toBe(0);
       expect(await qty(me.id, 'avatar_jersey_gold_champion')).toBe(0);
+      // No longer owned, so no longer worn: the slot falls back to the default look, the rest of the avatar stays.
+      const [worn] = await db.sql<Array<{ avatar_customization: Record<string, string> | null }>>`SELECT avatar_customization FROM users WHERE id = ${me.id}`;
+      expect(worn!.avatar_customization).toEqual({ hair: 'hair_boy_basic' });
       expect(await debt(me.id)).toBe(200000);
       expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, owedMinor: SET_COINS * 100, debtMinor: 200000, coinsTaken: SET_COINS - 2000 }) });
       // Coins gained later (earned or bought) repay the debt first; the balance moves only once it is cleared.
@@ -854,12 +859,15 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await qty(me.id, BALL)).toBe(1);
       expect((await purchase(sessionId)).status).toBe('completed');
       expect(await qty(me.id, 'avatar_jersey_street_football')).toBe(1);
+      // Wearing another jersey: taking the bundle's one back leaves the avatar alone.
+      await db.sql`UPDATE users SET avatar_customization = ${db.sql.json({ jersey: 'jersey_green' })} WHERE id = ${me.id}`;
       stripe.refund(pi, 199);
       expect(await reconcile(pi)).toBe('applied');
       expect(await wallet(me.id)).toMatchObject({ coins: 0, coin_fraction_minor: 0, coin_debt_minor: '0' });
       expect(await qty(me.id, BALL)).toBe(0);
       expect(await qty(me.id, 'profile_frame_kickabout')).toBe(0);
       expect(await qty(me.id, 'avatar_jersey_street_football')).toBe(0);
+      expect((await db.sql<Array<{ avatar_customization: unknown }>>`SELECT avatar_customization FROM users WHERE id = ${me.id}`)[0]!.avatar_customization).toEqual({ jersey: 'jersey_green' });
       expect((await purchase(sessionId)).status).toBe('refunded');
     });
 

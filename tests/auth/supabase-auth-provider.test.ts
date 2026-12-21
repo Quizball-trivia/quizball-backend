@@ -46,6 +46,20 @@ describe('SupabaseAuthProvider introspection cache', () => {
     vi.unstubAllEnvs();
   });
 
+  it('retries a reset once within the same deadline and shares the retry', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const reset = new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    fetchMock.mockRejectedValueOnce(reset).mockResolvedValueOnce(userResponse());
+    const provider = await createProvider();
+    const token = makeToken(Math.floor(Date.now() / 1000) + 120);
+    await Promise.all([provider.verifyToken(token), provider.verifyToken(token)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(fetchMock.mock.calls[1][1]?.signal);
+    fetchMock.mockRejectedValue(reset);
+    await expect(provider.verifyToken('other')).rejects.toMatchObject({ statusCode: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it('caches successful introspection by token until expiry', async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValue(userResponse());

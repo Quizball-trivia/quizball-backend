@@ -7,6 +7,14 @@ import { withSpan } from '../../core/tracing.js';
 import type { AuthIdentity } from '../../core/types.js';
 import type { AuthProvider } from './auth.provider.js';
 
+// Only failures attributable to the supplied token should invalidate a session.
+// Key fetches can throw plain Node errors, including DNS and socket failures.
+const INVALID_TOKEN_CODES = new Set([
+  'ERR_JWT_EXPIRED', 'ERR_JWT_CLAIM_VALIDATION_FAILED', 'ERR_JWT_INVALID',
+  'ERR_JWS_INVALID', 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED', 'ERR_JWKS_NO_MATCHING_KEY',
+  'ERR_JOSE_ALG_NOT_ALLOWED', 'ERR_JOSE_NOT_SUPPORTED',
+]);
+
 const INTROSPECTION_CACHE_MAX_TTL_MS = 60_000;
 const INTROSPECTION_CACHE_MAX_ENTRIES = 5000;
 const authUnavailable = () => new AppError('Authentication service temporarily unavailable', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
@@ -130,21 +138,28 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async () => {
       try {
-        const options: { issuer?: string; audience?: string } = {};
-        if (this.issuer) {
-          options.issuer = this.issuer;
-        }
-        if (this.audience) {
-          options.audience = this.audience;
-        }
+        const { payload } = await jwtVerify(token, this.jwks!, {
+          issuer: this.issuer || `${this.baseUrl}/auth/v1`,
+          audience: this.audience || 'authenticated',
+          requiredClaims: ['exp', 'sub'],
+          algorithms: ['ES256', 'RS256'],
+        });
 
-        const { payload } = await jwtVerify(token, this.jwks!, options);
-
-        return this.extractIdentity(payload);
+        // Match /user provisioning. Never infer a public nickname from OAuth metadata.
+        if (!payload.sub || typeof payload.sub !== 'string') throw new AuthenticationError('Invalid subject');
+        return {
+          provider: 'supabase',
+          subject: payload.sub,
+          email: typeof payload.email === 'string' ? payload.email : undefined,
+          phoneNumber: normalizeOptionalText(payload.phone),
+          phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
+          claims: { app_metadata: payload.app_metadata, user_metadata: payload.user_metadata },
+        };
       } catch (error) {
-        logger.warn({ err: error }, 'JWKS verification failed');
+        if (error instanceof AuthenticationError) throw error;
         const code = (error as { code?: string } | null)?.code;
-        if (error instanceof TypeError || code === 'ERR_JWKS_TIMEOUT' || code === 'ERR_JOSE_GENERIC') {
+        if (!code || !INVALID_TOKEN_CODES.has(code)) {
+          logger.warn({ code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
           throw authUnavailable();
         }
         throw new AuthenticationError('Invalid or expired token');
@@ -219,16 +234,27 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async (span) => {
       try {
-        const response = await fetch(`${this.baseUrl}/auth/v1/user`, {
-          signal: AbortSignal.timeout(5_000),
+        // A reset on a pooled connection is safe to retry once for this GET.
+        // Share the original deadline. Never replay a refresh or OTP request.
+        const signal = AbortSignal.timeout(5_000);
+        const readUser = () => fetch(`${this.baseUrl}/auth/v1/user`, {
+          signal,
           headers: {
             Authorization: `Bearer ${token}`,
             apikey: this.anonKey,
           },
         });
 
+        const response = await readUser().catch((error: unknown) => {
+          const failure = error as { code?: string; cause?: { code?: string } };
+          const code = failure?.cause?.code ?? failure?.code;
+          if (signal.aborted || (code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
+          logger.warn({ code }, 'Retrying interrupted token introspection');
+          return readUser();
+        });
         span.setAttribute('http.response.status_code', response.status);
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
           logger.warn({ status: response.status }, 'Token introspection failed');
           if (response.status === 429 || response.status === 408 || response.status >= 500) throw authUnavailable();
           throw new AuthenticationError('Invalid or expired token');

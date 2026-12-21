@@ -251,9 +251,9 @@ export async function runFootballGridLiveCheck(input: {
     Promise.resolve(work), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, left()))),
   ]);
 
-  type Known = { outcome: 'accepted' | 'refused'; verdict: string | null; searched: boolean; source_url: string | null };
-  let [known] = await within<readonly Known[]>(sql<Known[]>`
-    SELECT outcome, verdict, searched, source_url
+  type Known = { review?: string; outcome: 'accepted' | 'refused'; verdict: string | null; searched: boolean; source_url: string | null };
+  const [cached] = await within<readonly Known[]>(sql<Known[]>`
+    SELECT outcome, verdict, searched, source_url, review
       FROM football_grid_live_checks
      WHERE judge_version_id = ${input.judgeVersionId}
        AND ((row_key = ${row.key} AND column_key = ${column.key})
@@ -263,10 +263,14 @@ export async function runFootballGridLiveCheck(input: {
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked')))
      ORDER BY decided_at DESC LIMIT 1`, []);
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
+  let known: Known | undefined = cached;
   let career = false;
+  let verifyCareer = false;
+  const reconsider = policy === 'ranked' && cached?.outcome === 'refused' &&
+    cached.review === 'pending' && !cached.searched && !cached.source_url;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
-  if (!known && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
+  if ((!known || reconsider) && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
       left() > Math.min(2_000, waitMs * 0.75) + 400) {
     const keys = [row, column].filter(c => c.family === 'club' || c.family === 'wildcard').map(c => c.key);
     const evidence = Promise.all([
@@ -285,7 +289,13 @@ export async function runFootballGridLiveCheck(input: {
         logger.info({ commandInboxId: input.commandInboxId, policy, pilot, conflict, refused }, 'Grid career evidence');
       }
       if (pilot === 'on' && !conflict) {
-        if (refused) return false;
+        if (refused && !known) return false;
+        // A memory-only refusal cannot overrule positive match evidence.
+        // Ranked play still requires an independent sourced verdict.
+        if (decision && policy === 'ranked') {
+          known = undefined;
+          verifyCareer = true;
+        }
         if (decision && policy === 'unranked') {
           career = true;
           known = { outcome: 'accepted', verdict: 'yes', searched: false,
@@ -295,7 +305,7 @@ export async function runFootballGridLiveCheck(input: {
     }
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
-  if (!known && input.evidence && (mode === 'shadow' || mode === 'enforce')) {
+  if (!known && !verifyCareer && input.evidence && (mode === 'shadow' || mode === 'enforce')) {
     const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column)
       ?? await within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id)
         .catch((err: unknown) => {
@@ -356,9 +366,11 @@ export async function runFootballGridLiveCheck(input: {
   let unavailable = false;
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
-    if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
-    else if (left() > 1_000) {
-      recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000)));
+    if (!verifyCareer) {
+      if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
+      else if (left() > 1_000) {
+        recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000)));
+      }
     }
     const needsSearch = policy === 'ranked' ? recalled?.verdict !== 'no' : recalled?.verdict === 'unsure';
     if (needsSearch && left() > 1_500) {

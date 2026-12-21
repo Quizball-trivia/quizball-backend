@@ -193,6 +193,32 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
+    it.each(['fresh', 'pending', 'confirmed', 'searched'] as const)(
+      'checks ranked match proof against the web while respecting %s verdicts', async status => {
+        const env = config.NODE_ENV;
+        try {
+          config.NODE_ENV = 'staging';
+          config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+          const m = input('ranked');
+          m.state.board.rows[0] = criterion('manager:first', 'First', 'manager');
+          m.state.board.columns[1] = criterion('manager:second', 'Second', 'manager');
+          if (status !== 'fresh') db.replies[0].reply = () => [{
+            outcome: 'refused', verdict: 'no', review: status === 'confirmed' ? 'confirmed' : 'pending',
+            searched: status === 'searched', source_url: status === 'searched' ? page : null,
+          }];
+          db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+            canonical: 'Ivo Lumen', listed: [], proof: { 'manager:first': '1234', 'manager:second': '5678' },
+          }] });
+          model.recall.mockResolvedValue(no);
+          model.search.mockResolvedValue({ ...yes, source: page });
+          await runFootballGridLiveCheck({ ...m, evidence });
+          expect(model.recall).not.toHaveBeenCalled();
+          const verify = status === 'fresh' || status === 'pending';
+          expect(model.search).toHaveBeenCalledTimes(verify ? 1 : 0);
+          if (verify) expect(decided).toBe('accepted');
+        } finally { config.NODE_ENV = env; }
+      });
+
     it('keeps time for the model if career evidence stalls', async () => {
       const env = config.NODE_ENV;
       try {

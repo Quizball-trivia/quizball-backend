@@ -4,7 +4,7 @@ import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
 vi.mock('../../src/core/analytics/game-events.js', () => ({ trackAuctionMatchFound: vi.fn() }));
 
-it.each([0, 1, 2, 3])('shares a 10 second room clock with %i bots', count => {
+it.each([0, 1, 2, 3])('shares a 12.5 second room clock with %i bots', count => {
   const emit = vi.fn();
   const io = { to: () => ({ emit }) } as unknown as QuizballServer;
   const humans = Array.from({ length: 4 - count }, (_, i) => ({ userId: String(i), displayName: 'Player' }));
@@ -15,6 +15,6 @@ it.each([0, 1, 2, 3])('shares a 10 second room clock with %i bots', count => {
     expect(event).toBe('auction:match_found');
     expect(payload.lineupEndsAt).toBe(payload.serverNow);
     expect(Date.parse(payload.countdownEndsAt)).toBe(result.countdownEndsAtMs);
-    expect(result.countdownEndsAtMs - Date.parse(payload.serverNow)).toBe(10_000);
+    expect(result.countdownEndsAtMs - Date.parse(payload.serverNow)).toBe(12_500);
   }
 });

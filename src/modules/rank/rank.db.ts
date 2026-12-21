@@ -14,7 +14,7 @@ let checking: Promise<boolean> | null = null;
  */
 export async function rankLayerReady(): Promise<boolean> {
   if (ready) return true;
-  // (The Elo release's schema too, `20261220140000_elo_ratings`: this code writes `place` and reads head starts.)
+  // (The Elo release's schema too, `20261221200000_elo_ratings`: this code writes `place` and reads head starts.)
   checking ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_admissions') IS NOT NULL AND to_regclass('public.rated_outcomes') IS NOT NULL
   AND to_regclass('public.room_searches') IS NOT NULL AND to_regclass('public.rank_head_starts') IS NOT NULL
   AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.rating_changes') AND attname = 'place' AND NOT attisdropped)

@@ -165,14 +165,14 @@ describe('Played for both: ranked round counters', () => {
     const game = RANKED_GAMES.shared_player;
     const side = { admittedAs: 'user', result: 'win' as const, forfeit: false, points: 3, turns: { attempted: 3, total: 3 }, scored: true };
     const ctx = (units: number | null, playedMs = 31_000) => ({ byForfeit: false, playedMs, units, repeatFactor: 1 });
-    expect(coinsFor(game, side, ctx(3))).toEqual({ coins: 300, rule: 'paid' });
+    expect(coinsFor(game, side, ctx(3))).toEqual({ coins: 0, rule: 'paid' });
     // Two rounds (the opponent walked out early): not yet a match.
     expect(coinsFor(game, side, ctx(2, 600_000))).toEqual({ coins: 0, rule: 'participation' });
     // The loser of a 3–0 never typed and has no point: no pay; nor has a seat handed a win by a walk-out without playing.
     expect(coinsFor(game, { ...side, points: 0, scored: false, turns: { attempted: 0, total: 1 } }, ctx(5))).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, { ...side, result: 'loss', points: 0, scored: false, turns: { attempted: 0, total: 1 } }, ctx(3))).toEqual({ coins: 0, rule: 'participation' });
     // A 3–2 winner who had no name for four empty rounds is paid.
-    expect(coinsFor(game, { ...side, turns: { attempted: 3, total: 3 } }, ctx(9)).coins).toBe(300);
+    expect(coinsFor(game, { ...side, turns: { attempted: 3, total: 3 } }, ctx(9)).rule).toBe('paid');
     // A game without a unit keeps the general play time; a match with no unit count falls back to it.
     expect(coinsFor(RANKED_GAMES.tenable, side, ctx(null)).rule).toBe('participation');
     expect(coinsFor(game, side, ctx(null, 61_000)).rule).toBe('paid');

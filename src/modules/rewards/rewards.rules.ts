@@ -1,34 +1,74 @@
 /**
- * Season 3 Matchday and daily rewards: the approved numbers (ECONOMY-V2-PRICES §3, owner 2026-11-29) and the pure day
- * rules. Everything here is deterministic; the service applies it under the account's lock.
+ * Season 3 daily rewards: the numbers and the pure day rules. Everything here is deterministic; the service applies it
+ * under the account's lock.
+ *
+ * Economy v3 (owner 2026-12-21): the daily Sky Shot is the main earner and pays by streak length; the three main ranked
+ * modes come second (see rank.games.ts and rank.payout.ts); every other game's first finish of the day pays a token
+ * amount. This replaced the Matchday calendar pay (100 to 550 a step), the one-off streak milestones (100 / 550 / 600,
+ * then 1,500 every 30 days) and first-finish pay of 75 to 150.
  */
 
 /**
- * Matchday calendar: what the n-th Matchday of a 7-step cycle pays. A missed day pauses it; nothing resets it.
- * Step 7 pays 550 (owner 12-20: its old 300 plus the 250 its 50/50 helpline was worth).
+ * What completing the day's Sky Shot pays, by the streak length that day reaches. Losing a 30-day streak costs about
+ * 7,100 coins over the following month, which is the reason to keep it.
  */
-export const CALENDAR_COINS = [100, 100, 100, 100, 125, 150, 550] as const;
+export const STREAK_DAY_COINS: ReadonlyArray<{ from: number; coins: number }> = [
+  { from: 1, coins: 300 },
+  { from: 3, coins: 400 },
+  { from: 7, coins: 500 },
+  { from: 14, coins: 650 },
+  { from: 30, coins: 800 },
+  { from: 60, coins: 1_000 },
+];
+
+/** What the streak day that makes the streak `days` long pays. */
+export function streakDayCoins(days: number): number {
+  let coins: number = STREAK_DAY_COINS[0]!.coins;
+  for (const tier of STREAK_DAY_COINS) if (days >= tier.from) coins = tier.coins;
+  return coins;
+}
+
+/** The first streak length above `days` that pays more (null at the top). */
+export function nextStreakTier(days: number): { days: number; coins: number } | null {
+  const next = STREAK_DAY_COINS.find((tier) => tier.from > days);
+  return next ? { days: next.from, coins: next.coins } : null;
+}
+
+/**
+ * Matchday calendar: the n-th Matchday's place in a 7-step cycle. A missed day pauses it; nothing resets it. It no
+ * longer pays (the Sky Shot streak does); the steps stay because Matchdays still drive season XP, badges and stickers.
+ */
+export const CALENDAR_COINS = [0, 0, 0, 0, 0, 0, 0] as const;
 /** The last step of a calendar cycle. */
 export const CALENDAR_LAST_STEP = CALENDAR_COINS.length;
 
-/** First finish of each game per UTC day (75, +25 for a server-checked good result), at most 6 games a day. */
-export const FIRST_FINISH = { base: 75, good: 25 } as const;
-/** A daily challenge (counts toward the 6): 100, +50 when perfect and server-checked; at most 3 dailies a day. */
-export const DAILY_FINISH = { base: 100, good: 50 } as const;
-export const GAMES_PER_DAY = 6;
-export const DAILIES_PER_DAY = 3;
+/**
+ * First finish of a game per UTC day: a token amount, for at most 4 games a day. A ranked result earns through the
+ * ranked allowance instead and the daily Sky Shot through its streak, so neither is paid here.
+ */
+export const FIRST_FINISH_COINS = 25;
+export const GAMES_PER_DAY = 4;
+/** Kept for the API's shape (older clients read it): dailies share the one cap now. */
+export const DAILIES_PER_DAY = GAMES_PER_DAY;
+/**
+ * Main ranked modes whose queue matches reach the rewards as a plain finish rather than a rank receipt (Auction, and
+ * Tic Tac Toe outside a rated season): each pays the flat ranked amount through the day's ranked allowance.
+ */
+export const RANKED_FINISH_GAMES: ReadonlySet<string> = new Set(['auction', 'tic_tac_toe']);
+/** Games paid elsewhere, so never by a first finish: the streak game and the main ranked modes. */
+export const NO_FIRST_FINISH_GAMES: ReadonlySet<string> = new Set(['sky_shot', ...RANKED_FINISH_GAMES]);
 
 /**
- * Streak milestones, each paid once per season; then 1,500 for every 30 consecutive Matchdays. The 7-day milestone
- * pays 550 (owner 12-20: its old 300 plus the 250 its 50/50 helpline was worth).
+ * Streak milestones (once a season) and every 30 days in a row: they pay no coins any more (the daily amount grows
+ * instead). Their receipts are still written, at 0 coins, because the Season Road reads them for milestone XP.
  */
 export const STREAK_MILESTONES: ReadonlyArray<{ days: number; coins: number }> = [
-  { days: 3, coins: 100 },
-  { days: 7, coins: 550 },
-  { days: 14, coins: 600 },
+  { days: 3, coins: 0 },
+  { days: 7, coins: 0 },
+  { days: 14, coins: 0 },
 ];
 export const STREAK_EVERY = 30;
-export const STREAK_EVERY_COINS = 1_500;
+export const STREAK_EVERY_COINS = 0;
 
 /** A finish counts only if it was really played: at least this long from the server-issued start. */
 export const MIN_PLAY_MS = 30_000;
@@ -153,7 +193,7 @@ export function currentStreak(days: readonly string[], today: string): { length:
 }
 
 /**
- * Streak rewards due for a run: early milestones it reaches (paid once per season; the key guards that), and the
+ * Streak milestone receipts due for a run (0 coins now; read for season XP): early milestones it reaches (paid once per season; the key guards that), and the
  * every-30 awards it has earned beyond those already paid inside it (`paidEvery`), each keyed by the day it was reached.
  * A late day that joins two runs therefore never pays a multiple of 30 twice.
  */
@@ -169,43 +209,31 @@ export function streakRewardsFor(run: { start: string; length: number }, paidEve
   return { milestones, every };
 }
 
-/** What one first finish pays before the day's caps. */
-export function firstFinishCoins(kind: FinishKind, good: boolean): { base: number; bonus: number } {
-  const table = kind === 'daily' ? DAILY_FINISH : FIRST_FINISH;
-  return { base: table.base, bonus: good ? table.good : 0 };
+/** What one first finish pays before the day's cap (nothing for a ranked result or a game paid elsewhere). */
+export function firstFinishCoins(kind: FinishKind, game: string): { base: number; bonus: number } {
+  if (kind === 'ranked' || NO_FIRST_FINISH_GAMES.has(game)) return { base: 0, bonus: 0 };
+  return { base: FIRST_FINISH_COINS, bonus: 0 };
 }
 
 export type NextGoal =
   | { kind: 'placement'; left: number }
-  | { kind: 'matchday_today'; number: number; coins: number }
-  | { kind: 'calendar'; number: number; step: number; coins: number }
-  | { kind: 'streak'; days: number; coins: number; inDays: number };
+  /** Today's Sky Shot is not done: what completing it pays, and the streak length it makes. */
+  | { kind: 'streak_today'; days: number; coins: number }
+  /** Today is done: the next streak length that pays more, and how many more days it takes. */
+  | { kind: 'streak_next'; days: number; coins: number; inDays: number }
+  /** At the top of the ladder: tomorrow pays the same again. */
+  | { kind: 'streak_keep'; days: number; coins: number };
 
 /**
- * One next goal, in the approved order (PROGRESSION §2.3): placement left → (tier, owned by rank) → the next Matchday
- * or streak milestone. A milestone wins over the calendar only when tomorrow reaches it.
+ * One next goal: placement left → today's Sky Shot → the next streak length that pays more.
+ * `streak`: the streak now; `streakCountedToday`: today's Sky Shot is done.
  */
-export function nextGoal(input: {
-  placementLeft: number | null;
-  matchdays: number;
-  countedToday: boolean;
-  streak: number;
-  /** Today's streak day is won (the next streak length is reached tomorrow, else today). */
-  streakCountedToday?: boolean;
-  paidMilestones: ReadonlySet<number>;
-}): NextGoal {
+export function nextGoal(input: { placementLeft: number | null; streak: number; streakCountedToday: boolean }): NextGoal {
   if (input.placementLeft != null && input.placementLeft > 0) return { kind: 'placement', left: input.placementLeft };
-  if (!input.countedToday) {
-    const today = calendarStep(input.matchdays + 1);
-    return { kind: 'matchday_today', number: input.matchdays + 1, coins: today.coins };
-  }
-  const reach = input.streak + 1;
-  const inDays = input.streakCountedToday === false ? 0 : 1;
-  const milestone = STREAK_MILESTONES.find((m) => m.days === reach && !input.paidMilestones.has(m.days));
-  if (milestone) return { kind: 'streak', days: milestone.days, coins: milestone.coins, inDays };
-  if (reach % STREAK_EVERY === 0) return { kind: 'streak', days: reach, coins: STREAK_EVERY_COINS, inDays };
-  const next = calendarStep(input.matchdays + 1);
-  return { kind: 'calendar', number: input.matchdays + 1, step: next.step, coins: next.coins };
+  if (!input.streakCountedToday) return { kind: 'streak_today', days: input.streak + 1, coins: streakDayCoins(input.streak + 1) };
+  const next = nextStreakTier(input.streak);
+  if (next) return { kind: 'streak_next', days: next.days, coins: next.coins, inDays: next.days - input.streak };
+  return { kind: 'streak_keep', days: input.streak + 1, coins: streakDayCoins(input.streak + 1) };
 }
 
 /** The Matchday streak's freezes before the online streak (STREAKS.md): no longer written; kept for its tests. */

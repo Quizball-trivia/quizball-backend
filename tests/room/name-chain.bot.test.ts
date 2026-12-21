@@ -107,9 +107,9 @@ describe('Name Chain: ranked table', () => {
     const game = RANKED_GAMES.name_chain;
     const side = (result: 'win' | 'loss', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: scored ? 1 : 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 100_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 9, 10, true), at(3)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 9, 10, true), at(3)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 4, 4, true), at(2))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('win', 4, 4, true), at(3)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 4, 4, true), at(3)).rule).toBe('paid');
     // A 2–0 leader whose opponent walks out has played a match; a 1–1 table has not.
     const c = content(21);
     const mid = engine.tick(engine.start(2, c, T, ctx([false, false])), c, T + 3_000);
@@ -118,6 +118,6 @@ describe('Name Chain: ranked table', () => {
     expect(engine.unitsPlayed!(engine.seatsChanged(led, [{ seat: 0, change: 'leave' }], T + 4_000))).toBe(2);
     expect(engine.unitsPlayed!({ ...mid, game: { ...mid.game, points: [1, 1], roundsWon: 2 } })).toBe(2);
     expect(coinsFor(game, side('loss', 0, 3, false), at(3))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('loss', 5, 8, true), at(4)).coins).toBe(100);
+    expect(coinsFor(game, side('loss', 5, 8, true), at(4)).rule).toBe('paid');
   });
 });

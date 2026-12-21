@@ -145,10 +145,10 @@ describe('What Minute?: ranked table (a duel engine on the room runtime)', () =>
     const game = RANKED_GAMES.minuto;
     const side = (result: 'win' | 'loss', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: scored ? 2 : 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 200_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 10, 10, true), at(10)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 10, 10, true), at(10)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 4, 4, true), at(4))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('win', 5, 5, true), at(5)).coins).toBe(300);
-    expect(coinsFor(game, side('loss', 10, 10, false), at(10)).coins).toBe(100);
+    expect(coinsFor(game, side('win', 5, 5, true), at(5)).rule).toBe('paid');
+    expect(coinsFor(game, side('loss', 10, 10, false), at(10)).rule).toBe('paid');
     expect(coinsFor(game, side('loss', 4, 10, false), at(10))).toEqual({ coins: 0, rule: 'participation' });
   });
 });

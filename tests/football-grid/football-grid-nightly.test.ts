@@ -1,7 +1,11 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, nightRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
+import { emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
 const accepts = (...names: string[]) => (name: TypedName) => names.includes(name.text);
@@ -9,7 +13,7 @@ const accepts = (...names: string[]) => (name: TypedName) => names.includes(name
 describe('the nightly update of the answers', () => {
   it('counts the right names accepted before and after, every time one was typed', () => {
     const names = [typed('Quill', 'accepted', 8), typed('Novo', 'refused', 2)];
-    expect(measureNight(names, accepts('Quill'), accepts('Quill', 'Novo'))).toEqual({ typed: 10, inGame: 8, before: 8, after: 10, lost: 0 });
+    expect(measureNight(names, accepts('Quill'), accepts('Quill', 'Novo'))).toEqual({ typed: 10, inGame: 8, before: 8, after: 10, lost: 0, skipped: 0 });
   });
 
   it('counts a name the new answers would start refusing, even when they accept more in all', () => {
@@ -18,11 +22,37 @@ describe('the nightly update of the answers', () => {
   });
 
   it('leaves out a square one of the versions does not know', () => {
-    expect(measureNight([typed('Quill', 'accepted')], () => null, accepts('Quill')).typed).toBe(0);
+    expect(measureNight([typed('Quill', 'accepted', 3)], () => null, accepts('Quill'))).toMatchObject({ typed: 0, skipped: 3 });
+  });
+
+  it('stops when nothing could be measured, or most typed names are in squares the answers do not know', () => {
+    const none = { typed: 0, inGame: 0, before: 0, after: 0, lost: 0, skipped: 0 };
+    expect(stopReason({ facts: 40, players: 2 }, none, [])).toMatch(/No typed name could be measured/);
+    expect(stopReason({ facts: 40, players: 2 }, { ...none, typed: 10, before: 10, after: 10, skipped: 11 }, [])).toMatch(/11 of 21/);
+    expect(stopReason({ facts: 40, players: 2 }, { ...none, typed: 10, before: 10, after: 10, skipped: 10 }, [])).toBeNull();
+  });
+
+  it('reads the fill\'s files only when each is there and each typed name has a count', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grid-night-'));
+    const put = (file: string, text: string) => writeFileSync(join(dir, file), text);
+    put('summary.json', JSON.stringify({ waiting: 3, sources: { typedNights: 2 } }));
+    put('facts.jsonl', `${JSON.stringify({ player_id: 'p1', criterion_key: 'club:lumen' })}\n`);
+    put('players.jsonl', '');
+    expect(() => readNightInputs(dir)).toThrow(/typed.jsonl is missing/);
+    put('typed.jsonl', '');
+    expect(() => readNightInputs(dir)).toThrow(/empty/);
+    put('typed.jsonl', JSON.stringify({ ...typed('Quill', 'accepted'), n: 0 }));
+    expect(() => readNightInputs(dir)).toThrow(/line 1/);
+    put('typed.jsonl', JSON.stringify({ ...typed('Quill', 'accepted'), kind: 'maybe' }));
+    expect(() => readNightInputs(dir)).toThrow(/line 1/);
+    put('typed.jsonl', [typed('Quill', 'accepted', 2), { ...typed('Novo', 'refused'), row: 'club:aaa' }].map((row) => JSON.stringify(row)).join('\n'));
+    expect(readNightInputs(dir)).toMatchObject({ summary: { waiting: 3 }, counts: { facts: 1, players: 0 }, typed: [{ text: 'Novo' }, { text: 'Quill' }] });
+    put('summary.json', JSON.stringify({ sources: {} }));
+    expect(() => readNightInputs(dir)).toThrow(/waiting/);
   });
 
   it('stops on a lost name, a missing language or too much at once, and on nothing else', () => {
-    const fine = { typed: 10, inGame: 8, before: 8, after: 9, lost: 0 };
+    const fine = { typed: 10, inGame: 8, before: 8, after: 9, lost: 0, skipped: 0 };
     expect(stopReason({ facts: 40, players: 2 }, fine, [])).toBeNull();
     expect(stopReason({ facts: 40, players: 2 }, { ...fine, lost: 1 }, [])).toMatch(/no longer be accepted: 1/);
     expect(stopReason({ facts: 40, players: 2 }, fine, ['3 footballers in el'])).toMatch(/3 footballers in el/);
@@ -34,5 +64,29 @@ describe('the nightly update of the answers', () => {
     expect(nightRow('2001-01-01', { status: 'failed', note: 'boom' })).toMatchObject({
       status: 'failed', note: 'boom', version_label: null, right_typed: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0,
     });
+  });
+
+  it('keeps only the dates and counts of what a night read', () => {
+    expect(nightSources({ footballDb: '2026-11-18', typedNights: 14, freshPlayers: -1, player: 'x' })).toEqual({ footballDb: '2026-11-18', typedNights: 14 });
+    expect(nightSources({ footballDb: 'yesterday' })).toBeNull();
+    expect(nightSources({ footballDb: '2026-02-30', typedNights: 1e25 })).toBeNull();
+    expect(nightSources({ footballDb: '2026-99-99', freshPlayers: 2.5 })).toBeNull();
+    expect(nightSources(null)).toBeNull();
+  });
+});
+
+describe('switching the answers in use', () => {
+  const pack = (theme: string, nowCertified: number, now: number, nextCertified: number, next: number) => ({ theme, now, next, nowCertified, nextCertified });
+
+  it('refuses a version that leaves a pack nothing to deal where only checked boards are dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 1, 0), pack('vesper', 4, 4, 4, 3)], true)).toEqual(['lumen']);
+  });
+
+  it('lets a pointless but checked board through where every board is dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 1, 0)], false)).toEqual([]);
+  });
+
+  it('refuses a version that judges no board of a pack where every board is dealt', () => {
+    expect(emptiedPacks([pack('lumen', 1, 1, 0, 0), pack('vesper', 4, 4, 2, 2)], false)).toEqual(['lumen']);
   });
 });

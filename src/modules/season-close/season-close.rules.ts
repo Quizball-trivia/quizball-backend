@@ -1,13 +1,12 @@
 import { config, rankedLayerConfigured } from '../../core/config.js';
 import { badgesMode } from '../badges/badges.definitions.js';
-import { seasonTierKey } from '../items/items.grants.js';
 import { TIER_NAMES, tierOf } from '../rank/rank.formula.js';
 
 /**
  * Season close rules (docs/season3/PROGRESSION-SYSTEM.md §2.3, ECONOMY-V2-PRICES.md §3 "Season close",
  * BADGES-TITLES-FRAMES-BUILD-PLAN.md §3.4). Pure: the job (season-close.service.ts) reads and writes.
  * - Every placed human account gets, per placed ranked game, a season_tier grant (scope 'S<n>:<game>', grade = the
- *   season PEAK tier, 11 = GOAT) and that tier's season frame.
+ *   season PEAK tier, 11 = GOAT). No frame: frames are not tied to rank (owner 2026-12-20).
  * - Once per account: the season stamp (its best placed game) and coins by the best peak's band.
  */
 
@@ -38,10 +37,6 @@ export function coinBandOf(grade: number): { band: CoinBand; coins: number } {
 export const gradeOfPeak = (gameKey: string, peakRp: number): number => TIER_NAMES.indexOf(tierOf(gameKey, peakRp)) + 1;
 
 export const tierScope = (seasonNumber: number, gameKey: string): string => `S${seasonNumber}:${gameKey}`;
-export const frameSlugOf = (grade: number): string | null => {
-  const key = seasonTierKey(grade);
-  return key ? `avatar_frame_season_${key}` : null;
-};
 
 export interface Placement { gameKey: string; peakRp: number; finalRp: number; grade: number }
 
@@ -56,7 +51,7 @@ export function bestPlacement<T extends Placement>(placements: readonly T[]): T 
 
 /**
  * The switches a close needs, each with whether it is on: the rank layer (some ranked game configured), Season 3
- * rewards (the coins), Season 3 items (the frames) and badges written (the season_tier grant is the frame's stamp).
+ * rewards (the coins), Season 3 items and badges written (the season_tier grant).
  */
 export function closeFlags(): Array<{ flag: string; on: boolean }> {
   return [

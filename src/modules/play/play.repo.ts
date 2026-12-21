@@ -1,5 +1,5 @@
 import { sql, type TransactionSql } from '../../db/index.js';
-import { DAILY_RUN_TABLES } from './play.games.js';
+import { DAILY_RUN_TABLES, MAX_FAVOURITES } from './play.games.js';
 
 let presentTables: Promise<string[]> | null = null;
 /** The daily run tables this database has (an environment can lack a newer game's). Read once per process. */
@@ -33,9 +33,10 @@ export const playRepo = {
 
   /**
    * Replaces the member's list whole. The list row is locked first, so concurrent saves queue and the last one wins.
-   * `onlyIfNew`: nothing is written when the member already saved a list (null comes back).
+   * `onlyIfNew`: nothing is written when the member already saved a list (null comes back). `keep`: hidden games the
+   * member could not see in the list they edited; a stored pin of one moves to the end while there is room.
    */
-  async replaceFavourites(userId: string, games: readonly string[], opts: { onlyIfNew?: boolean } = {}): Promise<Date | null> {
+  async replaceFavourites(userId: string, games: readonly string[], opts: { onlyIfNew?: boolean; keep?: readonly string[] } = {}): Promise<Date | null> {
     return sql.begin(async (raw: TransactionSql) => {
       const q = raw as unknown as typeof sql;
       const [list] = opts.onlyIfNew
@@ -48,12 +49,14 @@ export const playRepo = {
           ON CONFLICT (user_id) DO UPDATE SET updated_at = clock_timestamp()
           RETURNING updated_at`;
       if (!list) return null;
-      await q`DELETE FROM user_favourite_games WHERE user_id = ${userId}`;
-      if (games.length) {
+      const removed = await q<Array<{ game: string }>>`DELETE FROM user_favourite_games WHERE user_id = ${userId} RETURNING game`;
+      const hidden = removed.map((row) => row.game).filter((game) => opts.keep?.includes(game) && !games.includes(game));
+      const next = [...games, ...hidden].slice(0, MAX_FAVOURITES);
+      if (next.length) {
         await q`
           INSERT INTO user_favourite_games (user_id, game, position, updated_at)
           SELECT ${userId}, t.game, (t.ord - 1)::int, ${list.updated_at}
-          FROM unnest(${[...games]}::text[]) WITH ORDINALITY AS t(game, ord)`;
+          FROM unnest(${next}::text[]) WITH ORDINALITY AS t(game, ord)`;
       }
       return list.updated_at;
     });

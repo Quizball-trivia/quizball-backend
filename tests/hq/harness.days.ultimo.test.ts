@@ -26,6 +26,14 @@ describe('day builder: Último', () => {
     (row as Record<string, string>)[locale] = '   ';
     expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
   });
+  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+    const data = localized();
+    const row = data.title;
+    delete (row as Record<string, string>)[locale];
+    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(true);
+    (row as Record<string, string>)[locale] = '   ';
+    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
+  });
 
   it('builds a list the way the game stores one', () => {
     const made = ultimoCategory(12, 'medium', checked(), localized());

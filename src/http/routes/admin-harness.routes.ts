@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { decideReplyBodySchema, outreachSettingsSchema, setInvestorBodySchema } from '../../modules/harness/harness.outreach.js';
 import { validate } from '../middleware/validate.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { requireRole } from '../middleware/require-role.js';
@@ -64,6 +65,11 @@ router.post('/days/:game/rounds/:id/restore', validate({ params: dayRoundParamSc
 router.get('/feedback', harnessController.feedback);
 router.post('/feedback/read', harnessController.readFeedback);
 router.post('/feedback/past-emails', harnessController.importFeedbackEmails);
+router.get('/outreach', harnessController.outreach);
+router.patch('/outreach', validate({ body: outreachSettingsSchema }), harnessController.updateOutreach);
+router.get('/outreach/investors/:id/messages', validate({ params: idParamSchema }), harnessController.outreachMessages);
+router.patch('/outreach/investors/:id', validate({ params: idParamSchema, body: setInvestorBodySchema }), harnessController.setInvestor);
+router.post('/outreach/replies/:id', validate({ params: idParamSchema, body: decideReplyBodySchema }), harnessController.decideInvestorReply);
 router.get('/reports', harnessController.reports);
 router.post('/reports', validate({ body: createReportBodySchema }), harnessController.createReport);
 router.post('/reports/:id/archive', validate({ params: idParamSchema }), harnessController.archiveReport);

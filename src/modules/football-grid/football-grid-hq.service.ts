@@ -1,6 +1,9 @@
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { indexDay, isReservedDay } from '../grid-daily/grid-daily.content.js';
+import { releaseDay } from '../grid-daily/grid-daily.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { DEALS_CHECKED_BOARDS_ONLY } from './football-grid-dealing.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
 import { footballGridHqRepo, type HqGridBoardRow, type HqGridCriterion } from './football-grid-hq.repo.js';
 import { labelGaps, playerNameGaps } from './football-grid.languages.js';
@@ -14,16 +17,20 @@ export interface HqBoard {
   /** The active answers can judge it: its names can be shown and tried. */
   judged: boolean;
   rows: string[]; columns: string[]; cells: number[]; pointless: number[]; offReason: string | null;
+  /** Why the active answers do not deal it, in plain words; empty when they do. */
+  blockedWhy: string[];
 }
 interface Loaded {
   versionId: string; activatedAt: string | null; players: number;
   /** Footballers without a name in a language, the languages named. */
   unnamed: Array<{ player: string; missing: string[] }>;
-  boards: HqBoard[]; criteria: Map<string, HqGridCriterion>; labelOf: Map<string, string>; bindingsOf: Map<string, { rows: string[]; columns: string[] }>;
+  today: string;
+  boards: HqBoard[]; /** A board's state when no switch holds it. */ unswitched: Map<string, HqBoardState>; criteria: Map<string, HqGridCriterion>; labelOf: Map<string, string>; bindingsOf: Map<string, { rows: string[]; columns: string[] }>;
 }
 
 const REFUSAL_DAYS = 3;
 const NIGHTS_SHOWN = 30;
+const UNNAMED_SHOWN = 500;
 /** The nightly update runs every morning: past this it did not run. */
 const NIGHT_LATE_MS = 36 * 60 * 60_000;
 const contentCache = ttlCache<string, Loaded>(60_000);
@@ -38,23 +45,35 @@ export function boardState(board: Pick<HqGridBoardRow, 'status' | 'metrics'> & {
   return board.daily ? 'daily' : 'live';
 }
 
-async function load(): Promise<Loaded> {
+function blockedWhy(board: Pick<HqGridBoardRow, 'status' | 'metrics'>): string[] {
+  if (board.status === null) return ['The answers in use were not checked against this board.'];
+  if (board.status === 'unbound') return ['A row or column is not linked to the answers.'];
+  if (board.status !== 'certified') return board.metrics?.errors?.length ? board.metrics.errors : ['It failed the answer check.'];
+  return [];
+}
+
+async function load(today: string): Promise<Loaded> {
   const version = await footballGridHqRepo.version();
   if (!version) throw new NotFoundError('No answers are active for Tic Tac Toe');
   const [boards, criteriaRows, offRows, nameRows] = await Promise.all([
-    footballGridHqRepo.boards(version.id), footballGridHqRepo.criteria(version.id), footballGridHqRepo.offBoards(), footballGridHqRepo.playerNames(version.id),
+    footballGridHqRepo.boards(version.id, today), footballGridHqRepo.criteria(version.id), footballGridHqRepo.offBoards(), footballGridHqRepo.playerNames(version.id),
   ]);
   const criteria = new Map(criteriaRows.map((row) => [row.id, row]));
   const labelOf = new Map(criteriaRows.flatMap((row) => (row.definitionId ? [[row.definitionId, row.label] as const] : [])));
   const bindingsOf = new Map<string, { rows: string[]; columns: string[] }>();
   const offReason = new Map(offRows.map((row) => [row.boardId, row.reason]));
+  const unswitched = new Map(boards.map((board) => [board.id, boardState(board, false)]));
   return {
-    versionId: version.id, activatedAt: version.activatedAt, players: version.players, criteria,
+    unswitched,
+    versionId: version.id, activatedAt: version.activatedAt, players: version.players, criteria, today,
     unnamed: nameRows.map((row) => ({ player: row.name, missing: playerNameGaps(row.names) as string[] })).filter((row) => row.missing.length > 0),
     labelOf, bindingsOf,
     boards: boards.map((board) => {
       bindingsOf.set(board.id, { rows: board.rows, columns: board.columns });
-      const view = (id: string) => criteria.get(id) ?? { key: '', family: '', members: 0 };
+      const view = (id: string) => {
+        const row = criteria.get(id);
+        return { key: row?.key ?? '', family: row?.family ?? '', members: row?.members ?? 0 };
+      };
       const cells = board.metrics?.cellSizes ?? [];
       return {
         id: board.id, releaseId: board.releaseId, theme: board.theme, difficulty: board.difficulty, inPool: board.inPool, state: boardState(board, offReason.has(board.id)),
@@ -64,17 +83,21 @@ async function load(): Promise<Loaded> {
         // A version sealed before the check existed carries no mark: worked out here, so the page names the square either way.
         pointless: (board.metrics?.implied ?? (cells.length === 9 ? impliedSquares(board.rows.map(view), board.columns.map(view), cells) : [])).map((square) => square.cell),
         offReason: offReason.get(board.id) ?? null,
+        blockedWhy: blockedWhy(board),
       };
     }),
   };
 }
 
-interface HqCondition { key: string; label: string; family: string; players: number; boards: number; missing: string[] }
-/** Every row and column at least one board in play or blocked uses, with the size of its list and the languages it lacks. */
+/** `id`: one per row and column shown (a shared meaning, or the row itself when it has none). */
+interface HqCondition { id: string; key: string; label: string; family: string; players: number | null; boards: number; missing: string[] }
+/**
+ * Every row and column a board players can still see uses (in play, blocked, or a coming daily day's board from a
+ * replaced release), with the size of its list and the languages it lacks.
+ */
 function usedConditions(data: Loaded): HqCondition[] {
   const seen = new Map<string, HqCondition>();
   for (const board of data.boards) {
-    if (!board.inPool) continue;
     const axes = data.bindingsOf.get(board.id)!;
     for (const id of [...axes.rows, ...axes.columns]) {
       const row = data.criteria.get(id);
@@ -87,13 +110,39 @@ function usedConditions(data: Loaded): HqCondition[] {
         entry.boards += 1;
         // The packs hold their own copy of a label: a language any of them lacks is missing.
         for (const locale of missing) if (!entry.missing.includes(locale)) entry.missing.push(locale);
-      } else seen.set(group, { key: row.key, label: row.label, family: row.family, players: row.members, boards: 1, missing });
+      } else seen.set(group, { id: group, key: row.key, label: row.label, family: row.family, players: row.members, boards: 1, missing });
     }
   }
   return [...seen.values()].sort((a, b) => b.boards - a.boards);
 }
 
-const content = () => contentCache.get('content', load);
+/** Whether the daily game serves a stored day: not reserved, and a board it can read (its own check). */
+const playableDay = (day: { day: string; board: unknown }) => !isReservedDay({ board: day.board }) && indexDay({ day: day.day, number: 1, contentVersion: 1, board: day.board }) !== null;
+
+/** The last day of the unbroken run of days players get, from today: a reserved, unreadable or missing day ends it. */
+export function readyUntil(today: string, days: Array<{ day: string; board: unknown }>): string | null {
+  const playable = new Set(days.filter(playableDay).map((day) => day.day));
+  let last: string | null = null;
+  for (let at = Date.parse(`${today}T00:00:00Z`); ; at += 86_400_000) {
+    const day = new Date(at).toISOString().slice(0, 10);
+    if (!playable.has(day)) return last;
+    last = day;
+  }
+}
+
+/** One copy, read again when the daily game's day changes, so its boards roll over with it. */
+let contentDay: string | null = null;
+const content = async (today = releaseDay()): Promise<Loaded> => {
+  // Cleared once when the day changes, so requests arriving together share one load.
+  if (contentDay !== today) {
+    contentCache.clear();
+    contentDay = today;
+  }
+  return contentCache.get('content', () => load(today));
+};
+const POINTLESS_LISTED: HqBoardState[] = ['live', 'pointless', 'daily'];
+/** A pointless square is listed whether or not the active answers already stop the board. */
+const hasPointless = (board: HqBoard) => board.pointless.length > 0 && POINTLESS_LISTED.includes(board.state);
 const find = (data: Loaded, boardId: string): HqBoard => {
   const board = data.boards.find((item) => item.id === boardId);
   if (!board) throw new NotFoundError('Board not found');
@@ -106,10 +155,11 @@ const activity = <T>(key: string, compute: () => Promise<T>): Promise<T | null> 
 })) as Promise<T | null>;
 
 export const footballGridHqService = {
-  async overview() {
-    const data = await content();
+  async overview(now = new Date()) {
+    const today = releaseDay(now);
+    const data = await content(today);
     const [days, counts] = await Promise.all([
-      footballGridHqRepo.days(), activity('counts', () => footballGridHqRepo.answerCounts(1)),
+      footballGridHqRepo.days(today), activity('counts', () => footballGridHqRepo.answerCounts(1)),
     ]);
     const packs = new Map<string, { theme: string; boards: number; live: number; daily: number; pointless: number; unanswerable: number; off: number }>();
     const pool = data.boards.filter((board) => board.inPool);
@@ -128,24 +178,33 @@ export const footballGridHqService = {
       untranslated: { conditions: conditions.filter((row) => row.missing.length > 0).length, players: data.unnamed.length },
       packs: [...packs.values()].sort((a, b) => b.boards - a.boards),
       liveWithPointless: pool.filter((board) => board.state === 'live' && board.pointless.length > 0).length,
-      // Too slow to count: said so, never shown as nobody typing.
+      withPointless: pool.filter(hasPointless).length,
+      // Too slow to count: said so, never shown as nobody typing. Right or wrong only: an ambiguous name or one used
+      // already is neither. A wrong name that is not one footballer outside the square (a typo near one too) is not known.
       typed: counts === null ? null : {
         accepted: sum((row) => row.outcome === 'correct'),
         known: sum((row) => row.outcome === 'wrong' && row.reason === 'recognized_not_in_cell'),
-        unknown: sum((row) => row.outcome === 'wrong' && row.reason === 'no_matching_alias'),
+        unknown: sum((row) => row.outcome === 'wrong' && row.reason !== 'recognized_not_in_cell'),
       },
-      days: days.map((day) => ({ day: day.day, boardId: day.boardId, pointless: (byId.get(day.boardId)?.pointless.length ?? 0) > 0, state: byId.get(day.boardId)?.state ?? null })),
+      // A day whose board is not there fails in the game: it ends the run like a missing day.
+      checksEnforced: DEALS_CHECKED_BOARDS_ONLY,
+      readyUntil: readyUntil(today, days.filter((day) => day.found)),
+      days: days.map((day) => {
+        const board = day.boardId ? byId.get(day.boardId) : undefined;
+        // `found` without a state: a board of a retired release, which the daily game still plays.
+        return { day: day.day, boardId: day.boardId, reserved: day.reserved, found: day.found, pointless: (board?.pointless.length ?? 0) > 0, state: board?.state ?? null };
+      }),
     };
   },
 
-  async boards(query: { theme?: string; state?: HqBoardState; q?: string; limit: number; offset: number }) {
+  async boards(query: { theme?: string; state?: HqBoardState; pointless?: boolean; q?: string; limit: number; offset: number }) {
     const data = await content();
     const words = (query.q ?? '').toLowerCase().split(' ').filter(Boolean);
     const rows = data.boards.filter((board) => {
       if (!board.inPool) return false;
       if (query.theme && board.theme !== query.theme) return false;
-      // A pointless square is listed whether or not the active answers already stop the board.
-      if (query.state === 'pointless' ? board.pointless.length === 0 || !['live', 'pointless', 'daily'].includes(board.state) : query.state && board.state !== query.state) return false;
+      if (query.state === 'pointless' ? !hasPointless(board) : query.state && board.state !== query.state) return false;
+      if (query.pointless && board.pointless.length === 0) return false;
       const text = [...board.rows, ...board.columns].join(' | ').toLowerCase();
       return words.every((word) => text.includes(word)) || board.id === query.q;
     });
@@ -154,13 +213,14 @@ export const footballGridHqService = {
 
   async board(boardId: string) {
     const data = await content();
-    const board = find(data, boardId);
+    const off = await footballGridHqRepo.offBoard(boardId);
+    const cached = find(data, boardId);
+    // The switch as it is now, not as this server's copy last saw it: a switch through another server shows at once.
+    const board: HqBoard = off !== null ? { ...cached, state: 'off', offReason: off } : { ...cached, state: data.unswitched.get(boardId) ?? cached.state, offReason: null };
     if (!board.judged) return { board, squares: [] };
-    const judged = await footballGridJudge.getJudgedBoard(boardId, data.versionId);
-    return {
-      board,
-      squares: Array.from({ length: 9 }, (_, cell) => (judged.validPlayerIdsByCell.get(cell) ?? []).map((id) => judged.playerNamesById.get(id)?.nameEn ?? '?')),
-    };
+    // The squares alone, not the whole name index a game loads to judge.
+    const cells = await footballGridJudge.getBoardAnswers(boardId, data.versionId);
+    return { board, squares: Array.from({ length: 9 }, (_, cell) => (cells?.get(cell) ?? []).map((player) => player.name)) };
   },
 
   /** What the game would say to a typed name in a square, and what the footballer lacks when it refuses him. */
@@ -189,7 +249,8 @@ export const footballGridHqService = {
     const [rows, nights] = await Promise.all([footballGridHqRepo.updates(13), footballGridHqRepo.nights(NIGHTS_SHOWN)]);
     const versions = rows.map((row, i) => {
       const older = rows[i + 1];
-      return { ...row, added: older ? { players: row.players - older.players, facts: row.facts - older.facts, names: row.names - older.names } : null };
+      const change = (key: 'players' | 'facts' | 'names') => (row[key] !== null && older?.[key] != null ? row[key] - older[key] : null);
+      return { ...row, added: older ? { players: change('players'), facts: change('facts'), names: change('names') } : null };
     });
     return {
       versions: versions.slice(0, 12), nights,
@@ -200,7 +261,7 @@ export const footballGridHqService = {
 
   async conditions() {
     const data = await content();
-    return { conditions: usedConditions(data), unnamed: data.unnamed.slice(0, 500) };
+    return { conditions: usedConditions(data), unnamed: data.unnamed.slice(0, UNNAMED_SHOWN), unnamedTotal: data.unnamed.length };
   },
 
   /** Refusals worth a person's look: our own data disagrees, a short name we do not know, then what is refused most. */
@@ -210,11 +271,14 @@ export const footballGridHqService = {
     const rows = await activity(`refusals:${data.versionId}`, () => footballGridHqRepo.refusals(data.versionId, REFUSAL_DAYS));
     const shortNames = await activity(`short:${data.versionId}`, () => footballGridHqRepo.shortNames(data.versionId, REFUSAL_DAYS));
     const disagreements = await activity(`doubts:${data.versionId}`, () => disagreementCache.get(data.versionId, () => footballGridHqRepo.disagreements(data.versionId, IMPLIED_SHARE, IMPLIED_MIN_MEMBERS)));
-    const refusedOf = new Map((rows ?? []).map((row) => [`${row.playerId}:${row.lacksId}`, row]));
+    // A footballer refused for the same missing condition alongside different others: every time counts.
+    const refusedOf = new Map<string, number>();
+    for (const row of rows ?? []) refusedOf.set(`${row.playerId}:${row.lacksId}`, (refusedOf.get(`${row.playerId}:${row.lacksId}`) ?? 0) + row.times);
+    // Unknown when the read over recent play failed: never shown as nobody hitting it.
     const doubts = disagreements && disagreements.map((row) => ({
       player: row.player, has: data.labelOf.get(row.hasId) ?? '?', lacks: data.labelOf.get(row.lacksId) ?? '?',
-      refused: refusedOf.get(`${row.playerId}:${row.lacksId}`)?.times ?? 0,
-    })).sort((a, b) => b.refused - a.refused);
+      refused: rows === null ? null : refusedOf.get(`${row.playerId}:${row.lacksId}`) ?? 0,
+    })).sort((a, b) => (b.refused ?? 0) - (a.refused ?? 0));
     return {
       days: REFUSAL_DAYS, shortNames,
       doubts: doubts && { total: doubts.length, rows: doubts.slice(0, 500) },

@@ -115,6 +115,10 @@ export function kickOffRecentRow(row: KickOffRoomRow, userId: string): RecentMat
 /** The player's own seats, and those of a guest record they claimed at sign-up (its receipts keep the guest's id). */
 const selfIds = (userId: string) => sql`(SELECT ${userId}::uuid UNION ALL SELECT c.guest_user_id FROM rank_claims c WHERE c.member_user_id = ${userId})`;
 
+/** A room where two of the player's own ids sat (their account against their guest record) is no match of theirs. */
+const againstSelf = (userId: string, matchId: unknown, seatUser: unknown) => sql`
+  EXISTS (SELECT 1 FROM room_seats own WHERE own.match_id = ${matchId as never} AND own.admitted AND own.user_id <> ${seatUser as never} AND own.user_id IN ${selfIds(userId)})`;
+
 export const kickOffStatsRepo = {
   /** Seasons closed since the old ladder's resets stopped, newest first. */
   async closedSeasons(): Promise<Array<{ seasonNumber: number; completedAt: string }>> {
@@ -136,6 +140,7 @@ export const kickOffStatsRepo = {
         FROM rating_changes rc
         JOIN seasons s ON s.id = rc.season_id
         WHERE rc.rated_user_id IN ${selfIds(userId)} AND rc.game_key = 'zone_match'
+          AND NOT ${againstSelf(userId, sql`rc.match_id`, sql`rc.seat_user_id`)}
         UNION ALL
         SELECT false, CASE WHEN rs.place <> 1 THEN 'loss' WHEN final.firsts > 1 THEN 'draw' ELSE 'win' END, NULL
         FROM room_seats rs
@@ -147,6 +152,7 @@ export const kickOffStatsRepo = {
         ) final ON final.seats > 1
         WHERE rs.user_id = ${userId} AND rs.admitted AND rs.place IS NOT NULL
           AND rm.game = 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL
+          AND NOT ${againstSelf(userId, sql`rm.id`, sql`rs.user_id`)}
           AND NOT EXISTS (SELECT 1 FROM rated_admissions ra WHERE ra.source = 'room' AND ra.match_id = rm.id)
       ) plays
       GROUP BY 1, 2, 3
@@ -164,6 +170,7 @@ export const kickOffStatsRepo = {
         LEFT JOIN rated_outcomes ro ON ro.source = 'room' AND ro.match_id = rm.id
         LEFT JOIN rating_changes rc ON rc.source = 'room' AND rc.match_id = rm.id AND rc.seat_user_id = rs.user_id
         WHERE rm.game = 'zone_match' AND rm.ended_at IS NOT NULL AND rs.admitted AND rs.user_id IN ${selfIds(userId)}
+          AND NOT ${againstSelf(userId, sql`rm.id`, sql`rs.user_id`)}
           AND (
             -- Ranked: it moved the rank, or is about to. Settled without a receipt is no contest.
             rc.match_id IS NOT NULL

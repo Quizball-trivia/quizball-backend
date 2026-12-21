@@ -5,7 +5,7 @@ import { ROOM_LOCALES, type RoomLocale } from '../room/room.types.js';
 export type Names = Partial<Record<RoomLocale, string | null>>;
 
 /** The languages not written in Latin letters: there an English name left as it was can be recognised. */
-const SCRIPTS = { ka: '\\u10a0-\\u10ff', ru: '\\u0400-\\u04ff', el: '\\u0370-\\u03ff', ar: '\\u0600-\\u06ff' } as const;
+const SCRIPTS = { ka: '\\u10a0-\\u10ff\\u1c90-\\u1cbf', ru: '\\u0400-\\u04ff', el: '\\u0370-\\u03ff', ar: '\\u0600-\\u06ff' } as const;
 const LATIN = 'A-Za-z\\u00c0-\\u024f';
 const OWN_SCRIPT: Partial<Record<RoomLocale, RegExp>> = Object.fromEntries(Object.entries(SCRIPTS).map(([locale, range]) => [locale, new RegExp(`[${range}]`)]));
 /** Letters of another alphabet inside the text: they look right and never match what a player types. */

@@ -176,7 +176,9 @@ const PLACEHOLDER_HOSTS = /(^|\.)(example\.(com|org|net)|localhost|test|invalid)
  */
 export function evidenceUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const url = raw.trim().slice(0, 600);
+  const url = raw.trim();
+  // Too long to store whole: no link rather than a cut one that points elsewhere.
+  if (url.length > 600) return null;
   // Written as the database keeps it (lowercase http(s)://), so what passes here is never refused there.
   if (/[\s…]/.test(url) || !/^https?:\/\//.test(url)) return null;
   try {

@@ -3,32 +3,31 @@
  * default. Nothing on the server calls it.
  *
  * Reads: seasons, rated_admissions / rated_outcomes / room_matches (what is still to settle), game_ratings + users (the
- * snapshot), store_products (the season frames), user_inventory, users' wallet, its own tables.
+ * snapshot), users' wallet, its own tables.
  * Writes (--apply only): seasons (an OPEN season named with --end-now is closed: status, ends_at — this stops new rated
  * admissions, nothing else), whatever the rank layer's own reconciler writes while draining (it is the server's safety
  * net, run once more), season_close_runs + season_close_placements (the frozen snapshot), and per recipient in ONE
  * transaction under the member's row lock (users first, as rewards and the Road): badge_grants (season_tier, via the
- * badge writer, which grants the frame and announces it), item_grant_receipts + user_inventory (the frame, via the earn
- * grant), users.coins (coin debt repaid first by its trigger), store_transaction_logs, season_close_receipts. It never
- * writes game_ratings or any rank.
+ * badge writer), users.coins (coin debt repaid first by its trigger), store_transaction_logs, season_close_receipts. It
+ * never writes game_ratings or any rank, and grants no frame (frames are not tied to rank, owner 2026-12-20).
  */
 import { logger } from '../../core/logger.js';
 import { getRequestId } from '../../core/request-context.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { badgesRepo } from '../badges/badges.repo.js';
-import { SEASON_TIER_BADGE, grantEarnedItemInTx } from '../items/items.grants.js';
+import { SEASON_TIER_BADGE } from '../items/items.grants.js';
 import { PLACEMENT_GAMES, TIER_NAMES } from '../rank/rank.formula.js';
 import { RANKED_GAMES } from '../rank/rank.games.js';
 import { claimGuestRankTx } from '../rank/rank.claim.js';
 import { storeRepo } from '../store/store.repo.js';
-import { CLOSE_POLICY_VERSION, bestPlacement, closeFlags, coinBandOf, frameSlugOf, gradeOfPeak, tierScope, type CoinBand, type Placement } from './season-close.rules.js';
+import { CLOSE_POLICY_VERSION, bestPlacement, closeFlags, coinBandOf, gradeOfPeak, tierScope, type CoinBand, type Placement } from './season-close.rules.js';
 
 type Q = TransactionSql | typeof sql;
 const db = (q: Q) => q as unknown as typeof sql;
 
 export class SeasonCloseRefused extends Error {
-  constructor(readonly code: 'flags_off' | 'not_migrated' | 'no_season' | 'season_open' | 'not_drained' | 'unclaimed' | 'catalogue' | 'bad_option', message: string) {
+  constructor(readonly code: 'flags_off' | 'not_migrated' | 'no_season' | 'season_open' | 'not_drained' | 'unclaimed' | 'bad_option', message: string) {
     super(message);
   }
 }
@@ -87,7 +86,6 @@ export interface CloseReport {
     recipients: number;
     stamps: number;
     tierGrants: number;
-    frames: { newlyOwned: number; alreadyOwned: number };
     coins: { total: number; toDebt: number; byBand: Partial<Record<CoinBand, { accounts: number; coins: number }>> };
     skippedIneligible: number;
   };
@@ -107,10 +105,6 @@ export async function preflight(seasonNumber: number, endNow: boolean): Promise<
        AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name = 'rank_evaluated_at') AS ok,
            COALESCE((SELECT pg_get_constraintdef(oid) LIKE '%<= 11)%' FROM pg_constraint WHERE conname = 'chk_badge_grants_grade'), false) AS goat`;
   if (!schema?.ok || !schema.goat) throw new SeasonCloseRefused('not_migrated', 'Refused: the season-close migrations (20261205170000…170060) are not applied here');
-  const frames = await sql<Array<{ slug: string }>>`
-    SELECT slug FROM store_products WHERE slug LIKE 'avatar\\_frame\\_season\\_%' AND metadata->'earn'->>'source' = 'season_tier'`;
-  const missing = TIER_NAMES.map((_, i) => frameSlugOf(i + 1)!).filter((slug) => !frames.some((f) => f.slug === slug));
-  if (missing.length > 0) throw new SeasonCloseRefused('catalogue', `Refused: season frames missing or not earnable (season_tier): ${missing.join(', ')}`);
   const [season] = await sql<SeasonRow[]>`SELECT id, number, status, ends_at FROM seasons WHERE number = ${seasonNumber}`;
   if (!season) throw new SeasonCloseRefused('no_season', `Refused: there is no season #${seasonNumber}`);
   if (season.status === 'open' && !endNow) {
@@ -280,7 +274,7 @@ async function frozenPlacements(seasonId: number, users?: string[]): Promise<Pla
     WHERE season_id = ${seasonId} ${users ? sql`AND user_id = ANY(${users}::uuid[])` : sql``} ORDER BY user_id, game_key`;
 }
 
-/** Accounts of the frozen snapshot still missing a receipt (stamp + coins + a tier grant and a frame per game), eligible now. */
+/** Accounts of the frozen snapshot still missing a receipt (stamp + coins + two receipts per game), eligible now. */
 async function owedAccounts(seasonId: number, after: string, limit: number): Promise<string[]> {
   const rows = await sql<Array<{ user_id: string }>>`
     SELECT a.user_id FROM (
@@ -299,7 +293,7 @@ async function ineligibleAccounts(seasonId: number): Promise<number> {
   return row?.n ?? 0;
 }
 
-interface Written { stamps: number; tierGrants: number; framesNew: number; framesOwned: number; coins: number; toDebtMinor: number; band: CoinBand | null; skipped: boolean }
+interface Written { wrote: boolean; stamps: number; tierGrants: number; coins: number; toDebtMinor: number; band: CoinBand | null; skipped: boolean }
 
 const MINOR = 100;
 
@@ -307,24 +301,24 @@ const MINOR = 100;
  * One recipient, in the caller's transaction: the member's row first (FOR NO KEY UPDATE, the rewards and Road order),
  * then only the rewards whose receipt is missing. `faultAfterFirstWrite`: tests only.
  */
-export async function grantRecipientInTx(tx: TransactionSql, season: { id: number; number: number; ends_at: Date | null }, userId: string, rows: PlacementRow[], frames: Map<string, string>, faultAfterFirstWrite = false): Promise<Written> {
+export async function grantRecipientInTx(tx: TransactionSql, season: { id: number; number: number; ends_at: Date | null }, userId: string, rows: PlacementRow[], faultAfterFirstWrite = false): Promise<Written> {
   const q = db(tx);
-  const out: Written = { stamps: 0, tierGrants: 0, framesNew: 0, framesOwned: 0, coins: 0, toDebtMinor: 0, band: null, skipped: false };
+  const out: Written = { wrote: false, stamps: 0, tierGrants: 0, coins: 0, toDebtMinor: 0, band: null, skipped: false };
   const [user] = await q<Array<{ ok: boolean; coins: number; coin_fraction_minor: number; coin_debt_minor: string | number }>>`
     SELECT ${eligible()} AS ok, coins, coin_fraction_minor, coin_debt_minor FROM users u WHERE id = ${userId} FOR NO KEY UPDATE`;
   if (!user?.ok || rows.length === 0) return { ...out, skipped: true };
-  const receipts = new Map((await q<Array<{ reward_key: string; ref: string | null }>>`
-    SELECT reward_key, ref FROM season_close_receipts WHERE season_id = ${season.id} AND user_id = ${userId}`).map((r) => [r.reward_key, r.ref]));
-  const held = new Set((await q<Array<{ product_id: string }>>`
-    SELECT product_id FROM user_inventory WHERE user_id = ${userId} AND product_id = ANY(${[...frames.values()]}::uuid[])`).map((r) => r.product_id));
-  const receipt = (key: string, kind: 'stamp' | 'tier' | 'item' | 'coins', ref: string | null, detail: Record<string, unknown>, money?: { coins: number; walletMinor: number; debtMinor: number }) => q`
+  const receipts = new Set((await q<Array<{ reward_key: string }>>`
+    SELECT reward_key FROM season_close_receipts WHERE season_id = ${season.id} AND user_id = ${userId}`).map((r) => r.reward_key));
+  const receipt = (key: string, kind: 'stamp' | 'tier' | 'item' | 'coins', ref: string | null, detail: Record<string, unknown>, money?: { coins: number; walletMinor: number; debtMinor: number }) => {
+    out.wrote = true;
+    return q`
     INSERT INTO season_close_receipts (season_id, user_id, reward_key, kind, ref, coins, wallet_delta_minor, debt_repaid_minor, detail)
     VALUES (${season.id}, ${userId}, ${key}, ${kind}, ${ref}, ${money?.coins ?? 0}, ${money?.walletMinor ?? 0}, ${money?.debtMinor ?? 0}, ${q.json(detail as Json)})`;
+  };
   const placements = rows.map(asPlacement);
 
   for (const p of placements) {
     const scopeKey = tierScope(season.number, p.gameKey);
-    let grantId = receipts.get(`tier:${p.gameKey}`) ?? null;
     if (!receipts.has(`tier:${p.gameKey}`)) {
       await badgesRepo.upsertGrant(q, {
         userId, badgeKey: SEASON_TIER_BADGE, scopeKey, grade: p.grade, ruleVersion: CLOSE_POLICY_VERSION, sourceRef: `season_close:S${season.number}`,
@@ -334,24 +328,12 @@ export async function grantRecipientInTx(tx: TransactionSql, season: { id: numbe
         SELECT id, grade, revoked_at IS NOT NULL AS revoked FROM badge_grants WHERE user_id = ${userId} AND badge_key = ${SEASON_TIER_BADGE} AND scope_key = ${scopeKey}`;
       if (!grant) throw new Error(`season_tier grant not written for ${userId} ${scopeKey}`);
       await receipt(`tier:${p.gameKey}`, 'tier', grant.revoked ? null : grant.id, { scope: scopeKey, grade: p.grade, tier: TIER_NAMES[p.grade - 1], peakRp: p.peakRp, finalRp: p.finalRp, ...(grant.revoked ? { withheld: 'revoked' } : {}) });
-      grantId = grant.revoked ? null : grant.id;
       out.tierGrants += grant.revoked ? 0 : 1;
       if (faultAfterFirstWrite) throw new Error('season close interrupted (test)');
     }
-    if (!receipts.has(`item:${p.gameKey}`)) {
-      const slug = frameSlugOf(p.grade)!;
-      const productId = frames.get(slug);
-      if (!productId) throw new Error(`season frame ${slug} missing`);
-      // A withheld (revoked) stamp earns no frame; its receipt says so, so a rerun does not try again.
-      if (grantId) await grantEarnedItemInTx(tx, userId, productId, `grant:${grantId}`);
-      const alreadyOwned = held.has(productId);
-      await receipt(`item:${p.gameKey}`, 'item', grantId ? productId : null, { slug, alreadyOwned, ...(grantId ? {} : { withheld: 'revoked' }) });
-      if (grantId) {
-        if (alreadyOwned) out.framesOwned += 1;
-        else out.framesNew += 1;
-        held.add(productId);
-      }
-    }
+    // No frame: frames are not tied to rank (owner 2026-12-20). The withheld receipt keeps two per game, the count
+    // owedAccounts completes on.
+    if (!receipts.has(`item:${p.gameKey}`)) await receipt(`item:${p.gameKey}`, 'item', null, { withheld: 'not_rank_tied' });
   }
 
   const best = bestPlacement(placements)!;
@@ -392,7 +374,7 @@ function emptyReport(mode: CloseReport['mode'], season: SeasonRow, closedNow: bo
   return {
     mode, season: { id: season.id, number: season.number, status: season.status, closedNow }, preview: false, pending,
     placements: 0, accounts: 0, byTier: Object.fromEntries(TIER_NAMES.map((t) => [t, { placements: 0, best: 0 }])),
-    rewards: { recipients: 0, stamps: 0, tierGrants: 0, frames: { newlyOwned: 0, alreadyOwned: 0 }, coins: { total: 0, toDebt: 0, byBand: {} }, skippedIneligible: 0 },
+    rewards: { recipients: 0, stamps: 0, tierGrants: 0, coins: { total: 0, toDebt: 0, byBand: {} }, skippedIneligible: 0 },
     remaining: 0, completed: false,
   };
 }
@@ -428,9 +410,6 @@ async function plan(season: SeasonRow, pending: Pending): Promise<CloseReport> {
     const eligibleNow = new Set((await q<Array<{ id: string }>>`SELECT u.id FROM users u WHERE u.id = ANY(${users}::uuid[]) AND ${eligible()}`).map((r) => r.id));
     const receipts = new Set((await q<Array<{ k: string }>>`
       SELECT user_id || '|' || reward_key AS k FROM season_close_receipts WHERE season_id = ${season.id}`).map((r) => r.k));
-    const frames = new Map((await q<Array<{ slug: string; id: string }>>`SELECT slug, id FROM store_products WHERE slug LIKE 'avatar\\_frame\\_season\\_%'`).map((r) => [r.slug, r.id]));
-    const held = new Set((await q<Array<{ k: string }>>`
-      SELECT user_id || '|' || product_id AS k FROM user_inventory WHERE user_id = ANY(${users}::uuid[]) AND product_id = ANY(${[...frames.values()]}::uuid[])`).map((r) => r.k));
     const wallets = new Map((await q<Array<{ id: string; debt: string | number }>>`SELECT id, coin_debt_minor AS debt FROM users WHERE id = ANY(${users}::uuid[])`).map((r) => [r.id, Number(r.debt ?? 0)]));
     for (const [userId, list] of byUser) {
       if (!eligibleNow.has(userId)) {
@@ -441,13 +420,7 @@ async function plan(season: SeasonRow, pending: Pending): Promise<CloseReport> {
       let touched = false;
       for (const p of list) {
         if (!has(`tier:${p.game_key}`)) { report.rewards.tierGrants += 1; touched = true; }
-        if (!has(`item:${p.game_key}`)) {
-          const frame = frames.get(frameSlugOf(p.grade)!);
-          if (frame && held.has(`${userId}|${frame}`)) report.rewards.frames.alreadyOwned += 1;
-          else report.rewards.frames.newlyOwned += 1;
-          if (frame) held.add(`${userId}|${frame}`);
-          touched = true;
-        }
+        if (!has(`item:${p.game_key}`)) touched = true;
       }
       if (!has('stamp')) { report.rewards.stamps += 1; touched = true; }
       if (!has('coins')) {
@@ -513,7 +486,6 @@ async function grantClosed(season: SeasonRow, closedNow: boolean, freeze: boolea
 
   const report = emptyReport('apply', season, closedNow, pending);
   tally(report, await frozenPlacements(season.id));
-  const frames = new Map((await sql<Array<{ slug: string; id: string }>>`SELECT slug, id FROM store_products WHERE slug LIKE 'avatar\\_frame\\_season\\_%'`).map((r) => [r.slug, r.id]));
   const limit = opts.limit ?? Infinity;
   let after = '00000000-0000-0000-0000-000000000000';
   let done = 0;
@@ -524,16 +496,14 @@ async function grantClosed(season: SeasonRow, closedNow: boolean, freeze: boolea
     for (const userId of users) {
       after = userId;
       const fault = opts.failAfter !== undefined && done === opts.failAfter;
-      const w = (await sql.begin((tx) => grantRecipientInTx(tx, season, userId, rows.filter((r) => r.user_id === userId), frames, fault))) as Written;
+      const w = (await sql.begin((tx) => grantRecipientInTx(tx, season, userId, rows.filter((r) => r.user_id === userId), fault))) as Written;
       if (w.skipped) continue;
       done += 1;
       // (Another run may have finished this member while we waited for the lock: nothing written, nothing counted.)
-      if (w.stamps + w.tierGrants + w.framesNew + w.framesOwned === 0 && !w.band) continue;
+      if (!w.wrote) continue;
       report.rewards.recipients += 1;
       report.rewards.stamps += w.stamps;
       report.rewards.tierGrants += w.tierGrants;
-      report.rewards.frames.newlyOwned += w.framesNew;
-      report.rewards.frames.alreadyOwned += w.framesOwned;
       if (w.band) addBand(report, w.band, w.coins);
       report.rewards.coins.toDebt += w.toDebtMinor / MINOR;
       if (done >= limit) break;
@@ -557,7 +527,7 @@ export function formatReport(r: CloseReport): string {
     `placed: ${r.placements} placements, ${r.accounts} accounts`,
     'per tier (placements · accounts whose best peak it is):',
     ...TIER_NAMES.map((t) => `  ${t.padEnd(15)} ${String(r.byTier[t]!.placements).padStart(6)} · ${String(r.byTier[t]!.best).padStart(6)}`),
-    `${r.mode === 'dry_run' ? 'would write' : 'written'}: ${r.rewards.recipients} recipients · ${r.rewards.stamps} season stamps · ${r.rewards.tierGrants} season_tier grants · frames ${r.rewards.frames.newlyOwned} new + ${r.rewards.frames.alreadyOwned} already owned (receipt only)`,
+    `${r.mode === 'dry_run' ? 'would write' : 'written'}: ${r.rewards.recipients} recipients · ${r.rewards.stamps} season stamps · ${r.rewards.tierGrants} season_tier grants`,
     `coins: ${r.rewards.coins.total} (${r.rewards.coins.toDebt} of it to coin debt)`,
     ...Object.entries(r.rewards.coins.byBand).map(([band, v]) => `  ${band.padEnd(7)} ${String(v!.accounts).padStart(6)} accounts · ${v!.coins} coins`),
     `skipped (no longer eligible: banned, deleted…): ${r.rewards.skippedIneligible}`,

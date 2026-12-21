@@ -13,7 +13,7 @@ The server checks both clues. A single contradiction suffices. A missing club, m
 
 ## Staging rollout
 
-Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. The production default is off. Staging defaults to verified. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
+Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. Staging and production default to verified; only a local run defaults to off. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
 
 Before enforce, replay past accepted checks and review every contradiction against verified answers. Exercise both axes, translated names, reconnects, clock behavior, multiple roles and current transfers. Leave uncertain rules off if valid answers would be lost. Use off to stop the local refusals. No production configuration change is part of this work.
 
@@ -41,7 +41,7 @@ Run `npx tsx scripts/football-grid-coverage.ts check <review.json>` to compare s
 
 ## Shared staging pilot for Tic Tac Toe and Sky Shot
 
-Only staging reads football_answer_facts. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch.
+Tic Tac Toe reads football_answer_facts on staging and production, Sky Shot on staging only. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch.
 
 Publish from the private career store using a stable player ID and matching birth date. Keep only unique exact full names across the sealed version. Use NFC lowercase keys. Bind each reviewed negative to a grid clue key prefixed with grid: or to questionKey for a Sky Shot question. Keep the same exclusions on each alias of a player. Expire every row within 31 days. Refresh after review or let it lapse. Never copy answer lists or the source export into Git.
 

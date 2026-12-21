@@ -319,6 +319,7 @@ const configSchema = z.object({
   FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
   FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
+  FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),
   FOOTBALL_GRID_CHALLENGE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
@@ -379,6 +380,11 @@ const configSchema = z.object({
     .transform((val) => val === "true" || val === "1"),
   /** Season 3 Season Road (Season XP, levels, level rewards). Needs SEASON3_REWARDS_ENABLED too. Off by default. */
   SEASON3_ROAD_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Football Chess (played in the browser): its question sets. Off by default: hidden for launch (owner 2026-12-21). */
+  SEASON3_FOOTBALL_CHESS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
@@ -961,7 +967,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
   return {
     ...result.data,
     FOOTBALL_GRID_CONTRADICTIONS: result.data.FOOTBALL_GRID_CONTRADICTIONS ??
-      (result.data.NODE_ENV === "staging" ? "verified" as const : "off" as const),
+      (result.data.NODE_ENV === "local" ? "off" as const : "verified" as const),
     DOCS_ENABLED: docsEnabled,
   };
 }

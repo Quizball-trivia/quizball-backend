@@ -341,8 +341,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(listed.map((p) => p.slug).sort()).toEqual(legacy.map((r) => r.slug).sort());
       expect(listed.filter((p) => p.type === 'ticket_pack')).toEqual([]);
       expect(listed.some((p) => p.slug.startsWith('coin_pack_'))).toBe(true);
-      // The legacy Stripe path is not refused by the cash switch (it fails here only because Stripe is a stub).
-      await expect(storeService.createCheckoutSession((await user()).id, 'coin_pack_100')).rejects.not.toMatchObject({ code: 'feature_disabled' });
+      // The cash switch covers the legacy Stripe path too.
+      await expect(storeService.createCheckoutSession((await user()).id, 'coin_pack_100')).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
     });
 
     it('a ticket pack is never sold for coins: still switched on it is unavailable, switched off it is not found', async () => {

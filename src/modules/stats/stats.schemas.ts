@@ -12,8 +12,8 @@ export const partyRewardsResponseSchema = z.object({
 export type PartyRewardsResponse = z.infer<typeof partyRewardsResponseSchema>;
 
 export const headToHeadQuerySchema = z.object({
-  userA: z.string().uuid(),
-  userB: z.string().uuid(),
+  userA: z.string().uuid().toLowerCase(),
+  userB: z.string().uuid().toLowerCase(),
 }).refine(
   (data) => data.userA !== data.userB,
   {
@@ -44,7 +44,7 @@ export const recentMatchesQuerySchema = z.object({
   // return more than N, a deleted AI would render as a corrupted older match
   // (name lost, score → 0). Keep this max == that window.
   limit: z.coerce.number().int().min(1).max(10).optional().default(10),
-  userId: z.string().uuid().optional(),
+  userId: z.string().uuid().toLowerCase().optional(),
 });
 
 export const recentMatchResultSchema = z.enum(['win', 'loss', 'draw']);

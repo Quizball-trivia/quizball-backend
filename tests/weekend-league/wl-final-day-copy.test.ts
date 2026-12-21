@@ -30,3 +30,44 @@ describe('Weekend League final-day copy', () => {
     expect(JSON.stringify(copy)).not.toMatch(/today|დღეს/);
   });
 });
+
+describe('Weekend League notifications in every app language', () => {
+  it('the finalist notices name the day and window in Spanish and Turkish too', () => {
+    const copy = qualifiedContent(FINAL_22_GE, TEN_MIN);
+    expect(copy.titleEs).toBe('¡Estás en la final! Confirma tu asistencia de nuevo el domingo 21:50–22:00, hora de Georgia');
+    expect(copy.bodyEs).toContain('La final empieza el domingo a las 22:00, hora de Georgia (GMT+4)');
+    expect(copy.bodyEs).toContain('entre las 21:50 y las 22:00');
+    expect(copy.titleTr).toBe('Finaldesin! Gürcistan saatiyle Pazar 21:50–22:00 arasında yeniden giriş yap');
+    expect(copy.bodyTr).toContain('Final Pazar günü Gürcistan saatiyle 22:00 itibarıyla başlıyor');
+
+    const overMidnight = qualifiedContent(Date.parse('2026-10-11T20:05:00Z'), TEN_MIN);
+    expect(overMidnight.titleEs).toContain('el domingo 23:55 – el lunes 00:05');
+    expect(overMidnight.titleTr).toContain('Pazar 23:55 – Pazartesi 00:05');
+
+    const reminder = finalReminder30mContent(FINAL_22_GE, TEN_MIN);
+    expect(reminder.titleEs).toBe('¡La final empieza a las 22:00, hora de Georgia!');
+    expect(reminder.bodyTr).toContain('Gürcistan saatiyle 21:50 itibarıyla açılıyor');
+  });
+
+  it('every wave includes Indonesian, Italian and the other app languages', async () => {
+    const waves = await import('../../src/modules/weekend-league/wl-notifications.js');
+    const contents = [
+      waves.ENTRY_OPEN_CONTENT, waves.REMINDER_1H_CONTENT, waves.REMINDER_30M_CONTENT, waves.CHECKIN_OPEN_CONTENT,
+      waves.FINAL_CHECKIN_CONTENT, qualifiedContent(FINAL_22_GE, TEN_MIN), qualifiedContent(Number.NaN, TEN_MIN),
+      finalReminder30mContent(FINAL_22_GE, TEN_MIN),
+    ];
+    for (const content of contents) {
+      const { title, body } = waves.wlLocalized(content);
+      for (const field of [title, body]) {
+        expect(Object.keys(field).sort()).toEqual(['ar', 'de', 'el', 'en', 'es', 'fr', 'id', 'it', 'ka', 'pt', 'ru', 'tr']);
+        for (const text of Object.values(field)) expect(text.trim().length).toBeGreaterThan(5);
+        expect(field.ar).toMatch(/\p{Script=Arabic}/u);
+        expect(field.it).not.toBe(field.en);
+        expect(field.es).not.toBe(field.en);
+        expect(field.pt).not.toBe(field.en);
+        expect(field.tr).not.toBe(field.en);
+        expect(field.ru).not.toBe(field.en);
+      }
+    }
+  });
+});

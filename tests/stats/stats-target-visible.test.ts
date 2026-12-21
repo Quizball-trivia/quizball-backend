@@ -9,6 +9,7 @@ vi.mock('../../src/modules/stats/stats.service.js', () => ({ statsService: { get
 vi.mock('../../src/modules/stats/party-rewards.service.js', () => ({ getPartyRewards: vi.fn() }));
 
 import { statsController } from '../../src/modules/stats/stats.controller.js';
+import { headToHeadQuerySchema } from '../../src/modules/stats/stats.schemas.js';
 
 const ask = (userId: string) => statsController.recentMatches({ validated: { query: { limit: 10, userId } }, user: { id: 'me' } } as never, { json: vi.fn() } as never);
 const headToHead = (userA: string, userB: string) => statsController.headToHead({ validated: { query: { userA, userB } }, user: { id: 'me' } } as never, { json: vi.fn() } as never);
@@ -43,5 +44,11 @@ describe('whose head-to-head a player may read', () => {
     getById.mockImplementation(async (id: string) => ({ id, is_guest: id === 'guest', is_deleted: id === 'deleted' }));
     await expect(headToHead('guest', 'other')).rejects.toThrow('User not found');
     await expect(headToHead('me', 'deleted')).rejects.toThrow('User not found');
+  });
+
+  it('reads ids in any letter case, so the caller is still recognised', () => {
+    const a = 'ABCDEF00-0000-4000-8000-000000000001'; const b = 'abcdef00-0000-4000-8000-000000000002';
+    expect(headToHeadQuerySchema.parse({ userA: a, userB: b })).toEqual({ userA: a.toLowerCase(), userB: b });
+    expect(headToHeadQuerySchema.safeParse({ userA: a, userB: a.toLowerCase() }).success).toBe(false);
   });
 });

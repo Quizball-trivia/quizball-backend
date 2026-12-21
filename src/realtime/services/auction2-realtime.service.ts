@@ -264,8 +264,8 @@ export async function scheduleAuction2Timers(
       await advanceAt(Date.parse(state.currentLot?.updatedAt ?? state.updatedAt) + lotResultMs(state.currentLot?.resolution ?? null));
       return;
     case 'tactics':
-      // The league is next: have a friendly table's transfer window squads in memory by the time it starts.
-      if (state.origin === 'lobby') warmTransferMarket();
+      // The league is next: have the transfer window's squads in memory by the time it starts.
+      warmTransferMarket();
       await advanceAt(tacticsEndAtMs(state));
       return;
     case 'tournament':
@@ -356,10 +356,9 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
 
 export async function runAuction2AdvanceTimer(io: QuizballServer, payload: AdvanceTimer): Promise<void> {
   const context = engineContext();
+  warmTransferMarket();
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
-  // A ranked match that started its league before 2026-12-21 keeps the window it was given.
-  if (peek.origin === 'lobby' || peek.transferWindow) warmTransferMarket();
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
   const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length);
 

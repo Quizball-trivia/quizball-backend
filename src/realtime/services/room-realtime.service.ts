@@ -2,6 +2,7 @@ import { draftFree } from '../../modules/draft/draft-play.service.js';
 import { recoverZoneMatchBots } from '../../modules/room/games/zone-match/zone-match.bot.js';
 import { declaresMatch, toCapable } from '../client-games.js';
 import { gameplayDbTaskLimiter, SocketDbTaskOverloadedError } from '../socket-db-task-limiter.js';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { anyRoomGameEnabled } from '../../modules/room/room.config.js';
 import { rankSettleService } from '../../modules/rank/rank.settle.js';
@@ -102,6 +103,21 @@ function scheduleAbsenceCheck(io: QuizballServer, userId: string, fence: Presenc
   }, delayMs);
   timer.unref?.();
   pendingAbsence.set(userId, timer);
+}
+
+/**
+ * The sweep judges every connected seat in the database against the sockets this process's Redis adapter can see. A
+ * local backend pointed at a shared database (staging's .env) is on another Redis, sees no player's socket, and marks
+ * every connected seat away each sweep (staging, 2026-12-21: players forfeited while playing). Only a deployed replica,
+ * or a local backend on a local database, sweeps.
+ */
+export function sweepsPresence(nodeEnv: string, databaseUrl: string | undefined): boolean {
+  if (nodeEnv !== 'local') return true;
+  try {
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(databaseUrl ?? '').hostname);
+  } catch {
+    return false;
+  }
 }
 
 const PRESENCE_PAGE = 500;
@@ -273,7 +289,7 @@ export const roomRealtimeService = {
     const locale = asRoomLocale(data.locale);
     if (locale) await roomService.setLocale(data.matchId, socket.data.user.id, locale);
     // A screen asking for the state is a player who is here: a missed connect must not leave the seat away.
-    await deliver(io, await roomService.present(socket.data.user.id, data.games));
+    await deliver(io, await roomService.present(socket.data.user.id, data.games ?? socket.data.games));
     const snapshot = await roomService.snapshot(data.matchId, socket.data.user.id, locale);
     if (!snapshot || !declaresMatch(socket.data, { game: snapshot.game, engine_version: snapshot.engineVersion })) throw new RoomError('room_not_found', 404);
     bindIfLive(socket, snapshot);
@@ -324,6 +340,10 @@ export const roomRealtimeService = {
       })();
     }, RECOVERY_MS);
     recoveryTimer.unref?.();
+    if (!sweepsPresence(config.NODE_ENV, config.DATABASE_URL)) {
+      logger.warn('Room presence sweep off: a local backend on a shared database cannot see its players\' sockets');
+      return;
+    }
     presenceTimer = setInterval(() => {
       if (presenceRunning || !roomsMayBeLive()) return;
       presenceRunning = true;
@@ -393,7 +413,7 @@ export const roomRealtimeService = {
     // and an unstamped duplicate could override a newer start the client heard meanwhile.
     // Presence does not depend on the pointer read (it finds the live seat itself, and does nothing without one): a
     // read deferred by concurrent deliveries must not leave a connected player marked away.
-    if (socket.connected) await deliver(io, await roomService.present(socket.data.user.id));
+    if (socket.connected) await deliver(io, await roomService.present(socket.data.user.id, socket.data.games));
     return Boolean(live);
   },
 

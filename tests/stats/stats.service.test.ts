@@ -9,6 +9,10 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/stats/kick-off.repo.js', () => ({
+  kickOffStatsRepo: { totals: vi.fn(async () => []), recent: vi.fn(async () => []) },
+}));
+
 vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
   rankedRepo: {
     listRecentCompletedSeasonResets: vi.fn(),
@@ -16,6 +20,7 @@ vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
 }));
 
 import { statsRepo } from '../../src/modules/stats/stats.repo.js';
+import { kickOffStatsRepo } from '../../src/modules/stats/kick-off.repo.js';
 import { rankedRepo } from '../../src/modules/ranked/ranked.repo.js';
 import {
   _resetSeasonBoundaryCacheForTests,
@@ -73,6 +78,26 @@ describe('statsService.getUserStatsSummary', () => {
     expect(summary.rankedSeasons.currentSeasonNumber).toBe(2);
     expect(summary.rankedSeasons.previousSeasonNumber).toBe(1);
     expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', completedAt, '1970-01-01T00:00:00Z');
+  });
+
+  it('adds Kick Off: ranked to the season and ranked records, friend matches to friendly, both to the total', async () => {
+    (statsRepo.getUserModeStats as Mock).mockResolvedValue([{ mode: 'ranked', games_played: 4, wins: 1, losses: 3, draws: 0 }]);
+    (statsRepo.getRankedStatsSplitAtBoundary as Mock).mockResolvedValue({ ...EMPTY_SPLIT, previous_wins: 1, previous_losses: 3 });
+    (kickOffStatsRepo.totals as Mock).mockResolvedValueOnce([
+      { ranked: true, season: 'current', result: 'win', played: 2 },
+      { ranked: true, season: 'current', result: 'loss', played: 1 },
+      { ranked: true, season: 'previous', result: 'draw', played: 1 },
+      { ranked: false, season: 'current', result: 'win', played: 2 },
+      { ranked: false, season: 'older', result: 'loss', played: 1 },
+    ]);
+
+    const summary = await statsService.getUserStatsSummary('user-1');
+
+    expect(summary.rankedSeasons.current).toEqual({ gamesPlayed: 3, wins: 2, losses: 1, draws: 0, winRate: 66.67 });
+    expect(summary.rankedSeasons.previous).toEqual({ gamesPlayed: 5, wins: 1, losses: 3, draws: 1, winRate: 20 });
+    expect(summary.ranked).toMatchObject({ gamesPlayed: 8, wins: 3, losses: 4, draws: 1 });
+    expect(summary.friendly).toMatchObject({ gamesPlayed: 3, wins: 2, losses: 1, draws: 0 });
+    expect(summary.overall).toEqual({ gamesPlayed: 11, wins: 5, losses: 5, draws: 1, winRate: 45.45 });
   });
 
   it('counts Auction in lifetime totals without replacing friendly results', async () => {

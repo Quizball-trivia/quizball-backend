@@ -286,6 +286,8 @@ export interface Auction2MatchState {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   origin?: AuctionMatchOrigin;
   sourceLobbyId?: string;
+  /** Admitted to the rank layer when it was created: it plays on to its end and its outcome is rated. */
+  rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
   phase: Auction2Phase;

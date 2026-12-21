@@ -1,7 +1,9 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
-import { sql } from '../../db/index.js';
+import { sql, type TransactionSql } from '../../db/index.js';
+import { placementProgress } from '../rank/rank.admission.js';
 import { PLACEMENT_GAMES } from '../rank/rank.formula.js';
+import { rankRepo } from '../rank/rank.repo.js';
 import { rankSettleService } from '../rank/rank.settle.js';
 import { drainPendingFinishes, isRewardsEnabled, recordFinish, rewardsReady } from './rewards.service.js';
 import { guestSessionOf, recordGuestFinishInTx } from './rewards.guest.js';
@@ -93,14 +95,18 @@ export async function catchUpRankedFinishes(userId: string): Promise<void> {
   }
 }
 
-/** Placement matches left after this ranked result (for the next-goal line); null when placed or unknown. */
+/**
+ * Placement matches left after this ranked result (for the next-goal line); null when placed, unknown, or when only
+ * a result still to come stands between the player and their rank (one left early that plays on): nothing to play.
+ */
 export async function placementLeftFor(userId: string, source: string, ref: string): Promise<number | null> {
   if (!(await rankTablesKnown())) return null;
-  const [row] = await sql<Array<{ placement_game_no: number | null }>>`
-    SELECT placement_game_no FROM rating_changes
+  const [row] = await sql<Array<{ placement_game_no: number | null; game_key: string; season_id: number }>>`
+    SELECT placement_game_no, game_key, season_id FROM rating_changes
     WHERE source = ${source.replace(/^rank:/, '')} AND match_id::text = ${ref} AND rated_user_id = ${userId}`;
   if (!row || row.placement_game_no == null) return null;
-  const left = PLACEMENT_GAMES - row.placement_game_no;
+  const now = await placementProgress(sql as unknown as TransactionSql, await rankRepo.ownedSeats(undefined, userId), row.game_key, row.season_id, ref);
+  const left = PLACEMENT_GAMES - Math.min(PLACEMENT_GAMES, now.settled + now.open);
   return left > 0 ? left : null;
 }
 

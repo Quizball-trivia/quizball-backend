@@ -146,6 +146,17 @@ export function botFormation(matchId: string, seat: Pick<AuctionPlayer, 'seatId'
   return pick(botUnit(matchId, seat.seatId, 'formation'), AUCTION2_FORMATIONS.map((formation, index) => [formation, share[index] ?? 0] as const));
 }
 
+/** The bidding skill that earns an Elo in Auction (simulated tables of four; nobody gets further than the last step). */
+const SKILL_AT_ELO = [[500, 0.05], [600, 0.15], [800, 0.35], [900, 0.43], [1000, 0.5], [1100, 0.533], [1300, 0.6], [1450, 0.7], [1550, 0.8], [1900, 0.97]] as const;
+export function auctionSkillAtElo(elo: number): number {
+  const next = SKILL_AT_ELO.findIndex(([at]) => elo <= at);
+  if (next === 0) return SKILL_AT_ELO[0][1];
+  if (next < 0) return SKILL_AT_ELO[SKILL_AT_ELO.length - 1][1];
+  const [fromElo, from] = SKILL_AT_ELO[next - 1];
+  const [toElo, to] = SKILL_AT_ELO[next];
+  return from + ((elo - fromElo) / (toElo - fromElo)) * (to - from);
+}
+
 export type Auction2BotDecision =
   | { action: 'bid'; amount: number; delayMs: number }
   /** The bot does not want him, or not at this price: it drops out, so the lot can close without running the clock down. */

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../room.engine.js';
+import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
@@ -174,6 +175,11 @@ export interface ZoneMatchState {
    * before it existed; a match stepped by a replica without it ends with `feats.steps !== steps` and earns nothing.
    */
   feats?: ZoneFeats;
+  /**
+   * Each seat's own first answer to every question settled: [question id, seat, option], and [question id, seat, how far
+   * off as a share of the value] for a number. Kept by this wrapper for the crowd's record; no rule or view reads it.
+   */
+  answers?: { picks: Array<[string, number, number]>; guesses: Array<[string, number, number]> };
 }
 
 /**
@@ -293,6 +299,30 @@ function featsAfter(feats: ZoneFeats, before: MatchState, after: MatchState, mar
   return next;
 }
 
+/** The seats' own answers to the question this step settled. One picked with a 50/50 says nothing of the crowd. */
+function answersAfter(answers: ZoneMatchState['answers'], before: MatchState, after: MatchState): ZoneMatchState['answers'] {
+  const sides = ['player', 'opponent'] as const;
+  const mcq = settledMarks(before, after) ? before.mcq : null;
+  const picks = mcq ? sides.flatMap((side, seat): Array<[string, number, number]> => {
+    const pick = mcq.firstMiss[side] ?? mcq.answers[side];
+    return pick === null || mcq.hidden[side].length > 0 ? [] : [[mcq.question.id, seat, pick]];
+  }) : [];
+  const numeric = before.numeric && !before.numeric.result && after.numeric?.key === before.numeric.key && after.numeric.result ? after.numeric : null;
+  const guesses = numeric && numeric.question.value !== 0 ? sides.flatMap((side, seat): Array<[string, number, number]> => {
+    const { value } = numeric.guesses[side];
+    return value === null ? [] : [[numeric.question.id, seat, Number((value / numeric.question.value - 1).toFixed(3))]];
+  }) : [];
+  if (picks.length + guesses.length === 0) return answers;
+  return { picks: [...(answers?.picks ?? []), ...picks], guesses: [...(answers?.guesses ?? []), ...guesses] };
+}
+
+export function itemAnswers(s: ZoneMatchState): SeatItemAnswer[] {
+  return [
+    ...(s.answers?.picks ?? []).map(([itemId, seat, pick]) => ({ itemId, seat, pick })),
+    ...(s.answers?.guesses ?? []).map(([itemId, seat, off]) => ({ itemId, seat, off })),
+  ];
+}
+
 /** One engine step with this match's rules and chance. */
 function step(s: ZoneMatchState, content: ZoneMatchContent, action: Action): ZoneMatchState {
   const saved = { ...RULES };
@@ -300,6 +330,7 @@ function step(s: ZoneMatchState, content: ZoneMatchContent, action: Action): Zon
   try {
     const match = withRandom((content.seed + s.steps * 0x9e3779b1) >>> 0, () => reducer(s.match, action));
     const tally = tallied(s, s.match, match);
+    const answers = answersAfter(s.answers, s.match, match);
     const marks = settledMarks(s.match, match);
     // (A match started before the count existed never gets one: a count begun mid-match would be too small.)
     const faced = s.faced !== undefined && marks ? s.faced + 1 : s.faced;
@@ -307,6 +338,7 @@ function step(s: ZoneMatchState, content: ZoneMatchContent, action: Action): Zon
     return {
       ...s, match, steps: s.steps + 1, deadline: match.advanceAt ?? s.deadline,
       ...(tally ? { tally } : {}), ...(faced !== undefined ? { faced } : {}), ...(feats ? { feats } : {}),
+      ...(answers ? { answers } : {}),
     };
   } finally {
     setRules(saved);

@@ -101,7 +101,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('refuses with any switch off and writes nothing', async () => {
     const season = await newSeason();
-    await placed(season, 'tenable', 900);
+    await placed(season, 'tenable', 1150);
     const before = await footprint();
     const offs: Array<() => void> = [
       () => { config.SEASON3_RANKED_GAMES = []; },
@@ -123,8 +123,8 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('dry run reports what it would grant and writes nothing, for a closed season and an open one named with endNow', async () => {
     const season = await newSeason();
-    await placed(season, 'tenable', 2450, 2100);
-    await placed(season, 'darts501', 650);
+    await placed(season, 'tenable', 1950, 1750);
+    await placed(season, 'darts501', 1025);
     const before = await footprint();
     const report = await runSeasonClose({ seasonNumber: season.number, apply: false });
     expect(report).toMatchObject({ mode: 'dry_run', preview: true, placements: 2, accounts: 2, rewards: { recipients: 2, stamps: 2, tierGrants: 2, frames: { newlyOwned: 2, alreadyOwned: 0 }, coins: { total: 5_500 } } });
@@ -133,7 +133,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect(report.rewards.coins.byBand).toEqual({ top: { accounts: 1, coins: 5_000 }, placed: { accounts: 1, coins: 500 } });
 
     const open = await newSeason('open');
-    await placed(open, 'tenable', 1000);
+    await placed(open, 'tenable', 1200);
     const before2 = await footprint();
     await expect(runSeasonClose({ seasonNumber: open.number, apply: false })).rejects.toMatchObject({ code: 'season_open' });
     const preview = await runSeasonClose({ seasonNumber: open.number, apply: false, endNow: true });
@@ -145,7 +145,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('an open season is closed only with endNow, then drained, frozen and paid', async () => {
     const season = await newSeason('open');
-    const u = await placed(season, 'tenable', 1000);
+    const u = await placed(season, 'tenable', 1200);
     await expect(close(season)).rejects.toMatchObject({ code: 'season_open' });
     expect((await db.sql`SELECT status FROM seasons WHERE id = ${season.id}`)[0]!.status).toBe('open');
     const report = await close(season, { endNow: true });
@@ -157,7 +157,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('GOAT: grade 11 stamp, the GOAT frame (one unlock event), the top coins band', async () => {
     const season = await newSeason();
-    const u = await placed(season, 'tenable', 2450, 2100);
+    const u = await placed(season, 'tenable', 1950, 1750);
     const report = await close(season);
     expect(report.byTier.GOAT).toEqual({ placements: 1, best: 1 });
     const [g] = await grants(u);
@@ -170,20 +170,20 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect((await coinsOf(u)).coins).toBe(5_000);
     const r = await receipts(season, u);
     expect(r.map((x) => x.reward_key)).toEqual(['coins', 'item:tenable', 'stamp', 'tier:tenable']);
-    expect(r.find((x) => x.kind === 'stamp')!.detail).toMatchObject({ game: 'tenable', grade: 11, tier: 'GOAT', peakRp: 2450, finalRp: 2100 });
+    expect(r.find((x) => x.kind === 'stamp')!.detail).toMatchObject({ game: 'tenable', grade: 11, tier: 'GOAT', peakRp: 1950, finalRp: 1750 });
   });
 
   it('pays by the season peak, not the final RP; several games: a stamp + frame each, coins once by the best', async () => {
     const season = await newSeason();
     const u = await newUser();
-    await rate(u, 'tenable', season.id, { rp: 700, peak: 1460 }); // final Bench, peak Captain (8)
-    await rate(u, 'darts501', season.id, { rp: 820, peak: 830 }); // Rotation (5)
+    await rate(u, 'tenable', season.id, { rp: 1050, peak: 1430 }); // final Bench, peak Captain (8)
+    await rate(u, 'darts501', season.id, { rp: 1110, peak: 1115 }); // Rotation (5)
     await close(season);
     expect((await grants(u)).map((g) => [g.scope_key, g.grade])).toEqual([[`S${season.number}:darts501`, 5], [`S${season.number}:tenable`, 8]]);
     expect((await frames(u)).map((f) => f.slug)).toEqual(['avatar_frame_season_captain', 'avatar_frame_season_rotation']);
     expect((await coinsOf(u)).coins).toBe(2_000);
     const stamp = (await receipts(season, u)).find((x) => x.reward_key === 'stamp')!;
-    expect(stamp.detail).toMatchObject({ game: 'tenable', grade: 8, finalRp: 700 });
+    expect(stamp.detail).toMatchObject({ game: 'tenable', grade: 8, finalRp: 1050 });
   });
 
   it('pays nobody unplaced, and no bot, guest, seed, partner, banned or deleted account', async () => {
@@ -191,14 +191,14 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     const unplaced = await newUser();
     await rate(unplaced, 'tenable', season.id, { rp: 0, peak: 0, placement: 2 });
     const bot = await newUser({ ai: true });
-    await rate(bot, 'tenable', season.id, { rp: 2500, peak: 2500, kind: 'bot' });
-    const aiAsUser = await placed(season, 'tenable', 2500, 2500, { ai: true });
+    await rate(bot, 'tenable', season.id, { rp: 2000, peak: 2000, kind: 'bot' });
+    const aiAsUser = await placed(season, 'tenable', 2000, 2000, { ai: true });
     const guest = await newUser({ guest: true });
-    await rate(guest, 'tenable', season.id, { rp: 2500, peak: 2500, kind: 'guest' });
-    const others = await Promise.all([{ seed: true }, { partner: true }, { banned: true }, { deleted: true }, { pendingDeletion: true }].map((o) => placed(season, 'tenable', 2500, 2500, o)));
+    await rate(guest, 'tenable', season.id, { rp: 2000, peak: 2000, kind: 'guest' });
+    const others = await Promise.all([{ seed: true }, { partner: true }, { banned: true }, { deleted: true }, { pendingDeletion: true }].map((o) => placed(season, 'tenable', 2000, 2000, o)));
     const offGame = await newUser();
-    await rate(offGame, 'not_a_ranked_game', season.id, { rp: 2500, peak: 2500 });
-    const member = await placed(season, 'tenable', 300);
+    await rate(offGame, 'not_a_ranked_game', season.id, { rp: 2000, peak: 2000 });
+    const member = await placed(season, 'tenable', 850);
     const report = await close(season);
     expect(report).toMatchObject({ placements: 1, accounts: 1, rewards: { recipients: 1 } });
     for (const u of [unplaced, bot, aiAsUser, guest, ...others, offGame]) {
@@ -211,7 +211,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('refuses to snapshot while an admitted match has no settled result; drains once it settles', async () => {
     const season = await newSeason();
-    const u = await placed(season, 'tenable', 900);
+    const u = await placed(season, 'tenable', 1150);
     const matchId = randomUUID();
     await db.sql`
       INSERT INTO rated_admissions (source, match_id, game_key, season_id, ruleset, formula_version, seats, seat_user_ids)
@@ -230,7 +230,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
   it('an interrupted close resumes where it stopped; a rerun writes nothing', async () => {
     const season = await newSeason();
     const users = [];
-    for (let i = 0; i < 4; i++) users.push(await placed(season, 'tenable', 1000 + i * 300));
+    for (let i = 0; i < 4; i++) users.push(await placed(season, 'tenable', 1200 + i * 300));
     await expect(close(season, { failAfter: 2 })).rejects.toThrow('interrupted');
     const paid = await db.sql<Array<{ user_id: string; n: number }>>`
       SELECT user_id, count(*)::int AS n FROM season_close_receipts WHERE season_id = ${season.id} GROUP BY user_id`;
@@ -256,8 +256,8 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('a later rating change does not move a frozen snapshot; limit stops a run early', async () => {
     const season = await newSeason();
-    const a = await placed(season, 'tenable', 900);
-    const b = await placed(season, 'tenable', 900);
+    const a = await placed(season, 'tenable', 1150);
+    const b = await placed(season, 'tenable', 1150);
     const first = await close(season, { limit: 1 });
     expect(first).toMatchObject({ completed: false, remaining: 1, rewards: { recipients: 1 } });
     await db.sql`UPDATE game_ratings SET peak_rp = 2500 WHERE season_id = ${season.id}`;
@@ -267,7 +267,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('coin debt takes its share first; the receipt and the log show the real wallet movement', async () => {
     const season = await newSeason();
-    const u = await placed(season, 'tenable', 1460, 1460, { coins: 100, debtMinor: 150_000 }); // Captain: 2,000
+    const u = await placed(season, 'tenable', 1430, 1430, { coins: 100, debtMinor: 150_000 }); // Captain: 2,000
     await close(season);
     expect(await coinsOf(u)).toEqual({ coins: 600, debt: '0' });
     const coins = (await receipts(season, u)).find((x) => x.kind === 'coins')!;
@@ -281,8 +281,8 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
 
   it('a frame already owned keeps its earn receipt but adds nothing and announces nothing', async () => {
     const season = await newSeason();
-    const owner = await placed(season, 'tenable', 1460);
-    const fresh = await placed(season, 'tenable', 1460);
+    const owner = await placed(season, 'tenable', 1430);
+    const fresh = await placed(season, 'tenable', 1430);
     const [captain] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug = 'avatar_frame_season_captain'`;
     await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${owner}, ${captain!.id}, 1)`;
     const report = await close(season);
@@ -297,7 +297,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
   it('badges in shadow: everything is granted, nothing is announced', async () => {
     setBadgesModeForTests('shadow');
     const season = await newSeason();
-    const u = await placed(season, 'darts501', 1750);
+    const u = await placed(season, 'darts501', 1575);
     await close(season);
     expect((await grants(u)).map((g) => g.grade)).toEqual([9]);
     expect((await frames(u)).map((f) => f.slug)).toEqual(['avatar_frame_season_world_class']);
@@ -331,7 +331,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     await db.sql.begin(async (tx) => {
       const q = tx as unknown as typeof db.sql;
       await q`INSERT INTO football_grid_series (id, origin, next_opener_seat, format) VALUES (${series}, 'random', 1, 'bo3')`;
-      await gridRank.pinGridRankSeasonTx(tx as never, series, 'random');
+      await gridRank.pinGridRankSeasonTx(tx as never, series, 'random', [{ userId: a }, { userId: b }]);
       await q`INSERT INTO matches (id, mode, status, game_variant) VALUES (${match}, 'friendly', 'active', 'football_grid')`;
       await q`
         INSERT INTO football_grid_matches (match_id, pairing_token, board_id, content_release_id, alias_release_id, resolver_policy_version, board_checksum, status, phase, origin, opener_user_id, series_id)
@@ -367,7 +367,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
       const [a, b] = [await newUser(), await newUser()];
       const g = await startGridSeries(a, b);
       expect((await db.sql`SELECT rank_season_id FROM football_grid_series WHERE id = ${g.series}`)[0]!.rank_season_id).toBe(season.id);
-      const paid = await placed(season, 'tenable', 900);
+      const paid = await placed(season, 'tenable', 1150);
 
       // The close stops admission at once, then sees the running series and refuses to freeze without it.
       const err = await close(season, { endNow: true }).then(() => { throw new Error('expected a refusal'); }, (e: unknown) => e as InstanceType<typeof SeasonCloseRefused>);
@@ -449,16 +449,16 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     const season = await newSeason('open');
     try {
       const untouched = new Proxy(() => undefined, { get: () => { throw new Error('queried'); }, apply: () => { throw new Error('queried'); } });
-      await gridRank.pinGridRankSeasonTx(untouched as never, randomUUID(), 'random');
+      await gridRank.pinGridRankSeasonTx(untouched as never, randomUUID(), 'random', []);
       config.SEASON3_RANKED_GAMES = ['football_grid'];
-      await gridRank.pinGridRankSeasonTx(untouched as never, randomUUID(), 'private');
+      await gridRank.pinGridRankSeasonTx(untouched as never, randomUUID(), 'private', []);
       expect(await gridRank.gridRatedSeason(untouched as never, 'challenge', randomUUID())).toBeNull();
       config.SEASON3_RANKED_GAMES = ['tenable'];
 
       const [a, b] = [await newUser(), await newUser()];
       const g = await startGridSeries(a, b);
       expect(await seriesState(g.series)).toEqual({ season_id: null, evaluated: false });
-      await placed(season, 'tenable', 900);
+      await placed(season, 'tenable', 1150);
       const report = await close(season, { endNow: true });
       expect(report.completed).toBe(true);
       expect(report.pending.gridSeries).toBe(0);
@@ -475,7 +475,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     const season = await newSeason('open');
     const [a, b] = [await newUser(), await newUser()];
     const g = await startGridSeries(a, b);
-    await placed(season, 'tenable', 900);
+    await placed(season, 'tenable', 1150);
     // A Grid series entering the rank queue: running, then admitted with its result unsettled, then settled.
     const { pendingFor } = await import('../../src/modules/season-close/season-close.service.js');
     expect(await pendingFor(season.id)).toMatchObject({ noOutcome: 0, unsettled: 0, gridSeries: 1 });
@@ -509,7 +509,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     const season = await newSeason('open');
     const [a, b] = [await newUser(), await newUser()];
     const g = await startGridSeries(a, b);
-    await placed(season, 'tenable', 900);
+    await placed(season, 'tenable', 1150);
     await db.sql`UPDATE seasons SET status = 'closed', ends_at = now() WHERE id = ${season.id}`;
     await settleGridSeries(g, a, b);
     // The default settle: the rank reconciler, then the rewards count of what it settled.
@@ -712,7 +712,7 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
   it('malformed options are refused before anything is written', async () => {
     const season = await newSeason('open');
     try {
-      await placed(season, 'tenable', 900);
+      await placed(season, 'tenable', 1150);
       const before = await footprint();
       for (const bad of [{ limit: 0 }, { limit: -1 }, { limit: Number.NaN }, { limit: 1.5 }, { waitMs: -1 }, { waitMs: Number.NaN }, { pollMs: 0 }, { seasonNumber: Number.NaN }]) {
         await expect(close(season, { endNow: true, ...bad })).rejects.toMatchObject({ code: 'bad_option' });

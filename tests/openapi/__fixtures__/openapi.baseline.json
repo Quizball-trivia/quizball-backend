@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8000",
+      "url": "http://localhost:8001",
       "description": "Local development"
     }
   ],
@@ -267,15 +267,6 @@
                   "type": "string",
                   "format": "uuid"
                 },
-                "game": {
-                  "type": "string",
-                  "enum": [
-                    "match",
-                    "mini-football-grid",
-                    "auction"
-                  ],
-                  "default": "match"
-                },
                 "mode": {
                   "type": "string",
                   "enum": [
@@ -291,6 +282,13 @@
                     "placement",
                     "ranked",
                     "auction"
+                  ]
+                },
+                "game": {
+                  "type": "string",
+                  "nullable": true,
+                  "enum": [
+                    "football_grid"
                   ]
                 },
                 "status": {
@@ -356,12 +354,6 @@
                 "rpDelta": {
                   "type": "integer",
                   "nullable": true
-                },
-                "apDelta": {
-                  "type": "integer",
-                  "nullable": true,
-                  "minimum": 0,
-                  "default": null
                 },
                 "placement": {
                   "type": "integer",
@@ -1655,7 +1647,8 @@
                     "type": {
                       "type": "string",
                       "enum": [
-                        "cosmetic"
+                        "cosmetic",
+                        "avatar"
                       ]
                     },
                     "quantity": {
@@ -19039,15 +19032,6 @@
                             "type": "string",
                             "format": "uuid"
                           },
-                          "game": {
-                            "type": "string",
-                            "enum": [
-                              "match",
-                              "mini-football-grid",
-                              "auction"
-                            ],
-                            "default": "match"
-                          },
                           "mode": {
                             "type": "string",
                             "enum": [
@@ -19063,6 +19047,13 @@
                               "placement",
                               "ranked",
                               "auction"
+                            ]
+                          },
+                          "game": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "football_grid"
                             ]
                           },
                           "status": {
@@ -19128,12 +19119,6 @@
                           "rpDelta": {
                             "type": "integer",
                             "nullable": true
-                          },
-                          "apDelta": {
-                            "type": "integer",
-                            "nullable": true,
-                            "minimum": 0,
-                            "default": null
                           },
                           "placement": {
                             "type": "integer",
@@ -23526,7 +23511,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -23791,7 +23777,8 @@
                                     "type": {
                                       "type": "string",
                                       "enum": [
-                                        "cosmetic"
+                                        "cosmetic",
+                                        "avatar"
                                       ]
                                     },
                                     "quantity": {
@@ -23973,7 +23960,8 @@
                                           "type": {
                                             "type": "string",
                                             "enum": [
-                                              "cosmetic"
+                                              "cosmetic",
+                                              "avatar"
                                             ]
                                           },
                                           "quantity": {
@@ -24294,7 +24282,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -24402,7 +24391,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {

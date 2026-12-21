@@ -72,11 +72,9 @@ export async function recordRoomOutcomeTx(
   if (!(await rankLayerReadyIn(tx))) return false;
   const [admission] = await db(tx)<Array<Pick<RatedAdmissionRow, 'game_key' | 'seats' | 'season_id'>>>`
     SELECT game_key, seats, season_id FROM rated_admissions WHERE source = 'room' AND match_id = ${matchId}`;
-  if (!admission) return false;
-  const inserted = await writeRoomOutcomeTx(tx, matchId, admission, finish);
-  // The bot's seat is over: it may be picked again (its rank row is serialised by the settlement's own locks).
+  // The bot's seat is over, rated match or not: it may be picked again (its rank row is serialised by the settlement's own locks).
   await db(tx)`DELETE FROM synthetic_bot_reservations WHERE match_id = ${matchId} AND holder LIKE 'room:%'`;
-  return inserted;
+  return admission ? writeRoomOutcomeTx(tx, matchId, admission, finish) : false;
 }
 
 /**

@@ -17,7 +17,8 @@ vi.mock('../../src/db/index.js', () => ({
     if (!db.counting) return db.sql;
     return new Proxy(db.sql, {
       apply(target, self, args) {
-        db.queries += 1;
+        // (Statements only: a fragment inside one is a call of the same tag.)
+        if (/^\s*(SELECT|WITH)\b/i.test((args[0] as TemplateStringsArray)[0] ?? '')) db.queries += 1;
         return Reflect.apply(target as never, self, args);
       },
     });

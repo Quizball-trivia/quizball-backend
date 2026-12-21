@@ -27,6 +27,8 @@ vi.mock('../../src/modules/synthetic-bots/synthetic-bots.repo.js', () => ({
   syntheticBotsRepo: repo,
 }));
 vi.mock('../../src/modules/ranked/ranked.service.js', () => ({ rankedService }));
+const rankRepo = vi.hoisted(() => ({ openSeason: vi.fn() }));
+vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo }));
 vi.mock('../../src/realtime/services/auction-bot-reservation.service.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/realtime/services/auction-bot-reservation.service.js')>();
   return { ...actual, releaseAuctionReservations };
@@ -34,7 +36,7 @@ vi.mock('../../src/realtime/services/auction-bot-reservation.service.js', async 
 
 const { config } = await import('../../src/core/config.js');
 const configObj = config as unknown as { PERSISTENT_BOTS_ENABLED: boolean };
-const { reserveAuctionPersistentBots } = await import(
+const { countRatedAuctionBots, reserveAuctionPersistentBots } = await import(
   '../../src/realtime/services/auction-bot-selection.service.js'
 );
 
@@ -162,5 +164,27 @@ describe('reserveAuctionPersistentBots — failure isolation', () => {
     // No bot may be left reserved with no match to free it.
     expect(seats).toEqual([]);
     expect(releaseAuctionReservations).toHaveBeenCalledWith(MATCH_ID, 'seating_failed');
+  });
+});
+
+describe('reserveAuctionPersistentBots — rated tables', () => {
+  it('seats nobody and counts nothing when the season cannot be read (no legacy pick at a rated table)', async () => {
+    rankRepo.openSeason.mockRejectedValueOnce(new Error('db down'));
+    expect(await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 3, humanUserIds: HUMANS, rated: true })).toEqual([]);
+    rankRepo.openSeason.mockResolvedValueOnce(null);
+    expect(await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 3, humanUserIds: HUMANS, rated: true })).toEqual([]);
+    expect(selectionService.selectAndReserve).not.toHaveBeenCalled();
+    expect(repo.bumpMatchesTodayForAuction).not.toHaveBeenCalled();
+  });
+
+  it('an unrated table keeps the roster picker and its counting, whatever the ranked switch says', async () => {
+    await reserveAuctionPersistentBots({ matchId: MATCH_ID, count: 1, humanUserIds: HUMANS });
+    expect(rankRepo.openSeason).not.toHaveBeenCalled();
+    expect(repo.bumpMatchesTodayForAuction).toHaveBeenCalledWith('bot-1');
+  });
+
+  it('a started rated table counts each of its roster bots once', async () => {
+    await countRatedAuctionBots(MATCH_ID, ['bot-1', 'bot-2']);
+    expect(repo.bumpMatchesTodayForAuction.mock.calls).toEqual([['bot-1'], ['bot-2']]);
   });
 });

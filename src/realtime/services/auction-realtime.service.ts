@@ -86,6 +86,8 @@ export interface AuctionStartAiMatchOptions {
    * room of guests. Bidding behaviour is untouched.
    */
   anonymousBots?: boolean;
+  /** Never rated: a start outside the queue (no active-match checks), whatever its origin says for coins. */
+  unrated?: boolean;
   /** Practice: checked right before bots are reserved (a cancel may have landed during the wait/admission). */
   stillWanted?: () => boolean;
   /** Practice: claims the non-cancellable seating step right before the table is saved; false = abandon. */
@@ -152,6 +154,7 @@ export const auctionRealtimeService = {
 
     try {
       const { startAuctionMatchInCurrentMode } = await import('./auction-mode.js');
+      // The direct start skips the queue's one-table-at-a-time checks: rated only through the queue.
       const saved = await startAuctionMatchInCurrentMode(io, {
         humanPlayers: [{
           userId: user.id,
@@ -160,7 +163,7 @@ export const auctionRealtimeService = {
         formation: input.formation,
         locale: input.locale,
         sourceSocket: socket,
-      }, options);
+      }, { ...options, unrated: true });
 
       logger.info(
         {
@@ -503,7 +506,7 @@ export function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotS
   return bots.map((bot, index) => {
     const displayName = names.find((name) => !used.has(name)) ?? `${names[index % names.length]} ${index + 1}`;
     used.add(displayName);
-    return { ...bot, displayName, avatarUrl: null, tier: null, rp: null };
+    return { ...bot, displayName, avatarUrl: null, avatarCustomization: null, tier: null, rp: null };
   });
 }
 

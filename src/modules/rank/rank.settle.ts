@@ -1,25 +1,24 @@
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { RoomResult } from '../room/room.types.js';
-import { formulaFor, PLACEMENT_GAMES, REPEAT_FACTOR, REPEAT_FROM_MEETING, START_MMR } from './rank.formula.js';
+import { applyStake, canSettle, eloScaleOf, FORMULA_VERSION, shownStakes, stakeOf, stakesFor } from './rank.formula.js';
 import { coinsFor, rankedGame } from './rank.games.js';
 import { claimGuestRankTx, rankClaimsOn } from './rank.claim.js';
-import { observeBotResult } from './rank.governor.js';
 import { writeRoomOutcomeTx } from './rank.outcome.js';
 import { db, lockRankSubject, rankLayerKnown, rankLayerReady } from './rank.db.js';
 import { creditRankedCoins, earnRankedCoins } from './rank.payout.js';
 import { grantItemsForRankedWinsInTx } from '../items/items.grants.js';
 import { rankRepo } from './rank.repo.js';
-import type { AdmittedSeat, CoinRule, RatedSource, SubjectKind } from './rank.types.js';
+import type { AdmittedSeat, CoinRule, RatedSide, RatedSource, SubjectKind } from './rank.types.js';
 
 /** What a settlement did, for whoever tells the players. */
 export interface Settled { source: RatedSource; matchId: string; gameKey: string; userIds: string[]; noContest: boolean }
 
 /**
  * Settles one rated outcome in one transaction: the outcome row is locked (a second worker skips it), each seat's rank
- * owner is resolved (a guest whose rank an account claimed is rated on the account), both rank rows are locked in id
- * order, the formula runs on the pre-match values, and the receipts, the new ranks, the coins and the bot governor's
- * observation commit together. The receipt's key makes a replay a no-op. Null: nothing to do (settled or held).
+ * owner is resolved (a guest whose rank an account claimed is rated on the account), the rank rows are locked in id
+ * order, each seat gets what its finishing place was worth when the table formed, and the receipts, the new ranks and
+ * the coins commit together. The receipt's key makes a replay a no-op. Null: nothing to do (settled or held).
  */
 async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: string): Promise<Settled | null> {
   const pending = await rankRepo.lockPendingOutcome(tx, source, matchId);
@@ -38,10 +37,10 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     return { source, matchId, gameKey: admission.game_key, userIds: admission.seats.filter((s) => s.kind !== 'bot').map((s) => s.userId), noContest };
   };
   const outcome = pending.outcome;
-  if (outcome.kind === 'no_contest' || outcome.sides.length !== 2 || admission.seats.length !== 2) return done(true);
-  // Computed with the formula the table was admitted under; a version this build does not have is left to one that does.
-  const step = formulaFor(admission.formula_version);
-  if (!step) throw new Error(`unknown formula version ${admission.formula_version}`);
+  if (outcome.kind === 'no_contest' || outcome.sides.length < 2) return done(true);
+  // (Before any verdict on its shape: a newer replica's admission is left to one that knows it.)
+  if (!canSettle(admission.formula_version)) throw new Error(`unknown formula version ${admission.formula_version}`);
+  if (outcome.sides.length !== admission.seats.length) return done(true);
 
   // Whose rank each seat moves: the seat itself, or the account that claimed that guest's rank.
   const owners = new Map<string, { ratedId: string; kind: SubjectKind; seat: AdmittedSeat; /** Whose seat it really is (the claiming account, also for an unrated seat). */ person: string }>();
@@ -51,34 +50,45 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     const owner = seat.unrated ? null : claimedBy;
     owners.set(seat.userId, { ratedId: owner ?? seat.userId, kind: owner ? 'user' : seat.kind, seat, person: claimedBy ?? seat.userId });
   }
-  const [a, b] = outcome.sides.map((side) => ({ side, owner: owners.get(side.userId) }));
-  // A result that names someone who was not admitted, or one person on both sides, moves nothing.
-  if (!a.owner || !b.owner || a.owner.ratedId === b.owner.ratedId || a.owner.person === b.owner.person) return done(true);
+  const table = outcome.sides.flatMap((side) => { const owner = owners.get(side.userId); return owner ? [{ side, owner }] : []; });
+  // A result that names someone who was not admitted, or one person on two seats, moves nothing.
+  const distinct = (ids: string[]) => new Set(ids).size === admission.seats.length;
+  if (!distinct(table.map((x) => x.owner.ratedId)) || !distinct(table.map((x) => x.owner.person))) return done(true);
 
   // A side whose account deletion was finalized meanwhile has no rank any more and gets none back: nothing is written
-  // or paid for it, and the other side is rated against the MMR it was admitted with.
-  const gone = await rankRepo.deleted(tx, [a.owner.ratedId, b.owner.ratedId]);
-  // A per-match computer seat has no rank row either (the same handling: nothing written, rated against its admitted MMR).
-  for (const x of [a, b]) if (x.owner!.seat.ephemeral || x.owner!.seat.unrated) gone.add(x.owner!.ratedId);
-  const ratings = await rankRepo.lockRatings(tx, admission.game_key, admission.season_id, [a, b].filter((x) => !gone.has(x.owner!.ratedId))
-    .map((x) => ({ userId: x.owner!.ratedId, kind: x.owner!.kind, startMmr: x.owner!.kind === 'bot' ? x.owner!.seat.mmr : START_MMR })));
+  // or paid for it, and the others are rated against the Elo it was admitted with.
+  const gone = await rankRepo.deleted(tx, table.map((x) => x.owner.ratedId));
+  // A per-match computer seat has no rank row either (the same handling).
+  for (const x of table) if (x.owner.seat.ephemeral || x.owner.seat.unrated) gone.add(x.owner.ratedId);
+  const ratings = await rankRepo.lockRatings(tx, admission.game_key, admission.season_id, table.filter((x) => !gone.has(x.owner.ratedId))
+    .map((x) => ({ userId: x.owner.ratedId, kind: x.owner.kind, startMmr: x.owner.seat.mmr })));
   const at = pending.finished_at;
-  const bothPeople = a.owner.kind !== 'bot' && b.owner.kind !== 'bot';
-  const repeat = bothPeople && (await rankRepo.meetings(tx, a.owner.ratedId, b.owner.ratedId, at)) + 1 >= REPEAT_FROM_MEETING ? REPEAT_FACTOR : 1;
   const game = rankedGame(admission.game_key);
-  const tenth = [a, b].some((x) => x.owner!.kind === 'bot') ? await rankRepo.humanTenthRp(tx, admission.game_key, admission.season_id) : null;
+  const placeOf = (side: RatedSide): number => side.place ?? (side.result === 'loss' ? 2 : 1);
 
-  for (const [me, other] of [[a, b], [b, a]] as const) {
-    const mine = ratings.get(me.owner!.ratedId);
+  for (const me of table) {
+    const mine = ratings.get(me.owner.ratedId);
     if (!mine) continue;
-    const theirs = ratings.get(other.owner!.ratedId) ?? { mmr: other.owner!.seat.mmr };
-    const moved = step({ mmr: mine.mmr, rp: mine.rp, placementPlayed: mine.placement_played }, theirs.mmr, me.side.result, repeat);
+    const rivals = table.filter((x) => x !== me);
+    const seat = me.owner.seat;
+    const repeat = seat.repeat ?? 1;
+    const place = placeOf(me.side);
+    const level = table.filter((x) => placeOf(x.side) === place).length;
+    const state = { mmr: mine.mmr, rp: mine.rp, placementPlayed: mine.placement_played };
+    const stakes = seat.stakes ?? stakesFor({ ...state, bot: seat.kind === 'bot' }, rivals.map((x) => x.owner.seat.mmr), repeat, eloScaleOf(admission.game_key));
+    // Walking out never gains, however strong the table it left.
+    const shared = stakeOf(stakes, place, level);
+    // Never a deeper loss than the floor let the seat see when the table formed (a result settled since can't deepen it).
+    const moved = applyStake(state, shownStakes([me.side.forfeit ? Math.min(shared, -1) : shared], seat.mmr)[0]);
+    // A receipt has room for one opponent: at a bigger table it names none and keeps the rivals' average Elo.
+    const other = rivals.length === 1 ? rivals[0] : null;
+    const opponentMmr = rivals.reduce((sum, x) => sum + x.owner.seat.mmr, 0) / rivals.length;
     const context = { byForfeit: outcome.cause === 'forfeit', playedMs: outcome.playedMs ?? null, units: outcome.units ?? null, repeatFactor: repeat };
     // Coins: decided and paid here only, once per match and seat (the receipt below is the guard), through the payout
     // module (the account's UTC-day row of the day the match ended).
     const fresh = !(await rankRepo.hasChange(tx, source, matchId, me.side.userId));
     const owed = coinsFor(game, {
-      admittedAs: me.owner!.seat.kind === 'guest' ? 'user' : me.owner!.seat.kind, result: me.side.result, forfeit: me.side.forfeit,
+      admittedAs: me.owner.seat.kind === 'guest' ? 'user' : me.owner.seat.kind, result: me.side.result, forfeit: me.side.forfeit,
       points: me.side.points, turns: me.side.turns ?? null, ...(me.side.scored !== undefined ? { scored: me.side.scored } : {}), ...(me.side.withhold ? { withhold: true } : {}),
     }, context);
     let coins = 0;
@@ -87,37 +97,32 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     let rule: CoinRule | null = owed.rule;
     // Every rated result of a person is counted on their day (a result that pays nothing too): the day row is the
     // account's once a guest is claimed, the guest's until then (it moves with the claim).
-    if (fresh && me.owner!.seat.kind !== 'bot') {
+    if (fresh && game?.coins && me.owner.seat.kind !== 'bot') {
       // A side whose producing game still has a check open: the amount and its place in the day are decided now, the
       // wallet is credited when the check clears (`releaseHeldRankedCoins`).
-      const onHold = me.side.hold === true && me.owner!.seat.kind === 'user';
-      const earned = await earnRankedCoins(tx, { userId: me.owner!.ratedId, amount: owed.coins, at, credit: me.owner!.seat.kind === 'user' && !onHold });
+      const onHold = me.side.hold === true && me.owner.seat.kind === 'user';
+      const earned = await earnRankedCoins(tx, { userId: me.owner.ratedId, amount: owed.coins, at, credit: me.owner.seat.kind === 'user' && !onHold });
       if (earned.limited) rule = 'daily_limit';
       if (onHold) { if (earned.coins > 0) { pending = earned.coins; rule = 'held'; } }
-      else if (me.owner!.seat.kind === 'user') coins = earned.coins;
-      else if (me.owner!.kind === 'user') {
+      else if (me.owner.seat.kind === 'user') coins = earned.coins;
+      else if (me.owner.kind === 'user') {
         // A guest seat already claimed by an account (a late result): paid to that account now, inside the sign-up cap.
         coins = (await rankRepo.payGuestCoins(tx, me.side.userId, earned.coins))?.paid ?? 0;
-        await creditRankedCoins(tx, me.owner!.ratedId, coins);
+        await creditRankedCoins(tx, me.owner.ratedId, coins);
       } else held = earned.coins; // a guest: held on the receipt until it signs up
     }
     const inserted = await rankRepo.insertChange(tx, {
-      source, match_id: matchId, seat_user_id: me.side.userId, rated_user_id: me.owner!.ratedId, subject_kind: me.owner!.kind,
+      source, match_id: matchId, seat_user_id: me.side.userId, rated_user_id: me.owner.ratedId, subject_kind: me.owner.kind,
       game_key: admission.game_key, season_id: admission.season_id, result: me.side.result, forfeit: me.side.forfeit,
       old_mmr: mine.mmr, new_mmr: moved.mmr, old_rp: mine.rp, new_rp: moved.rp, delta_rp: moved.deltaRp, placement_game_no: moved.placementGameNo,
-      repeat_factor: repeat, opponent_kind: other.owner!.kind, opponent_user_id: other.owner!.ratedId, opponent_mmr: theirs.mmr,
-      opponent_skill: other.owner!.seat.botSkill ?? null, coins, coin_rule: rule, held_coins: held, pending_coins: pending, formula_version: admission.formula_version, event_at: at,
+      repeat_factor: repeat, opponent_kind: other ? other.owner.kind : rivals.some((x) => x.owner.kind !== 'bot') ? 'user' : 'bot',
+      opponent_user_id: other ? other.owner.ratedId : null, opponent_mmr: opponentMmr, opponent_skill: other?.owner.seat.botSkill ?? null,
+      place: table.length > 2 ? place : null, coins, coin_rule: rule, held_coins: held, pending_coins: pending, formula_version: FORMULA_VERSION, event_at: at,
     });
     if (!inserted) continue;
     await rankRepo.saveRating(tx, { subject_id: mine.subject_id, game_key: mine.game_key, season_id: mine.season_id, mmr: moved.mmr, rp: moved.rp, placement_played: moved.placementPlayed }, me.side.result, at);
     // A season's ranked-wins item (Corner Flag, 100 wins in S3): accounts only, counted from the saved ratings.
-    if (me.owner!.kind === 'user' && me.side.result === 'win') await grantItemsForRankedWinsInTx(tx, me.owner!.ratedId, admission.season_id);
-    if (me.owner!.kind === 'bot' && other.owner!.kind !== 'bot') {
-      await observeBotResult(tx, {
-        botUserId: me.owner!.ratedId, gameKey: admission.game_key, matchId, won: me.side.result === 'win',
-        botRp: moved.placementPlayed >= PLACEMENT_GAMES ? moved.rp : 0, humanTenthRp: tenth, now: at,
-      });
-    }
+    if (me.owner.kind === 'user' && me.side.result === 'win') await grantItemsForRankedWinsInTx(tx, me.owner.ratedId, admission.season_id);
   }
   return done(false);
 }
@@ -127,12 +132,21 @@ const listeners = new Set<Listener>();
 let reconcileTimer: NodeJS.Timeout | null = null;
 let reconciling = false;
 const RECONCILE_MS = 5_000;
+/** Tables that ended without an outcome are looked for on every 12th pass (once a minute). */
+const LOST_EVERY = 12;
+let passes = 0;
+let recoverLost: (() => Promise<void>) | null = null;
 
 export const rankSettleService = {
   /** Realtime subscribes here to tell the players once a result is in. */
   onSettled(listener: Listener): () => void {
     listeners.add(listener);
     return () => listeners.delete(listener);
+  },
+
+  /** A game whose live state is outside the database writes the outcomes its tables still owe here. */
+  onRecover(recover: () => Promise<void>): void {
+    recoverLost = recover;
   },
 
   /** Settles one outcome now. A failure is recorded on the outcome and retried by the reconciler; it never throws. */
@@ -154,7 +168,7 @@ export const rankSettleService = {
    * The safety net: outcomes still waiting (a crash between a match's end and its settlement, a failed attempt), and
    * rated room matches a replica from before this layer ended without writing an outcome.
    */
-  async reconcile(limit = 25): Promise<number> {
+  async reconcile(limit = 25, lost = true): Promise<number> {
     if (!(await rankLayerReady())) return 0;
     let done = 0;
     for (const missing of await rankRepo.endedWithoutOutcome(limit)) {
@@ -165,6 +179,10 @@ export const rankSettleService = {
         await writeRoomOutcomeTx(tx, missing.match_id, admission, { status: missing.status, state: missing.state, result: missing.result as RoomResult | null });
         await db(tx)`DELETE FROM synthetic_bot_reservations WHERE match_id = ${missing.match_id} AND holder LIKE 'room:%'`;
       });
+    }
+    if (lost) {
+      await recoverLost?.().catch((error) => logger.warn({ err: error }, 'Rated tables without an outcome could not be read'));
+      await rankRepo.closeLostAuctions();
     }
     for (const due of await rankRepo.dueOutcomes(limit)) if (await this.settle(due.source, due.match_id)) done += 1;
     // A sign-up whose claim failed inside it (the sign-up never waits on the rank layer) is claimed here, after the
@@ -181,7 +199,8 @@ export const rankSettleService = {
     reconcileTimer = setInterval(() => {
       if (reconciling) return;
       reconciling = true;
-      void this.reconcile().catch((error) => logger.warn({ err: error }, 'Rank reconcile pass failed')).finally(() => { reconciling = false; });
+      passes += 1;
+      void this.reconcile(25, passes % LOST_EVERY === 0).catch((error) => logger.warn({ err: error }, 'Rank reconcile pass failed')).finally(() => { reconciling = false; });
     }, RECONCILE_MS);
     reconcileTimer.unref?.();
   },

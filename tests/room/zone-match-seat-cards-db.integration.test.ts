@@ -68,8 +68,8 @@ describe.skipIf(!url)('zone match seat cards on real Postgres', () => {
     await match(rival, me, [1, 1]); // D (both first)
     await match(rival, me, [1, 2]); // L for me (I'm the second seat)
     const cards = await loadSeatCards([me, rival], null);
-    expect(cards.get(me)).toEqual({ form: ['L', 'D', 'W'], clubId: 'invented-united' });
-    expect(cards.get(rival)).toEqual({ form: ['W', 'D', 'L'], clubId: null });
+    expect(cards.get(me)).toEqual({ form: ['L', 'D', 'W'], clubId: 'invented-united', country: null });
+    expect(cards.get(rival)).toEqual({ form: ['W', 'D', 'L'], clubId: null, country: null });
   });
 
   it('counts a walkover (left / idle: the engine places the leaver second) and skips cancelled, friends and other games', async () => {
@@ -90,7 +90,7 @@ describe.skipIf(!url)('zone match seat cards on real Postgres', () => {
     await match(me, rival, [1, 2]);
     const current = await match(me, bot, [null, null], { status: 'active' });
     const live = await seatCards(current, [{ user_id: me }, { user_id: bot, is_ai: true }]);
-    expect(live.get(me)).toEqual({ form: ['W'], clubId: 'invented-united' });
+    expect(live.get(me)).toEqual({ form: ['W'], clubId: 'invented-united', country: null });
     expect(live.get(bot)?.clubId).toBeTruthy();
     await db.sql`UPDATE room_matches SET status = 'completed', result = ${db.sql.json({ reason: 'score', standings: [] })}, phase_deadline_at = NULL WHERE id = ${current}`;
     await db.sql`UPDATE room_seats SET place = CASE WHEN user_id = ${me} THEN 2 ELSE 1 END, active = false WHERE match_id = ${current}`;
@@ -107,7 +107,7 @@ describe.skipIf(!url)('zone match seat cards on real Postgres', () => {
     const guest = await user({ guest: true, club: 'Invented United' });
     const rival = await user();
     await match(guest, rival, [1, 2]);
-    expect((await loadSeatCards([guest], null)).get(guest)).toEqual({ form: ['W'], clubId: null });
+    expect((await loadSeatCards([guest], null)).get(guest)).toEqual({ form: ['W'], clubId: null, country: null });
   });
 
   it('the room snapshot carries each seat card for a zone match, and nothing for other games', async () => {

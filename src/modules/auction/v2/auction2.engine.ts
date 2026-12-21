@@ -85,11 +85,11 @@ export interface CreateAuction2MatchInput {
   }[];
   /** Profiles for the seats no human fills (see the legacy engine for the roster-bot contract). */
   bots?: readonly {
-    avatarCustomization?: unknown | null;
     ballId?: string;
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
+    avatarCustomization?: unknown | null;
     botProfile?: AuctionBotProfile | null;
     tier?: string | null;
     rp?: number | null;

@@ -42,9 +42,10 @@ export const RANKED_GAME_KEYS: Readonly<Record<string, string>> = {
   darts501: 'darts501',
   zone_match: 'zone_match',
   football_grid: 'football_grid',
+  auction: 'auction',
 };
 
-export const RANKED_SOURCES: ReadonlySet<string> = new Set(['rank:room', 'rank:grid', 'rank:zone']);
+export const RANKED_SOURCES: ReadonlySet<string> = new Set(['rank:room', 'rank:grid', 'rank:zone', 'rank:auction']);
 
 /** The shared daily framework: its finish source equals its game key (the daily engine's `rewards.game`). */
 export const DAILY_GAME_KEYS: Readonly<Record<string, string>> = {

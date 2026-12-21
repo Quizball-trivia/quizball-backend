@@ -8,9 +8,12 @@ import { matchesService } from '../../modules/matches/matches.service.js';
 import { isRewardsEnabled, recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { auctionCoinsForPlacement } from './auction-persistence.service.js';
-import { AUCTION2_POINTS_BY_RANK } from '../../modules/auction/auction.points.js';
 
-export { AUCTION2_POINTS_BY_RANK };
+/**
+ * Auction Points by final rank: champion, beaten finalist, third, fourth.
+ * Never negative — a bad auction costs nothing.
+ */
+export const AUCTION2_POINTS_BY_RANK: Readonly<Record<number, number>> = { 1: 50, 2: 30, 3: 15, 4: 5 };
 
 export interface Auction2MatchRewards {
   persisted: boolean;
@@ -63,14 +66,19 @@ export async function persistFinishedAuction2Match(state: Auction2MatchState): P
       return { userId, seatNumber: index + 1, ranking, seat };
     }));
 
+    // Who walked out shares the places below everyone who stayed (all walked out: last), as their Elo counts it.
+    const stayed = rows.filter((row) => !row.ranking.forfeited).length;
+    const placeOf = (r: { rank: number; forfeited: boolean }) => (r.forfeited ? (stayed === 0 ? rows.length : stayed + 1) : r.rank);
     await matchesRepo.insertAuctionMatchPlayers(state.matchId, rows.map((row) => ({
       userId: row.userId,
       seat: row.seatNumber,
       // The mode's score is the league: points, with the squad's overall as a readable decimal-free tiebreak.
       totalPoints: row.ranking.points,
-      placement: row.ranking.rank,
+      placement: placeOf(row.ranking),
     })));
-    await matchesService.completeMatch(state.matchId, rows.find((row) => row.ranking.rank === 1)?.userId ?? null);
+    // A table every player walked out of (a rated one plays on to its end) has no winner: all of them lost.
+    const winner = rows.find((row) => row.ranking.rank === 1 && !row.ranking.forfeited);
+    await matchesService.completeMatch(state.matchId, winner?.userId ?? null, undefined, winner ? {} : { allLost: true });
 
     const coinsByUserId: Record<string, number> = {};
     const apByUserId: Record<string, number> | undefined = origin === 'queue' ? {} : undefined;

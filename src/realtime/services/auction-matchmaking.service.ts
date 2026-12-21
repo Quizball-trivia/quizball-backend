@@ -33,6 +33,8 @@ import {
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
+import { AUCTION_RANK_KEY, auctionRankedOn } from '../../modules/auction/v2/auction2.rank.js';
+import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import type {
   AuctionSearchCancelledPayload,
@@ -538,8 +540,9 @@ export const auctionMatchmakingService = {
       if (anchor.fallbackAt > Date.now() + 500) return { kind: 'none' };
 
       const queued = await listQueuedSearches(redis);
-      const fillGroup = queued.slice(0, auctionQueueSeatCount());
-      if (!fillGroup.some((entry) => entry.searchId === anchor.searchId)) return { kind: 'none' };
+      const own = queued.find((entry) => entry.searchId === anchor.searchId);
+      if (!own) return { kind: 'none' };
+      const fillGroup = await tableOf(queued, own);
       if (fillGroup.length === 0) return { kind: 'none' };
 
       // Enough real humans to run a pure-human match — start it now.
@@ -606,6 +609,13 @@ export const auctionMatchmakingService = {
   },
 };
 
+/** Who sits together when more people wait than one table seats: the anchor and those closest in Elo (unrated: the queue's order). */
+async function tableOf(queued: readonly QueuedAuctionSearch[], anchor: QueuedAuctionSearch): Promise<QueuedAuctionSearch[]> {
+  const seats = auctionQueueSeatCount();
+  if (auctionRankedOn()) return closestTable(queued, seats, AUCTION_RANK_KEY, anchor);
+  return [anchor, ...queued.filter((search) => search !== anchor)].slice(0, seats);
+}
+
 async function claimFullHumanMatchesLocked(
   redis: NonNullable<ReturnType<typeof getRedisClient>>,
   maxGroups = Math.min(AUCTION_MM_MAX_GROUPS_PER_DRAIN, availableClaimStartSlots()),
@@ -614,7 +624,7 @@ async function claimFullHumanMatchesLocked(
   while (claims.length < maxGroups) {
     const queued = await listQueuedSearches(redis);
     if (queued.length < auctionQueueSeatCount()) break;
-    const claim = await claimSearchGroupLocked(redis, queued.slice(0, auctionQueueSeatCount()));
+    const claim = await claimSearchGroupLocked(redis, await tableOf(queued, queued[0]));
     if (!claim) break;
     claims.push(claim);
   }

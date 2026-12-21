@@ -316,6 +316,18 @@ describe('matches.service completeMatch', () => {
     ]);
   });
 
+  it('a match everybody walked out of has no winner and no draw: everybody lost', async () => {
+    const { matchesService } = await import('../../src/modules/matches/matches.service.js');
+
+    await matchesService.completeMatch(matchId, null, undefined, { allLost: true });
+
+    const [, statRows] = (recordUserModeStatsMock.mock.calls[0] as [unknown, Array<Record<string, unknown>>]);
+    expect(statRows).toEqual([
+      { userId: userA, mode: 'friendly', wins: 0, losses: 1, draws: 0, lastMatchAt: '2026-01-01T00:00:00.000Z' },
+      { userId: userB, mode: 'friendly', wins: 0, losses: 1, draws: 0, lastMatchAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+  });
+
   it('writes draw placements INSIDE the completion transaction (never after commit)', async () => {
     const { matchesService } = await import('../../src/modules/matches/matches.service.js');
     setPlacementsInTxMock.mockResolvedValue(undefined);

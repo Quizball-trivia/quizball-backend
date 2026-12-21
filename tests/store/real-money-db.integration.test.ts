@@ -48,6 +48,10 @@ describe('price tiers', () => {
   });
 });
 
+/** The coins in each bundle (the catalogue's: 20261221210000). */
+const KIT_COINS = 10_000;
+const SET_COINS = 15_000;
+
 describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', () => {
   let stripe: ReturnType<typeof fakeStripe>;
   // The cash Starter Kit and Season Set this suite sells (seeded off sale, switched on at launch with the coin packs), as
@@ -211,14 +215,14 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     it('bundles: limits, store value and its "≈ $" at the $9.99 pack rate of the tier', async () => {
       const me = await user();
       const kit = await offer(me.id, 's3_starter_kit');
-      // 5,000 coins + a Rare ball (3,000) + frame (600) + card animation (1,500) + celebration (1,500) + jersey (10,000).
-      expect(kit).toMatchObject({ limit: 'account', claimed: false, storeValue: 21600, storeValueCents: Math.round((21600 * 999) / 18000) });
+      // 10,000 coins + a Rare ball (3,000) + frame (600) + card animation (1,500) + celebration (1,500) + jersey (10,000).
+      expect(kit).toMatchObject({ limit: 'account', claimed: false, storeValue: 26600, storeValueCents: Math.round((26600 * 999) / 18000) });
       expect(kit.choices!.map((c) => c.slug)).toEqual(['zm_ball_aztec86', 'zm_ball_tricolour98', 'zm_ball_waves22']);
-      expect(kit.quote).toMatchObject({ coins: 5000, choice: 'zm_ball_aztec86', totalCoins: 5000 });
+      expect(kit.quote).toMatchObject({ coins: KIT_COINS, choice: 'zm_ball_aztec86', totalCoins: KIT_COINS });
       expect(kit.quote.items.map((item) => item.slug).sort()).toEqual(['avatar_jersey_street_football', 'card_anim_keepy_ups', 'profile_frame_kickabout', 'zm_ball_aztec86', 'zm_cel_aeroplane']);
       const set = await offer(me.id, 's3_season_set', GE);
-      // 6,000 coins + Season 3 Ball (8,000) + celebration (5,000) + card animation (5,000) + jersey (10,000).
-      expect(set).toMatchObject({ limit: 'season', storeValue: 34000, storeValueCents: Math.round((34000 * 599) / 18000), choices: null });
+      // 15,000 coins + Season 3 Ball (8,000) + celebration (5,000) + card animation (5,000) + jersey (10,000).
+      expect(set).toMatchObject({ limit: 'season', storeValue: 43000, storeValueCents: Math.round((43000 * 599) / 18000), choices: null });
       expect((await offer(me.id, 's3_coins_8500')).limit).toBeNull();
     });
 
@@ -601,9 +605,9 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await expect(realMoneyService.createCheckout(me, 's3_starter_kit', hash, { ...US, choice: 'zm_ball_goldfinal06' })).rejects.toMatchObject({ statusCode: 400 });
       await expect(realMoneyService.createCheckout(me, 's3_starter_kit', hash, { ...US, choice: 'zm_ball_aztec86' })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
       const { quote, url } = await realMoneyService.createCheckout(me, 's3_starter_kit', hash, { ...US, choice: 'zm_ball_waves22' });
-      expect(quote).toMatchObject({ choice: 'zm_ball_waves22', priceCents: 299, coins: 5000 });
+      expect(quote).toMatchObject({ choice: 'zm_ball_waves22', priceCents: 299, coins: KIT_COINS });
       await fulfil(stripe.paid(url.split('/').pop()!));
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       expect(await qty(me.id, 'zm_ball_waves22')).toBe(1);
       expect(await qty(me.id, 'profile_frame_kickabout')).toBe(1);
       expect(await qty(me.id, 'zm_ball_aztec86')).toBe(0);
@@ -619,7 +623,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(kit.quote.items.some((item) => item.type === 'avatar')).toBe(false);
       const { sessionId } = await checkout(me, 's3_starter_kit');
       await fulfil(stripe.paid(sessionId));
-      expect(await coins(me.id)).toBe(5000 + 7500);
+      expect(await coins(me.id)).toBe(KIT_COINS + 7500);
       expect(await qty(me.id, 'avatar_jersey_street_football')).toBe(1);
 
       const late = await user();
@@ -628,7 +632,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await grant(late.id, 'avatar_jersey_gold_champion');
       await fulfil(stripe.paid(set.sessionId));
       expect(await qty(late.id, 'avatar_jersey_gold_champion')).toBe(1);
-      expect(await coins(late.id)).toBe(6000 + 7500);
+      expect(await coins(late.id)).toBe(SET_COINS + 7500);
       expect((await purchase(set.sessionId)).grant_result).toMatchObject({ converted: [expect.objectContaining({ slug: 'avatar_jersey_gold_champion', coins: 7500, late: true })] });
     });
 
@@ -640,10 +644,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(kit.choices!.find((c) => c.slug === 'zm_ball_aztec86')!.quote.converted.map((c) => [c.slug, c.coins]).sort()).toEqual([['profile_frame_kickabout', 450], ['zm_ball_aztec86', 2250]]);
       expect(kit.choices!.find((c) => c.slug === 'zm_ball_waves22')!.quote.converted.map((c) => c.slug)).toEqual(['profile_frame_kickabout']);
       const { quote, sessionId } = await checkout(me, 's3_starter_kit');
-      expect(quote.totalCoins).toBe(5000 + 2250 + 450);
+      expect(quote.totalCoins).toBe(KIT_COINS + 2250 + 450);
       expect(stripe.sessions.get(sessionId)!.params.line_items![0].price_data!.product_data!.description).toContain('already owned, +2,250 coins instead');
       await fulfil(stripe.paid(sessionId));
-      expect(await coins(me.id)).toBe(7700);
+      expect(await coins(me.id)).toBe(KIT_COINS + 2700);
       expect(await qty(me.id, 'zm_ball_aztec86')).toBe(1);
     });
 
@@ -654,7 +658,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await fulfil(stripe.paid(sessionId));
       expect(await qty(me.id, 'zm_ball_season3')).toBe(1);
       expect(await qty(me.id, 'zm_cel_sky')).toBe(1);
-      expect(await coins(me.id)).toBe(6000 + 3750);
+      expect(await coins(me.id)).toBe(SET_COINS + 3750);
       expect((await purchase(sessionId)).grant_result).toMatchObject({ converted: [expect.objectContaining({ slug: 'zm_cel_sky', coins: 3750, late: true })] });
     });
 
@@ -810,9 +814,9 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
 
     it('a full refund takes back items and coins once; what was spent becomes a debt the next coins repay first', async () => {
       const { me, sessionId, pi } = await paidBundle(0, 's3_season_set');
-      expect(await coins(me.id)).toBe(6000);
+      expect(await coins(me.id)).toBe(SET_COINS);
       expect(await qty(me.id, 'avatar_jersey_gold_champion')).toBe(1);
-      await setCoins(me.id, 4000);
+      await setCoins(me.id, SET_COINS - 2000);
       stripe.refund(pi);
       const refund = event('charge.refunded');
       expect(await realMoneyService.reconcileReversals(refund, pi)).toBe('applied');
@@ -825,7 +829,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await qty(me.id, 'card_anim_finger_spin')).toBe(0);
       expect(await qty(me.id, 'avatar_jersey_gold_champion')).toBe(0);
       expect(await debt(me.id)).toBe(200000);
-      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, owedMinor: 600000, debtMinor: 200000, coinsTaken: 4000 }) });
+      expect(await purchase(sessionId)).toMatchObject({ status: 'refunded', clawback: expect.objectContaining({ full: true, owedMinor: SET_COINS * 100, debtMinor: 200000, coinsTaken: SET_COINS - 2000 }) });
       // Coins gained later (earned or bought) repay the debt first; the balance moves only once it is cleared.
       await db.sql`UPDATE users SET coins = coins + 1500 WHERE id = ${me.id}`;
       expect(await wallet(me.id)).toMatchObject({ coins: 0, coin_debt_minor: '50000' });
@@ -838,12 +842,12 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
 
     it('a partial refund takes back that share of the coins; refunds adding up to the whole take the items too', async () => {
       const { me, sessionId, pi } = await paidBundle(0);
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       stripe.refund(pi, 100);
       expect(await reconcile(pi)).toBe('applied');
       // 100 of 299 cents: floor(500,000 × 100 / 299) minor units back.
-      const share = Math.floor((500000 * 100) / 299);
-      expect(await wallet(me.id)).toMatchObject({ coins: Math.floor((500000 - share) / 100), coin_fraction_minor: (500000 - share) % 100 });
+      const share = Math.floor((KIT_COINS * 100 * 100) / 299);
+      expect(await wallet(me.id)).toMatchObject({ coins: Math.floor((KIT_COINS * 100 - share) / 100), coin_fraction_minor: (KIT_COINS * 100 - share) % 100 });
       expect(await qty(me.id, BALL)).toBe(1);
       expect((await purchase(sessionId)).status).toBe('completed');
       expect(await qty(me.id, 'avatar_jersey_street_football')).toBe(1);
@@ -861,7 +865,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       stripe.refund(pi, undefined, 'failed');
       expect(await reconcile(pi, 'refund.failed')).toBe('unchanged');
       expect(await reconcile(pi, 'charge.refunded')).toBe('unchanged');
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       expect(await qty(me.id, BALL)).toBe(1);
     });
 
@@ -888,7 +892,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const refund = stripe.refund(pi);
       await reconcile(pi);
       expect(await coins(me.id)).toBe(0);
-      expect(await debt(me.id)).toBe(400000);
+      expect(await debt(me.id)).toBe((KIT_COINS - 1000) * 100);
       await grant(me.id, BALL);
       refund.status = 'failed';
       expect(await reconcile(pi, 'charge.refund.updated')).toBe('applied');
@@ -907,8 +911,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await qty(me.id, 'profile_frame_kickabout')).toBe(0);
       dispute.status = 'won';
       expect(await reconcile(pi, 'charge.dispute.closed')).toBe('applied');
-      expect(await coins(me.id)).toBe(5500);
+      expect(await coins(me.id)).toBe(KIT_COINS + 500);
       expect(await qty(me.id, BALL)).toBe(1);
+      // The jersey taken by the dispute comes back with the rest.
+      expect(await qty(me.id, 'avatar_jersey_street_football')).toBe(1);
       expect((await purchase(sessionId)).status).toBe('completed');
     });
 
@@ -917,7 +923,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       stripe.dispute(pi, 'won');
       stripe.dispute(pi, 'warning_needs_response');
       expect(await reconcile(pi, 'charge.dispute.created')).toBe('unchanged');
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
     });
 
     it('a full refund after a dispute claw-back means a later win gives nothing back', async () => {
@@ -941,7 +947,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       stripe.refund(pi);
       await expect(reconcile(pi)).rejects.toMatchObject({ statusCode: 409 });
       expect(stripe.client.paymentIntents.retrieve).toHaveBeenCalledTimes(2 + 3);
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
     });
 
     it('a refund never takes an item the member also earned (an earn receipt), only what it paid for', async () => {
@@ -959,7 +965,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await db.sql`UPDATE users SET coins = 2, coin_fraction_minor = 75 WHERE id = ${me.id}`;
       stripe.refund(pi);
       await reconcile(pi);
-      expect(await wallet(me.id)).toMatchObject({ coins: 0, coin_fraction_minor: 0, coin_debt_minor: String(500000 - 275) });
+      expect(await wallet(me.id)).toMatchObject({ coins: 0, coin_fraction_minor: 0, coin_debt_minor: String(KIT_COINS * 100 - 275) });
     });
 
     it('a reversal that arrives before its purchase is fulfilled is retried, not dropped', async () => {
@@ -1049,10 +1055,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await db.sql`UPDATE store_purchases SET stripe_checkout_id = NULL, created_at = now() - interval '2 hours' WHERE stripe_checkout_id = ${first.sessionId}`;
       const second = await checkout(me, 's3_starter_kit');
       await fulfil(stripe.paid(second.sessionId));
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       const late = stripe.paid(first.sessionId);
       await fulfil(late);
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       expect(await qty(me.id, BALL)).toBe(1);
       const row = await purchase(first.sessionId);
       expect(row.grant_result).toMatchObject({ totalCoins: 0, items: [], duplicateOf: (await purchase(second.sessionId)).id });
@@ -1061,7 +1067,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       // Its refund event changes nothing else; the claim stays with the first payment that was granted.
       await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, late.payment_intent as string);
       expect((await purchase(first.sessionId)).status).toBe('refunded');
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       expect(await claimRow(me.id)).toMatchObject({ status: 'granted', purchase_id: (await purchase(second.sessionId)).id });
     });
 
@@ -1077,7 +1083,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await grant(me.id, BALL); // bought again for coins meanwhile
       dispute.status = 'won';
       await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed' }, pi);
-      expect(await coins(me.id)).toBe(5000 + 2250);
+      expect(await coins(me.id)).toBe(KIT_COINS + 2250);
       stripe.refund(pi);
       await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
       expect(await qty(me.id, BALL)).toBe(1);
@@ -1110,7 +1116,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       stripe.dispute(pi, 'needs_response', 50).currency = 'eur';
       expect(await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.created' }, pi)).toBe('unchanged');
       expect(await qty(me.id, BALL)).toBe(1);
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
     });
 
     it('round 2: two replacements at once never expire the URL the other one just handed out', async () => {
@@ -1150,7 +1156,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await reconcileStalePurchases({ olderThanMs: 0, retryAfterMs: 0, limit: 500 });
       expect(stripe.client.refunds.create).toHaveBeenLastCalledWith(expect.objectContaining({ payment_intent: pi }), { idempotencyKey: `qb-refund-owed-${id}-1` });
       expect((await purchase(first.sessionId)).status).toBe('refunded');
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
     });
 
     it('round 3: the reconciler grants nothing when it cannot read refunds first; the row stays pending and is retried', async () => {
@@ -1298,11 +1304,11 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const { sessionId } = await checkout(me, 's3_starter_kit');
       stripe.paid(sessionId);
       expect((await run()).get(await idOf(sessionId))).toBe('fulfilled');
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
       expect(await claimRow(me.id)).toMatchObject({ status: 'granted' });
       expect((await run()).has(await idOf(sessionId))).toBe(false);
       await fulfil(stripe.paid(sessionId));
-      expect(await coins(me.id)).toBe(5000);
+      expect(await coins(me.id)).toBe(KIT_COINS);
     });
 
     it('a reduced-tier hold is captured for a reduced-tier card, voided otherwise', async () => {

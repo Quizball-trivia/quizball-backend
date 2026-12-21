@@ -267,7 +267,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
    * How often these two met in the 24 h before `at` (rated results only). Each side is everyone that person is (a guest
    * and the account that claimed it), so signing up does not reset the count.
    */
-  async meetings(tx: TransactionSql, userId: string, opponentId: string, at: Date): Promise<number> {
+  async meetings(tx: TransactionSql | undefined, userId: string, opponentId: string, at: Date): Promise<number> {
     const [mine, theirs] = [await this.identities(tx, [userId]), await this.identities(tx, [opponentId])];
     const [row] = await db(tx)<Array<{ n: number }>>`
       SELECT count(DISTINCT (source, match_id))::int AS n FROM rating_changes

@@ -120,6 +120,8 @@ export interface AuctionPlayer {
    * tier + RP; bots get a fabricated-but-stable pair (players must never be
    * able to tell a seat is a bot from its card).
    */
+  country?: string | null;
+  favoriteClub?: string | null;
   tier?: string | null;
   rp?: number | null;
   isBot: boolean;

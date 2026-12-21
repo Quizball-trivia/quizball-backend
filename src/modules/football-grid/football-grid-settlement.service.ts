@@ -297,8 +297,10 @@ async function writeParkedContests(): Promise<void> {
           // second statement: a denial only adds a row, which the locking one may have been too early to see).
           const heldEvent = 'match_id = $1 AND user_id = $2 AND reversal_of IS NULL';
           await tx.unsafe(`SELECT id FROM football_grid_point_events WHERE ${heldEvent} FOR UPDATE`, [matchId, userId]);
+          // A reversal carries its event's match and player, which are indexed; `reversal_of` is not.
           const [event] = await tx.unsafe<Array<{ status: string; reversed: boolean }>>(
-            `SELECT status, EXISTS (SELECT 1 FROM football_grid_point_events r WHERE r.reversal_of = e.id) AS reversed
+            `SELECT status, EXISTS (SELECT 1 FROM football_grid_point_events r
+                                     WHERE r.match_id = e.match_id AND r.user_id = e.user_id AND r.reversal_of = e.id) AS reversed
                FROM football_grid_point_events e WHERE ${heldEvent}`,
             [matchId, userId]);
           if (event?.reversed) withheld.add(userId);
@@ -436,8 +438,9 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
     await lockBudgets(tx, humans.map((human) => human.user_id));
     // Season 3 rank layer: a queue series settling while Tic Tac Toe's ranked switch is on (and a season is open) is
     // one rated contest; the ranked payout path then pays its coins instead of the coins below. Null: today's rules.
-    // If the season cannot be read the match settles by today's rules (Grid's own coins), unrated.
-    const ratedSeasonId = await besideSettlement(tx, matchId, 'Rank season lookup', (sp) => gridRatedSeason(sp, row.origin, matchId), () => null);
+    // Not guarded: a lookup that fails must fail the settlement (the outbox retries it whole), never settle a ranked
+    // series as unrated.
+    const ratedSeasonId = await gridRatedSeason(tx, row.origin, matchId);
     const withheld = new Set<string>();
     const heldForCheck = new Set<string>();
     const startedAtMs = Date.parse(row.match_created_at);

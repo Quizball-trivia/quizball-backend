@@ -748,14 +748,42 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       SELECT m.state_payload @> '{"footballGridRewardsSettled":true}'::jsonb AS settled, o.status AS outbox
         FROM matches m JOIN football_grid_settlement_outbox o ON o.match_id = m.id WHERE m.id = ${matchId}`)[0];
 
-    it('a failed season lookup settles the match by Grid\'s own rules (XP, coins, TP)', async (context) => {
+    it('a failed season lookup pays nothing and leaves the settlement to the outbox, which then settles the series rated, once', async (context) => {
       if (!hasRuntimeDb(context)) return;
+      const [season] = await db<{ id: number }[]>`INSERT INTO seasons (number, status, ends_at) VALUES (${900_000 + Math.floor(Math.random() * 90_000)}, 'closed', now()) RETURNING id`;
       const match = await playWinningLine('random');
-      rankFault.season = true;
-      const rewards = await footballGridSettlementService.settleMatch(match.matchId);
-      expect(rewards.get(match.playerA)).toMatchObject({ xp: 70, coins: 700, tp: 50, eligibilityReason: 'eligible' });
-      expect(rewards.get(match.playerB)).toMatchObject({ xp: 50, coins: 250, tp: 10, eligibilityReason: 'eligible' });
-      expect(await settledState(match.matchId)).toEqual({ settled: true, outbox: 'completed' });
+      const [{ contest: contestId }] = await db<{ contest: string }[]>`SELECT COALESCE(series_id, match_id) AS contest FROM football_grid_matches WHERE match_id = ${match.matchId}`;
+      const wallets = () => db<{ id: string; coins: number; xp: number }[]>`
+        SELECT id, coins::int AS coins, total_xp::int AS xp FROM users WHERE id IN (${match.playerA}, ${match.playerB}) ORDER BY id`;
+      const outcomes = () => db`SELECT 1 FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
+      try {
+        const before = await wallets();
+        rankFault.season = true;
+        expect((await footballGridSettlementService.settleMatch(match.matchId)).size).toBe(0);
+        expect(await wallets()).toEqual(before);
+        expect(await db`SELECT 1 FROM football_grid_point_events WHERE match_id = ${match.matchId}`).toHaveLength(0);
+        const [outbox] = await db<{ status: string; retried: boolean }[]>`
+          SELECT status, next_retry_at IS NOT NULL AS retried FROM football_grid_settlement_outbox WHERE match_id = ${match.matchId}`;
+        expect(outbox).toEqual({ status: 'failed', retried: true });
+
+        rankFault.season = false;
+        rankFault.seasonId = season.id;
+        const rewards = await footballGridSettlementService.settleMatch(match.matchId);
+        expect(rewards.get(match.playerA)).toMatchObject({ xp: 70, tp: 50, coinEligibilityReason: 'ranked_layer_pays' });
+        expect(rewards.get(match.playerB)).toMatchObject({ xp: 50, tp: 10, coinEligibilityReason: 'ranked_layer_pays' });
+        expect(await settledState(match.matchId)).toEqual({ settled: true, outbox: 'completed' });
+        expect(await outcomes()).toHaveLength(1);
+        const paid = await wallets();
+        // Grid's own coins are not paid on top of the ranked ones.
+        expect(paid.map((x) => x.coins)).toEqual(before.map((x) => x.coins));
+        await footballGridSettlementService.settleMatch(match.matchId);
+        expect(await wallets()).toEqual(paid);
+        expect(await outcomes()).toHaveLength(1);
+      } finally {
+        await db`DELETE FROM rated_outcomes WHERE source = 'grid' AND match_id = ${contestId}`;
+        await db`DELETE FROM rated_admissions WHERE source = 'grid' AND match_id = ${contestId}`;
+        await db`DELETE FROM seasons WHERE id = ${season.id}`;
+      }
     });
 
     it('a failed rated-contest write still commits the settlement (XP and TP paid, outbox done)', async (context) => {

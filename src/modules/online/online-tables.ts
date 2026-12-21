@@ -325,7 +325,9 @@ export async function finishOnlineTable(tx: TransactionSql, matchId: string, sta
   if (!rewarded) return { ...result, standings: result.standings.map((s) => ({ ...s, coins: 0 })) };
   const kindOf = new Map(row.seats.map((s) => [s.userId, s.kind]));
   const paid = new Map<string, number>();
-  for (const s of result.standings) {
+  // By user id, not by place: two tables that share players then lock them in the same order and cannot deadlock.
+  const byUser = [...result.standings].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+  for (const s of byUser) {
     const due = row.rewards[s.place - 1] ?? 0;
     if (due <= 0 || kindOf.get(s.userId) !== 'user' || s.withdrawn || forfeited?.[s.seat]) continue;
     // One table payout at a time per person: the day's total is read and written under this lock.

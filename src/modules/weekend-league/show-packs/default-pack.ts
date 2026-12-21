@@ -3,13 +3,15 @@
  * show night (by hand or from HQ), one is built here from the Sky Shot question library and stored like any other
  * pack, so the host's Start always plays Sky Shot. A pack stored later replaces it, until the host presses Start.
  *
- * Only questions a daily has already played on a day that is over go into a default pack: the show reveals answers,
- * and a question still waiting for its daily must stay unseen. A question is used by one show only.
+ * The show reveals answers, so a default pack takes first the questions whose daily is already over, then the ones no
+ * daily holds, and only when those run out the ones waiting in the furthest daily (the last to be played, so HQ has
+ * the longest time to swap it there). A question is used by one show only.
  */
 
 import { logger } from '../../../core/logger.js';
 import { sql } from '../../../db/index.js';
 import { releaseDay } from '../../daily/daily.calendar.js';
+import { inKickOffPool } from '../../room/content-checks.js';
 import { isPeople } from '../../sky-shot/sky-shot.rules.js';
 import { isPlayable, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
 import { lockShowNight } from './index.js';
@@ -27,7 +29,7 @@ type ShowQuestion = ShowPack['rounds'][number]['questions'][number];
 export const promptKey = (text: unknown): string => (typeof text === 'string' ? text.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim() : '');
 
 /** Pure: a library question as the show plays it; null when it has no Georgian or English wording. */
-export function skyShowQuestion(content: unknown): ShowQuestion | null {
+export function skyShowQuestion(content: unknown, libraryId?: string): ShowQuestion | null {
   const c = (content ?? {}) as { kind?: string; question?: Record<string, unknown>; answers?: Array<{ name?: Record<string, string>; alt?: string[]; tier?: number }> };
   const ka = typeof c.question?.['ka'] === 'string' ? c.question['ka'].trim() : '';
   const en = typeof c.question?.['en'] === 'string' ? c.question['en'].trim() : '';
@@ -36,23 +38,29 @@ export function skyShowQuestion(content: unknown): ShowQuestion | null {
     prompt: { ka, en },
     sky: {
       people: isPeople(c.kind as Parameters<typeof isPeople>[0]),
+      ...(libraryId ? { library_id: libraryId } : {}),
       answers: c.answers.map((a) => ({ n: a.name ?? {}, a: a.alt ?? [], t: a.tier ?? 0 })),
     },
   };
 }
 
+/** How a library id is kept among the questions earlier shows asked (never the same as a wording). */
+export const libraryKey = (id: string): string => `id:${id}`;
+
 /**
  * Pure: the default pack for one show night from library questions in the order given, skipping every question an
- * earlier show asked (`asked` holds promptKey values); null when fewer than ten are left.
+ * earlier show asked: by its library id (a wording corrected since does not bring it back) or by its wording in
+ * either language (a pack loaded by hand carries no id). `asked` holds libraryKey and promptKey values. Null when
+ * fewer than ten are left.
  */
 export function defaultShowPack(slug: string, eventDate: string, sources: readonly DefaultPackSource[], asked: ReadonlySet<string>): ShowPack | null {
   const questions: ShowQuestion[] = [];
   const taken = new Set<string>();
   for (const source of sources) {
     if (questions.length >= DEFAULT_SHOW_QUESTIONS) break;
-    const question = skyShowQuestion(source.content);
+    const question = skyShowQuestion(source.content, source.id);
     if (!question) continue;
-    const keys = [promptKey(question.prompt.ka), promptKey(question.prompt.en)];
+    const keys = [libraryKey(source.id), promptKey(question.prompt.ka), promptKey(question.prompt.en)];
     if (keys.some((key) => asked.has(key) || taken.has(key))) continue;
     keys.forEach((key) => taken.add(key));
     questions.push(question);
@@ -83,23 +91,36 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
   try {
     const outcome = await sql.begin(async (transaction) => {
       const tx = transaction as unknown as Db;
-      // The lock every pack load and the host's Start take: a pack loaded by hand at this moment wins.
+      // Every show pack's draw lock first, as the pack loader and the HQ builder take it: Kick Off publishes only under
+      // it, so a question free of Kick Off below stays free until this pack is stored. Then the lock every pack load
+      // and the host's Start take: a pack loaded by hand at this moment wins.
+      await tx`SELECT pg_advisory_xact_lock(hashtext('harness_show_pack_build'))`;
       await lockShowNight(tx, slug, eventDate);
       const [stored] = await tx`SELECT 1 FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date`;
       if (stored) return 'stored' as const;
       const asked = new Set<string>();
-      const earlier = await tx<Array<{ prompts: unknown }>>`
-        SELECT jsonb_path_query_array(pack, '$.rounds[*].questions[*].prompt.*') AS prompts FROM wl_show_packs WHERE slug = ${slug}`;
-      for (const row of earlier) for (const text of Array.isArray(row.prompts) ? row.prompts : []) asked.add(promptKey(text));
-      // Ready questions whose daily is over, the earliest day first.
+      const earlier = await tx<Array<{ prompts: unknown; ids: unknown }>>`
+        SELECT jsonb_path_query_array(pack, '$.rounds[*].questions[*].prompt.*') AS prompts,
+               jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id') AS ids
+        FROM wl_show_packs WHERE slug = ${slug}`;
+      for (const row of earlier) {
+        for (const text of Array.isArray(row.prompts) ? row.prompts : []) asked.add(promptKey(text));
+        for (const id of Array.isArray(row.ids) ? row.ids : []) if (typeof id === 'string') asked.add(libraryKey(id));
+      }
+      // Ready questions, never one Kick Off holds (a show reveals answers): daily over (earliest day first), then in no
+      // daily, then waiting in a daily (furthest day first).
+      const today = releaseDay(now);
       const rows = await tx<Array<DefaultPackSource & { source: string; origin: unknown }>>`
         SELECT q.id, q.content, q.source, CASE WHEN q.source = 'agent' THEN q.origin END AS origin
         FROM sky_shot_questions q
-        JOIN LATERAL (
+        LEFT JOIN LATERAL (
           SELECT min(d.day) AS day FROM sky_shot_days d, jsonb_array_elements(d.prompts->'prompts') AS p WHERE p->>'id' = q.id
-        ) played ON played.day < ${releaseDay(now)}::date
+        ) daily ON true
         WHERE q.status = 'ready'
-        ORDER BY played.day, q.seq`;
+          AND NOT ${inKickOffPool(sql`q.id`, sql`q.content->'question'`)}
+        ORDER BY CASE WHEN daily.day < ${today}::date THEN 0 WHEN daily.day IS NULL THEN 1 ELSE 2 END,
+                 CASE WHEN daily.day < ${today}::date THEN daily.day END,
+                 daily.day DESC NULLS LAST, q.seq`;
       const pack = defaultShowPack(slug, eventDate, rows.filter((row) => isPlayable(row) && reviewedEnough(row)), asked);
       if (!pack) return 'short' as const;
       await tx`

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SHOW_QUESTIONS, defaultShowPack, promptKey, skyShowQuestion } from '../../src/modules/weekend-league/show-packs/default-pack.js';
+import { DEFAULT_SHOW_QUESTIONS, defaultShowPack, libraryKey, promptKey, skyShowQuestion } from '../../src/modules/weekend-league/show-packs/default-pack.js';
 import { showPackLayout, showPackSlots } from '../../src/modules/weekend-league/show-packs/show-pack.js';
 import { wlSkyScore } from '../../src/modules/weekend-league/wl-sky-shot.js';
 
@@ -36,6 +36,14 @@ describe('the show default pack', () => {
     const asked = new Set([promptKey('Name a  player 1'), promptKey('დაასახელე ფეხბურთელი 2')]);
     const pack = defaultShowPack('orshabatoba', '2026-12-28', library(12), asked)!;
     expect(pack.rounds[0]!.questions.map((q) => q.prompt.en)).toEqual(Array.from({ length: 10 }, (_, i) => `Name a player ${i + 3}`));
+  });
+
+  it('keeps each question\'s library id, and never repeats one whose wording was corrected since its show', () => {
+    const first = defaultShowPack('orshabatoba', '2026-12-28', library(10), new Set())!;
+    expect(first.rounds[0]!.questions.map((q) => q.sky!.library_id)).toEqual(Array.from({ length: 10 }, (_, i) => `q-${i + 1}`));
+    const reworded = [question(1, { question: { en: 'Name a player, reworded', ka: 'დაასახელე, შესწორებული' } }), ...library(12).slice(1)];
+    const next = defaultShowPack('orshabatoba', '2027-01-04', reworded, new Set([libraryKey('q-1')]))!;
+    expect(next.rounds[0]!.questions.map((q) => q.sky!.library_id)).toEqual(Array.from({ length: 10 }, (_, i) => `q-${i + 2}`));
   });
 
   it('skips a question without Georgian wording and one listed twice', () => {

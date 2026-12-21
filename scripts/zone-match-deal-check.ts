@@ -25,7 +25,7 @@ const words = (t: unknown) => JSON.stringify(ROOM_LOCALES.map((l) => ((t ?? {}) 
  * Dealt questions that are not live in the pool, live under another kind or category than they were dealt as, or
  * dealt with other words or another answer than the pool holds (the right option, the number, its unit and decimals).
  */
-async function poolFaults(pack: ZoneMatchContent): Promise<string[]> {
+async function poolFaults(pack: ZoneMatchContent, merged: { into: string; ids: string[] } | null): Promise<string[]> {
   const dealt = new Map<string, { tag: 'mcq' | 'stat'; categoryId: string | undefined; score: string }>([
     ...pack.mcqs.map((q) => [q.id, { tag: 'mcq' as const, categoryId: q.categoryId,
       score: JSON.stringify([words(q.prompt), words(q.options[q.correctIndex]), q.options.map(words).sort()]) }] as const),
@@ -47,7 +47,8 @@ async function poolFaults(pack: ZoneMatchContent): Promise<string[]> {
     if (!row) faults.push('a dealt question not in the pool');
     else if (!row.enabled) faults.push('a dealt question that is switched off');
     else if (!row.tags.includes(want.tag)) faults.push('a dealt question of the wrong kind');
-    else if (row.category !== want.categoryId) faults.push('a dealt question under another category');
+    // The World Cup's parts are asked under the one category they are shown as.
+    else if ((row.category && merged?.ids.includes(row.category) ? merged.into : row.category) !== want.categoryId) faults.push('a dealt question under another category');
     else if (scoreOf(want.tag, row.payload) !== want.score) faults.push('a dealt question with other words or another answer than the pool');
   }
   return faults;
@@ -71,7 +72,7 @@ for (const [mode, maxVersion] of [['draft', ZONE_MATCH_DRAFT_VERSION], ['random'
     if (!dealt) { fault('no deal (pool short)'); continue; }
     const pack = zoneMatchRoomEngine.parseContent(dealt.content);
     if (!pack) { fault('pack does not parse'); continue; }
-    for (const why of [...packFaults(pack, mode), ...new Set(await poolFaults(pack))]) fault(why);
+    for (const why of [...packFaults(pack, mode), ...new Set(await poolFaults(pack, mode === 'draft' ? catalog.merged ?? null : null))]) fault(why);
   }
   console.log({ mode, deals, faults: Object.fromEntries(faults) });
   if (faults.size) failed += 1;

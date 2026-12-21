@@ -299,6 +299,12 @@ export class SupabaseAuthClient implements AuthClient {
             headers,
             signal: AbortSignal.timeout(config.AUTH_REQUEST_TIMEOUT_MS ?? 10_000),
           });
+          if (admittedResponse.status >= 500) {
+            // Gateways may return HTML. Keep the status without logging the body.
+            await admittedResponse.body?.cancel().catch(() => undefined);
+            logger.warn({ status: admittedResponse.status, path: path.split('?')[0] }, 'Supabase upstream failure');
+            throw new ExternalServiceError('Authentication service unavailable', { statusCode: admittedResponse.status });
+          }
           const admittedData: unknown = await admittedResponse.json();
           return { response: admittedResponse, data: admittedData };
         });
@@ -318,7 +324,12 @@ export class SupabaseAuthClient implements AuthClient {
           throw error;
         }
 
-        logger.error({ error, url }, 'Supabase request failed');
+        const failure = error as { name?: string; code?: string; cause?: { code?: string } };
+        logger.error({
+          path: path.split('?')[0],
+          name: failure?.name,
+          code: failure?.cause?.code ?? failure?.code,
+        }, 'Supabase request failed');
         throw new ExternalServiceError('Failed to communicate with auth service');
       }
     });

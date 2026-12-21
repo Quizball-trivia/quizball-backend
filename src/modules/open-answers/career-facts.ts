@@ -2,10 +2,18 @@ import type { Sql } from 'postgres';
 type CareerRow = { excluded: boolean | null; exactAlias: boolean | null; canonical: string | null; proof: Record<string, string | null> | null; listed: string[] };
 type Axis = { key: string; family: string; id: string };
 
+// Each key represents a distinct country. Require distinct match sheets too.
+const leagues = ['premier-league', 'la-liga', 'serie-a', 'bundesliga', 'ligue-1'];
+const aggregateRules = new Map([
+  ['wildcard:major-leagues-3', { keys: leagues.map(k => 'league:' + k), minimum: 3 }],
+  ['wildcard:titles-multiple-countries', { keys: leagues.map(k => 'trophy:' + k + '-title'), minimum: 2 }],
+]);
+
 export async function careerDecision(db: Sql, version: string, player: string, source: string,
-  dob: string, typed: string, axes: [Axis, Axis], resolvedExactly = false) {
+  dob: string, typed: string, axes: [Axis, Axis], resolvedExactly = false, expand = false) {
   const normalize = (s: string) => s.trim().normalize('NFC').toLowerCase();
   const keys = axes.filter(c => c.family === 'club' || c.family === 'wildcard').map(c => 'grid:' + c.key);
+  const aggregate = expand && axes.some(c => c.family === 'wildcard' && aggregateRules.has(c.key));
   const checkBirth = axes.some(c => c.family === 'wildcard' && /^wildcard:born-\d{3}0s$/.test(c.key));
   // One round trip. Keep reviewed exclusions available even without a current
   // snapshot. Bind the two axes once and probe membership by its full key.
@@ -18,9 +26,9 @@ export async function careerDecision(db: Sql, version: string, player: string, s
           OR (b.criterion_id=${axes[1].id} AND d.entity_ref=${axes[1].key}))
     )
     SELECT a.excluded, a."exactAlias", p.name AS canonical,
-      CASE WHEN f.player_id IS NOT NULL THEN jsonb_build_object(
-        ${axes[0].key}::text, f.proof -> ${axes[0].key}::text,
-        ${axes[1].key}::text, f.proof -> ${axes[1].key}::text) END AS proof,
+      CASE WHEN f.player_id IS NOT NULL THEN CASE WHEN ${aggregate} THEN f.proof ELSE jsonb_build_object(
+        ${axes[0].key}::text, COALESCE(f.proof -> ${axes[0].key}::text, CASE WHEN ${expand} THEN f.proof -> ('staging:' || ${axes[0].key}::text) END),
+        ${axes[1].key}::text, COALESCE(f.proof -> ${axes[1].key}::text, CASE WHEN ${expand} THEN f.proof -> ('staging:' || ${axes[1].key}::text) END)) END END AS proof,
       ARRAY(
         SELECT d.entity_ref FROM bound d WHERE EXISTS (
           SELECT 1 FROM football_grid_criterion_players cp
@@ -54,12 +62,24 @@ export async function careerDecision(db: Sql, version: string, player: string, s
   const born = 'wildcard:born-' + decade + 's';
   let game: string | undefined;
   let missing = false;
+  let singleAppearance = false;
+  let supplied = 0;
   for (const { key, family } of axes) {
     if (fact.listed.includes(key)) continue;
     if (family === 'teammate' && key === 'teammate:' + player) return [false, excluded] as const;
     if (family === 'wildcard' && /^wildcard:born-\d{3}0s$/.test(key) && fact.listed.includes(born) &&
         fact.listed.filter(k => k.startsWith('wildcard:born-')).length === 1) return [false, excluded] as const;
-    const id = fact.proof[key];
+    supplied++;
+    singleAppearance = family === 'club' || family === 'league';
+    const rule = aggregate && family === 'wildcard' && aggregateRules.get(key);
+    if (rule) {
+      const games = new Set(rule.keys.map(k => fact.proof?.[k] ?? fact.proof?.['staging:' + k]).filter((x): x is string =>
+        typeof x === 'string' && /^[1-9]\d*$/.test(x)));
+      if (games.size >= rule.minimum) game = [...games][0];
+      else missing = true;
+      continue;
+    }
+    const id = fact.proof[key] ?? (expand && singleAppearance ? fact.proof['staging:' + key] : null);
     const prefix = family === 'trophy_award' ? 'trophy' : family;
     // Older club definitions use club- instead of club:. Keep the exact bound
     // key for proof lookup, never substitute a similarly named definition.
@@ -69,5 +89,5 @@ export async function careerDecision(db: Sql, version: string, player: string, s
     if (supported && typeof id === 'string' && /^[1-9]\d*$/.test(id)) game = id;
     else missing = true;
   }
-  return [game && !missing ? { game } : null, excluded] as const;
+  return [game && !missing ? { game, direct: supplied === 1 && singleAppearance } : null, excluded] as const;
 }

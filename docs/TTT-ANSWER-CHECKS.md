@@ -41,7 +41,7 @@ Run `npx tsx scripts/football-grid-coverage.ts check <review.json>` to compare s
 
 ## Shared staging pilot for Tic Tac Toe and Sky Shot
 
-Only staging reads football_answer_facts. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch.
+Tic Tac Toe reads football_answer_facts on staging and production, Sky Shot on staging only. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch.
 
 Publish from the private career store using a stable player ID and matching birth date. Keep only unique exact full names across the sealed version. Use NFC lowercase keys. Bind each reviewed negative to a grid clue key prefixed with grid: or to questionKey for a Sky Shot question. Keep the same exclusions on each alias of a player. Expire every row within 31 days. Refresh after review or let it lapse. Never copy answer lists or the source export into Git.
 

@@ -6,11 +6,12 @@ import { NotFoundError } from '../../core/errors.js';
 import { isUserAccountInactive, usersRepo } from '../users/users.repo.js';
 import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 
-/** Partner players, partner staff, unreleased bots and deleted accounts have no public history: another caller gets the same 404 as a missing user. */
-async function assertStatsTargetVisible(targetUserId: string, callerId: string | undefined): Promise<void> {
+/** Partner players, partner staff, guests, unreleased bots and deleted accounts have no public history: another caller gets the same 404 as a missing user.
+ * `sharedWithCaller`: a record the caller took part in (head-to-head with a guest in a friend lobby), so a guest may be read. */
+async function assertStatsTargetVisible(targetUserId: string, callerId: string | undefined, sharedWithCaller = false): Promise<void> {
   if (targetUserId === callerId) return;
   const user = await usersRepo.getById(targetUserId);
-  if (!user || isUserAccountInactive(user) || isPartnerOrStaff(user) || isUnreleasedBot(user)) throw new NotFoundError('User not found');
+  if (!user || (user.is_guest && !sharedWithCaller) || isUserAccountInactive(user) || isPartnerOrStaff(user) || isUnreleasedBot(user)) throw new NotFoundError('User not found');
 }
 
 /**
@@ -31,7 +32,9 @@ export const statsController = {
    */
   async headToHead(req: Request, res: Response): Promise<void> {
     const { userA, userB } = req.validated.query as HeadToHeadQuery;
-    await Promise.all([assertStatsTargetVisible(userA, req.user?.id), assertStatsTargetVisible(userB, req.user?.id)]);
+    const callerId = req.user?.id;
+    const own = callerId !== undefined && (callerId === userA || callerId === userB);
+    await Promise.all([assertStatsTargetVisible(userA, callerId, own), assertStatsTargetVisible(userB, callerId, own)]);
     const summary = await statsService.getHeadToHead(userA, userB);
     res.json(summary);
   },

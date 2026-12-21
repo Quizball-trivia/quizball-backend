@@ -10,7 +10,7 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/stats/kick-off.repo.js', () => ({
-  kickOffStatsRepo: { totals: vi.fn(async () => []), recent: vi.fn(async () => []) },
+  kickOffStatsRepo: { closedSeasons: vi.fn(async () => []), totals: vi.fn(async () => []), recent: vi.fn(async () => []) },
 }));
 
 vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
@@ -98,6 +98,18 @@ describe('statsService.getUserStatsSummary', () => {
     expect(summary.ranked).toMatchObject({ gamesPlayed: 8, wins: 3, losses: 4, draws: 1 });
     expect(summary.friendly).toMatchObject({ gamesPlayed: 3, wins: 2, losses: 1, draws: 0 });
     expect(summary.overall).toEqual({ gamesPlayed: 11, wins: 5, losses: 5, draws: 1, winRate: 45.45 });
+  });
+
+  it('follows the shared season calendar once it closes a season the old ladder never reset', async () => {
+    (statsRepo.getUserModeStats as Mock).mockResolvedValue([]);
+    (rankedRepo.listRecentCompletedSeasonResets as Mock).mockResolvedValue([{ seasonNumber: 2, completedAt: '2026-12-12T00:00:00.000Z' }]);
+    (kickOffStatsRepo.closedSeasons as Mock).mockResolvedValueOnce([{ seasonNumber: 3, completedAt: '2027-02-28T00:00:00.000Z' }]);
+
+    const summary = await statsService.getUserStatsSummary('user-1');
+
+    expect(summary.rankedSeasons).toMatchObject({ currentSeasonNumber: 4, previousSeasonNumber: 3 });
+    expect(kickOffStatsRepo.totals).toHaveBeenCalledWith('user-1', 4);
+    expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', '2027-02-28T00:00:00.000Z', '2026-12-12T00:00:00.000Z');
   });
 
   it('counts Auction in lifetime totals without replacing friendly results', async () => {

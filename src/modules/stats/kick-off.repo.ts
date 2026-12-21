@@ -30,6 +30,9 @@ export interface KickOffRoomRow {
   standings: unknown;
   /** The rated outcome of a ranked match; null for a friend match. */
   sides: unknown;
+  /** How the engine says it ended ('score', 'left', 'idle'); null once the match's state is gone. */
+  end_reason: string | null;
+  shootout: boolean;
   delta_rp: number | null;
   is_placement: boolean;
   opponent_id: string | null;
@@ -62,10 +65,12 @@ export function kickOffRecentRow(row: KickOffRoomRow, userId: string): RecentMat
   }
   if (!result) return null;
 
-  const penalties = count(mine?.roundWins) + count(theirs?.roundWins) > 0;
+  const penalties = row.shootout || count(mine?.roundWins) + count(theirs?.roundWins) > 0;
   const forfeit = ranked
     ? sides.some((s) => s.forfeit === true)
-    : result !== 'draw' && (result === 'loss' ? mine : theirs)?.withdrawn === true;
+    : row.end_reason !== null
+      ? row.end_reason !== 'score'
+      : result !== 'draw' && (result === 'loss' ? mine : theirs)?.withdrawn === true;
   const opponent = {
     id: row.opponent_exists && !row.opponent_hidden ? row.opponent_id : null,
     username: row.opponent_hidden ? 'Deleted Player' : row.opponent_username,
@@ -107,64 +112,83 @@ export function kickOffRecentRow(row: KickOffRoomRow, userId: string): RecentMat
   };
 }
 
+/** The player's own seats, and those of a guest record they claimed at sign-up (its receipts keep the guest's id). */
+const selfIds = (userId: string) => sql`(SELECT ${userId}::uuid UNION ALL SELECT c.guest_user_id FROM rank_claims c WHERE c.member_user_id = ${userId})`;
+
 export const kickOffStatsRepo = {
-  async totals(userId: string, boundaryIso: string, previousStartIso: string): Promise<KickOffTotalsRow[]> {
+  /** Seasons closed since the old ladder's resets stopped, newest first. */
+  async closedSeasons(): Promise<Array<{ seasonNumber: number; completedAt: string }>> {
+    if (!(await rankLayerReady())) return [];
+    return sql<Array<{ seasonNumber: number; completedAt: string }>>`
+      SELECT number AS "seasonNumber", ends_at AS "completedAt" FROM seasons WHERE status = 'closed' ORDER BY number DESC LIMIT 2
+    `;
+  },
+
+  async totals(userId: string, currentSeason: number): Promise<KickOffTotalsRow[]> {
     // (Before the rank layer's migration there is no Kick Off to count.)
     if (!(await rankLayerReady())) return [];
     return sql<KickOffTotalsRow[]>`
-      SELECT ranked, season, result, COUNT(*)::int AS played
+      SELECT ranked, result,
+        CASE season WHEN ${currentSeason}::int THEN 'current' WHEN ${currentSeason}::int - 1 THEN 'previous' ELSE 'older' END AS season,
+        COUNT(*)::int AS played
       FROM (
-        SELECT ranked, result,
-          CASE WHEN at >= ${boundaryIso}::timestamptz THEN 'current' WHEN at >= ${previousStartIso}::timestamptz THEN 'previous' ELSE 'older' END AS season
-        FROM (
-          SELECT true AS ranked, rc.result, rc.event_at AS at
-          FROM rating_changes rc
-          WHERE rc.rated_user_id = ${userId} AND rc.game_key = 'zone_match'
-          UNION ALL
-          SELECT false, CASE WHEN rs.place <> 1 THEN 'loss' WHEN final.firsts > 1 THEN 'draw' ELSE 'win' END, rm.ended_at
-          FROM room_seats rs
-          JOIN room_matches rm ON rm.id = rs.match_id
-          -- The stored result, not the seats: an opponent's seat goes when their account does.
-          JOIN LATERAL (
-            SELECT COUNT(*) AS seats, COUNT(*) FILTER (WHERE e->>'place' = '1') AS firsts
-            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e
-          ) final ON final.seats > 1
-          WHERE rs.user_id = ${userId} AND rs.admitted AND rs.place IS NOT NULL
-            AND rm.game = 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM rated_admissions ra WHERE ra.source = 'room' AND ra.match_id = rm.id)
-        ) plays
-      ) dated
-      GROUP BY ranked, season, result
+        SELECT true AS ranked, rc.result, s.number AS season
+        FROM rating_changes rc
+        JOIN seasons s ON s.id = rc.season_id
+        WHERE rc.rated_user_id IN ${selfIds(userId)} AND rc.game_key = 'zone_match'
+        UNION ALL
+        SELECT false, CASE WHEN rs.place <> 1 THEN 'loss' WHEN final.firsts > 1 THEN 'draw' ELSE 'win' END, NULL
+        FROM room_seats rs
+        JOIN room_matches rm ON rm.id = rs.match_id
+        -- The stored result, not the seats: an opponent's seat goes when their account does.
+        JOIN LATERAL (
+          SELECT COUNT(*) AS seats, COUNT(*) FILTER (WHERE e->>'place' = '1') AS firsts
+          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e
+        ) final ON final.seats > 1
+        WHERE rs.user_id = ${userId} AND rs.admitted AND rs.place IS NOT NULL
+          AND rm.game = 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM rated_admissions ra WHERE ra.source = 'room' AND ra.match_id = rm.id)
+      ) plays
+      GROUP BY 1, 2, 3
     `;
   },
 
   async recent(userId: string, limit: number): Promise<RecentMatchRow[]> {
     if (!(await rankLayerReady())) return [];
     const rows = await sql<KickOffRoomRow[]>`
-      SELECT rm.id AS match_id, COALESCE(rm.started_at, rm.ended_at) AS started_at, rm.ended_at,
-        rs.user_id AS seat_user_id, rs.place::int AS seat_place, rm.result->'standings' AS standings,
-        ro.outcome->'sides' AS sides, rc.delta_rp, rc.placement_game_no IS NOT NULL AS is_placement,
-        opp.user_id AS opponent_id, u.id IS NOT NULL AS opponent_exists,
+      WITH latest AS (
+        SELECT rm.id, rm.ended_at, rs.user_id, rs.place, ro.outcome, rc.delta_rp, rc.placement_game_no
+        FROM room_seats rs
+        JOIN room_matches rm ON rm.id = rs.match_id
+        LEFT JOIN rated_admissions ra ON ra.source = 'room' AND ra.match_id = rm.id
+        LEFT JOIN rated_outcomes ro ON ro.source = 'room' AND ro.match_id = rm.id
+        LEFT JOIN rating_changes rc ON rc.source = 'room' AND rc.match_id = rm.id AND rc.seat_user_id = rs.user_id
+        WHERE rm.game = 'zone_match' AND rm.ended_at IS NOT NULL AND rs.admitted AND rs.user_id IN ${selfIds(userId)}
+          AND (
+            -- Ranked: it moved the rank, or is about to. Settled without a receipt is no contest.
+            rc.match_id IS NOT NULL
+            OR (rs.user_id = ${userId} AND ro.settled_at IS NULL AND ro.outcome->>'kind' = 'result')
+            OR (rs.user_id = ${userId} AND ra.match_id IS NULL AND rm.status = 'completed')
+          )
+        ORDER BY rm.ended_at DESC
+        LIMIT ${limit}
+      )
+      SELECT l.id AS match_id, COALESCE(rm.started_at, rm.ended_at) AS started_at, rm.ended_at,
+        l.user_id AS seat_user_id, l.place::int AS seat_place, rm.result->'standings' AS standings,
+        l.outcome->'sides' AS sides, l.delta_rp, l.placement_game_no IS NOT NULL AS is_placement,
+        rm.state->'end'->>'reason' AS end_reason, COALESCE(jsonb_typeof(rm.state->'match'->'shootout') = 'object', false) AS shootout,
+        opp.user_id AS opponent_id, u.id IS NOT NULL AND u.ai_kind IS DISTINCT FROM 'staged' AS opponent_exists,
         COALESCE(u.is_deleted = true OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL, false) AS opponent_hidden,
         u.nickname AS opponent_username, u.avatar_url AS opponent_avatar_url, u.avatar_customization AS opponent_avatar_customization,
-        -- The same public mask as the match tables': a roster bot reads as a player.
-        COALESCE(u.is_ai, false) AND u.ai_kind IS DISTINCT FROM 'persistent' AS opponent_is_ai
-      FROM room_seats rs
-      JOIN room_matches rm ON rm.id = rs.match_id
-      LEFT JOIN rated_outcomes ro ON ro.source = 'room' AND ro.match_id = rm.id
-      LEFT JOIN rating_changes rc ON rc.source = 'room' AND rc.match_id = rm.id AND rc.seat_user_id = rs.user_id
+        -- The same public mask as the match tables': a roster bot reads as a player, also once it is switched off.
+        COALESCE(u.is_ai AND u.ai_kind IS DISTINCT FROM 'persistent' AND u.ai_kind IS DISTINCT FROM 'staged', false) AS opponent_is_ai
+      FROM latest l
+      JOIN room_matches rm ON rm.id = l.id
       LEFT JOIN LATERAL (
-        SELECT o.user_id FROM room_seats o WHERE o.match_id = rm.id AND o.admitted AND o.user_id <> rs.user_id ORDER BY o.seat LIMIT 1
+        SELECT o.user_id FROM room_seats o WHERE o.match_id = l.id AND o.admitted AND o.user_id <> l.user_id ORDER BY o.seat LIMIT 1
       ) opp ON true
       LEFT JOIN users u ON u.id = opp.user_id
-      WHERE rm.game = 'zone_match' AND rm.ended_at IS NOT NULL AND rs.admitted
-        AND rs.user_id IN (SELECT ${userId}::uuid UNION ALL SELECT c.guest_user_id FROM rank_claims c WHERE c.member_user_id = ${userId})
-        -- Of a guest claimed at sign-up, only the ranked matches that moved over with the claim are the member's.
-        AND (rs.user_id = ${userId} OR rc.rated_user_id = ${userId})
-        -- A cancelled room is a match only when the rank settled it (a walk-out after the start).
-        AND (ro.outcome->>'kind' = 'result' OR (ro.match_id IS NULL AND rm.status = 'completed'))
       ORDER BY rm.ended_at DESC
-      LIMIT ${limit}
     `;
     return rows.flatMap((row) => kickOffRecentRow(row, userId) ?? []);
   },

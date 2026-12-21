@@ -12,7 +12,7 @@ const RIVAL = '00000000-0000-0000-0000-0000000000b1';
 const seat = (userId: string, points: number, place: number, over: object = {}) => ({ userId, points, place, roundWins: 0, withdrawn: false, ...over });
 const room = (over: Partial<KickOffRoomRow> = {}): KickOffRoomRow => ({
   match_id: '00000000-0000-0000-0000-0000000000c1', started_at: '2026-12-21T10:00:00.000Z', ended_at: '2026-12-21T10:06:00.000Z',
-  seat_user_id: ME, seat_place: 1, standings: [seat(ME, 2, 1), seat(RIVAL, 1, 2)], sides: null, delta_rp: null, is_placement: false,
+  seat_user_id: ME, seat_place: 1, standings: [seat(ME, 2, 1), seat(RIVAL, 1, 2)], sides: null, end_reason: 'score', shootout: false, delta_rp: null, is_placement: false,
   opponent_id: RIVAL, opponent_exists: true, opponent_hidden: false, opponent_username: 'rival', opponent_avatar_url: null,
   opponent_avatar_customization: null, opponent_is_ai: false, ...over,
 });
@@ -39,6 +39,12 @@ describe('kickOffRecentRow', () => {
     expect(kickOffRecentRow(room({ standings: [seat(ME, 1, 1), seat(RIVAL, 1, 1)] }), ME)).toMatchObject({ winner_user_id: null, winner_decision_method: null });
     expect(kickOffRecentRow(room({ standings: [seat(ME, 1, 1, { roundWins: 3 }), seat(RIVAL, 1, 2, { roundWins: 2 })] }), ME))
       .toMatchObject({ winner_user_id: ME, player_penalty_goals: 3, opponent_penalty_goals: 2, winner_decision_method: 'penalty_goals' });
+  });
+
+  it('names an idle friend forfeit, and a scoreless shootout settled by the tiebreak', () => {
+    expect(kickOffRecentRow(room({ standings: [seat(ME, 0, 1), seat(RIVAL, 0, 2)], end_reason: 'idle' }), ME)?.winner_decision_method).toBe('forfeit');
+    expect(kickOffRecentRow(room({ standings: [seat(ME, 2, 1), seat(RIVAL, 2, 2)], shootout: true }), ME)?.winner_decision_method).toBe('penalty_goals');
+    expect(kickOffRecentRow(room({ standings: [seat(ME, 1, 1), seat(RIVAL, 0, 2, { withdrawn: true })], end_reason: null }), ME)?.winner_decision_method).toBe('forfeit');
   });
 
   it('hides a deleted opponent and still counts the loss when the account is gone', () => {

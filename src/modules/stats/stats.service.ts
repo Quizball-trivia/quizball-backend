@@ -115,8 +115,10 @@ async function getSeasonBoundary(): Promise<SeasonBoundary> {
     return seasonBoundaryCache.value;
   }
 
-  seasonBoundaryLoad ??= rankedRepo.listRecentCompletedSeasonResets().then((resets) => {
-    const [latest, penultimate] = resets;
+  // The old ladder's resets, then the seasons closed on the shared calendar (from Season 3 on).
+  seasonBoundaryLoad ??= Promise.all([rankedRepo.listRecentCompletedSeasonResets(), kickOffStatsRepo.closedSeasons()]).then(([resets, closed]) => {
+    const [latest, penultimate] = [...resets, ...closed.filter((s) => !resets.some((reset) => reset.seasonNumber === s.seasonNumber))]
+      .sort((a, b) => b.seasonNumber - a.seasonNumber);
     const value = latest
       ? {
           boundaryIso: latest.completedAt,
@@ -282,7 +284,7 @@ export const statsService = {
         seasonBoundary.boundaryIso,
         seasonBoundary.previousStartIso,
       ),
-      kickOffStatsRepo.totals(userId, seasonBoundary.boundaryIso, seasonBoundary.previousStartIso),
+      kickOffStatsRepo.totals(userId, seasonBoundary.currentSeasonNumber),
     ]);
 
     const ranked = emptyModeStats();

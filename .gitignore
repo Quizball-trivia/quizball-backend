@@ -155,6 +155,7 @@ node_modules
 !scripts/football-grid-catalog-coverage.ts
 !scripts/football-grid-answer-corrections.ts
 !scripts/football-grid-judge-build.ts
+!scripts/football-grid-coverage.ts
 !scripts/football-grid-judge-replay.ts
 !scripts/content-gaps-grid-batch.ts
 !scripts/football-grid-staging-research.ts

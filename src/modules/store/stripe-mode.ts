@@ -5,9 +5,10 @@ import { config } from '../../core/config.js';
 // Reject cross-environment credentials even on the legacy checkout path.
 export function stripeMode() {
   const key = config.STRIPE_SECRET_KEY;
-  if (config.NODE_ENV === 'prod') return key?.startsWith('sk_live_') ? 'live' : null;
+  // Stripe now issues new secret keys as rk_ (standard and restricted keys were unified); both are accepted.
+  if (config.NODE_ENV === 'prod') return /^(sk|rk)_live_/.test(key ?? '') ? 'live' : null;
   if (config.NODE_ENV === 'staging' || config.NODE_ENV === 'local') {
-    return key?.startsWith('sk_test_') ? 'test' : null;
+    return /^(sk|rk)_test_/.test(key ?? '') ? 'test' : null;
   }
   return null;
 }

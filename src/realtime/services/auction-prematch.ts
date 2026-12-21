@@ -46,7 +46,7 @@ export function emitAuctionMatchFound(
   const maxJoinDelayMs = staggeredBots.reduce((max, bot) => Math.max(max, bot.joinDelayMs), 0);
   // Auction 2 introduces every seat inside one room. Keep the wire boundaries for older clients.
   const lineupEndsAtMs = roomIntro ? serverNowMs : serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
-  const showdownEndsAtMs = lineupEndsAtMs + (roomIntro ? 5_000 : AUCTION_PREMATCH_SHOWDOWN_MS);
+  const showdownEndsAtMs = lineupEndsAtMs + (roomIntro ? 7_000 : AUCTION_PREMATCH_SHOWDOWN_MS);
   const payload: AuctionMatchFoundPayload = {
     matchId,
     humanUserIds: humans.map((human) => human.userId),

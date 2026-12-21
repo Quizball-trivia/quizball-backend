@@ -14,7 +14,7 @@ import type { Auction2MatchState } from './auction2.types.js';
  * Auction in the per-game rank layer: a thin adapter. The queue's table of four is admitted once its state is saved
  * (each manager's Elo per finishing place is fixed there) and its outcome is written when the match ends, whoever is
  * left to see it. Auction keeps paying its own coins; the shared settlement only moves the Elo. Friends' tables,
- * practice and everything while `auction` is not in SEASON3_RANKED_GAMES are not rated.
+ * practice and everything while ranked Elo is off (SEASON3_RANKED_ENABLED) are not rated.
  */
 export const AUCTION_RANK_KEY = 'auction';
 export const AUCTION_RULESET = 'auction2-queue-4';

@@ -156,6 +156,7 @@ export async function reserveAuctionPersistentBots(params: {
         userId: bot.user_id,
         displayName: bot.nickname ?? 'Player',
         avatarUrl: bot.avatar_url ?? generateRankedAiAvatarUrl(96),
+        avatarCustomization: bot.avatar_customization ?? null,
         botProfile: {
           baseSkill: Math.min(AUCTION_BOT_SKILL_CAP, bot.base_skill),
           consistency: bot.consistency,

@@ -121,5 +121,5 @@ export const rankedGame = (key: string): RankedGame | null => RANKED_GAMES[key] 
 const closedAtBoot = new Map<string, string>();
 export const closeRankedGame = (key: string, reason: string): void => { closedAtBoot.set(key, reason); };
 export const reopenRankedGame = (key: string): void => { closedAtBoot.delete(key); };
-export const isRankedAdmissionOn = (key: string): boolean => Boolean(RANKED_GAMES[key]) && config.SEASON3_RANKED_GAMES.includes(key) && !closedAtBoot.has(key);
+export const isRankedAdmissionOn = (key: string): boolean => Boolean(RANKED_GAMES[key]) && (config.SEASON3_RANKED_ENABLED || config.SEASON3_RANKED_GAMES.includes(key)) && !closedAtBoot.has(key);
 export const rankedGamesOn = (): string[] => Object.keys(RANKED_GAMES).filter(isRankedAdmissionOn);

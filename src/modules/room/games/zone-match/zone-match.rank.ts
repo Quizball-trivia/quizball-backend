@@ -10,7 +10,7 @@ import { START_MMR } from '../../../rank/rank.formula.js';
  * Quiz Match in the per-game rank layer (Season 3): a thin adapter. The match flow, the queue and the bot are Quiz
  * Match's own; this only writes the rated admission when the queue seats a table (in the transaction that creates the
  * match), so the room runtime's outcome hook and the shared settlement (rank, coins through the one ranked payout
- * path) apply to it like to any rated room match. Nothing is written unless `zone_match` is in SEASON3_RANKED_GAMES
+ * path) apply to it like to any rated room match. Nothing is written unless ranked Elo is on (SEASON3_RANKED_ENABLED)
  * and a season is open: the match is then exactly today's unrated queue match.
  */
 export const ZONE_RANK_KEY = 'zone_match';

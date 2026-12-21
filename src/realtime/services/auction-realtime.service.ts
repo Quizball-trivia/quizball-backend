@@ -506,7 +506,7 @@ export function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotS
   return bots.map((bot, index) => {
     const displayName = names.find((name) => !used.has(name)) ?? `${names[index % names.length]} ${index + 1}`;
     used.add(displayName);
-    return { ...bot, displayName, avatarUrl: null, tier: null, rp: null };
+    return { ...bot, displayName, avatarUrl: null, avatarCustomization: null, tier: null, rp: null };
   });
 }
 

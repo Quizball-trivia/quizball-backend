@@ -1,4 +1,4 @@
-import { config } from '../../core/config.js';
+import { rankedLayerConfigured } from '../../core/config.js';
 import type { TransactionSql } from '../../db/index.js';
 import { db, rankLayerReadyIn } from '../rank/rank.db.js';
 import { admitPinnedTable, pinStakes } from '../rank/rank.admission.js';
@@ -11,7 +11,7 @@ import type { AdmittedSeat, RatedOutcome, RatedSide } from '../rank/rank.types.j
  * series, its own points (TP) and XP; this only produces ONE rated contest per queue series, in the Grid settlement
  * transaction of the series' deciding game: the admission (who was seated, as what) and the outcome together, for the
  * shared settlement to rate and to pay through the one ranked payout path (which then replaces Grid's own coins).
- * Nothing unless `football_grid` is in SEASON3_RANKED_GAMES and a season is open.
+ * Nothing unless ranked Elo is on (SEASON3_RANKED_ENABLED) and a season is open.
  */
 export const GRID_RANK_KEY = 'football_grid';
 export const GRID_RULESET = 'grid-queue-series';
@@ -62,14 +62,14 @@ async function gridSeats(tx: TransactionSql, seasonId: number, players: readonly
 /**
  * The rank season a queue series settling now is rated in (null: unrated). A series decided when it started keeps that
  * decision (its season, even closed since; or unrated), even with its switch off now, as long as some ranked game is
- * still configured (an empty SEASON3_RANKED_GAMES is the whole layer off: unrated, no query). A series never decided (started
+ * still configured (ranked Elo switched off entirely is the whole layer off: unrated, no query). A series never decided (started
  * before this, or with the switch off) follows the rule from before: rated in the season open now while the switch is
  * on. The season row is share-locked.
  */
 export async function gridRatedSeason(tx: TransactionSql, origin: string, matchId: string): Promise<number | null> {
   if (origin !== 'random') return null;
   // No ranked game configured at all (production before Season 3): nothing was ever pinned, so no query, as before.
-  if (!isRankedAdmissionOn(GRID_RANK_KEY) && config.SEASON3_RANKED_GAMES.length === 0) return null;
+  if (!isRankedAdmissionOn(GRID_RANK_KEY) && !rankedLayerConfigured()) return null;
   if (!(await rankLayerReadyIn(tx))) return null;
   if (await pinColumnsReady(tx)) {
     const [series] = await db(tx)<Array<{ season_id: number | null; evaluated: boolean }>>`

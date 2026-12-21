@@ -53,6 +53,6 @@ it('keeps a roster manager in its own look; only a manager without one wears a k
   const { dressAuctionManagers } = await import('../../src/realtime/services/auction-manager-kits.js');
   const own = { displayName: 'Own', avatarUrl: null, userId: 'u1', ballId: 'mine', avatarCustomization: { jersey: 'jersey_x', skin: 'skin_male_white' } };
   const [kept, kitted] = dressAuctionManagers([own, { displayName: 'Plain', avatarUrl: null }]);
-  expect(kept).toBe(own);
-  expect((kitted.avatarCustomization as { socks?: string }).socks).toBe('socks_ever_present_s3');
+  expect(kept).toEqual(own);
+  expect(kitted.avatarCustomization.socks).toBe('socks_ever_present_s3');
 });

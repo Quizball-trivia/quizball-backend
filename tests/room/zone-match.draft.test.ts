@@ -155,6 +155,16 @@ describe('zone match draft: the deal', () => {
     for (let i = 0; i < 10; i += 1) expect((await deal([HUMAN, OTHER], pool)).draft!.pool).toHaveLength(14);
   });
 
+  it('deals the joined categories apart again when the others cannot fill a match after all', async () => {
+    catalog.merged = { into: 'cat0', ids: CATS.slice(0, 7).map((c) => c.id) };
+    // Of the 13 others, three have lost their questions since the catalogue was read: 11 cards left with the joined one.
+    const pool = POOL.filter((r) => !['cat17', 'cat18', 'cat19'].includes(r.cat!));
+    for (let i = 0; i < 10; i += 1) {
+      const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION });
+      expect(zoneMatchPackSchema.parse(dealt!.content).categories).toHaveLength(12);
+    }
+  });
+
   it("a joined category's record adds up all of its parts", async () => {
     catalog.merged = { into: 'cat0', ids: ['cat0', 'cat1', 'cat2'] };
     stats.mockImplementation(async (users: string[]) => new Map(users.map((u) => [u, { cat1: { answered: 10, correct: 4 }, cat2: { answered: 5, correct: 5 } }])));

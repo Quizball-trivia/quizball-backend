@@ -197,14 +197,14 @@ async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): 
  * Every category a random deal can fill, draft or no draft: from the catalog, or when it cannot be read from one small
  * query of the ids alone; empty only when neither can be read.
  */
-async function dealableIds(): Promise<string[]> {
+async function dealableIds(apart: boolean): Promise<string[]> {
   const { zoneCategoryCatalog, zoneDealableIdsDirect } = await import('./zone-match.categories.js');
   try {
     const catalog = await zoneCategoryCatalog.get();
     const ids = catalog.dealable ?? catalog.categories.map((c) => c.id);
     // One World Cup category at most here too.
     const { merged } = catalog;
-    return merged ? ids.filter((id) => id === merged.into || !merged.ids.includes(id)) : ids;
+    return merged && !apart ? ids.filter((id) => id === merged.into || !merged.ids.includes(id)) : ids;
   } catch (error) {
     logger.warn({ err: error }, 'Zone match catalog unavailable: reading the dealable categories alone');
   }
@@ -220,9 +220,10 @@ async function dealableIds(): Promise<string[]> {
  * Today's random deal: CATEGORIES categories at random. They are chosen first (with spares) from every category that can
  * fill a match and each gets its own quota, so a big pool can always fill one; a global sample spread over 70+
  * categories cannot. Only without the catalogue (the database unreadable a moment ago) is that sample tried.
+ * `apart`: the last resort, with joined categories each on their own again, when the others alone could not fill a match.
  */
-async function dealRandom(pick: RoomPoolPick): Promise<Dealt | null> {
-  const ids = await dealableIds();
+async function dealRandom(pick: RoomPoolPick, apart = false): Promise<Dealt | null> {
+  const ids = await dealableIds(apart);
   const candidates = shuffled(ids).slice(0, CATEGORIES + DRAFT_SPARES);
   const { byCategory, add } = collector();
   if (candidates.length >= CATEGORIES) for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
@@ -267,7 +268,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   async deal(pick, _options, _seats, ctx) {
     // The draft only where every human seat's screen can draw it (an older or Season-3-off tab gets today's deal).
     const drafts = (ctx?.maxVersion ?? 0) >= ZONE_MATCH_DRAFT_VERSION;
-    const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick));
+    const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick)) ?? (await dealRandom(pick, true));
     if (!dealt) return null;
     const loadouts = await dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION);
     const content = {

@@ -1246,7 +1246,9 @@ export const realMoneyService = {
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
         for (const item of items) {
-          const cosmeticOwned = owned.has(item.productId) && (await storeRepo.getProductByIdInTx(tx, item.productId))?.type === 'cosmetic';
+          // Held once (a game cosmetic or an avatar jersey): a copy owned again meanwhile is paid as coins, never doubled.
+          const heldType = owned.has(item.productId) ? (await storeRepo.getProductByIdInTx(tx, item.productId))?.type : undefined;
+          const cosmeticOwned = heldType === 'cosmetic' || heldType === 'avatar';
           if (cosmeticOwned) {
             const coinsMinor = wholeCoinsToMinor((value.get(item.productId) ?? 0) * item.quantity);
             valueBackMinor += coinsMinor;

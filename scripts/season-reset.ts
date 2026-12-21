@@ -1,25 +1,29 @@
 /**
  * Legacy Kick Off ranked season close: archive the live board under a season number, then reset every real profile —
- * the same service as POST /api/v1/admin/leaderboard/reset (rankedService.resetLeaderboard, one transaction + audit
- * log). For the Season 3 cutover (docs/season3/SEASON3-DEPLOYMENT-PLAYBOOK.md step 7). Dry run by default.
+ * the same service as POST /api/v1/admin/leaderboard/reset (rankedService.resetLeaderboard: one transaction, then
+ * the RP changes copied to the archive in small batches, + audit log). For the Season 3 cutover (docs/season3/SEASON3-DEPLOYMENT-PLAYBOOK.md step 7). Dry run by default.
  *
  *   npx tsx scripts/season-reset.ts --season 2 --actor <admin user id>            # dry run: what would be archived
  *   npx tsx scripts/season-reset.ts --season 2 --actor <admin user id> --apply
+ *   npx tsx scripts/season-reset.ts --season 2 --actor <admin user id> --archive-changes   # only finish a stopped archive copy
  *
  * Refuses when that season's batch already exists (a season number is used once; an error after the commit — e.g. the
  * audit log — must never lead to a second reset), when the previous season's batch is missing or unfinished, or when
  * the actor is not an admin. Reads DATABASE_URL (never a :6543 transaction pooler).
  */
 import { sql, usesTransactionPooler } from '../src/db/index.js';
+import { rankedRepo } from '../src/modules/ranked/ranked.repo.js';
 import { rankedService } from '../src/modules/ranked/ranked.service.js';
 
 // Strict arguments: --season <n> --actor <uuid> [--apply]; anything else (e.g. "--apply false") is refused.
 const argv = process.argv.slice(2);
 const values = new Map<string, string>();
 let APPLY = false;
+let ARCHIVE_ONLY = false;
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i]!;
   if (a === '--apply' && !APPLY) APPLY = true;
+  else if (a === '--archive-changes' && !ARCHIVE_ONLY) ARCHIVE_ONLY = true;
   else if ((a === '--season' || a === '--actor') && !values.has(a) && argv[i + 1] && !argv[i + 1]!.startsWith('--')) values.set(a, argv[++i]!);
   else throw new Error(`Unexpected argument ${a}`);
 }
@@ -34,6 +38,13 @@ async function main(): Promise<void> {
 
   const [admin] = await sql<Array<{ id: string }>>`SELECT id FROM users WHERE id = ${actor} AND role = 'admin'`;
   if (!admin) throw new Error('--actor is not an admin user');
+  if (ARCHIVE_ONLY) {
+    if (APPLY) throw new Error('--archive-changes goes without --apply');
+    const [done] = await sql<Array<{ id: string }>>`SELECT id FROM ranked_reset_batches WHERE season_number = ${season} AND completed_at IS NOT NULL`;
+    if (!done) throw new Error(`Season ${season} has not been reset yet`);
+    console.log(`Season ${season}: ${await rankedRepo.archiveRpChanges(done.id)} RP changes copied to the archive`);
+    return;
+  }
   const batches = await sql<Array<{ season_number: number | null; completed: boolean }>>`
     SELECT season_number, completed_at IS NOT NULL AS completed FROM ranked_reset_batches ORDER BY started_at`;
   console.log('batches:', batches.map((b) => `${b.season_number ?? 'event'}${b.completed ? '' : ' (unfinished)'}`).join(', ') || 'none');
@@ -60,6 +71,7 @@ async function main(): Promise<void> {
   const started = Date.now();
   const result = await rankedService.resetLeaderboard({ actorId: actor, seasonNumber: season, notes: `Season ${season} final standings (Season 3 cutover)` });
   console.log(`Season ${season} archived in ${((Date.now() - started) / 1000).toFixed(1)} s:`, JSON.stringify(result));
+  if (result.rpChangesArchived === null) throw new Error('The reset is done; only the archive copy stopped. Run again with --archive-changes instead of --apply');
 }
 
 main()

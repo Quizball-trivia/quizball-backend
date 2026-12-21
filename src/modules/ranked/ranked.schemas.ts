@@ -100,7 +100,7 @@ export const leaderboardResetResponseSchema = z.object({
   batchId: z.string().uuid(),
   profilesReset: z.number().int().nonnegative(),
   profilesArchived: z.number().int().nonnegative(),
-  rpChangesArchived: z.number().int().nonnegative(),
+  rpChangesArchived: z.number().int().nonnegative().nullable(),
 });
 
 export type LeaderboardResetResponse = z.infer<typeof leaderboardResetResponseSchema>;

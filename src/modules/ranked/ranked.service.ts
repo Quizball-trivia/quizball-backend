@@ -274,9 +274,10 @@ export const rankedService = {
     batchId: string;
     profilesReset: number;
     profilesArchived: number;
-    rpChangesArchived: number;
+    /** null: the reset stands, the archive copy failed and can be run again. */
+    rpChangesArchived: number | null;
   }> {
-    const result = await rankedRepo.resetLeaderboard(
+    const reset = await rankedRepo.resetLeaderboard(
       options.actorId,
       options.notes ?? null,
       options.seasonNumber ?? null
@@ -289,12 +290,21 @@ export const rankedService = {
       reason: options.notes ?? 'Leaderboard reset for event',
       requestId: getRequestId(),
       metadata: {
-        batchId: result.batchId,
-        profilesReset: result.profilesReset,
-        profilesArchived: result.profilesArchived,
-        rpChangesArchived: result.rpChangesArchived,
+        batchId: reset.batchId,
+        profilesReset: reset.profilesReset,
+        profilesArchived: reset.profilesArchived,
       } as unknown as Json,
+    }).catch((error: unknown) => {
+      // The reset is committed (its batch row names the admin): a failed audit row must not stop the copy below.
+      logger.error({ error, actorId: options.actorId, batchId: reset.batchId }, 'Leaderboard reset done, but its audit row could not be written');
     });
+
+    // The board is already reset: a failed copy must not read as a failed reset (someone would reset twice).
+    const rpChangesArchived = await rankedRepo.archiveRpChanges(reset.batchId).catch((error: unknown) => {
+      logger.error({ error, batchId: reset.batchId }, 'Leaderboard reset done, but copying its RP changes to the archive failed: run season-reset.ts --archive-changes');
+      return null;
+    });
+    const result = { ...reset, rpChangesArchived };
 
     logger.info(
       { actorId: options.actorId, ...result },

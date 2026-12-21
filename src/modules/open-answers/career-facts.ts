@@ -91,8 +91,12 @@ export async function careerDecision(db: Sql, version: string, player: string, s
         fact.listed.filter(k => k.startsWith('wildcard:born-')).length === 1) return [false, excluded] as const;
     const id = fact.proof[key];
     const prefix = family === 'trophy_award' ? 'trophy' : family;
-    if (['club', 'league', 'manager', 'teammate', 'trophy'].includes(prefix) &&
-        key.startsWith(prefix + ':') && typeof id === 'string' && /^[1-9]\d*$/.test(id)) game = id;
+    // Older club definitions use club- instead of club:. Keep the exact bound
+    // key for proof lookup, never substitute a similarly named definition.
+    const supported = family === 'club'
+      ? /^club[:-][a-z0-9-]+$/.test(key)
+      : ['league', 'manager', 'teammate', 'trophy'].includes(prefix) && key.startsWith(prefix + ':');
+    if (supported && typeof id === 'string' && /^[1-9]\d*$/.test(id)) game = id;
     else missing = true;
   }
   return [game && !missing ? { game } : null, excluded] as const;

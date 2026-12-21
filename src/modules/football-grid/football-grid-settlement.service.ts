@@ -286,10 +286,11 @@ async function writeParkedContests(): Promise<void> {
      ORDER BY next_retry_at LIMIT ${WORKER_BATCH_SIZE}`;
   for (const { id, match_id: matchId } of due) {
     try {
-      await sql.begin(async (tx) => {
+      const written = await sql.begin(async (tx) => {
         const [row] = await tx.unsafe<Array<{ contest: ParkedContest | null }>>(
-          `SELECT payload->'rankContest' AS contest FROM football_grid_settlement_outbox WHERE id = $1 FOR UPDATE`, [id]);
-        if (!row?.contest) return;
+          `SELECT payload->'rankContest' AS contest FROM football_grid_settlement_outbox
+            WHERE id = $1 AND next_retry_at <= now() FOR UPDATE SKIP LOCKED`, [id]); // another replica has it, or just tried
+        if (!row?.contest) return false;
         const withheld = new Set(row.contest.withheld);
         const held = new Set<string>();
         for (const userId of row.contest.held) {
@@ -308,14 +309,15 @@ async function writeParkedContests(): Promise<void> {
         }
         await recordGridContestTx(tx, { ...row.contest, withheld, held });
         await tx.unsafe(`UPDATE football_grid_settlement_outbox SET payload = payload - 'rankContest', next_retry_at = null WHERE id = $1`, [id]);
+        return true;
       });
-      logger.info({ matchId }, 'Football Grid rated contest written after a failure');
+      if (written) logger.info({ matchId }, 'Football Grid rated contest written after a failure');
     } catch (error) {
       logger.error({ err: error, matchId }, 'Football Grid rated contest still cannot be written; retried later');
       await sql`
         UPDATE football_grid_settlement_outbox
            SET attempt_count = attempt_count + 1, next_retry_at = now() + LEAST(attempt_count, 60) * interval '1 minute'
-         WHERE id = ${id} AND status = 'completed' AND payload ? 'rankContest'`.catch(() => {});
+         WHERE id = ${id} AND status = 'completed' AND payload ? 'rankContest' AND next_retry_at <= now()`.catch(() => {});
     }
   }
 }

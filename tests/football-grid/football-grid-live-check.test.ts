@@ -248,7 +248,7 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
-    it.each([['teammate','teammate:other'], ['trophy_award','trophy:cup']] as const)(
+    it.each([['club','club-quill-united'], ['club','club:quill-united'], ['teammate','teammate:other'], ['trophy_award','trophy:cup']] as const)(
       'permits a unique resolved name with verified %s evidence', async (family, key) => {
         const env = config.NODE_ENV;
         try {
@@ -263,6 +263,26 @@ describe('Tic Tac Toe live check: one move', () => {
           expect(model.takeCheck).not.toHaveBeenCalled();
         } finally { config.NODE_ENV = env; }
       });
+
+    it.each([
+      ['club:quill-united', '1234'],
+      ['club-quill-united', '0'],
+      ['club-quill-united', 'invalid'],
+    ])('keeps a legacy club unresolved for mismatched proof %s / %s', async (key, game) => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+        const m = input('unranked');
+        m.state.board.columns[1] = criterion('club-quill-united', 'Quill United', 'club');
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
+          canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { [key]: game },
+        }] });
+        model.recall.mockResolvedValue(no);
+        expect(await runFootballGridLiveCheck({ ...m, resolvedExactly: true, evidence })).toBe(false);
+        expect(model.recall).toHaveBeenCalledOnce();
+      } finally { config.NODE_ENV = env; }
+    });
 
     it.each(['list', 'career'])('uses a current %s exclusion for a club without a lookup', async scope => {
       db.replies.push({ match: 'JOIN football_grid_coverage', reply: () => [{ scope }] });

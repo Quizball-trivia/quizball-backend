@@ -36,7 +36,7 @@ import {
   buildAuctionPackQuote,
   isAuctionPackRow,
 } from './real-money.js';
-import { priceTierForCountry, type PriceTier } from './price-tier.js';
+import { cardMayPayReduced, priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
 import { avatarMetadataSchema } from './store.schemas.js';
@@ -604,7 +604,7 @@ export const realMoneyService = {
    * the Stripe session is created after, with the purchase id as its idempotency key and in its metadata, so the
    * webhook finds the purchase even if attaching the session id never commits. `expectedQuoteHash` is the quote the
    * buyer confirmed (tier, price, pick, owned items): anything else is refused before Stripe. A reduced-tier session
-   * only authorizes the card: the webhook captures it for a card from a reduced-tier country and voids it otherwise.
+   * only authorizes the card: the webhook captures it, or voids it for a card `cardMayPayReduced` refuses.
    */
   async createCheckout(
     user: CheckoutUser,
@@ -850,8 +850,8 @@ export const realMoneyService = {
   },
 
   /**
-   * A completed reduced-tier Checkout holds an authorization only. Captured when the card's issuing country is in the
-   * reduced tier and the session still matches its purchase; otherwise the hold is voided (the buyer is never charged)
+   * A completed reduced-tier Checkout holds an authorization only. Captured when the card may pay the reduced price
+   * (`cardMayPayReduced`) and the session still matches its purchase; otherwise the hold is voided (the buyer is never charged)
    * and the purchase fails, freeing a once-only claim. Safe to repeat: capture and void use per-purchase idempotency
    * keys, and fulfilment is deduplicated by event id. Returns the captured payment to fulfil, or null.
    */
@@ -868,11 +868,16 @@ export const realMoneyService = {
       logger.error({ purchaseId, sessionId: session.id }, 'Reduced-tier checkout without its purchase; hold voided');
       return null;
     }
+    // Already decided and refunded: a later event never delivers it, even if the card would be accepted by now.
+    if (purchase.tier_check != null && asJson<TierCheck>(purchase.tier_check).outcome === 'refunded') {
+      await this.refundOwed(purchase.id);
+      return null;
+    }
     const quote = parseQuote(purchase.grant_quote);
     let intent = await client.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
     const cardCountry = cardCountryOf(intent);
     const matches = quote.tier === 'reduced' && sessionMatches(session, purchase, quote) && intent.metadata?.purchaseId === purchase.id;
-    const cardFits = priceTierForCountry(cardCountry) === 'reduced';
+    const cardFits = cardMayPayReduced(cardCountry);
     // A once-only bundle whose claim moved to another purchase meanwhile (this webhook came late) is not captured.
     const product = await storeRepo.getProductById(purchase.product_id);
     const claimKey = product ? claimKeyOf(product) : null;
@@ -960,7 +965,7 @@ export const realMoneyService = {
    * exactly the quote, except a bundle cosmetic owned by now (bought for coins meanwhile) is paid as its quoted coins.
    * The signed session must match the purchase, its quote hash and the amount in the catalogue currency, and Stripe
    * must have received exactly the session's amount in its currency (`payment`, read from the PaymentIntent before this
-   * transaction): a standard-tier session paid, or a reduced-tier hold this webhook captured for a reduced-tier card.
+   * transaction): a standard-tier session paid, or a reduced-tier hold this webhook captured.
    * A once-only bundle already granted to another purchase grants nothing here (`duplicateOf`): that charge is
    * refunded after the transaction (refundOwed).
    */
@@ -978,7 +983,7 @@ export const realMoneyService = {
       && payment.amountReceived === session.amount_total
       && payment.currency === session.currency?.toLowerCase();
     const paid = received && (quote.tier === 'reduced'
-      ? isCaptured(payment) && priceTierForCountry(payment.cardCountry) === 'reduced'
+      ? isCaptured(payment) && cardMayPayReduced(payment.cardCountry)
       : session.payment_status === 'paid');
     if (!paid || !sessionMatches(session, purchase, quote)) {
       throw new AppError('Checkout session does not match its purchase', 500, ErrorCode.INTERNAL_ERROR, {

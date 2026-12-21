@@ -69,6 +69,7 @@ const BEFORE_SIGN_IN: Case[] = [
   { method: 'get', path: '/api/v1/stickers/me/new', status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/stickers/buy', body: { offer: 'one', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: `/api/v1/stickers/packs/${randomUUID()}/open`, status: 404, code: 'feature_disabled' },
+  { method: 'get', path: '/api/v1/practice-questions?game=chess&lang=en', status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/stickers/swap', body: { stickerId: 'geo-01', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
 ];
 

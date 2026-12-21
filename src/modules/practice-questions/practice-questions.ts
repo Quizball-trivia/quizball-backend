@@ -1,7 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { ROOM_LOCALES, type RoomLocale } from '../room/room.types.js';
@@ -149,7 +148,6 @@ export async function listPracticeRows(game: PracticeGame): Promise<PracticeRow[
 export const practiceQuestionsController = {
   async deal(req: Request, res: Response): Promise<void> {
     const { game, lang } = req.validated.query as z.infer<typeof practiceQuestionsQuerySchema>;
-    if (game === 'chess' && !config.SEASON3_FOOTBALL_CHESS_ENABLED) throw new AppError('Football Chess is off', 404, ErrorCode.FEATURE_DISABLED);
     const set = dealPracticeSet(await listPracticeRows(game), game, lang);
     if (!set) throw new AppError('Not enough questions for a match', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
     res.setHeader('Cache-Control', 'no-store');

@@ -13,7 +13,8 @@ import { createHash } from 'node:crypto';
  * - Copy rules (owner 10 Dec): only real numbers. Stories exist only for active players (20+ days).
  */
 
-export const SEASON_AWARDS_RULES_VERSION = 1;
+/** 2: no frame for the final tier. A run frozen under another version is neither approved nor granted. */
+export const SEASON_AWARDS_RULES_VERSION = 2;
 export const HOME_COUNTRY = 'GE';
 
 export const FRAME_MIN_DAYS = 5;

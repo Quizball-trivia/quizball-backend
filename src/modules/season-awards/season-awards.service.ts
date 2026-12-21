@@ -27,7 +27,7 @@ export const SEASON_BADGE = 'season_member';
 export const SEASON_TITLE_BADGE = 'season_title';
 
 export class SeasonAwardsRefused extends Error {
-  constructor(readonly code: 'not_closed' | 'not_migrated' | 'frozen' | 'not_frozen' | 'digest' | 'not_approved' | 'not_granted' | 'flags_off' | 'catalogue', message: string) {
+  constructor(readonly code: 'not_closed' | 'not_migrated' | 'frozen' | 'not_frozen' | 'digest' | 'not_approved' | 'not_granted' | 'flags_off' | 'catalogue' | 'rules', message: string) {
     super(message);
   }
 }
@@ -136,9 +136,16 @@ export interface RunRow {
   approved_digest: string | null; approved_at: Date | null; granted_at: Date | null; published_at: Date | null; opens_at: Date | null; closes_at: Date | null;
 }
 
+/** What a digest pays out depends on the rules that read it: approved under one version, it is never paid under another. */
+function assertCurrentRules(run: RunRow): void {
+  if (run.rules_version === SEASON_AWARDS_RULES_VERSION) return;
+  throw new SeasonAwardsRefused('rules', `Season ${run.season} was frozen under awards rules v${run.rules_version}; this code pays v${SEASON_AWARDS_RULES_VERSION}. Nothing approved or granted: it needs a new freeze and approval`);
+}
+
 export async function approveSeason(season: number, digest: string): Promise<void> {
   await migrated();
   const { run, digest: recomputed } = await storedResult(season);
+  assertCurrentRules(run);
   if (recomputed !== run.digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches its digest; nothing approved`);
   if (run.digest !== digest) throw new SeasonAwardsRefused('digest', `Digest does not match the frozen result of season ${season} (frozen: ${run.digest})`);
   await sql`UPDATE season_award_runs SET approved_digest = ${digest}, approved_at = now() WHERE season = ${season} AND digest = ${digest}`;
@@ -215,6 +222,7 @@ export async function grantSeason(season: number, opts: { limit?: number; concur
   await migrated();
   if (badgesMode() === 'off') throw new SeasonAwardsRefused('flags_off', 'SEASON3_BADGES_ENABLED is off: the badges and titles would not be written');
   const { result, digest, run } = await storedResult(season);
+  assertCurrentRules(run);
   if (run.approved_digest !== run.digest) throw new SeasonAwardsRefused('not_approved', `Season ${season} is not approved (run with --approve ${run.digest} after checking the list)`);
   if (digest !== run.approved_digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches the approved digest; nothing granted`);
 

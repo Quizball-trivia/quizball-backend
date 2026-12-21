@@ -80,8 +80,11 @@ describe('practice questions', () => {
   it('deals no Football Chess questions while the game is hidden (the default); Treble is unaffected', async () => {
     config.SEASON3_FOOTBALL_CHESS_ENABLED = false;
     const app = express().use('/p', practiceQuestionsRoutes).use(((e, _q, s, _n) => { s.status(e.statusCode ?? 500).json({ code: e.code }); }) as express.ErrorRequestHandler);
-    const res = await request(app).get('/p?game=chess&lang=en').expect(404);
-    expect(res.body.code).toBe('feature_disabled');
+    // More than the burst limit: a refused request spends none of the allowance Treble shares.
+    for (let i = 0; i < 15; i += 1) {
+      const res = await request(app).get('/p?game=chess&lang=en').expect(404);
+      expect(res.body.code).toBe('feature_disabled');
+    }
     expect(db.state.text).toBe('');
     await request(app).get('/p?game=treble&lang=en').expect(200);
   });

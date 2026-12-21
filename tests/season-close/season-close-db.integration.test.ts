@@ -253,6 +253,17 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     expect(dry).toMatchObject({ preview: false, completed: true, rewards: { recipients: 0 } });
   });
 
+  it('a member missing only the withheld frame receipt counts as one recipient in the dry run and in the apply', async () => {
+    const season = await newSeason();
+    const u = await placed(season, 'tenable', 1150);
+    await close(season);
+    await db.sql`DELETE FROM season_close_receipts WHERE season_id = ${season.id} AND user_id = ${u} AND kind = 'item'`;
+    const nothingPaid = { recipients: 1, stamps: 0, tierGrants: 0, coins: { total: 0 } };
+    expect(await runSeasonClose({ seasonNumber: season.number, apply: false })).toMatchObject({ remaining: 1, rewards: nothingPaid });
+    expect(await close(season)).toMatchObject({ completed: true, remaining: 0, rewards: nothingPaid });
+    expect(await close(season)).toMatchObject({ rewards: { recipients: 0 } });
+  });
+
   it('a later rating change does not move a frozen snapshot; limit stops a run early', async () => {
     const season = await newSeason();
     const a = await placed(season, 'tenable', 1150);

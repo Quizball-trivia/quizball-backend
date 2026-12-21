@@ -293,7 +293,7 @@ async function ineligibleAccounts(seasonId: number): Promise<number> {
   return row?.n ?? 0;
 }
 
-interface Written { stamps: number; tierGrants: number; coins: number; toDebtMinor: number; band: CoinBand | null; skipped: boolean }
+interface Written { wrote: boolean; stamps: number; tierGrants: number; coins: number; toDebtMinor: number; band: CoinBand | null; skipped: boolean }
 
 const MINOR = 100;
 
@@ -303,15 +303,18 @@ const MINOR = 100;
  */
 export async function grantRecipientInTx(tx: TransactionSql, season: { id: number; number: number; ends_at: Date | null }, userId: string, rows: PlacementRow[], faultAfterFirstWrite = false): Promise<Written> {
   const q = db(tx);
-  const out: Written = { stamps: 0, tierGrants: 0, coins: 0, toDebtMinor: 0, band: null, skipped: false };
+  const out: Written = { wrote: false, stamps: 0, tierGrants: 0, coins: 0, toDebtMinor: 0, band: null, skipped: false };
   const [user] = await q<Array<{ ok: boolean; coins: number; coin_fraction_minor: number; coin_debt_minor: string | number }>>`
     SELECT ${eligible()} AS ok, coins, coin_fraction_minor, coin_debt_minor FROM users u WHERE id = ${userId} FOR NO KEY UPDATE`;
   if (!user?.ok || rows.length === 0) return { ...out, skipped: true };
   const receipts = new Set((await q<Array<{ reward_key: string }>>`
     SELECT reward_key FROM season_close_receipts WHERE season_id = ${season.id} AND user_id = ${userId}`).map((r) => r.reward_key));
-  const receipt = (key: string, kind: 'stamp' | 'tier' | 'item' | 'coins', ref: string | null, detail: Record<string, unknown>, money?: { coins: number; walletMinor: number; debtMinor: number }) => q`
+  const receipt = (key: string, kind: 'stamp' | 'tier' | 'item' | 'coins', ref: string | null, detail: Record<string, unknown>, money?: { coins: number; walletMinor: number; debtMinor: number }) => {
+    out.wrote = true;
+    return q`
     INSERT INTO season_close_receipts (season_id, user_id, reward_key, kind, ref, coins, wallet_delta_minor, debt_repaid_minor, detail)
     VALUES (${season.id}, ${userId}, ${key}, ${kind}, ${ref}, ${money?.coins ?? 0}, ${money?.walletMinor ?? 0}, ${money?.debtMinor ?? 0}, ${q.json(detail as Json)})`;
+  };
   const placements = rows.map(asPlacement);
 
   for (const p of placements) {
@@ -497,7 +500,7 @@ async function grantClosed(season: SeasonRow, closedNow: boolean, freeze: boolea
       if (w.skipped) continue;
       done += 1;
       // (Another run may have finished this member while we waited for the lock: nothing written, nothing counted.)
-      if (w.stamps + w.tierGrants === 0 && !w.band) continue;
+      if (!w.wrote) continue;
       report.rewards.recipients += 1;
       report.rewards.stamps += w.stamps;
       report.rewards.tierGrants += w.tierGrants;

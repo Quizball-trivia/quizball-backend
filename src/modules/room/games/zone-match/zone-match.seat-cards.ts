@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
 import { leaderboardClubs } from '../../../leaderboards/leaderboard-clubs.js';
+import { rankLayerReady } from '../../../rank/rank.db.js';
 
 /**
  * What a Quiz Match seat card shows besides the name and avatar: the player's form and their club's crest.
  *
- * Form: the last FORM_LENGTH completed queue matches (origin 'queue'; friends rooms don't count), newest first,
- * W/D/L from the player's side. A match won or lost by a walkover (the other left or went idle) counts like any other:
+ * Form: the last FORM_LENGTH completed queue matches of the open season (origin 'queue'; friends rooms don't count;
+ * a new season starts everybody, people and roster bots alike, with none), newest first, W/D/L from the player's side. A match won or lost by a walkover (the other left or went idle) counts like any other:
  * the engine already places the leaver second. Cancelled matches never count.
+ * Country: the profile's, for the flag on the versus screen.
  * Club: the canonical id (the leaderboard's CLUB board, the web catalogue's `getClub`) of the profile's favourite club.
  */
 export type FormResult = 'W' | 'D' | 'L';
@@ -17,7 +19,8 @@ export const FORM_LENGTH = 3;
 export interface SeatCard {
   form: FormResult[];
   clubId: string | null;
-  country?: string | null;
+  /** The profile's country (two letters); null: none set. */
+  country: string | null;
 }
 
 /** One finished match from a seat's side: its place and the other seat's (both first = a draw). */
@@ -42,21 +45,9 @@ const seeded = (key: string) => {
   return (i: number) => bytes[i] / 256;
 };
 
-/**
- * A bot's card: bots are never marked as bots, so theirs reads like a player's, made up from the bot (its club) and
- * the match (its form) — the same on every screen and every replica, never stored. Each bot gets its own strength; a
- * queue match is never drawn (a level score goes to penalties), so neither is a bot's.
- */
-export function botClub(id: string): string {
-  return BOT_CLUBS[Math.floor(seeded(`zone-club:${id}`)(0) * BOT_CLUBS.length)];
-}
-
-export function botSeatCard(botUserId: string, matchId: string): SeatCard {
-  const unit = seeded(`zone-form:${botUserId}:${matchId}`);
-  const length = unit(0) < 0.8 ? 3 : unit(0) < 0.9 ? 2 : 1;
-  const winRate = 0.3 + unit(1) * 0.35;
-  const form = Array.from({ length }, (_, i): FormResult => (unit(2 + i) < winRate ? 'W' : 'L'));
-  return { form, clubId: botClub(botUserId) };
+/** A computer player with no club on its profile supports one of these, the same one on every screen and replica. */
+export function botClub(botUserId: string): string {
+  return BOT_CLUBS[Math.floor(seeded(`zone-club:${botUserId}`)(0) * BOT_CLUBS.length)];
 }
 
 /**
@@ -66,6 +57,7 @@ export function botSeatCard(botUserId: string, matchId: string): SeatCard {
 export async function loadSeatCards(userIds: readonly string[], before: string | null): Promise<Map<string, SeatCard>> {
   const out = new Map<string, SeatCard>();
   if (userIds.length === 0) return out;
+  const seasons = await rankLayerReady();
   const rows = await sql<Array<{ user_id: string; favorite_club: string | null; country: string | null; is_guest: boolean | null; place: number | null; other_place: number | null }>>`
     SELECT u.user_id, p.favorite_club, p.country, p.is_guest, f.place, f.other_place
     FROM unnest(${[...userIds]}::uuid[]) AS u(user_id)
@@ -80,6 +72,8 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
         AND m.game = 'zone_match' AND m.status = 'completed'
         -- A queue match: marked so since matches carry their origin; older ones by their (unpurged) ranked lobby.
         AND (m.origin = 'queue' OR (m.origin IS NULL AND l.mode = 'ranked'))
+        -- Between seasons (none open), or before the season tables exist, nobody has form.
+        ${seasons ? sql`AND m.created_at >= (SELECT starts_at FROM seasons WHERE status = 'open' ORDER BY starts_at DESC LIMIT 1)` : sql`AND false`}
         ${before ? sql`AND m.id <> ${before} AND m.created_at < (SELECT created_at FROM room_matches WHERE id = ${before})` : sql``}
       ORDER BY m.created_at DESC
       LIMIT ${FORM_LENGTH}
@@ -91,7 +85,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
     if (!card) {
       // A club that doesn't resolve (free text from an old profile, or the alias table unreadable) shows no crest.
       const clubId = r.is_guest ? null : await leaderboardClubs.resolve(r.favorite_club).catch(() => null);
-      card = { form: [], clubId, ...(!r.is_guest && r.country ? { country: r.country.toUpperCase() } : {}) };
+      card = { form: [], clubId, country: r.is_guest ? null : r.country?.toUpperCase() ?? null };
       out.set(r.user_id, card);
     }
     if (r.place !== null) card.form.push(formResultOf(r.place, r.other_place));
@@ -102,7 +96,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
 /** Per match: its seats' cards, read once per replica (they never change for that match). */
 const cache = new Map<string, Promise<Map<string, SeatCard>>>();
 const CACHE_MAX = 500;
-const EMPTY: SeatCard = { form: [], clubId: null };
+const EMPTY: SeatCard = { form: [], clubId: null, country: null };
 /** How long a snapshot waits for a read in flight: the cards are optional, the snapshot (the ready gate's) is not. */
 export const SEAT_CARD_WAIT_MS = 250;
 
@@ -114,16 +108,16 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | typeof PENDING> {
 }
 
 /**
- * The cards of a match's seats. Bots get made-up ones; everyone else (guests included: they have a users row) their
- * own. A read still running after `waitMs` leaves the human seats out of this answer (the snapshot goes without them
- * and a later one carries them); a failed read shows nothing and is tried again on the next snapshot. Never throws.
+ * The cards of a match's seats. Bots get made-up ones for what they have none of; everyone else (guests included: they have a users row) their
+ * own. A read still running after `waitMs` leaves every seat out of this answer (the snapshot goes without them
+ * and a later one carries them); a failed read too, and it is tried again on the next snapshot. Never throws.
  */
 export async function seatCards(
   matchId: string, seats: ReadonlyArray<{ user_id: string; is_ai?: boolean }>, waitMs = SEAT_CARD_WAIT_MS,
 ): Promise<Map<string, SeatCard>> {
   let entry = cache.get(matchId);
   if (!entry) {
-    entry = loadSeatCards(seats.filter((s) => !s.is_ai).map((s) => s.user_id), matchId);
+    entry = loadSeatCards(seats.map((s) => s.user_id), matchId);
     cache.set(matchId, entry);
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   }
@@ -134,12 +128,18 @@ export async function seatCards(
   } catch (error) {
     if (cache.get(matchId) === entry) cache.delete(matchId);
     logger.warn({ err: error, matchId }, 'Zone match seat cards unavailable');
-    known = new Map();
+    known = null;
   }
   const out = new Map<string, SeatCard>();
+  // Every seat's card arrives in the same snapshot: a computer player's showing first would set it apart.
+  if (!known) return out;
   for (const s of seats) {
-    if (s.is_ai) out.set(s.user_id, botSeatCard(s.user_id, matchId));
-    else if (known) out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
+    if (s.is_ai) {
+      // A computer player's form is the one it really played, like anybody's; only a missing club is made up.
+      const own = known.get(s.user_id);
+      out.set(s.user_id, { form: own?.form ?? [], clubId: own?.clubId ?? botClub(s.user_id), country: own?.country ?? null });
+    }
+    else out.set(s.user_id, known.get(s.user_id) ?? EMPTY);
   }
   return out;
 }

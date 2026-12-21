@@ -7,7 +7,7 @@
  *   npx tsx scripts/season-close.ts --season 3 --end-now --apply   # close it, drain, snapshot, grant
  *   npx tsx scripts/season-close.ts --season 3 --apply [--limit 500] [--wait-seconds 300]   # resume / finish
  *
- * Refuses unless SEASON3_RANKED_GAMES (at least one game), SEASON3_REWARDS_ENABLED, SEASON3_ITEMS_ENABLED and
+ * Refuses unless SEASON3_RANKED_ENABLED, SEASON3_REWARDS_ENABLED, SEASON3_ITEMS_ENABLED and
  * SEASON3_BADGES_ENABLED (shadow or on) are set, the migrations are applied, and the season is closed or named with
  * --end-now. --apply: an open season is closed first (no new rated admissions), admitted matches are drained (the rank
  * reconciler, waiting up to --wait-seconds; refused if any is left), the placed human peaks are frozen once, then each

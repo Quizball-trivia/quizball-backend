@@ -33,6 +33,7 @@ export interface RecentMatchSummary {
   matchId: string;
   mode: 'friendly' | 'ranked' | 'auction';
   competition: 'friendly' | 'placement' | 'ranked' | 'auction';
+  game: 'football_grid' | null;
   status: 'completed' | 'abandoned';
   result: 'win' | 'loss' | 'draw';
   endedAt: string | null;
@@ -157,6 +158,17 @@ function emptyModeStats(): ModeStatsSummary {
   };
 }
 
+/**
+ * One result per match for history and form. Auction reads the player's place: 1st wins (1st shared with no winner,
+ * an old tie, draws); below it loses, a table everyone walked out of (all last) included.
+ */
+function formLetter(row: { winner_user_id: string | null; mode: string; placement: number | null }, userId: string): 'W' | 'L' | 'D' {
+  if (row.mode === 'auction' && row.placement !== null) return row.placement !== 1 ? 'L' : row.winner_user_id === null ? 'D' : 'W';
+  if (row.winner_user_id === userId) return 'W';
+  if (row.winner_user_id !== null) return 'L';
+  return row.mode === 'auction' ? 'L' : 'D';
+}
+
 export const statsService = {
   async getHeadToHead(userAId: string, userBId: string): Promise<HeadToHeadSummary> {
     if (userAId === userBId) {
@@ -178,18 +190,8 @@ export const statsService = {
   async getRecentMatchesForUser(userId: string, limit: number): Promise<RecentMatchSummary[]> {
     const rows = await statsRepo.listRecentMatchesForUser(userId, limit);
     return rows.map((row) => {
-      // Auction has no single winner_user_id semantics for the viewer — derive
-      // result from the viewer's placement (1 = win, tie at 1 = draw, else loss).
-      const result: RecentMatchSummary['result'] =
-        row.mode === 'auction'
-          ? row.player_placement === 1
-            ? 'win'
-            : 'loss'
-          : row.winner_user_id === null
-            ? 'draw'
-            : row.winner_user_id === userId
-              ? 'win'
-              : 'loss';
+      const letter = formLetter({ winner_user_id: row.winner_user_id, mode: row.mode, placement: row.player_placement }, userId);
+      const result: RecentMatchSummary['result'] = letter === 'W' ? 'win' : letter === 'D' ? 'draw' : 'loss';
 
       const rawMethod = row.winner_decision_method;
       if (rawMethod && !(VALID_WINNER_DECISION_METHODS as readonly string[]).includes(rawMethod)) {
@@ -201,11 +203,13 @@ export const statsService = {
           : null;
       const competition: RecentMatchSummary['competition'] = row.mode === 'auction'
         ? 'auction'
-        : row.mode === 'friendly'
-          ? 'friendly'
-          : row.ranked_is_placement
-            ? 'placement'
-            : 'ranked';
+        : row.grid_ranked
+          ? row.grid_placement ? 'placement' : 'ranked'
+          : row.mode === 'friendly'
+            ? 'friendly'
+            : row.ranked_is_placement
+              ? 'placement'
+              : 'ranked';
 
       const opponents: RecentMatchOpponentSummary[] = (row.opponents ?? []).map((o) => ({
         id: o.id,
@@ -220,6 +224,7 @@ export const statsService = {
         matchId: row.match_id,
         mode: row.mode,
         competition,
+        game: row.game_variant === 'football_grid' ? 'football_grid' : null,
         status: row.status,
         result,
         endedAt: row.ended_at,
@@ -321,9 +326,7 @@ export const statsService = {
    */
   async getRecentFormForUser(userId: string, limit: number): Promise<Array<'W' | 'L' | 'D'>> {
     const rows = await statsRepo.listRecentFormForUser(userId, limit);
-    return rows.map((row) =>
-      row.winner_user_id === null ? 'D' : row.winner_user_id === userId ? 'W' : 'L',
-    );
+    return rows.map((row) => formLetter(row, userId));
   },
 
   async getRecentFormsForUsers(
@@ -336,9 +339,7 @@ export const statsService = {
     );
     const rows = await statsRepo.listRecentFormsForUsers(uniqueUserIds, limit);
     for (const row of rows) {
-      forms.get(row.user_id)?.push(
-        row.winner_user_id === null ? 'D' : row.winner_user_id === row.user_id ? 'W' : 'L',
-      );
+      forms.get(row.user_id)?.push(formLetter(row, row.user_id));
     }
     return forms;
   },

@@ -39,6 +39,7 @@ import {
 import { priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
+import { avatarMetadataSchema } from './store.schemas.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { COIN_MINOR_SCALE, coinPartsToMinor, wholeCoinsToMinor } from './coin-amount.js';
@@ -309,6 +310,15 @@ export interface RealMoneyOfferLine {
   slot: string | null;
   itemId: string | null;
   rarity: string | null;
+}
+
+/** An avatar part no longer owned comes off the avatar (nothing for a game cosmetic: those are equipped by ownership). */
+async function unequipIfAvatarPartInTx(tx: TransactionSql, userId: string, productId: string): Promise<void> {
+  const product = await storeRepo.getProductByIdInTx(tx, productId);
+  if (product?.type !== 'avatar') return;
+  const parsed = avatarMetadataSchema.safeParse(product.metadata);
+  if (!parsed.success || !parsed.data.slot || !parsed.data.avatarPartId) return;
+  await realMoneyRepo.unequipAvatarPartInTx(tx, userId, parsed.data.slot, parsed.data.avatarPartId);
 }
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
@@ -1233,10 +1243,13 @@ export const realMoneyService = {
             state.itemsRetained.push(item.slug);
             continue;
           }
-          const taken = await realMoneyRepo.takeInventoryInTx(tx, userId, item.productId, item.quantity, held.get(item.productId) ?? 0);
+          const heldBefore = held.get(item.productId) ?? 0;
+          const taken = await realMoneyRepo.takeInventoryInTx(tx, userId, item.productId, item.quantity, heldBefore);
           if (taken > 0) {
             state.items.push({ slug: item.slug, productId: item.productId, quantity: taken });
             inventoryDelta[item.slug] = -taken;
+            // The last copy of an avatar part (a bundle's jersey) leaves the figure with it.
+            if (taken >= heldBefore) await unequipIfAvatarPartInTx(tx, userId, item.productId);
           }
           if (taken < item.quantity) state.itemsShortfall[item.slug] = item.quantity - taken;
         }
@@ -1246,7 +1259,9 @@ export const realMoneyService = {
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
         for (const item of items) {
-          const cosmeticOwned = owned.has(item.productId) && (await storeRepo.getProductByIdInTx(tx, item.productId))?.type === 'cosmetic';
+          // Held once (a game cosmetic or an avatar jersey): a copy owned again meanwhile is paid as coins, never doubled.
+          const heldType = owned.has(item.productId) ? (await storeRepo.getProductByIdInTx(tx, item.productId))?.type : undefined;
+          const cosmeticOwned = heldType === 'cosmetic' || heldType === 'avatar';
           if (cosmeticOwned) {
             const coinsMinor = wholeCoinsToMinor((value.get(item.productId) ?? 0) * item.quantity);
             valueBackMinor += coinsMinor;

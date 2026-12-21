@@ -69,6 +69,7 @@ export interface PublicAuction2Seat {
   favoriteClub?: string | null;
   tier: string | null;
   rp: number | null;
+  card?: AuctionPlayer['card'];
   budget: number;
   /** The most this seat can bid on one player right now (budget minus the reserve for its other empty slots). */
   maxBid: number;
@@ -252,6 +253,7 @@ function toPublicSeat(
     favoriteClub: seat.favoriteClub ?? null,
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
+    ...(seat.card ? { card: seat.card } : {}),
     budget: seat.budget,
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),

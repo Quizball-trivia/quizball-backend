@@ -27,7 +27,7 @@ const { rankSettleService } = await import('../../src/modules/rank/rank.settle.j
 const { rankService } = await import('../../src/modules/rank/rank.service.js');
 const { rankRepo } = await import('../../src/modules/rank/rank.repo.js');
 const { claimGuestRankTx } = await import('../../src/modules/rank/rank.claim.js');
-const { PLACEMENT_GAMES, rpFromMmr } = await import('../../src/modules/rank/rank.formula.js');
+const { PLACEMENT_GAMES } = await import('../../src/modules/rank/rank.formula.js');
 const { setRankLayerKnownForTests } = await import('../../src/modules/rank/rank.db.js');
 setRankLayerKnownForTests(true);
 const { GLOBAL_BOARD } = await import('../../src/modules/leaderboards/board-filter.js');
@@ -252,10 +252,12 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const gained = (id: string) => Number(coinsAfter.find((u) => u.id === id)!.coins) - Number(coinsBefore.find((u) => u.id === id)!.coins);
     expect(gained(a)).toBe(0);
     expect(gained(b)).toBe(0);
-    // Placement: no RP or tier yet, and nothing about the opponent in the answer.
+    // Placement: no Elo or tier yet, only what the match moved it by (as shown before it), and nothing about the opponent.
     const mine = await rankService.resultFor(a, 'room', matchId);
-    expect(mine).toMatchObject({ state: 'settled', result: 'win', placed: false, placement: { played: 1, needed: PLACEMENT_GAMES }, coins: 0 });
+    expect(mine).toMatchObject({ state: 'settled', result: 'win', placed: false, placement: { played: 1, needed: PLACEMENT_GAMES }, coins: 0, deltaRp: expect.any(Number) });
+    expect(mine.deltaRp).toBeGreaterThan(0);
     expect(mine.rp).toBeUndefined();
+    expect(mine.tier).toBeUndefined();
     expect(JSON.stringify(mine)).not.toMatch(/opponent|skill|bot/i);
     expect(await rankService.resultFor(await user(), 'room', matchId)).toMatchObject({ state: 'unrated' });
   });
@@ -327,14 +329,12 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const changes = await db.sql<Array<{ seat_user_id: string; subject_kind: string; result: string; opponent_kind: string; coins: number }>>`SELECT seat_user_id, subject_kind, result, opponent_kind, coins FROM rating_changes WHERE match_id = ${matchId}`;
     expect(changes.find((c) => c.seat_user_id === botId)).toMatchObject({ subject_kind: 'bot', result: 'win', coins: 0 });
     expect(changes.find((c) => c.seat_user_id === a)).toMatchObject({ subject_kind: 'user', result: 'loss', opponent_kind: 'bot', coins: 0 });
-    const [governor] = await db.sql<Array<{ winrate_samples: number }>>`SELECT winrate_samples FROM game_bot_governor WHERE bot_user_id = ${botId} AND game_key = 'tenable'`;
-    expect(governor.winrate_samples).toBe(1);
-    // The bot is free for the next table, and not offered to the same person among their last opponents.
+    // The bot is free for the next table, and (someone new first) not offered to the same person among their last opponents.
+    const fresh = await bot(0.42);
     const again = await seat([await search(a, -1)], true);
-    expect(again).toEqual({ refused: 'no_bot' });
-    await onlineQueueRepo.cancel(a, null);
+    expect(again).toMatchObject({ botUserId: fresh });
     const other = await user();
-    expect('effects' in (await seat([await search(other, -1)], true))).toBe(true);
+    expect(await seat([await search(other, -1)], true)).toMatchObject({ botUserId: botId });
   });
 
   it('a guest plays for a provisional rank; signing up moves the whole record to the account, once, and a late result follows it', async () => {
@@ -363,7 +363,19 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const [receipt] = await db.sql<Array<{ rated_user_id: string; coins: number }>>`SELECT rated_user_id, coins FROM rating_changes WHERE match_id = ${late.effects.matchId} AND seat_user_id = ${guest}`;
     expect(receipt).toMatchObject({ rated_user_id: account, coins: 0 });
     expect(await rankService.resultFor(account, 'room', late.effects.matchId)).toMatchObject({ state: 'settled', result: 'win', provisional: false });
-    expect(await rankService.resultFor(account, 'room', first.effects.matchId)).toMatchObject({ state: 'settled', result: 'win' });
+    // The guest's first receipt, read by the account: the account's progress (two of three), the rank still hidden.
+    const firstNow = await rankService.resultFor(account, 'room', first.effects.matchId);
+    expect(firstNow).toMatchObject({ state: 'settled', result: 'win', placed: false, placement: { played: 2, needed: 3 } });
+    expect(firstNow).not.toHaveProperty('rp');
+    // The guest's old session still sees the result only, never the account's rank.
+    expect(await rankService.resultFor(guest, 'room', first.effects.matchId)).not.toHaveProperty('placement');
+    // The third placement game as the account: that first receipt now says placed, with the account's rank.
+    const third = await seat([await search(account), await search(member)], false);
+    if (!('effects' in third)) throw new Error('not seated');
+    await playToForfeit(third.effects.matchId, [account, member], member);
+    await rankSettleService.settle('room', third.effects.matchId);
+    const [placedRating] = await db.sql<Array<{ rp: number }>>`SELECT rp FROM game_ratings WHERE subject_id = ${account}`;
+    expect(await rankService.resultFor(account, 'room', first.effects.matchId)).toMatchObject({ placed: true, rp: placedRating.rp, placement: { played: 3, needed: 3 } });
     // The claimed guest is not seated again.
     const stale = await search(guest, -1, true);
     await bot();
@@ -558,7 +570,7 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const contest = async (ps: ReturnType<typeof facts>[], winner: string | null, withheld: string[] = [], forfeit = false, held: string[] = []) => {
       const matchId = randomUUID();
       const write = () => db.sql.begin(async (tx) => {
-        const season = await gridRatedSeason(tx as never, 'random');
+        const season = await gridRatedSeason(tx as never, 'random', matchId);
         return season === null ? null : recordGridContestTx(tx as never, { seasonId: season, matchId, participants: ps, winnerUserId: winner, forfeit, durationMs: 120_000, endedAt: new Date().toISOString(), withheld: new Set(withheld), held: new Set(held) });
       });
       const id = await write();
@@ -574,7 +586,7 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
       expect(await db.sql`SELECT 1 FROM rated_admissions WHERE source = 'grid'`).toHaveLength(0);
       (config as { SEASON3_RANKED_GAMES: string[] }).SEASON3_RANKED_GAMES = ['tenable', GRID_RANK_KEY];
       // A friend match is never rated.
-      expect(await db.sql.begin(async (tx) => gridRatedSeason(tx as never, 'friend'))).toBeNull();
+      expect(await db.sql.begin(async (tx) => gridRatedSeason(tx as never, 'friend', randomUUID()))).toBeNull();
 
       const first = await contest([facts(a, 3), facts(b, 1)], a);
       expect(await db.sql`SELECT seat_user_id, result, coins, coin_rule FROM rating_changes WHERE match_id = ${first!} ORDER BY result DESC`).toEqual([
@@ -627,11 +639,11 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
       };
       expect(await early('released')).toEqual({ coins: 400, coin_rule: 'paid', pending_coins: 0, paid: 400 });
       expect(await early('refused')).toEqual({ coins: 0, coin_rule: 'refused', pending_coins: 0, paid: 0 });
-      // Against Grid's bot: rated against at the match's tier (no tier stored: Reserve, 950); the bot keeps no rank.
+      // Against Grid's bot: a series from before its seats were pinned: rated against at the start, the bot keeps no rank.
       const c = await user();
       const gridBot = await bot();
       const vsBot = await contest([facts(c, 3), { ...facts(gridBot, 1), is_bot: true }], c);
-      expect((await db.sql<Array<{ seats: Array<{ kind: string; mmr: number; ephemeral?: boolean }> }>>`SELECT seats FROM rated_admissions WHERE match_id = ${vsBot!}`)[0].seats[1]).toMatchObject({ kind: 'bot', mmr: 950, ephemeral: true });
+      expect((await db.sql<Array<{ seats: Array<{ kind: string; mmr: number; ephemeral?: boolean }> }>>`SELECT seats FROM rated_admissions WHERE match_id = ${vsBot!}`)[0].seats[1]).toMatchObject({ kind: 'bot', mmr: 1000, ephemeral: true });
       expect(await db.sql`SELECT 1 FROM game_ratings WHERE subject_id = ${gridBot}`).toHaveLength(0);
       expect(await db.sql`SELECT result, coins FROM rating_changes WHERE match_id = ${vsBot!}`).toEqual([{ result: 'win', coins: 400 }]);
       expect(await db.sql`SELECT games FROM game_ratings WHERE subject_id = ${a} AND game_key = ${GRID_RANK_KEY}`).toEqual([{ games: 4 }]);
@@ -641,17 +653,19 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
   });
 
   it('the daily allowance: results pay in full while the day\'s ranked coins are under 1,500 (the crossing one too), then nothing, and the rank still moves', async () => {
-    const [a, b] = [await user(), await user()];
+    const a = await user();
+    const rivals: string[] = [];
     const balance = async () => Number((await db.sql<Array<{ coins: number }>>`SELECT coins FROM users WHERE id = ${a}`)[0].coins);
     const start = await balance();
     const win = async () => {
+      // A new rival each time: the third meeting with the same one would count half.
+      const b = await user();
+      rivals.push(b);
       const seated = await seat([await search(a), await search(b)], false);
       if (!('effects' in seated)) throw new Error('not seated');
       for (const id of [a, b]) await roomService.ready(seated.effects.matchId, id, 'en', GAMES);
       await db.sql`UPDATE room_matches SET started_at = clock_timestamp() - interval '3 minutes' WHERE id = ${seated.effects.matchId}`;
       await roomService.leave(seated.effects.matchId, b);
-      // Different pairs in real life; here the repeat rule would halve the third meeting on.
-      await db.sql`UPDATE rating_changes SET opponent_user_id = NULL WHERE rated_user_id IN (${a}, ${b})`;
       await rankSettleService.settle('room', seated.effects.matchId);
       return seated.effects.matchId;
     };
@@ -665,7 +679,7 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     const [rating] = await db.sql<Array<{ wins: number; games: number }>>`SELECT wins, games FROM game_ratings WHERE subject_id = ${a}`;
     expect(rating).toMatchObject({ wins: 6, games: 6 });
     // The side that walked out earned nothing, every time.
-    expect((await db.sql<Array<{ rule: string }>>`SELECT DISTINCT coin_rule AS rule FROM rating_changes WHERE seat_user_id = ${b}`).map((r) => r.rule)).toEqual(['forfeit']);
+    expect((await db.sql<Array<{ rule: string }>>`SELECT DISTINCT coin_rule AS rule FROM rating_changes WHERE seat_user_id = ANY(${rivals}::uuid[])`).map((r) => r.rule)).toEqual(['forfeit']);
   });
 
   it('a walk-out at the ready gate is no contest and is counted for that player', async () => {
@@ -740,7 +754,7 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     await rate(strongBot, 'bot', 900);
     await rate(weakBot, 'bot', 100);
     await rate(guest, 'guest', 2_000);
-    await rate(unplaced, 'user', rpFromMmr(1000), 1);
+    await rate(unplaced, 'user', 1000, 1);
     let board = await rankService.board('tenable', GLOBAL_BOARD, 50, 0);
     expect(board.entries.map((e) => e.userId).sort()).toEqual([...people].sort()); // nine people: no bot at all
 
@@ -755,7 +769,7 @@ describe.skipIf(!url)('ranked queue, rated outcome and settlement on real Postgr
     expect(ids).not.toContain(unplaced);
     expect(board.entries.map((e) => e.rank)).toEqual(board.entries.map((_, i) => i + 1));
     expect((await rankService.board('tenable', GLOBAL_BOARD, 5, 5)).entries.map((e) => e.rank)).toEqual([6, 7, 8, 9, 10]);
-    expect(await rankService.me(tenth, 'tenable')).toMatchObject({ placed: true, rank: 10, tier: 'Reserve' });
+    expect(await rankService.me(tenth, 'tenable')).toMatchObject({ placed: true, rank: 10, tier: 'Academy' });
     // A country's table follows the same rule with its own tenth person: comparing tables tells nothing about bots.
     // Whoever is on the world's table is on their country's too (people first there, as on today's ranked tables).
     await db.sql`UPDATE users SET country = 'GE' WHERE id = ANY(${[...people.slice(0, 3), weakBot, strongBot]}::uuid[])`;

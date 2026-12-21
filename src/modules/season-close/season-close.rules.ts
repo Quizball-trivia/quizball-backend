@@ -1,4 +1,4 @@
-import { config } from '../../core/config.js';
+import { config, rankedLayerConfigured } from '../../core/config.js';
 import { badgesMode } from '../badges/badges.definitions.js';
 import { TIER_NAMES, tierOf } from '../rank/rank.formula.js';
 
@@ -55,7 +55,7 @@ export function bestPlacement<T extends Placement>(placements: readonly T[]): T 
  */
 export function closeFlags(): Array<{ flag: string; on: boolean }> {
   return [
-    { flag: 'SEASON3_RANKED_GAMES (at least one game)', on: config.SEASON3_RANKED_GAMES.length > 0 },
+    { flag: 'SEASON3_RANKED_ENABLED', on: rankedLayerConfigured() },
     { flag: 'SEASON3_REWARDS_ENABLED', on: config.SEASON3_REWARDS_ENABLED },
     { flag: 'SEASON3_ITEMS_ENABLED', on: config.SEASON3_ITEMS_ENABLED },
     { flag: 'SEASON3_BADGES_ENABLED (shadow or on)', on: badgesMode() !== 'off' },

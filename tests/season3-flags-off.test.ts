@@ -150,6 +150,7 @@ describe('every Season 3 flag at its default', () => {
       SEASON3_FOOTBALL_CHESS_ENABLED: false,
       SEASON3_UNLOCKS_ENABLED: false,
       SEASON3_PLAY_ENABLED: false,
+      SEASON3_RANKED_ENABLED: false,
       SEASON3_RANKED_GAMES: [],
       SEASON3_REWARDS_ENABLED: false,
       SEASON3_PROFILE_ENABLED: false,

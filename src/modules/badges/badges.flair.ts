@@ -14,7 +14,7 @@ import { TITLE_BY_ID, type TitleSeal } from './badges.titles.js';
  * One batched reader of what a player wears besides the avatar kit (docs/season3/BADGES-TITLES-FRAMES-BUILD-PLAN.md §5):
  * the frame with its stamp, the earned title, the pinned badges, the home stadium. Two queries for any number of players: the loadouts
  * (joined to the users for the target rule), then one owner-bound union over every record they point at. Anything
- * revoked, expired, no longer owned or not matching the rule is dropped on read. Bots wear only a seeded store frame.
+ * revoked, expired, no longer owned or not matching the rule is dropped on read.
  */
 
 export type FrameKind = 'store' | 'wl' | 'season';
@@ -82,6 +82,7 @@ const placeGrade = (place: number) => (place === 1 ? 3 : place === 2 ? 2 : 1);
 // Both queries use u for the player and g for their Zone Match loadout.
 const publicPlayer = () => sql`NOT (u.is_guest OR u.partner_slug IS NOT NULL OR u.role = 'partner_staff' OR u.is_banned
                   OR u.is_deleted OR u.deleted_at IS NOT NULL OR u.pending_deletion_at IS NOT NULL)`;
+const undressedBot = () => sql`(u.is_ai AND g.user_id IS NULL)`;
 const ownedBall = () => sql`CASE WHEN g.ball IS NOT NULL AND g.ball <> 'classic' AND EXISTS (
                SELECT 1 FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
                WHERE ui.user_id = u.id AND ui.quantity > 0 AND p.type = 'cosmetic'
@@ -105,7 +106,8 @@ const ownedTifo = () => sql`CASE WHEN g.tifo IS NOT NULL AND EXISTS (
 interface LoadoutRow {
   id: string;
   eligible: boolean;
-  is_ai: boolean;
+  /** A computer player nobody dressed (a match-only one): it gets a made-up look; a dressed one is read like anyone. */
+  undressed_bot: boolean;
   frame: string | null;
   title_id: string | null;
   title_ref: string | null;
@@ -208,7 +210,7 @@ export const profileFlairService = {
     if (ids.length === 0 || (!itemsOn && !badgesOn)) return itemsOn || badgesOn ? out : withWlFramesOnly(ids, out);
 
     const loadouts = await sql<LoadoutRow[]>`
-      SELECT u.id, u.is_ai, u.avatar_customization->>'frame' AS frame,
+      SELECT u.id, ${undressedBot()} AS undressed_bot, u.avatar_customization->>'frame' AS frame,
              ${publicPlayer()} AS eligible,
              l.title_id, l.title_ref, l.pinned_badges, l.frame_item, l.frame_stamp_ref, l.stadium_item,
              ${ownedBall()} AS ball_item
@@ -218,7 +220,7 @@ export const profileFlairService = {
 
     const want = { grant: [] as Array<[string, string]>, event: [] as Array<[string, string]>, legacy: [] as Array<[string, string]>, wl: [] as Array<[string, string]>, own: [] as Array<[string, string]>, stadium: [] as Array<[string, string]> };
     for (const l of loadouts) {
-      if (!l.eligible || l.is_ai) continue;
+      if (!l.eligible || l.undressed_bot) continue;
       if (l.frame) want.own.push([l.id, l.frame]);
       if (itemsOn && l.stadium_item) want.stadium.push([l.id, l.stadium_item]);
       const refs = [
@@ -267,10 +269,10 @@ export const profileFlairService = {
     };
     const categories = await categoryNames([...new Set(records.flatMap((r) => (r.kind === 'grant' && r.b?.startsWith('zone_match:') ? [r.b.slice(11)] : [])))]);
 
-    const onSale = itemsOn && loadouts.some((l) => l.is_ai && l.eligible) ? await activeStoreFrames() : [];
+    const onSale = itemsOn && loadouts.some((l) => l.undressed_bot && l.eligible) ? await activeStoreFrames() : [];
     for (const l of loadouts) {
       if (!l.eligible) continue;
-      if (l.is_ai) {
+      if (l.undressed_bot) {
         const item = botFrame(l.id, onSale);
         out.set(l.id, { frame: item ? { item, kind: 'store', stamp: null } : null, title: null, pins: [] });
         continue;
@@ -375,7 +377,7 @@ export async function portraitBalls(ids: string[]): Promise<Map<string, string>>
     const rows = await sql<Array<{ id: string; ball: string | null }>>`
       SELECT u.id, ${ownedBall()} AS ball
       FROM users u JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
-      WHERE u.id = ANY(${players}::uuid[]) AND NOT u.is_ai AND ${publicPlayer()}`;
+      WHERE u.id = ANY(${players}::uuid[]) AND ${publicPlayer()}`;
     return new Map(rows.flatMap(({ id, ball }) => ball ? [[id, ball] as const] : []));
   } catch (error) {
     logger.warn({ err: error }, 'Player balls not loaded');
@@ -408,13 +410,13 @@ export function botStageItems(userId: string): StageItems {
 }
 
 async function readStageItems(players: readonly string[]): Promise<Map<string, StageItems>> {
-  const rows = await sql<Array<{ id: string; is_ai: boolean; ball: string | null; celebration: string | null; tifo: string | null }>>`
-    SELECT u.id, u.is_ai, ${ownedBall()} AS ball, ${ownedCelebration()} AS celebration, ${ownedTifo()} AS tifo
+  const rows = await sql<Array<{ id: string; undressed_bot: boolean; ball: string | null; celebration: string | null; tifo: string | null }>>`
+    SELECT u.id, ${undressedBot()} AS undressed_bot, ${ownedBall()} AS ball, ${ownedCelebration()} AS celebration, ${ownedTifo()} AS tifo
     FROM users u LEFT JOIN user_game_loadouts g ON g.user_id = u.id AND g.game = ${ZONE_MATCH_GAME}
     WHERE u.id = ANY(${players as string[]}::uuid[]) AND (u.is_ai OR ${publicPlayer()})`;
   const out = new Map<string, StageItems>();
   for (const r of rows) {
-    const items: StageItems = r.is_ai
+    const items: StageItems = r.undressed_bot
       ? botStageItems(r.id)
       : { ...(r.ball ? { ball: r.ball } : {}), ...(r.celebration ? { celebration: r.celebration } : {}), ...(r.tifo ? { tifo: r.tifo } : {}) };
     if (Object.keys(items).length) out.set(r.id, items);
@@ -424,7 +426,7 @@ async function readStageItems(players: readonly string[]): Promise<Map<string, S
 
 const stagePlayers = (ids: readonly string[]) => [...new Set(ids.filter(isUuid))];
 
-/** Each player's stage items (bots: botStageItems; guests, partner players and the free-only: none). Never throws. */
+/** Each player's stage items (a bot nobody dressed: botStageItems; guests, partner players and the free-only: none). Never throws. */
 export async function stageItems(ids: readonly string[]): Promise<Map<string, StageItems>> {
   const players = stagePlayers(ids);
   if (!isSeason3ItemsEnabled() || !players.length) return new Map();

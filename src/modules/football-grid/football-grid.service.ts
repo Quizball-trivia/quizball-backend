@@ -1,3 +1,4 @@
+import type { GridRankPlayer } from './football-grid.rank.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   AppError,
@@ -650,7 +651,7 @@ export const footballGridService = {
     lobbyId?: string | null;
     origin: FootballGridOrigin;
     theme?: string;
-    players: Array<{ userId: string; seat: 1 | 2; isBot?: boolean }>;
+    players: Array<GridRankPlayer & { seat: 1 | 2 }>;
     openerUserId: string;
     seriesId?: string | null;
     rematchOfMatchId?: string | null;

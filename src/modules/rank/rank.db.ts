@@ -3,6 +3,8 @@ import { sql, type TransactionSql } from '../../db/index.js';
 export type Q = TransactionSql | typeof sql;
 
 let ready = false;
+let failed = false;
+
 let checking: Promise<boolean> | null = null;
 /**
  * Whether this database has the rank layer's tables. The room runtime's hooks (a table's bot seats at its start, a
@@ -12,13 +14,19 @@ let checking: Promise<boolean> | null = null;
  */
 export async function rankLayerReady(): Promise<boolean> {
   if (ready) return true;
-  checking ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_admissions') IS NOT NULL AND to_regclass('public.rated_outcomes') IS NOT NULL AND to_regclass('public.room_searches') IS NOT NULL AS ok`
-    .then(([row]) => { ready = row?.ok === true; return ready; })
-    .catch(() => false)
+  // (The Elo release's schema too, `20261220140000_elo_ratings`: this code writes `place` and reads head starts.)
+  checking ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_admissions') IS NOT NULL AND to_regclass('public.rated_outcomes') IS NOT NULL
+  AND to_regclass('public.room_searches') IS NOT NULL AND to_regclass('public.rank_head_starts') IS NOT NULL
+  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.rating_changes') AND attname = 'place' AND NOT attisdropped)
+  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.football_grid_series') AND attname = 'rank_seats' AND NOT attisdropped) AS ok`
+    .then(([row]) => { failed = false; ready = row?.ok === true; return ready; })
+    .catch(() => { failed = true; return false; })
     .finally(() => { checking = null; });
   return checking;
 }
 export const rankLayerKnown = (): boolean => ready;
+/** The last check could not ask the database: not ready, but the schema may well be there. */
+export const rankLayerCheckFailed = (): boolean => failed;
 /**
  * The same answer from inside a transaction, for the room runtime's hooks on a replica that has not finished its own
  * check yet (a table seated by another replica must still get its bot seat and its outcome here). `to_regclass` never
@@ -26,7 +34,10 @@ export const rankLayerKnown = (): boolean => ready;
  */
 export async function rankLayerReadyIn(tx: TransactionSql): Promise<boolean> {
   if (ready) return true;
-  const [row] = await db(tx)<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_admissions') IS NOT NULL AND to_regclass('public.rated_outcomes') IS NOT NULL AND to_regclass('public.room_searches') IS NOT NULL AS ok`;
+  const [row] = await db(tx)<Array<{ ok: boolean }>>`SELECT to_regclass('public.rated_admissions') IS NOT NULL AND to_regclass('public.rated_outcomes') IS NOT NULL
+  AND to_regclass('public.room_searches') IS NOT NULL AND to_regclass('public.rank_head_starts') IS NOT NULL
+  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.rating_changes') AND attname = 'place' AND NOT attisdropped)
+  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.football_grid_series') AND attname = 'rank_seats' AND NOT attisdropped) AS ok`;
   if (row?.ok === true) ready = true;
   return ready;
 }

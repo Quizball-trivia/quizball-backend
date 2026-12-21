@@ -1,3 +1,4 @@
+-- Undoes Elo itself. To undo only the renumbering (staging had Elo under 20261220140000 already), run nothing.
 -- Run after 20261221200050_elo_ratings_backfill_rollback.sql, with the code from before Elo deployed and no rated match running.
 SET LOCAL lock_timeout = '3s';
 DROP TABLE IF EXISTS public.rank_head_starts;

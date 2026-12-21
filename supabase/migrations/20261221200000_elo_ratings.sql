@@ -4,16 +4,31 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 
--- Small tables: validated in place.
-ALTER TABLE public.rated_admissions DROP CONSTRAINT IF EXISTS chk_rated_admissions_source;
-ALTER TABLE public.rated_admissions ADD CONSTRAINT chk_rated_admissions_source CHECK (source IN ('room', 'grid', 'zone', 'auction'));
+-- Staging ran this file before as 20261220140000. Each change is made only where it is missing, so the second run takes
+-- no table lock there while matches settle.
+DO $$
+BEGIN
+  -- Small table: validated in place.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.rated_admissions'::regclass AND conname = 'chk_rated_admissions_source'
+      AND pg_get_constraintdef(oid) LIKE '%''auction''%'
+  ) THEN
+    ALTER TABLE public.rated_admissions DROP CONSTRAINT IF EXISTS chk_rated_admissions_source;
+    ALTER TABLE public.rated_admissions ADD CONSTRAINT chk_rated_admissions_source CHECK (source IN ('room', 'grid', 'zone', 'auction'));
+  END IF;
 
--- Finishing place at a table of more than two seats (null at two: `result` says it).
-ALTER TABLE public.rating_changes ADD COLUMN IF NOT EXISTS place smallint;
+  -- Finishing place at a table of more than two seats (null at two: `result` says it).
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.rating_changes'::regclass AND attname = 'place' AND NOT attisdropped) THEN
+    ALTER TABLE public.rating_changes ADD COLUMN place smallint;
+  END IF;
 
--- What a ranked Tic Tac Toe series is worth to its players, fixed when it starts (football-grid.rank.ts): the rated
--- seats as they will be admitted. Null: not a rated series, or one started before this column.
-ALTER TABLE public.football_grid_series ADD COLUMN IF NOT EXISTS rank_seats jsonb;
+  -- What a ranked Tic Tac Toe series is worth to its players, fixed when it starts (football-grid.rank.ts): the rated
+  -- seats as they will be admitted. Null: not a rated series, or one started before this column.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.football_grid_series'::regclass AND attname = 'rank_seats' AND NOT attisdropped) THEN
+    ALTER TABLE public.football_grid_series ADD COLUMN rank_seats jsonb;
+  END IF;
+END $$;
 
 -- A hidden head start in a season's first matches, for players who ended the season before near the top of a game
 -- (scripts/rank-head-starts.ts fills it once, before the season opens). No row: the ordinary start, 1000.

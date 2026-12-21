@@ -1,3 +1,5 @@
+-- Undoes Elo itself. To undo only the renumbering (staging had Elo under 20261220140000 already), run nothing.
+-- Run in one transaction: psql -1 -v ON_ERROR_STOP=1 -f <file>
 -- Back to the old scale. Run with the code from before Elo deployed and no rated match running, before
 -- 20261221200000_elo_ratings_rollback.sql. Receipts (written once) converted by the backfill get their kept values
 -- back; a rating that played no game since the backfill too. Everything that moved on Elo is converted by the old formula,

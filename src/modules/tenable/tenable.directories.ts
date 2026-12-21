@@ -1,3 +1,4 @@
+import { careerSpellings } from '../footballers/footballers.career.js';
 import { config } from '../../core/config.js';
 import { withCareerNames } from './tenable.career.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
@@ -155,10 +156,7 @@ export const tenableDirectories = {
       const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, arabic, 'arabic', typoVeto)) : null;
       let directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
       if (kind === 'player' && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on') {
-        const names = await boundedLookup(db => db<Array<{ eid: string; canonical: string; alias: string; expiry: number }>>`
-          SELECT f.player_id::text AS eid, f.canonical, f.alias, extract(epoch FROM f.expires_at)::float8 * 1000 AS expiry
-          FROM football_answer_facts f JOIN football_grid_judge_versions v ON v.id=f.judge_version_id
-          WHERE v.status='active' AND f.expires_at>now()`).catch(() => []);
+        const names = await boundedLookup(careerSpellings).catch(() => []);
         directory = withCareerNames(directory, names);
       }
       const done = Date.now();

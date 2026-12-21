@@ -167,7 +167,7 @@ describe('Tic Tac Toe live check: one move', () => {
       try {
         config.NODE_ENV = 'staging';
         config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
-        db.replies.push({ match: 'FROM football_answer_facts', reply: () => [{ excluded: ['grid:club:lumen-fc'] }] });
+        db.replies.push({ match: 'SELECT excluded FROM football_answer_facts', reply: () => [{ excluded: ['grid:club:lumen-fc'] }] });
         await expect(runFootballGridLiveCheck(move())).resolves.toBe(false);
         expect(events).toHaveLength(0);
         expect(model.takeCheck).not.toHaveBeenCalled();
@@ -193,6 +193,34 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
+    it('keeps time for the model if career evidence stalls', async () => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+        db.replies.push({ match: 'FROM football_career_snapshot', reply: () => new Promise(() => {}) as never });
+        model.recall.mockResolvedValue(yes);
+        await expect(runFootballGridLiveCheck({ ...input('unranked'), evidence })).resolves.toBe(true);
+        expect(model.recall).toHaveBeenCalledOnce();
+      } finally { config.NODE_ENV = env; }
+    });
+
+    it.each([['teammate','teammate:other'], ['trophy_award','trophy:cup']] as const)(
+      'permits a unique resolved name with verified %s evidence', async (family, key) => {
+        const env = config.NODE_ENV;
+        try {
+          config.NODE_ENV = 'staging';
+          config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+          const m = input('unranked');
+          m.state.board.columns[1] = criterion(key, 'Test', family);
+          db.replies.push({ match: 'FROM football_career_snapshot', reply: () => [{
+            canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { [key]: '1234' },
+          }] });
+          expect(await runFootballGridLiveCheck({ ...m, typed: 'Lumen', resolvedExactly: true, evidence })).toBe(true);
+          expect(model.takeCheck).not.toHaveBeenCalled();
+        } finally { config.NODE_ENV = env; }
+      });
+
     it.each(['list', 'career'])('uses a current %s exclusion for a club without a lookup', async scope => {
       db.replies.push({ match: 'JOIN football_grid_coverage', reply: () => [{ scope }] });
       await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(false);
@@ -209,13 +237,18 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(model.search).toHaveBeenCalledOnce();
     });
 
-    it('rejects Messi on either axis before any clock pause, spending or check write', async () => {
-      for (const reverse of [false, true]) {
-        const m = move();
-        const b = m.state.board;
-        if (reverse) [b.rows[0], b.columns[1]] = [b.columns[1], b.rows[0]];
-        await expect(runFootballGridLiveCheck(m)).resolves.toBe(false);
-      }
+    it('uses a stored role exclusion on either axis before pausing or spending', async () => {
+      const env = config.NODE_ENV;
+      config.NODE_ENV = 'staging';
+      db.replies.push({ match: 'SELECT excluded FROM football_answer_facts', reply: () => [{ excluded: ['grid:wildcard:position-def'] }] });
+      try {
+        for (const reverse of [false, true]) {
+          const m = move();
+          const b = m.state.board;
+          if (reverse) [b.rows[0], b.columns[1]] = [b.columns[1], b.rows[0]];
+          await expect(runFootballGridLiveCheck(m)).resolves.toBe(false);
+        }
+      } finally { config.NODE_ENV = env; }
       expect(events).toHaveLength(0);
       expect(model.takeCheck).not.toHaveBeenCalled();
       expect(model.recall).not.toHaveBeenCalled();

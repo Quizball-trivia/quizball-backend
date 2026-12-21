@@ -479,6 +479,7 @@ async function liveChecked(
     commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
     cellIndex: leased.cell_index!, footballPlayerId: playerId, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
     typed: leased.submitted_text ?? '',
+    resolvedExactly: resolution.diagnostics.method === 'exact' || resolution.diagnostics.method === 'orthographic',
     sameFootballer: async (name) => {
       const read = await judgeAnswer(content, leased.cell_index!, name, null, async () => []);
       if (read.playerId) return read.playerId === playerId;

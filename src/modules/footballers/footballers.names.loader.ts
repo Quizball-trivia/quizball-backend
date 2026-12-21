@@ -1,3 +1,5 @@
+import { config } from '../../core/config.js';
+import { careerSpellings, withCareerVeto } from './footballers.career.js';
 import { logger } from '../../core/logger.js';
 import { activeGreekVersion, greekIndex, greekView } from './footballers.greek.js';
 import { awaitFootballerNames, footballerNamesOf, installFootballerNames, stopAwaitingFootballerNames } from './footballers.names.js';
@@ -74,11 +76,19 @@ async function refresh(): Promise<boolean> {
     }
     const universe = await within(footballersService.universe(releaseId), 'Footballer release');
     const greek = await greekNames(universe);
-    if (greek.ok && loaded?.release === releaseId && loaded.greek === greek.version) return true;
+    const pilot = config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on';
+    if (!pilot && greek.ok && loaded?.release === releaseId && loaded.greek === greek.version) return true;
     // A failed Greek refresh keeps the complete install of this release (and is retried).
     if (!greek.ok && loaded?.release === releaseId) return false;
     if (seq < installedBy) return true;
-    installFootballerNames(footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil }));
+    let names = footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil });
+    if (pilot) {
+      const { sql } = await import('../../db/index.js');
+      const rows = await within(careerSpellings(sql), 'Career spellings').catch(() => []);
+      if (seq < installedBy) return true;
+      if (rows.length) names = withCareerVeto(names, universe, rows);
+    }
+    installFootballerNames(names);
     installedBy = seq;
     loaded = greek.ok ? { release: releaseId, greek: greek.version } : null;
     logger.info({ releaseId, greek: greek.version, complete: greek.ok }, 'Footballer names loaded for the answer matchers');

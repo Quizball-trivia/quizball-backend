@@ -232,6 +232,7 @@ export async function runFootballGridLiveCheck(input: {
   judgeVersionId: string;
   playerName: string;
   evidence?: PlayerEvidence;
+  resolvedExactly?: boolean;
   typed: string;
   /** Whether a name the model read is, by our own name index, this very footballer. */
   sameFootballer: (name: string) => Promise<boolean>;
@@ -264,19 +265,34 @@ export async function runFootballGridLiveCheck(input: {
   // Preserve prior decisions. A local refusal consumes no model budget or clock pause.
   let career = false;
   const e = input.evidence;
-  if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
-      e?.usable && e.sourceId && e.dob) {
-    const decision = await within(careerDecision(sql, input.judgeVersionId, input.footballPlayerId,
-      e.sourceId, e.dob, input.typed, [row, column]).catch(() => null), null);
-    if (decision === false) return false;
-    if (decision && policy === 'unranked') {
-      career = true;
-      known = { outcome: 'accepted', verdict: 'yes', searched: false,
-        source_url: 'https://www.transfermarkt.com/spielbericht/index/spielbericht/' + decision.game };
-    }
+  const pilot = config.FOOTBALL_CAREER_PILOT;
+  if (!known && config.NODE_ENV === 'staging' && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
+      left() > Math.min(2_000, waitMs * 0.75) + 400) {
     const keys = [row, column].filter(c => c.family === 'club' || c.family === 'wildcard').map(c => c.key);
-    if (!career && keys.length && await within(gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys)
-      .catch(() => false), false)) return false;
+    const evidence = Promise.all([
+      careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, [row, column], input.resolvedExactly),
+      keys.length ? gridConflict(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId, e.dob, input.typed, keys, input.resolvedExactly) : false,
+    ]).catch(() => null);
+    let timer: NodeJS.Timeout | undefined;
+    const result = await Promise.race([evidence, new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), 400);
+    })]).finally(() => clearTimeout(timer));
+    if (result) {
+      const [decision, excluded] = result;
+      const conflict = Boolean(decision && excluded);
+      const refused = decision === false || excluded;
+      if (decision !== null || excluded) {
+        logger.info({ commandInboxId: input.commandInboxId, policy, pilot, conflict, refused }, 'Grid career evidence');
+      }
+      if (pilot === 'on' && !conflict) {
+        if (refused) return false;
+        if (decision && policy === 'unranked') {
+          career = true;
+          known = { outcome: 'accepted', verdict: 'yes', searched: false,
+            source_url: 'https://www.transfermarkt.com/spielbericht/index/spielbericht/' + decision.game };
+        }
+      }
+    }
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
   if (!known && input.evidence && (mode === 'shadow' || mode === 'enforce')) {

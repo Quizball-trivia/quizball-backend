@@ -18,11 +18,14 @@ it('includes the draw when the game has one', async () => {
   expect(await rankPreview('me', 'grid', 'm')).toEqual({ source: 'grid', matchId: 'm', game: 'football_grid', deltas: { win: 14, loss: -26, draw: -6 } });
 });
 
-it('confirms the ranked game without numbers during placement or when unrated', async () => {
+it('shows the stakes in placement games too', async () => {
   stakesFor.mockResolvedValue({ ...rated, placement: { played: 1, needed: 3 } });
-  expect(await rankPreview('me', 'room', 'm')).toEqual({ source: 'room', matchId: 'm', game: 'pistas' });
+  expect(await rankPreview('me', 'room', 'm')).toEqual({ source: 'room', matchId: 'm', game: 'pistas', deltas: { win: 14, loss: -26 } });
+});
+
+it('says nothing about a match that does not count for this seat', async () => {
   stakesFor.mockResolvedValue({ ...rated, state: 'unrated', stakes: undefined });
-  expect(await rankPreview('me', 'room', 'm')).toEqual({ source: 'room', matchId: 'm', game: 'pistas' });
+  expect(await rankPreview('me', 'room', 'm')).toBeNull();
 });
 
 it('says nothing to spectators or about unrated matches', async () => {

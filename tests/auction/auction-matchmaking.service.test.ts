@@ -1150,13 +1150,27 @@ describe('auctionMatchmakingService', () => {
       expect(contentServiceMock.assertPublishedAuctionContentAvailable).toHaveBeenCalledTimes(1);
     });
 
-    it('a room counts as legacy only when someone is online on the app alone', async () => {
+    it('a room is legacy as soon as one device in it is the app', async () => {
       const { io, roomSockets } = createIo();
-      roomSockets.set('user:both', [app('both'), socket('both')]);
       roomSockets.set('user:web', [socket('web')]);
-      expect(await anyLegacyAuctionClient(io, ['both', 'web', 'offline'])).toBe(false);
-      roomSockets.set('user:app', [app('app')]);
-      expect(await anyLegacyAuctionClient(io, ['web', 'app'])).toBe(true);
+      expect(await anyLegacyAuctionClient(io, ['web', 'offline'])).toBe(false);
+      roomSockets.set('user:both', [socket('both'), app('both')]);
+      expect(await anyLegacyAuctionClient(io, ['web', 'both'])).toBe(true);
+      expect(await anyLegacyAuctionClient({ in: () => ({ fetchSockets: async () => { throw new Error('timeout'); } }) } as never, ['web'])).toBe(true);
+    });
+
+    it('searching on the app and the web at once keeps the auction both can draw', async () => {
+      const { io } = createIo();
+      for (const s of [app('a1'), socket('a1')]) {
+        const done = auctionMatchmakingService.handleSearchStart(io, s, { locale: 'en' });
+        await vi.advanceTimersByTimeAsync(400);
+        await done;
+      }
+      vi.setSystemTime(new Date('2026-06-20T10:01:00.000Z'));
+      void auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId: redisMock.client!.hashes.get('auction:mm:user')!.a1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seated(startMatchMock.startAuctionMatchForHumans as unknown as Mock)).toEqual([['a1']]);
+      expect(start2Mock).not.toHaveBeenCalled();
     });
   });
 });

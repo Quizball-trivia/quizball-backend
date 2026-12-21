@@ -336,7 +336,8 @@ export const auctionMatchmakingService = {
               // the search could wait forever. Re-arm it relative to now.
               const rearmed: QueuedAuctionSearch = {
                 ...existing,
-                legacyClient,
+                // Searching on two devices: the auction both of them can draw.
+                legacyClient: existing.legacyClient || legacyClient,
                 fallbackAt: Date.now() + randomFallbackDelayMs(),
               };
               await writeSearch(redis, rearmed);
@@ -613,7 +614,7 @@ export const auctionMatchmakingService = {
       await scheduleRealtimeTimer(
         'auction_matchmaking_fill',
         fillTimerKey(payload.searchId),
-        new Date(Date.now() + 2_000),
+        new Date(Math.max(Date.now() + 2_000, stillQueued.fallbackAt)),
         { kind: 'auction_matchmaking_fill', searchId: payload.searchId }
       );
       return;

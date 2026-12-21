@@ -166,8 +166,8 @@ export async function createLobby(
       const inviteCode = generateInviteCode(6);
       const displayName = generateLobbyName();
       // A requested mode opens the room in it; otherwise Auction (owner 2026-12-16, guest-playable) while it is on,
-      // else the repo default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
-      const initialGameMode = payload.gameMode ?? (config.AUCTION_ENABLED ? 'auction' : hostIsGuest ? guestCompatibleInitialMode() : undefined);
+      // else (and for the store app, whose room screen opens on the quiz) the repo default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
+      const initialGameMode = payload.gameMode ?? (config.AUCTION_ENABLED && !socket.data.legacyClient ? 'auction' : hostIsGuest ? guestCompatibleInitialMode() : undefined);
       const lobby = await lobbiesRepo.createLobby({
         mode: 'friendly',
         hostUserId: userId,

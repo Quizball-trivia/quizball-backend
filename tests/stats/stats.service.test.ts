@@ -10,7 +10,7 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/stats/kick-off.repo.js', () => ({
-  kickOffStatsRepo: { closedSeasons: vi.fn(async () => []), totals: vi.fn(async () => []), recent: vi.fn(async () => []) },
+  kickOffStatsRepo: { closedSeasons: vi.fn(async () => []), totals: vi.fn(async () => []), otherGames: vi.fn(async () => []), recent: vi.fn(async () => []) },
 }));
 
 vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
@@ -110,6 +110,13 @@ describe('statsService.getUserStatsSummary', () => {
     expect(summary.rankedSeasons).toMatchObject({ currentSeasonNumber: 4, previousSeasonNumber: 3 });
     expect(kickOffStatsRepo.totals).toHaveBeenCalledWith('user-1', 4);
     expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', '2027-02-28T00:00:00.000Z', '2026-12-12T00:00:00.000Z');
+  });
+
+  it('counts Tic Tac Toe and the room games in lifetime totals only', async () => {
+    (kickOffStatsRepo.otherGames as Mock).mockResolvedValueOnce([{ result: 'win', played: 3 }, { result: 'loss', played: 1 }]);
+    const summary = await statsService.getUserStatsSummary('user-1');
+    expect(summary.overall).toEqual({ gamesPlayed: 4, wins: 3, losses: 1, draws: 0, winRate: 75 });
+    expect(summary.ranked.gamesPlayed + summary.friendly.gamesPlayed + summary.rankedSeasons.current.gamesPlayed).toBe(0);
   });
 
   it('counts Auction in lifetime totals without replacing friendly results', async () => {

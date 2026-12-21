@@ -28,15 +28,15 @@ describe.skipIf(!url)('Kick Off matches of a player on real Postgres', { timeout
     return id;
   };
   /** A finished room, `a` beating `b` 1–0. */
-  const room = async (a: string, b: string, over: { status?: string; reason?: string } = {}) => {
+  const room = async (a: string, b: string, over: { status?: string; reason?: string; game?: string; places?: [number, number] } = {}) => {
     const id = randomUUID();
     minute += 1;
-    const standings = [a, b].map((userId, i) => ({ seat: i, userId, points: 1 - i, roundWins: 0, place: i + 1, withdrawn: false }));
+    const standings = [a, b].map((userId, i) => ({ seat: i, userId, points: 1 - i, roundWins: 0, place: over.places?.[i] ?? i + 1, withdrawn: false }));
     await db.sql`INSERT INTO room_matches (id, game, engine_version, status, state, result, started_at, ended_at)
-      VALUES (${id}, 'zone_match', 1, ${over.status ?? 'completed'}, ${db.sql.json({ end: { reason: over.reason ?? 'score', loser: 1 }, match: { shootout: null } })},
+      VALUES (${id}, ${over.game ?? 'zone_match'}, 1, ${over.status ?? 'completed'}, ${db.sql.json({ end: { reason: over.reason ?? 'score', loser: 1 }, match: { shootout: null } })},
         ${db.sql.json({ reason: 'score', standings })}, now(), now() + ${minute} * interval '1 minute')`;
     for (const [i, userId] of [a, b].entries()) {
-      await db.sql`INSERT INTO room_seats (match_id, user_id, slot, seat, admitted, active, place, points) VALUES (${id}, ${userId}, ${i}, ${i}, true, false, ${i + 1}, ${1 - i})`;
+      await db.sql`INSERT INTO room_seats (match_id, user_id, slot, seat, admitted, active, place, points) VALUES (${id}, ${userId}, ${i}, ${i}, true, false, ${over.places?.[i] ?? i + 1}, ${1 - i})`;
     }
     return id;
   };
@@ -92,6 +92,19 @@ describe.skipIf(!url)('Kick Off matches of a player on real Postgres', { timeout
     await db.sql`INSERT INTO rank_claims (guest_user_id, member_user_id, link_type) VALUES (${guest}, ${me}, 'signup')`;
     expect(await kickOffStatsRepo.totals(me, 4)).toEqual([]);
     expect(await kickOffStatsRepo.recent(me, 10)).toEqual([]);
+  });
+
+  it('counts the other room games by their final places, and never Kick Off or an unfinished room', async () => {
+    const [me, rival] = [await user(), await user()];
+    await room(me, rival, { game: 'tenable' });
+    await room(rival, me, { game: 'darts501' });
+    await room(me, rival, { game: 'tenable', places: [1, 1] });
+    await room(me, rival, { game: 'codenames', places: [1, 1] });
+    await room(me, rival);
+    await room(me, rival, { game: 'tenable', status: 'cancelled' });
+    const totals = await kickOffStatsRepo.otherGames(me);
+    expect(totals).toHaveLength(3);
+    expect(totals).toEqual(expect.arrayContaining([{ result: 'win', played: 2 }, { result: 'loss', played: 1 }, { result: 'draw', played: 1 }]));
   });
 
   it('leaves out a ranked room settled without a receipt, and shows one still being settled', async () => {

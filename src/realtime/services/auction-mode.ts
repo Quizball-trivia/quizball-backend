@@ -56,10 +56,17 @@ export async function startAuctionMatchInCurrentMode(
   return { matchId: saved.matchId, formation: saved.formation, seats: saved.seats, mode: 'legacy' };
 }
 
-/** Someone here is online only on clients that cannot draw Auction 2.0. A failed lookup reads as nobody. */
+/**
+ * Someone here is connected from a client that cannot draw Auction 2.0. Which of their devices will play is unknown, and
+ * every client draws the legacy auction, so one is enough; so is a lookup that fails.
+ */
 export async function anyLegacyAuctionClient(io: QuizballServer, userIds: readonly string[]): Promise<boolean> {
-  const tabs = await Promise.all(userIds.map((userId) => io.in(`user:${userId}`).fetchSockets().catch(() => [])));
-  return tabs.some((sockets) => sockets.length > 0 && sockets.every((socket) => (socket.data as { legacyClient?: boolean }).legacyClient === true));
+  try {
+    const sockets = await Promise.all(userIds.map((userId) => io.in(`user:${userId}`).fetchSockets()));
+    return sockets.flat().some((socket) => (socket.data as { legacyClient?: boolean }).legacyClient === true);
+  } catch {
+    return true;
+  }
 }
 
 /** True once a match with this id has been saved, in either mode (the queue's "did the start commit?" check). */

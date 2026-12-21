@@ -13,7 +13,6 @@ import { bucketIp } from '../../core/ip-bucket.js';
 import { guestCountry } from './guest-country.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import type { CompleteDailyChallengeBody, DailyChallengeParam } from '../daily-challenges/daily-challenges.schemas.js';
-import { isLegacyApp } from '../../http/legacy-app.js';
 import { assertVerifiable, attemptRequired, verifiedDailies } from '../daily-challenges/daily-challenges.controller.js';
 import { dailyChallengeAttempts, type AttemptAction } from '../daily-challenges/verified/attempt.service.js';
 
@@ -95,7 +94,7 @@ export const guestController = {
   async createDailySession(req: Request, res: Response): Promise<void> {
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const { locale } = (req.validated.query ?? {}) as { locale?: string };
-    if (verifiedDailies() && !isLegacyApp(req)) {
+    if (verifiedDailies()) {
       // Guests play only Stat Sniper for real (its own guest paper); the other guest sets share the members' pools
       // (Card Detective the members' very cards), so they are not served while the dailies are verified.
       if (challengeType !== 'statSniper') throw new NotFoundError('Daily challenge not available');
@@ -128,7 +127,7 @@ export const guestController = {
 
   /** Records the guest's best score for the day. No coins, XP, streak or leaderboard row. */
   async completeDaily(req: Request, res: Response): Promise<void> {
-    if (verifiedDailies() && !isLegacyApp(req)) attemptRequired();
+    if (verifiedDailies()) attemptRequired();
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const body = req.validated.body as CompleteDailyChallengeBody;
     res.json(await dailyChallengesService.completeChallengeForGuest(req.guest!.id, challengeType as DailyChallengeType, body.score));

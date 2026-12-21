@@ -110,11 +110,11 @@ describe('Football Darts 501: ranked table', () => {
     const game = RANKED_GAMES.darts501;
     const side = (result: 'win' | 'loss' | 'draw', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 300_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 12, 14, true), at(2)).coins).toBe(300);
-    expect(coinsFor(game, side('win', 8, 10, true), at(1)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 12, 14, true), at(2)).rule).toBe('paid');
+    expect(coinsFor(game, side('win', 8, 10, true), at(1)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 2, 3, true), at(0))).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, side('loss', 9, 20, true), at(2))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('loss', 12, 20, true), at(2)).coins).toBe(100);
+    expect(coinsFor(game, side('loss', 12, 20, true), at(2)).rule).toBe('paid');
     // Three legs of darts thrown away on purpose by both: no leg counted, no draw money.
     expect(coinsFor(game, side('draw', 30, 30, false), at(0))).toEqual({ coins: 0, rule: 'participation' });
   });

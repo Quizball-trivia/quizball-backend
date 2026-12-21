@@ -4,7 +4,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it('preserves sessions on a reset, recovers, and verifies cached keys without publishing OAuth names', async () => {
   const { privateKey, publicKey } = await generateKeyPair('ES256');
@@ -31,6 +31,24 @@ it('preserves sessions on a reset, recovers, and verifies cached keys without pu
     const identity = await provider.verifyToken(valid);
     expect(identity.name).toBeUndefined();
     expect(identity.subject).toBe('qa');
+    const phone = '+995577123456';
+    const confirmed = '2026-01-01T12:00:00.000Z';
+    const signedPhone = await new SignJWT({ sub: 'qa', phone, phone_confirmed_at: '2020-01-01T00:00:00Z' })
+      .setIssuer(issuer).setAudience('authenticated').setExpirationTime('5m')
+      .setProtectedHeader({ alg: 'ES256', kid: key.kid }).sign(privateKey);
+    const lookup = vi.fn();
+    vi.stubGlobal('fetch', lookup);
+    const candidate = await provider.verifyToken(signedPhone);
+    expect(candidate.phoneVerifiedAt).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(JSON.stringify(candidate)).not.toContain(signedPhone);
+    for (const [id, number, at, expected] of [
+      ['other', phone, confirmed, null], ['qa', '+995577000000', confirmed, null],
+      ['qa', phone, null, null], ['qa', phone, confirmed, confirmed],
+    ]) {
+      lookup.mockResolvedValueOnce(Response.json({ id, phone: number, phone_confirmed_at: at }));
+      await expect(candidate.resolvePhoneConfirmation!()).resolves.toBe(expected);
+    }
     const refreshed = await sign();
     server.close();
     await expect(provider.verifyToken(refreshed)).resolves.toMatchObject({ subject: 'qa' });

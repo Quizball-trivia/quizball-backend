@@ -5,6 +5,7 @@ import { toPublicAuction2MatchState } from '../../modules/auction/v2/auction2.pu
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { matchesService } from '../../modules/matches/matches.service.js';
+import { isRewardsEnabled, recordFinishOrQueue } from '../../modules/rewards/rewards.service.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { auctionCoinsForPlacement } from './auction-persistence.service.js';
 
@@ -89,8 +90,29 @@ export async function persistFinishedAuction2Match(state: Auction2MatchState): P
         if (apByUserId) apByUserId[row.userId] = 0;
         continue;
       }
-      const coins = auctionCoinsForPlacement(row.ranking.rank);
-      await matchesRepo.addCoins(row.userId, coins);
+      // Season 3 rewards on: a member's finished queue match is paid by the rewards (the flat ranked amount inside the
+      // day's ranked allowance) and a friend room pays nothing. Off: the placement amounts.
+      let coins = 0;
+      if (isRewardsEnabled()) {
+        if (origin === 'queue') {
+          const counted = await recordFinishOrQueue({
+            userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+            // The match's own end, so a persistence that runs past UTC midnight uses the day it was played on.
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.ranking.rank === 1,
+          }).catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'); return null; });
+          coins = counted?.coins ?? 0;
+        } else {
+          // A friend room pays nothing; recorded as such for a replayed result (see auction-persistence).
+          await recordFinishOrQueue({
+            userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: false,
+            played: false, reason: 'friend_room',
+          }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction friend-room finish could not be recorded'));
+        }
+      } else {
+        coins = auctionCoinsForPlacement(row.ranking.rank);
+        await matchesRepo.addCoins(row.userId, coins);
+      }
       coinsByUserId[row.userId] = coins;
       if (!apByUserId) continue;
       const points = AUCTION2_POINTS_BY_RANK[row.ranking.rank] ?? 0;

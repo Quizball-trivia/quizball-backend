@@ -225,6 +225,19 @@ async function applyNicknameChange(
   return updated;
 }
 
+async function confirmedPhoneTime(identity: AuthIdentity): Promise<string | null> {
+  // A missing confirmation is not proof. A failed optional lookup must not block gameplay.
+  try {
+    const at = identity.resolvePhoneConfirmation
+      ? await identity.resolvePhoneConfirmation()
+      : identity.phoneVerifiedAt;
+    return at && Number.isFinite(Date.parse(at)) ? at : null;
+  } catch {
+    logger.warn('Phone confirmation lookup failed, skipping phone update');
+    return null;
+  }
+}
+
 async function buildIdentityBackfill(
   user: User,
   identity: AuthIdentity,
@@ -236,18 +249,16 @@ async function buildIdentityBackfill(
   if (!user.country && detectedCountryCode) {
     backfill.country = detectedCountryCode;
   }
-  if (phoneNumber) {
+  if (phoneNumber && (user.phone_number !== phoneNumber || !user.phone_verified_at)) {
     if (user.phone_number !== phoneNumber) {
-      // Skip the phone backfill if the number is already held by another active
-      // user — writing it would violate uq_users_phone_number_active and break
-      // an otherwise-valid login. Explicit linking handles conflicts separately.
       const existing = await usersRepo.getActiveByPhoneNumber(phoneNumber);
-      if (!existing || existing.id === user.id) {
-        backfill.phoneNumber = phoneNumber;
-        backfill.phoneVerifiedAt = identity.phoneVerifiedAt ?? new Date().toISOString();
-      }
-    } else if (!user.phone_verified_at) {
-      backfill.phoneVerifiedAt = identity.phoneVerifiedAt ?? new Date().toISOString();
+      if (existing && existing.id !== user.id) return backfill;
+    }
+    const verifiedAt = await confirmedPhoneTime(identity);
+    if (verifiedAt) {
+      backfill.expectedPhoneNumber = user.phone_number ?? null;
+      backfill.phoneNumber = phoneNumber;
+      backfill.phoneVerifiedAt = verifiedAt;
     }
   }
   return backfill;
@@ -562,7 +573,7 @@ export const usersService = {
           } catch (err) {
             logger.warn({ err, userId: cached.id }, 'Cache update failed (non-fatal)');
           }
-          logger.info({ userId: cached.id, ...backfill }, 'Backfilled user fields');
+          logger.info({ userId: cached.id, fields: Object.keys(backfill) }, 'Backfilled user fields');
           return updated;
         }
       }
@@ -590,7 +601,7 @@ export const usersService = {
           } catch (err) {
             logger.warn({ err, userId: existingUser.id }, 'Cache update failed (non-fatal)');
           }
-          logger.info({ userId: existingUser.id, ...backfill }, 'Backfilled user fields');
+          logger.info({ userId: existingUser.id, fields: Object.keys(backfill) }, 'Backfilled user fields');
           return updated;
         }
       }
@@ -610,6 +621,7 @@ export const usersService = {
     );
 
     const phoneNumber = normalizeOptionalText(identity.phoneNumber);
+    const phoneVerifiedAt = phoneNumber ? await confirmedPhoneTime(identity) : null;
     const normalizedIdentityNickname = normalizeOptionalText(identity.name);
     const proposedNickname =
       normalizedIdentityNickname && isNicknameAllowed(normalizedIdentityNickname)
@@ -631,11 +643,9 @@ export const usersService = {
     const creation = await usersRepo.createWithIdentity(
       {
         email: identity.email,
-        phoneNumber,
+        phoneNumber: phoneVerifiedAt ? phoneNumber : null,
         signupPlatform: opts?.accountCreation?.clientPlatform,
-        phoneVerifiedAt: phoneNumber
-          ? identity.phoneVerifiedAt ?? new Date().toISOString()
-          : null,
+        phoneVerifiedAt,
         nickname: proposedNickname,
         country: detectedCountryCode ?? undefined,
       },

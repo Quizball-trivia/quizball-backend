@@ -604,6 +604,56 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     expect(updateMock).toHaveBeenCalledWith(MOCK_USER.id, expect.objectContaining({ country: 'GE' }));
   });
 
+  const phone = '+995577123456';
+  const verified = '2026-01-01T12:00:00.000Z';
+  const phoneIdentity = { provider: 'supabase', subject: 'provider-sub', claims: {}, phoneNumber: phone };
+
+  it('keeps an already verified phone without a network check or timestamp rewrite', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const resolvePhoneConfirmation = vi.fn();
+    getCachedUserMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: phone, phone_verified_at: verified });
+    const result = await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation });
+    expect(result.phone_verified_at).toBe(verified);
+    expect(resolvePhoneConfirmation).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 'malformed', 'offline'])('keeps a previous number when proof is %s', async proof => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const prior = { ...MOCK_USER, phone_number: '+995577000000', phone_verified_at: verified };
+    getCachedUserMock.mockResolvedValueOnce(prior);
+    getActiveByPhoneNumberMock.mockResolvedValueOnce(null);
+    const resolvePhoneConfirmation = vi.fn(async () => {
+      if (proof === 'offline') throw new Error('offline');
+      return proof;
+    });
+    expect(await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation })).toBe(prior);
+    expect(resolvePhoneConfirmation).toHaveBeenCalledOnce();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([null, phone, '+995577000000'])('uses exact confirmed time on a phone update from %s', async previous => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: previous, phone_verified_at: null });
+    getActiveByPhoneNumberMock.mockResolvedValue(null);
+    updateMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: phone, phone_verified_at: verified });
+    await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation: async () => verified });
+    expect(updateMock).toHaveBeenCalledWith(MOCK_USER.id, {
+      expectedPhoneNumber: previous, phoneNumber: phone, phoneVerifiedAt: verified,
+    });
+  });
+
+  it.each([null, verified])('only links confirmed phones at signup with proof %s', async proof => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce(null);
+    createWithIdentityMock.mockResolvedValueOnce({ user: MOCK_USER, created: true });
+    await usersService.getOrCreateFromIdentity({ ...phoneIdentity, phoneVerifiedAt: proof });
+    expect(createWithIdentityMock.mock.calls[0][0]).toMatchObject({
+      phoneNumber: proof ? phone : null, phoneVerifiedAt: proof,
+    });
+  });
+
   it('normalizes blank identity phone numbers before creating a new user', async () => {
     getCachedUserMock.mockReturnValue(null);
     getByProviderSubjectMock.mockResolvedValue(null);

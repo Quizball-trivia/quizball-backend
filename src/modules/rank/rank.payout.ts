@@ -12,10 +12,13 @@ import { db } from './rank.db.js';
  * a per-account daily allowance (full pay for the first N ranked matches of the day across all games, then less) can be
  * is enforced here atomically (`allowanceFor`).
  */
-/** One allowance across all ranked games (owner-approved 2026-11-29): results pay while the UTC day's ranked coins are under this. */
-export const DAILY_RANKED_COINS = 1_500;
-/** Added to the first QUALIFYING (paying) ranked result of each UTC day; it counts towards the day's total. */
-export const FIRST_RESULT_BONUS = 100;
+/**
+ * One allowance across the main ranked modes (owner 2026-12-21): results pay while the UTC day's ranked coins are under
+ * this, which at 100 a game is the day's first three paying games.
+ */
+export const DAILY_RANKED_COINS = 300;
+/** Added to the first QUALIFYING (paying) ranked result of each UTC day; none since the flat 100 a game. */
+export const FIRST_RESULT_BONUS = 0;
 
 export interface DayAllowanceInput {
   /** What this result is worth by itself (0: it does not qualify). */

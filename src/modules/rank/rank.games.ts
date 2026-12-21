@@ -18,47 +18,57 @@ export interface RankedGame {
   noDraws?: true;
 }
 
+/**
+ * Economy v3 (owner 2026-12-21): the three main ranked modes (Kickoff, Tic Tac Toe and Auction, which pays through
+ * `RANKED_GAME_COINS` from its own persistence) pay the same for a win, a draw and a loss, so a ranked game is worth
+ * playing whatever the result; the day's allowance (rank.payout.ts) holds it to the first three. Every other ranked
+ * game moves the rank only: its coins are the token first finish of its daily.
+ */
+export const RANKED_GAME_COINS = 100;
+const MAIN_MODE = { win: RANKED_GAME_COINS, draw: RANKED_GAME_COINS, loss: RANKED_GAME_COINS } as const;
+const NO_COINS = { win: 0, draw: 0, loss: 0 } as const;
+
 export const RANKED_GAMES: Readonly<Record<string, RankedGame>> = {
-  tenable: { key: 'tenable', coins: { win: 300, draw: 200, loss: 100 } },
+  tenable: { key: 'tenable', coins: NO_COINS },
   // First to 3: the shortest decided match is three rounds (about half a minute, so play time is no measure); a seat
   // that stayed with two rounds won counts as having played one (the engine's `matchUnits`).
-  shared_player: { key: 'shared_player', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 3 },
+  shared_player: { key: 'shared_player', coins: NO_COINS, minUnits: 3 },
   // Eleven rounds decide a draft; a ranked draft only ends sooner by a walk-out, whose winner is paid once more than
   // half of it was drafted (6 rounds: orchestrator's call 2026-11-30, so a quitter cannot deny the winner's coins).
-  draft: { key: 'draft', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 6 },
+  draft: { key: 'draft', coins: NO_COINS, minUnits: 6 },
   // Ten rounds, all played; a ranked match ends sooner only by a walk-out, whose opponent is paid once half the
   // rounds were revealed (orchestrator's call 2026-11-30, same principle as Draft's 6 of 11).
-  aproximado: { key: 'aproximado', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  aproximado: { key: 'aproximado', coins: NO_COINS, minUnits: 5 },
   // Name Chain: first to three rounds, so three is the shortest decided match; a seat that stayed with two rounds won
   // counts as having played one (see the engine's `unitsPlayed`; orchestrator's call 2026-11-30).
-  name_chain: { key: 'name_chain', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 3 },
+  name_chain: { key: 'name_chain', coins: NO_COINS, minUnits: 3 },
   // Football Connections: five boards; a walk-out or idle-out win pays once three of them were played (orchestrator's call 2026-11-30).
-  conexiones: { key: 'conexiones', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 3 },
+  conexiones: { key: 'conexiones', coins: NO_COINS, minUnits: 3 },
   // Football Horserace: five spaces to the line, two picks a round: three rounds is the shortest race that can be
   // decided; a walk-out win pays from there.
-  football_race: { key: 'football_race', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 3 },
+  football_race: { key: 'football_race', coins: NO_COINS, minUnits: 3 },
   // Clues: ten footballers; a walk-out or idle-out win pays once half of them were settled.
-  pistas: { key: 'pistas', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  pistas: { key: 'pistas', coins: NO_COINS, minUnits: 5 },
   // Último: first to three categories (the first-to-three rule is in the game's unit count).
-  ultimo: { key: 'ultimo', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 3 },
+  ultimo: { key: 'ultimo', coins: NO_COINS, minUnits: 3 },
   // Football Odd One Out: ten cards; a walk-out win pays once half of them were revealed.
-  dato_falso: { key: 'dato_falso', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  dato_falso: { key: 'dato_falso', coins: NO_COINS, minUnits: 5 },
   // Football Minesweeper: ten categories; a walk-out or idle-out win pays once half of them were played.
-  buscaminas: { key: 'buscaminas', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  buscaminas: { key: 'buscaminas', coins: NO_COINS, minUnits: 5 },
   // What Minute?: ten goals; a ranked match ends sooner only by a walk-out or idling out, whose opponent is paid once
   // half the goals were settled (same principle as Closest Wins).
-  minuto: { key: 'minuto', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  minuto: { key: 'minuto', coins: NO_COINS, minUnits: 5 },
   // Countdown: three lists; a walk-out win pays once two of them were played.
-  countdown: { key: 'countdown', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 2 },
+  countdown: { key: 'countdown', coins: NO_COINS, minUnits: 2 },
   // Career Path: ten careers; a walk-out win pays once half of them were settled.
-  career_path: { key: 'career_path', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 5 },
+  career_path: { key: 'career_path', coins: NO_COINS, minUnits: 5 },
   // First to two legs; a ranked match ends sooner only when a seat quits, and a quitter cannot deny the leg-up winner's
   // coins: one finished leg in which somebody scored (orchestrator's call 2026-11-30, same principle as Draft's 6 of 11).
-  darts501: { key: 'darts501', coins: { win: 300, draw: 200, loss: 100 }, minUnits: 1 },
+  darts501: { key: 'darts501', coins: NO_COINS, minUnits: 1 },
   // Quiz Match (the zone match): its own queue and match flow, plugged into the rank layer by an adapter.
-  zone_match: { key: 'zone_match', coins: { win: 300, draw: 200, loss: 100 }, noDraws: true },
+  zone_match: { key: 'zone_match', coins: MAIN_MODE, noDraws: true },
   // Tic Tac Toe (the Grid stack): one rated contest per queue series; replaces Grid's own coins while its switch is on.
-  football_grid: { key: 'football_grid', coins: { win: 300, draw: 200, loss: 100 } },
+  football_grid: { key: 'football_grid', coins: MAIN_MODE },
   // Auction: the queue's table of four, rated by finishing place; pays its own coins by place.
   auction: { key: 'auction' },
 };

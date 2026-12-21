@@ -4,11 +4,17 @@ import { GUEST_COINS_CAP } from '../rank/rank.games.js';
 import { rankRepo } from '../rank/rank.repo.js';
 import { storeRepo } from '../store/store.repo.js';
 import {
-  CALENDAR_COINS, DAILIES_PER_DAY, GAMES_PER_DAY, MIN_PLAY_MS, firstFinishCoins, localDay, nextMidnight, utcDay,
+  GAMES_PER_DAY, MIN_PLAY_MS, firstFinishCoins, localDay, nextMidnight, utcDay,
 } from './rewards.rules.js';
 import { ensureProfile, isRewardsEnabled, rewardsReady, type FinishInput } from './rewards.service.js';
 
 const db = (q?: TransactionSql | typeof sql) => (q ?? sql) as typeof sql;
+
+/**
+ * What a guest's first verified finish puts on the tray (the amount Matchday 1 paid before the calendar stopped
+ * paying): the sign-up offer keeps something to claim.
+ */
+export const GUEST_WELCOME_COINS = 100;
 
 /** `trayOnly`: a closed (archive) day, which a member earns nothing for: it counts for Matchday 1 and Debut only. */
 export type GuestFinishInput = Omit<FinishInput, 'userId'> & { guestId: string; trayOnly?: boolean };
@@ -47,7 +53,7 @@ export async function recordGuestFinishInTx(tx: TransactionSql, input: GuestFini
   }
   let coins = 0;
   // Matchday 1 (the tray holds one) and Debut, on the first verified finish.
-  if (!tray.first_finish_at) coins += CALENDAR_COINS[0];
+  if (!tray.first_finish_at) coins += GUEST_WELCOME_COINS;
   const [day] = await q<Array<{ games: number; dailies: number; paid: boolean }>>`
     SELECT COUNT(*)::int AS games, (COUNT(*) FILTER (WHERE kind = 'daily'))::int AS dailies,
            bool_or(game_key = ${input.game}) AS paid
@@ -56,13 +62,14 @@ export async function recordGuestFinishInTx(tx: TransactionSql, input: GuestFini
   if (input.trayOnly) outcome = 'tray_only';
   else if (day?.paid) outcome = 'replay';
   else if ((day?.games ?? 0) >= GAMES_PER_DAY) outcome = 'capped';
-  else if (input.kind === 'daily' && (day?.dailies ?? 0) >= DAILIES_PER_DAY) outcome = 'capped';
   else {
-    const pay = firstFinishCoins(input.kind, input.good);
+    const pay = firstFinishCoins(input.kind, input.game);
+    // A game paid elsewhere for members (a ranked result, the streak game) has no first-finish pay to hold.
+    if (pay.base + pay.bonus === 0) outcome = 'tray_only';
     coins += pay.base + pay.bonus;
   }
   // The first finish's coins are recorded on its row (the per-game-day key); Matchday 1's ride on the tray.
-  const firstCoins = outcome === 'counted' ? coins - (tray.first_finish_at ? 0 : CALENDAR_COINS[0]) : 0;
+  const firstCoins = outcome === 'counted' ? coins - (tray.first_finish_at ? 0 : GUEST_WELCOME_COINS) : 0;
   await record(outcome, firstCoins);
   await q`
     UPDATE reward_guest_trays SET coins = coins + ${coins}, debut = true, first_finish_at = COALESCE(first_finish_at, ${at}), updated_at = now()
@@ -121,7 +128,7 @@ export async function claimGuestTrayTx(tx: TransactionSql, guestId: string, memb
 
       // An account that already has a Matchday keeps its own: the tray's Matchday 1 coins aren't paid on top.
       const [any] = await q`SELECT 1 FROM reward_matchdays WHERE user_id = ${memberUserId} LIMIT 1`;
-      const owed = Math.max(0, tray.coins - (any ? CALENDAR_COINS[0] : 0));
+      const owed = Math.max(0, tray.coins - (any ? GUEST_WELCOME_COINS : 0));
       // The shared 3,000 cap: through the rank layer's claim row when it claimed this guest for this account (its own
       // savepoint: a failure there pays nothing rather than going around the cap).
       let paid = Math.min(owed, GUEST_COINS_CAP);

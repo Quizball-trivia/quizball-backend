@@ -118,46 +118,57 @@ describe('Elo', () => {
 });
 
 describe('coins of a ranked match', () => {
+  it('a main ranked mode pays 100 for a win, a draw and a loss alike; every other ranked game pays no coins', async () => {
+    const { coinsFor, rankedGame, RANKED_GAMES, RANKED_GAME_COINS } = await import('../../src/modules/rank/rank.games.js');
+    const played = { byForfeit: false, playedMs: 240_000, repeatFactor: 1 };
+    const side = (result: 'win' | 'draw' | 'loss') => ({ admittedAs: 'user', result, forfeit: false, points: 10, turns: { attempted: 8, total: 10 } });
+    expect(RANKED_GAME_COINS).toBe(100);
+    for (const key of ['zone_match', 'football_grid']) {
+      for (const result of ['win', 'draw', 'loss'] as const) expect(coinsFor(rankedGame(key), side(result), played)).toEqual({ coins: 100, rule: 'paid' });
+    }
+    const others = Object.keys(RANKED_GAMES).filter((key) => key !== 'zone_match' && key !== 'football_grid');
+    expect(others.length).toBeGreaterThan(10);
+    // Still 'paid' (the match was really played, which the rewards read): the amount is what is zero.
+    for (const key of others) expect(coinsFor(rankedGame(key), side('win'), played)).toEqual({ coins: 0, rule: 'paid' });
+  });
+
   it('participation rule: 60 s and half the turns; a loss needs a point or every turn tried; walk-outs, guests-as-such and bots earn nothing', async () => {
     const { coinsFor, rankedGame, MIN_PLAY_MS } = await import('../../src/modules/rank/rank.games.js');
-    const game = rankedGame('tenable');
+    const game = rankedGame('zone_match');
     const played = { byForfeit: false, playedMs: 240_000, repeatFactor: 1 };
     const side = (over: Record<string, unknown>) => ({ admittedAs: 'user', result: 'win' as const, forfeit: false, points: 10, turns: { attempted: 8, total: 10 }, ...over });
-    expect(coinsFor(game, side({}), played)).toEqual({ coins: 300, rule: 'paid' });
-    expect(coinsFor(game, side({ result: 'draw' }), played)).toEqual({ coins: 200, rule: 'paid' });
-    expect(coinsFor(game, side({ result: 'loss' }), played)).toEqual({ coins: 100, rule: 'paid' });
+    expect(coinsFor(game, side({}), played)).toEqual({ coins: 100, rule: 'paid' });
     // Too short, or under half the turns tried.
     expect(coinsFor(game, side({}), { ...played, playedMs: MIN_PLAY_MS - 1 })).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, side({ turns: { attempted: 4, total: 10 } }), played)).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side({ turns: { attempted: 5, total: 10 } }), played)).toEqual({ coins: 300, rule: 'paid' });
-    // A loss: a point, or every turn tried.
+    expect(coinsFor(game, side({ turns: { attempted: 5, total: 10 } }), played)).toEqual({ coins: 100, rule: 'paid' });
+    // A loss pays the same as a win, but only when it was really played: a point, or every turn tried.
     expect(coinsFor(game, side({ result: 'loss', points: 0, turns: { attempted: 6, total: 10 } }), played)).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, side({ result: 'loss', points: 0, turns: { attempted: 10, total: 10 } }), played)).toEqual({ coins: 100, rule: 'paid' });
     expect(coinsFor(game, side({ result: 'loss', points: 0, scored: true, turns: { attempted: 6, total: 10 } }), played)).toEqual({ coins: 100, rule: 'paid' });
     // A game that does not report turns is judged on time and points.
-    expect(coinsFor(game, side({ turns: null }), played)).toEqual({ coins: 300, rule: 'paid' });
+    expect(coinsFor(game, side({ turns: null }), played)).toEqual({ coins: 100, rule: 'paid' });
     expect(coinsFor(game, side({ forfeit: true, result: 'loss' }), { ...played, byForfeit: true })).toEqual({ coins: 0, rule: 'forfeit' });
     expect(coinsFor(game, side({ admittedAs: 'bot' }), played)).toEqual({ coins: 0, rule: null });
-    expect(coinsFor(game, side({}), { ...played, repeatFactor: REPEAT_FACTOR })).toEqual({ coins: 150, rule: 'paid' });
+    expect(coinsFor(game, side({}), { ...played, repeatFactor: REPEAT_FACTOR })).toEqual({ coins: 50, rule: 'paid' });
     expect(coinsFor(null, side({}), played)).toEqual({ coins: 0, rule: null });
     // Auction pays its own coins: the verdict counts the match, no ranked coins are added.
     expect(coinsFor(rankedGame('auction') ?? { key: 'auction' }, side({ turns: null, points: 0, result: 'loss' }), played)).toEqual({ coins: 0, rule: 'paid' });
     expect(coinsFor({ key: 'auction' }, side({ forfeit: true, result: 'loss' }), played)).toEqual({ coins: 0, rule: 'forfeit' });
   });
 
-  it('daily allowance: full pay while the day is under 1,500 (the crossing result too), then nothing; +100 on the day\'s first paying result', async () => {
+  it('daily allowance: the first three paying games of the day pay, then nothing; no first-result bonus', async () => {
     const { allowanceFor, DAILY_RANKED_COINS, FIRST_RESULT_BONUS } = await import('../../src/modules/rank/rank.payout.js');
-    expect(allowanceFor({ amount: 300, coinsToday: 0, matchesToday: 0 })).toEqual({ coins: 300 + FIRST_RESULT_BONUS, limited: false });
-    expect(allowanceFor({ amount: 100, coinsToday: 0, matchesToday: 0 })).toEqual({ coins: 200, limited: false }); // a paying loss takes the bonus too
-    // The day's first result did not qualify (a walk-out): the bonus waits for the first result that pays.
+    expect(DAILY_RANKED_COINS).toBe(300);
+    expect(FIRST_RESULT_BONUS).toBe(0);
+    expect(allowanceFor({ amount: 100, coinsToday: 0, matchesToday: 0 })).toEqual({ coins: 100, limited: false });
+    // A result that did not qualify (a walk-out) pays nothing and uses none of the day.
     expect(allowanceFor({ amount: 0, coinsToday: 0, matchesToday: 0 })).toEqual({ coins: 0, limited: false });
-    expect(allowanceFor({ amount: 300, coinsToday: 0, matchesToday: 1 })).toEqual({ coins: 400, limited: false });
-    expect(allowanceFor({ amount: 300, coinsToday: 400, matchesToday: 2 })).toEqual({ coins: 300, limited: false });
-    expect(allowanceFor({ amount: 300, coinsToday: DAILY_RANKED_COINS - 1, matchesToday: 5 })).toEqual({ coins: 300, limited: false });
-    expect(allowanceFor({ amount: 300, coinsToday: DAILY_RANKED_COINS, matchesToday: 5 })).toEqual({ coins: 0, limited: true });
-    // The most a day can pay: 400 + 300 × 4 = 1,600.
+    expect(allowanceFor({ amount: 100, coinsToday: 200, matchesToday: 4 })).toEqual({ coins: 100, limited: false });
+    expect(allowanceFor({ amount: 100, coinsToday: DAILY_RANKED_COINS, matchesToday: 5 })).toEqual({ coins: 0, limited: true });
+    // The most a day can pay: 100 × 3.
     let day = 0;
-    for (let i = 0; i < 20; i += 1) day += allowanceFor({ amount: 300, coinsToday: day, matchesToday: i }).coins;
-    expect(day).toBe(1_600);
+    for (let i = 0; i < 20; i += 1) day += allowanceFor({ amount: 100, coinsToday: day, matchesToday: i }).coins;
+    expect(day).toBe(300);
   });
 });

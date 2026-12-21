@@ -153,11 +153,11 @@ describe('wave C duel games: pay', () => {
   it('Clues from five rounds, Último from three categories; a loss needs a real act of the seat\'s own', () => {
     const side = (result: 'win' | 'loss', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 300_000, units, repeatFactor: 1 });
-    expect(coinsFor(RANKED_GAMES.pistas, side('win', 3, 3, true), at(10)).coins).toBe(300);
+    expect(coinsFor(RANKED_GAMES.pistas, side('win', 3, 3, true), at(10)).rule).toBe('paid');
     expect(coinsFor(RANKED_GAMES.pistas, side('win', 2, 2, true), at(4))).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(RANKED_GAMES.pistas, side('loss', 0, 10, false), at(10))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(RANKED_GAMES.ultimo, side('win', 9, 10, true), at(3)).coins).toBe(300);
+    expect(coinsFor(RANKED_GAMES.ultimo, side('win', 9, 10, true), at(3)).rule).toBe('paid');
     expect(coinsFor(RANKED_GAMES.ultimo, side('loss', 0, 3, false), at(3))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(RANKED_GAMES.ultimo, side('loss', 5, 8, true), at(4)).coins).toBe(100);
+    expect(coinsFor(RANKED_GAMES.ultimo, side('loss', 5, 8, true), at(4)).rule).toBe('paid');
   });
 });

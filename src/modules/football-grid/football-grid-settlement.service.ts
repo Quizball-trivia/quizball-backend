@@ -5,7 +5,9 @@ import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { getMatchXpReward } from '../progression/progression.logic.js';
 import { progressionRepo } from '../progression/progression.repo.js';
-import { recordFinishSafely } from '../rewards/rewards.service.js';
+import { RANKED_GAME_COINS } from '../rank/rank.games.js';
+import { earnRankedCoins } from '../rank/rank.payout.js';
+import { finishCoinsByUser, isRewardsEnabled, recordFinishSafely } from '../rewards/rewards.service.js';
 import { reservationService } from '../synthetic-bots/reservation.service.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
 import { gridRatedSeason, recordGridContestTx } from './football-grid.rank.js';
@@ -13,6 +15,12 @@ import { gridRatedSeason, recordGridContestTx } from './football-grid.rank.js';
 // Ranked parity: same win/loss coin payout as RANKED_WIN_COINS /
 // RANKED_LOSS_COINS in season-rp-formula.ts (a draw pays the non-win amount,
 // exactly as a ranked non-win does).
+/**
+ * On a held coin event's reason: the hold took room in the ranked daily allowance on this UTC day (`…;ranked_allowance:
+ * YYYY-MM-DD`). Read back when the hold is denied, to give the room back.
+ */
+export const RANKED_ALLOWANCE_MARK = ';ranked_allowance:';
+
 const COIN_REWARDS = { win: 700, draw: 250, loss: 250 } as const;
 // Tic Tac Toe Points — the grid's own leaderboard currency, mirroring auction
 // AP amounts (1st 50 / 2nd 30 / 3rd 10) mapped onto 1v1 results.
@@ -395,7 +403,10 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
             repeatedPairCount,
           )
         : await readRiskDecision(tx, matchId, human.user_id);
-      const proposedCoins = COIN_REWARDS[result];
+      // Season 3 rewards on, outside a rated season: this queue match is paid by the rewards (the flat ranked amount
+      // inside the day's ranked allowance, recorded below), never by Grid's own table as well.
+      const rewardsPay = ratedSeasonId === null && isRewardsEnabled();
+      const proposedCoins = rewardsPay ? RANKED_GAME_COINS : COIN_REWARDS[result];
       let sharedReason = 'eligible';
       if (opponentType === 'human' && repeatedPairCount >= HUMAN_PAIR_DAILY_LIMIT) sharedReason = 'repeated_pair_cap';
       else if (opponentType === 'bot' && budget.botMatches >= BOT_MATCH_DAILY_LIMIT) sharedReason = 'bot_match_cap';
@@ -408,6 +419,10 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
         // One payout owner: the rank layer pays this result (through its daily allowance), never both.
         if (risk?.decision === 'ineligible') withheld.add(human.user_id);
         coinReason = 'ranked_layer_pays';
+      } else if (rewardsPay && !sharedReason.startsWith('risk_hold:')) {
+        coinReason = 'ranked_layer_pays';
+        // A risk hold is the exception: the rewards record a held finish as not played and cannot pay it later, so
+        // the coins wait as Grid's own held event (the flat amount), which an admin's release pays or refuses.
       } else if (!config.FOOTBALL_GRID_COINS_ENABLED) coinReason = 'coins_disabled';
       else if (row.origin !== 'random') coinReason = 'friend_match_no_coins';
       else if (isForfeitReason(row.completion_reason)) coinReason = 'forfeit_no_coins';
@@ -428,10 +443,38 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
         : pointsReason === 'eligible'
           ? 'eligible'
           : 'ineligible';
-      const coinEventAmount = coinDecision === 'eligible' || coinDecision === 'held'
+      let coinEventAmount = coinDecision === 'eligible' || coinDecision === 'held'
         ? proposedCoins
         : 0;
+      // A hold under the Season 3 rewards takes its place in the day's ranked allowance now, as a paid finish would:
+      // a later release then never pays past the day's three ranked games (nothing is held once the day is used up).
+      // The event's reason carries the day it was reserved on, so a denied hold gives that room back (reverseCoin).
+      let coinEventReason = coinReason;
+      if (rewardsPay && coinDecision === 'held' && coinEventAmount > 0) {
+        // Only for a match the rewards would have paid: really played (the same rule as the finish recorded below),
+        // so an unplayed agreed draw or a walk-out holds nothing.
+        const reallyPlayed = !(isForfeitReason(row.completion_reason) && result === 'loss') && (human.claim_count >= 1 || human.answer_turn_count >= 2);
+        if (!reallyPlayed) coinEventAmount = 0;
+        else {
+          const at = row.ended_at ? new Date(row.ended_at) : new Date();
+          // The account's row first, then its ranked day: the order every other writer of the allowance takes them in.
+          // An account the rewards would not pay (deleted or leaving, a partner identity) holds nothing either.
+          const [account] = await tx.unsafe<Array<{ member: boolean }>>(
+            `SELECT NOT (is_guest OR is_ai OR partner_slug IS NOT NULL OR is_deleted OR deleted_at IS NOT NULL OR pending_deletion_at IS NOT NULL) AS member
+               FROM users WHERE id = $1 FOR NO KEY UPDATE`,
+            [human.user_id],
+          );
+          if (!account?.member) coinEventAmount = 0;
+          else {
+            const reserved = await earnRankedCoins(tx, { userId: human.user_id, amount: coinEventAmount, at, credit: false });
+            coinEventAmount = reserved.coins;
+            coinEventReason = `${coinReason}${RANKED_ALLOWANCE_MARK}${at.toISOString().slice(0, 10)}`;
+          }
+        }
+      }
       const coins = coinDecision === 'eligible' ? proposedCoins : 0;
+      // What the rewards paid this finish (their own receipts), reported with the result like Grid's own coins.
+      let rewardsCoins = 0;
       const proposedPoints = TP_REWARDS[result];
       const pointEventAmount = pointsDecision === 'eligible' || pointsDecision === 'held'
         ? proposedPoints
@@ -460,7 +503,7 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
            ) VALUES ($1,$2,$3,$4,$5,CASE WHEN $4 = 'committed' THEN now() ELSE null END)
            ON CONFLICT (match_id, user_id, reward_type) DO NOTHING
            RETURNING amount`,
-          [matchId, human.user_id, coinEventAmount, coinDecision === 'held' ? 'held' : 'committed', coinReason],
+          [matchId, human.user_id, coinEventAmount, coinDecision === 'held' ? 'held' : 'committed', coinEventReason],
         );
         if (inserted[0] && coinDecision === 'eligible') {
           await tx.unsafe(
@@ -477,12 +520,13 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
         const tookPart = human.claim_count >= 1 || human.answer_turn_count >= 2;
         const riskBlocked = risk?.decision === 'ineligible' || risk?.decision === 'held';
         const played = !walkedOut && tookPart && !riskBlocked;
-        await recordFinishSafely(tx, {
+        const counted = await recordFinishSafely(tx, {
           userId: human.user_id, source: 'ttt', ref: matchId, game: 'tic_tac_toe', kind: 'game',
           finishedAt: new Date(row.ended_at), good: result === 'win', played,
           reason: played ? undefined : walkedOut ? 'forfeit' : riskBlocked ? `risk_${risk?.decision}` : 'participation',
           online: { win: result === 'win' },
         });
+        rewardsCoins = counted?.coins ?? 0;
       }
       // Ranked coins wait only where the hold has a handle to clear it: the held points event an admin releases or
       // refuses. A risk hold that leaves no such event (another rule already took the points) cannot be cleared, so
@@ -513,7 +557,7 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
       }
       results.set(human.user_id, {
         xp,
-        coins,
+        coins: coins + rewardsCoins,
         tp,
         eligibilityReason: pointsReason,
         coinEligibilityReason: coinReason,
@@ -631,12 +675,14 @@ async function readSettledRewardsInTx(
       WHERE e.match_id = $1 AND e.evaluator_version = 1`,
     [matchId],
   );
+  // An unrated queue match paid by the Season 3 rewards has its coins on their receipts, not on Grid's own events.
+  const paidByRewards = await finishCoinsByUser('ttt', matchId, rows.map((row) => row.user_id), tx);
   const result = new Map<string, FootballGridRewardResult>();
   for (const row of rows) {
     const pointsReason = row.points_reason ?? 'points_not_recorded';
     result.set(row.user_id, {
       xp: row.xp_delta ?? 0,
-      coins: row.coin_status === 'committed' ? row.amount ?? 0 : 0,
+      coins: (row.coin_status === 'committed' ? row.amount ?? 0 : 0) + (paidByRewards[row.user_id] ?? 0),
       tp: row.point_status === 'committed' ? row.point_amount ?? 0 : 0,
       eligibilityReason: pointsReason,
       coinEligibilityReason: row.coin_reason,

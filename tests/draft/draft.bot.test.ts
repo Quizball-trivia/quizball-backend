@@ -115,8 +115,8 @@ describe('Football Draft: ranked table', () => {
     const at = { byForfeit: false, playedMs: 200_000, units: 11, repeatFactor: 1 };
     const scored = (made: number, had: number) => (engine.participation!({ ...stateFor(made, had) } as never)[0]).scored;
     const loss = (made: number, had = 11) => coinsFor(game, { admittedAs: 'user', result: 'loss', forfeit: false, points: 0, turns: { attempted: made, total: had }, scored: scored(made, had) }, at);
-    expect(loss(10)).toEqual({ coins: 100, rule: 'paid' });
-    expect(loss(6)).toEqual({ coins: 100, rule: 'paid' });
+    expect(loss(10)).toEqual({ coins: 0, rule: 'paid' });
+    expect(loss(6)).toEqual({ coins: 0, rule: 'paid' });
     expect(loss(5)).toEqual({ coins: 0, rule: 'participation' });
     expect(loss(0)).toEqual({ coins: 0, rule: 'participation' });
   });
@@ -125,11 +125,11 @@ describe('Football Draft: ranked table', () => {
     const game = RANKED_GAMES.draft;
     const side = (result: 'win' | 'loss', attempted: number, total = 11) => ({ admittedAs: 'user', result, forfeit: false, points: 50, turns: { attempted, total }, scored: false });
     const at = (units: number) => ({ byForfeit: false, playedMs: 200_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 6), at(11)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 6), at(11)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 5), at(11))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('loss', 11), at(11)).coins).toBe(100);
+    expect(coinsFor(game, side('loss', 11), at(11)).rule).toBe('paid');
     expect(coinsFor(game, side('loss', 10), at(11))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('win', 6, 6), at(6)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 6, 6), at(6)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 5, 5), at(5))).toEqual({ coins: 0, rule: 'participation' });
   });
 });

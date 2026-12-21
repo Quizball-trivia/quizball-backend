@@ -23,8 +23,9 @@ ARG RAILWAY_ENVIRONMENT_NAME
 COPY vitest.config.ts ./
 COPY tests/setup.ts ./tests/
 COPY tests/auth/supabase-jwks-*.test.ts ./tests/auth/
+COPY tests/users/users.service.test.ts ./tests/users/
 RUN if [ "$RAILWAY_ENVIRONMENT_NAME" = "staging" ]; then \
-      ./node_modules/.bin/vitest run tests/auth/supabase-jwks --reporter=verbose; \
+      ./node_modules/.bin/vitest run tests/auth/supabase-jwks tests/users/users.service.test.ts --reporter=verbose; \
     fi
 
 # Production stage

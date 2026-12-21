@@ -54,6 +54,8 @@ export interface CreateIdentityData {
 }
 
 export interface UpdateUserData {
+  /** Guard a background phone sync against a concurrent explicit link. */
+  expectedPhoneNumber?: string | null;
   nickname?: string | null;
   country?: string | null;
   phoneNumber?: string | null;
@@ -850,6 +852,10 @@ export const usersRepo = {
         UPDATE users
         SET ${assignments}
         WHERE id = ${id}
+          ${data.expectedPhoneNumber === undefined ? db`` : db`
+            AND phone_number IS NOT DISTINCT FROM ${data.expectedPhoneNumber}::text
+            AND (phone_number IS DISTINCT FROM ${phoneNumber}::text OR phone_verified_at IS NULL)
+          `}
         RETURNING *
       `;
       return user ?? null;

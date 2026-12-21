@@ -278,3 +278,16 @@ describe('SupabaseAuthClient trusted IP forwarding', () => {
     })).toThrow(/sb_secret_/);
   });
 });
+
+it('preserves gateway status on HTML failures without replaying a refresh', async () => {
+  const request = vi.fn().mockResolvedValue(new Response('<html>timeout</html>', { status: 522 }));
+  vi.stubGlobal('fetch', request);
+  try {
+    await expect(new SupabaseAuthClient().refresh('test')).rejects.toMatchObject({
+      statusCode: 502, details: { statusCode: 522 },
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

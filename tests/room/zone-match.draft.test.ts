@@ -161,7 +161,7 @@ describe('zone match draft: the deal', () => {
     const pool = POOL.filter((r) => !['cat17', 'cat18', 'cat19'].includes(r.cat!));
     for (let i = 0; i < 10; i += 1) {
       const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION });
-      expect(zoneMatchPackSchema.parse(dealt!.content).categories).toHaveLength(12);
+      expect(zoneMatchPackSchema.parse(dealt!.content).draft!.pool).toHaveLength(14);
     }
   });
 

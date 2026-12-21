@@ -167,8 +167,9 @@ async function dealStats(pick: RoomPoolPick, categories: string[], merged: Merge
 type Dealt = Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'numerics' | 'draft'>;
 
 /** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
-async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined): Promise<Dealt | null> {
-  const { ids, merged } = await draftable();
+async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, apart = false): Promise<Dealt | null> {
+  const { ids, merged: joined } = await draftable();
+  const merged = apart ? null : joined;
   // The World Cup is always offered, once: every other category competes for the rest of the cards.
   const single = shuffled(ids.filter((id) => !merged?.ids.includes(id)));
   const candidates = [...(merged ? [merged.into] : []), ...single].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
@@ -268,7 +269,9 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   async deal(pick, _options, _seats, ctx) {
     // The draft only where every human seat's screen can draw it (an older or Season-3-off tab gets today's deal).
     const drafts = (ctx?.maxVersion ?? 0) >= ZONE_MATCH_DRAFT_VERSION;
-    const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick)) ?? (await dealRandom(pick, true));
+    const dealt = (drafts ? await dealDraft(pick, ctx) : null) ?? (await dealRandom(pick))
+      // The joined categories left too few after all: deal as if none were joined.
+      ?? (drafts ? await dealDraft(pick, ctx, true) : null) ?? (await dealRandom(pick, true));
     if (!dealt) return null;
     const loadouts = await dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION);
     const content = {

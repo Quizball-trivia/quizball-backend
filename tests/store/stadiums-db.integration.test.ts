@@ -29,6 +29,7 @@ const { profileFlairService } = await import('../../src/modules/badges/badges.fl
 const { storeService } = await import('../../src/modules/store/store.service.js');
 const { listEarnItems } = await import('../../src/modules/items/items.earn.js');
 const { resetEarnCachesForTests } = await import('../../src/modules/items/items.grants.js');
+const { setRoadEnabledForTests } = await import('../../src/modules/season-road/season-road.flags.js');
 const { getIdentityLoadout, setIdentityLoadout, identityLoadoutBodySchema } = await import('../../src/modules/profile-items/profile-items.loadout.js');
 
 const EARN_ONLY = ['profile_stadium_rio', 'profile_stadium_floodlit', 'profile_stadium_road'];
@@ -144,8 +145,20 @@ describe.skipIf(!url)('home stadiums on real Postgres', () => {
     expect(await getIdentityLoadout(me)).toMatchObject({ enabled: false, stadium: { equipped: null, owned: [] } });
   });
 
-  it('the Earn row lists the three earn-only stadiums with their paths', async () => {
-    const items = (await listEarnItems(null)).items.filter((i) => i.slot === 'stadium');
+  it('the Earn row lists the three earn-only stadiums with their paths (the Road\'s one only while the Road is live)', async () => {
+    // Road off (owner 12-21: hidden until finished): its stadium is not offered.
+    const offered = (await listEarnItems(null)).items.filter((i) => i.slot === 'stadium');
+    expect(offered.map((i) => i.slug).sort()).toEqual(EARN_ONLY.filter((slug) => slug !== 'profile_stadium_road').sort());
+    setRoadEnabledForTests(true);
+    config.SEASON3_REWARDS_ENABLED = true;
+    const items = await (async () => {
+      try {
+        return (await listEarnItems(null)).items.filter((i) => i.slot === 'stadium');
+      } finally {
+        setRoadEnabledForTests(null);
+        config.SEASON3_REWARDS_ENABLED = false;
+      }
+    })();
     expect(items.map((i) => i.slug).sort()).toEqual([...EARN_ONLY].sort());
     const bySlug = new Map(items.map((i) => [i.slug, i]));
     expect(bySlug.get('profile_stadium_rio')).toMatchObject({

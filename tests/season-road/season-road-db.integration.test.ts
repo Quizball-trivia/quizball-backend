@@ -505,23 +505,27 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(calls).toEqual([[u]]);
   });
 
-  it('Earn listing: the Road launch items are listed only while the Road is live, except one already held', async () => {
+  it('Earn listing: every Road item (the launch set and the older L40 ball and L45 stadium) is listed only while the Road is live, except one already held', async () => {
     const u = await newUser();
     const listed = async () => {
       resetEarnCachesForTests();
-      return new Set((await listEarnItems(u)).items.map((i) => i.slug));
+      return (await listEarnItems(u)).items;
     };
+    const roadSlugs = (items: Awaited<ReturnType<typeof listed>>) => items.filter((i) => i.path.source === 'road').map((i) => i.slug);
     const launch = [...ROAD_LAUNCH_SLUGS];
     const on = await listed();
-    expect(launch.filter((slug) => !on.has(slug))).toEqual([]);
+    expect(launch.filter((slug) => !roadSlugs(on).includes(slug))).toEqual([]);
+    expect(roadSlugs(on)).toEqual(expect.arrayContaining(['zm_ball_season3_road', 'profile_stadium_road']));
     road.setRoadEnabledForTests(false);
     let off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual([]);
-    expect([...on].filter((slug) => !ROAD_LAUNCH_SLUGS.has(slug)).every((slug) => off.has(slug))).toBe(true);
+    expect(roadSlugs(off)).toEqual([]);
+    expect(launch.filter((slug) => off.some((i) => i.slug === slug))).toEqual([]);
+    // Everything that is not the Road's stays listed.
+    expect(on.filter((i) => i.path.source !== 'road' && !ROAD_LAUNCH_SLUGS.has(i.slug)).every((i) => off.some((o) => o.slug === i.slug))).toBe(true);
     const [ball] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug = 'zm_ball_road'`;
     await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${u}, ${ball!.id}, 1)`;
     off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual(['zm_ball_road']);
+    expect(roadSlugs(off)).toEqual(['zm_ball_road']);
   });
 
   it('flag off: no Road writes and recordFinish returns exactly what it returns with the Road on', async () => {

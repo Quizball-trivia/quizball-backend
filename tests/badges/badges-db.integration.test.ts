@@ -34,6 +34,7 @@ const { recordRoomBadgeFacts } = await import('../../src/modules/badges/badges.f
 const { refreshDerived } = await import('../../src/modules/badges/badges.derived.js');
 const { profileFlairService, botFrame, activeStoreFrames } = await import('../../src/modules/badges/badges.flair.js');
 const { cabinetFor, earnedRecords, ownedTitles } = await import('../../src/modules/badges/badges.compose.js');
+const { setRoadEnabledForTests } = await import('../../src/modules/season-road/season-road.flags.js');
 const { getIdentityLoadout, setIdentityLoadout } = await import('../../src/modules/profile-items/profile-items.loadout.js');
 const { usersRepo } = await import('../../src/modules/users/users.repo.js');
 const { storeService } = await import('../../src/modules/store/store.service.js');
@@ -297,6 +298,26 @@ describe.skipIf(!url)('Season 3 badges on real Postgres', { timeout: 60_000 }, (
       const flair = await profileFlairService.forUser(a);
       expect(flair.title).toMatchObject({ id: 'party_starter' });
       expect((await profileFlairService.forUsers([a], { pins: 1 })).get(a)!.pins).toEqual([]);
+    });
+
+    // Owner 12-21: the Season Road and the sticker album are hidden until finished: their titles and badges are not offered.
+    it('a switched-off feature offers no titles and no coming badge: the Road\'s titles, the album\'s First Edition', async () => {
+      const a = await newUser();
+      const roadTitles = ['season_regular', 'halfway_hero', 'road_finisher'];
+      const off = await cabinetFor(a);
+      expect(off.titles.locked.map((t) => t.id).filter((id) => roadTitles.includes(id))).toEqual([]);
+      expect(off.titles.locked.some((t) => t.id === 'perfectionist')).toBe(true);
+      expect(off.coming).not.toContain('first_edition');
+      setRoadEnabledForTests(true);
+      config.SEASON3_STICKERS_ENABLED = true;
+      try {
+        const on = await cabinetFor(a);
+        expect(on.titles.locked.map((t) => t.id).filter((id) => roadTitles.includes(id)).sort()).toEqual([...roadTitles].sort());
+        expect(on.coming).toContain('first_edition');
+      } finally {
+        setRoadEnabledForTests(null);
+        config.SEASON3_STICKERS_ENABLED = false;
+      }
     });
 
     it('gates: items off refuses frames (403) and hides store frames; badges shadow refuses titles and pins and the reader drops them', async () => {

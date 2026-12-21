@@ -5,7 +5,7 @@ import { AppError, ErrorCode } from '../../core/errors.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeRepo } from './store.repo.js';
-import { coinPackMetadataSchema } from './store.schemas.js';
+import { avatarMetadataSchema, coinPackMetadataSchema } from './store.schemas.js';
 import { parseGameItemMetadata } from './game-items.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import { ROAD_LAUNCH_SLUGS } from '../season-road/road.definitions.js';
@@ -30,7 +30,10 @@ export const SEASON3 = 3 as const;
 /** A bundle cosmetic the buyer already owns pays this share of its store price, rounded down to 25 (owner 2026-11-29). */
 export const OWNED_CONVERSION_PERCENT = 75;
 
-/** The coin pack whose rate turns a bundle's coin value into "≈ $" (research: $1 ≈ 1,800 coins, the $9.99 pack). */
+/**
+ * The coin pack whose rate turns a bundle's coin value into "≈ $": the $9.99 pack ($1 ≈ 2,200 coins). Its slug is an
+ * id and keeps its first amount; the pack holds 22,000 coins since 20261221210000.
+ */
 export const REFERENCE_PACK_SLUG = 's3_coins_18000';
 
 /** Stripe Checkout's page language for ours (Stripe has no Georgian: it picks from the browser). */
@@ -134,10 +137,13 @@ export function auctionPackSlugsOf(product: StoreProductRow): string[] {
   return 'packSlug' in parsed.data ? [parsed.data.packSlug] : [...new Set(parsed.data.packSlugs)];
 }
 
+/** What a bundle line grants: a game cosmetic, or an avatar jersey (both held once, in the inventory). */
+export type QuoteItemType = 'cosmetic' | 'avatar';
+
 export interface QuoteItem {
   slug: string;
   productId: string;
-  type: 'cosmetic';
+  type: QuoteItemType;
   quantity: number;
   /** The bundle line this grant comes from: its own slug, 'choice' for the picked option, 'road' for the pass. */
   from: string;
@@ -199,7 +205,7 @@ export function quoteHash(quote: RealMoneyQuote): string {
 const quoteItemSchema = z.object({
   slug: z.string(),
   productId: z.string().uuid(),
-  type: z.literal('cosmetic'),
+  type: z.enum(['cosmetic', 'avatar']),
   quantity: z.number().int().positive(),
   from: z.string(),
   value: z.number().int().nonnegative(),
@@ -227,7 +233,7 @@ export const realMoneyQuoteSchema = z.object({
 export interface RealMoneyGrantResult {
   freezes?: number;
   coins: number;
-  items: Array<{ slug: string; productId: string; type: 'cosmetic'; quantity: number }>;
+  items: Array<{ slug: string; productId: string; type: QuoteItemType; quantity: number }>;
   converted: Array<{ slug: string; productId: string; coins: number; late: boolean }>;
   totalCoins: number;
   /** A once-only bundle paid again after another purchase was granted it: nothing granted, the charge refunded. */
@@ -333,6 +339,13 @@ function baseQuote(product: StoreProductRow, kind: RealMoneyQuote['kind'], tier:
   };
 }
 
+/** An avatar jersey a bundle may hold: an avatar row whose metadata parses and names the jersey slot. */
+export function isBundleJersey(row: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  if (row.type !== 'avatar') return false;
+  const parsed = avatarMetadataSchema.safeParse(row.metadata);
+  return parsed.success && parsed.data.slot === 'jersey';
+}
+
 export function buildFreezePackQuote(product: StoreProductRow): RealMoneyQuote {
   const meta = parseChest(product);
   if (product.slug !== FREEZE_PACK || meta.limit || meta.choice || meta.pass || meta.coins || meta.contents.length) throw invalid(product, 'freeze pack');
@@ -350,8 +363,8 @@ export function buildAuctionPackQuote(product: StoreProductRow): RealMoneyQuote 
 }
 
 /**
- * A bundle's quote for this user now: every content line (and the picked option) must be an active cosmetic; one the
- * user owns becomes coins at 75% of its current store price. A bundle with a choice needs `choice` to be one of its
+ * A bundle's quote for this user now: every content line (and the picked option) must be an active cosmetic or avatar
+ * jersey; one the user owns becomes coins at 75% of its current store price. A bundle with a choice needs `choice` to be one of its
  * options. Read in the caller's transaction (FOR SHARE on the products, so the catalogue can't change underneath).
  */
 export async function buildChestQuoteInTx(
@@ -381,9 +394,11 @@ export async function buildChestQuoteInTx(
   const missing: string[] = [];
   for (const slug of lineSlugs) {
     const row = bySlug.get(slug);
-    if (row && row.type !== 'cosmetic') throw invalid(product, `content type ${row.type}`);
-    if (row && !parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `cosmetic ${slug}`);
-    if (row && ownedConversionCoins(row.price_cents) <= 0) throw invalid(product, `cosmetic price ${slug}`);
+    // A line is a game cosmetic or an avatar jersey: both are held once in the inventory and sold for coins on their
+    // own. No other avatar part is bundled (a jersey is the one the store shows as a kit).
+    if (row && row.type !== 'cosmetic' && !isBundleJersey(row)) throw invalid(product, `content type ${row.type}`);
+    if (row && row.type === 'cosmetic' && !parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `cosmetic ${slug}`);
+    if (row && (row.currency !== 'coins' || ownedConversionCoins(row.price_cents) <= 0)) throw invalid(product, `cosmetic price ${slug}`);
     const meta = row ? itemMetaOf(row.metadata) : null;
     // Earned items are never sold, for coins or cash.
     if (meta?.acquire === 'earn') {
@@ -409,7 +424,7 @@ export async function buildChestQuoteInTx(
     if (owned.has(row.id)) {
       quote.converted.push({ slug: row.slug, productId: row.id, coins: ownedConversionCoins(row.price_cents) });
     } else {
-      quote.items.push({ slug: row.slug, productId: row.id, type: 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug, value: ownedConversionCoins(row.price_cents) });
+      quote.items.push({ slug: row.slug, productId: row.id, type: row.type === 'avatar' ? 'avatar' : 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug, value: ownedConversionCoins(row.price_cents) });
     }
   }
   quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);

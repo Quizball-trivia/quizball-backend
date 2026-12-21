@@ -1,5 +1,5 @@
 import type { TransactionSql } from '../../db/index.js';
-import { config } from '../../core/config.js';
+import { rankedLayerConfigured } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { db, lockRankSubject } from './rank.db.js';
 import { PLACEMENT_GAMES } from './rank.formula.js';
@@ -8,7 +8,7 @@ import { creditRankedCoins, moveRankedDays } from './rank.payout.js';
 import type { GameRatingRow } from './rank.types.js';
 
 /** Guest ranks move to accounts only while a ranked game is configured (none: no claim, no query). */
-export const rankClaimsOn = (): boolean => config.SEASON3_RANKED_GAMES.length > 0;
+export const rankClaimsOn = (): boolean => rankedLayerConfigured();
 
 let clockColumn = false;
 

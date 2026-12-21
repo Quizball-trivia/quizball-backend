@@ -1,3 +1,4 @@
+import type { Flair } from '../badges/badges.flair.js';
 import type { AuctionBotProfile } from '../../realtime/services/auction-bot-profile.js';
 
 export type { AuctionBotProfile };
@@ -104,6 +105,8 @@ export interface AuctionTeam {
   slots: AuctionTeamSlots;
 }
 
+export interface AuctionSeatCard { country: string | null; clubId: string | null; flair: Flair | null }
+
 export interface AuctionPlayer {
   seatId: string;
   userId?: string | null;
@@ -124,6 +127,8 @@ export interface AuctionPlayer {
   favoriteClub?: string | null;
   tier?: string | null;
   rp?: number | null;
+  /** Season 3, Auction 2.0: what its card on the versus screen shows besides (bots the same as people). */
+  card?: AuctionSeatCard;
   isBot: boolean;
   /** Auction 2.0: chosen before the league; absent means balanced. */
   tactic?: AuctionTactic;

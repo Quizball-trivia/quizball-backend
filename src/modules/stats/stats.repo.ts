@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { rankLayerReady } from '../rank/rank.db.js';
 import type { Json } from '../../db/types.js';
 
 export interface HeadToHeadRow {
@@ -36,6 +37,10 @@ export interface RecentMatchRow {
   cancelled_no_contest: boolean;
   ranked_delta_rp: number | null;
   ranked_is_placement: boolean | null;
+  /** A Tic Tac Toe queue game: stored as a friendly match, but played for rank. */
+  grid_ranked: boolean | null;
+  grid_placement: boolean | null;
+  game_variant: string | null;
   opponent_id: string | null;
   opponent_username: string | null;
   opponent_avatar_url: string | null;
@@ -68,14 +73,41 @@ export interface RankedSplitStatsRow {
 export interface RecentFormRow {
   user_id: string;
   winner_user_id: string | null;
+  mode: string;
+  placement: number | null;
   ended_at: string | null;
 }
+
+/** A Tic Tac Toe queue game is stored as a friendly match; it was ranked when its series pinned ranks or it was admitted. */
+const gridRankedSelect = sql`
+  (fgm.origin = 'random' AND (fgs.rank_seats IS NOT NULL OR EXISTS (
+    SELECT 1 FROM rated_admissions ra WHERE ra.source = 'grid' AND ra.match_id = COALESCE(fgm.series_id, fgm.match_id)
+  ))) AS grid_ranked,
+  grc.placement_game_no IS NOT NULL AS grid_placement,`;
+
+/** Rated once per contest: the series, or the single game. */
+const gridRankedJoins = (userId: string) => sql`
+  LEFT JOIN football_grid_matches fgm ON fgm.match_id = m.id
+  LEFT JOIN football_grid_series fgs ON fgs.id = fgm.series_id
+  LEFT JOIN rating_changes grc
+    ON grc.source = 'grid'
+   AND grc.match_id = COALESCE(fgm.series_id, fgm.match_id)
+   AND grc.seat_user_id = ${userId}`;
 
 export const statsRepo = {
   async getHeadToHead(userAId: string, userBId: string): Promise<HeadToHeadRow> {
     const [row] = await sql<HeadToHeadRow[]>`
       WITH h2h AS (
-        SELECT m.id, m.ended_at, m.winner_user_id
+        SELECT m.ended_at,
+          -- Auction: who finished higher beat the other; sharing first is a draw; sharing a place below it (both walked
+          -- out) is a meeting nobody won, left out so wins, draws and losses add up to the total.
+          CASE
+            WHEN m.mode = 'auction' AND a.placement IS NOT NULL AND b.placement IS NOT NULL THEN
+              CASE WHEN a.placement < b.placement THEN 'a' WHEN a.placement > b.placement THEN 'b' WHEN a.placement = 1 THEN 'draw' END
+            WHEN m.winner_user_id = ${userAId} THEN 'a'
+            WHEN m.winner_user_id = ${userBId} THEN 'b'
+            WHEN m.winner_user_id IS NULL THEN 'draw'
+          END AS outcome
         FROM matches m
         JOIN match_players a ON a.match_id = m.id AND a.user_id = ${userAId}
         JOIN match_players b ON b.match_id = m.id AND b.user_id = ${userBId}
@@ -83,11 +115,11 @@ export const statsRepo = {
           AND m.partner_pool IS NULL
       )
       SELECT
-        COUNT(*) FILTER (WHERE winner_user_id = ${userAId})::int AS wins_a,
-        COUNT(*) FILTER (WHERE winner_user_id = ${userBId})::int AS wins_b,
-        COUNT(*) FILTER (WHERE winner_user_id IS NULL)::int AS draws,
-        COUNT(*)::int AS total,
-        MAX(ended_at) AS last_played_at
+        COUNT(*) FILTER (WHERE outcome = 'a')::int AS wins_a,
+        COUNT(*) FILTER (WHERE outcome = 'b')::int AS wins_b,
+        COUNT(*) FILTER (WHERE outcome = 'draw')::int AS draws,
+        COUNT(outcome)::int AS total,
+        MAX(ended_at) FILTER (WHERE outcome IS NOT NULL) AS last_played_at
       FROM h2h
     `;
 
@@ -103,10 +135,13 @@ export const statsRepo = {
   },
 
   async listRecentMatchesForUser(userId: string, limit: number): Promise<RecentMatchRow[]> {
+    // (The rank layer's tables may not be migrated yet: then no game reads as rated.)
+    const rated = await rankLayerReady();
     return sql<RecentMatchRow[]>`
       SELECT
         m.id AS match_id,
         m.mode,
+        m.game_variant,
         m.status,
         m.winner_user_id,
         m.ended_at,
@@ -127,6 +162,7 @@ export const statsRepo = {
         COALESCE((m.state_payload->>'cancelledNoContest')::boolean, false) AS cancelled_no_contest,
         rrc.delta_rp AS ranked_delta_rp,
         rrc.is_placement AS ranked_is_placement,
+        ${rated ? gridRankedSelect : sql`false AS grid_ranked, false AS grid_placement,`}
         CASE
           WHEN opp.is_deleted = true OR opp.deleted_at IS NOT NULL OR opp.pending_deletion_at IS NOT NULL THEN NULL
           ELSE opp.id
@@ -176,6 +212,7 @@ export const statsRepo = {
       LEFT JOIN ranked_rp_changes rrc
         ON rrc.match_id = m.id
        AND rrc.user_id = mp_self.user_id
+      ${rated ? gridRankedJoins(userId) : sql``}
       LEFT JOIN users opp ON opp.id = mp_opp.user_id
       LEFT JOIN ranked_profiles opp_ranked ON opp_ranked.user_id = mp_opp.user_id
       -- All other seats with name/avatar/placement (auction has 2 opponents).
@@ -277,9 +314,9 @@ export const statsRepo = {
   async listRecentFormForUser(
     userId: string,
     limit: number,
-  ): Promise<Array<{ winner_user_id: string | null; ended_at: string | null }>> {
-    return sql<Array<{ winner_user_id: string | null; ended_at: string | null }>>`
-      SELECT m.winner_user_id, m.ended_at
+  ): Promise<Array<Omit<RecentFormRow, 'user_id'>>> {
+    return sql<Array<Omit<RecentFormRow, 'user_id'>>>`
+      SELECT m.winner_user_id, m.mode, mp.placement, m.ended_at
       FROM match_players mp
       JOIN matches m ON m.id = mp.match_id
       WHERE mp.user_id = ${userId}
@@ -297,11 +334,13 @@ export const statsRepo = {
     if (uniqueUserIds.length === 0) return [];
 
     return sql<RecentFormRow[]>`
-      SELECT user_id, winner_user_id, ended_at
+      SELECT user_id, winner_user_id, mode, placement, ended_at
       FROM (
         SELECT
           mp.user_id,
           m.winner_user_id,
+          m.mode,
+          mp.placement,
           m.ended_at,
           ROW_NUMBER() OVER (
             PARTITION BY mp.user_id

@@ -19,8 +19,8 @@ export const season3Service = {
   dismiss(userId:string,matchId:string) { return season3Repo.act(userId,matchId,'dismiss'); },
   async submit(userId:string,input:Season3Response,user:FeedbackSubmitter) {
     const payload = input.kind==='idea' ? {
-      from:config.RESEND_FROM_EMAIL,to:['nika@quizball.io'],subject:'[Quizball] Season 3 game mode idea',
-      html:`<h2>Season 3 game mode feedback</h2><p>Player: ${escapeSeason3Html(user.username??userId)}</p><p>Account: ${escapeSeason3Html(userId)}</p><p>Language: ${input.locale}</p><p style="white-space:pre-wrap">${escapeSeason3Html(input.idea)}</p>`,
+      from:config.RESEND_FROM_EMAIL,to:['nika@quizball.io'],subject:'[Quizball] Season 3 feedback',
+      html:`<h2>Season 3 feedback</h2><p>Player: ${escapeSeason3Html(user.username??userId)}</p><p>Account: ${escapeSeason3Html(userId)}</p><p>Language: ${input.locale}</p><p style="white-space:pre-wrap">${escapeSeason3Html(input.idea)}</p>`,
       ...(user.email?{reply_to:user.email}:{}),
     }:undefined;
     const result = await season3Repo.act(userId,input.matchId,'submit',input,payload,season3ProductionEmail());

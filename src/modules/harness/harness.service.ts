@@ -286,6 +286,8 @@ export const harnessService = {
         blockedUntil: iso(a.blocked_until),
         windows: a.windows,
         lastError: a.last_error,
+        /** The login of the seat, set by the team on the Subscriptions card. */
+        email: a.email,
         /** Runs this seat takes at once, and how many it is running now. */
         maxParallel: a.max_parallel,
         running: num(a.running),
@@ -354,6 +356,13 @@ export const harnessService = {
       daily_run_limit: body.dailyRunLimit,
     });
     return { paused: row.paused, pausedReason: row.paused_reason, maxConcurrentRuns: row.max_concurrent_runs, dailyRunLimit: row.daily_run_limit, updatedAt: iso(row.updated_at) };
+  },
+
+  async setSeatEmail(id: string, email: string | null, userId: string | null | undefined) {
+    await steeringMember(userId, 'set which login a subscription is');
+    const row = await harnessRepo.setAccountEmail(id, email);
+    if (!row) throw new NotFoundError('Subscription not found');
+    return row;
   },
 
   async setPolicy(key: PolicyKeyParam['key'], value: unknown, userId: string | null | undefined) {

@@ -145,6 +145,59 @@ describe('auction 2.0 tournament', () => {
     }
   });
 
+  it('plays semi-finals at a table of five or six: 1st v 4th, 2nd v 3rd, decided on penalties if level, the winners in the final', () => {
+    for (const count of [5, 6]) {
+      const seats = Array.from({ length: count }, (_, index) => squad(`seat-${index + 1}`, 80));
+      for (let seed = 0; seed < 60; seed++) {
+        const t = playTournament(seats, `semis-${count}-${seed}`, [], `semis-${count}-${seed}`, { computeOdds: false, computeStory: false });
+        const at = (position: number) => t.table[position - 1].seatId;
+        expect(t.semis!.map((tie) => [tie.stage, tie.homeSeatId, tie.awaySeatId])).toEqual([['semi', at(1), at(4)], ['semi', at(2), at(3)]]);
+        for (const tie of t.semis!) {
+          expect(tie.winnerSeatId).not.toBeNull();
+          if (tie.homeGoals === tie.awayGoals) expect(tie.penalties).not.toBeNull();
+        }
+        const winners = t.semis!.map((tie) => tie.winnerSeatId!);
+        // The better-placed winner is listed first.
+        const placed = [...winners].sort((a, b) => t.table.findIndex((row) => row.seatId === a) - t.table.findIndex((row) => row.seatId === b));
+        expect([t.final.homeSeatId, t.final.awaySeatId]).toEqual(placed);
+        expect(winners).toContain(t.championSeatId);
+      }
+    }
+  });
+
+  it('has no semi-finals at a table of four or fewer, or seven and more', () => {
+    for (const count of [2, 3, 4, 7, 8]) {
+      const seats = Array.from({ length: count }, (_, index) => squad(`seat-${index + 1}`, 80));
+      const t = playTournament(seats, `none-${count}`, [], `none-${count}`, { computeOdds: false, computeStory: false });
+      expect(t.semis).toBeUndefined();
+      expect([t.final.homeSeatId, t.final.awaySeatId]).toEqual([t.table[0].seatId, t.table[1].seatId]);
+    }
+  });
+
+  it('ranks champion, runner-up, then the beaten semi-finalists by league place, then the rest', () => {
+    const seats = Array.from({ length: 6 }, (_, index) => squad(`seat-${index + 1}`, 76 + index));
+    const t = playTournament(seats, 'rank-semis');
+    const ranks = rankTournament(seats, t).map((row) => row.seatId);
+    const losers = t.semis!.map((tie) => (tie.winnerSeatId === tie.homeSeatId ? tie.awaySeatId : tie.homeSeatId))
+      .sort((a, b) => t.table.findIndex((row) => row.seatId === a) - t.table.findIndex((row) => row.seatId === b));
+    const runnerUp = t.final.winnerSeatId === t.final.homeSeatId ? t.final.awaySeatId : t.final.homeSeatId;
+    expect(ranks.slice(0, 4)).toEqual([t.championSeatId, runnerUp, ...losers]);
+    expect(ranks.slice(4)).toEqual([t.table[4].seatId, t.table[5].seatId]);
+    expect(t.awards!.players.length).toBeGreaterThan(0);
+  });
+
+  it('never sends a manager who quit through a semi-final against one who stayed', () => {
+    const seats = [squad('a', 90), squad('b', 70), squad('c', 70), squad('d', 70), squad('e', 60, { forfeited: true }), squad('f', 60, { forfeited: true })];
+    for (let seed = 0; seed < 40; seed++) {
+      const t = playTournament(seats, `quit-${seed}`, [], `quit-${seed}`, { computeOdds: false, computeStory: false });
+      for (const tie of t.semis!) {
+        const quit = [tie.homeSeatId, tie.awaySeatId].filter((id) => id === 'e' || id === 'f');
+        if (quit.length === 1) expect(quit).not.toContain(tie.winnerSeatId);
+      }
+      expect(['e', 'f']).not.toContain(t.championSeatId);
+    }
+  });
+
   it('who walked out shares the place below the stayers; a table everybody left has no first place', () => {
     const seats = [squad('seat-1', 62, { forfeited: true }), squad('seat-2', 92, { forfeited: true }), squad('seat-3', 90, { forfeited: true }), squad('seat-4', 88, { forfeited: true })];
     const t = playTournament(seats, 'all-left', [], 'all-left', { computeOdds: false, computeStory: false });

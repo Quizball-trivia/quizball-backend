@@ -176,8 +176,8 @@ SQL directly inside the transaction with the fixture's backdated timestamp:
 - `user_xp_events` + `users.total_xp`
 
 That list is exhaustive, and deliberately so. Burn-in invokes **no side-effect
-services**: no achievements, notifications, quests, streak rewards, coins,
-tickets or analytics. These fixtures are backdated synthetic history rather than
+services**: no achievements, notifications, quests, streak rewards, coins
+or analytics. These fixtures are backdated synthetic history rather than
 gameplay that happened, so a service that treats match completion as a live
 event would manufacture unlocks for matches nobody played — and would also make
 the executed ladder drift from the plan the seed solver computed. If you wire a

@@ -9,7 +9,7 @@ Postgres degrade under pressure, and surfaces missing-index hot spots via
 - **Prod is hard-blocked.** `run.ts` aborts if the resolved API/DB points at the
   prod Supabase project (`lfbwhxvwubzeqkztghok`) or `api.quizball.io`. Staging
   must resolve to project `nsdfiprfmhdqhbfxfwpv`.
-- Spend routes (ticket/coin drains like `daily/complete`) are **off by default**;
+- Spend routes (coin drains like `daily/complete`) are **off by default**;
   enable with `--include-spend`.
 - Test users are provisioned as `chaos+uN@quizball.io`, pre-confirmed via the
   Supabase admin API (service-role key from `.env`). Re-runs reuse them.
@@ -20,7 +20,7 @@ Postgres degrade under pressure, and surfaces missing-index hot spots via
 # Standard pressure run: 100 rps per route, 30s, 25-user fleet, against staging
 npx tsx scripts/chaos/run.ts --target=staging --rps=100 --duration=30 --users=25
 
-# Include ticket/coin-draining writes
+# Include coin-draining writes
 npx tsx scripts/chaos/run.ts --target=staging --rps=50 --duration=20 --include-spend
 
 # Only specific routes
@@ -38,7 +38,7 @@ npx tsx scripts/chaos/run.ts --target=local --rps=200 --duration=15
 | `--rps` | `100` | target requests/sec **per route** |
 | `--duration` | `30` | run length in seconds |
 | `--users` | `25` | size of provisioned test-user fleet |
-| `--include-spend` | off | also hit ticket/coin-draining routes |
+| `--include-spend` | off | also hit coin-draining routes |
 | `--only` | all | comma list of route names |
 | `--no-db-stats` | off | skip the pg_stat_statements capture |
 | `--api` / `--db` | from env | override API base / Postgres URL |

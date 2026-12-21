@@ -55,6 +55,11 @@ export const footballGridDrawRespondSchema = footballGridVersionedCommandSchema.
 export const footballGridChallengeAnswerSchema = footballGridVersionedCommandSchema.extend({
   picks: z.array(z.number().int().min(0).max(7).nullable()).max(4),
 });
+/** "Prove it", one answer at a time. */
+export const footballGridChallengePickSchema = footballGridVersionedCommandSchema.extend({
+  question: z.number().int().min(0).max(3),
+  pick: z.number().int().min(0).max(7),
+});
 export const footballGridResyncSchema = z.object({ matchId });
 
 export const footballGridCompletedAckSchema = z.object({

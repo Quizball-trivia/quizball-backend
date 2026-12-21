@@ -335,7 +335,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
    * How often any two of these people met in the 24 h before `at` (rated results, settled or not, at tables of any size). Everyone
    * is everybody they are (a guest and the account that claimed it), so signing up does not reset the count.
    */
-  async meetings(tx: TransactionSql, userIds: readonly string[], at: Date): Promise<(a: string, b: string) => number> {
+  async meetings(tx: TransactionSql | undefined, userIds: readonly string[], at: Date): Promise<(a: string, b: string) => number> {
     if (userIds.length < 2) return () => 0;
     const rows = await db(tx)<Array<{ a: string; b: string; n: number }>>`
       WITH who AS (

@@ -29,6 +29,13 @@ const { storeService } = await import('../../src/modules/store/store.service.js'
 const { listEarnItems } = await import('../../src/modules/items/items.earn.js');
 const { grantItemsForRankedWinsInTx, resetEarnCachesForTests, scopeInSeason } = await import('../../src/modules/items/items.grants.js');
 const { bucketShare, refreshOwnershipStats, resetOwnedSharesForTests } = await import('../../src/modules/items/items.ownership.js');
+const { setRoadEnabledForTests } = await import('../../src/modules/season-road/season-road.flags.js');
+
+/** The Road's items are in the Earn row only while the Road is live (Road, Rewards and Items on). */
+const roadLive = (on: boolean) => {
+  setRoadEnabledForTests(on ? true : null);
+  config.SEASON3_REWARDS_ENABLED = on;
+};
 
 const newUser = async (opts: { coins?: number; guest?: boolean } = {}) => {
   const id = randomUUID();
@@ -67,11 +74,13 @@ describe.skipIf(!url)('earn-only items on real Postgres', () => {
   });
   beforeEach(() => {
     config.SEASON3_ITEMS_ENABLED = true;
+    roadLive(false);
     resetEarnCachesForTests();
     resetOwnedSharesForTests();
   });
   afterAll(async () => {
     config.SEASON3_ITEMS_ENABLED = false;
+    roadLive(false);
     setBadgesModeForTests(null);
     await db.sql.end();
   });
@@ -111,6 +120,9 @@ describe.skipIf(!url)('earn-only items on real Postgres', () => {
     expect(anon).toMatchObject({ rarity: 'rare', acquire: 'earn', path: { source: 'badge', badge: 'all_rounder', grade: 1, target: 5 }, progress: null, owned: false });
     // The Season 3 Ball is sold (Season Set only) and never earned; the Road L40 has its own earned ball.
     expect(await earnItem(null, 'zm_ball_season3')).toBeUndefined();
+    // Road off (owner 12-21: hidden until finished): none of its items is offered, the older L40 ball included.
+    expect((await listEarnItems(null)).items.filter((i) => i.path.source === 'road')).toEqual([]);
+    roadLive(true);
     const road = await earnItem(null, 'zm_ball_season3_road');
     expect(road).toMatchObject({ slot: 'ball', itemId: 'season3-road', rarity: 'legendary', acquire: 'earn', buyVia: null, season: 3, path: { source: 'road', level: 40, season: 3, target: 40 } });
 
@@ -121,7 +133,14 @@ describe.skipIf(!url)('earn-only items on real Postgres', () => {
     expect(mine.find((i) => i.slug === 'zm_ball_explorer')?.progress).toEqual({ current: 3, target: 5 });
     expect(mine.find((i) => i.slug === 'avatar_socks_matchday')?.progress).toEqual({ current: 4, target: 7 });
     expect(mine.find((i) => i.slug === 'zm_ball_perfect')?.progress).toEqual({ current: 0, target: 25 });
-    expect(mine.find((i) => i.slug === 'zm_ball_season3_road')?.progress).toBeNull(); // the Road isn't built yet
+    expect(mine.find((i) => i.slug === 'zm_ball_season3_road')).toMatchObject({ owned: false, progress: null }); // Road progress is read on the Road
+  });
+
+  it('with the Road off, a Road item a member already holds stays in their Earn row', async () => {
+    const me = await newUser();
+    await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me}, id, 1 FROM store_products WHERE slug = 'zm_ball_season3_road'`;
+    expect((await listEarnItems(me)).items.filter((i) => i.path.source === 'road').map((i) => [i.slug, i.owned])).toEqual([['zm_ball_season3_road', true]]);
+    expect((await listEarnItems(await newUser())).items.filter((i) => i.path.source === 'road')).toEqual([]);
   });
 
   it('the honour grants the item once, in its transaction, with a receipt naming the grant', async () => {
@@ -187,6 +206,7 @@ describe.skipIf(!url)('earn-only items on real Postgres', () => {
     expect(row!.owners).toBeGreaterThanOrEqual(1);
     const share = (await earnItem(null, 'zm_ball_explorer'))!.ownedShare;
     expect(share).toEqual(bucketShare(row!.owners, row!.members));
+    roadLive(true);
     expect((await earnItem(null, 'zm_ball_season3_road'))!.ownedShare).toMatchObject({ owners: 0 });
   });
 

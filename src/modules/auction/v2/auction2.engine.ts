@@ -45,7 +45,7 @@ import {
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
-import { playTournament, rankTournament, titleChances } from './auction2.tournament.js';
+import { playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
 import { openTransferWindow } from './auction2.transfers.js';
 import type {
   Auction2CardPool,
@@ -76,6 +76,8 @@ export interface CreateAuction2MatchInput {
     displayName: string;
     ballId?: string;
     avatarCustomization?: unknown | null;
+    country?: string | null;
+    favoriteClub?: string | null;
     tier?: string | null;
     rp?: number | null;
     isGuest?: boolean;
@@ -104,6 +106,8 @@ export interface CreateAuction2MatchInput {
   bidClockMs?: number;
   /** The clock after a lot's first bid (ranked: shorter than the opening one). Absent: the same as the opening clock. */
   raiseClockMs?: number;
+  /** A friendly table's tournament format. Absent: the default for the table's size. */
+  format?: { rounds: 1 | 2; semis: boolean };
   context?: AuctionEngineContext;
 }
 
@@ -131,6 +135,8 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       displayName: human.displayName,
       avatarCustomization: human.avatarCustomization ?? null,
       ballId: human.ballId,
+      country: human.country,
+      favoriteClub: human.favoriteClub,
       tier: human.tier ?? null,
       rp: human.rp ?? null,
       isBot: false,
@@ -142,7 +148,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
-      ...(input.bots?.[index]?.avatarCustomization ? { avatarCustomization: input.bots[index].avatarCustomization } : {}),
+      avatarCustomization: input.bots?.[index]?.avatarCustomization ?? null,
       ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,
@@ -164,6 +170,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     category: input.category ?? null,
     ...(input.bidClockMs ? { bidClockMs: input.bidClockMs } : {}),
     ...(input.raiseClockMs ? { raiseClockMs: input.raiseClockMs } : {}),
+    ...(input.format ? { format: input.format } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -629,7 +636,7 @@ export function reviseTournament(
     ...state,
     seats,
     // Same calendar as before: only the results of what is still to be played are new.
-    tournament: { ...playTournament(seats, seed, shown, state.matchId), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
+    tournament: { ...playTournament(seats, seed, shown, state.matchId, { format: state.format }), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
     tournamentRevisions: closed,
     tournamentRevised: closed >= auction2ChangeWindows(new Set(state.tournament.league.map((fixture) => fixture.matchday)).size),
   }, context);
@@ -819,7 +826,10 @@ function startTournament(
     phase: 'tournament',
     currentLot: null,
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
-    tournament: { ...playTournament(seats, state.matchId), titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`) },
+    tournament: {
+      ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format }),
+      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format),
+    },
     tournamentStartedAt: context.nowIso(),
   }), context);
 }

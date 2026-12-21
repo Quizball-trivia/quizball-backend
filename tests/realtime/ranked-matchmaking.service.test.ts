@@ -41,7 +41,7 @@ const startDraftMock = vi.fn();
 const startRankedAiForUserMock = vi.fn();
 const acquireLockMock = vi.fn();
 const releaseLockMock = vi.fn();
-const getWalletMock = vi.fn();
+const storeCallsMock = vi.fn();
 const trackRankedQueueLeftMock = vi.fn();
 
 let redisMock: FakeRedis;
@@ -157,17 +157,13 @@ vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
   },
 }));
 
-// The queue reads priority separately from the mocked ticket wallet.
-// These fixtures are ordinary players with no paid membership.
-vi.mock('../../src/modules/store/premium.js', async (original) => ({
-  ...(await original<typeof import('../../src/modules/store/premium.js')>()),
-  membership: vi.fn(async () => undefined),
-}));
-
+// Ranked tickets are gone: matchmaking must never read or write wallets.
 vi.mock('../../src/modules/store/store.service.js', () => ({
-  storeService: {
-    getWallet: (...args: unknown[]) => getWalletMock(...args),
-  },
+  storeService: new Proxy({}, {
+    get: (_target, prop) => (typeof prop === 'string' && prop !== 'then'
+      ? (...args: unknown[]) => storeCallsMock(prop, ...args)
+      : undefined),
+  }),
 }));
 
 vi.mock('../../src/modules/stats/stats.service.js', () => ({
@@ -333,10 +329,12 @@ describe('ranked-matchmaking.service queue behavior', () => {
       },
       members: [],
     });
+    // Every queued player has 0 tickets: ranked is free and the column is never read.
     getUserByIdMock.mockImplementation(async (userId: string) => ({
       id: userId,
       nickname: userId,
       avatar_url: null,
+      tickets: 0,
     }));
     ensureProfileMock.mockImplementation(async (userId: string) => ({
       user_id: userId,
@@ -352,7 +350,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
       placement_points_against_sum: 0,
       current_win_streak: 0,
     }));
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 1 });
     startDraftMock.mockResolvedValue(undefined);
     startRankedAiForUserMock.mockResolvedValue(true);
   });
@@ -372,28 +369,22 @@ describe('ranked-matchmaking.service queue behavior', () => {
     };
   }
 
-  it('ignores a queue join while the user is mid-draft instead of emitting INSUFFICIENT_TICKETS', async () => {
+  it('ignores a queue join while the user is mid-draft and re-emits session state', async () => {
     // Reload-mid-draft regression (staging 2026-06-10): the client restores
-    // into "searching" and re-emits queue_join, but the ticket was already
-    // consumed at draft completion. The ticket preflight ran FIRST and
-    // emitted a spurious "You need a ticket" error + ranked:queue_left on
-    // top of a match that was starting fine. The session block must win.
+    // into "searching" and re-emits queue_join on top of a match that is
+    // starting fine. The session block must win over any preflight.
     const service = await loadService();
     const io = createIoMock();
     const socket = createSocketMock('u1');
     listOpenLobbiesForUserMock.mockResolvedValue([makeOpenLobby('lobby-draft', 'active')]);
-    getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
 
     await service.handleQueueJoin(io, socket as never);
 
     const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-    expect(userEmit).not.toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' })
-    );
+    expect(userEmit).not.toHaveBeenCalledWith('error', expect.anything());
     expect(userEmit).not.toHaveBeenCalledWith('ranked:queue_left');
-    // No wallet preflight, no enqueue — authoritative state re-emitted instead.
-    expect(getWalletMock).not.toHaveBeenCalled();
+    expect(getUserByIdMock).not.toHaveBeenCalledWith('u1');
+    expect(storeCallsMock).not.toHaveBeenCalled();
     expect(redisMock.multi).not.toHaveBeenCalled();
     expect(userEmit).toHaveBeenCalledWith(
       'session:state',
@@ -981,25 +972,43 @@ describe('ranked-matchmaking.service queue behavior', () => {
     prepareSpy.mockRestore();
   });
 
+  it('queues an idle user without any wallet or ticket check', async () => {
+    const service = await loadService();
+    const io = createIoMock();
+    const socket = createSocketMock('u1');
 
-  it('Season 3 tickets off: an idle user with no tickets joins the queue', async () => {
-    const { config } = await import('../../src/core/config.js');
-    const flags = config as unknown as Record<string, unknown>;
-    flags.SEASON3_TICKETS_OFF = true;
-    try {
-      const service = await loadService();
-      const io = createIoMock();
-      const socket = createSocketMock('u1');
-      getWalletMock.mockResolvedValue({ coins: 0, tickets: 0 });
+    await service.handleQueueJoin(io, socket as never);
 
-      await service.handleQueueJoin(io, socket as never);
+    const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
+    expect(getUserByIdMock).toHaveBeenCalledWith('u1');
+    expect(redisMock.multi).toHaveBeenCalledTimes(1);
+    expect(userEmit).toHaveBeenCalledWith('ranked:search_started', { durationMs: 10_000 });
+    expect(userEmit).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(userEmit).not.toHaveBeenCalledWith('ranked:queue_left');
+    expect(storeCallsMock).not.toHaveBeenCalled();
+  });
 
-      const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
-      expect(userEmit).not.toHaveBeenCalledWith('error', expect.objectContaining({ code: 'INSUFFICIENT_TICKETS' }));
-      expect(redisMock.multi).toHaveBeenCalledTimes(1);
-    } finally {
-      delete flags.SEASON3_TICKETS_OFF;
-    }
+  it('cancels the queue join when the user row is missing', async () => {
+    const service = await loadService();
+    const io = createIoMock();
+    const socket = createSocketMock('u1');
+    getUserByIdMock.mockResolvedValue(null);
+
+    await service.handleQueueJoin(io, socket as never);
+
+    const userEmit = (io.to as ReturnType<typeof vi.fn>)().emit as ReturnType<typeof vi.fn>;
+    expect(redisMock.multi).not.toHaveBeenCalled();
+    expect(userEmit).not.toHaveBeenCalledWith('ranked:search_started', expect.anything());
+    expect(userEmit).toHaveBeenCalledWith('ranked:queue_left');
+    expect(trackRankedQueueLeftMock).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u1',
+      source: 'server_abort',
+    }));
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      RANKED_MM_CANCEL_SEARCH_SCRIPT,
+      expect.objectContaining({ arguments: expect.arrayContaining(['u1']) })
+    );
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('debounces rapid queue joins so only one queued search is created', async () => {
@@ -1051,9 +1060,11 @@ describe('ranked-matchmaking.service queue behavior', () => {
       return [];
     });
     redisMock.eval.mockImplementation(async () => []);
-    getWalletMock.mockImplementation(async (userId: string) => {
+    // u2 drops between the first presence check and lobby creation.
+    const ensureProfileDefault = ensureProfileMock.getMockImplementation()!;
+    ensureProfileMock.mockImplementation(async (userId: string) => {
       if (userId === 'u1') absentUserIds.add('u2');
-      return { coins: 0, tickets: 1 };
+      return ensureProfileDefault(userId);
     });
 
     service.start(io);
@@ -1100,6 +1111,8 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(startRankedAiForUserMock).toHaveBeenCalledWith(io, 'u-fallback', {
       skipSearchEmit: true,
     });
+    expect(getUserByIdMock).toHaveBeenCalledWith('u-fallback');
+    expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
   it('skips AI fallback without touching queue state when the claimed user has no live socket', async () => {

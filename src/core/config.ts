@@ -310,6 +310,15 @@ const configSchema = z.object({
     .transform((val) => val !== "false" && val !== "0"),
   // Tic Tac Toe "Prove it" trial: one challenge per player per series against the rival's last answer. Needs the
   // football_grid_challenge migration; with the flag off neither its column nor its table is touched.
+  /** Tic Tac Toe: a known footballer the square's list lacks is checked by a model before he is refused. */
+  FOOTBALL_GRID_LIVE_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
+  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce"]).default("off"),
+  /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
+  FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
   FOOTBALL_GRID_CHALLENGE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
@@ -348,8 +357,8 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
-   * Season 3 Quiz Match items (helplines, packs, cosmetics, bundles): their catalogue entries, purchases, the starter
-   * gift, loadout writes and v5 match creation. Off = today's store; owned items and running v5 matches keep working.
+   * Season 3 Quiz Match items (cosmetics, bundles): their catalogue entries, purchases, loadout writes and items match
+   * creation. Off = today's store; owned items and running items matches keep working.
    */
   SEASON3_ITEMS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -370,11 +379,6 @@ const configSchema = z.object({
     .transform((val) => val === "true" || val === "1"),
   /** Season 3 Season Road (Season XP, levels, level rewards). Needs SEASON3_REWARDS_ENABLED too. Off by default. */
   SEASON3_ROAD_ENABLED: z
-    .enum(["true", "false", "1", "0", ""])
-    .default("false")
-    .transform((val) => val === "true" || val === "1"),
-  /** Season 3 has no ranked tickets: on = no ticket is consumed, refunded, refilled or sold. Off = today's tickets. */
-  SEASON3_TICKETS_OFF: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
@@ -404,7 +408,7 @@ const configSchema = z.object({
     .transform((val) => val.split(",").map((slug) => slug.trim()).filter((slug) => /^[a-z0-9-]{1,32}$/.test(slug))),
   /**
    * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
-   * coin/ticket pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
+   * coin pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
    */
   REAL_MONEY_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -685,13 +689,21 @@ const configSchema = z.object({
   OPENAI_IMAGE_MODEL: z.string().min(1).default('gpt-image-2'),
   OPENAI_IMAGE_QUALITY: z.enum(['low', 'medium', 'high']).default('high'),
 
-  // Anthropic (the Sky Shot judge: reads a typed answer the stored list does not know). Without a key the judge is off.
+  // Anthropic (live checks of typed answers the stored list does not know). Without a key they are off.
   ANTHROPIC_API_KEY: z.preprocess(
     (value) => value === '' ? undefined : value,
     z.string().min(1).optional(),
   ),
-  SKY_SHOT_JUDGE_MODEL: z.string().min(1).default('claude-opus-5-5'),
-  SKY_SHOT_JUDGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  /** The longest a player waits for a verdict; a web search that takes longer finishes without them. */
+  ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+  /** Checks a day per game, over all servers: what the model knows, and web searches (the costly ones). */
+  ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
+  ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
+  /** Sky Shot days kept built ahead from today, every hour, from reviewed questions in the library; 0 = off (HQ builds them). */
+  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(14),
+  /** Whether checked answers are looked at again and added to the lists by themselves. Off: they wait for HQ. */
+  ANSWER_LEARNING_ENABLED: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
 
   // No native sales until the provider credentials and an explicit SKU map are present.
   NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
@@ -709,9 +721,6 @@ const configSchema = z.object({
   APP_STORE_PRIVATE_KEY: z.string().optional(),
   GOOGLE_PLAY_SERVICE_EMAIL: z.string().optional(),
   GOOGLE_PLAY_PRIVATE_KEY: z.string().optional(),
-  PREMIUM_LIVE_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  PREMIUM_TEST_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  PREMIUM_TEST_RETURN_ORIGIN: z.string().url().default("http://127.0.0.1:3015").catch(""),
   // Stripe (Store payments)
   STRIPE_ACCOUNT_ID: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),

@@ -1,8 +1,6 @@
-import { sql } from '../../db/index.js';
-import { rankedAdmission, ticketError, TicketShortage, refundEntry, sharedRankedTickets, recoverDirectAuctionEntries } from '../../modules/store/ranked-entry.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
-import { trackAuctionMatchFound } from '../../core/analytics/game-events.js';
+import { emitAuctionMatchFound, botPlayerSummaries } from './auction-prematch.js';
 import { ErrorCode } from '../../core/errors.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -17,15 +15,12 @@ import {
   type AuctionContentLocale,
 } from '../../modules/auction/index.js';
 import { AuctionContentUnavailableError, AuctionStartingPriceUnavailableError } from '../../modules/auction/auction.errors.js';
-import type { AuctionPlayer, FormationName } from '../../modules/auction/auction.types.js';
+import type { FormationName } from '../../modules/auction/auction.types.js';
 import { FORMATION_BY_NAME } from '../../modules/auction/auction.constants.js';
 import {
   parseStoredAvatarCustomization,
   type AvatarCustomization,
 } from '../../modules/users/avatar-customization.js';
-import {
-  type AuctionMatchHumanPlayer,
-} from './auction-realtime.service.js';
 import {
   AUCTION_QUEUE_MAX_SEATS,
   activeAuctionMatchIdForUser,
@@ -40,10 +35,8 @@ import {
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn } from '../../modules/auction/v2/auction2.rank.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
-import { AUCTION_PREMATCH_RATED_SHOWDOWN_MS, AUCTION_PREMATCH_SHOWDOWN_MS } from './auction-prematch.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import type {
-  AuctionMatchFoundPayload,
   AuctionSearchCancelledPayload,
   AuctionSearchStartedPayload,
   AuctionSearchStatusPayload,
@@ -89,16 +82,9 @@ function randomFallbackDelayMs(): number {
     1_000
   );
 }
-// Server-authoritative ranked-style pre-match sequence once all 3 seats fill.
-// The full connected lineup stays visible first, followed by the showdown and
-// then a three-second countdown shared by every browser (was 5s: the extra
-// two "get ready" ticks were dead time). Keep in sync with auction-prematch.ts.
-const AUCTION_PREMATCH_LINEUP_MS = 2_500;
-const AUCTION_PREMATCH_COUNTDOWN_MS = 3_000;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
 
 interface QueuedAuctionSearch {
-  priority?: boolean;
   searchId: string;
   userId: string;
   displayName: string;
@@ -250,11 +236,6 @@ export const auctionMatchmakingService = {
       await clearAuctionUserMatchIndexAnyMode(user.id, activeMatchId).catch(() => {});
     }
 
-    const admission = await rankedAdmission(user.id);
-    if (!admission.allowed) {
-      socket.emit('auction:error', ticketError);
-      return;
-    }
     try {
       // Resolved only once the guards pass: a refused request reads nothing, and a failure answers as a content error.
       input.locale = await auctionContentService.resolveContentLocale(rawInput.locale);
@@ -353,7 +334,6 @@ export const auctionMatchmakingService = {
 
           const now = Date.now();
           const search: QueuedAuctionSearch = {
-            priority: admission.priority,
             searchId: randomUUID(),
             userId: user.id,
             displayName: user.nickname ?? 'Player',
@@ -744,13 +724,15 @@ async function startClaimedGroup(
         createId: (kind) => kind === 'match' ? claim.matchId : randomUUID(),
       },
       beforeStartEvents: (prepared) => {
-        return emitMatchFound(
+        return emitAuctionMatchFound(
           io,
           prepared.matchId,
           humans,
           botPlayerSummaries(prepared.seats),
           locale,
           prepared.formation,
+          'queue',
+          prepared.roomIntro,
         );
       },
     });
@@ -790,18 +772,6 @@ async function startClaimedGroup(
       return;
     }
 
-    if (error instanceof TicketShortage) {
-      const excluded = new Set(error.empty);
-      const { dropped } = await requeueFailedClaim(claim, null, excluded);
-      for (const search of dropped) {
-        io.to(`user:${search.userId}`).emit('auction:error', excluded.has(search.userId)
-          ? ticketError
-          : { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'Please search again.' });
-      }
-      return;
-    }
-    // Settle the confirmed absence before retiring this claim for a retry.
-    if (sharedRankedTickets()) await sql.begin(tx => refundEntry(tx, 'auction', claim.matchId));
     // Transient start failures (DB admission shed under a burst, content
     // retries exhausted) must NOT eject users from the queue — the searches
     // were already claimed, so REQUEUE them with a fresh fill timer and only
@@ -907,9 +877,6 @@ async function recoverAbandonedClaims(): Promise<void> {
   if (!io || !redis?.isOpen) return;
   recoveryRunning = true;
   try {
-    await recoverDirectAuctionEntries(auctionMatchExists).catch((error) => {
-      logger.warn({ error }, 'Auction direct start recovery deferred');
-    });
     const dueTokens = await redis.zRangeByScore(AUCTION_MM_CLAIMS_KEY, 0, Date.now(), {
       LIMIT: { offset: 0, count: 50 },
     });
@@ -939,8 +906,6 @@ async function recoverAbandonedClaims(): Promise<void> {
         await completeClaim(claim, 'recovered_committed');
         continue;
       }
-      // Recover a process exit between PostgreSQL debit and Redis match creation.
-      if (sharedRankedTickets()) await sql.begin(tx => refundEntry(tx,'auction',claim.matchId));
       if (!config.AUCTION_ENABLED) {
         await cancelClaimForDisabledMode(io, claim);
         continue;
@@ -1169,7 +1134,6 @@ async function cancelClaimForDisabledMode(
 async function requeueFailedClaim(
   claim: ClaimedAuctionGroup,
   io: QuizballServer | null = matchmakingIo,
-  excluded = new Set<string>(),
 ): Promise<{ requeued: QueuedAuctionSearch[]; dropped: QueuedAuctionSearch[] }> {
   const redis = getRedisClient();
   if (!redis?.isOpen) return { requeued: [], dropped: [...claim.searches] };
@@ -1185,14 +1149,14 @@ async function requeueFailedClaim(
     const requeued: QueuedAuctionSearch[] = [];
     const dropped: QueuedAuctionSearch[] = [];
     for (const search of claim.searches) {
-      const startFailures = (search.startFailures ?? 0) + (excluded.size ? 0 : 1);
+      const startFailures = (search.startFailures ?? 0) + 1;
       const state = states.get(search.userId);
       const hasConflictingSession = !fencesOwned
         || !state
         || Boolean(state.activeMatchId)
         || Boolean(state.queueSearchId)
         || state.openLobbyIds.length > 0;
-      if (excluded.has(search.userId) || hasConflictingSession || startFailures >= AUCTION_MM_MAX_START_FAILURES) {
+      if (hasConflictingSession || startFailures >= AUCTION_MM_MAX_START_FAILURES) {
         dropped.push(search);
       } else {
         requeued.push({
@@ -1325,71 +1289,6 @@ function sharedPairingUserKey(userId: string): string {
   return `${SHARED_PAIRING_USER_KEY_PREFIX}${userId}`;
 }
 
-function emitMatchFound(
-  io: QuizballServer,
-  matchId: string,
-  humans: readonly AuctionMatchHumanPlayer[],
-  botPlayers: AuctionMatchFoundPayload['botPlayers'],
-  locale: AuctionContentLocale,
-  formation: FormationName
-): { countdownEndsAtMs: number } {
-  const serverNowMs = Date.now();
-  // Bots pop into the lineup at staggered, randomized moments — sometimes
-  // together, usually seconds apart — instead of materializing as a block.
-  // The lineup stage stretches to cover the last arrival.
-  const togetherRoll = Math.random();
-  let previousDelayMs = 0;
-  const staggeredBots = botPlayers.map((bot, index) => {
-    const joinDelayMs = index === 0
-      ? Math.round(Math.random() * 1_500)
-      : togetherRoll < 0.25
-        ? previousDelayMs
-        : previousDelayMs + Math.round(1_000 + Math.random() * 4_000);
-    previousDelayMs = joinDelayMs;
-    return { ...bot, joinDelayMs };
-  });
-  const maxJoinDelayMs = staggeredBots.reduce((max, bot) => Math.max(max, bot.joinDelayMs), 0);
-  const lineupEndsAtMs = serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
-  const showdownEndsAtMs = lineupEndsAtMs + (auctionRankedOn() ? AUCTION_PREMATCH_RATED_SHOWDOWN_MS : AUCTION_PREMATCH_SHOWDOWN_MS);
-  const payload: AuctionMatchFoundPayload = {
-    matchId,
-    humanUserIds: humans.map((human) => human.userId),
-    botCount: staggeredBots.length,
-    botPlayers: staggeredBots,
-    locale,
-    formation,
-    serverNow: new Date(serverNowMs).toISOString(),
-    lineupEndsAt: new Date(lineupEndsAtMs).toISOString(),
-    showdownEndsAt: new Date(showdownEndsAtMs).toISOString(),
-    // Single server-chosen instant so all clients finish the countdown in sync.
-    countdownEndsAt: new Date(showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS).toISOString(),
-  };
-  const foundAt = new Date(serverNowMs);
-  for (const human of humans) {
-    io.to(`user:${human.userId}`).emit('auction:match_found', payload);
-    trackAuctionMatchFound({
-      origin: 'queue',
-      userId: human.userId,
-      matchId,
-      humanCount: humans.length,
-      botCount: staggeredBots.length,
-      locale,
-      formation,
-      occurredAt: foundAt,
-    });
-  }
-  return { countdownEndsAtMs: showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS };
-}
-
-function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundPayload['botPlayers'] {
-  return seats
-    .filter((seat) => seat.isBot)
-    .map((seat) => ({
-      seatId: seat.seatId,
-      displayName: seat.displayName,
-    }));
-}
-
 /**
  * True only if the user is genuinely still seated in a live (non-finished)
  * auction match. Used to self-heal a stale `socket.data.matchId` so a user who
@@ -1515,7 +1414,6 @@ async function readSearch(
   return {
     searchId,
     userId: row.userId,
-    priority: row.priority === '1',
     displayName: row.displayName,
     avatarCustomization: parseQueuedAvatarCustomization(row.avatarCustomization),
     locale: row.locale,
@@ -1534,7 +1432,6 @@ function searchHashFields(
   return {
     searchId: search.searchId,
     userId: search.userId,
-    priority: search.priority ? '1' : '0',
     displayName: search.displayName,
     avatarCustomization: search.avatarCustomization
       ? JSON.stringify(search.avatarCustomization)
@@ -1572,7 +1469,7 @@ async function listQueuedSearches(
   }
   const queued = searches
     .filter((search): search is QueuedAuctionSearch => search !== null)
-    .sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || a.queuedAt - b.queuedAt);
+    .sort((a, b) => a.queuedAt - b.queuedAt);
   setAuctionMatchmakingQueueDepth(queued.length);
   return queued;
 }

@@ -65,6 +65,8 @@ export interface PublicAuction2Seat {
   avatarUrl: string | null;
   ballId?: string;
   avatarCustomization: unknown | null;
+  country?: string | null;
+  favoriteClub?: string | null;
   tier: string | null;
   rp: number | null;
   card?: AuctionPlayer['card'];
@@ -247,6 +249,8 @@ function toPublicSeat(
     avatarUrl: seat.avatarUrl ?? null,
     avatarCustomization: seat.avatarCustomization ?? null,
     ballId: seat.ballId,
+    country: seat.country ?? null,
+    favoriteClub: seat.favoriteClub ?? null,
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
     ...(seat.card ? { card: seat.card } : {}),
@@ -323,8 +327,10 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     table: leagueOver ? tournament.table : state.seats.map((seat, index) => ({
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
-    // Who reaches the final is a result too, until the league is over.
-    final: leagueOver ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    // Who reaches the semi-finals is a result too, until the league is over; who wins them, until they are played.
+    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
+    // Who reaches the final is a result too, until the league is over (and, with semi-finals, until they are played).
+    final: leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }

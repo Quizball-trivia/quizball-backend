@@ -121,14 +121,34 @@ describe('Auction 2.0 January transfer window', () => {
     expect(auction2TransferMatchday(4)).toBe(3);
     expect(auction2TransferMatchday(3)).toBe(3);
     expect(auction2TransferMatchday(2)).toBe(1);
-    expect(auction2TransferMatchday(5)).toBeNull();
+    expect(auction2TransferMatchday(5)).toBe(5);
+    expect(auction2TransferMatchday(6)).toBe(5);
+    expect(auction2TransferMatchday(7)).toBeNull();
     const t = AUCTION2_TOURNAMENT_TIMELINE;
     const extra = t.transferMs - t.changeMs;
     expect(windowMs(3).closesMs - windowMs(3).opensMs).toBe(t.transferMs);
     expect(auction2ChangeWindowMs(3, 3).opensMs).toBe(auction2ChangeWindowMs(3).opensMs);
     expect(auction2ChangeWindowMs(4, 3).opensMs).toBe(auction2ChangeWindowMs(4).opensMs + extra);
     expect(auction2TournamentDurationMs(6, false, 3)).toBe(auction2TournamentDurationMs(6) + extra);
-    expect(openTransferWindow(league([1, 2, 3, 4, 5].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
+    expect(openTransferWindow(league([1, 2, 3, 4, 5, 6, 7].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
+  });
+
+  it('with semi-finals: hides who plays them until the league is over, and who reaches the final until they are played', () => {
+    const state = league([1, 2, 3, 4, 5, 6].map((n) => squad(`s-${n}`, 80, 0)));
+    expect(state.tournament!.semis).toHaveLength(2);
+    // Mid-league: nobody is named in a semi-final or the final.
+    const early = toPublicAuction2MatchState({ ...state, tournamentRevisions: 3 }).tournament!;
+    expect(early.semis!.every((tie) => tie.homeSeatId === '' && tie.awaySeatId === '' && tie.winnerSeatId === null)).toBe(true);
+    expect(early.final.homeSeatId).toBe('');
+    // The talk after the last matchday (before the semi-finals): the four are named, their results and the finalists are not.
+    const talk = toPublicAuction2MatchState({ ...state, tournamentRevisions: 9 }).tournament!;
+    expect(talk.semis!.map((tie) => [tie.homeSeatId, tie.awaySeatId])).toEqual(state.tournament!.semis!.map((tie) => [tie.homeSeatId, tie.awaySeatId]));
+    expect(talk.semis!.every((tie) => tie.winnerSeatId === null && tie.events!.length === 0)).toBe(true);
+    expect(talk.final.homeSeatId).toBe('');
+    // Every talk closed: the whole tournament is told.
+    expect(toPublicAuction2MatchState({ ...state, tournamentRevised: true }).tournament!.semis).toEqual(state.tournament!.semis);
+    const t = AUCTION2_TOURNAMENT_TIMELINE;
+    expect(auction2TournamentDurationMs(10, false, 5, true)).toBe(auction2TournamentDurationMs(10, false, 5) + t.semiMs);
   });
 
   it('deals each manager still at the table a spin without anyone already in the match, best players first', () => {

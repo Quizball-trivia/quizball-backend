@@ -5,13 +5,6 @@ import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 import type { QuizballServer, QuizballSocket } from '../../src/realtime/socket-server.js';
 
-// Keep the in-memory match store isolated from wallet SQL and the Redis
-// recovery sweep. premium-ranked.integration.test.ts covers the real debit.
-vi.mock('../../src/modules/store/ranked-entry.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/modules/store/ranked-entry.js')>(),
-  saveRankedAuction: (_id: string, _players: string[], save: () => Promise<unknown>) => save(),
-}));
-
 // The rank layer is the database's: here only whether Auction is ranked, and what the table did at its end.
 const rank = vi.hoisted(() => ({ on: false, admit: undefined as boolean | undefined, rosterShort: false, withdrawn: [] as string[], finished: [] as Array<{ matchId: string; phase: string }> }));
 vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
@@ -22,7 +15,6 @@ vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) 
   withdrawAuctionTable: async (matchId: string) => { rank.withdrawn.push(matchId); },
   finishAuctionRank: async (state: { matchId: string; phase: string }) => { rank.finished.push({ matchId: state.matchId, phase: state.phase }); return true; },
 }));
-
 const closeTable = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/realtime/services/auction-lobby-teardown.service.js', () => ({ teardownFinishedLobbyAuction: closeTable }));
 

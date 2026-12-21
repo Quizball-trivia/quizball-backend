@@ -12,7 +12,7 @@ const equipSchema = z.object({
 
 export const roadRewardSchema = z.object({
   key: z.string(),
-  kind: z.enum(['skin', 'title', 'badge', 'coins', 'helpline']),
+  kind: z.enum(['skin', 'title', 'badge', 'coins']),
   state: z.enum(['locked', 'earned', 'pass']),
   owed: z.boolean(),
   slug: z.string().optional(),
@@ -22,8 +22,6 @@ export const roadRewardSchema = z.object({
   titleId: z.string().optional(),
   grade: z.number().int().optional(),
   coins: z.number().int().optional(),
-  helpline: z.enum(['fifty', 'fans', 'freeze', 'second']).optional(),
-  swapped: z.boolean().optional(),
   ref: z.string().nullable().optional(),
   equip: equipSchema.nullable().optional(),
 });

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { zoneMatchPackSchema, type ZoneMatchContent } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import { zoneMatchFreeV1Engine, zoneMatchPaidV2Engine, zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
-import { HELPLINES } from '../../src/modules/room/games/zone-match/engine/zoneMatch.cards.js';
 import { IDLE, type MatchState } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { seatView } from '../../src/modules/room/games/zone-match/engine/zoneMatch.view.js';
 
@@ -33,15 +32,15 @@ describe('a version-1 match finishes under the rules it began with', () => {
     const started = zoneMatchFreeV1Engine.tick(gate, content, gate.deadline);
     expect(started.phase).toBe('match');
     expect(started.match.windowMode).toBe('round');
-    expect(started.match.deck.player).not.toEqual([...HELPLINES]);
+    expect(started.match.deck.player).not.toEqual([]);
   });
 
-  it('versions 2 and 4 start straight into the match with the helplines, usable on any question', () => {
+  it('versions 2 and 4 start straight into the match without cards', () => {
     for (const engine of [zoneMatchPaidV2Engine, zoneMatchRoomEngine]) {
       const s = engine.start(2, content, 0);
       expect(s.phase).toBe('match');
       expect(s.match.windowMode).toBe('question');
-      expect(s.match.deck.player).toEqual([...HELPLINES]);
+      expect(s.match.deck.player).toEqual([]);
     }
   });
 });

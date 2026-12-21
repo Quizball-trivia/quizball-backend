@@ -41,7 +41,7 @@ const { cratesService, crateRequestCountry } = await import('../../src/modules/s
 const { cratesListResponseSchema, crateHistoryResponseSchema, openCrateResponseSchema, crateIntentResponseSchema, cratePendingResponseSchema } = await import('../../src/modules/store/store.schemas.js');
 
 const prize = { key: 'p:zz_pebble', kind: 'item' as const, slot: 'ball' as const, part: 'ball', itemId: 'zz_pebble', name: { en: 'Pebble' }, rarity: 'common' as const, earnedOnly: false as const, acquire: 'buy' as const, owned: true, chance: 0 };
-const wallet = { coins: 700, coinDebt: 0, tickets: 0, ticketPurchaseCooldown: { canBuy: true, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 10 } };
+const wallet = { coins: 700, coinDebt: 0, tickets: 5, ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 }, ticketsEnabled: false };
 
 describe('crate routes', () => {
   let app: Server;

@@ -1,4 +1,3 @@
-import { saveRankedAuction } from '../../modules/store/ranked-entry.js';
 import { dressAuctionBots } from './auction-card-balls.js';
 import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
@@ -102,6 +101,7 @@ export interface AuctionStartAiMatchOptions {
    * (it waits for the clients' own "ready" acks).
    */
   beforeStartEvents?: (match: {
+    roomIntro?: boolean;
     matchId: string;
     formation: FormationName;
     seats: readonly AuctionPlayer[];
@@ -114,6 +114,8 @@ export interface AuctionMatchHumanPlayer {
   displayName: string;
   avatarCustomization?: unknown | null;
   /** Ranked identity for the pre-match showdown cards. */
+  country?: string | null;
+  favoriteClub?: string | null;
   tier?: string | null;
   rp?: number | null;
   /** Account-less friend-room guest: no ranked identity is created for the card. */
@@ -307,7 +309,7 @@ async function handleStartPracticeMatch(
         ...options,
         anonymousBots: true,
         beforeStartEvents: (prepared) => {
-          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice');
+          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice', prepared.roomIntro);
         },
         stillWanted: () => current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
@@ -407,10 +409,7 @@ export async function startAuctionMatchForHumans(
     // Last look before the table exists (reservations are released by the
     // compensation below); from here on a cancel can no longer undo the seating.
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    const save = () => auctionStateStore.save(withRound, { now: context.now(), claimKey: options.claimKey });
-    saved = (input.origin ?? 'queue') === 'queue'
-      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auctionStateStore.load(matchId), Boolean(options.claimKey))
-      : await save();
+    saved = await auctionStateStore.save(withRound, { now: context.now(), claimKey: options.claimKey });
   } catch (error) {
     if (persistentBots.length > 0) {
       await releaseAuctionReservations(matchId, 'seating_failed');
@@ -559,9 +558,12 @@ export async function resolveHumanAvatars(
       // Independent best-effort enrichments: a failed avatar lookup must not
       // also cost the player their tier frame (and vice versa).
       try {
-        if (resolved.avatarCustomization == null) {
+        if (!player.isGuest || resolved.avatarCustomization == null) {
           const user = await usersRepo.getById(player.userId);
-          resolved = { ...resolved, avatarCustomization: user?.avatar_customization ?? null };
+          resolved = {
+            ...resolved, avatarCustomization: resolved.avatarCustomization ?? user?.avatar_customization ?? null,
+            country: user?.country ?? null, favoriteClub: user?.favorite_club ?? null,
+          };
         }
       } catch (error) {
         logger.warn({ error, userId: player.userId }, 'Auction: failed to load human avatar');

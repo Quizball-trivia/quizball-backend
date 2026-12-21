@@ -37,8 +37,10 @@ const product = (slug: string, type: string, metadata: unknown) => ({
 const ROWS = [
   product('coin_pack_100', 'coin_pack', { coins: 100 }),
   product('mystery_box', 'mystery', { anything: true }),
+  product('zm_celebration_samba', 'cosmetic', { game: 'zone_match', slot: 'celebration', itemId: 'samba', rarity: 'rare' }),
+  product('zm_celebration_broken', 'cosmetic', { game: 'zone_match', slot: 'celebration', itemId: '<b>', rarity: 'rare' }),
   product('zm_helpline_fifty', 'helpline', { game: 'zone_match', helplineId: 'fifty' }),
-  product('zm_helpline_broken', 'helpline', { game: 'zone_match', helplineId: 'teleport' }),
+  product('zm_pack_starter', 'helpline_pack', { game: 'zone_match', packId: 'starter', contents: { fifty: 2 } }),
 ];
 
 const inventoryRow = (row: ReturnType<typeof product>) => ({
@@ -71,8 +73,8 @@ describe('store readers with game items and unknown types', () => {
   it('switch on: adds valid game items, still skipping unknown types and malformed game items', async () => {
     config.SEASON3_ITEMS_ENABLED = true;
     // Season 3 sells its own coin packs: the legacy ones leave the catalogue (an owned row still reads).
-    expect((await storeService.listProducts()).items.map((p) => p.slug)).toEqual(['zm_helpline_fifty']);
-    expect((await storeService.getInventory('u')).items.map((p) => p.slug)).toEqual(['coin_pack_100', 'zm_helpline_fifty']);
+    expect((await storeService.listProducts()).items.map((p) => p.slug)).toEqual(['zm_celebration_samba']);
+    expect((await storeService.getInventory('u')).items.map((p) => p.slug)).toEqual(['coin_pack_100', 'zm_celebration_samba']);
   });
 
   it('keeps the legacy types strict: a malformed legacy row still fails loudly', async () => {
@@ -92,12 +94,19 @@ describe('coin purchases of game items', () => {
 
   it('switch off: a game item is not for sale (404)', async () => {
     config.SEASON3_ITEMS_ENABLED = false;
-    await expect(storeService.purchaseWithCoins('u', 'zm_helpline_fifty', { requestId: '6f1c4f9e-6a0e-4b8b-9a51-0d6c8f1d2e3a' }))
+    await expect(storeService.purchaseWithCoins('u', 'zm_celebration_samba', { requestId: '6f1c4f9e-6a0e-4b8b-9a51-0d6c8f1d2e3a' }))
       .rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('switch on: a game item needs a purchase intent id (400)', async () => {
     config.SEASON3_ITEMS_ENABLED = true;
-    await expect(storeService.purchaseWithCoins('u', 'zm_helpline_fifty')).rejects.toMatchObject({ statusCode: 400 });
+    await expect(storeService.purchaseWithCoins('u', 'zm_celebration_samba')).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it.each(ROWS.filter((row) => row.type.startsWith('helpline')))('refuses retired $slug even when still active', async (row) => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.getProductBySlugInTx as Mock).mockResolvedValue(row);
+    await expect(storeService.purchaseWithCoins('u', row.slug, { requestId: '6f1c4f9e-6a0e-4b8b-9a51-0d6c8f1d2e3a' }))
+      .rejects.toMatchObject({ statusCode: 404 });
   });
 });

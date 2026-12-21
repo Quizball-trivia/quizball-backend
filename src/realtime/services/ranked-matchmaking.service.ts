@@ -1,4 +1,3 @@
-import { membership } from '../../modules/store/premium.js';
 import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability } from '../../modules/users/capabilities.js';
 import { randomUUID } from 'crypto';
@@ -6,7 +5,6 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { config } from '../../core/config.js';
 import { countryPayload } from '../../core/country.js';
-import { NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../redis.js';
 import { acquireLock, releaseLock } from '../locks.js';
@@ -14,7 +12,6 @@ import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { lobbiesService } from '../../modules/lobbies/lobbies.service.js';
 import { rankedService } from '../../modules/ranked/ranked.service.js';
 import { statsService } from '../../modules/stats/stats.service.js';
-import { storeService } from '../../modules/store/store.service.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { startDraft, startRankedAiForUser } from './lobby-realtime.service.js';
@@ -108,10 +105,6 @@ async function clearPairingInFlight(userIds: string[]): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
   await redis.del(userIds.map((userId) => rankedPairingInFlightKey(userId)));
-}
-
-function isMissingUserWalletError(error: unknown): error is NotFoundError {
-  return error instanceof NotFoundError && error.message === 'User not found';
 }
 
 async function bestEffortCancelRankedQueueSearch(userId: string, source: string): Promise<string | null> {
@@ -370,71 +363,10 @@ async function emitLobbyState(io: QuizballServer, lobbyId: string): Promise<void
   io.to(`lobby:${lobbyId}`).emit('lobby:state', state);
 }
 
-function emitInsufficientTickets(
-  io: QuizballServer,
-  userId: string,
-  source: string,
-  tickets: number
-): void {
-  trackRankedQueueLeft({
-    userId,
-    source: 'server_abort',
-    searchFound: false,
-    searchId: null,
-  });
-  io.to(`user:${userId}`).emit('ranked:queue_left');
-  io.to(`user:${userId}`).emit('error', {
-    code: 'INSUFFICIENT_TICKETS',
-    message: 'You need a ticket to start ranked.',
-    meta: {
-      source,
-      tickets,
-    },
-  });
-}
-
-async function getRankedTicketWallets(userIds: string[]): Promise<Record<string, { coins: number; tickets: number; premium?: {active: boolean} }>> {
-  const entries = await Promise.all(
-    [...new Set(userIds)].map(async (userId) => {
-      const wallet = await storeService.getWallet(userId);
-      return [userId, wallet] as const;
-    })
-  );
-  return Object.fromEntries(entries);
-}
-
-async function hasTicketForRankedQueue(io: QuizballServer, userId: string, source: string): Promise<boolean> {
-  let wallet: { coins: number; tickets: number; premium?: {active: boolean} };
-  try {
-    wallet = await storeService.getWallet(userId);
-  } catch (error) {
-    if (isMissingUserWalletError(error)) {
-      await handleStaleRankedQueueUser(io, userId, source);
-      return false;
-    }
-    throw error;
-  }
-
-  // Season 3 has no tickets (the wallet read above still catches a deleted account).
-  if (config.SEASON3_TICKETS_OFF) return true;
-  if (wallet.premium?.active || wallet.tickets >= 1) {
-    logger.info({ userId, source, tickets: wallet.tickets }, 'Ranked ticket preflight passed');
-    rankedDebug('ticket_preflight_passed', {
-      user: rankedDebugUser(userId),
-      source,
-      tickets: wallet.tickets,
-    });
-    return true;
-  }
-
-  logger.warn({ userId, source, tickets: wallet.tickets }, 'Ranked ticket preflight blocked queue start');
-  rankedDebug('ticket_preflight_blocked', {
-    user: rankedDebugUser(userId),
-    source,
-    tickets: wallet.tickets,
-  });
-  emitInsufficientTickets(io, userId, source, wallet.tickets);
-  await userSessionGuardService.emitState(io, userId);
+/** A queued player whose account row is gone gets their search cancelled instead of a match. */
+async function rankedQueueUserExists(io: QuizballServer, userId: string, source: string): Promise<boolean> {
+  if (await usersRepo.getById(userId)) return true;
+  await handleStaleRankedQueueUser(io, userId, source);
   return false;
 }
 
@@ -515,12 +447,11 @@ async function enqueueRequeuedSearch(
     searchFields.countryCode = socket.data.currentCountry;
   }
   if (partnerPlayId) searchFields.playId = partnerPlayId;
-  const priority = pool === PUBLIC_RANKED_POOL && (await membership(userId))?.active;
   const multiResult = await redis
     .multi()
     .hSet(rankedSearchKey(newSearchId), searchFields)
     .expire(rankedSearchKey(newSearchId), SEARCH_KEY_TTL_SEC)
-    .zAdd(poolKeys.queue, { score: priority ? now - 4e12 : now, value: newSearchId })
+    .zAdd(poolKeys.queue, { score: now, value: newSearchId })
     .zAdd(poolKeys.timeouts, { score: deadlineAt, value: newSearchId })
     .hSet(RANKED_MM_USER_MAP_KEY, userId, newSearchId)
     .exec();
@@ -681,6 +612,9 @@ export async function startHumanRankedMatch(
         await Promise.all(
           missingUserIds.map((userId) => handleStaleRankedQueueUser(io, userId, 'ranked_human_pair_user_lookup'))
         );
+        for (const presentId of [userAId, userBId].filter((id) => !missingUserIds.includes(id))) {
+          await requeueRankedSearch(io, presentId, pool);
+        }
         span.setAttribute('quizball.skipped_missing_user', true);
         return;
       }
@@ -707,43 +641,6 @@ export async function startHumanRankedMatch(
         rankedService.ensureProfile(userAId),
         rankedService.ensureProfile(userBId),
       ]);
-      // Partner players hold a reserved play instead of a ticket (checked again when the match is created).
-      const skipTickets = partnerPool || config.SEASON3_TICKETS_OFF;
-      const wallets = skipTickets ? {} : await getRankedTicketWallets([userAId, userBId]);
-      const insufficientUserIds = skipTickets
-        ? []
-        : [userAId, userBId].filter((userId) => !wallets[userId]?.premium?.active && (wallets[userId]?.tickets ?? 0) < 1);
-      if (insufficientUserIds.length > 0) {
-        logger.warn(
-          {
-            userAId,
-            userBId,
-            insufficientUserIds,
-            wallets,
-          },
-          'Ranked human match creation skipped: insufficient tickets after pairing'
-        );
-        rankedDebug('human_pair_skipped_insufficient_tickets', {
-          userA: rankedDebugUser(userAId),
-          userB: rankedDebugUser(userBId),
-          insufficientCount: insufficientUserIds.length,
-        });
-        for (const userId of [userAId, userBId].filter((id) => !insufficientUserIds.includes(id))) {
-          trackRankedQueueLeft({
-            userId,
-            source: 'server_abort',
-            searchFound: false,
-            searchId: null,
-          });
-          io.to(`user:${userId}`).emit('ranked:queue_left');
-        }
-        for (const userId of insufficientUserIds) {
-          emitInsufficientTickets(io, userId, 'ranked_human_pair_preflight', wallets[userId]?.tickets ?? 0);
-        }
-        await Promise.all([userSessionGuardService.emitState(io, userAId), userSessionGuardService.emitState(io, userBId)]);
-        span.setAttribute('quizball.skipped_insufficient_tickets', true);
-        return;
-      }
       {
         const [userACancelled, userBCancelled] = await getCancelFlags();
         if (userACancelled || userBCancelled) {
@@ -1023,7 +920,7 @@ async function startAiFallback(
       });
       return;
     }
-    if (!partnerPool && !await hasTicketForRankedQueue(io, userId, 'ranked_ai_fallback_preflight')) {
+    if (!partnerPool && !await rankedQueueUserExists(io, userId, 'ranked_ai_fallback_preflight')) {
       return;
     }
     // The partner search already waited its ~10 s (contract §7.1); the bot is found right away.
@@ -1251,7 +1148,7 @@ export const rankedMatchmakingService = {
     }
     const poolKeys = rankedPoolKeys(pool);
     /**
-     * Partner players reserve today's play (quota, Tbilisi day) when a search starts, instead of a ticket; an open
+     * Partner players reserve today's play (quota, Tbilisi day) when a search starts; an open
      * play is reused, so a re-sent join or a requeue never takes a second one.
      */
     let partnerPlayId: string | null = null;
@@ -1304,13 +1201,10 @@ export const rankedMatchmakingService = {
       appMetrics.rankedQueueJoins.add(1);
 
       // ORDER MATTERS: check whether the user already has session state
-      // (active match / lobby / draft / in-flight pairing) BEFORE the ticket
-      // preflight. A reload mid-draft restores the client into "searching"
-      // and re-emits queue_join, but the ticket was already consumed when the
-      // draft completed — preflighting first emitted a spurious
-      // INSUFFICIENT_TICKETS error (+ ranked:queue_left) on top of a match
-      // that was starting fine (staging 2026-06-10). With a session block we
-      // re-emit authoritative state and let the rejoin flow own the UX.
+      // (active match / lobby / draft / in-flight pairing) first. A reload
+      // mid-draft restores the client into "searching" and re-emits
+      // queue_join; with a session block we re-emit authoritative state and
+      // let the rejoin flow own the UX.
       // (A bare queueSearchId is NOT handled here: the debounce/resume logic
       // below re-emits the search with the correct REMAINING duration.)
       let earlySessionBlock = await getRankedMatchmakingSessionBlock(userId);
@@ -1479,13 +1373,8 @@ export const rankedMatchmakingService = {
         return;
       }
 
-      if (!partner && !await hasTicketForRankedQueue(io, userId, 'ranked_queue_join_preflight')) {
-        span.setAttribute('quizball.queue_block_reason', 'INSUFFICIENT_TICKETS');
-        trackRankedQueueJoinIgnored({
-          userId,
-          reason: 'insufficient_tickets',
-          ...queueClientContext,
-        });
+      if (!partner && !await rankedQueueUserExists(io, userId, 'ranked_queue_join_preflight')) {
+        span.setAttribute('quizball.queue_block_reason', 'USER_MISSING');
         return;
       }
 
@@ -1737,12 +1626,11 @@ export const rankedMatchmakingService = {
           // The partner reconciler tears a stuck search down only when it belongs to the play it judged stuck.
           if (partnerPlayId) searchFields.playId = partnerPlayId;
 
-          const priority = pool === PUBLIC_RANKED_POOL && (await membership(userId))?.active;
           const multiResult = await redis
             .multi()
             .hSet(rankedSearchKey(newSearchId), searchFields)
             .expire(rankedSearchKey(newSearchId), SEARCH_KEY_TTL_SEC)
-            .zAdd(poolKeys.queue, { score: priority ? now - 4e12 : now, value: newSearchId })
+            .zAdd(poolKeys.queue, { score: now, value: newSearchId })
             .zAdd(poolKeys.timeouts, { score: deadlineAt, value: newSearchId })
             .hSet(RANKED_MM_USER_MAP_KEY, userId, newSearchId)
             .exec();

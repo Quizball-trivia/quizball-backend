@@ -2496,6 +2496,67 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       });
     });
 
+    it('one answer at a time: each is judged at once, kept on reload, and the record closes with the picks', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const runtime = await createReadyTurn('private');
+        const claimed = await answer(runtime.matchId, runtime.playerA, runtime.stateVersion, 0, 'Grid Player 1');
+        const quiz = await footballGridService.callChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion });
+        const [pending] = await challengeRows(runtime.matchId);
+        const key = pending.answer_key;
+        await expect(footballGridService.pickChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: quiz.stateVersion, question: 0, pick: key[0] }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+        await expect(footballGridService.pickChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: quiz.stateVersion, question: 1, pick: key[1] }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+        const first = await footballGridService.pickChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: quiz.stateVersion, question: 0, pick: key[0] });
+        expect(first.challenge).toMatchObject({ status: 'quiz', picks: [key[0]], correct: [key[0]] });
+        expect(first.turnDeadlineAt).toBe(quiz.turnDeadlineAt);
+        expect((await footballGridRepo.loadState(runtime.matchId))?.challenge).toMatchObject({ status: 'quiz', picks: [key[0]], correct: [key[0]] });
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'pending', picks: null });
+        // The board waits for the quiz: a pass is turned away at the door, so it cannot hold up the next answer.
+        await expect(footballGridService.pass({ matchId: runtime.matchId, userId: runtime.playerB, commandId: randomUUID(), expectedStateVersion: first.stateVersion }))
+          .rejects.toMatchObject({ details: { gridCode: 'CHALLENGE_PENDING' } });
+        expect(await db`SELECT 1 FROM football_grid_matches WHERE match_id = ${runtime.matchId} AND pending_command_id IS NOT NULL`).toHaveLength(0);
+        await expect(footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: first.stateVersion, picks: [key[0] === 0 ? 1 : 0, key[1]] }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+        const done = await footballGridService.pickChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: first.stateVersion, question: 1, pick: key[1] });
+        expect(done.challenge).toMatchObject({ status: 'resolved', outcome: 'passed', picks: key, correct: key });
+        expect(done.claims.map((claim) => claim.cellIndex)).toEqual([0]);
+        expect((await challengeRows(runtime.matchId))[0]).toMatchObject({ outcome: 'passed', picks: key });
+      });
+    });
+
+    it('a bot answering one at a time: a wrong answer ends it, and a lost clock after one answer keeps it', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      await withChallenges(async () => {
+        const wrong = await createReadyTurn('private');
+        const claimed = await answer(wrong.matchId, wrong.playerA, wrong.stateVersion, 0, 'Grid Player 1');
+        const quiz = await footballGridService.callChallenge({ matchId: wrong.matchId, userId: wrong.playerB, expectedStateVersion: claimed.state.stateVersion });
+        const [pending] = await challengeRows(wrong.matchId);
+        await expect(footballGridService.pickChallenge({ matchId: wrong.matchId, userId: wrong.playerA, expectedStateVersion: quiz.stateVersion, question: 0, pick: null, botRight: true }))
+          .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+        await db`UPDATE football_grid_participants SET is_bot = true WHERE match_id = ${wrong.matchId} AND user_id = ${wrong.playerA}`;
+        const missed = await footballGridService.pickChallenge({ matchId: wrong.matchId, userId: wrong.playerA, expectedStateVersion: quiz.stateVersion, question: 0, pick: null, botRight: false });
+        expect(missed.challenge).toMatchObject({ status: 'resolved', outcome: 'failed', correct: pending.answer_key });
+        expect(missed.challenge?.picks?.[0]).not.toBe(pending.answer_key[0]);
+        expect(missed.challenge?.picks?.[1]).toBeNull();
+        expect(missed.claims).toHaveLength(0);
+
+        const late = await beforeWinningAnswer();
+        const window = await answer(late.matchId, late.playerA, late.version, 2, 'Grid Player 3');
+        const lateQuiz = await footballGridService.callChallenge({ matchId: late.matchId, userId: late.playerB, expectedStateVersion: window.state.stateVersion });
+        const [latePending] = await challengeRows(late.matchId);
+        await db`UPDATE football_grid_participants SET is_bot = true WHERE match_id = ${late.matchId} AND user_id = ${late.playerA}`;
+        const right = await footballGridService.pickChallenge({ matchId: late.matchId, userId: late.playerA, expectedStateVersion: lateQuiz.stateVersion, question: 0, pick: null, botRight: true });
+        expect(right.challenge).toMatchObject({ status: 'quiz', picks: [latePending.answer_key[0]] });
+        await db`UPDATE football_grid_matches SET phase_deadline_at = now() - interval '1 second', turn_deadline_at = now() - interval '1 second' WHERE match_id = ${late.matchId}`;
+        const expired = await footballGridService.handlePhaseDeadline(late.matchId, right.stateVersion, true);
+        expect(expired.state.challenge).toMatchObject({ status: 'resolved', outcome: 'timeout', picks: [latePending.answer_key[0], null] });
+        expect(expired.state.winnerUserId).toBeNull();
+        expect((await challengeRows(late.matchId))[0]).toMatchObject({ outcome: 'timeout', picks: [latePending.answer_key[0], null] });
+      });
+    });
+
     it('is refused while the trial is switched off', async (context) => {
       if (!hasRuntimeDb(context)) return;
       const runtime = await createReadyTurn('private');
@@ -2508,6 +2569,8 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       await expect(footballGridService.answerChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: claimed.state.stateVersion, picks: [0, 0] }))
         .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
       await expect(footballGridService.waiveChallenge({ matchId: runtime.matchId, userId: runtime.playerB, expectedStateVersion: claimed.state.stateVersion }))
+        .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
+      await expect(footballGridService.pickChallenge({ matchId: runtime.matchId, userId: runtime.playerA, expectedStateVersion: claimed.state.stateVersion, question: 0, pick: 0 }))
         .rejects.toMatchObject({ details: { gridCode: 'NO_CHALLENGE' } });
     });
   });

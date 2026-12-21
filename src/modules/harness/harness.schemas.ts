@@ -138,6 +138,13 @@ export type CreateProposalBody = z.infer<typeof createProposalBodySchema>;
 export const idParamSchema = z.object({ id: z.string().uuid() });
 export type IdParam = z.infer<typeof idParamSchema>;
 
+/** A subscription seat (harness.accounts.id, e.g. claude-premium-1). */
+export const seatParamSchema = z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/) });
+export type SeatParam = z.infer<typeof seatParamSchema>;
+/** The login of a seat; null clears it. */
+export const setSeatEmailBodySchema = z.object({ email: z.string().trim().toLowerCase().email().max(254).nullable() });
+export type SetSeatEmailBody = z.infer<typeof setSeatEmailBodySchema>;
+
 export const swapShowQuestionBodySchema = z.object({ index: z.number().int().min(0).max(359), seen: z.string().datetime() });
 export type SwapShowQuestionBody = z.infer<typeof swapShowQuestionBodySchema>;
 

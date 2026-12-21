@@ -6,6 +6,7 @@ import {
   footballGridRematchAcceptSchema,
   footballGridRematchDeclineSchema,
   footballGridChallengeAnswerSchema,
+  footballGridChallengePickSchema,
   footballGridDrawRespondSchema,
   footballGridAnswersRequestSchema,
   footballGridOptionsRequestSchema,
@@ -127,6 +128,11 @@ export function registerFootballGridHandlers(io: QuizballServer, socket: Quizbal
     const parsed = footballGridChallengeAnswerSchema.safeParse(payload);
     if (!parsed.success) return invalid(socket, 'grid:challenge_answer', parsed.error.flatten());
     runLimited(socket, 'grid:challenge_answer', 'command', () => footballGridRealtimeService.handleChallengeAnswer(io, socket, parsed.data));
+  });
+  socket.on('grid:challenge_pick', (payload) => {
+    const parsed = footballGridChallengePickSchema.safeParse(payload);
+    if (!parsed.success) return invalid(socket, 'grid:challenge_pick', parsed.error.flatten());
+    runLimited(socket, 'grid:challenge_pick', 'command', () => footballGridRealtimeService.handleChallengePick(io, socket, parsed.data));
   });
   socket.on('grid:challenge_waive', (payload) => {
     const parsed = footballGridVersionedCommandSchema.safeParse(payload);

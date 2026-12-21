@@ -16,7 +16,6 @@ import type {
   ManualAdjustmentBody,
   RealMoneyOffersQuery,
   RealMoneyPurchaseParams,
-  ResetTicketWindowBody,
   OpenCrateBody,
   CrateIntentBody,
   OpenCrateParams,
@@ -29,7 +28,7 @@ function nativeCatalogue(req: Request) {
   const target = platformSchema.safeParse(req.headers['x-quizball-platform']);
   if (!target.success) return undefined;
   const mapped = deviceConfig.REAL_MONEY_ENABLED ? deviceProducts(target.data) : [];
-  return new Set(mapped.filter((p) => !p.subscription).map((p) => p.slug));
+  return new Set(mapped.map((p) => p.slug));
 }
 
 export const storeController = {
@@ -135,16 +134,6 @@ export const storeController = {
   async listTransactions(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as ListStoreTransactionsQuery;
     const result = await storeService.listTransactions(query);
-    res.json(result);
-  },
-
-  async resetTicketWindow(req: Request, res: Response): Promise<void> {
-    const body = req.validated.body as ResetTicketWindowBody;
-    const result = await storeService.resetTicketPurchaseWindow(
-      req.user!.id,
-      body.userId,
-      body.reason
-    );
     res.json(result);
   },
 };

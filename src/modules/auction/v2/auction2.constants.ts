@@ -26,7 +26,7 @@ export const AUCTION2_ACADEMY_RATING = 55;
 /** Used when a card reaches a match without a rating (content gap, never the norm). */
 export const AUCTION2_DEFAULT_RATING = 68;
 
-/** League: every pair meets once. Final: 1st v 2nd, penalties if level. */
+/** League points. Knockouts (semi-finals, the final) go to penalties when level. */
 export const AUCTION2_POINTS = { win: 3, draw: 1 } as const;
 /** Neutral-venue goals at level strength, and the most a dominant side is expected to score. */
 export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
@@ -44,8 +44,9 @@ export const AUCTION2_FIRST_LOT_DELAY_MS = 5_000;
  * match closes (rewards, history) when the timetable ends.
  */
 export const AUCTION2_TOURNAMENT_TIMELINE = {
-  /** The four finished squads side by side. */
-  introMs: 14_000,
+  /** The finished squads side by side, then (its last `marketMs`) the market report: the steals and the flops. */
+  introMs: 26_000,
+  marketMs: 12_000,
   /** One league matchday: ninety minutes on the pitch. */
   matchdayMs: 40_000,
   /** The league table after each matchday. */
@@ -58,6 +59,8 @@ export const AUCTION2_TOURNAMENT_TIMELINE = {
   changeMs: 7_000,
   /** The January transfer window: the talk between the two rounds of a home-and-away league lasts this long instead. */
   transferMs: 30_000,
+  /** Both semi-finals at once (five or six managers): each manager watches his own, like a matchday. */
+  semiMs: 40_000,
   /** The final. */
   finalMs: 60_000,
   /** Added only when the final goes to penalties. */
@@ -75,9 +78,11 @@ const transferExtraMs = (transferAfter: number | null | undefined): number => (
  * Start of the replay to the end of the awards. `transferAfter`: the matchday whose talk is the transfer window
  * (auction2TransferMatchday), or null.
  */
-export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null): number {
+export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null, semis = false, semisOnPenalties = false): number {
   const t = AUCTION2_TOURNAMENT_TIMELINE;
-  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays) * t.changeMs + t.finalMs
+  // A semi-final level after ninety minutes has its shootout played out (both at once) before the final.
+  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays) * t.changeMs
+    + (semis ? t.semiMs + (semisOnPenalties ? t.shootoutMs : 0) : 0) + t.finalMs
     + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs + transferExtraMs(transferAfter);
 }
 
@@ -99,15 +104,31 @@ export function auction2ChangeWindowMs(
 }
 
 /**
- * The January transfer window: after the last matchday of the first round of a home-and-away league (four managers
+ * The January transfer window: after the last matchday of the first round of a home-and-away league (six managers
  * or fewer: everyone meets twice). Null for a single round, which has no halfway point.
  */
-export function auction2TransferMatchday(seatCount: number): number | null {
+export function auction2TransferMatchday(seatCount: number, rounds: 1 | 2 = auction2DefaultFormat(seatCount).rounds): number | null {
   // An odd table sits one squad out each matchday, so its first round has as many matchdays as squads.
-  return seatCount >= 2 && seatCount <= AUCTION2_DOUBLE_LEAGUE_SEATS ? (seatCount % 2 === 0 ? seatCount - 1 : seatCount) : null;
+  return seatCount >= 2 && rounds === 2 ? (seatCount % 2 === 0 ? seatCount - 1 : seatCount) : null;
 }
-/** Up to this many squads play everyone home and away (auction2.tournament.ts keeps the same number). */
-const AUCTION2_DOUBLE_LEAGUE_SEATS = 4;
+
+/**
+ * How the tournament after the auction is played: the league once or home and away, then semi-finals (1st v 4th,
+ * 2nd v 3rd) or straight to the final. A friendly room's host may choose (owner 12-21); ranked always plays the
+ * default for its table.
+ */
+export interface Auction2Format { rounds: 1 | 2; semis: boolean }
+
+/** Up to six squads meet home and away (ranked: four, then the final); five or six also play semi-finals. */
+export function auction2DefaultFormat(seatCount: number): Auction2Format {
+  return { rounds: seatCount <= 6 ? 2 : 1, semis: seatCount >= 5 && seatCount <= 6 };
+}
+
+/** A table's format: the host's choice where there is one, else the default. Semi-finals need four squads. */
+export function auction2FormatOf(seatCount: number, chosen?: Partial<Auction2Format> | null): Auction2Format {
+  const fallback = auction2DefaultFormat(seatCount);
+  return { rounds: chosen?.rounds ?? fallback.rounds, semis: (chosen?.semis ?? fallback.semis) && seatCount >= 4 };
+}
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;

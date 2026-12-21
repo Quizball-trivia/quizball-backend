@@ -1,6 +1,5 @@
 import 'express-async-errors';
 import { checkoutConfigured } from './modules/store/stripe-mode.js';
-import { startPremiumReconciliation } from './modules/store/premium-billing.js';
 import express, { Express } from 'express';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -40,7 +39,6 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   if (config.REAL_MONEY_ENABLED && !checkoutConfigured()) {
     logger.warn('Stripe checkout settings are incomplete or incompatible with this environment. New sales are disabled.');
   }
-  startPremiumReconciliation();
 
   // Trust exactly the ingress hop in front of the app. `true` trusts arbitrary
   // caller-supplied X-Forwarded-For chains and lets attackers rotate req.ip,

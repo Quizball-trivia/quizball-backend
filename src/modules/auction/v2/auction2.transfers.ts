@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../auction.types.js';
 import type { ClubSeason, DraftPlayer, Pos, Role } from '../../draft/draft.rules.js';
-import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2TransferMatchday } from './auction2.constants.js';
+import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2FormatOf, auction2TransferMatchday } from './auction2.constants.js';
 import { isAuction2Position, positionInLine, slotPenalty, type Auction2Position } from './auction2.positions.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
@@ -91,7 +91,7 @@ const LINE_OF: Record<Pos, PositionGroup> = { GK: 'GK', DEF: 'DEF', MID: 'MID', 
 /** The window of a match that has started its league, or null when its league has no halfway point. */
 export function openTransferWindow(state: Auction2MatchState): Auction2MatchState {
   if (state.transferWindow || state.phase !== 'tournament') return state;
-  const matchday = auction2TransferMatchday(state.seats.length);
+  const matchday = auction2TransferMatchday(state.seats.length, auction2FormatOf(state.seats.length, state.format).rounds);
   return matchday === null ? state : { ...state, transferWindow: { matchday } };
 }
 

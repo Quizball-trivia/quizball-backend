@@ -1203,12 +1203,12 @@
                     "ticket_pack",
                     "avatar",
                     "chance_card",
-                    "helpline",
-                    "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
                     "chest",
-                    "auction_pack"
+                    "auction_pack",
+                    "helpline",
+                    "helpline_pack"
                   ]
                 },
                 "name": {
@@ -1432,56 +1432,6 @@
       "StoreWalletResponse": {
         "type": "object",
         "properties": {
-          "premium": {
-            "type": "object",
-            "properties": {
-              "provider": {
-                "type": "string",
-                "enum": [
-                  "ios",
-                  "android"
-                ]
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "test",
-                  "live"
-                ]
-              },
-              "checkoutEnabled": {
-                "type": "boolean"
-              },
-              "active": {
-                "type": "boolean"
-              },
-              "plan": {
-                "type": "string",
-                "nullable": true,
-                "enum": [
-                  "month",
-                  "year"
-                ]
-              },
-              "state": {
-                "type": "string"
-              },
-              "paidUntil": {
-                "type": "string",
-                "nullable": true
-              },
-              "cancelAtEnd": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "active",
-              "plan",
-              "state",
-              "paidUntil",
-              "cancelAtEnd"
-            ]
-          },
           "coins": {
             "type": "number",
             "minimum": 0
@@ -1492,7 +1442,8 @@
           },
           "tickets": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
           },
           "ticketPurchaseCooldown": {
             "type": "object",
@@ -1519,19 +1470,22 @@
               "nextAvailableAt",
               "remainingSeconds",
               "ticketsRemainingInWindow"
-            ]
+            ],
+            "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
           },
           "ticketsEnabled": {
             "type": "boolean",
             "enum": [
               false
-            ]
+            ],
+            "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
           }
         },
         "required": [
           "coins",
           "tickets",
-          "ticketPurchaseCooldown"
+          "ticketPurchaseCooldown",
+          "ticketsEnabled"
         ]
       },
       "StoreInventoryResponse": {
@@ -1560,12 +1514,12 @@
                     "ticket_pack",
                     "avatar",
                     "chance_card",
-                    "helpline",
-                    "helpline_pack",
                     "cosmetic",
                     "cosmetic_bundle",
                     "chest",
-                    "auction_pack"
+                    "auction_pack",
+                    "helpline",
+                    "helpline_pack"
                   ]
                 },
                 "name": {
@@ -1780,56 +1734,6 @@
           "wallet": {
             "type": "object",
             "properties": {
-              "premium": {
-                "type": "object",
-                "properties": {
-                  "provider": {
-                    "type": "string",
-                    "enum": [
-                      "ios",
-                      "android"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "test",
-                      "live"
-                    ]
-                  },
-                  "checkoutEnabled": {
-                    "type": "boolean"
-                  },
-                  "active": {
-                    "type": "boolean"
-                  },
-                  "plan": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "month",
-                      "year"
-                    ]
-                  },
-                  "state": {
-                    "type": "string"
-                  },
-                  "paidUntil": {
-                    "type": "string",
-                    "nullable": true
-                  },
-                  "cancelAtEnd": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "active",
-                  "plan",
-                  "state",
-                  "paidUntil",
-                  "cancelAtEnd"
-                ]
-              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -1840,7 +1744,8 @@
               },
               "tickets": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
               },
               "ticketPurchaseCooldown": {
                 "type": "object",
@@ -1867,19 +1772,22 @@
                   "nextAvailableAt",
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
-                ]
+                ],
+                "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
               },
               "ticketsEnabled": {
                 "type": "boolean",
                 "enum": [
                   false
-                ]
+                ],
+                "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
               }
             },
             "required": [
               "coins",
               "tickets",
-              "ticketPurchaseCooldown"
+              "ticketPurchaseCooldown",
+              "ticketsEnabled"
             ]
           },
           "receipt": {
@@ -1903,12 +1811,12 @@
                   "ticket_pack",
                   "avatar",
                   "chance_card",
-                  "helpline",
-                  "helpline_pack",
                   "cosmetic",
                   "cosmetic_bundle",
                   "chest",
-                  "auction_pack"
+                  "auction_pack",
+                  "helpline",
+                  "helpline_pack"
                 ]
               },
               "coinsSpent": {
@@ -1949,56 +1857,6 @@
           "wallet": {
             "type": "object",
             "properties": {
-              "premium": {
-                "type": "object",
-                "properties": {
-                  "provider": {
-                    "type": "string",
-                    "enum": [
-                      "ios",
-                      "android"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "test",
-                      "live"
-                    ]
-                  },
-                  "checkoutEnabled": {
-                    "type": "boolean"
-                  },
-                  "active": {
-                    "type": "boolean"
-                  },
-                  "plan": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "month",
-                      "year"
-                    ]
-                  },
-                  "state": {
-                    "type": "string"
-                  },
-                  "paidUntil": {
-                    "type": "string",
-                    "nullable": true
-                  },
-                  "cancelAtEnd": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "active",
-                  "plan",
-                  "state",
-                  "paidUntil",
-                  "cancelAtEnd"
-                ]
-              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -2009,7 +1867,8 @@
               },
               "tickets": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
               },
               "ticketPurchaseCooldown": {
                 "type": "object",
@@ -2036,19 +1895,22 @@
                   "nextAvailableAt",
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
-                ]
+                ],
+                "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
               },
               "ticketsEnabled": {
                 "type": "boolean",
                 "enum": [
                   false
-                ]
+                ],
+                "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
               }
             },
             "required": [
               "coins",
               "tickets",
-              "ticketPurchaseCooldown"
+              "ticketPurchaseCooldown",
+              "ticketsEnabled"
             ]
           },
           "inventoryApplied": {
@@ -2606,56 +2468,6 @@
           "wallet": {
             "type": "object",
             "properties": {
-              "premium": {
-                "type": "object",
-                "properties": {
-                  "provider": {
-                    "type": "string",
-                    "enum": [
-                      "ios",
-                      "android"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "test",
-                      "live"
-                    ]
-                  },
-                  "checkoutEnabled": {
-                    "type": "boolean"
-                  },
-                  "active": {
-                    "type": "boolean"
-                  },
-                  "plan": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "month",
-                      "year"
-                    ]
-                  },
-                  "state": {
-                    "type": "string"
-                  },
-                  "paidUntil": {
-                    "type": "string",
-                    "nullable": true
-                  },
-                  "cancelAtEnd": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "active",
-                  "plan",
-                  "state",
-                  "paidUntil",
-                  "cancelAtEnd"
-                ]
-              },
               "coins": {
                 "type": "number",
                 "minimum": 0
@@ -2666,7 +2478,8 @@
               },
               "tickets": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
               },
               "ticketPurchaseCooldown": {
                 "type": "object",
@@ -2693,19 +2506,22 @@
                   "nextAvailableAt",
                   "remainingSeconds",
                   "ticketsRemainingInWindow"
-                ]
+                ],
+                "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
               },
               "ticketsEnabled": {
                 "type": "boolean",
                 "enum": [
                   false
-                ]
+                ],
+                "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
               }
             },
             "required": [
               "coins",
               "tickets",
-              "ticketPurchaseCooldown"
+              "ticketPurchaseCooldown",
+              "ticketsEnabled"
             ]
           },
           "receipt": {
@@ -3040,124 +2856,6 @@
         },
         "required": [
           "pending"
-        ]
-      },
-      "ResetTicketWindowResponse": {
-        "type": "object",
-        "properties": {
-          "voided": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "wallet": {
-            "type": "object",
-            "properties": {
-              "premium": {
-                "type": "object",
-                "properties": {
-                  "provider": {
-                    "type": "string",
-                    "enum": [
-                      "ios",
-                      "android"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "test",
-                      "live"
-                    ]
-                  },
-                  "checkoutEnabled": {
-                    "type": "boolean"
-                  },
-                  "active": {
-                    "type": "boolean"
-                  },
-                  "plan": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "month",
-                      "year"
-                    ]
-                  },
-                  "state": {
-                    "type": "string"
-                  },
-                  "paidUntil": {
-                    "type": "string",
-                    "nullable": true
-                  },
-                  "cancelAtEnd": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "active",
-                  "plan",
-                  "state",
-                  "paidUntil",
-                  "cancelAtEnd"
-                ]
-              },
-              "coins": {
-                "type": "number",
-                "minimum": 0
-              },
-              "coinDebt": {
-                "type": "number",
-                "minimum": 0
-              },
-              "tickets": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "ticketPurchaseCooldown": {
-                "type": "object",
-                "properties": {
-                  "canBuy": {
-                    "type": "boolean"
-                  },
-                  "nextAvailableAt": {
-                    "type": "string",
-                    "nullable": true,
-                    "format": "date-time"
-                  },
-                  "remainingSeconds": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "ticketsRemainingInWindow": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "required": [
-                  "canBuy",
-                  "nextAvailableAt",
-                  "remainingSeconds",
-                  "ticketsRemainingInWindow"
-                ]
-              },
-              "ticketsEnabled": {
-                "type": "boolean",
-                "enum": [
-                  false
-                ]
-              }
-            },
-            "required": [
-              "coins",
-              "tickets",
-              "ticketPurchaseCooldown"
-            ]
-          }
-        },
-        "required": [
-          "voided",
-          "wallet"
         ]
       },
       "GameStanding": {
@@ -3932,43 +3630,6 @@
           "enabled": {
             "type": "boolean"
           },
-          "helplines": {
-            "type": "object",
-            "properties": {
-              "fifty": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "fans": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "freeze": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "second": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "swap": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "noise": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "shuffle": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "fog": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          },
           "owned": {
             "type": "object",
             "properties": {
@@ -4034,18 +3695,13 @@
               "ball",
               "tifo"
             ]
-          },
-          "starterGiftGranted": {
-            "type": "boolean"
           }
         },
         "required": [
           "enabled",
-          "helplines",
           "owned",
           "defaults",
-          "equipped",
-          "starterGiftGranted"
+          "equipped"
         ]
       },
       "ZoneQuoteResponse": {
@@ -4061,12 +3717,12 @@
               "ticket_pack",
               "avatar",
               "chance_card",
-              "helpline",
-              "helpline_pack",
               "cosmetic",
               "cosmetic_bundle",
               "chest",
-              "auction_pack"
+              "auction_pack",
+              "helpline",
+              "helpline_pack"
             ]
           },
           "listPrice": {
@@ -8183,7 +7839,8 @@
                 },
                 "tickets": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 0,
+                  "description": "Deprecated: always 0. Tickets were removed; kept only for admin clients that still read it."
                 },
                 "created_at": {
                   "type": "string",
@@ -12857,7 +12514,8 @@
               },
               "tickets": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
               }
             },
             "required": [
@@ -23439,12 +23097,12 @@
                               "ticket_pack",
                               "avatar",
                               "chance_card",
-                              "helpline",
-                              "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
                               "chest",
-                              "auction_pack"
+                              "auction_pack",
+                              "helpline",
+                              "helpline_pack"
                             ]
                           },
                           "name": {
@@ -24534,12 +24192,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "quote": {
@@ -24821,56 +24479,6 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
-                        "premium": {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "string",
-                              "enum": [
-                                "ios",
-                                "android"
-                              ]
-                            },
-                            "mode": {
-                              "type": "string",
-                              "enum": [
-                                "test",
-                                "live"
-                              ]
-                            },
-                            "checkoutEnabled": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "plan": {
-                              "type": "string",
-                              "nullable": true,
-                              "enum": [
-                                "month",
-                                "year"
-                              ]
-                            },
-                            "state": {
-                              "type": "string"
-                            },
-                            "paidUntil": {
-                              "type": "string",
-                              "nullable": true
-                            },
-                            "cancelAtEnd": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "active",
-                            "plan",
-                            "state",
-                            "paidUntil",
-                            "cancelAtEnd"
-                          ]
-                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -24881,7 +24489,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         },
                         "ticketPurchaseCooldown": {
                           "type": "object",
@@ -24908,19 +24517,22 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
-                          ]
+                          ],
+                          "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                         },
                         "ticketsEnabled": {
                           "type": "boolean",
                           "enum": [
                             false
-                          ]
+                          ],
+                          "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                         }
                       },
                       "required": [
                         "coins",
                         "tickets",
-                        "ticketPurchaseCooldown"
+                        "ticketPurchaseCooldown",
+                        "ticketsEnabled"
                       ]
                     }
                   },
@@ -24963,7 +24575,7 @@
     "/api/v1/store/purchase-coins": {
       "post": {
         "summary": "Purchase non-coin-pack products with coin balance",
-        "description": "Game items (helpline, helpline_pack, cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.",
+        "description": "Game items (cosmetic, cosmetic_bundle) require requestId: a retry with the same id returns the first receipt (replayed: true) and never charges twice. The Season Pass requires the quoted maxPrice and is limited to one claim per season. Legacy types ignore requestId.",
         "tags": [
           "Store"
         ],
@@ -25012,56 +24624,6 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
-                        "premium": {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "string",
-                              "enum": [
-                                "ios",
-                                "android"
-                              ]
-                            },
-                            "mode": {
-                              "type": "string",
-                              "enum": [
-                                "test",
-                                "live"
-                              ]
-                            },
-                            "checkoutEnabled": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "plan": {
-                              "type": "string",
-                              "nullable": true,
-                              "enum": [
-                                "month",
-                                "year"
-                              ]
-                            },
-                            "state": {
-                              "type": "string"
-                            },
-                            "paidUntil": {
-                              "type": "string",
-                              "nullable": true
-                            },
-                            "cancelAtEnd": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "active",
-                            "plan",
-                            "state",
-                            "paidUntil",
-                            "cancelAtEnd"
-                          ]
-                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -25072,7 +24634,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         },
                         "ticketPurchaseCooldown": {
                           "type": "object",
@@ -25099,19 +24662,22 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
-                          ]
+                          ],
+                          "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                         },
                         "ticketsEnabled": {
                           "type": "boolean",
                           "enum": [
                             false
-                          ]
+                          ],
+                          "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                         }
                       },
                       "required": [
                         "coins",
                         "tickets",
-                        "ticketPurchaseCooldown"
+                        "ticketPurchaseCooldown",
+                        "ticketsEnabled"
                       ]
                     },
                     "receipt": {
@@ -25135,12 +24701,12 @@
                             "ticket_pack",
                             "avatar",
                             "chance_card",
-                            "helpline",
-                            "helpline_pack",
                             "cosmetic",
                             "cosmetic_bundle",
                             "chest",
-                            "auction_pack"
+                            "auction_pack",
+                            "helpline",
+                            "helpline_pack"
                           ]
                         },
                         "coinsSpent": {
@@ -25914,56 +25480,6 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
-                        "premium": {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "string",
-                              "enum": [
-                                "ios",
-                                "android"
-                              ]
-                            },
-                            "mode": {
-                              "type": "string",
-                              "enum": [
-                                "test",
-                                "live"
-                              ]
-                            },
-                            "checkoutEnabled": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "plan": {
-                              "type": "string",
-                              "nullable": true,
-                              "enum": [
-                                "month",
-                                "year"
-                              ]
-                            },
-                            "state": {
-                              "type": "string"
-                            },
-                            "paidUntil": {
-                              "type": "string",
-                              "nullable": true
-                            },
-                            "cancelAtEnd": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "active",
-                            "plan",
-                            "state",
-                            "paidUntil",
-                            "cancelAtEnd"
-                          ]
-                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -25974,7 +25490,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         },
                         "ticketPurchaseCooldown": {
                           "type": "object",
@@ -26001,19 +25518,22 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
-                          ]
+                          ],
+                          "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                         },
                         "ticketsEnabled": {
                           "type": "boolean",
                           "enum": [
                             false
-                          ]
+                          ],
+                          "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                         }
                       },
                       "required": [
                         "coins",
                         "tickets",
-                        "ticketPurchaseCooldown"
+                        "ticketPurchaseCooldown",
+                        "ticketsEnabled"
                       ]
                     },
                     "receipt": {
@@ -26223,56 +25743,6 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "premium": {
-                      "type": "object",
-                      "properties": {
-                        "provider": {
-                          "type": "string",
-                          "enum": [
-                            "ios",
-                            "android"
-                          ]
-                        },
-                        "mode": {
-                          "type": "string",
-                          "enum": [
-                            "test",
-                            "live"
-                          ]
-                        },
-                        "checkoutEnabled": {
-                          "type": "boolean"
-                        },
-                        "active": {
-                          "type": "boolean"
-                        },
-                        "plan": {
-                          "type": "string",
-                          "nullable": true,
-                          "enum": [
-                            "month",
-                            "year"
-                          ]
-                        },
-                        "state": {
-                          "type": "string"
-                        },
-                        "paidUntil": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "cancelAtEnd": {
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "active",
-                        "plan",
-                        "state",
-                        "paidUntil",
-                        "cancelAtEnd"
-                      ]
-                    },
                     "coins": {
                       "type": "number",
                       "minimum": 0
@@ -26283,7 +25753,8 @@
                     },
                     "tickets": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 0,
+                      "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                     },
                     "ticketPurchaseCooldown": {
                       "type": "object",
@@ -26310,19 +25781,22 @@
                         "nextAvailableAt",
                         "remainingSeconds",
                         "ticketsRemainingInWindow"
-                      ]
+                      ],
+                      "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                     },
                     "ticketsEnabled": {
                       "type": "boolean",
                       "enum": [
                         false
-                      ]
+                      ],
+                      "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                     }
                   },
                   "required": [
                     "coins",
                     "tickets",
-                    "ticketPurchaseCooldown"
+                    "ticketPurchaseCooldown",
+                    "ticketsEnabled"
                   ]
                 }
               }
@@ -26383,12 +25857,12 @@
                               "ticket_pack",
                               "avatar",
                               "chance_card",
-                              "helpline",
-                              "helpline_pack",
                               "cosmetic",
                               "cosmetic_bundle",
                               "chest",
-                              "auction_pack"
+                              "auction_pack",
+                              "helpline",
+                              "helpline_pack"
                             ]
                           },
                           "name": {
@@ -26457,7 +25931,7 @@
     "/api/v1/store/dev/grant-self": {
       "post": {
         "summary": "Development-only self wallet grant",
-        "description": "Local development helper for quickly granting coins/tickets to the authenticated user.",
+        "description": "Local development helper for quickly granting coins to the authenticated user.",
         "tags": [
           "Store"
         ],
@@ -26475,15 +25949,20 @@
                 "properties": {
                   "coinsDelta": {
                     "type": "integer",
-                    "minimum": 0,
+                    "minimum": 1,
                     "maximum": 100000
                   },
                   "ticketsDelta": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10000
+                    "type": "number",
+                    "enum": [
+                      0
+                    ],
+                    "description": "Deprecated: tickets were removed. Only 0 is accepted."
                   }
-                }
+                },
+                "required": [
+                  "coinsDelta"
+                ]
               }
             }
           }
@@ -26499,56 +25978,6 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
-                        "premium": {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "string",
-                              "enum": [
-                                "ios",
-                                "android"
-                              ]
-                            },
-                            "mode": {
-                              "type": "string",
-                              "enum": [
-                                "test",
-                                "live"
-                              ]
-                            },
-                            "checkoutEnabled": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "plan": {
-                              "type": "string",
-                              "nullable": true,
-                              "enum": [
-                                "month",
-                                "year"
-                              ]
-                            },
-                            "state": {
-                              "type": "string"
-                            },
-                            "paidUntil": {
-                              "type": "string",
-                              "nullable": true
-                            },
-                            "cancelAtEnd": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "active",
-                            "plan",
-                            "state",
-                            "paidUntil",
-                            "cancelAtEnd"
-                          ]
-                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -26559,7 +25988,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         },
                         "ticketPurchaseCooldown": {
                           "type": "object",
@@ -26586,19 +26016,22 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
-                          ]
+                          ],
+                          "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                         },
                         "ticketsEnabled": {
                           "type": "boolean",
                           "enum": [
                             false
-                          ]
+                          ],
+                          "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                         }
                       },
                       "required": [
                         "coins",
                         "tickets",
-                        "ticketPurchaseCooldown"
+                        "ticketPurchaseCooldown",
+                        "ticketsEnabled"
                       ]
                     }
                   },
@@ -26659,7 +26092,11 @@
                     "type": "integer"
                   },
                   "ticketsDelta": {
-                    "type": "integer"
+                    "type": "number",
+                    "enum": [
+                      0
+                    ],
+                    "description": "Deprecated: tickets were removed. Only 0 is accepted."
                   },
                   "inventoryGrants": {
                     "type": "array",
@@ -26721,56 +26158,6 @@
                     "wallet": {
                       "type": "object",
                       "properties": {
-                        "premium": {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "string",
-                              "enum": [
-                                "ios",
-                                "android"
-                              ]
-                            },
-                            "mode": {
-                              "type": "string",
-                              "enum": [
-                                "test",
-                                "live"
-                              ]
-                            },
-                            "checkoutEnabled": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "plan": {
-                              "type": "string",
-                              "nullable": true,
-                              "enum": [
-                                "month",
-                                "year"
-                              ]
-                            },
-                            "state": {
-                              "type": "string"
-                            },
-                            "paidUntil": {
-                              "type": "string",
-                              "nullable": true
-                            },
-                            "cancelAtEnd": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "active",
-                            "plan",
-                            "state",
-                            "paidUntil",
-                            "cancelAtEnd"
-                          ]
-                        },
                         "coins": {
                           "type": "number",
                           "minimum": 0
@@ -26781,7 +26168,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         },
                         "ticketPurchaseCooldown": {
                           "type": "object",
@@ -26808,19 +26196,22 @@
                             "nextAvailableAt",
                             "remainingSeconds",
                             "ticketsRemainingInWindow"
-                          ]
+                          ],
+                          "description": "Deprecated: never buyable. Kept only for clients cached before tickets were removed."
                         },
                         "ticketsEnabled": {
                           "type": "boolean",
                           "enum": [
                             false
-                          ]
+                          ],
+                          "description": "Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface."
                         }
                       },
                       "required": [
                         "coins",
                         "tickets",
-                        "ticketPurchaseCooldown"
+                        "ticketPurchaseCooldown",
+                        "ticketsEnabled"
                       ]
                     },
                     "inventoryApplied": {
@@ -27224,87 +26615,6 @@
         }
       }
     },
-    "/api/v1/store/admin/reset-ticket-window": {
-      "post": {
-        "summary": "Reset a user ticket-purchase window",
-        "description": "Requires admin role. Voids the user's completed ticket-pack purchases inside the rolling 24h window so the per-day purchase cap no longer blocks them.",
-        "tags": [
-          "Store Admin"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "userId": {
-                    "type": "string",
-                    "format": "uuid"
-                  },
-                  "reason": {
-                    "type": "string",
-                    "minLength": 3,
-                    "maxLength": 500
-                  }
-                },
-                "required": [
-                  "userId",
-                  "reason"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Reset result with refreshed wallet",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResetTicketWindowResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Insufficient permissions",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "User not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/rank/users/{id}/games": {
       "get": {
         "summary": "A player's standing in every ranked game of a season (the open one by default), when their Stats visibility lets the caller see it",
@@ -27624,8 +26934,7 @@
                                         "skin",
                                         "title",
                                         "badge",
-                                        "coins",
-                                        "helpline"
+                                        "coins"
                                       ]
                                     },
                                     "state": {
@@ -27671,18 +26980,6 @@
                                     },
                                     "coins": {
                                       "type": "integer"
-                                    },
-                                    "helpline": {
-                                      "type": "string",
-                                      "enum": [
-                                        "fifty",
-                                        "fans",
-                                        "freeze",
-                                        "second"
-                                      ]
-                                    },
-                                    "swapped": {
-                                      "type": "boolean"
                                     },
                                     "ref": {
                                       "type": "string",
@@ -29175,7 +28472,7 @@
     },
     "/api/v1/zone-match/locker": {
       "get": {
-        "summary": "The caller's Quiz Match items (grants the starter helplines once when items are on)",
+        "summary": "The caller's Quiz Match cosmetics: owned, defaults and equipped",
         "tags": [
           "Zone match"
         ],
@@ -29194,43 +28491,6 @@
                   "properties": {
                     "enabled": {
                       "type": "boolean"
-                    },
-                    "helplines": {
-                      "type": "object",
-                      "properties": {
-                        "fifty": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fans": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "freeze": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "second": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "swap": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "noise": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "shuffle": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fog": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
                     },
                     "owned": {
                       "type": "object",
@@ -29297,18 +28557,13 @@
                         "ball",
                         "tifo"
                       ]
-                    },
-                    "starterGiftGranted": {
-                      "type": "boolean"
                     }
                   },
                   "required": [
                     "enabled",
-                    "helplines",
                     "owned",
                     "defaults",
-                    "equipped",
-                    "starterGiftGranted"
+                    "equipped"
                   ]
                 }
               }
@@ -29393,43 +28648,6 @@
                     "enabled": {
                       "type": "boolean"
                     },
-                    "helplines": {
-                      "type": "object",
-                      "properties": {
-                        "fifty": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fans": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "freeze": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "second": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "swap": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "noise": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "shuffle": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "fog": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
-                    },
                     "owned": {
                       "type": "object",
                       "properties": {
@@ -29495,18 +28713,13 @@
                         "ball",
                         "tifo"
                       ]
-                    },
-                    "starterGiftGranted": {
-                      "type": "boolean"
                     }
                   },
                   "required": [
                     "enabled",
-                    "helplines",
                     "owned",
                     "defaults",
-                    "equipped",
-                    "starterGiftGranted"
+                    "equipped"
                   ]
                 }
               }
@@ -29586,12 +28799,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "listPrice": {
@@ -29673,7 +28886,7 @@
             }
           },
           "409": {
-            "description": "A pack/bundle item is off sale (item_unavailable)",
+            "description": "A bundle item is off sale (item_unavailable)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29901,12 +29114,12 @@
                         "ticket_pack",
                         "avatar",
                         "chance_card",
-                        "helpline",
-                        "helpline_pack",
                         "cosmetic",
                         "cosmetic_bundle",
                         "chest",
-                        "auction_pack"
+                        "auction_pack",
+                        "helpline",
+                        "helpline_pack"
                       ]
                     },
                     "listPrice": {
@@ -40752,7 +39965,8 @@
                         },
                         "tickets": {
                           "type": "integer",
-                          "minimum": 0
+                          "minimum": 0,
+                          "description": "Deprecated: always 5. Kept only for clients cached before tickets were removed."
                         }
                       },
                       "required": [

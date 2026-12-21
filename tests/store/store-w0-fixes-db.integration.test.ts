@@ -144,7 +144,7 @@ describe.skipIf(!url)('W0 store fixes on real Postgres', () => {
       const me = await user(1000, 12_550);
       config.SEASON3_ITEMS_ENABLED = false;
       try {
-        const legacyWallet = ['coins', 'tickets', 'ticketPurchaseCooldown'];
+        const legacyWallet = ['coins', 'tickets', 'ticketPurchaseCooldown', 'ticketsEnabled'];
         const read = await storeService.getWallet(me);
         expect(Object.keys(read)).toEqual(legacyWallet);
         expect(Object.keys(read.ticketPurchaseCooldown)).toEqual(['canBuy', 'nextAvailableAt', 'remainingSeconds', 'ticketsRemainingInWindow']);

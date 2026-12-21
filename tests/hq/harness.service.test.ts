@@ -4,6 +4,7 @@ import '../setup.js';
 const repo = vi.hoisted(() => ({
   settings: vi.fn(),
   updateSettings: vi.fn(),
+  setAccountEmail: vi.fn(),
   accounts: vi.fn(),
   queueNow: vi.fn(async () => ({ ready: '3', waiting: '2', next_at: null, claims_today: '10' })),
   agents: vi.fn(),
@@ -120,6 +121,18 @@ describe('harness service (CMS Content tab)', () => {
     await expect(harnessService.setPolicy('classic.release_status', 'published', 'u2')).rejects.toThrow(/Only the founder/);
     expect(repo.updateSettings).not.toHaveBeenCalled();
     expect(repo.setPolicy).not.toHaveBeenCalled();
+  });
+
+  it('lets an active team member set which login a subscription is', async () => {
+    repo.setAccountEmail.mockResolvedValueOnce({ id: 'claude-premium-1', email: 'a@quizball.io' });
+    await expect(harnessService.setSeatEmail('claude-premium-1', 'a@quizball.io', 'u1')).resolves.toEqual({ id: 'claude-premium-1', email: 'a@quizball.io' });
+    expect(repo.setAccountEmail).toHaveBeenCalledWith('claude-premium-1', 'a@quizball.io');
+    repo.setAccountEmail.mockResolvedValueOnce(null);
+    await expect(harnessService.setSeatEmail('claude-nope', null, 'u1')).rejects.toThrow(/not found/);
+    acting.member = { is_founder: false, kind: 'agent', status: 'active' };
+    repo.setAccountEmail.mockClear();
+    await expect(harnessService.setSeatEmail('claude-premium-1', null, 'u2')).rejects.toThrow(/Only active team members/);
+    expect(repo.setAccountEmail).not.toHaveBeenCalled();
   });
 
   it('validates policy values before saving', async () => {

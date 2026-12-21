@@ -24,8 +24,6 @@ import {
   type OutcomeNote,
   BLUFF_CARDS,
   BLUFF_FAKES,
-  FREEZE_MS,
-  NOISE_MS,
 } from './zoneMatch.cards.js';
 import { ENERGY_MAX, ENERGY_START, RULES } from './zoneMatch.playtest.js';
 import { answerPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTiebreak, shootoutWinner, type Kick, type ShootoutDecider } from './zoneMatch.shootout.js';
@@ -33,10 +31,8 @@ import { answerPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTie
 // ── Timings ──────────────────────────────────────────────────────────────────
 
 /** The found → VS reveal before the draft (owner 2026-11-27): the search's stadium turns the "???" card into the
- *  opponent's and both cards fly to the VS. */
-export const SHOWDOWN_MS = 3000;
-/** Season 3: the rival is found (the stadium, about 1.2 s), then the versus screen with both looks and what is at stake. */
-export const SHOWDOWN_ITEMS_MS = 6200;
+ *  opponent's and both cards fly to the VS. At least 5 s (owner 2026-12-21: 3 s was too short to take in). */
+export const SHOWDOWN_MS = 5000;
 /** After the VS screen, the showdown shows both decks so each player knows what the other can play: its length is the
  *  reveal's schedule (zoneMatch.reveal — every card's reaction in turn, then time to read). */
 /** Both sides' five categories shown, then a short countdown to the coin toss. */
@@ -138,22 +134,6 @@ export interface Mcq {
    * before the reveal while the right answer itself stays hidden.
    */
   mine?: 'correct' | 'wrong';
-  /**
-   * Season 3 helplines (engine v5; absent before one is used). Ask the Fans: the side's fan poll, % per option in the
-   * question's own order — a seat view keeps only its own.
-   */
-  fans?: Record<DuelSide, number[] | null>;
-  /**
-   * Shuffle Press: the order a side sees the options in (display position → option), fixed when the question opens.
-   * A seat view shows the options (and every option index) in its own order and drops the other side's.
-   */
-  order?: Record<DuelSide, number[] | null>;
-  /** Crowd Noise: until when each side's answers wobble. */
-  noiseUntil?: Record<DuelSide, number | null>;
-  /** Freeze Frame: ms added to the deadline in all (each one also squeezes the other side by as much). */
-  extended?: number;
-  /** Second Ball's retry already spent on the question a Swap replaced: it doesn't come back on this one. */
-  retried?: Record<DuelSide, boolean>;
 }
 
 /** What a firing card did: an id the screen words in the seat's language (zoneMatch.copy). */
@@ -163,8 +143,7 @@ export type CardEffectKey =
   | 'first-touch-won' | 'long-ball-goal' | 'long-ball-lands' | 'long-ball-cut' | 'offside-won'
   | 'armband-goal' | 'armband-zone' | 'tiki-zone' | 'counter-break' | 'bus-stopped' | 'bus-no-ground'
   | 'second-ball-retry' | 'first-touch-cancel-out' | 'reaction-wasted' | 'shin-pads-blocked' | 'var-cancelled'
-  | 'fifty-gone' | 'substitution-new' | 'first-touch-live' | 'time-wasting-live' | 'played'
-  | 'fans-on' | 'freeze-on' | 'noise-on' | 'shuffle-on' | 'second-ball-on';
+  | 'fifty-gone' | 'substitution-new' | 'first-touch-live' | 'time-wasting-live' | 'played';
 
 /**
  * A card doing something: what the screen shows as the card "firing". The screen words `effect` from its own seat;
@@ -295,18 +274,13 @@ export interface MatchState {
   cardEvents: CardEvent[];
   /** The category draft (absent on states stored before it existed, null when the match doesn't draft). */
   draft?: DraftState | null;
-  /**
-   * Season 3 (engine v5): each side plays the helplines it picked before the search (its own, exact deck), Second Ball
-   * among them as a live helpline. Absent on every other match.
-   */
-  items?: boolean;
-  /** A Shuffle Press waiting for the side's next question (v5). */
-  shuffleNext?: PerSide<boolean>;
 }
 
 /** A number question for the tiebreak (the answer is `value`; it reaches a player only at the reveal). */
 export interface NumericItem {
   id: string;
+  /** The category it belongs to. Absent only in packs dealt before number questions had one. */
+  categoryId?: string;
   /** Text per language. */
   prompt: Record<string, string>;
   unit: Record<string, string>;
@@ -326,7 +300,7 @@ export interface Content {
 
 export type Action =
   /** `draft`: the players draft their categories from `pool` (ids of categoryPool); without it they are dealt at random. */
-  | { type: 'RESTART'; categoryPool: Category[]; decks: PerSide<CardId[]>; windowMode: CardWindowMode; now: number; draft?: { pool: string[]; stats: PerSide<Record<string, DraftStat>> }; items?: boolean }
+  | { type: 'RESTART'; categoryPool: Category[]; decks: PerSide<CardId[]> | null; windowMode: CardWindowMode; now: number; draft?: { pool: string[]; stats: PerSide<Record<string, DraftStat>> } }
   | { type: 'DRAFT_BAN'; side: DuelSide; categoryId: string; now: number }
   /** Abandon the match: no timers stay armed and the scripted opponent goes quiet. */
   | { type: 'RESET' }
@@ -553,17 +527,12 @@ export function sabotageOn(s: MatchState, side: DuelSide): CardId[] {
   return activeCards(s)[otherZoneSide(side)].filter((id) => CARD_BY_ID[id].type === 'sabotage');
 }
 
-/** When `card` is played in this match: Second Ball is a live helpline in a Season 3 (v5) match, blind elsewhere. */
-export function cardPhase(s: Pick<MatchState, 'items'>, card: CardId): CardPhase {
-  return s.items && card === 'second-ball' ? 'live' : CARD_BY_ID[card].phase;
-}
-
 /** Why `side` can't play `card` right now, or null when it can. */
 export function cardBlocker(s: MatchState, side: DuelSide, card: CardId, phase: CardPhase): CardBlocker | null {
   const def = CARD_BY_ID[card];
   if (!s.deck[side].includes(card)) return 'not-in-deck';
   if (RULES.energy ? s.energy[side] < def.energy : s.used[side].includes(card)) return RULES.energy ? 'no-energy' : 'used-match';
-  const timing = cardPhase(s, card);
+  const timing = CARD_BY_ID[card].phase;
   if (timing !== phase) {
     return timing === 'live' ? 'live-only' : timing === 'reaction' ? 'reaction-only' : 'blind-only';
   }
@@ -580,8 +549,8 @@ export function cardBlocker(s: MatchState, side: DuelSide, card: CardId, phase: 
     if (diff > 0) return 'level-or-behind';
   }
   if (card === 'super-sub' && !s.used[side].some((id) => id !== 'super-sub')) return 'nothing-to-bring-back';
-  // Fog on a screen whose answer is already in would cost its price for nothing.
-  if ((card === 'fog' || card === 'crowd-noise') && s.mcq && s.mcq.answers[otherZoneSide(side)] !== null) return 'they-answered';
+  // Fog on a screen whose answer is already in would do nothing.
+  if (card === 'fog' && s.mcq && s.mcq.answers[otherZoneSide(side)] !== null) return 'they-answered';
   return null;
 }
 
@@ -779,9 +748,17 @@ function applyCategoryPick(s: MatchState, side: DuelSide, categoryId: string | n
   return schedule(picked, { battleStep: 'categoryShown' }, now + CATEGORY_SHOWN_MS);
 }
 
+/** The number questions that can decide the question both just got right: its own category's, never another's. */
+function numericsFor(s: MatchState, content: Content): NumericItem[] {
+  // A pack dealt before number questions had a category plays on as it began.
+  if (!content.numerics.some((question) => question.categoryId)) return content.numerics;
+  return content.numerics.filter((question) => question.categoryId === s.mcq?.question.categoryId);
+}
+
 function newNumeric(s: MatchState, content: Content, now: number): Pick<MatchState, 'numeric' | 'usedNumericIds'> {
-  const unused = content.numerics.filter((question) => !s.usedNumericIds.includes(question.id));
-  const pool = unused.length > 0 ? unused : content.numerics;
+  const numerics = numericsFor(s, content);
+  const unused = numerics.filter((question) => !s.usedNumericIds.includes(question.id));
+  const pool = unused.length > 0 ? unused : numerics;
   const question = pool[Math.floor(rand() * pool.length)];
   return {
     numeric: {
@@ -847,61 +824,6 @@ function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 
   };
 }
 
-/** A fresh option order for a Shuffle Press: never the order the options came in. */
-function newOrder(count: number): number[] {
-  const identity = Array.from({ length: count }, (_, i) => i);
-  for (let tries = 0; tries < 6; tries += 1) {
-    const order = shuffled(identity);
-    if (order.some((option, i) => option !== i)) return order;
-  }
-  return identity.map((_, i) => (i + 1) % count);
-}
-
-/**
- * A question just opened: a Shuffle Press waiting for a side lands on it now, before it is first drawn — its options
- * stay in that order for the whole question. (One that already landed stays with its question: a Swap doesn't carry it.)
- */
-function landShuffles(s: MatchState, picked: Pick<MatchState, 'mcq' | 'usedQuestionIds'>): Pick<MatchState, 'mcq' | 'usedQuestionIds' | 'shuffleNext'> {
-  if (!s.items || !picked.mcq) return picked;
-  const due = { player: !!s.shuffleNext?.player, opponent: !!s.shuffleNext?.opponent };
-  if (!due.player && !due.opponent) return picked;
-  const count = picked.mcq.question.options.length;
-  const order = { player: due.player ? newOrder(count) : null, opponent: due.opponent ? newOrder(count) : null };
-  return { ...picked, mcq: { ...picked.mcq, order }, shuffleNext: both(false) };
-}
-
-/**
- * Ask the Fans: what the crowd answered, % per option. The shares are drawn first, whatever the answer is (one leads,
- * the rest split); then the lead goes to the right answer about seven times in ten and to a wrong one otherwise. A poll
- * therefore looks the same whether its leader is right or wrong: never certain, however decisive it looks.
- */
-export function fansPoll(correct: number, count: number, random: () => number = rand): number[] {
-  const weights = Array.from({ length: count }, () => 10 + random() * 25);
-  const lead = weights.indexOf(Math.max(...weights));
-  weights[lead] += random() * 30;
-  const total = weights.reduce((a, b) => a + b, 0);
-  const exact = weights.map((w) => (w / total) * 100);
-  const percents = exact.map((x) => Math.floor(x));
-  let rest = 100 - percents.reduce((a, b) => a + b, 0);
-  for (const i of exact.map((x, i) => [x - Math.floor(x), i] as const).sort((a, b) => b[0] - a[0]).map(([, i]) => i)) {
-    if (rest <= 0) break;
-    percents[i] += 1;
-    rest -= 1;
-  }
-  const shares = [...percents].sort((a, b) => b - a);
-  const wrong = Array.from({ length: count }, (_, i) => i).filter((i) => i !== correct);
-  const leader = random() < 0.7 ? correct : wrong[Math.floor(random() * wrong.length)];
-  const others = Array.from({ length: count }, (_, i) => i).filter((i) => i !== leader);
-  for (let i = others.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(random() * (i + 1));
-    [others[i], others[j]] = [others[j], others[i]];
-  }
-  const poll = new Array<number>(count).fill(0);
-  poll[leader] = shares[0];
-  others.forEach((option, k) => { poll[option] = shares[k + 1]; });
-  return poll;
-}
-
 // ── Penalty shootout ─────────────────────────────────────────────────────────
 
 /** The next kick's question: from a random category of either side's, both answer it. */
@@ -910,7 +832,7 @@ function shootoutQuestion(s: MatchState, content: Content, now: number): MatchSt
   const roundCategory = pool.length > 0 ? pool[Math.floor(rand() * pool.length)] : null;
   const withCategory = { ...s, roundCategory, homeCategoryId: null };
   const shooter = nextShooter(s.shootout!.kicks, s.shootout!.opener);
-  const mcq = landShuffles(withCategory, newMcq(withCategory, content, now));
+  const mcq = newMcq(withCategory, content, now);
   return schedule(
     withCategory,
     {
@@ -1087,7 +1009,7 @@ function afterCards(s: MatchState, content: Content, now: number): MatchState {
     next.gloves[defender] = false;
     return applyBattle({ ...next, feed: log(next, ...notes) }, defender, null, now, GLOVES_SAVE_NOTE);
   }
-  const mcq = landShuffles(next, newMcq(next, content, now));
+  const mcq = newMcq(next, content, now);
   return schedule(next, { battleStep: 'mcq', ...mcq, feed: notes.length ? log(next, ...notes) : next.feed }, mcq.mcq!.deadline);
 }
 
@@ -1192,7 +1114,7 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
   switch (s.stage) {
     case 'showdown':
       if (s.draft) return schedule(s, { stage: 'draft', feed: log(s, `Draft: ban ${DRAFT_BANS}`) }, draftClock(now));
-      // Helplines are the same for everyone (HELPLINES): nothing to reveal, straight to the categories.
+      // No cards to reveal, straight to the categories.
       return schedule(s, { stage: 'categories', categories: dealCategories(s.categoryPool), usedCategories: both([]), feed: log(s, 'Categories dealt') }, now + CATEGORY_REVEAL_MS);
     case 'deckReveal':
       return schedule(s, { stage: 'categories', categories: dealCategories(s.categoryPool), usedCategories: both([]), feed: log(s, 'Categories dealt') }, now + CATEGORY_REVEAL_MS);
@@ -1268,7 +1190,7 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
           const decision = decideDuel(s.possession, correct, activeCards(s), faster);
           if (decision.kind === 'numeric') {
             // No unused number question left: a repeat would hand its answer to whoever remembers the reveal.
-            if (!content.numerics.some((question) => !logged.usedNumericIds.includes(question.id))) {
+            if (!numericsFor(logged, content).some((question) => !logged.usedNumericIds.includes(question.id))) {
               return applyBattle(logged, coinFlip(), correct, now, 'out-of-numerics');
             }
             const numeric = newNumeric(logged, content, now);
@@ -1326,18 +1248,14 @@ export function reducer(s: MatchState, action: Action): MatchState {
           categoryPool: action.categoryPool,
           kickoff: first,
           // Decks arrive legal from the deck screen (up to 3 within the budget): an illegal pick is dropped, and an
-          // empty loadout is filled at random.
-          // Season 3 (items): each side's own picks exactly — none stays none.
-          deck: action.items
-            ? { player: [...action.decks.player], opponent: [...action.decks.opponent] }
-            : { player: matchDeck(action.decks.player), opponent: matchDeck(action.decks.opponent) },
-          ...(action.items ? { items: true, shuffleNext: both(false) } : {}),
+          // empty loadout is filled at random. Kick Off passes null to disable cards.
+          deck: action.decks ? { player: matchDeck(action.decks.player), opponent: matchDeck(action.decks.opponent) } : both([]),
           windowMode: action.windowMode,
           energy: both(RULES.energy ? ENERGY_START : 0),
           draft: action.draft ? newDraft(action.draft.pool, action.draft.stats) : null,
         },
         { stage: 'showdown', feed: [`Coin toss: ${NAMES[first]} ${plural(first, 'kick')} off`] },
-        action.now + (action.items ? SHOWDOWN_ITEMS_MS : SHOWDOWN_MS),
+        action.now + SHOWDOWN_MS,
       );
     }
     case 'LAB_SHOOTOUT':
@@ -1367,7 +1285,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
       if (action.now > mcq.deadline - (mcq.squeeze?.[action.side] ?? 0)) return s;
       if (mcq.hidden[action.side].includes(action.index) || mcq.firstMiss[action.side] === action.index) return s;
       const wrong = action.index !== mcq.question.correctIndex;
-      const secondBall = activeCards(s)[action.side].includes('second-ball') && mcq.firstMiss[action.side] === null && !mcq.retried?.[action.side];
+      const secondBall = activeCards(s)[action.side].includes('second-ball') && mcq.firstMiss[action.side] === null;
       if (wrong && secondBall) {
         // No card event yet: the event (even its number in the sequence) would tell the other side the answer was
         // wrong while the question is still open. It fires at the reveal; the misser's own view sees firstMiss now.
@@ -1438,11 +1356,6 @@ export function reducer(s: MatchState, action: Action): MatchState {
         'first-touch': 'first-touch-live',
         'time-wasting': 'time-wasting-live',
         fog: 'fog-on',
-        'ask-the-fans': 'fans-on',
-        'freeze-frame': 'freeze-on',
-        'crowd-noise': 'noise-on',
-        'shuffle-press': 'shuffle-on',
-        'second-ball': 'second-ball-on',
       };
       const paid = {
         ...s,
@@ -1464,33 +1377,9 @@ export function reducer(s: MatchState, action: Action): MatchState {
       }
       if (action.card === 'substitution') {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
-        // question is void — it is never asked again, so there is nothing to reveal and nothing to leak. A Second Ball
-        // retry already spent there stays spent (Season 3: one retry per Second Ball).
-        const swapped = landShuffles(paid, newMcq(paid, action.content, action.now));
-        const spent = { player: mcq.firstMiss.player !== null || !!mcq.retried?.player, opponent: mcq.firstMiss.opponent !== null || !!mcq.retried?.opponent };
-        const retried = s.items && (spent.player || spent.opponent) ? { retried: spent } : {};
-        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, ...retried } }, swapped.mcq!.deadline);
-      }
-      if (action.card === 'ask-the-fans') {
-        const poll = fansPoll(mcq.question.correctIndex, mcq.question.options.length);
-        return { ...paid, mcq: { ...mcq, fans: { ...(mcq.fans ?? both<number[] | null>(null)), [action.side]: poll } } };
-      }
-      if (action.card === 'freeze-frame') {
-        // Your clock gets FREEZE_MS more; the other side's stays where it was (the shared deadline moves, and so
-        // does their squeeze).
-        const other = otherZoneSide(action.side);
-        const squeeze = mcq.squeeze ?? both(0);
-        const frozen: Mcq = { ...mcq, deadline: mcq.deadline + FREEZE_MS, extended: (mcq.extended ?? 0) + FREEZE_MS, squeeze: { ...squeeze, [other]: squeeze[other] + FREEZE_MS } };
-        return schedule(paid, { mcq: frozen }, s.advanceAt === mcq.deadline ? frozen.deadline : s.advanceAt);
-      }
-      if (action.card === 'crowd-noise') {
-        const other = otherZoneSide(action.side);
-        return { ...paid, mcq: { ...mcq, noiseUntil: { ...(mcq.noiseUntil ?? both<number | null>(null)), [other]: action.now + NOISE_MS } } };
-      }
-      if (action.card === 'shuffle-press') {
-        // It lands on their next question (landShuffles); one left waiting when the match ends was never used.
-        const other = otherZoneSide(action.side);
-        return { ...paid, shuffleNext: { ...(s.shuffleNext ?? both(false)), [other]: true } };
+        // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
+        const swapped = newMcq(paid, action.content, action.now);
+        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt } }, swapped.mcq!.deadline);
       }
       return paid;
     }

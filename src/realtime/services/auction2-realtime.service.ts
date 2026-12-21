@@ -1,5 +1,5 @@
-import { saveRankedAuction } from '../../modules/store/ranked-entry.js';
-import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
+import { withSeatCards } from './auction-card-balls.js';
+import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -25,6 +25,7 @@ import {
   AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
+  auction2FormatOf,
   auction2TournamentDurationMs,
   auction2ChangeWindowMs,
   AUCTION2_TOURNAMENT_TIMELINE,
@@ -129,7 +130,8 @@ const lotResultMs = (resolution: 'sold' | 'assigned' | 'unsold' | null): number 
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
-  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null);
+  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null,
+    Boolean(state.tournament?.semis?.length), Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
 };
 
 export class Auction2ActionError extends Error {
@@ -444,6 +446,8 @@ export interface Auction2FriendlyTable {
   startingBudget: number;
   bidClockMs: number;
   managers: boolean;
+  /** What the host chose of the tournament format (rounds, semi-finals); the rest is the default for the table. */
+  format?: { rounds?: 1 | 2; semis?: boolean };
   /** The packs this table's host may put on it (paid Auction packs). Absent: every pack. */
   usablePacks?: (slug: string) => boolean;
   lobbyLockToken?: string;
@@ -505,10 +509,11 @@ export async function startAuction2MatchForHumans(
 
   let saved: Auction2MatchState;
   try {
+    const managers = dressAuctionManagers(bots);
     const [humans, dressedBots] = await Promise.all([
       resolveHumanAvatars(input.humanPlayers).then((players) => (rated ? withAuctionRank(players) : players)),
       // A rated table shows a computer player's rank as anybody's: none until its placement games are played.
-      dressAuctionBots(bots, Boolean(options.anonymousBots)).then((dressed) => (rated && !options.anonymousBots ? withAuctionRank(dressed) : dressed)),
+      rated && !options.anonymousBots ? withAuctionRank(managers) : managers,
     ]);
     const created = createAuction2Match({
       matchId,
@@ -524,6 +529,8 @@ export async function startAuction2MatchForHumans(
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
       ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
+      // Ranked never carries a format: it always plays the default for its table.
+      ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
     });
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
@@ -531,22 +538,17 @@ export async function startAuction2MatchForHumans(
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     const rosterElo = new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
       ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : [])));
-    // A ranked table is rated or not played: its tickets are refunded rather than spent on a game that counts for nothing.
-    const save = async () => {
-      if (rated && !(await admitAuctionTable(initial, rosterElo))) throw new AuctionRankedAdmissionError(matchId);
-      try {
-        return await auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
-      } catch (error) {
-        // Not started (a lost claim, Redis away): the admission goes too, or it would wait hours as a match nobody plays.
-        if (rated && !(await auction2StateStore.load(matchId).catch(() => initial))) {
-          await withdrawAuctionTable(matchId).catch((e) => logger.warn({ err: e, matchId }, 'Auction 2.0: unstarted table still admitted; closed as no contest later'));
-        }
-        throw error;
+    // A rated table is rated or not played.
+    if (rated && !(await admitAuctionTable(initial, rosterElo))) throw new AuctionRankedAdmissionError(matchId);
+    try {
+      saved = await auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
+    } catch (error) {
+      // Not started (a lost claim, Redis away): the admission goes too, or it would wait hours as a match nobody plays.
+      if (rated && !(await auction2StateStore.load(matchId).catch(() => initial))) {
+        await withdrawAuctionTable(matchId).catch((e) => logger.warn({ err: e, matchId }, 'Auction 2.0: unstarted table still admitted; closed as no contest later'));
       }
-    };
-    saved = (input.origin ?? 'queue') === 'queue'
-      ? await saveRankedAuction(matchId, input.humanPlayers.map(p => p.userId), save, () => auction2StateStore.load(matchId), Boolean(options.claimKey))
-      : await save();
+      throw error;
+    }
   } catch (error) {
     // Saved after all (a failure after the write, e.g. its indexes): the table is on, its bots stay seated and count.
     // Unknown (the lookup failed): they stay reserved for the sweeper to judge. Not saved: released at once.
@@ -563,9 +565,9 @@ export async function startAuction2MatchForHumans(
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.
   await Promise.all(input.humanPlayers.map((player) => armDisconnectIfAbsent(io, saved.matchId, player.userId)));
 
-  const prematch = options.beforeStartEvents?.({ matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
+  const prematch = options.beforeStartEvents?.({ roomIntro: true, matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
   if (prematch && Number.isFinite(prematch.countdownEndsAtMs) && !FAST) {
-    // The clients are now showing lineup → showdown → countdown: the first lot waits for it to end.
+    // The clients are introducing the managers: the first lot waits for it to end.
     saved = await auction2StateStore.mutate(saved.matchId, (current) => saveAuction2(
       { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
       (next) => next

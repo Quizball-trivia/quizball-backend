@@ -1,12 +1,11 @@
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { getRandom } from '../../core/rng.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
-import { AppError, ErrorCode } from '../../core/errors.js';
+import { AppError } from '../../core/errors.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { lobbiesService } from '../../modules/lobbies/lobbies.service.js';
 import { matchesService } from '../../modules/matches/matches.service.js';
 import { reservationService } from '../../modules/synthetic-bots/reservation.service.js';
-import { storeService } from '../../modules/store/store.service.js';
 import {
   RANKED_RECENT_CATEGORY_MODE,
   userRecentCategoriesRepo,
@@ -20,7 +19,6 @@ import {
   trackDraftUiReady,
   trackRankedDraftAborted,
 } from '../../core/analytics/game-events.js';
-import { abortRankedDraftStartForTickets } from './lobby-draft-start.service.js';
 import { rankedAiLobbyKey, rankedAiMatchKey } from '../ai-ranked.constants.js';
 import { rankedCancelKey } from '../ranked-matchmaking-keys.js';
 import {
@@ -89,9 +87,8 @@ export function resetDraftRuntimeState(): void {
 // reachable from several concurrent paths (human ban handler, scheduled AI ban,
 // auto-ban watchdog, reconnect/resume) and possibly from two instances during a
 // deploy overlap. Without the lock, concurrent startMatchFromDraft calls race
-// each other's ranked-ticket CAS consume (3 attempts, ~1ms backoff) until it
-// throws 409 CONFLICT and the match is never created. Heartbeat-extended so a
-// slow match creation can't outlive the TTL and let a duplicate in.
+// each other into duplicate match creation. Heartbeat-extended so a slow match
+// creation can't outlive the TTL and let a duplicate in.
 const DRAFT_COMPLETE_LOCK_TTL_MS = 30_000;
 
 interface DraftDisconnectPresenceOptions {
@@ -159,47 +156,6 @@ async function getRankedDraftAbortSignals(
       };
     })
   );
-}
-
-const TICKET_REFUND_MAX_ATTEMPTS = 3;
-const TICKET_REFUND_RETRY_BASE_DELAY_MS = 500;
-
-async function refundRankedTicketsWithRetry(
-  ticketUserIds: string[],
-  context: { lobbyId: string; matchId?: string; reason: string }
-): Promise<boolean> {
-  for (let attempt = 1; attempt <= TICKET_REFUND_MAX_ATTEMPTS; attempt += 1) {
-    try {
-      const refund = await storeService.refundRankedTickets(ticketUserIds, {
-        lobbyId: context.lobbyId,
-        restartDraft: context.reason === 'match_creation_failure',
-      });
-      logger.info(
-        { ...context, ticketUserIds, attempt, wallets: refund.wallets },
-        'Refunded ranked tickets'
-      );
-      return true;
-    } catch (refundError) {
-      const isLastAttempt = attempt === TICKET_REFUND_MAX_ATTEMPTS;
-      const errorFields = {
-        ...context,
-        ticketUserIds,
-        attempt,
-        maxAttempts: TICKET_REFUND_MAX_ATTEMPTS,
-        error: refundError instanceof Error ? refundError.message : refundError,
-      };
-      if (isLastAttempt) {
-        logger.error(
-          { ...errorFields, eventName: 'ranked_ticket_refund_failed' },
-          'Ranked ticket refund failed after retries — needs manual reconciliation'
-        );
-        return false;
-      }
-      logger.warn(errorFields, 'Ranked ticket refund attempt failed; retrying');
-      await new Promise((resolve) => setTimeout(resolve, TICKET_REFUND_RETRY_BASE_DELAY_MS * attempt));
-    }
-  }
-  return false;
 }
 
 async function abortRankedDraftBeforeMatchCreation(
@@ -291,53 +247,6 @@ async function abortRankedDraftWithoutUiReady(params: {
   );
 }
 
-// Inline retry for transient wallet contention during ranked ticket consume.
-// The wallet CAS (6 attempts, ≤375ms) can still lose against sustained outside
-// writers (wallet refill hydration bursts, reconnect-driven refetch storms,
-// long external transactions). Without this, a single CONFLICT throw bubbles
-// out of draft completion and the players sit on "preparing match" until the
-// auto-ban watchdog retries ~16s later — observed on prod as multi-minute
-// retry loops across lobbies. Retrying inline (we hold the per-lobby
-// completion lock, heartbeat-extended) converges in seconds instead.
-const CONSUME_CONFLICT_MAX_RETRIES = 3;
-const CONSUME_CONFLICT_RETRY_BASE_MS = 200;
-
-function isTicketCasConflict(error: unknown): error is AppError {
-  return error instanceof AppError && error.code === ErrorCode.CONFLICT;
-}
-
-async function consumeRankedTicketsWithConflictRetry(
-  lobbyId: string,
-  ticketUserIds: string[]
-): Promise<Awaited<ReturnType<typeof storeService.consumeRankedTickets>>> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await storeService.consumeRankedTickets(ticketUserIds, lobbyId);
-    } catch (error) {
-      if (!isTicketCasConflict(error) || attempt >= CONSUME_CONFLICT_MAX_RETRIES) {
-        throw error;
-      }
-      // Exponential backoff with jitter: ~200/400/800ms (+0–50%) so synchronized
-      // completion retries across lobbies/instances don't re-collide in lockstep.
-      const delayMs = Math.round(
-        CONSUME_CONFLICT_RETRY_BASE_MS * 2 ** attempt * (1 + getRandom() * 0.5)
-      );
-      logger.warn(
-        {
-          lobbyId,
-          ticketUserIds,
-          attempt: attempt + 1,
-          maxRetries: CONSUME_CONFLICT_MAX_RETRIES,
-          delayMs,
-          errorDetails: error.details ?? null,
-        },
-        'Ranked ticket consume hit wallet contention; retrying inline'
-      );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-}
-
 /** The single Freecroco player who cancelled or went absent, recorded before a teardown erases the evidence. */
 async function recordPartnerLeaverFromSignals(
   userIds: string[],
@@ -376,7 +285,6 @@ async function startMatchFromDraft(
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
   if (members.length !== 2) return null;
 
-  let consumedRankedTicketUserIds: string[] = [];
   let rankedHumanUserIds: string[] = [];
   let partnerPool: string | null = null;
   let partnerUserIds: string[] = [];
@@ -387,7 +295,7 @@ async function startMatchFromDraft(
       .filter((member) => member.user_id !== aiUserId)
       .map((member) => member.user_id);
     rankedHumanUserIds = humanUserIds;
-    // Partner players play on their partner's quota, never on tickets, and only ever in their own pool.
+    // Partner players play on their partner's quota, and only ever in their own pool.
     const humans = await usersRepo.getByIds(humanUserIds);
     partnerUserIds = humanUserIds.filter((userId) => humans.get(userId)?.partner_slug != null);
     const pools = new Set(humanUserIds.map((userId) => rankedPoolForUser(humans.get(userId) ?? {})));
@@ -408,7 +316,6 @@ async function startMatchFromDraft(
       }
       partnerPool = pool!;
     }
-    const ticketUserIds = humanUserIds.filter((userId) => !partnerUserIds.includes(userId));
     const abortSignals = await getRankedDraftAbortSignals(lobbyId, humanUserIds);
     const blockingSignals = abortSignals.filter((signal) => signal.cancelled || signal.absentAfterGrace);
     if (blockingSignals.length > 0) {
@@ -419,47 +326,8 @@ async function startMatchFromDraft(
         io,
         lobby,
         humanUserIds,
-        'cancelled_or_absent_before_ticket_consumption',
+        'cancelled_or_absent_before_match_creation',
         abortSignals
-      );
-      return null;
-    }
-
-    if (ticketUserIds.length > 0) {
-      const consumedTickets = await consumeRankedTicketsWithConflictRetry(lobbyId, ticketUserIds);
-      if (!consumedTickets) {
-        logger.warn(
-          { lobbyId, ticketUserIds },
-          'Ranked match creation aborted: insufficient tickets'
-        );
-        await abortRankedDraftStartForTickets(io, lobby, ticketUserIds);
-        return null;
-      }
-      logger.info(
-        { lobbyId, ticketUserIds, wallets: consumedTickets.wallets },
-        'Ranked match creation consumed tickets'
-      );
-      // The ledger knows which seats actually paid, including an all-Premium draft.
-      consumedRankedTicketUserIds = ticketUserIds;
-    }
-
-    const postTicketAbortSignals = await getRankedDraftAbortSignals(lobbyId, humanUserIds);
-    const postTicketBlockingSignals = postTicketAbortSignals.filter((signal) => signal.cancelled || signal.absentAfterGrace);
-    if (postTicketBlockingSignals.length > 0) {
-      if (consumedRankedTicketUserIds.length > 0) {
-        await refundRankedTicketsWithRetry(consumedRankedTicketUserIds, {
-          lobbyId,
-          reason: 'draft_abort_before_match_creation',
-        });
-      }
-      await recordPartnerLeaverFromSignals(partnerUserIds, postTicketAbortSignals);
-      await releasePartnerSearches(partnerUserIds, 'draft_cancelled_or_absent', postTicketAbortSignals);
-      await abortRankedDraftBeforeMatchCreation(
-        io,
-        lobby,
-        humanUserIds,
-        'cancelled_or_absent_after_ticket_consumption',
-        postTicketAbortSignals
       );
       return null;
     }
@@ -480,12 +348,6 @@ async function startMatchFromDraft(
       ...(partnerPool ? { partnerPool, partnerUserIds } : {}),
     });
   } catch (error) {
-    if (consumedRankedTicketUserIds.length > 0) {
-      await refundRankedTicketsWithRetry(consumedRankedTicketUserIds, {
-        lobbyId,
-        reason: 'match_creation_failure',
-      });
-    }
     logger.warn(
       { lobbyId, error: error instanceof Error ? error.message : error },
       'Failed to create match from draft; restarting draft'
@@ -585,22 +447,14 @@ async function startMatchFromDraft(
         // Partner: gone before the match was playable counts as before the match started (plays returned).
         await matchesService.abandonMatch(matchId, { kind: 'pre_match_abort' });
       } catch (error) {
-        // Do NOT refund or tear down surrounding state while the match row is
-        // still active — that would orphan a live match with its artifacts
-        // removed (and double-credit tickets if it later completes). Leave
-        // everything in place for the stale-match sweeper / terminal resolver.
+        // Do NOT tear down surrounding state while the match row is still
+        // active — that would orphan a live match with its artifacts removed.
+        // Leave everything in place for the stale-match sweeper / terminal resolver.
         logger.error(
           { error, lobbyId, matchId },
-          'Failed to abandon newly-created pre-match ranked match; skipping refund and cleanup'
+          'Failed to abandon newly-created pre-match ranked match; skipping cleanup'
         );
         return matchId;
-      }
-      if (consumedRankedTicketUserIds.length > 0) {
-        await refundRankedTicketsWithRetry(consumedRankedTicketUserIds, {
-          lobbyId,
-          matchId,
-          reason: 'pre_match_ranked_abandon',
-        });
       }
       // The reservation was transferred onto the match at creation; the match is
       // now abandoned. Match-keyed settlement-gated release handles the
@@ -716,9 +570,8 @@ async function completeDraftIfReady(io: QuizballServer, lobbyId: string): Promis
 
   // Exactly-once guard: several paths (ban handler, AI ban callback, auto-ban
   // watchdog, reconnect resume) can all observe "2 bans, ready to complete" at
-  // the same moment. Only one may proceed to startMatchFromDraft — concurrent
-  // ticket consumption for the same wallets exhausts the CAS retries (409
-  // CONFLICT) and aborts the match. Losers skip: the winner either creates the
+  // the same moment. Only one may proceed to startMatchFromDraft, or the lobby
+  // would get duplicate matches. Losers skip: the winner either creates the
   // match (lobby leaves 'active', later attempts no-op) or fails through
   // startMatchFromDraft's own recovery (draft restart / abort), which re-arms
   // timers that will call back in here.
@@ -781,9 +634,8 @@ async function completeDraftIfReady(io: QuizballServer, lobbyId: string): Promis
     logger.warn(
       {
         error: error instanceof Error ? error.message : error,
-        // AppError details (e.g. { userId, operation, attempts } from the ticket
-        // CAS) are essential for diagnosing WHO/WHAT conflicted — without them
-        // this log line is just "something threw".
+        // AppError details are essential for diagnosing WHO/WHAT conflicted —
+        // without them this log line is just "something threw".
         errorDetails: error instanceof AppError ? error.details ?? null : null,
         errorName: error instanceof Error ? error.name : null,
         lobbyId,
@@ -1103,7 +955,7 @@ export async function runDraftGraceExpiry(
           io,
           activeLobby,
           humanUserIds,
-          'draft_grace_expired_before_ticket_consumption',
+          'draft_grace_expired_before_match_creation',
           abortSignals
         );
         await clearDraftTimers(lobbyId);

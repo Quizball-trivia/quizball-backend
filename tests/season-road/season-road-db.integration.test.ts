@@ -275,54 +275,20 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(await roadCoins(u)).toBe(50);
   });
 
-  it('a Road helpline: 100 coins without a Quiz Match finish this season, the helpline with one', async () => {
+  it('an old helpline level pays 250 coins to everyone, Quiz Match or not, and never a helpline', async () => {
     const s = await newSeason();
     const without = await newUser();
     await startAt(without, s, xpForLevel(12) - 200);
     await play(without, at(s, 1));
-    const swapped = (await receipts(without)).find((x) => x.reward_key === 'helpline-fifty')!;
-    expect(swapped).toMatchObject({ granted: true, coins: 100 });
+    expect((await receipts(without)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 250 });
 
     const withQm = await newUser();
     await startAt(withQm, s, xpForLevel(12) - 100);
     await play(withQm, at(s, 1), { source: 'rank:zone', game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    expect((await receipts(withQm)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
+    expect((await receipts(withQm)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 250 });
     const [helpline] = await db.sql<Array<{ quantity: number }>>`
       SELECT ui.quantity FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id WHERE ui.user_id = ${withQm} AND p.slug = 'zm_helpline_fifty'`;
-    expect(helpline!.quantity).toBeGreaterThanOrEqual(1);
-  });
-
-  it('a Road helpline: a Quiz Match admitted in the season that ends after it closed counts for the swap rule there', async () => {
-    const a = await newSeason();
-    const b = await newSeason(60, a);
-    const u = await newUser();
-    await startAt(u, a, xpForLevel(12) - 100);
-    const late = at(b, 0, 1);
-    const match = randomUUID();
-    await db.sql`
-      INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
-        old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
-      VALUES ('zone', ${match}, ${u}, ${u}, 'user', 'zone_match', ${a.id}, 'win', false, 1000, 1010, 0, 30, 30, 1, 1, 'bot', 1000, 0, 'paid', 1, ${late})`;
-    await play(u, late, { source: 'rank:zone', ref: match, game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    expect((await receipts(u)).find((x) => x.season_id === a.id && x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
-  });
-
-  it('a Road helpline stays owed while Season 3 items are off, then is handed over once', async () => {
-    const s = await newSeason();
-    const u = await newUser();
-    items.SEASON3_ITEMS_ENABLED = false;
-    await startAt(u, s, xpForLevel(12) - 100);
-    await play(u, at(s, 1), { source: 'rank:zone', game: 'ranked:zone_match', kind: 'ranked', online: { win: true } });
-    const helplineQty = async () => Number((await db.sql<Array<{ q: number }>>`
-      SELECT COALESCE(SUM(ui.quantity), 0)::int AS q FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
-      WHERE ui.user_id = ${u} AND p.slug = 'zm_helpline_fifty'`)[0]!.q);
-    const before = await helplineQty();
-    expect((await receipts(u)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: false, coins: 0 });
-    items.SEASON3_ITEMS_ENABLED = true;
-    await road.catchUpRoad(u);
-    await road.catchUpRoad(u);
-    expect((await receipts(u)).find((x) => x.reward_key === 'helpline-fifty')).toMatchObject({ granted: true, coins: 0 });
-    expect(await helplineQty()).toBe(before + 1);
+    expect(helpline?.quantity ?? 0).toBe(0);
   });
 
   it('streak milestones from the streak service: a late day completing a run, and two 30-day runs in one season', async () => {
@@ -539,23 +505,27 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(calls).toEqual([[u]]);
   });
 
-  it('Earn listing: the Road launch items are listed only while the Road is live, except one already held', async () => {
+  it('Earn listing: every Road item (the launch set and the older L40 ball and L45 stadium) is listed only while the Road is live, except one already held', async () => {
     const u = await newUser();
     const listed = async () => {
       resetEarnCachesForTests();
-      return new Set((await listEarnItems(u)).items.map((i) => i.slug));
+      return (await listEarnItems(u)).items;
     };
+    const roadSlugs = (items: Awaited<ReturnType<typeof listed>>) => items.filter((i) => i.path.source === 'road').map((i) => i.slug);
     const launch = [...ROAD_LAUNCH_SLUGS];
     const on = await listed();
-    expect(launch.filter((slug) => !on.has(slug))).toEqual([]);
+    expect(launch.filter((slug) => !roadSlugs(on).includes(slug))).toEqual([]);
+    expect(roadSlugs(on)).toEqual(expect.arrayContaining(['zm_ball_season3_road', 'profile_stadium_road']));
     road.setRoadEnabledForTests(false);
     let off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual([]);
-    expect([...on].filter((slug) => !ROAD_LAUNCH_SLUGS.has(slug)).every((slug) => off.has(slug))).toBe(true);
+    expect(roadSlugs(off)).toEqual([]);
+    expect(launch.filter((slug) => off.some((i) => i.slug === slug))).toEqual([]);
+    // Everything that is not the Road's stays listed.
+    expect(on.filter((i) => i.path.source !== 'road' && !ROAD_LAUNCH_SLUGS.has(i.slug)).every((i) => off.some((o) => o.slug === i.slug))).toBe(true);
     const [ball] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug = 'zm_ball_road'`;
     await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${u}, ${ball!.id}, 1)`;
     off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual(['zm_ball_road']);
+    expect(roadSlugs(off)).toEqual(['zm_ball_road']);
   });
 
   it('flag off: no Road writes and recordFinish returns exactly what it returns with the Road on', async () => {

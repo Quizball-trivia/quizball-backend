@@ -78,37 +78,52 @@ function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDra
 }
 
 /**
- * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
- * the payload. Never the quarter of the bank the practice games send to browsers with their answers (md5 first digit
- * 0–3, see practice-questions), the Weekend League's questions, a question a show holds (by id, or by its prompt in
- * any language), picture questions, or the dailies', campaign, market-only and featured categories.
+ * What keeps a question of the bank out of every ranked game, whoever asks it (aliases: q questions, qp its payload):
+ * only published, public, rated single-answer questions; never the quarter of the bank the practice games send to
+ * browsers with their answers (md5 first digit 0–3, see practice-questions), the Weekend League's questions, a question
+ * a show holds (by id, or by its prompt in any language), or one with a picture. `held` goes into the query's WITH.
  */
-function mcqPool(game: RoomGameId, showDrafts: boolean) {
-  const packs = showPacksSql(showDrafts);
-  return sql`(
-    WITH packs AS (${packs}),
+export function rankedBankSql(showDrafts: boolean) {
+  return {
+    held: sql`packs AS (${showPacksSql(showDrafts)}),
     show_questions AS (
       SELECT DISTINCT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
+      -- A show's question list keeps the bank id of a four-option question as source_id.
+      UNION SELECT held.value #>> '{}' FROM packs, jsonb_path_query(packs.doc, '$.**.source_id') AS held(value)
     ),
     show_prompts AS (
-      SELECT DISTINCT lower(regexp_replace(btrim(held.value #>> '{}'), '[[:space:]]+', ' ', 'g')) AS text
-      FROM packs, jsonb_path_query(packs.doc, 'strict $.**.prompt.*') AS held(value)
+      -- Stored packs and the league's questions as it dealt them, compared as zone_prompt_key compares (content-checks heldElsewhere).
+      SELECT DISTINCT lower(btrim(regexp_replace(normalize(coalesce(held.value #>> '{}', ''), NFC), '[[:space:]]+', ' ', 'g'))) AS text
+      FROM (SELECT doc FROM packs UNION ALL SELECT payload FROM wl_questions) d, jsonb_path_query(d.doc, 'strict $.**.prompt.*') AS held(value)
       WHERE jsonb_typeof(held.value) = 'string'
-    )
-    SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty,
-      qp.payload || jsonb_build_object('prompt', q.prompt) AS payload, true AS enabled, '{}'::text[] AS tags
-    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id AND NOT (qp.payload ? 'image')
-    JOIN categories c ON c.id = q.category_id
-    WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+    )`,
+    allowed: sql`q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+      AND NOT (qp.payload ? 'image')
       AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
-      AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
-      AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
       AND NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = q.id)
       AND NOT EXISTS (SELECT 1 FROM show_questions s WHERE s.id = q.id::text)
       AND NOT EXISTS (
         SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(q.prompt) = 'object' THEN q.prompt ELSE '{}'::jsonb END) AS p(locale, text)
-        JOIN show_prompts sp ON sp.text = lower(regexp_replace(btrim(p.text), '[[:space:]]+', ' ', 'g'))
-      )
+        JOIN show_prompts sp ON sp.text = lower(btrim(regexp_replace(normalize(coalesce(p.text, ''), NFC), '[[:space:]]+', ' ', 'g')))
+      )`,
+  };
+}
+
+/**
+ * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
+ * the payload: those rankedBankSql allows, and none of the dailies', campaign, market-only and featured categories.
+ */
+function mcqPool(game: RoomGameId, showDrafts: boolean) {
+  const bank = rankedBankSql(showDrafts);
+  return sql`(
+    WITH ${bank.held}
+    SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty,
+      qp.payload || jsonb_build_object('prompt', q.prompt) AS payload, true AS enabled, '{}'::text[] AS tags
+    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+    JOIN categories c ON c.id = q.category_id
+    WHERE ${bank.allowed}
+      AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
+      AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
   )`;
 }
 

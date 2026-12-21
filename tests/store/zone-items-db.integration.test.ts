@@ -65,77 +65,60 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
   };
 
   describe('purchases', () => {
-    it('buys a helpline: debits its price, +1 in the inventory, a receipt with the intent', async () => {
-      const me = await user(1000);
+    it('buys a cosmetic: debits its price, +1 in the inventory, a receipt with the intent', async () => {
+      const me = await user(2000);
       const requestId = randomUUID();
-      const result = await buy(me, 'zm_helpline_fifty', requestId);
-      expect(result.receipt).toMatchObject({ requestId, productSlug: 'zm_helpline_fifty', coinsSpent: 250, granted: { zm_helpline_fifty: 1 }, replayed: false });
-      expect(result.wallet.coins).toBe(750);
-      expect(await coins(me)).toBe(750);
-      expect(await qty(me, 'zm_helpline_fifty')).toBe(1);
+      const result = await buy(me, 'zm_ball_quizball', requestId);
+      expect(result.receipt).toMatchObject({ requestId, productSlug: 'zm_ball_quizball', coinsSpent: 1500, granted: { zm_ball_quizball: 1 }, replayed: false });
+      expect(result.wallet.coins).toBe(500);
+      expect(await coins(me)).toBe(500);
+      expect(await qty(me, 'zm_ball_quizball')).toBe(1);
     });
 
     it('replays a retried intent: same receipt, charged once, even after the item went off sale', async () => {
-      const me = await user(1000);
+      const me = await user(2000);
       const requestId = randomUUID();
-      const first = await buy(me, 'zm_helpline_second', requestId);
-      const replay = await withInactive('zm_helpline_second', () => buy(me, 'zm_helpline_second', requestId));
+      const first = await buy(me, 'zm_ball_quizball', requestId);
+      const replay = await withInactive('zm_ball_quizball', () => buy(me, 'zm_ball_quizball', requestId));
       expect(replay.receipt).toEqual({ ...first.receipt, replayed: true });
-      expect(await coins(me)).toBe(700);
-      expect(await qty(me, 'zm_helpline_second')).toBe(1);
+      expect(await coins(me)).toBe(500);
+      expect(await qty(me, 'zm_ball_quizball')).toBe(1);
       expect(await purchases(me)).toBe(1);
     });
 
     it('concurrent retries of one intent charge once', async () => {
-      const me = await user(1000);
+      const me = await user(2000);
       const requestId = randomUUID();
-      const results = await Promise.all([1, 2, 3].map(() => buy(me, 'zm_helpline_swap', requestId)));
+      const results = await Promise.all([1, 2, 3].map(() => buy(me, 'zm_ball_quizball', requestId)));
       expect(results.filter((r) => !r.receipt!.replayed)).toHaveLength(1);
       expect(new Set(results.map((r) => r.receipt!.purchaseId)).size).toBe(1);
-      expect(await coins(me)).toBe(800);
-      expect(await qty(me, 'zm_helpline_swap')).toBe(1);
+      expect(await coins(me)).toBe(500);
+      expect(await qty(me, 'zm_ball_quizball')).toBe(1);
     });
 
     it('refuses an intent id reused for another item (409), before any other check', async () => {
-      const me = await user(1000);
+      const me = await user(2000);
       const requestId = randomUUID();
-      await buy(me, 'zm_helpline_fans', requestId);
-      await expect(buy(me, 'zm_helpline_fog', requestId)).rejects.toMatchObject({ statusCode: 409, code: 'request_id_reused' });
+      await buy(me, 'zm_ball_quizball', requestId);
+      await expect(buy(me, 'zm_ball_winter', requestId)).rejects.toMatchObject({ statusCode: 409, code: 'request_id_reused' });
       await expect(buy(me, 'zm_cel_siu', requestId)).rejects.toMatchObject({ statusCode: 409, code: 'request_id_reused' });
-      expect(await coins(me)).toBe(800);
+      expect(await coins(me)).toBe(500);
     });
 
     it('requires an intent id for game items', async () => {
-      const me = await user(1000);
-      await expect(storeService.purchaseWithCoins(me, 'zm_helpline_fifty')).rejects.toMatchObject({ statusCode: 400 });
-      expect(await coins(me)).toBe(1000);
+      const me = await user(2000);
+      await expect(storeService.purchaseWithCoins(me, 'zm_ball_quizball')).rejects.toMatchObject({ statusCode: 400 });
+      expect(await coins(me)).toBe(2000);
     });
 
     it('refuses when the coins are short: nothing charged or granted', async () => {
       const me = await user(200);
-      await expect(buy(me, 'zm_helpline_second')).rejects.toMatchObject({ statusCode: 400 });
+      await expect(buy(me, 'zm_ball_quizball')).rejects.toMatchObject({ statusCode: 400 });
       expect(await coins(me)).toBe(200);
-      expect(await qty(me, 'zm_helpline_second')).toBe(0);
+      expect(await qty(me, 'zm_ball_quizball')).toBe(0);
       expect(await purchases(me)).toBe(0);
     });
 
-    it('a pack grants all of its helplines in one purchase', async () => {
-      const me = await user(5000);
-      const result = await buy(me, 'zm_pack_mind_games');
-      expect(result.receipt!.granted).toEqual({ zm_helpline_noise: 3, zm_helpline_shuffle: 3, zm_helpline_fog: 3 });
-      expect(await coins(me)).toBe(3200);
-      expect(await qty(me, 'zm_helpline_noise')).toBe(3);
-      expect(await qty(me, 'zm_helpline_fog')).toBe(3);
-    });
-
-    it('a pack with an off-sale helpline sells nothing (all-or-nothing)', async () => {
-      const me = await user(5000);
-      await expect(withInactive('zm_helpline_fog', () => buy(me, 'zm_pack_mind_games')))
-        .rejects.toMatchObject({ statusCode: 409, code: 'item_unavailable' });
-      expect(await coins(me)).toBe(5000);
-      expect(await qty(me, 'zm_helpline_noise')).toBe(0);
-      expect(await purchases(me)).toBe(0);
-    });
 
     it('a cosmetic is bought once: a second purchase is refused as already owned', async () => {
       const me = await user(10_000);
@@ -199,18 +182,18 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
     });
 
     it('a replay returns the purchase-time slug after a rename, and accepts the id in any case', async () => {
-      const me = await user(1000);
+      const me = await user(2000);
       const requestId = randomUUID();
-      const first = await storeService.purchaseWithCoins(me, 'zm_helpline_freeze', { requestId: requestId.toUpperCase() });
+      const first = await storeService.purchaseWithCoins(me, 'zm_ball_quizball', { requestId: requestId.toUpperCase() });
       expect(first.receipt!.requestId).toBe(requestId);
-      await db.sql`UPDATE store_products SET slug = 'zm_helpline_freeze_renamed' WHERE slug = 'zm_helpline_freeze'`;
+      await db.sql`UPDATE store_products SET slug = 'zm_ball_quizball_renamed' WHERE slug = 'zm_ball_quizball'`;
       try {
-        const replay = await buy(me, 'zm_helpline_freeze', requestId);
+        const replay = await buy(me, 'zm_ball_quizball', requestId);
         expect(replay.receipt).toEqual({ ...first.receipt, replayed: true });
       } finally {
-        await db.sql`UPDATE store_products SET slug = 'zm_helpline_freeze' WHERE slug = 'zm_helpline_freeze_renamed'`;
+        await db.sql`UPDATE store_products SET slug = 'zm_ball_quizball' WHERE slug = 'zm_ball_quizball_renamed'`;
       }
-      expect(await coins(me)).toBe(800);
+      expect(await coins(me)).toBe(500);
     });
 
     it('legacy types ignore requestId (no receipt, no intent stored): intents are a game-item contract', async () => {
@@ -233,18 +216,16 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
   describe('switch off (SEASON3_ITEMS_ENABLED=false)', () => {
     it('hides game items from the catalogue and the inventory, refuses purchases, gift and loadout writes', async () => {
       const me = await user(5000);
-      await grant(me, 'zm_helpline_fifty', 2);
+      await grant(me, 'zm_ball_quizball', 2);
       config.SEASON3_ITEMS_ENABLED = false;
       const listed = await storeService.listProducts();
       expect(listed.items.some((p) => p.slug.startsWith('zm_'))).toBe(false);
       expect(listed.items.length).toBeGreaterThan(0);
       expect((await storeService.getInventory(me)).items).toEqual([]);
-      await expect(buy(me, 'zm_helpline_fifty')).rejects.toMatchObject({ statusCode: 404 });
+      await expect(buy(me, 'zm_ball_quizball')).rejects.toMatchObject({ statusCode: 404 });
       await expect(zoneItemsService.setLoadout(me, { ball: 'classic' })).rejects.toMatchObject({ statusCode: 403, code: 'feature_disabled' });
       const locker = await zoneItemsService.getLocker(me);
-      expect(locker).toMatchObject({ enabled: false, starterGiftGranted: false });
-      expect(locker.helplines.fifty).toBe(2);
-      expect(locker.helplines.swap).toBe(0);
+      expect(locker).toMatchObject({ enabled: false });
       expect(await coins(me)).toBe(5000);
     });
 
@@ -253,109 +234,15 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
       // real-money suite).
       config.REAL_MONEY_ENABLED = false;
       const listed = await storeService.listProducts();
-      expect(listed.items.find((p) => p.slug === 'zm_pack_starter')).toMatchObject({ type: 'helpline_pack', priceCents: 1500 });
+      expect(listed.items.find((p) => p.slug === 'zm_ball_quizball')).toMatchObject({ type: 'cosmetic', priceCents: 1500 });
       expect(listed.items.some((p) => p.type === 'coin_pack')).toBe(false);
       expect(listed.items.some((p) => p.type === 'avatar')).toBe(true);
-      const off = await withInactive('zm_pack_starter', () => storeService.listProducts());
-      expect(off.items.some((p) => p.slug === 'zm_pack_starter')).toBe(false);
-    });
-  });
-
-  describe('consume + spends', () => {
-    it('consumes: decrements, deletes the last unit, false when none', async () => {
-      const me = await user();
-      await grant(me, 'zm_helpline_freeze', 2);
-      const id = await productId('zm_helpline_freeze');
-      const consume = () => db.sql.begin((tx) => storeRepo.consumeInventoryItemInTx(tx, me, id));
-      expect(await consume()).toBe(true);
-      expect(await qty(me, 'zm_helpline_freeze')).toBe(1);
-      expect(await consume()).toBe(true);
-      expect(await qty(me, 'zm_helpline_freeze')).toBe(0);
-      expect(await consume()).toBe(false);
-    });
-
-    it('concurrent consumes of the last unit: exactly one wins', async () => {
-      const me = await user();
-      await grant(me, 'zm_helpline_noise', 1);
-      const id = await productId('zm_helpline_noise');
-      const results = await Promise.all([1, 2, 3].map(() => db.sql.begin((tx) => storeRepo.consumeInventoryItemInTx(tx, me, id))));
-      expect(results.filter(Boolean)).toHaveLength(1);
-      expect(await qty(me, 'zm_helpline_noise')).toBe(0);
-    });
-
-    it('a rolled-back command keeps the item and leaves no spend', async () => {
-      const me = await user();
-      const matchId = await match(me);
-      await grant(me, 'zm_helpline_fog', 1);
-      await expect(db.sql.begin(async (tx) => {
-        expect(await zoneItemsService.spendHelplineInTx(tx as never, { matchId, userId: me, commandId: randomUUID(), helplineId: 'fog' })).toBe(true);
-        throw new Error('crash after the delete');
-      })).rejects.toThrow('crash after the delete');
-      expect(await qty(me, 'zm_helpline_fog')).toBe(1);
-      expect((await db.sql`SELECT 1 FROM zone_item_spends WHERE match_id = ${matchId}`).length).toBe(0);
-    });
-
-    it('spends are restored exactly once, also under concurrent cancellation', async () => {
-      const me = await user();
-      const rival = await user();
-      const matchId = await match(me);
-      await grant(me, 'zm_helpline_fifty', 1);
-      await grant(me, 'zm_helpline_swap', 2);
-      await grant(rival, 'zm_helpline_swap', 1);
-      const spend = (userId: string, helplineId: 'fifty' | 'swap') =>
-        db.sql.begin((tx) => zoneItemsService.spendHelplineInTx(tx as never, { matchId, userId, commandId: randomUUID(), helplineId }));
-      expect(await spend(me, 'fifty')).toBe(true);
-      expect(await spend(me, 'swap')).toBe(true);
-      expect(await spend(rival, 'swap')).toBe(true);
-      expect(await spend(rival, 'swap')).toBe(false);
-      expect(await qty(me, 'zm_helpline_fifty')).toBe(0);
-
-      const restores = await Promise.all([1, 2, 3].map(() => db.sql.begin((tx) => zoneItemsService.restoreSpendsForMatchInTx(tx as never, matchId))));
-      expect(restores.map((r) => r.length).sort()).toEqual([0, 0, 3]);
-      expect(await qty(me, 'zm_helpline_fifty')).toBe(1);
-      expect(await qty(me, 'zm_helpline_swap')).toBe(2);
-      expect(await qty(rival, 'zm_helpline_swap')).toBe(1);
-      expect(await db.sql.begin((tx) => zoneItemsService.restoreSpendsForMatchInTx(tx as never, matchId))).toEqual([]);
-      expect(await qty(me, 'zm_helpline_fifty')).toBe(1);
-    });
-  });
-
-  describe('lock order', () => {
-    it('buying and spending the same helpline at once never deadlocks', async () => {
-      const me = await user(100_000);
-      const matchId = await match(me);
-      await grant(me, 'zm_helpline_shuffle', 20);
-      for (let round = 0; round < 10; round++) {
-        await Promise.all([
-          buy(me, 'zm_pack_mind_games'),
-          db.sql.begin((tx) => zoneItemsService.spendHelplineInTx(tx as never, { matchId, userId: me, commandId: randomUUID(), helplineId: 'shuffle' })),
-          db.sql.begin((tx) => zoneItemsService.restoreSpendsForMatchInTx(tx as never, matchId)),
-        ]);
-      }
-      expect(await qty(me, 'zm_helpline_shuffle')).toBeGreaterThan(20);
+      const off = await withInactive('zm_ball_quizball', () => storeService.listProducts());
+      expect(off.items.some((p) => p.slug === 'zm_ball_quizball')).toBe(false);
     });
   });
 
   describe('locker + loadout', () => {
-    it('grants the starter helplines once, also when the first reads race', async () => {
-      const me = await user();
-      const lockers = await Promise.all([1, 2, 3, 4, 5].map(() => zoneItemsService.getLocker(me)));
-      expect(lockers.filter((l) => l.starterGiftGranted)).toHaveLength(1);
-      const locker = await zoneItemsService.getLocker(me);
-      expect(locker.starterGiftGranted).toBe(false);
-      expect(locker.helplines).toMatchObject({ fifty: 1, swap: 1, fans: 1, fog: 0, second: 0 });
-    });
-
-    it('skips the gift (and retries later) while a starter helpline is off sale', async () => {
-      const me = await user();
-      const first = await withInactive('zm_helpline_fans', () => zoneItemsService.getLocker(me));
-      expect(first.starterGiftGranted).toBe(false);
-      expect(first.helplines.fifty).toBe(0);
-      const second = await zoneItemsService.getLocker(me);
-      expect(second.starterGiftGranted).toBe(true);
-      expect(second.helplines).toMatchObject({ fifty: 1, swap: 1, fans: 1 });
-    });
-
     it('only displays a selected ball while that player owns it', async () => {
       const { profileFlairService, portraitBalls } = await import('../../src/modules/badges/badges.flair.js');
       const me = await user();
@@ -420,21 +307,6 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
         if (existing) await zoneItemsService.setLoadout(me, { celebration: 'zen' });
         await Promise.all([zoneItemsService.setLoadout(me, { ball: 'leather' }), zoneItemsService.setLoadout(me, { tifo: 'inferno' })]);
         expect((await zoneItemsService.getLocker(me)).equipped).toEqual({ celebration: existing ? 'zen' : 'classic', ball: 'leather', tifo: 'inferno' });
-      }
-    });
-
-    it('counts only canonical helplines (slug zm_helpline_<helplineId>)', async () => {
-      const me = await user();
-      const [bogus] = await db.sql<Array<{ id: string }>>`
-        INSERT INTO store_products (slug, type, name, description, price_cents, currency, metadata, is_active, sort_order)
-        VALUES (${`zm_helpline_bogus_${randomUUID().slice(0, 6)}`}, 'helpline', '{}', '{}', 100, 'coins', ${db.sql.json({ game: 'zone_match', helplineId: 'fog' })}, true, 9999)
-        RETURNING id`;
-      try {
-        await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${me}, ${bogus.id}, 5)`;
-        expect((await zoneItemsService.getLocker(me)).helplines.fog).toBe(0);
-      } finally {
-        await db.sql`DELETE FROM user_inventory WHERE product_id = ${bogus.id}`;
-        await db.sql`DELETE FROM store_products WHERE id = ${bogus.id}`;
       }
     });
 

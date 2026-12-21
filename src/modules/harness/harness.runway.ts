@@ -11,7 +11,8 @@ import { minutoCalendar } from '../minuto/minuto.days.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { pistasCalendar } from '../pistas/pistas.days.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
-import { skyShotCalendar } from '../sky-shot/sky-shot.days.js';
+import { builderView, type LiveCheck } from '../sky-shot/sky-shot.builder.js';
+import { RANKED_START as SKY_SHOT_START, skyShotCalendar } from '../sky-shot/sky-shot.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { ultimoCalendar } from '../ultimo/ultimo.days.js';
 
@@ -23,7 +24,8 @@ import { ultimoCalendar } from '../ultimo/ultimo.days.js';
 const OPEN = '9999-12-31';
 
 /** Every daily game: its days table and the last day its calendar allows. Add a game here when it gets a days table. */
-export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string }> = [
+/** `startsOn`: a game not played yet counts its days from its first day, not from today. */
+export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string }> = [
   { key: 'buscaminas', label: 'Minesweeper', table: 'buscaminas_days', lastAllowed: BUSCAMINAS_LAST },
   { key: 'codenames', label: 'Codenames', table: 'codenames_days', lastAllowed: codenamesCalendar.LAST_DAY },
   { key: 'conexiones', label: 'Conexiones', table: 'conexiones_days', lastAllowed: conexionesCalendar.LAST_DAY },
@@ -36,7 +38,7 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'name-chain', label: 'Name Chain', table: 'name_chain_days', lastAllowed: nameChainCalendar.LAST_DAY },
   { key: 'pistas', label: 'Pistas', table: 'pistas_days', lastAllowed: pistasCalendar.LAST_DAY },
   { key: 'shared-player', label: 'Shared Player', table: 'shared_player_days', lastAllowed: sharedPlayerCalendar.LAST_DAY },
-  { key: 'sky-shot', label: 'Sky Shot', table: 'sky_shot_days', lastAllowed: skyShotCalendar.LAST_DAY },
+  { key: 'sky-shot', label: 'Sky Shot', table: 'sky_shot_days', lastAllowed: skyShotCalendar.LAST_DAY, startsOn: SKY_SHOT_START },
   { key: 'tenable', label: 'Tenable', table: 'tenable_days', lastAllowed: tenableCalendar.LAST_DAY },
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
 ];
@@ -60,6 +62,8 @@ export interface RunwayRow {
   daysLeft: number;
   /** What stops it first: 'content' (store more days) or 'calendar' (the fixed end in code must be lifted too). */
   limitedBy: 'content' | 'calendar' | 'both';
+  /** A game whose days are built from a question library (Sky Shot): the library and its builder. */
+  library?: { unused: number; daysInLibrary: number; drafts: number; builder: { running: boolean; doing: string; seenAt: string; usage: Record<string, { calls: number; dollars: number }> } | null; request: { state: string; questions: number; made: number } | null; href: string; liveCheck: LiveCheck };
 }
 
 /** Pure: one runway row from what is stored and what the calendar allows. */
@@ -72,6 +76,14 @@ export function runwayRow(game: { key: string; label: string; lastAllowed: strin
 }
 
 /** `db`: a transaction to read in (the Day Builder checks the runway again under its lock). */
+/** The builder's model calls today, as it reported them; anything else it wrote there is left out. */
+function usageOf(value: unknown): Record<string, { calls: number; dollars: number }> {
+  if (!value || typeof value !== 'object') return {};
+  return Object.fromEntries(Object.entries(value as Record<string, { calls?: unknown; dollars?: unknown }>)
+    .filter(([, v]) => v && typeof v.calls === 'number')
+    .map(([model, v]) => [model.slice(0, 40), { calls: v.calls as number, dollars: typeof v.dollars === 'number' ? v.dollars : 0 }]));
+}
+
 export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql): Promise<RunwayRow[]> {
   const today = releaseDay(now);
   const present = new Set(
@@ -85,9 +97,22 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql):
     // the end of the unbroken run of stored days starting today, so a missing day ends the runway there
     // even when later days are stored.
     const parts = games.map(
-      (g) => `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= $1::date${notPlayable(g.key)}) d WHERE day = $1::date + (rn - 1)::int) AS last`,
+      (g) => {
+        const from = g.startsOn && g.startsOn > today ? `'${g.startsOn}'::date` : '$1::date';
+        return `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= ${from}${notPlayable(g.key)}) d WHERE day = ${from} + (rn - 1)::int) AS last`;
+      },
     );
     for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }
-  return DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today)).sort((a, b) => a.daysLeft - b.daysLeft || a.label.localeCompare(b.label));
+  const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today));
+  const sky = rows.find((r) => r.key === 'sky-shot');
+  if (sky && present.has('sky_shot_days')) {
+    const view = await builderView(db, now);
+    sky.library = {
+      unused: view.unused, daysInLibrary: view.daysInLibrary, drafts: view.drafts, href: '/hq/content/sky-shot', liveCheck: view.liveCheck,
+      builder: view.status && { running: view.status.running, doing: view.status.doing, seenAt: view.status.seenAt, usage: usageOf(view.status.detail.usage) },
+      request: view.request && (view.request.state === 'waiting' || view.request.state === 'working') ? { state: view.request.state, questions: view.request.questions, made: view.request.made } : null,
+    };
+  }
+  return rows.sort((a, b) => a.daysLeft - b.daysLeft || a.label.localeCompare(b.label));
 }

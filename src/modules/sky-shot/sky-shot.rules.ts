@@ -5,7 +5,7 @@ import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
 import { answerKey, type Matcher } from './sky-shot.match.js';
 
 /**
- * Sky Shot: seven questions a day ("name clubs Roberto Carlos played for"), twenty-five seconds each, one answer per
+ * Sky Shot: seven questions a day, each with many right answers, twenty-five seconds each, one answer per
  * question. Every stored answer of a question has a rarity tier, set when the question was written; the rarer the
  * answer, the more points the kick is worth, and the points are how high the ball flies. A right answer the list does
  * not hold is accepted by the judge (sky-shot.judge.ts) with the tier it gives. A wrong answer blocks the input for a
@@ -14,6 +14,8 @@ import { answerKey, type Matcher } from './sky-shot.match.js';
 export const KICKS_PER_DAY = 7;
 export const KICK_MS = 25_000;
 export const WRONG_LOCK_MS = 1_000;
+/** Waiting for the judge is given back to the clock, up to this much a kick: more would be thinking time for free. */
+export const GIVE_BACK_MS = 6_000;
 /** Points by tier, most obvious first: the answer everyone gives, up to the one almost nobody does. */
 export const TIER_POINTS = [10, 30, 60, 85, 100] as const;
 export const TIERS = TIER_POINTS.length;
@@ -37,7 +39,8 @@ export type LocalText = z.infer<ReturnType<typeof text>>;
 export const textIn = (value: LocalText, locale: string | undefined): string => (locale ? (value as Record<string, string | undefined>)[locale] : undefined) ?? value.en;
 
 export const skyShotAnswerSchema = z.object({
-  id: z.string().min(1).max(80),
+  /** Never with a colon: HQ marks the rows it has not saved yet that way. */
+  id: z.string().min(1).max(80).regex(/^[^:]+$/),
   /** The answer as it is shown, per language. */
   name: text(120),
   /** Any other spelling a player may type, in any language or script. */
@@ -70,14 +73,16 @@ export type KickEnd = 'found' | 'time';
  * `aid` is the stored answer's id, or "j:<key>" for an answer the judge accepted; `name` is kept only for the latter.
  */
 export interface KickResult { aid: string | null; name?: string; tier: number | null; pts: number; left: number }
-export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used'; text: string }
+export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used' | 'unsure'; text: string }
 
 /**
  * sky_shot_runs.state: r = question index; open = its clock is running; dl = the deadline (epoch ms) while open;
  * lock = no answer is judged before this instant; att = answers judged on this question; end = why the kick settled;
  * res = every settled kick (the current one included); lc = the language the run was started in; jg = an answer is
- * with the judge until this instant at the latest: the clock decides nothing before it; ja = answers of this kick
- * sent to the judge.
+ * with the judge until this instant at the latest: the clock decides nothing before it; jh = since when (the instant the
+ * answer was taken in); jp = the part of the hold already put back on the clock (dl, lock and gb include it, so every
+ * reader of the deadline sees the same one); ja = answers of this kick sent to the judge; gb = the milliseconds of
+ * waiting given back on this kick.
  */
 export interface RunState {
   v: 2;
@@ -92,10 +97,13 @@ export interface RunState {
   done: boolean;
   lc?: string;
   jg?: number;
+  jh?: number;
+  jp?: number;
   ja?: number;
+  gb?: number;
 }
 
-export type AnswerResult = 'ok' | 'wrong' | 'locked' | 'late';
+export type AnswerResult = 'ok' | 'wrong' | 'unsure' | 'locked' | 'late';
 
 /** What the judge said of a typed answer the stored list did not know. */
 export type Verdict =
@@ -108,9 +116,19 @@ export function newState(context?: DailyStartContext): RunState {
 }
 
 const withoutHold = (s: RunState): RunState => {
-  const { jg: _held, ...rest } = s;
+  const { jg: _held, jh: _since, jp: _put, ...rest } = s;
   return rest;
 };
+
+/** An answer is with the judge at `now`: nothing else may settle the kick, and the day's cutoff waits for it. */
+export const pending = (s: RunState, now: number): boolean => s.jg !== undefined && now <= s.jg;
+
+/** The run as it was before the hold: the time put back for it taken off again. */
+export function release(s: RunState): RunState {
+  const put = s.jp ?? 0;
+  const base = withoutHold(s);
+  return put <= 0 || base.dl === null ? base : { ...base, dl: base.dl - put, lock: base.lock ? base.lock - put : 0, gb: Math.max(0, (base.gb ?? 0) - put) };
+}
 
 function settle(s: RunState, kick: KickResult): RunState {
   const res = [...s.res, kick];
@@ -120,9 +138,13 @@ function settle(s: RunState, kick: KickResult): RunState {
 /**
  * The run as of `now`: an open clock that ran out (past the network grace) is a kick that never left the ground. While
  * an answer is with the judge the clock decides nothing: the answer arrived in time and its verdict settles the kick.
+ * A verdict that never came (the server stopped) keeps the wait it already gave back, and the player may answer again.
  */
 export function project(s: RunState, now: number): RunState {
-  if (s.jg !== undefined && now <= s.jg) return s;
+  if (s.jg !== undefined) {
+    if (now <= s.jg) return s;
+    return project(withoutHold(s), now);
+  }
   return s.open && s.dl !== null && now > s.dl + ANSWER_GRACE_MS ? settle(s, { aid: null, tier: null, pts: 0, left: 0 }) : s;
 }
 
@@ -131,30 +153,44 @@ export function next(s: RunState, now: number): RunState {
   if (s.done) throw rejected('run_done');
   if (s.open) throw rejected('kick_open');
   const started = s.end !== null;
-  return { ...withoutHold(s), r: started ? s.r + 1 : s.r, open: true, dl: now + KICK_MS, lock: 0, att: 0, ja: 0, last: null, end: null };
+  return { ...withoutHold(s), r: started ? s.r + 1 : s.r, open: true, dl: now + KICK_MS, lock: 0, att: 0, ja: 0, gb: 0, last: null, end: null };
 }
 
-/** An answer of the open kick goes to the judge: until `until` the clock waits for the verdict. */
-export function hold(s: RunState, until: number): RunState {
+/**
+ * An answer of the open kick goes to the judge at `now`: until `until` the clock waits for the verdict. The wait is put
+ * on the clock at once (within GIVE_BACK_MS); the verdict takes back what it did not use (`release`, then `giveBack`).
+ * `asked`: a model may be asked (it counts against the kick's checks); otherwise only a stored verdict answers.
+ */
+export function hold(s: RunState, now: number, until: number, asked: boolean): RunState {
   if (s.done) throw rejected('run_done');
   if (!s.open || s.dl === null) throw rejected('kick_closed');
-  return { ...s, jg: until, ja: (s.ja ?? 0) + 1 };
+  const put = Math.max(0, Math.min(until - now, GIVE_BACK_MS - (s.gb ?? 0)));
+  return {
+    ...s, dl: s.dl + put, lock: s.lock ? s.lock + put : 0, gb: (s.gb ?? 0) + put,
+    jg: until, jh: now, jp: put, ja: (s.ja ?? 0) + (asked ? 1 : 0),
+  };
 }
 
 /**
  * One typed answer against the (already projected) run. The stored list is read first; `verdict` is what the judge
- * said when the list did not know the answer (absent: nobody judged it, so an unknown answer is wrong).
+ * said when the list did not know the answer. Absent: nobody was asked, so an unknown answer is wrong. Null: it was
+ * asked and could not settle it; on an open question the player is told so and loses no time over it.
  */
-export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict): { state: RunState; result: AnswerResult } {
+export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict | null): { state: RunState; result: AnswerResult } {
   if (s.done) throw rejected('run_done');
   if (!s.open || s.dl === null) throw rejected('kick_closed');
   if (now < s.lock) return { state: s, result: 'locked' };
   const shown = typed.trim().slice(0, 60);
-  let index = matcher.find(typed);
+  // A typo is only a guess (it may name a club or a player the rule excludes): it counts only where no check runs at
+  // all. Once the judge is in play its verdict decides, and a doubt (or no room left to ask) never falls back to it.
+  let index = verdict === undefined ? matcher.find(typed) : matcher.exact(typed);
   let judged: { name: string; tier: number } | null = null;
   if (index === null && verdict?.fits) {
     if (verdict.answer !== null && prompt.answers[verdict.answer]) index = verdict.answer;
     else judged = { name: verdict.name.trim().slice(0, 120), tier: Math.max(0, Math.min(TIERS - 1, Math.trunc(verdict.tier))) };
+  }
+  if (index === null && !judged && verdict === null && prompt.open) {
+    return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown } }, result: 'unsure' };
   }
   if (index === null && !judged) {
     return { state: { ...withoutHold(s), att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
@@ -162,15 +198,24 @@ export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typ
   const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
   const stored = index !== null ? prompt.answers[index] : null;
   const tier = stored ? stored.tier : judged!.tier;
-  const kick: KickResult = stored ? { aid: stored.id, tier, pts: TIER_POINTS[tier], left } : { aid: `j:${answerKey(judged!.name)}`, name: judged!.name, tier, pts: TIER_POINTS[tier], left };
-  const name = stored ? textIn(stored.name, s.lc) : judged!.name;
+  // A judged answer is known by its English name only: typed in another script, it is shown as the player wrote it.
+  const spoken = judged && !/[^\p{Script=Latin}\P{L}]/u.test(shown) ? judged.name : shown;
+  const kick: KickResult = stored ? { aid: stored.id, tier, pts: TIER_POINTS[tier], left } : { aid: `j:${answerKey(judged!.name)}`, name: spoken, tier, pts: TIER_POINTS[tier], left };
+  const name = stored ? textIn(stored.name, s.lc) : spoken;
   return { state: { ...settle(s, kick), att: s.att + 1, last: { n: s.att, kind: 'ok', text: name } }, result: 'ok' };
+}
+
+/** The kick goes on after `waited` ms with the judge: the clock (and a wrong answer's block) starts again from there. */
+export function giveBack(s: RunState, waited: number): RunState {
+  if (!s.open || s.dl === null) return s;
+  const given = Math.min(Math.max(0, Math.round(waited)), GIVE_BACK_MS - (s.gb ?? 0));
+  return given <= 0 ? s : { ...s, dl: s.dl + given, lock: s.lock ? s.lock + given : 0, gb: (s.gb ?? 0) + given };
 }
 
 /** A correction moves an unfinished run onto new content from scratch (the kit also unranks it). */
 export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.lc ? { lc: s.lc } : {}) });
 
-/** When `project` settled the kick by time: the instant its clock (with the grace) ran out. */
+/** When `project` settled the kick by time: the instant its clock (with the grace) ran out. A hold's time is already in `dl`. */
 export const settledAt = (stored: RunState, projected: RunState): number | null =>
   (stored.open && !projected.open && stored.dl !== null ? stored.dl + ANSWER_GRACE_MS : null);
 
@@ -190,7 +235,10 @@ export interface PublicKick {
   total: number | null;
   /** The answer most players would give (the best known one), unless it is the one found. */
   obvious: string | null;
-  /** Up to RARER_SHOWN answers of the rarest tier, best known first: what a 100-point kick looks like. */
+  /**
+   * Up to RARER_SHOWN answers of the rarest tier, best known first: what a 100-point kick looks like. Null for a guest
+   * while the day is open: they could sign in and play the same questions for rank.
+   */
   rarest: string[] | null;
 }
 
@@ -218,6 +266,8 @@ export interface PublicRunState {
   /** ISO; the web counts down against `serverNow`. */
   deadline: string | null;
   lockedUntil: string | null;
+  /** An answer is being checked, until this instant at the latest: read the run again then (a reload in the middle of a check). */
+  checkingUntil: string | null;
   serverNow: string;
   attempt: number;
   last: Feedback | null;
@@ -245,7 +295,7 @@ export function publicState(
       points: kick.pts,
       total: prompt ? prompt.answers.length : null,
       obvious: obvious && obvious.id !== kick.aid ? textIn(obvious.name, locale) : null,
-      rarest: prompt ? rarestOf(prompt, kick.aid).map((a) => textIn(a.name, locale)) : null,
+      rarest: prompt && (extra.ranked || extra.disclose) ? rarestOf(prompt, kick.aid).map((a) => textIn(a.name, locale)) : null,
     };
   };
   const current = prompts?.[s.r] ?? null;
@@ -261,6 +311,7 @@ export function publicState(
     open: s.open,
     deadline: s.open && s.dl !== null ? new Date(s.dl).toISOString() : null,
     lockedUntil: s.open && s.lock > now ? new Date(s.lock).toISOString() : null,
+    checkingUntil: s.open && s.jg !== undefined && now <= s.jg ? new Date(s.jg).toISOString() : null,
     serverNow: new Date(now).toISOString(),
     attempt: s.att,
     last: s.last,

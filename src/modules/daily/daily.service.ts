@@ -102,6 +102,8 @@ export interface DailyRules<State, Day, Public> {
   publicState(s: State, run: { day: string }, day: Day | null, now: number, extra: { ranked: boolean; disclose: boolean; rank?: number }): Public;
   /** When `project` settled something, the instant it happened (written after a day's close if it was before it). */
   settledAt?(stored: State, projected: State): number | null;
+  /** A move taken in before the day's cutoff is still being settled: the run keeps its rank until it is. */
+  pending?(s: State, now: number): boolean;
   /** The board a finished run ranks on (matches the repo's boardPartition); games with one board leave it out. */
   boardPartition?(s: State): string;
 }
@@ -118,7 +120,7 @@ export interface DailyDeps<State, Row extends DailyRunRowBase<State>, Entry, Day
 export type DailyStep<State, Day, Extra> = (s: State, day: Day, now: number, stored: State) => {
   state: State;
   extra?: Extra;
-  /** The move only records what the clock decided, at this instant (see saveState's settledAt). */
+  /** The move only records what was decided at this instant, by the clock or by a move accepted then (see saveState's settledAt). */
   settledAt?: number | null;
 };
 
@@ -293,7 +295,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
         finishedHere = row !== before && !before.done && row.done;
       }
       // The ranked window closed before this run was finished: it goes on as practice, off the board.
-      if (row.ranked && !row.done && !live) row = (await deps.repo.unrankClosedRun(tx, row.id)) ?? row;
+      if (row.ranked && !row.done && !live && !rules.pending?.(row.state, at)) row = (await deps.repo.unrankClosedRun(tx, row.id)) ?? row;
       // A correction (which unranked the day's runs) replaced the content: an unfinished run moves onto it;
       // a finished one keeps its own and shows no content of the new one.
       if (row.content_version !== day.contentVersion && !row.done) {
@@ -324,10 +326,11 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     return { row: await deps.repo.lockRun(tx, runId), day, at: undefined };
   }
 
-  async function mutate<Extra extends object = object>(player: DailyPlayer, runId: string, version: number, step: DailyStep<State, Day, Extra>): Promise<RunResponse<Public> & Partial<Extra>> {
+  /** `acceptedAt`: the second write of a move an earlier write of this run already took in, in time, at that instant. */
+  async function mutate<Extra extends object = object>(player: DailyPlayer, runId: string, version: number, step: DailyStep<State, Day, Extra>, acceptedAt?: Date): Promise<RunResponse<Public> & Partial<Extra>> {
     const content = await deps.content();
     // Read before waiting on the row lock; the UPDATE itself re-checks the ranked cutoff at statement time.
-    const now = deps.now();
+    const now = acceptedAt ?? deps.now();
     const today = calendar.rankedDay(now);
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
       const move = await lockMove(tx, runId, content);

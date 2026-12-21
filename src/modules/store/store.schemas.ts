@@ -10,7 +10,6 @@ import {
   STORE_TX_EVENT_TYPES,
   STORE_TX_OUTCOMES,
   ZONE_MATCH_GAME,
-  ZONE_MATCH_HELPLINE_IDS,
 } from './store.types.js';
 
 export const i18nMapSchema = z.record(z.string(), z.string()).default({});
@@ -18,11 +17,6 @@ export const nullableJsonObjectSchema = z.record(z.string(), z.unknown()).nullab
 
 export const coinPackMetadataSchema = z.object({
   coins: z.number().int().positive(),
-  bonusPercent: z.number().int().min(0).max(100).optional(),
-});
-
-export const ticketPackMetadataSchema = z.object({
-  tickets: z.number().int().positive(),
   bonusPercent: z.number().int().min(0).max(100).optional(),
 });
 
@@ -48,19 +42,6 @@ export const chanceCardMetadataSchema = z.object({
 });
 
 const itemIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
-
-export const helplineMetadataSchema = z.object({
-  game: z.literal(ZONE_MATCH_GAME),
-  helplineId: z.enum(ZONE_MATCH_HELPLINE_IDS),
-});
-
-export const helplinePackMetadataSchema = z.object({
-  game: z.literal(ZONE_MATCH_GAME),
-  packId: itemIdSchema,
-  contents: z
-    .record(z.enum(ZONE_MATCH_HELPLINE_IDS), z.number().int().positive().max(99))
-    .refine((contents) => Object.keys(contents).length > 0, { message: 'A pack holds at least one helpline' }),
-});
 
 /** A Quiz Match cosmetic (game zone_match) or a profile-wide one (game profile, e.g. card animations). */
 export const cosmeticMetadataSchema = z.discriminatedUnion('game', [
@@ -164,28 +145,19 @@ export const storeProductsResponseSchema = z.object({
 });
 
 export const storeWalletResponseSchema = z.object({
-  premium: z.object({
-    provider: z.enum(['ios', 'android']).optional(),
-    mode: z.enum(['test', 'live']).optional(),
-    checkoutEnabled: z.boolean().optional(),
-    active: z.boolean(),
-    plan: z.enum(['month', 'year']).nullable(),
-    state: z.string(),
-    paidUntil: z.string().nullable(),
-    cancelAtEnd: z.boolean(),
-  }).optional(),
   coins: z.number().finite().nonnegative(),
-  // Optional: wallet snapshots stored in old manual-adjustment logs are replayed through this schema.
+  // Season 3 only; also absent on a replayed manual adjustment written with Season 3 items off.
   coinDebt: z.number().finite().nonnegative().optional(),
-  tickets: z.number().int().nonnegative(),
+  tickets: z.number().int().nonnegative()
+    .describe('Deprecated: always 5. Kept only for clients cached before tickets were removed.'),
   ticketPurchaseCooldown: z.object({
     canBuy: z.boolean(),
     nextAvailableAt: z.string().datetime().nullable(),
     remainingSeconds: z.number().int().nonnegative(),
     ticketsRemainingInWindow: z.number().int().nonnegative(),
-  }),
-  // Only while Season 3 has switched tickets off; absent otherwise.
-  ticketsEnabled: z.literal(false).optional(),
+  }).describe('Deprecated: never buyable. Kept only for clients cached before tickets were removed.'),
+  ticketsEnabled: z.literal(false)
+    .describe('Deprecated: always false. Tells clients cached before tickets were removed to hide every ticket surface.'),
 });
 
 export const storeInventoryItemSchema = z.object({
@@ -320,21 +292,16 @@ export const purchaseWithCoinsResponseSchema = z.object({
   receipt: storePurchaseReceiptSchema.optional(),
 });
 
-export const devGrantSelfBodySchema = z
-  .object({
-    coinsDelta: z.number().int().min(0).max(100000).optional(),
-    ticketsDelta: z.number().int().min(0).max(10000).optional(),
-  })
-  .superRefine((value, ctx) => {
-    const hasCoins = typeof value.coinsDelta === 'number' && value.coinsDelta > 0;
-    const hasTickets = typeof value.ticketsDelta === 'number' && value.ticketsDelta > 0;
-    if (!hasCoins && !hasTickets) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'At least one positive grant is required',
-      });
-    }
-  });
+// Old CMS/dev callers may still send it: 0 is accepted, anything else is rejected instead of silently granting coins only.
+const removedTicketsDeltaSchema = z
+  .literal(0, { errorMap: () => ({ message: 'Tickets were removed; ticketsDelta must be 0 or omitted' }) })
+  .optional()
+  .describe('Deprecated: tickets were removed. Only 0 is accepted.');
+
+export const devGrantSelfBodySchema = z.object({
+  coinsDelta: z.number().int().min(1).max(100000),
+  ticketsDelta: removedTicketsDeltaSchema,
+});
 
 export const devGrantSelfResponseSchema = z.object({
   wallet: storeWalletResponseSchema,
@@ -349,20 +316,19 @@ export const manualAdjustmentBodySchema = z
   .object({
     userId: z.string().uuid(),
     coinsDelta: z.number().int().optional(),
-    ticketsDelta: z.number().int().optional(),
+    ticketsDelta: removedTicketsDeltaSchema,
     inventoryGrants: z.array(manualInventoryGrantSchema).optional(),
     reason: z.string().min(3).max(500),
     idempotencyKey: z.string().min(3).max(200).optional(),
-    // When true, notify the user about coins/tickets they received. Default
+    // When true, notify the user about coins they received. Default
     // false so existing callers (webhooks, fulfilment) stay silent.
     notify: z.boolean().optional().default(false),
   })
   .superRefine((value, ctx) => {
     const hasCoins = typeof value.coinsDelta === 'number' && value.coinsDelta !== 0;
-    const hasTickets = typeof value.ticketsDelta === 'number' && value.ticketsDelta !== 0;
     const hasInventory = Array.isArray(value.inventoryGrants) && value.inventoryGrants.length > 0;
 
-    if (!hasCoins && !hasTickets && !hasInventory) {
+    if (!hasCoins && !hasInventory) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'At least one adjustment is required',
@@ -374,16 +340,6 @@ export const manualAdjustmentResponseSchema = z.object({
   applied: z.boolean(),
   wallet: storeWalletResponseSchema,
   inventoryApplied: z.array(manualInventoryGrantSchema),
-});
-
-export const resetTicketWindowBodySchema = z.object({
-  userId: z.string().uuid(),
-  reason: z.string().min(3).max(500),
-});
-
-export const resetTicketWindowResponseSchema = z.object({
-  voided: z.number().int().nonnegative(),
-  wallet: storeWalletResponseSchema,
 });
 
 export const listStoreTransactionsQuerySchema = z.object({
@@ -410,6 +366,7 @@ export const storeTransactionLogResponseSchema = z.object({
   coinsDelta: z.number().int(),
   coinsDeltaMinor: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
   coinsDeltaExact: z.number().finite().multipleOf(0.01),
+  /** Historical rows only; always 0 since tickets were removed. */
   ticketsDelta: z.number().int(),
   inventoryDelta: nullableJsonObjectSchema,
   reason: z.string().nullable(),
@@ -435,7 +392,6 @@ export type RealMoneyOffersQuery = z.infer<typeof realMoneyOffersQuerySchema>;
 export type PurchaseWithCoinsBody = z.infer<typeof purchaseWithCoinsBodySchema>;
 export type DevGrantSelfBody = z.infer<typeof devGrantSelfBodySchema>;
 export type ManualAdjustmentBody = z.infer<typeof manualAdjustmentBodySchema>;
-export type ResetTicketWindowBody = z.infer<typeof resetTicketWindowBodySchema>;
 export type ListStoreTransactionsQuery = z.infer<typeof listStoreTransactionsQuerySchema>;
 
 // ---- Store crates (Season 3 + SEASON3_CRATES_ENABLED) ----

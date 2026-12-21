@@ -297,7 +297,7 @@ vi.mock('../../src/modules/auction/index.js', async (importOriginal) => {
 // This fixture supplies the three-seat content pool and a queue-only fake Redis.
 vi.mock('../../src/core/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/core/config.js')>();
-  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true, AUCTION_V2_ENABLED: false, SEASON3_TICKETS_OFF: true } };
+  return { ...actual, config: { ...actual.config, AUCTION_ENABLED: true, AUCTION_V2_ENABLED: false } };
 });
 
 vi.mock('../../src/realtime/redis.js', () => ({
@@ -391,7 +391,7 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
   });
 
-  it('starts a 3-human auction match immediately without ticket or ranked side effects', async () => {
+  it('starts a 3-human auction match immediately without ranked side effects', async () => {
     const { io, roomEmit } = createIo();
 
     await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });
@@ -435,22 +435,6 @@ describe('auctionMatchmakingService', () => {
     expect(lockMock.releaseLock.mock.invocationCallOrder[0]).toBeLessThan(
       startMatchMock.startAuctionMatchForHumans.mock.invocationCallOrder[0],
     );
-  });
-
-  it('holds the versus screen longer when the match is rated', async () => {
-    rankMock.on = true;
-    const { io, roomEmit } = createIo();
-    try {
-      await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });
-      await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
-      await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:match_found', expect.objectContaining({
-        lineupEndsAt: '2026-06-20T10:00:02.500Z', showdownEndsAt: '2026-06-20T10:00:07.500Z',
-      }));
-    } finally {
-      rankMock.on = false;
-    }
   });
 
   it('uses the durable claim token as the idempotent match id', async () => {

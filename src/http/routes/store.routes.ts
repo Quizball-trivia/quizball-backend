@@ -1,5 +1,4 @@
 import { nativeBilling } from '../../modules/store/native-billing.js';
-import { premiumRouter } from '../../modules/store/premium-billing.js';
 import { Router, type RequestHandler } from 'express';
 import { validate } from '../middleware/validate.js';
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
@@ -16,14 +15,12 @@ import {
   devGrantSelfBodySchema,
   listStoreTransactionsQuerySchema,
   manualAdjustmentBodySchema,
-  resetTicketWindowBodySchema,
   storeController,
 } from '../../modules/store/index.js';
 import { crateHistoryQuerySchema, crateIntentBodySchema } from '../../modules/store/store.schemas.js';
 import { cratesOn, featureOff } from '../../modules/store/crates.service.js';
 
 const router = Router();
-router.use('/premium', premiumRouter);
 router.use('/native', nativeBilling);
 
 /**
@@ -68,7 +65,7 @@ router.get(
 
 /**
  * POST /api/v1/store/purchase-coins
- * Purchase ticket/avatar/chance-card products using coin balance.
+ * Purchase avatar/chance-card products using coin balance.
  */
 router.post(
   '/purchase-coins',
@@ -140,18 +137,6 @@ router.get(
   requireRole('admin'),
   validate({ query: listStoreTransactionsQuerySchema }),
   storeController.listTransactions
-);
-
-/**
- * POST /api/v1/store/admin/reset-ticket-window
- * Clear a user's rolling 24h ticket-pack purchases so they can buy again.
- */
-router.post(
-  '/admin/reset-ticket-window',
-  authMiddleware,
-  requireRole('admin'),
-  validate({ body: resetTicketWindowBodySchema }),
-  storeController.resetTicketWindow
 );
 
 export const storeRoutes = router;

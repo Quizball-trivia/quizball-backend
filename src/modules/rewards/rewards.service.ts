@@ -2,9 +2,8 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { storeRepo } from '../store/store.repo.js';
-import { canonicalHelplineId, zoneHelplineSlug } from '../store/game-items.js';
 import {
-  DAILIES_PER_DAY, GAMES_PER_DAY, MIN_PLAY_MS, REWARD_HELPLINE,
+  DAILIES_PER_DAY, GAMES_PER_DAY, MIN_PLAY_MS,
   calendarStep, firstFinishCoins, localDay, matchdayFor, utcDay, type FinishKind,
 } from './rewards.rules.js';
 import type { OnlineResult } from './streak.rules.js';
@@ -64,7 +63,6 @@ export interface FinishInput {
 export interface ReceiptView {
   kind: 'first_finish' | 'matchday' | 'streak' | 'streak_30' | 'debut';
   coins: number;
-  helplines: number;
   game: string | null;
   detail: Record<string, unknown>;
 }
@@ -94,7 +92,6 @@ interface ReceiptRow {
 const toView = (row: ReceiptRow): ReceiptView => ({
   kind: row.kind,
   coins: row.coins,
-  helplines: (row.items ?? []).reduce((sum, item) => sum + item.quantity, 0),
   game: row.game_key,
   detail: row.detail ?? {},
 });
@@ -229,30 +226,18 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
     return { source: input.source, ref: input.ref, game: input.game, outcome: 'not_eligible', reason, coins: 0, matchday: null, streak: null, receipts: [] };
   }
 
-  const helplineProduct = async (): Promise<{ id: string } | null> => {
-    const [product] = await storeRepo.getProductsBySlugsInTx(tx, [zoneHelplineSlug(REWARD_HELPLINE)], { forShare: true });
-    return product && product.is_active && canonicalHelplineId(product) ? { id: product.id } : null;
-  };
-  await grantOwedHelplines(tx, input.userId, helplineProduct);
-
   const issued: ReceiptRow[] = [];
   let coins = 0;
-  let product: { id: string } | null | undefined;
-  const issue = async (key: string, kind: ReceiptView['kind'], amount: number, helplinesDue: number, extra: { game?: string | null; local?: string | null; detail?: Record<string, unknown> }): Promise<boolean> => {
-    if (helplinesDue > 0 && product === undefined) product = await helplineProduct();
-    // A helpline whose product is off sale is owed (granted: false) and granted by a later finish once it is on sale.
-    const items = helplinesDue > 0 ? [{ slug: zoneHelplineSlug(REWARD_HELPLINE), quantity: helplinesDue, granted: Boolean(product) }] : [];
+  const issue = async (key: string, kind: ReceiptView['kind'], amount: number, extra: { game?: string | null; local?: string | null; detail?: Record<string, unknown> }): Promise<boolean> => {
     const [row] = await q<ReceiptRow[]>`
       INSERT INTO reward_receipts (key, user_id, kind, coins, items, game_key, utc_day, local_day, detail, finish_source, finish_ref)
-      VALUES (${key}, ${input.userId}, ${kind}, ${amount}, ${q.json(items)}, ${extra.game ?? null}, ${uDay}, ${extra.local ?? null},
+      VALUES (${key}, ${input.userId}, ${kind}, ${amount}, ${q.json([])}, ${extra.game ?? null}, ${uDay}, ${extra.local ?? null},
               ${q.json((extra.detail ?? {}) as never)}, ${input.source}, ${input.ref})
       ON CONFLICT (key) DO NOTHING
       RETURNING kind, coins, items, game_key, detail`;
     if (!row) return false;
     issued.push(row);
     coins += amount;
-    if (product && helplinesDue > 0) await storeRepo.upsertInventoryInTx(tx, input.userId, product.id, helplinesDue);
-    else if (helplinesDue > 0) logger.warn({ userId: input.userId, key }, 'Reward helpline owed: product unavailable');
     return true;
   };
 
@@ -283,7 +268,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
       RETURNING number`;
     const step = calendarStep(opened!.number);
     matchday = { day: label.day, number: opened!.number, step: step.step, isNew: true };
-    await issue(`matchday:${input.userId}:${label.day}`, 'matchday', step.coins, step.helplines, { local: label.day, detail: { number: opened!.number, step: step.step } });
+    await issue(`matchday:${input.userId}:${label.day}`, 'matchday', step.coins, { local: label.day, detail: { number: opened!.number, step: step.step } });
 
   }
 
@@ -294,7 +279,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   // holds it from earlier matches gets no receipt, so no sheet says it was just unlocked).
   const [hasDebut] = await q<Array<{ ok: boolean }>>`
     SELECT true AS ok FROM user_achievements WHERE user_id = ${input.userId} AND achievement_id = 'debut_match' AND unlocked_at IS NOT NULL`;
-  if (!hasDebut && await issue(`debut:${input.userId}`, 'debut', 0, 0, { game: input.game, local: label.day })) {
+  if (!hasDebut && await issue(`debut:${input.userId}`, 'debut', 0, { game: input.game, local: label.day })) {
     await q`
       INSERT INTO user_achievements (user_id, achievement_id, progress, unlocked_at)
       VALUES (${input.userId}, 'debut_match', 1, ${at})
@@ -316,7 +301,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   else if (input.kind === 'daily' && dayRow!.dailies >= DAILIES_PER_DAY) firstOutcome = 'dailies_cap';
   else {
     const pay = firstFinishCoins(input.kind, input.good);
-    await issue(firstKey, 'first_finish', pay.base + pay.bonus, 0, { game: input.game, detail: { base: pay.base, bonus: pay.bonus, kind: input.kind } });
+    await issue(firstKey, 'first_finish', pay.base + pay.bonus, { game: input.game, detail: { base: pay.base, bonus: pay.bonus, kind: input.kind } });
     await q`
       UPDATE reward_days SET games = games + 1, dailies = dailies + ${input.kind === 'daily' ? 1 : 0}, updated_at = now()
       WHERE user_id = ${input.userId} AND utc_day = ${uDay}`;
@@ -338,20 +323,6 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
   const { stickersAfterFinishInTx } = await import('../stickers/stickers.service.js');
   await stickersAfterFinishInTx(tx, input.userId, { source: input.source, ref: input.ref, good: input.good, localDay: label.day });
   return { source: input.source, ref: input.ref, game: input.game, outcome, reason, coins, matchday, streak, receipts: issued.map(toView) };
-}
-
-/** Helplines owed by earlier receipts (their product was off sale then), granted once it is on sale. */
-async function grantOwedHelplines(tx: TransactionSql, userId: string, productFor: () => Promise<{ id: string } | null>): Promise<void> {
-  const owed = await db(tx)<Array<{ key: string; items: ReceiptRow['items'] }>>`
-    SELECT key, items FROM reward_receipts WHERE user_id = ${userId} AND items @> '[{"granted": false}]'::jsonb`;
-  if (owed.length === 0) return;
-  const product = await productFor();
-  if (!product) return;
-  for (const receipt of owed) {
-    const quantity = receipt.items.filter((item) => item.granted === false).reduce((sum, item) => sum + item.quantity, 0);
-    await storeRepo.upsertInventoryInTx(tx, userId, product.id, quantity);
-    await db(tx)`UPDATE reward_receipts SET items = ${db(tx).json(receipt.items.map((item) => ({ ...item, granted: true })))} WHERE key = ${receipt.key}`;
-  }
 }
 
 /** The same, in its own transaction (a finish whose own write already committed, e.g. a ranked settlement). */

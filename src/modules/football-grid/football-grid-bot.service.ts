@@ -8,6 +8,7 @@ import { applyResolvedAnswer, FOOTBALL_GRID_WIN_LINES, passTurn,
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
 import { footballGridRepo } from './football-grid.repo.js';
+import { challengeQuizPossible } from './football-grid-challenge-eligibility.js';
 import type { FootballGridState } from './football-grid.types.js';
 
 const TIER_ORDER = [
@@ -415,6 +416,7 @@ export const footballGridBotService = {
             outcome: accurate ? 'correct' : 'wrong',
             footballPlayerId,
             nowMs,
+            challengeable: await challengeQuizPossible(tx, previous.board, cellIndex, { outcome: accurate ? 'correct' : 'wrong', playerId: footballPlayerId }),
           });
       await footballGridRepo.persistStateInTx(tx, previous, next, {
         eventType: accurate ? 'bot_cell_claimed' : passes ? 'bot_passed' : 'bot_wrong_answer',

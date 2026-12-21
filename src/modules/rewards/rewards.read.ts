@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 import {
-  CALENDAR_COINS, CALENDAR_HELPLINE_STEP, DAILIES_PER_DAY, GAMES_PER_DAY, STREAK_EVERY, STREAK_EVERY_COINS,
+  CALENDAR_COINS, CALENDAR_LAST_STEP, DAILIES_PER_DAY, GAMES_PER_DAY, STREAK_EVERY, STREAK_EVERY_COINS,
   STREAK_MILESTONES, ZONE_CHANGE_DAYS, calendarStep, isValidTimeZone, matchdayFor, nextGoal,
   utcDay, type NextGoal,
 } from './rewards.rules.js';
@@ -30,11 +30,11 @@ export interface RewardsState {
     /** Matchdays so far (the account's calendar position). */
     matchdays: number;
     /** This cycle's 7 steps; `done` ones are paid, `today` is the step today's Matchday paid. */
-    steps: Array<{ step: number; coins: number; helplines: number; done: boolean; today: boolean }>;
+    steps: Array<{ step: number; coins: number; done: boolean; today: boolean }>;
   };
   /** The daily streak (one online win a day, or one online game by config): STREAKS.md. */
   streak: StreakState & {
-    milestones: Array<{ days: number; coins: number; helplines: number; paid: boolean }>;
+    milestones: Array<{ days: number; coins: number; paid: boolean }>;
     every: { days: number; coins: number };
   };
   debut: { unlocked: boolean; at: string | null };
@@ -81,9 +81,9 @@ export async function rewardsState(userId: string, finish?: { source: string; re
 
   // This cycle: after a counted 7th step the next Matchday starts a new cycle.
   const lastStep = matchdays > 0 ? calendarStep(matchdays).step : 0;
-  const cycleDone = counted ? lastStep : lastStep === CALENDAR_HELPLINE_STEP ? 0 : lastStep;
+  const cycleDone = counted ? lastStep : lastStep === CALENDAR_LAST_STEP ? 0 : lastStep;
   const steps = CALENDAR_COINS.map((coins, i) => ({
-    step: i + 1, coins, helplines: i + 1 === CALENDAR_HELPLINE_STEP ? 1 : 0, done: i + 1 <= cycleDone, today: counted && i + 1 === lastStep,
+    step: i + 1, coins, done: i + 1 <= cycleDone, today: counted && i + 1 === lastStep,
   }));
 
   const finished = finish ? await recordedFinish(sql, { ...finish, userId }) : null;
@@ -104,7 +104,7 @@ export async function rewardsState(userId: string, finish?: { source: string; re
     calendar: { matchdays, steps },
     streak: {
       ...streak,
-      milestones: STREAK_MILESTONES.map((m) => ({ days: m.days, coins: m.coins, helplines: m.helplines, paid: paidMilestones.has(m.days) })),
+      milestones: STREAK_MILESTONES.map((m) => ({ days: m.days, coins: m.coins, paid: paidMilestones.has(m.days) })),
       every: { days: STREAK_EVERY, coins: STREAK_EVERY_COINS },
     },
     debut: { unlocked: Boolean(debut), at: debut ? debut.created_at.toISOString() : null },

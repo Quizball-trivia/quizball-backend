@@ -1,4 +1,3 @@
-import { rankedAdmission, ticketError, TicketShortage } from '../../modules/store/ranked-entry.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { socketIpBucket } from '../socket-auth.js';
@@ -31,8 +30,6 @@ import {
 import { needsPlacement, rankedService, selectionTargetRpForHuman } from '../../modules/ranked/ranked.service.js';
 import { tierFromRp } from '../../modules/ranked/season-rp-formula.js';
 import {
-  DEFAULT_FOOTBALL_GRID_SETTINGS,
-  FOOTBALL_GRID_STARTER_GAMES,
   footballGridBotTargetRp,
 } from '../../modules/football-grid/football-grid.settings.js';
 import { GRID_RANK_KEY } from '../../modules/football-grid/football-grid.rank.js';
@@ -81,7 +78,6 @@ let matchmakingSweepTimer: NodeJS.Timeout | null = null;
 let matchmakingSweepRunning = false;
 
 interface QueuedGridSearch {
-  priority?: boolean;
   searchId: string;
   userId: string;
   displayName: string;
@@ -180,7 +176,7 @@ async function writeSearch(search: QueuedGridSearch): Promise<void> {
   await redis.multi()
     .set(searchKey(search.searchId), JSON.stringify(search), { EX: Math.max(1, Math.ceil(remainingMs / 1_000)) })
     .hSet(USER_MAP_KEY, search.userId, search.searchId)
-    .zAdd(QUEUE_KEY, [{ score: search.queuedAt - (search.priority ? 4e12 : 0), value: search.searchId }])
+    .zAdd(QUEUE_KEY, [{ score: search.queuedAt, value: search.searchId }])
     .exec();
 }
 
@@ -209,7 +205,7 @@ async function listSearches(io: QuizballServer): Promise<QueuedGridSearch[]> {
   }
   return valid
     .filter((search) => !isSearchExpired(search))
-    .sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || a.queuedAt - b.queuedAt);
+    .sort((a, b) => a.queuedAt - b.queuedAt);
 }
 
 async function scheduleFallback(search: QueuedGridSearch): Promise<void> {
@@ -432,20 +428,6 @@ async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Pro
 }
 
 async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: QueuedGridSearch): Promise<HumanPairStart | null> {
-  // Two newcomers who meet each other get the same help a newcomer gets against a bot; one newcomer alone does
-  // not change the rules for an experienced opponent.
-  // A failed read only costs the pair that help: pairs are started side by side and one must not fail the others.
-  const bothNewcomers = config.FOOTBALL_GRID_RULES_ENABLED && await Promise.all([
-    footballGridRepo.getPlayerExperience(a.userId),
-    footballGridRepo.getPlayerExperience(b.userId),
-  ]).then(
-    (experiences) => experiences.every((experience) => experience.finished < FOOTBALL_GRID_STARTER_GAMES),
-    (error: unknown) => {
-      logger.warn({ error, userIds: [a.userId, b.userId] }, 'Football Grid newcomer check failed; pairing with the standard rules');
-      return false;
-    },
-  );
-  const settings = bothNewcomers ? { ...DEFAULT_FOOTBALL_GRID_SETTINGS, answerMode: 'choice' as const } : undefined;
   const paired = await userSessionGuardService.withUserSessionLocks(
     [a.userId, b.userId],
     async () => {
@@ -480,18 +462,15 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
                 { userId: b.userId, seat: 2 },
               ],
               openerUserId,
-              settings,
             })
           ))).state;
         } catch (error) {
           logger.error({ error, pairingToken, userIds: [a.userId, b.userId] }, 'Football Grid human pairing failed');
           await footballGridRepo.markPairingFailed(pairingToken, error instanceof Error ? error.message : 'unknown').catch(() => {});
-          await Promise.all([a, b].map(async search => {
-            if (!(error instanceof TicketShortage) || !error.empty.includes(search.userId)) return restoreSearchOrIdle(io, search);
-            emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
-            io.to(`user:${search.userId}`).emit('grid:error', ticketError);
-            return false;
-          }));
+          await Promise.all([
+            restoreSearchOrIdle(io, a),
+            restoreSearchOrIdle(io, b),
+          ]);
           return null;
         }
         return { pairingToken, state, searches: [a, b] as [QueuedGridSearch, QueuedGridSearch] };
@@ -658,10 +637,7 @@ async function startBotPair(
     logger.warn({ error, userId: search.userId }, 'Football Grid experience read failed; pairing a bot without it');
     return { finished: Number.POSITIVE_INFINITY, wins: 0, losses: 0 };
   });
-  // A newcomer may pick each answer from four footballers until they have finished a few games.
-  const settings = config.FOOTBALL_GRID_RULES_ENABLED && experience.finished < FOOTBALL_GRID_STARTER_GAMES
-    ? { ...DEFAULT_FOOTBALL_GRID_SETTINGS, answerMode: 'choice' as const }
-    : undefined;
+
   const paired = await userSessionGuardService.withUserSessionLocks([search.userId], async () => {
     if (requireQueued) {
       if (!await searchesStillExclusivelyQueued([search])) return null;
@@ -704,7 +680,6 @@ async function startBotPair(
             pairingToken,
             origin: 'random',
             theme: search.theme,
-            practice: search.practice,
             players: [
               { userId: search.userId, seat: 1 },
               { userId: bot.userId, seat: 2, isBot: true, elo: bot.elo, skill: bot.skill },
@@ -717,7 +692,6 @@ async function startBotPair(
               ? { botModelVersion: config.FOOTBALL_GRID_BOT_MODEL_VERSION, botConfigVersion: 1 }
               : { botModelVersion: RATED_GRID_BOT.modelVersion, botConfigVersion: RATED_GRID_BOT.configVersion }),
             botRngSeed: seed,
-            settings,
             afterCreateInTx: async (tx, matchId) => {
               const transferred = await reservationService.transferInTx(tx, {
                 botUserId: bot.userId,
@@ -733,10 +707,7 @@ async function startBotPair(
         logger.error({ error, pairingToken, userId: search.userId, botUserId: bot.userId }, 'Football Grid bot pairing failed');
         await footballGridRepo.markPairingFailed(pairingToken, error instanceof Error ? error.message : 'unknown').catch(() => {});
         await reservationService.abortLobby(search.searchId, 'match_found_cancel');
-        if (error instanceof TicketShortage) {
-          emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
-          io.to(`user:${search.userId}`).emit('grid:error', ticketError);
-        } else if (requireQueued) {
+        if (requireQueued) {
           await restoreSearchOrIdle(io, search);
         } else {
           emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
@@ -1063,11 +1034,6 @@ export const footballGridMatchmakingService = {
       return;
     }
     if (await resumeActiveMatchOnStart(io, userId)) return;
-    const admission = await rankedAdmission(userId);
-    if (!admission.allowed) {
-      socket.emit('grid:error', ticketError);
-      return;
-    }
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of
@@ -1105,7 +1071,6 @@ export const footballGridMatchmakingService = {
         }
         const now = Date.now();
         const search: QueuedGridSearch = {
-          priority: admission.priority,
           searchId: randomUUID(),
           userId,
           displayName: socket.data.user.nickname ?? 'Player',

@@ -6,16 +6,23 @@ import { HIDDEN_BAN } from '../../src/modules/room/games/zone-match/engine/zoneM
 import {
   IDLE_FORFEIT_MS, afterOutage, applyCommand, startMatch, tick, viewOf, zoneMatchPackSchema, type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
-import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, zoneMatchPickDraftV4Engine, zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
+import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_PICK_DRAFT_VERSION, ZONE_STATS_PER_CATEGORY, zoneMatchPickDraftV4Engine, zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
 import { zoneBotInternals } from '../../src/modules/room/games/zone-match/zone-match.bot.js';
 import { clientCanPlay, roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { roomOptionsToken, roomOptionsVersion } from '../../src/realtime/client-games.js';
 import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
 
 // The catalog and the stats store are the database's; here they are invented stand-ins.
-const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[] }, stats: vi.fn() }));
+const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], dealable: null as string[] | null, down: false, direct: null as string[] | null }, stats: vi.fn() }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({
-  zoneCategoryCatalog: { get: async () => ({ categories: catalog.ids.map((id) => ({ id })), ready: true, choosable: catalog.ids.length >= 14 }) },
+  zoneCategoryCatalog: { get: async () => {
+    if (catalog.down) throw new Error('catalog read failed');
+    return { categories: catalog.ids.map((id) => ({ id })), ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
+  } },
+  zoneDealableIdsDirect: async () => {
+    if (!catalog.direct) throw new Error('pool read failed');
+    return catalog.direct;
+  },
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ getCategoryStats: (...args: unknown[]) => stats(...args) }));
 
@@ -23,17 +30,19 @@ vi.mock('../../src/modules/room/room.category-stats.js', () => ({ getCategorySta
 const text = (t: string) => ({ en: t });
 const CATS = Array.from({ length: 20 }, (_, i) => ({ id: `cat${i}`, name: text(`Category ${i}`), imageUrl: null, icon: null }));
 const DIFFS = ['easy', 'medium', 'hard'] as const;
-type Row = RoomPoolItem & { tag: 'mcq' | 'numeric'; cat?: string };
+type Row = RoomPoolItem & { tag: 'mcq' | 'stat'; cat?: string };
 const mcqRows = (cats: typeof CATS, n = 30): Row[] => cats.flatMap((c) =>
   Array.from({ length: n }, (_, q) => ({
     item_id: `${c.id}-q${q}`, difficulty: DIFFS[q % 3], tag: 'mcq' as const, cat: c.id, seen_at: q < 3 ? '2026-11-20T00:00:00Z' : null,
     payload: { category: c, prompt: text(`Made-up question ${q} of ${c.id}`), options: [text('a'), text('b'), text('c'), text('d')], correctIndex: q % 4 },
   })));
-const NUMS: Row[] = Array.from({ length: 30 }, (_, n) => ({
-  item_id: `num${n}`, difficulty: DIFFS[n % 3], tag: 'numeric' as const, seen_at: null,
-  payload: { prompt: text(`Invented number ${n}?`), unit: text('units'), value: n * 3, precision: 0 },
-}));
-const POOL = [...mcqRows(CATS), ...NUMS];
+const statRows = (cats: typeof CATS, n = 12): Row[] => cats.flatMap((c) =>
+  Array.from({ length: n }, (_, q) => ({
+    item_id: `${c.id}-n${q}`, difficulty: DIFFS[q % 3], tag: 'stat' as const, cat: c.id, seen_at: q < 3 ? '2026-11-20T00:00:00Z' : null,
+    payload: { category: { id: c.id }, kind: 'invented', source: 'Invented data', prompt: text(`Invented number ${q} of ${c.id}?`), unit: text('units'), value: q * 3, precision: 0 },
+  })));
+const STATS = statRows(CATS);
+const POOL = [...mcqRows(CATS), ...STATS];
 
 /** The repo's contract: per difficulty (per category and difficulty when categories are given), of one tag, unseen first. */
 const pickFrom = (pool: Row[]) => async (wanted: Record<string, number>, tag?: string, opts?: { categories?: string[] | null }) => {
@@ -62,6 +71,9 @@ async function deal(players = [HUMAN, OTHER], pool = POOL): Promise<ZoneMatchCon
 
 beforeEach(() => {
   catalog.ids = CATS.map((c) => c.id);
+  catalog.dealable = null;
+  catalog.down = false;
+  catalog.direct = null;
   stats.mockReset();
   stats.mockImplementation(async (users: string[]) => new Map(users.map((u) => [u, {}])));
 });
@@ -85,6 +97,27 @@ describe('zone match draft: the deal', () => {
       expect(qs.some((q) => /question [012] of/.test(q.prompt.en))).toBe(false);
     }
     expect(zoneMatchRoomEngine.versionForContent!(pack)).toBe(ZONE_MATCH_DRAFT_VERSION);
+  });
+
+  it('deals every category its own number questions, unseen first, without their private fields', async () => {
+    const pack = await deal();
+    expect(pack.numerics).toHaveLength(14 * ZONE_STATS_PER_CATEGORY);
+    for (const id of pack.draft!.pool) {
+      const own = pack.numerics.filter((n) => n.categoryId === id);
+      expect(own).toHaveLength(ZONE_STATS_PER_CATEGORY);
+      for (const n of own) expect(n.prompt.en).toMatch(new RegExp(`number (?:[3-9]|1[01]) of ${id}\\?$`));
+      for (const n of own) expect(Object.keys(n).sort()).toEqual(['categoryId', 'id', 'precision', 'prompt', 'step', 'unit', 'value']);
+    }
+  });
+
+  it('never deals a category that has no number questions of its own, drafted or at random', async () => {
+    const without = CATS[0].id;
+    const pool = [...mcqRows(CATS), ...statRows(CATS.slice(1))];
+    for (let i = 0; i < 20; i += 1) expect((await deal([HUMAN, OTHER], pool)).categories.map((c) => c.id)).not.toContain(without);
+    const random = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 2 });
+    const pack = zoneMatchPackSchema.parse(random!.content);
+    expect(pack.categories.map((c) => c.id)).not.toContain(without);
+    expect(pack.numerics.every((n) => pack.categories.some((c) => c.id === n.categoryId))).toBe(true);
   });
 
   it('snapshots each signed-in seat its own record in the pool, a guest none, and a bot believable numbers', async () => {
@@ -142,7 +175,6 @@ describe('zone match draft: the deal', () => {
     for (const v of [1, 2, 4, 5, 6, 7]) expect(roomEngineFor('zone_match', v)).toBeTruthy();
     // A match that began under the turn-by-turn draft keeps its version and its coins.
     expect(zoneMatchPickDraftV4Engine.version).toBe(ZONE_MATCH_PICK_DRAFT_VERSION);
-    expect(zoneMatchPickDraftV4Engine.charge).toBe(zoneMatchRoomEngine.charge);
     expect(roomOptionsVersion({ room_game: 'zone_match', room_options: null })).toBe(2);
     expect(roomOptionsToken({ room_game: 'zone_match', room_options: null })).toBe('zone_match@2');
   });
@@ -155,6 +187,45 @@ describe('zone match draft: the deal', () => {
       const pack = zoneMatchRoomEngine.parseContent(dealt!.content)!;
       expect(pack.draft).toBeUndefined();
       expect(zoneMatchRoomEngine.versionForContent!(pack)).toBe(2);
+    }
+  });
+
+  it('fills the random deal from every fillable category when none can be drafted (75 of them)', async () => {
+    const many = Array.from({ length: 75 }, (_, i) => ({ id: `thin${i}`, name: text(`Thin ${i}`), imageUrl: null, icon: null }));
+    catalog.ids = [];
+    catalog.dealable = many.map((c) => c.id);
+    const pool = [...mcqRows(many, 12), ...statRows(many, 4)];
+    for (let i = 0; i < 20; i += 1) {
+      const pack = zoneMatchPackSchema.parse((await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 4 }))!.content);
+      expect(pack.draft).toBeUndefined();
+      expect(pack.categories).toHaveLength(12);
+    }
+  });
+
+  it('fills all 12 categories in the random deal from a big catalog (75 categories), every time', async () => {
+    const many = Array.from({ length: 75 }, (_, i) => ({ id: `wide${i}`, name: text(`Wide ${i}`), imageUrl: null, icon: null }));
+    catalog.ids = many.map((c) => c.id);
+    const pool = [...mcqRows(many), ...statRows(many)];
+    for (let i = 0; i < 40; i += 1) {
+      const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 2 });
+      expect(dealt).not.toBeNull();
+      const pack = zoneMatchPackSchema.parse(dealt!.content);
+      expect(pack.draft).toBeUndefined();
+      expect(pack.categories).toHaveLength(12);
+    }
+  });
+
+  it('still fills the random deal from 75 categories when the catalog cannot be read, from the category ids alone', async () => {
+    const many = Array.from({ length: 75 }, (_, i) => ({ id: `cold${i}`, name: text(`Cold ${i}`), imageUrl: null, icon: null }));
+    catalog.down = true;
+    catalog.direct = many.map((c) => c.id);
+    const pool = [...mcqRows(many), ...statRows(many)];
+    for (let i = 0; i < 40; i += 1) {
+      const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 4 });
+      expect(dealt).not.toBeNull();
+      const pack = zoneMatchPackSchema.parse(dealt!.content);
+      expect(pack.draft).toBeUndefined();
+      expect(pack.categories).toHaveLength(12);
     }
   });
 });

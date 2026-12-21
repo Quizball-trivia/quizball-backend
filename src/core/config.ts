@@ -383,6 +383,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /** Football Chess (played in the browser): its question sets. Off by default: hidden for launch (owner 2026-12-21). */
+  SEASON3_FOOTBALL_CHESS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   /** Season 3 unlock feed (new items / badges / titles announced once). Off by default. */
   SEASON3_UNLOCKS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])

@@ -1,7 +1,7 @@
 import 'express-async-errors';
 import express from 'express';
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const db = vi.hoisted(() => {
@@ -15,6 +15,7 @@ vi.mock('../../src/http/middleware/guest-http-budget.js', () => {
   return { guestHttpBudget: () => pass, requireGuestHttpEnabled: pass };
 });
 
+const { config } = await import('../../src/core/config.js');
 const { dealPracticeSet, PRACTICE_MIX, toPracticeQuestion } = await import('../../src/modules/practice-questions/practice-questions.js');
 const { practiceQuestionsRoutes } = await import('../../src/http/routes/practice-questions.routes.js');
 type Row = import('../../src/modules/practice-questions/practice-questions.js').PracticeRow;
@@ -29,7 +30,8 @@ const bank = (n: number) => (['easy', 'medium', 'hard'] as const).flatMap((d) =>
 const options = (names: string[], right: number[]) => ({ options: names.map((name, i) => ({ text: { en: name }, is_correct: right.includes(i) })) });
 
 describe('practice questions', () => {
-  beforeEach(() => { db.state.rows = bank(50); db.state.text = ''; });
+  beforeEach(() => { db.state.rows = bank(50); db.state.text = ''; config.SEASON3_FOOTBALL_CHESS_ENABLED = true; });
+  afterAll(() => { config.SEASON3_FOOTBALL_CHESS_ENABLED = false; });
 
   it('keeps the right answer through the shuffle, in the player\'s language', () => {
     const q = toPracticeQuestion(row('a'), 'es', () => 0)!;
@@ -73,6 +75,15 @@ describe('practice questions', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     for (const rule of ["q.status = 'published'", "q.visibility = 'public'", "NOT LIKE 'daily-challenges%'", 'FROM wl_questions', 'wl_show_packs', 'show_prompts', 'md5(q.id::text)']) expect(db.state.text).toContain(rule);
     await request(app).get('/p?game=other&lang=en').expect((r) => { if (r.status === 200) throw new Error('unknown game accepted'); });
+  });
+
+  it('deals no Football Chess questions while the game is hidden (the default); Treble is unaffected', async () => {
+    config.SEASON3_FOOTBALL_CHESS_ENABLED = false;
+    const app = express().use('/p', practiceQuestionsRoutes).use(((e, _q, s, _n) => { s.status(e.statusCode ?? 500).json({ code: e.code }); }) as express.ErrorRequestHandler);
+    const res = await request(app).get('/p?game=chess&lang=en').expect(404);
+    expect(res.body.code).toBe('feature_disabled');
+    expect(db.state.text).toBe('');
+    await request(app).get('/p?game=treble&lang=en').expect(200);
   });
 
   it('refuses instead of dealing a short match, and limits bursts', async () => {

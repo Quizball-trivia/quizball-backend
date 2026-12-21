@@ -152,6 +152,17 @@ describe.skipIf(!url)('Season 3 profile: collection, play time (real Postgres)',
       }
     });
 
+    it('tier frames are listed only for a member who already holds one (frames are not tied to rank)', async () => {
+      const holder = await newUser();
+      const other = await newUser();
+      await give(holder, 'avatar_frame_season_captain');
+      const tierFrames = async (id: string) =>
+        (await collectionFor(id, id, { filter: 'all', slot: 'frame', scope: 'all', offset: 0, limit: 60 })).items
+          .filter((e) => e.path?.source === 'season_tier').map((e) => [e.key, e.owned]);
+      expect(await tierFrames(other)).toEqual([]);
+      expect(await tierFrames(holder)).toEqual([['p:avatar_frame_season_captain', true]]);
+    });
+
     it('pages a slot and keeps the header read small', async () => {
       const owner = await newUser();
       await give(owner, 'avatar_socks_matchday');

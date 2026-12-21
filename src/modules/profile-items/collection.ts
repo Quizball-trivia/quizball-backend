@@ -237,6 +237,8 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
     const owned = ownedIds.has(p.id) && !(earnedOnly && opts.isAi);
     // The Road's items are listed while the Road is live (as in the Earn row); one already held stays listed.
     if (meta.earn?.source === 'road' && !roadLive && !owned) continue;
+    // Frames are not tied to rank (owner 2026-12-20): a tier's frame is never offered as a rank reward.
+    if (meta.earn?.source === 'season_tier' && !owned) continue;
     const buyable = coinBuyable(meta) && p.is_active;
     const rarity = meta.rarity ?? ((place.slot === 'jersey' || place.slot === 'kit') && coinBuyable(meta) ? rarityOfPrice(p.price_cents) : null);
     const share = earnedOnly ? shares.get(p.id) ?? null : null;

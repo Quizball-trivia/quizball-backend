@@ -5,7 +5,7 @@
  *   freeze   — the same read, stored once (season_award_runs + recaps + awards + team) in that one transaction.
  *   approve  — the owner's sign-off: `--approve <digest>` must equal the frozen digest (recomputed from the stored rows).
  *   grant    — per member, in one transaction under their row lock: the season badge, each award's title, the frames,
- *              the final tier's stamp + frame; a receipt per reward. Resumable; a rerun writes nothing.
+ *              the final tier's stamp; a receipt per reward. Resumable; a rerun writes nothing.
  *   publish  — the API starts showing the recap: opens now, closes after RECAP_DAYS.
  * The season's window comes from the legacy ladder's reset batches: [reset of season n−1, reset of season n). The
  * reset of season n must be complete (it archives the final standings this reads).
@@ -14,7 +14,7 @@ import { dbPoolStats, sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { badgesMode } from '../badges/badges.definitions.js';
 import { badgesRepo } from '../badges/badges.repo.js';
-import { SEASON_TIER_BADGE, grantEarnedItemInTx, seasonTierKey } from '../items/items.grants.js';
+import { SEASON_TIER_BADGE, grantEarnedItemInTx } from '../items/items.grants.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
 import { AWARD_BY_KEY, SEASON_AWARDS_RULES_VERSION, computeSeason, digestOf, itemSlug, titleScope, type AwardRow, type Recap, type SeasonResult } from './season-awards.rules.js';
 import { MEMBER_SQL as GRANT_ELIGIBLE_SQL, readSeason } from './season-awards.sources.js';
@@ -157,10 +157,8 @@ export function rewardsOf(season: number, recap: Pick<Recap, 'tier'>, awards: Aw
     }
   }
   const grade = recap.tier ? TIER_NAMES.indexOf(recap.tier as (typeof TIER_NAMES)[number]) + 1 : 0;
-  if (grade >= 1) {
-    out.push({ key: 'tier', kind: 'tier', grade });
-    out.push({ key: `item:avatar_frame_season_${seasonTierKey(grade)}`, kind: 'item', slug: `avatar_frame_season_${seasonTierKey(grade)}` });
-  }
+  // The final tier is stamped; it earns no frame (frames are not tied to rank, owner 2026-12-20).
+  if (grade >= 1) out.push({ key: 'tier', kind: 'tier', grade });
   return out;
 }
 
@@ -202,7 +200,7 @@ export async function grantMemberInTx(tx: TransactionSql, season: number, userId
     }
   }
   // The recap reveals these rewards: the ordinary unlock notices they created are marked seen, so nothing plays twice.
-  // An item a badge grant hands over by itself (e.g. the tier frame) carries the source `grant:<grant id>`.
+  // An item a badge grant hands over by itself carries the source `grant:<grant id>`.
   itemRefs.push(...grantIds.map((id) => `grant:${id}`));
   if (grantIds.length || itemRefs.length) {
     await q`

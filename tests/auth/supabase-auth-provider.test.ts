@@ -54,10 +54,32 @@ describe('SupabaseAuthProvider introspection cache', () => {
     const token = makeToken(Math.floor(Date.now() / 1000) + 120);
     await Promise.all([provider.verifyToken(token), provider.verifyToken(token)]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][1]?.signal).toBe(fetchMock.mock.calls[1][1]?.signal);
+    expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(false);
     fetchMock.mockRejectedValue(reset);
     await expect(provider.verifyToken('other')).rejects.toMatchObject({ statusCode: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('gives a stalled GET one retry and stops at the original five-second deadline', async () => {
+    const provider = await createProvider();
+    const first = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+      ms === 5_000 ? deadline.signal : first.signal);
+    try {
+      const request = vi.mocked(fetch).mockImplementation((_url, init) =>
+        new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))));
+      const result = provider.verifyToken('slow');
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      first.abort();
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+      deadline.abort();
+      await expect(result).rejects.toMatchObject({ statusCode: 503 });
+      expect(timeout.mock.calls).toEqual([[5_000], [2_500]]);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('caches successful introspection by token until expiry', async () => {

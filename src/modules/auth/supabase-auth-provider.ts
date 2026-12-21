@@ -209,10 +209,11 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async (span) => {
       try {
-        // A reset on a pooled connection is safe to retry once for this GET.
+        // Retry a reset or stalled connection once for this read-only GET.
         // Share the original deadline. Never replay a refresh or OTP request.
-        const signal = AbortSignal.timeout(5_000);
-        const readUser = () => fetch(`${this.baseUrl}/auth/v1/user`, {
+        const deadline = AbortSignal.timeout(5_000);
+        const firstAttempt = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
+        const readUser = (signal: AbortSignal) => fetch(`${this.baseUrl}/auth/v1/user`, {
           signal,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -220,12 +221,12 @@ export class SupabaseAuthProvider implements AuthProvider {
           },
         });
 
-        const response = await readUser().catch((error: unknown) => {
+        const response = await readUser(firstAttempt).catch((error: unknown) => {
           const failure = error as { code?: string; cause?: { code?: string } };
           const code = failure?.cause?.code ?? failure?.code;
-          if (signal.aborted || (code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
-          logger.warn({ code }, 'Retrying interrupted token introspection');
-          return readUser();
+          if (deadline.aborted || (!firstAttempt.aborted && code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
+          logger.warn({ code: firstAttempt.aborted ? 'TIMEOUT' : code }, 'Retrying interrupted token introspection');
+          return readUser(deadline);
         });
         span.setAttribute('http.response.status_code', response.status);
         if (!response.ok) {

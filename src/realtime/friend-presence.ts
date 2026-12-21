@@ -32,18 +32,20 @@ const IDLE_SCRIPT = `
 if ARGV[2] == '' then redis.call('HDEL', KEYS[1], ARGV[1]) else redis.call('HSET', KEYS[1], ARGV[1], ARGV[2] .. ':' .. ARGV[3]) end
 local now, fresh_ms = tonumber(ARGV[3]), tonumber(ARGV[4])
 local all = redis.call('HGETALL', KEYS[1])
-local fresh, idle = 0, 0
+local fresh, idle, newest = 0, 0, 0
 for i = 1, #all, 2 do
   local value = all[i + 1]
   local at = tonumber(string.sub(value, 3)) or 0
   if now - at >= fresh_ms then redis.call('HDEL', KEYS[1], all[i])
   else
     fresh = fresh + 1
+    if at > newest then newest = at end
     if string.sub(value, 1, 1) == '1' then idle = idle + 1 end
   end
 end
 if fresh > 0 then redis.call('PEXPIRE', KEYS[1], ARGV[5]) end
-if fresh > 0 and fresh == idle then redis.call('SET', KEYS[2], '1', 'PX', fresh_ms) else redis.call('DEL', KEYS[2]) end
+-- The flag lasts only as long as the newest report stays fresh, so a closed tab never extends it.
+if fresh > 0 and fresh == idle then redis.call('SET', KEYS[2], '1', 'PX', newest + fresh_ms - now) else redis.call('DEL', KEYS[2]) end
 return idle
 `;
 

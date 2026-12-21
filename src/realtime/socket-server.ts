@@ -249,7 +249,7 @@ async function trackUserOnline(userId: string): Promise<void> {
   }
 }
 
-async function trackUserOffline(io: QuizballServer, userId: string, member: boolean): Promise<void> {
+async function trackUserOffline(io: QuizballServer, userId: string, member: boolean, attempt = 0): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
 
@@ -262,7 +262,14 @@ async function trackUserOffline(io: QuizballServer, userId: string, member: bool
     return;
   }
 
-  if (!lockResult.acquired) return;
+  // Another tab's disconnect holds the lock and may have counted this socket as still connected: check again after.
+  if (!lockResult.acquired) {
+    if (attempt < 5) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return trackUserOffline(io, userId, member, attempt + 1);
+    }
+    return;
+  }
 
   try {
     // Only remove if user has no other connected sockets

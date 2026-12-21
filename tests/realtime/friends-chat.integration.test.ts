@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../../src/db/index.js';
 import { lobbyChallengeInvitationsRepo as invites } from '../../src/modules/lobbies/lobby-challenge-invitations.repo.js';
 import { registerFriendsHandlers } from '../../src/realtime/handlers/friends.handler.js';
+import { forgetIdle, IDLE_REPORT_FRESH_MS } from '../../src/realtime/friend-presence.js';
 import type { FriendsCommand, FriendsResult } from '../../src/realtime/friend-chat.types.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
@@ -205,6 +206,12 @@ describe.skipIf(!enabled)('local friends socket', () => {
         idleTab.close();
       }
       await vi.waitFor(async () => expect(await redis.exists([`presence:idle:{${idle}}`, `presence:idleflag:{${idle}}`])).toBe(0));
+      // A tab closing never restarts the window: the flag ends when the newest remaining report goes stale.
+      await redis.hSet(`presence:idle:{${idle}}`, 'quiet-tab', '1:' + (Date.now() - IDLE_REPORT_FRESH_MS + 60_000));
+      await forgetIdle(idle, 'closed-tab');
+      expect(await redis.get(`presence:idleflag:{${idle}}`)).toBe('1');
+      expect(await redis.pTTL(`presence:idleflag:{${idle}}`)).toBeLessThanOrEqual(60_000);
+      await redis.del([`presence:idle:{${idle}}`, `presence:idleflag:{${idle}}`]);
     } finally {
       for (const id of [roomId, outRoom].filter(Boolean)) {
         await sql`DELETE FROM lobby_members WHERE lobby_id=${id}`;

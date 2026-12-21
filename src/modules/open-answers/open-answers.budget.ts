@@ -10,7 +10,11 @@ const capOf = (step: CheckStep): number => (step === 'recall' ? config.ANSWER_CH
  * allowance over several pools by giving each its `share`, so that one kind of use cannot eat what another needs.
  */
 export async function takeCheck(pool: string, step: CheckStep, share = 1): Promise<boolean> {
-  const cap = Math.floor(capOf(step) * share);
+  // Ranked Grid verifies every exception by search. Its override must never
+  // increase the search allowance of friend rooms or other games.
+  const override = pool === 'football_grid_ranked' && step === 'search'
+    ? config.FOOTBALL_GRID_RANKED_DAILY_SEARCHES : undefined;
+  const cap = override ?? Math.floor(capOf(step) * share);
   if (cap <= 0) return false;
   const rows = await sql`
     INSERT INTO open_answer_checks (day, game, step, used) VALUES ((now() AT TIME ZONE 'UTC')::date, ${pool}, ${step}, 1)

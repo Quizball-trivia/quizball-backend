@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import { config } from '../../core/config.js';
+import { isRoomGameEnabled } from '../room/room.config.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { checkReady, writtenPerDay } from './harness.content-care.js';
 
@@ -21,6 +22,11 @@ export const MAX_OPEN_REQUESTS = 10;
 export const STAT_EACH_MAX = 3;
 /** Who asked for the daily writer's requests; HQ's limit on open requests does not count them. */
 export const DAILY_WRITER = 'daily writer';
+/**
+ * Where the writer works: production, once Kick Off is on there (its agents ship with it). Elsewhere a request would
+ * wait for ever, so none is taken and none is started.
+ */
+export const writerRunsHere = (): boolean => config.NODE_ENV !== 'staging' && isRoomGameEnabled('zone_match');
 /** Taken by everything that adds a request (HQ's button and the daily writer): the limit cannot be passed twice at once. */
 export const REQUESTS_LOCK = 'content_write_requests';
 /** The questions a category already asks, shown to the writer so it writes none twice. Capped: the prompt has a size. */
@@ -157,7 +163,7 @@ export const contentWriter = {
   /** The loop's step. Does nothing until the request table exists (the migration is out before the code). */
   async runDue(): Promise<void> {
     const [ready] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.content_write_requests') IS NOT NULL AS ok`;
-    if (!ready?.ok) return;
+    if (!ready?.ok || !writerRunsHere()) return;
     await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       // Two servers ticking at once must not both add the day's requests or both start a writer.
@@ -174,7 +180,7 @@ export const contentWriter = {
   /** `checkOn`: the daily check can run (on, its agents active, the agents not paused); `checkWhy` says why not. Without it the daily writer adds no requests (dailyRequests). */
   async status(): Promise<{ on: boolean; perDay: Record<string, number>; checkOn: boolean; checkWhy: string | null; runsHere: boolean }> {
     const [on, perDay, check] = await Promise.all([policy(sql, 'on', false), policy<Record<string, number>>(sql, 'per_day', {}), checkReady()]);
-    return { on: Boolean(on), perDay, checkOn: check.ready, checkWhy: check.why, runsHere: config.NODE_ENV !== 'staging' };
+    return { on: Boolean(on), perDay, checkOn: check.ready, checkWhy: check.why, runsHere: writerRunsHere() };
   },
 
   async switchOn(on: boolean, by: string): Promise<{ on: boolean }> {

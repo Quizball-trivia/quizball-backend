@@ -15,6 +15,7 @@ const LOCK_PREFIX = 'hq:analytics:lock:v1';
 const REDIS_TTL_SEC = 24 * 60 * 60;
 const LOCK_TTL_MS = 60_000;
 const FRESH_MS = 5 * 60_000;
+const STALE_MS = 30 * 60_000;
 
 interface Entry<T> {
   at: number;
@@ -24,6 +25,13 @@ interface Entry<T> {
 
 const l1 = new Map<string, Entry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
+
+function setL1<T>(key: string, entry: Entry<T>): void {
+  for (const [k, existing] of l1) {
+    if (existing.day !== entry.day) l1.delete(k);
+  }
+  l1.set(key, entry);
+}
 
 const redisKey = (day: string, scope: string) => `${KEY_PREFIX}:${day}:${scope}`;
 const lockKey = (day: string, scope: string) => `${LOCK_PREFIX}:${day}:${scope}`;
@@ -88,7 +96,7 @@ export interface HqCacheOptions {
  * - L2 Redis hit (same Georgia day) → promote to L1; if older than 5m, serve stale & refresh in background
  * - Cold miss or `fresh: true` → single-flight compute, store in L1 + L2 Redis
  */
-export async function readThroughHqCache<T>(
+export function readThroughHqCache<T>(
   scope: string,
   compute: () => Promise<T>,
   opts: HqCacheOptions = {},
@@ -102,7 +110,7 @@ export async function readThroughHqCache<T>(
     if (existing) return existing;
     const task = (async (): Promise<T> => {
       let token: string | null = null;
-      if (background) {
+      if (background && getRedisClient()?.isOpen) {
         token = await tryAcquireLock(day, scope);
         if (!token) {
           const cur = l1.get(key) as Entry<T> | undefined;
@@ -112,13 +120,15 @@ export async function readThroughHqCache<T>(
       try {
         const value = await compute();
         const entry: Entry<T> = { at: now(), day, value };
-        l1.set(key, entry);
-        await writeRedis(entry, scope);
+        setL1(key, entry);
+        if (getRedisClient()?.isOpen) await writeRedis(entry, scope);
         return value;
       } finally {
         if (token) await releaseLock(day, scope, token);
       }
-    })().finally(() => inflight.delete(key));
+    })().finally(() => {
+      if (inflight.get(key) === task) inflight.delete(key);
+    });
     inflight.set(key, task);
     return task;
   };
@@ -127,21 +137,29 @@ export async function readThroughHqCache<T>(
 
   const mem = l1.get(key) as Entry<T> | undefined;
   if (mem) {
-    if (now() - mem.at < FRESH_MS) return mem.value;
-    computeAndStore(true).catch((err) => logger.warn({ err, scope }, 'hq analytics: background refresh failed'));
-    return mem.value;
-  }
-
-  const remote = await readRedis<T>(day, scope);
-  if (remote) {
-    l1.set(key, remote);
-    if (now() - remote.at >= FRESH_MS) {
+    const age = now() - mem.at;
+    if (age < FRESH_MS) return Promise.resolve(mem.value);
+    if (age < STALE_MS) {
       computeAndStore(true).catch((err) => logger.warn({ err, scope }, 'hq analytics: background refresh failed'));
+      return Promise.resolve(mem.value);
     }
-    return remote.value;
+    return computeAndStore(false);
   }
 
-  return computeAndStore(false);
+  if (!getRedisClient()?.isOpen) return computeAndStore(false);
+
+  return readRedis<T>(day, scope).then((remote) => {
+    if (remote) {
+      l1.set(key, remote);
+      const age = now() - remote.at;
+      if (age < FRESH_MS) return remote.value;
+      if (age < STALE_MS) {
+        computeAndStore(true).catch((err) => logger.warn({ err, scope }, 'hq analytics: background refresh failed'));
+        return remote.value;
+      }
+    }
+    return computeAndStore(false);
+  });
 }
 
 /** Warm a single HQ cache scope if cold or stale (called by the cluster-leased background warmer). */

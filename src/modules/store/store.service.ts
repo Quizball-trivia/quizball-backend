@@ -573,8 +573,8 @@ export const storeService = {
     if (product.type === 'coin_pack' && isSeason3ItemsEnabled()) {
       throw new NotFoundError('Store product not found');
     }
-    // With Season 3 on, the cash switch also covers the legacy Stripe path; with it off, that path is unchanged.
-    if (isSeason3ItemsEnabled()) assertRealMoneyEnabled();
+    // The cash switch covers the legacy Stripe path too, with Season 3 items on or off.
+    assertRealMoneyEnabled();
     if (product.type !== 'coin_pack') {
       throw new BadRequestError('Only coin packs are purchasable via Stripe checkout');
     }

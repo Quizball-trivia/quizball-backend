@@ -10,8 +10,9 @@ import { gamesHub } from './harness.games.js';
 // Reports (table harness.reports): written work by a desk agent for a
 // department. The backend gathers the numbers the agent needs and queues a
 // job (kind report); the harness worker writes; a person reads it in HQ.
-// An agent never sends anything outside the company: a report is a draft or
-// a list for a person to act on.
+// A report agent never sends anything outside the company: a report is a draft
+// or a list for a person to act on. (Investor outreach, harness.outreach.ts, is
+// the one exception, by owner decision.)
 
 type Db = typeof sql;
 
@@ -384,6 +385,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.js')).dayBuilder.runDue().catch((err: unknown) => logger.warn({ err }, 'Day Builder round not started'));
     // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
+    // The numbers investor emails may quote, once a day.
+    await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
     // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
     await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.

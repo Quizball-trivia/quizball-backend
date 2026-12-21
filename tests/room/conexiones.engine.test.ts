@@ -4,7 +4,7 @@ import {
   type ConexionesCommand, type ConexionesContent, type ConexionesState,
 } from "../../src/modules/room/games/conexiones/conexiones.engine.js";
 import { conexionesRoomEngine } from "../../src/modules/room/games/conexiones/conexiones.room.js";
-import { cxBoardSchema, judge, publicTile, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
+import { countPartitions, cxBoardSchema, judge, publicTile, type CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
 
 // Invented players and links only (the repo is public).
 const L = (s: string) => ({ en: s, es: `${s} (es)`, ka: `${s} (ka)`, tr: `${s} (tr)`, ru: `${s} (ru)` });

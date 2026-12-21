@@ -142,7 +142,7 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
         play(coin(state));
         play(coin(state));
         expect(await verify()).toMatchObject({ replayed: true });
-        expect(await coins()).toBe(8500);
+        expect(await coins()).toBe(10_000);
       }
     },
   );
@@ -160,7 +160,7 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
         await deliverNativeIntent(tx, row.id, owner);
         return row.id;
       });
-      expect(await coins()).toBe(8500);
+      expect(await coins()).toBe(10_000);
       const apple = (refund: boolean) =>
         fakeFetch.mockResolvedValueOnce(
           Response.json({
@@ -195,7 +195,7 @@ describe.skipIf(!url)('Reconcile existing native purchases while sales are close
       if (platform === 'ios') {
         apple(false);
         await reconcileNative({ ...event, id: randomUUID(), type: 'REFUND_REVERSED' });
-        expect(await coins()).toBe(8500);
+        expect(await coins()).toBe(10_000);
       }
     },
   );

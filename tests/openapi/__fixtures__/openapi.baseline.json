@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8000",
+      "url": "http://localhost:8001",
       "description": "Local development"
     }
   ],
@@ -1647,7 +1647,8 @@
                     "type": {
                       "type": "string",
                       "enum": [
-                        "cosmetic"
+                        "cosmetic",
+                        "avatar"
                       ]
                     },
                     "quantity": {
@@ -23510,7 +23511,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -23775,7 +23777,8 @@
                                     "type": {
                                       "type": "string",
                                       "enum": [
-                                        "cosmetic"
+                                        "cosmetic",
+                                        "avatar"
                                       ]
                                     },
                                     "quantity": {
@@ -23957,7 +23960,8 @@
                                           "type": {
                                             "type": "string",
                                             "enum": [
-                                              "cosmetic"
+                                              "cosmetic",
+                                              "avatar"
                                             ]
                                           },
                                           "quantity": {
@@ -24278,7 +24282,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -24386,7 +24391,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {

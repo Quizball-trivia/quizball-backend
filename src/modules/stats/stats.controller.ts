@@ -6,11 +6,11 @@ import { NotFoundError } from '../../core/errors.js';
 import { isUserAccountInactive, usersRepo } from '../users/users.repo.js';
 import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 
-/** Partner players, partner staff, unreleased bots and deleted accounts have no public history: another caller gets the same 404 as a missing user. */
+/** Partner players, partner staff, guests, unreleased bots and deleted accounts have no public history: another caller gets the same 404 as a missing user. */
 async function assertStatsTargetVisible(targetUserId: string, callerId: string | undefined): Promise<void> {
   if (targetUserId === callerId) return;
   const user = await usersRepo.getById(targetUserId);
-  if (!user || isUserAccountInactive(user) || isPartnerOrStaff(user) || isUnreleasedBot(user)) throw new NotFoundError('User not found');
+  if (!user || user.is_guest || isUserAccountInactive(user) || isPartnerOrStaff(user) || isUnreleasedBot(user)) throw new NotFoundError('User not found');
 }
 
 /**

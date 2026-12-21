@@ -55,6 +55,12 @@ export const zoneNumericItemSchema = z.object({
   precision: z.number().int().min(0).max(3),
 }).strict();
 const numericSchema = zoneNumericItemSchema.extend({ step: z.number().positive() });
+/** A number question of the Season 3 pool (tag stat): about one category, with what it counts and where from. */
+export const zoneStatPoolItemSchema = zoneNumericItemSchema.extend({
+  category: z.object({ id: z.string().min(1).max(64) }).strict(),
+  kind: z.string().min(1).max(40),
+  source: z.string().min(1).max(200),
+});
 
 const categorySchema = z.object({ id: z.string().min(1).max(64), name: i18n, imageUrl: z.string().nullable(), icon: z.string().nullable() }).strict();
 
@@ -68,6 +74,7 @@ export const zoneMcqPoolItemSchema = z.object({
   prompt: i18n.refine((t) => typeof t.en === 'string' && t.en.length > 0, 'English text required'),
   options: z.array(i18n).length(4),
   correctIndex: z.number().int().min(0).max(3),
+  source: z.string().min(1).max(200).optional(),
 }).strict();
 export type ZoneMcqPoolItem = z.infer<typeof zoneMcqPoolItemSchema>;
 

@@ -52,6 +52,48 @@ export interface RoomPoolItem { item_id: string; difficulty: string; payload: un
 const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_version, phase_token, phase_deadline_at, result, clock_timestamp() AS now,
   EXISTS (SELECT 1 FROM room_match_content c WHERE c.match_id = room_matches.id) AS has_content`;
 
+/** Show drafts (harness.show_packs) exist where the HQ migrations ran; elsewhere only the loaded packs are read. */
+let draftsTable: Promise<boolean> | null = null;
+export const hasShowDrafts = (): Promise<boolean> => (draftsTable ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.show_packs') IS NOT NULL AS ok`
+  .then(([row]) => row?.ok === true, (error: unknown) => { draftsTable = null; throw error; }));
+
+/** Every pack a show holds or is drafting, loaded or not (a question copied into a show keeps no bank id for most kinds). */
+const showPacksSql = (drafts: boolean) => (drafts
+  ? sql`SELECT pack AS doc FROM wl_show_packs UNION ALL SELECT pack FROM harness.show_packs UNION ALL SELECT questions FROM harness.show_packs`
+  : sql`SELECT pack AS doc FROM wl_show_packs`);
+
+/**
+ * What keeps a question of the bank out of every ranked game, whoever asks it (aliases: q questions, qp its payload):
+ * only published, public, rated single-answer questions; never the quarter of the bank the practice games send to
+ * browsers with their answers (md5 first digit 0–3, see practice-questions), the Weekend League's questions, a question
+ * a show holds (by id, or by its prompt in any language), or one with a picture. `held` goes into the query's WITH.
+ */
+export function rankedBankSql(showDrafts: boolean) {
+  return {
+    held: sql`packs AS (${showPacksSql(showDrafts)}),
+    show_questions AS (
+      SELECT DISTINCT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
+      -- A show's question list keeps the bank id of a four-option question as source_id.
+      UNION SELECT held.value #>> '{}' FROM packs, jsonb_path_query(packs.doc, '$.**.source_id') AS held(value)
+    ),
+    show_prompts AS (
+      -- Stored packs and the league's questions as it dealt them, compared as zone_prompt_key compares (content-checks heldElsewhere).
+      SELECT DISTINCT lower(btrim(regexp_replace(normalize(coalesce(held.value #>> '{}', ''), NFC), '[[:space:]]+', ' ', 'g'))) AS text
+      FROM (SELECT doc FROM packs UNION ALL SELECT payload FROM wl_questions) d, jsonb_path_query(d.doc, 'strict $.**.prompt.*') AS held(value)
+      WHERE jsonb_typeof(held.value) = 'string'
+    )`,
+    allowed: sql`q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+      AND NOT (qp.payload ? 'image')
+      AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
+      AND NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = q.id)
+      AND NOT EXISTS (SELECT 1 FROM show_questions s WHERE s.id = q.id::text)
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(q.prompt) = 'object' THEN q.prompt ELSE '{}'::jsonb END) AS p(locale, text)
+        JOIN show_prompts sp ON sp.text = lower(btrim(regexp_replace(normalize(coalesce(p.text, ''), NFC), '[[:space:]]+', ' ', 'g')))
+      )`,
+  };
+}
+
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
     return sql.begin((tx) => fn(tx)) as Promise<T>;

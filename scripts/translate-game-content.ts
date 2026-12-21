@@ -9,7 +9,7 @@
  * Each distinct English text is translated once; the cache is shared with translate-missing-locales.ts.
  *
  * Usage:
- *   npx tsx scripts/translate-game-content.ts count  [--locale=ru|pt|de|fr|es|tr|ka|el|it|id] [--effort=high] [--tables=pistas_days,…] [--games=zone_match] [--env-file=.env]
+ *   npx tsx scripts/translate-game-content.ts count  [--locale=ru|pt|de|fr|es|tr|ka|el|it|id] [--effort=high] [--tables=pistas_days,…] [--env-file=.env]
  *   npx tsx scripts/translate-game-content.ts sample [--tables=…] [--limit=20]          # live model call, no writes
  *   npx tsx scripts/translate-game-content.ts cache  [--tables=…] [--batch=100] [--concurrency=4]  # translate + validate as apply would, no writes
  *   npx tsx scripts/translate-game-content.ts apply --locale=it --dry-run [--issues-file=private.json] # check cache without model calls or writes
@@ -115,9 +115,8 @@ const POOL: Record<string, Record<string, { safeParse: (v: unknown) => { success
   // Codenames word items are one language each (no text nodes), so only its picture cards are ever filled.
   room_pool: { aproximado: aproximadoItemSchema, shared_player: sharedPlayerItemSchema, dato_falso: dfCardSchema, codenames: codenamesCardSchema, conexiones: cxBoardSchema, darts501: d501CategorySchema },
 };
-// Zone match is not on every branch: without its engine a Zone match row simply never validates.
-const zone = await import('../src/modules/room/games/zone-match/zone-match.engine.js').catch(() => null);
-if (zone) POOL.room_pool.zone_match = { safeParse: (v) => ({ success: zone.zoneNumericItemSchema.safeParse(v).success || zone.zoneMcqPoolItemSchema.safeParse(v).success }) };
+// Kick Off (zone_match) is left out on purpose: a translation changes what was reviewed, so its questions get new
+// languages only through the private pipeline and scripts/room-seed-pool.ts, which keeps an unreviewed version off.
 const accepts = (check: () => unknown): boolean => { try { check(); return true; } catch { return false; } };
 const poolValid = (table: string): Validate => (r) => POOL[table][r.game as string]?.safeParse(r.payload).success ?? false;
 /** Duel items also pass the pool seed's semantic checks (Pistas: every display name typeable, no clue names the answer). */
@@ -145,7 +144,7 @@ const TABLES: TableSpec[] = [
   { table: 'darts501_days', key: ['day'], columns: ['category'], extra: DAY, validate: (r) => d501CategorySchema.safeParse(r.category).success },
   { table: 'duel_pool', key: ['game', 'item_id'], columns: ['payload'], validate: duelValid, pistasAnswers: (r) => r.game === 'pistas' },
   // Tenable's localized list text is keyed by the immutable English source hash in tenable_list_text.
-  { table: 'room_pool', where: strict ? "game <> 'tenable'" : undefined, key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
+  { table: 'room_pool', where: strict ? "game NOT IN ('tenable', 'zone_match')" : "game <> 'zone_match'", key: ['game', 'item_id'], columns: ['payload'], validate: poolValid('room_pool'), notText: (row, value) => (row.game === 'conexiones' ? conexionesTileNames(value) : null) },
   { table: 'store_products', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'categories', key: ['id'], columns: ['name', 'description'], validate: () => true },
   { table: 'goal_choreographies', key: ['id'], columns: ['title', 'options', 'fun_fact', 'bonus'], where: "status = 'published'", validate: () => true },

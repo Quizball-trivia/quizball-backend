@@ -73,6 +73,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
     "@asteasolutions/zod-to-openapi": "^7.0.0",
     "@aws-sdk/client-sesv2": "^3.1161.0",
     "@opentelemetry/api": "^1.9.0",

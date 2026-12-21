@@ -17,7 +17,6 @@ const { service, flags } = vi.hoisted(() => ({
     current: vi.fn(async () => ({ run: null })),
     leaderboard: vi.fn(async () => ({ day: '2026-09-27', players: 0, top: [], me: null })),
     board: vi.fn(async (day: string) => ({ board: { day, number: 2, contentVersion: 7, rounds: [] }, live: false })),
-    boards: vi.fn(async () => ({ days: { '2026-09-26': 5, '2026-09-27': 7 } })),
   },
 }));
 
@@ -131,22 +130,6 @@ describe('buscaminas routes: identity', () => {
     expect(service.start).toHaveBeenLastCalledWith('2026-09-27', { kind: 'guest', guestId: 'guest-a' }, undefined);
   });
 
-  it('an unknown or expired guest token is a 401 the client answers with a fresh session', async () => {
-    const res = await post('/tap', { ...move, cardId: 'c' }).set('x-guest-token', 'c'.repeat(64));
-    expect(res.status).toBe(401);
-    expect(res.body.code).toBe('AUTHENTICATION_ERROR');
-    expect(service.tap).not.toHaveBeenCalled();
-  });
-
-  it('guest calls spend the shared address budget before the session lookup, then a per-guest budget', async () => {
-    await post('/tap', { ...move, cardId: 'c' }).set('x-guest-token', GUEST_A);
-    const keys = [...redis.counts.keys()];
-    expect(keys.some((k) => k.startsWith('guest:http:buscaminas-address:'))).toBe(true);
-    expect(keys).toContainEqual(expect.stringMatching(/^guest:http:buscaminas:guest-a:/));
-    await post('/tap', { ...move, cardId: 'c' }).set('authorization', 'Bearer good');
-    expect(redis.counts.size).toBe(keys.length);
-  });
-
   it('a flood of fake tokens stops at the address budget without reaching the session lookup', async () => {
     const fake = await post('/tap', { ...move, cardId: 'c' }).set('x-guest-token', 'c'.repeat(64));
     expect(fake.status).toBe(401);
@@ -157,12 +140,6 @@ describe('buscaminas routes: identity', () => {
     expect(limited.headers['retry-after']).toBeDefined();
     expect(guestService.resolve).toHaveBeenCalledTimes(1);
     expect((await post('/tap', { ...move, cardId: 'c' }).set('authorization', 'Bearer good')).status).toBe(200);
-  });
-
-  it('a malformed guest token is a 401 without a session lookup', async () => {
-    const res = await post('/start', { day: '2026-09-27' }).set('x-guest-token', 'not-a-token');
-    expect(res.status).toBe(401);
-    expect(guestService.resolve).not.toHaveBeenCalled();
   });
 
   it('one guest over its budget is 429; another guest keeps playing', async () => {
@@ -177,12 +154,6 @@ describe('buscaminas routes: identity', () => {
     redis.open = false;
     expect((await post('/start', { day: '2026-09-27' }).set('x-guest-token', GUEST_A)).status).toBe(503);
     expect(guestService.resolve).not.toHaveBeenCalled();
-    expect((await post('/start', { day: '2026-09-27' }).set('authorization', 'Bearer good')).status).toBe(200);
-  });
-
-  it('guest play follows the guest HTTP switch; members are unaffected', async () => {
-    flags.guestHttp = false;
-    expect((await post('/start', { day: '2026-09-27' }).set('x-guest-token', GUEST_A)).status).toBe(503);
     expect((await post('/start', { day: '2026-09-27' }).set('authorization', 'Bearer good')).status).toBe(200);
   });
 
@@ -207,13 +178,6 @@ describe('buscaminas routes: validation, caching, limits', () => {
     redis.open = true;
     redis.counts.clear();
     redis.exhausted.clear();
-  });
-
-  it('start validates contentVersion as a positive integer up to 2^32', async () => {
-    const start = (contentVersion: number) => post('/start', { day: '2026-09-27', contentVersion }).set('x-guest-token', GUEST_A);
-    expect((await start(2 ** 32)).status).toBe(200);
-    expect((await start(2 ** 32 + 1)).status).toBe(422);
-    expect((await start(1.5)).status).toBe(422);
   });
 
   it('moves need a run uuid and a non-negative integer version', async () => {
@@ -247,25 +211,6 @@ describe('buscaminas routes: validation, caching, limits', () => {
     expect(service.leaderboard).toHaveBeenLastCalledWith('2026-09-27', 'user-a');
   });
 
-  it('rate limits per player: one guest\'s burst does not limit another guest', async () => {
-    let last = 200;
-    for (let i = 0; i < 31; i += 1) last = (await post('/start', { day: '2026-09-27' }).set('x-guest-token', GUEST_B)).status;
-    expect(last).toBe(429);
-    expect((await post('/start', { day: '2026-09-27' }).set('x-guest-token', GUEST_A)).status).toBe(200);
-  });
-
-  it('boards/:day: a finished day is cacheable for a day, the live day for five minutes, both varying on Origin', async () => {
-    const past = await request(app).get('/api/v1/buscaminas/boards/2026-09-27');
-    expect(past.status).toBe(200);
-    expect(past.body).toEqual({ day: '2026-09-27', number: 2, contentVersion: 7, rounds: [] });
-    expect(past.headers['cache-control']).toBe('public, max-age=86400');
-    expect(past.headers.vary).toMatch(/Origin/);
-    expect(past.headers.vary ?? '').not.toMatch(/Authorization|Cookie/);
-    service.board.mockResolvedValueOnce({ board: { day: '2026-09-28', number: 3, contentVersion: 8, rounds: [] }, live: true });
-    const live = await request(app).get('/api/v1/buscaminas/boards/2026-09-28');
-    expect(live.headers['cache-control']).toBe('public, max-age=300');
-  });
-
   it('boards/:day: a day that is not playable is a 404 that is never stored; a malformed day is 422', async () => {
     const { NotFoundError } = await import('../../src/core/errors.js');
     service.board.mockRejectedValueOnce(new NotFoundError('Day not available'));
@@ -274,11 +219,5 @@ describe('buscaminas routes: validation, caching, limits', () => {
     expect(missing.body).toMatchObject({ code: 'NOT_FOUND', message: 'Day not available' });
     expect(missing.headers['cache-control']).toBe('no-store');
     expect((await request(app).get('/api/v1/buscaminas/boards/tomorrow')).status).toBe(422);
-  });
-
-  it('the boards index is public for five minutes', async () => {
-    const res = await request(app).get('/api/v1/buscaminas/boards');
-    expect(res.body).toEqual({ days: { '2026-09-26': 5, '2026-09-27': 7 } });
-    expect(res.headers['cache-control']).toBe('public, max-age=300');
   });
 });

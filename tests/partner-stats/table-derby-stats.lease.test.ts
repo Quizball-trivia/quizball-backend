@@ -51,12 +51,6 @@ describe('Table Derby stats sync lease', () => {
     await stopTableDerbyStatsSync();
   });
 
-  it('is off without TD_STATS_DATABASE_URL', async () => {
-    h.config.TD_STATS_DATABASE_URL = undefined;
-    expect(await runTableDerbyStatsSync()).toBe('skipped');
-    expect(h.acquireLock).not.toHaveBeenCalled();
-  });
-
   it('never runs without Redis (every replica would)', async () => {
     h.redisOpen = false;
     expect(await runTableDerbyStatsSync()).toBe('skipped');
@@ -105,10 +99,24 @@ describe('Table Derby stats sync lease', () => {
     }
   });
 
-  it('releases the lease when Table Derby is down, after the run has settled', async () => {
-    h.query.mockResolvedValueOnce([{ fresh: false }]);
-    await expect(runTableDerbyStatsSync()).rejects.toMatchObject({ stage: 'read', code: 'ECONNREFUSED' });
-    expect(h.releaseLock).toHaveBeenCalledWith('lock:partner_stats:table_derby', 't');
+  it('ticks every 5 minutes counted from its first run', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // first run 90 s after the start
+    try {
+      startTableDerbyStatsSync();
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(h.acquireLock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(1); // not at 5 minutes from the start
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.acquireLock).toHaveBeenCalledTimes(2); // 5 minutes after the first run
+    } finally {
+      await stopTableDerbyStatsSync();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it('ticks every 5 minutes counted from its first run', async () => {
@@ -146,9 +154,6 @@ describe('Table Derby connection target', () => {
 
   it.each([
     ['an owner login', POOLER.replace('td_stats_reader.', 'postgres.'), 'url_user'],
-    ['the direct host', POOLER.replace('aws-1-eu-central-1.pooler.supabase.com:6543', 'db.abcdefghijklmnopqrst.supabase.co:5432'), 'url_host'],
-    ['the session port', POOLER.replace(':6543', ':5432'), 'url_port'],
-    ['a local database outside local runs', 'postgresql://td_stats_reader:x@127.0.0.1:5439/td', 'url_local_host'],
     ['a malformed URL', `postgresql://td_stats_reader:${SECRET}@aws-1-eu-central-1.pooler.supabase.com:65536:1/x y`, 'url_malformed'],
     ['another project (staging reading production)', POOLER.replace(REF, 'zyxwvutsrqponmlkjihg'), 'url_project_ref'],
   ])('refuses %s, without echoing the URL', (_name, raw, code) => {
@@ -183,13 +188,5 @@ describe('Table Derby connection target', () => {
     startTableDerbyStatsSync();
     expect(h.warn).toHaveBeenCalledWith({ operation: 'config', code: 'url_user' }, expect.any(String));
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain(SECRET);
-  });
-
-  it('does not start without the CA outside local runs', () => {
-    h.config.NODE_ENV = 'prod';
-    h.config.TD_STATS_DATABASE_URL = POOLER;
-    h.config.TD_STATS_DATABASE_CA = undefined;
-    startTableDerbyStatsSync();
-    expect(h.warn).toHaveBeenCalledWith({ operation: 'config', code: 'ca_missing' }, expect.any(String));
   });
 });

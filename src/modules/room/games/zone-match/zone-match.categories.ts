@@ -1,13 +1,8 @@
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
-
-/**
- * The Season 3 dealer's numbers (staging's zone-match engine and room): HQ and the pool seed measure the pool by them
- * before that dealer ships. Number questions a match deals per category, and the categories a draft needs.
- */
-export const ZONE_STATS_PER_CATEGORY = 4;
-export const ZONE_DRAFT_POOL = 14;
-export const ZONE_DRAFT_MIN = ZONE_DRAFT_POOL;
+import { categoryStatsRepo } from '../../room.category-stats.js';
+import { ZONE_STATS_PER_CATEGORY } from './zone-match.room.js';
+import { ZONE_DRAFT_MIN } from './zone-match.engine.js';
 
 /**
  * The categories a Quiz Match draft can offer: those of the private pool (room_pool, game zone_match, tag mcq) with at
@@ -78,6 +73,11 @@ async function load(): Promise<ZoneCategoryCatalog> {
   `;
   const stats = new Map(statRows.map((r) => [r.id, r.n]));
   const statsOf = (id: string) => stats.get(id) ?? 0;
+  // The counts are a nicety: without them the catalog still serves (no accuracy shown).
+  const accuracy = await categoryStatsRepo.globalAccuracy('zone_match').catch((error: unknown) => {
+    logger.warn({ err: error }, 'Zone match category accuracy unavailable');
+    return new Map<string, number>();
+  });
   const categories = rows
     .filter((r) => r.questions >= ZONE_PICKABLE_MIN && statsOf(r.id) >= ZONE_PICKABLE_STATS_MIN)
     .map((r) => {
@@ -89,7 +89,7 @@ async function load(): Promise<ZoneCategoryCatalog> {
         imageUrl: typeof c.imageUrl === 'string' ? c.imageUrl : null,
         icon: typeof c.icon === 'string' ? c.icon : null,
         questions: r.questions,
-        accuracy: null,
+        accuracy: accuracy.get(r.id) ?? null,
       };
     })
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));

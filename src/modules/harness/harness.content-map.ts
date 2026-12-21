@@ -37,7 +37,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   ranked: { content: 'Multiple-choice questions by category', madeIn: 'hq', how: 'Content Planner, Question Maker, Fact Checker and Quality Judge, Localizer, Locale Checker', shares: ['Friendly Kickoff', 'Daily challenges', 'Monday show', 'Partner games'], ranked: true, pool: 'Drawn from the question bank' },
   friendly: { content: 'The same questions as Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
   'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hand', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
-  'football-grid': { content: 'Boards and their criteria', madeIn: 'hand', how: 'Content releases loaded by a person', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
+  'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers are updated by a nightly check that adds only what our records prove', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Player clue cards', madeIn: 'hand', how: 'Cards generated and loaded by a person', shares: [], pool: 'A pool of cards' },
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hand', how: 'A builder proposes days, a person loads them', shares: ['Friend duels'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
@@ -50,6 +50,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   codenames: { content: 'A board of cards and its clues', madeIn: 'hand', how: 'Built outside HQ, loaded by a person', shares: ['Codenames rooms'] },
   'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hand', how: 'Built from the footballer data, loaded by a person', shares: ['Name Chain', 'the footballer data'] },
+  'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder on the HQ server writes questions and answers (Opus), two separate reviews check each one (Opus: facts; Astra 6.3: players and languages), approved ones go into the library, days of seven are built from it; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
@@ -372,6 +373,16 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
           const shown = accepted.slice(0, Math.max(1, Math.min(5, Number(pair.examples) || 3))).map(name).filter(Boolean);
           return { title: `${en(obj(pair.a).label)} and ${en(obj(pair.b).label)}`, lines: clean([`${accepted.length} footballers fit${shown.length ? `, for example ${shown.join(', ')}` : ''}.`]) };
         }),
+      };
+    },
+  },
+  'sky-shot': {
+    column: 'prompts',
+    read: (p) => {
+      const prompts = arr(p.prompts).map(obj);
+      return {
+        languages: langs(prompts[0]?.question),
+        sections: prompts.map((prompt) => ({ title: en(prompt.question), lines: [`${arr(prompt.answers).length} answers stored${prompt.open ? '; the live check decides the ones not stored' : ''}.`] })),
       };
     },
   },

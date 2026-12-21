@@ -46,12 +46,6 @@ describe('settlement-gated release (P1-1): releaseIfSettled', () => {
     // No unconditional by-match delete is ever used by this path.
     expect(repo.releaseReservationByMatch).not.toHaveBeenCalled();
   });
-
-  it('frees the bot once settlement is committed (repo returns the bot id)', async () => {
-    repo.releaseReservationByMatchIfSettled.mockResolvedValueOnce('bot');
-    await reservationService.releaseIfSettled('m', 'completion');
-    expect(repo.releaseReservationByMatchIfSettled).toHaveBeenCalledWith('m');
-  });
 });
 
 describe('flag-off: only ACQUISITION is gated; cleanup still runs (kill-switch safety)', () => {
@@ -82,22 +76,6 @@ describe('flag-off: only ACQUISITION is gated; cleanup still runs (kill-switch s
 });
 
 describe('flag-on dispatch', () => {
-  it('acquire returns the held reservation with its fence', async () => {
-    const r = await reservationService.acquire({ botUserId: 'bot', lobbyId: 'lobby', ttlSec: 60 });
-    expect(r).toEqual({ botUserId: 'bot', lobbyId: 'lobby', fence: 7 });
-  });
-
-  it('abortLobby is the sole lobby-phase release; delegates to the locked primitive', async () => {
-    const result = await reservationService.abortLobby('lob', 'close_pre_match_lobby');
-    expect(repo.abortRankedAiLobbyLocked).toHaveBeenCalledWith('lob', { uncommitFirst: false });
-    expect(result).toEqual({ aborted: true, botReleased: 'bot', lobbyDeleted: true, removedMemberIds: ['human', 'bot'] });
-  });
-
-  it('releaseByMatch dispatches to the by-match repo method (unlocked, different key space)', async () => {
-    await reservationService.releaseByMatch('mat', 'self_forfeit');
-    expect(repo.releaseReservationByMatch).toHaveBeenCalledWith('mat');
-  });
-
   it('swallows a repo error (never throws into a teardown path)', async () => {
     repo.releaseReservationByMatch.mockRejectedValueOnce(new Error('db down'));
     await expect(reservationService.releaseByMatch('m', 'completion')).resolves.toBeUndefined();

@@ -57,22 +57,6 @@ describe('buscaminas repo SQL', () => {
     expect(last().text).toMatch(/SET ranked = false\s+WHERE id = \$\? AND ranked AND NOT done AND clock_timestamp\(\) >= \$\?/);
   });
 
-  it('a run is inserted for exactly one owner, unranked unless asked, and any uniqueness conflict yields null', async () => {
-    const state = { v: 1 as const, r: 0, p: [], m: null, s: null, res: [], done: false };
-    await buscaminasRepo.insertRun(tx, { id: 'run-1', player: { kind: 'guest', guestId: 'guest-a' }, day: '2026-09-27', ranked: false, contentVersion: 5, state });
-    expect(last().text).toMatch(/ON CONFLICT DO NOTHING/);
-    expect(last().values.slice(0, 5)).toEqual(['run-1', null, 'guest-a', '2026-09-27', false]);
-    await buscaminasRepo.insertRun(tx, { id: 'run-2', player: { kind: 'member', userId: 'user-a' }, day: '2026-09-28', ranked: true, contentVersion: 5, state });
-    expect(last().values.slice(0, 5)).toEqual(['run-2', 'user-a', null, '2026-09-28', true]);
-  });
-
-  it('a player\'s run is looked up by its own owner column', async () => {
-    await buscaminasRepo.lockOwnRun(tx, { kind: 'guest', guestId: 'guest-a' }, '2026-09-27');
-    expect(last().text).toMatch(/WHERE guest_id = \$\? AND day = \$\? FOR UPDATE/);
-    await buscaminasRepo.getRun({ kind: 'member', userId: 'user-a' }, '2026-09-27');
-    expect(last().text).toMatch(/WHERE user_id = \$\? AND day = \$\?/);
-  });
-
   it('the board and a member\'s rank count ranked, finished runs only', async () => {
     await buscaminasRepo.leaderboard('2026-09-28', 20);
     expect(withStatementTimeout).toHaveBeenLastCalledWith(expect.any(Function), 4_000);

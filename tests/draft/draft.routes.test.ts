@@ -28,8 +28,6 @@ vi.mock('../../src/modules/draft/draft.controller.js', async (original) => {
 });
 
 import { draftRoutes } from '../../src/http/routes/draft.routes.js';
-import { draftPackSchema } from '../../src/modules/draft/draft.universe.js';
-import { inventedPack } from './draft.fixture.js';
 
 describe('draft routes', () => {
   let app: Express;
@@ -61,16 +59,5 @@ describe('draft routes', () => {
     const runId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     expect((await request(app).get(`/api/v1/draft/play/free?runId=${runId}`).set(bearer)).status).toBe(200);
     expect(stubs.freeCurrent).toHaveBeenCalledOnce();
-  });
-});
-
-describe('the squad pack', () => {
-  it('accepts every role we rate, and refuses one we do not', () => {
-    const pack = inventedPack();
-    expect(draftPackSchema.safeParse(pack).success).toBe(true);
-    const row = [...pack.clubs[0].players[0]] as unknown[];
-    row[10] = 'CAM';
-    const bad = { ...pack, clubs: [{ ...pack.clubs[0], players: [row, ...pack.clubs[0].players.slice(1)] }, ...pack.clubs.slice(1)] };
-    expect(draftPackSchema.safeParse(bad).success).toBe(false);
   });
 });

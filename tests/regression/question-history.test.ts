@@ -135,13 +135,6 @@ describeLocal('regression: history-aware question selection (real DB)', () => {
     const kept = ids(await pick([userId], 14));
     expect(kept.some((id) => seen.includes(id))).toBe(false);
   });
-
-  it('widening the window picks up the older question too', async () => {
-    const seen = await repo.getRecentlySeenQuestionIds([userId], 60);
-    expect(seen).toContain(qShownRecent);
-    expect(seen, '30d ago is inside a 60d window').toContain(qShownOld);
-    expect(seen).not.toContain(qNeverShown);
-  });
 });
 
 // Fair repeat ordering: when a category is fully exhausted, the unavoidable

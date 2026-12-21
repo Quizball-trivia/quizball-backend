@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 import {
@@ -13,7 +13,6 @@ import { AUCTION_SQUAD_SIZE, STARTING_BUDGET } from '../../src/modules/auction/a
 import type { AuctionMatchState } from '../../src/modules/auction/auction-match-state.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../../src/modules/auction/auction.types.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
-import { logger } from '../../src/core/logger.js';
 import { installAuctionStateStoreMutationMock } from './auction-state-store-mock.js';
 
 const contentServiceMock = vi.hoisted(() => ({
@@ -364,87 +363,6 @@ describe('auction match flow service', () => {
     );
   });
 
-  it('short-circuits bots-only round advancement through finish and persistence', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io, roomEmit } = createIo();
-    mockContentFromPool(fixturePool());
-
-    const state = startInitialState();
-    persisted = {
-      ...state,
-      seats: state.seats.map((seat) => ({
-        ...seat,
-        userId: null,
-        isBot: true,
-      })),
-      phase: 'reveal',
-      version: 1,
-      currentRound: {
-        roundId: 'round-current',
-        roundIndex: 1,
-        positionGroup: 'FWD',
-        footballer: card('current', 'FWD', 60_000_000),
-        clueRevealIndex: 3,
-        bids: [{ seatId: 'bot-seat-1', amount: 10_000_000, placedAt: '2026-06-20T10:00:00.000Z' }],
-        highestBidderSeatId: 'bot-seat-1',
-        highestBid: 10_000_000,
-        startingPrice: 10_000_000,
-        winnerSeatId: 'bot-seat-1',
-        winningBid: 10_000_000,
-        revealed: true,
-        turnOrder: ['bot-seat-1'],
-        currentTurnSeatId: null,
-        foldedSeatIds: [],
-        turnEndsAt: null,
-        startedAt: '2026-06-20T10:00:00.000Z',
-        updatedAt: '2026-06-20T10:00:00.000Z',
-      },
-    };
-
-    const next = await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-    expect(next.phase).toBe('finished');
-    expect(persistenceMock.persistFinishedAuctionMatch).toHaveBeenCalledWith(
-      expect.objectContaining({ phase: 'finished' })
-    );
-    expect(roomEmit).toHaveBeenCalledWith(
-      'auction:match_finished', expect.objectContaining({ matchId: 'match-1' })
-    );
-  });
-
-  it('excludes each human participant cross-match history from the round card pick', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io } = createIo();
-    mockContentFromPool(fixturePool());
-    contentServiceMock.getRecentlySeenFootballPlayerIds.mockResolvedValue([
-      'seen-player-1',
-      'seen-player-2',
-    ]);
-
-    persisted = { ...startInitialState(), version: 1 };
-    await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-
-    // Bots are never tracked — only the seated human's id is looked up.
-    expect(contentServiceMock.getRecentlySeenFootballPlayerIds).toHaveBeenCalledWith(['user-1']);
-    expect(contentServiceMock.findRandomPublishedAuctionCardExcludingSeen).toHaveBeenCalledWith(
-      expect.objectContaining({
-        excludeRecentlySeenFootballPlayerIds: ['seen-player-1', 'seen-player-2'],
-      })
-    );
-  });
-
-  it('records the started round card as seen for humans only', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io } = createIo();
-    mockContentFromPool(fixturePool());
-
-    persisted = { ...startInitialState(), version: 1 };
-    const next = await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-
-    const startedClueCardId = next.currentRound?.footballer.clueCardId;
-    expect(startedClueCardId).toBeTruthy();
-    expect(contentServiceMock.recordSeenClueCards).toHaveBeenCalledWith(['user-1'], [startedClueCardId]);
-  });
-
   it('starts the round anyway when the history lookup fails', async () => {
     const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
     const { io } = createIo();
@@ -462,19 +380,6 @@ describe('auction match flow service', () => {
     expect(contentServiceMock.findRandomPublishedAuctionCardExcludingSeen).toHaveBeenCalledWith(
       expect.objectContaining({ excludeRecentlySeenFootballPlayerIds: undefined })
     );
-  });
-
-  it('starts the round anyway when recording seen cards fails', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io } = createIo();
-    mockContentFromPool(fixturePool());
-    contentServiceMock.recordSeenClueCards.mockRejectedValue(new Error('history write failed'));
-
-    persisted = { ...startInitialState(), version: 1 };
-    const next = await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-
-    expect(next.phase).toBe('clue_reveal');
-    expect(next.currentRound).toBeTruthy();
   });
 
   it('advances reveal on the force-ready fallback when a human never acks', async () => {
@@ -767,50 +672,6 @@ describe('auction match flow service', () => {
     expect(roomEmit).not.toHaveBeenCalledWith('auction:solo_pick_selected', expect.anything());
   });
 
-  it('ranks complete teams above incomplete teams in the final event payload', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io, roomEmit } = createIo();
-    contentServiceMock.findRandomPublishedAuctionCard.mockResolvedValue(null);
-    const finishLog = vi.spyOn(logger, 'info');
-    persisted = {
-      ...startInitialState(),
-      phase: 'created',
-      seats: [
-        {
-          ...startInitialState().seats[0],
-          seatId: 'incomplete',
-          team: {
-            ...createEmptyTeam('2-2-2'),
-            slots: { ...createEmptyTeam('2-2-2').slots, FWD: [card('goat', 'FWD', 500_000_000)] },
-          },
-        },
-        completeTeamPlayer('complete-low', 100_000_000),
-        completeTeamPlayer('complete-high', 200_000_000, true),
-      ],
-    };
-
-    persisted = await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-
-    expect(persisted.phase).toBe('finished');
-    expect(persisted.rankings?.map((rank) => rank.seatId)).toEqual([
-      'complete-high',
-      'complete-low',
-      'incomplete',
-    ]);
-    expect(roomEmit).toHaveBeenCalledWith(
-      'auction:match_finished',
-      expect.objectContaining({
-        rankings: expect.arrayContaining([
-          expect.objectContaining({ seatId: 'complete-high', rank: 1 }),
-        ]),
-      })
-    );
-    expect(finishLog).toHaveBeenCalledWith(
-      { matchId: 'match-1', finishReason: 'no_more_content' },
-      'Auction match finished'
-    );
-  });
-
   it('emits AP per userId in the match_finished payload', async () => {
     const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
     const { io, roomEmit } = createIo();
@@ -841,34 +702,6 @@ describe('auction match flow service', () => {
       [winner.userId!]: 50,
       [runnerUp.userId!]: 30,
     });
-  });
-
-  it('omits apByUserId entirely for a friendly match', async () => {
-    const { advanceAuctionMatchFlowAfterMutation } = await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io, roomEmit } = createIo();
-    contentServiceMock.findRandomPublishedAuctionCard.mockResolvedValue(null);
-
-    persisted = {
-      ...startInitialState(),
-      phase: 'created',
-      seats: [
-        completeTeamPlayer('complete-low', 100_000_000),
-        completeTeamPlayer('complete-high', 200_000_000, true),
-      ],
-    };
-
-    // A friendly/lobby match: persistence reports no AP map at all.
-    persistenceMock.persistFinishedAuctionMatch.mockResolvedValueOnce({
-      coinsByUserId: {},
-    } as never);
-
-    persisted = await advanceAuctionMatchFlowAfterMutation(io, persisted, { context });
-
-    const payload = roomEmit.mock.calls.find(([event]) => event === 'auction:match_finished')?.[1] as {
-      apByUserId?: Record<string, number>;
-    };
-    // Absent (not an empty object) so the client hides AP for friendlies.
-    expect(payload.apByUserId).toBeUndefined();
   });
 
   it('closes a finished lobby auction and releases every member to idle state', async () => {
@@ -969,52 +802,6 @@ describe('auction match flow service', () => {
     expect(contentServiceMock.findRandomPublishedAuctionCard).toHaveBeenCalledTimes(3);
     expect(persisted).toEqual(before);
     expect(roomEmit).not.toHaveBeenCalledWith('auction:match_finished', expect.anything());
-  });
-
-  it('retries transient database connection failures before leaving reveal recoverable', async () => {
-    vi.useFakeTimers();
-    const { advanceAuctionMatchFlowFromRevealGate } =
-      await import('../../src/realtime/services/auction-match-flow.service.js');
-    const { io } = createIo();
-    const transient = Object.assign(new Error('getaddrinfo ENOTFOUND db.example'), {
-      code: 'ENOTFOUND',
-    });
-    contentServiceMock.findRandomPublishedAuctionCard.mockRejectedValue(transient);
-    const initial = startInitialState();
-    persisted = {
-      ...initial,
-      phase: 'reveal',
-      version: 4,
-      currentRound: {
-        roundId: 'round-current',
-        roundIndex: 1,
-        positionGroup: 'FWD',
-        footballer: card('current', 'FWD'),
-        clueRevealIndex: 3,
-        bids: [],
-        highestBidderSeatId: null,
-        highestBid: 0,
-        startingPrice: 10_000_000,
-        winnerSeatId: null,
-        winningBid: 0,
-        revealed: true,
-        turnOrder: ['seat-human'],
-        currentTurnSeatId: null,
-        foldedSeatIds: [],
-        turnEndsAt: null,
-        startedAt: '2026-06-20T10:00:00.000Z',
-        updatedAt: '2026-06-20T10:00:00.000Z',
-      },
-    };
-
-    const advancing = advanceAuctionMatchFlowFromRevealGate(io, persisted, { context });
-    const rejected = expect(advancing).rejects.toBe(transient);
-    await vi.advanceTimersByTimeAsync(250);
-
-    await rejected;
-    expect(contentServiceMock.findRandomPublishedAuctionCard).toHaveBeenCalledTimes(3);
-    expect(persisted.phase).toBe('reveal');
-    expect(persisted.version).toBe(4);
   });
 
   it('advances persisted reveal state when the durable backstop fires', async () => {

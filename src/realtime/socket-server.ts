@@ -1,3 +1,4 @@
+import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
@@ -5,6 +6,7 @@ import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.s
 import { registerDuelHandlers } from './handlers/duel.handler.js';
 import { registerRoomHandlers } from './handlers/room.handler.js';
 import { roomRealtimeService } from './services/room-realtime.service.js';
+import { onlineQueueService } from './services/online-queue.service.js';
 import { duelRealtimeService } from './services/duel-realtime.service.js';
 import { footballGridRealtimeService, wireFootballGridLiveChecks } from './services/football-grid-realtime.service.js';
 import { footballGridSettlementService } from '../modules/football-grid/football-grid-settlement.service.js';
@@ -31,6 +33,8 @@ import {
   startPartnerRankedReconciler,
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
+import { registerFriendsHandlers } from './handlers/friends.handler.js';
+import { recordLastSeen } from './friend-presence.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -73,6 +77,7 @@ import { warmupRealtimeService } from './services/warmup-realtime.service.js';
 import { userSessionGuardService } from './services/user-session-guard.service.js';
 import { setAuthRealtimeServer } from './services/auth-realtime.service.js';
 import { setNotificationsRealtimeServer } from './services/notifications-realtime.service.js';
+import { setAuctionPacksRealtimeServer } from './services/auction-packs-realtime.service.js';
 import { setLobbyChallengeRealtimeServer } from './services/lobby-challenge-realtime.service.js';
 import { trackSocketConnected, trackSocketDisconnected } from '../core/analytics/game-events.js';
 import { getRedisClient } from './redis.js';
@@ -244,26 +249,35 @@ async function trackUserOnline(userId: string): Promise<void> {
   }
 }
 
-async function trackUserOffline(io: QuizballServer, userId: string): Promise<void> {
+export async function trackUserOffline(io: Pick<QuizballServer, 'in'>, userId: string, member: boolean): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
 
   const lockKey = `presence:user:${userId}`;
+  // Another tab's disconnect may hold the lock and have counted this socket as still connected, so wait for it
+  // to be released (it expires after PRESENCE_LOCK_TTL_MS at the latest) and check again.
+  const giveUpAt = Date.now() + PRESENCE_LOCK_TTL_MS + 1000;
   let lockResult;
-  try {
-    lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
-  } catch (error) {
-    logger.warn({ error, userId }, 'Failed to acquire presence lock');
-    return;
+  for (;;) {
+    try {
+      lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
+    } catch (error) {
+      logger.warn({ error, userId }, 'Failed to acquire presence lock');
+      return;
+    }
+    if (lockResult.acquired) break;
+    if (Date.now() >= giveUpAt) {
+      logger.warn({ userId }, 'Presence lock still held; offline update skipped');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-
-  if (!lockResult.acquired) return;
 
   try {
     // Only remove if user has no other connected sockets
     const userSockets = await io.in(`user:${userId}`).fetchSockets();
     if (userSockets.length === 0) {
-      await redis.sRem(ONLINE_COUNT_KEY, userId);
+      await Promise.all([redis.sRem(ONLINE_COUNT_KEY, userId), member ? recordLastSeen(userId) : undefined]);
     }
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user offline in Redis');
@@ -696,7 +710,7 @@ export function stopPartnerRankedRealtime(): Promise<void> {
 export async function initSocketServer(httpServer: HttpServer): Promise<QuizballServer> {
   const io: QuizballServer = new Server(httpServer, {
     cors: {
-      origin: (config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
+      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)],
       credentials: true,
       // Only matters for the HTTP polling fallback (clients are websocket-only
       // today): cache preflight verdicts instead of the 5s browser default.
@@ -750,6 +764,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   setAuthRealtimeServer(io);
   // Lets the notifications service push to a user's room without importing socket-server.
   setNotificationsRealtimeServer(io);
+  // Lets the store (a payment landing, a refund) refresh the buyer's Auction rooms.
+  setAuctionPacksRealtimeServer(io);
   // Lets the bot challenge responder (a background worker with no socket of its
   // own) deliver a decline to the challenger's room.
   setLobbyChallengeRealtimeServer(io);
@@ -775,6 +791,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   duelRealtimeService.startMaintenance(io);
   roomRealtimeService.startRecovery(io);
   roomRealtimeService.startMaintenance(io);
+  onlineQueueService.start(io);
   footballGridMatchmakingService.startRecovery(io);
   footballGridMatchmakingService.startSweep(io);
 
@@ -826,6 +843,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
 
     // Register handlers immediately so early buffered client events are not dropped.
     registerLobbyHandlers(io, socket);
+    registerFriendsHandlers(io, socket);
     registerRankedHandlers(io, socket);
     registerDraftHandlers(io, socket);
     registerMatchHandlers(io, socket);
@@ -925,7 +943,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
-      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id));
+      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));
       scheduleOnlineCountBroadcast(io);
     });
 

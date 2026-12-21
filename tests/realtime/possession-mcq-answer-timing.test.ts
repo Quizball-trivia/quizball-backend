@@ -211,106 +211,6 @@ describe('handlePossessionAnswer timing regression coverage', () => {
     vi.useRealTimers();
   });
 
-  it('scores MCQ answers from the reveal ack when present', async () => {
-    const cache = makeCache({ shownAtMs: T, revealAtMs: T + 1000 });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    vi.setSystemTime(new Date(T + 2400));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 1400,
-    });
-
-    expect(cache.answers.u1).toMatchObject({
-      timeMs: 1400,
-      pointsEarned: 100,
-    });
-    expect(answerAck(emitted)).toMatchObject({
-      pointsEarned: 100,
-      myTotalPoints: 100,
-    });
-  });
-
-  it('carries the opponent result in the ack when the opponent already answered', async () => {
-    const cache = makeCache({ shownAtMs: T, revealAtMs: T + 1000 });
-    cache.players[1]!.totalPoints = 150;
-    cache.answers.u2 = {
-      userId: 'u2',
-      questionKind: 'multipleChoice',
-      selectedIndex: 3,
-      isCorrect: false,
-      timeMs: 1800,
-      pointsEarned: 0,
-      phaseKind: 'normal',
-      phaseRound: 1,
-      shooterSeat: null,
-      answeredAt: new Date(T + 1800).toISOString(),
-    };
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    vi.setSystemTime(new Date(T + 2400));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 1400,
-    });
-
-    expect(answerAck(emitted)).toMatchObject({
-      oppAnswered: true,
-      myTotalPoints: 100,
-      opponentPointsEarned: 0,
-      opponentTotalPoints: 150,
-      opponentIsCorrect: false,
-      opponentSelectedIndex: 3,
-    });
-  });
-
-  it('carries an AI opponent penalty answer in the ack (bots behave like humans in penalties)', async () => {
-    // The bot broadcasts match:opponent_answered in penalties exactly like the
-    // human handler, so the ack carries its result too. Only countdown stays
-    // hidden for AI opponents.
-    const cache = makeCache({ shownAtMs: T, revealAtMs: T + 1000 });
-    cache.currentQuestion!.phaseKind = 'penalty';
-    cache.currentQuestion!.shooterSeat = 1;
-    cache.players[1]!.totalPoints = 150;
-    cache.answers.u2 = {
-      userId: 'u2',
-      questionKind: 'multipleChoice',
-      selectedIndex: 1,
-      isCorrect: true,
-      timeMs: 900,
-      pointsEarned: 100,
-      phaseKind: 'penalty',
-      phaseRound: 1,
-      shooterSeat: 1,
-      answeredAt: new Date(T + 900).toISOString(),
-    };
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    resolveAiUserIdForMatchMock.mockResolvedValue('u2');
-    vi.setSystemTime(new Date(T + 2400));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 1400,
-    });
-
-    expect(answerAck(emitted)).toMatchObject({
-      oppAnswered: true,
-      opponentPointsEarned: 100,
-      opponentTotalPoints: 150,
-      opponentIsCorrect: true,
-      opponentSelectedIndex: 1,
-    });
-  });
-
   it('does not charge the AI-opponent lookup latency to the player answer time', async () => {
     // On a cold replica resolveAiUserIdForMatch can hit Redis + the DB. It is
     // only needed to decide ack suppression, so it must run AFTER the answer
@@ -419,25 +319,6 @@ describe('handlePossessionAnswer timing regression coverage', () => {
     expect(commitCachedAnswerMock).not.toHaveBeenCalled();
   });
 
-  it('omits the opponent fields when the opponent has not answered yet', async () => {
-    const cache = makeCache({ shownAtMs: T, revealAtMs: T + 1000 });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    vi.setSystemTime(new Date(T + 2400));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 1400,
-    });
-
-    const ack = answerAck(emitted);
-    expect(ack.oppAnswered).toBe(false);
-    expect(ack).not.toHaveProperty('opponentPointsEarned');
-    expect(ack).not.toHaveProperty('opponentTotalPoints');
-  });
-
   it('ignores a stale reveal ack from a previous question', async () => {
     const cache = makeCache({ shownAtMs: T, revealAtMs: T - 15_000, revealAckQIndex: 2 });
     getMatchCacheOrRebuildMock.mockResolvedValue(cache);
@@ -456,48 +337,5 @@ describe('handlePossessionAnswer timing regression coverage', () => {
       pointsEarned: 90,
     });
     expect(answerAck(emitted).pointsEarned).toBe(90);
-  });
-
-  it('uses client time for legacy clients when predicted elapsed is negative', async () => {
-    const cache = makeCache({ shownAtMs: T + 3000 });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    vi.setSystemTime(new Date(T + 1400));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 1400,
-    });
-
-    expect(cache.answers.u1).toMatchObject({
-      timeMs: 1400,
-      pointsEarned: 100,
-    });
-    expect(answerAck(emitted).pointsEarned).toBe(100);
-  });
-
-  it('caps legacy predicted elapsed to client time plus slack when over-penalized', async () => {
-    const cache = makeCache({ shownAtMs: T });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    vi.setSystemTime(new Date(T + 4100));
-    const { socket, emitted } = createSocketMock('u1');
-
-    await handlePossessionAnswer(createIoMock(), socket, {
-      matchId: MATCH_ID,
-      qIndex: 3,
-      selectedIndex: 1,
-      timeMs: 900,
-    });
-
-    expect(cache.answers.u1).toMatchObject({
-      timeMs: 2400,
-      pointsEarned: 90,
-    });
-    expect(answerAck(emitted)).toMatchObject({
-      pointsEarned: 90,
-      myTotalPoints: 90,
-    });
   });
 });

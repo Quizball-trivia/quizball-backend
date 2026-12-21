@@ -16,10 +16,14 @@ const freeJerseys = [
   'jersey_pink',
 ] as const;
 const freeHair = ['hair_boy_basic'] as const;
+// Everyone wears a full kit: the "team" shorts and socks follow the jersey's colours.
+const freeShorts = ['shorts_team', 'shorts_navy', 'shorts_white', 'shorts_black'] as const;
+const freeSocks = ['socks_team', 'socks_white', 'socks_navy', 'socks_black'] as const;
+const freeBoots = ['boots_black'] as const;
 
 /** `frame` is the card drawn around the avatar (Weekend League podium frames),
  *  not a layer on the figure; it is owned and checked like any other slot. */
-export const AVATAR_SLOTS = ['skin', 'jersey', 'hair', 'glasses', 'facialHair', 'headwear', 'earwear', 'frame'] as const;
+export const AVATAR_SLOTS = ['skin', 'jersey', 'hair', 'glasses', 'facialHair', 'headwear', 'earwear', 'frame', 'shorts', 'socks', 'boots'] as const;
 export type AvatarSlot = typeof AVATAR_SLOTS[number];
 
 export const FREE_AVATAR_PART_IDS: Record<AvatarSlot, ReadonlySet<string>> = {
@@ -31,6 +35,9 @@ export const FREE_AVATAR_PART_IDS: Record<AvatarSlot, ReadonlySet<string>> = {
   headwear: new Set(),
   earwear: new Set(),
   frame: new Set(),
+  shorts: new Set(freeShorts),
+  socks: new Set(freeSocks),
+  boots: new Set(freeBoots),
 };
 
 // Paid parts are catalog data, not an API-code enum. Ownership validation in
@@ -52,6 +59,9 @@ export const avatarCustomizationSchema = z.object({
   headwear: avatarPartIdSchema.optional(),
   earwear: avatarPartIdSchema.optional(),
   frame: avatarPartIdSchema.optional(),
+  shorts: avatarPartIdSchema.optional(),
+  socks: avatarPartIdSchema.optional(),
+  boots: avatarPartIdSchema.optional(),
   hairColor: z.enum(['natural', 'platinum', 'ginger', 'silver', 'blue_tips', 'pink_streaks']).optional(),
 }).strict();
 

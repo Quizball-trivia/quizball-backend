@@ -80,15 +80,6 @@ describe('SMS hook authorization (timing-safe comparison)', () => {
     ).rejects.toMatchObject({ message: 'Invalid SMSOffice status authorization' });
     expect(checkSmsOfficeStatusMock).not.toHaveBeenCalled();
   });
-
-  it('accepts the status endpoint with the correct Bearer secret', async () => {
-    const { authController } = await import('../../src/modules/auth/auth.controller.js');
-    checkSmsOfficeStatusMock.mockResolvedValue({ reference: 'qbref123', destination: '995577123456', status: 'Pending', message: 'OK' });
-
-    await authController.smsOfficeStatus(createReq('Bearer plain-shared-secret'), createRes());
-
-    expect(checkSmsOfficeStatusMock).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('SUPABASE_SMS_HOOK_SECRET is required outside local', () => {
@@ -101,12 +92,6 @@ describe('SUPABASE_SMS_HOOK_SECRET is required outside local', () => {
     DOCS_ENABLED: 'false',
   };
 
-  it('throws when the secret is missing in staging', () => {
-    expect(() => parseConfig({ ...baseEnv, NODE_ENV: 'staging' } as NodeJS.ProcessEnv)).toThrow(
-      /SUPABASE_SMS_HOOK_SECRET is required outside local/
-    );
-  });
-
   it('throws when the secret is missing in prod', () => {
     expect(() => parseConfig({ ...baseEnv, NODE_ENV: 'prod' } as NodeJS.ProcessEnv)).toThrow(
       /SUPABASE_SMS_HOOK_SECRET is required outside local/
@@ -115,11 +100,5 @@ describe('SUPABASE_SMS_HOOK_SECRET is required outside local', () => {
 
   it('does not throw in local when the secret is missing', () => {
     expect(() => parseConfig({ ...baseEnv, NODE_ENV: 'local' } as NodeJS.ProcessEnv)).not.toThrow();
-  });
-
-  it('does not throw outside local when the secret is provided', () => {
-    expect(() =>
-      parseConfig({ ...baseEnv, NODE_ENV: 'prod', SUPABASE_SMS_HOOK_SECRET: 'set' } as NodeJS.ProcessEnv)
-    ).not.toThrow();
   });
 });

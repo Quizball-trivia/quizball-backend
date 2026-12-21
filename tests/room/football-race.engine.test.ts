@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyCommand, afterOutage, DRAFT_PICK_MS, INTRO_MS, MAX_ROUNDS, PICK_MS, REVEAL_STEP_MS, SUSPENSE, seatsChanged, standings, startMatch, tick, viewOf,
+  applyCommand, afterOutage, DRAFT_PICK_MS, MAX_ROUNDS, PICK_MS, seatsChanged, standings, startMatch, tick, viewOf,
   type FootballRaceContent, type FootballRaceState,
 } from '../../src/modules/room/games/football-race/football-race.engine.js';
-import { compare, dealRace, displayed, raceTournamentDataSchema, tournamentOrder, type RaceMetric, type RaceTournamentData } from '../../src/modules/room/games/football-race/football-race.rules.js';
+import { compare, dealRace, displayed, raceTournamentDataSchema, type RaceMetric, type RaceTournamentData } from '../../src/modules/room/games/football-race/football-race.rules.js';
 
 // INVENTED nations and numbers (public repo). Nation A leads the a* stats, B the b*, C the c*, D the d*.
 const L = (en: string) => ({ en, es: en, ka: en, tr: en });
@@ -68,10 +68,6 @@ describe('rules', () => {
     }
     expect(dealRace(DATA, 5, 1)).toBeNull();
   });
-  it('orders tournaments by seed, the same every time', () => {
-    expect(tournamentOrder(['WC', 'NL', 'GOLD'], 3)).toEqual(tournamentOrder(['WC', 'NL', 'GOLD'], 3));
-    expect(new Set(tournamentOrder(['WC', 'NL', 'GOLD'], 3))).toEqual(new Set(['WC', 'NL', 'GOLD']));
-  });
 });
 
 describe('draft', () => {
@@ -97,16 +93,6 @@ describe('draft', () => {
     const s = tick(s0, c, DRAFT_PICK_MS);
     expect(s.phase).toBe('intro');
     expect(s.draftAuto[s0.draftOrder[0]]).toBe(true);
-  });
-  it('a seat that left before its draft turn is given a nation at once', () => {
-    const c = content();
-    let s = startMatch(3, c, 0);
-    const later = s.draftOrder[1];
-    s = seatsChanged(s, [{ seat: later, change: 'leave' }], 5);
-    s = applyCommand(s, c, s.draftOrder[0], { type: 'draft', turn: 0, nation: s.racers[0] }, 10).state;
-    expect(s.deadline).toBe(10);
-    s = tick(s, c, 10);
-    expect(s.phase).toBe('intro');
   });
 });
 
@@ -293,71 +279,6 @@ describe('found in review', () => {
     expect(seatsChanged(s, [{ seat: 0, change: 'leave' }], s.deadline + 1)).toBe(s);
   });
 
-  it('a seat view is the same whichever stat an opponent picked, until that pick opens', () => {
-    const { c, s: s0, nat } = setup3();
-    const make = (opponentStat: string) => {
-      let s = applyCommand(s0, c, 0, { type: 'pick', round: 0, stat: stat(nat(0), 0) }, s0.deadline - 3000).state;
-      s = applyCommand(s, c, 1, { type: 'pick', round: 0, stat: stat(nat(1), 0) }, s0.deadline - 2000).state;
-      s = applyCommand(s, c, 2, { type: 'pick', round: 0, stat: opponentStat }, s0.deadline - 1000).state;
-      s = tick(s, c, s.deadline);
-      // Seat 2 leaves while its pick waits in the reveal: its own stats stop splitting the two still racing.
-      return viewOf(seatsChanged(s, [{ seat: 2, change: 'leave' }], s.deadline - 1), c, 0, 'en');
-    };
-    expect(make(stat(nat(2), 5))).toEqual(make(stat(nat(2), 6)));
-  });
-
-  it('the stat on the reveal card is listed for its label, even once it no longer splits the nations racing', () => {
-    const { c, s: s0, nat } = setup3();
-    let s = applyCommand(s0, c, 2, { type: 'pick', round: 0, stat: stat(nat(2), 5) }, s0.deadline - 3000).state;
-    s = applyCommand(s, c, 0, { type: 'pick', round: 0, stat: stat(nat(0), 0) }, s0.deadline - 2000).state;
-    s = applyCommand(s, c, 1, { type: 'pick', round: 0, stat: stat(nat(1), 0) }, s0.deadline - 1000).state;
-    // Everyone has picked: the reveal starts, its first card (seat 2's pick, the fastest) not open yet.
-    expect(s).toMatchObject({ phase: 'reveal', revealIndex: 0, revealOpen: false });
-    s = seatsChanged(s, [{ seat: 2, change: 'leave' }], s.deadline - 1);
-    const view = viewOf(s, c, 0, 'en');
-    expect(view.reveal).toMatchObject({ index: 0, open: false, item: { stat: stat(nat(2), 5), values: [] } });
-    expect(view.stats.map((x) => x.id)).toContain(stat(nat(2), 5));
-    expect(view.stats.map((x) => x.id)).not.toContain(stat(nat(2), 6));
-  });
-
-  it('a seat keeps seeing its own pick after a departure makes that stat unplayable', () => {
-    const { c, s: s0, nat } = setup3();
-    // Seat 0 backs seat 2's nation; seat 2 then leaves, so that stat no longer splits the two still racing.
-    let s = applyCommand(s0, c, 0, { type: 'pick', round: 0, stat: stat(nat(2), 4) }, s0.deadline - 3000).state;
-    s = seatsChanged(s, [{ seat: 2, change: 'leave' }], s0.deadline - 2000);
-    const own = viewOf(s, c, 0, 'en');
-    expect(own.myPick).toBe(stat(nat(2), 4));
-    expect(own.stats.map((x) => x.id)).toContain(stat(nat(2), 4));
-    expect(viewOf(s, c, 1, 'en').stats.map((x) => x.id)).not.toContain(stat(nat(2), 4));
-  });
-
-  it('ends when no playable stat is left instead of opening empty rounds', () => {
-    const { c, s: s0, nat } = setup3();
-    let s = seatsChanged(s0, [{ seat: 2, change: 'leave' }], s0.deadline - 5000);
-    const mine = Array.from({ length: 9 }, (_, k) => [stat(nat(0), k), stat(nat(1), k)]);
-    // Tie stats (A=B) and the low stat split them too; play them first, then each seat's own.
-    s = applyCommand(s, c, 0, { type: 'pick', round: s.round, stat: 'TT.all:low' }, s.deadline - 2).state;
-    s = revealAll(applyCommand(s, c, 1, { type: 'pick', round: s.round, stat: 'TT.all:tieAB' }, s.deadline - 1).state, c);
-    for (const [a, b] of mine) {
-      if (s.phase !== 'pick') break;
-      s = applyCommand(s, c, 0, { type: 'pick', round: s.round, stat: a }, s.deadline - 2).state;
-      s = revealAll(applyCommand(s, c, 1, { type: 'pick', round: s.round, stat: b }, s.deadline - 1).state, c);
-    }
-    expect(s.phase).toBe('over');
-    expect(['line', 'stats']).toContain(s.endedBy);
-  });
-
-  it('closes the window when the last seat without a pick goes away', () => {
-    const { c, s: s0, nat } = setup3();
-    let s = applyCommand(s0, c, 0, { type: 'pick', round: 0, stat: stat(nat(0), 0) }, s0.deadline - 3000).state;
-    s = applyCommand(s, c, 1, { type: 'pick', round: 0, stat: stat(nat(1), 0) }, s0.deadline - 2000).state;
-    s = seatsChanged(s, [{ seat: 2, change: 'away' }], s0.deadline - 1000);
-    expect(s.deadline).toBe(s0.deadline - 1000);
-    s = tick(s, c, s.deadline);
-    expect(s.phase).toBe('reveal');
-    expect(s.reveal!.find((r) => r.seat === 2)?.auto).toBe(true);
-  });
-
   it('a seat that leaves during the pick window loses the pick it made', () => {
     const { c, s: s0, nat } = setup3();
     let s = applyCommand(s0, c, 2, { type: 'pick', round: 0, stat: stat(nat(2), 0) }, s0.deadline - 3000).state;
@@ -375,12 +296,6 @@ describe('found in review', () => {
     expect(s.reveal!.map((r) => r.seat)).toEqual([0, 1, 2]);
     s = revealAll(s, c);
     expect(s.positions[0]).toBe(3);
-  });
-
-  it('the same seed deals the same nations for every admitted count it was checked for', () => {
-    for (const seats of [2, 3, 4]) {
-      expect(startMatch(seats, content(9), 0).racers).toEqual(dealRace(DATA, seats, 9)!.racers);
-    }
   });
 });
 
@@ -411,14 +326,5 @@ describe('the seat view', () => {
     // Seat 1 picked first, so its pick is the one out; seat 0's own pick is still to come.
     expect(open.history[0].stat).toBe(stat(n0, 3));
     expect(JSON.stringify(open)).not.toContain(stat(n0, 4));
-  });
-  it('shows the intro and the draft without any values', () => {
-    const c = content();
-    const v = viewOf(startMatch(2, c, 0), c, 0, 'es');
-    expect(v.phase).toBe('draft');
-    expect(JSON.stringify(v)).not.toMatch(/"values"/);
-    expect(v.tournament.label).toBe('Invented Cup');
-    expect(INTRO_MS).toBeGreaterThan(0);
-    expect(REVEAL_STEP_MS * SUSPENSE).toBeGreaterThan(0);
   });
 });

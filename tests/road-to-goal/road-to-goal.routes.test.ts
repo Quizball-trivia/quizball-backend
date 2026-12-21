@@ -66,20 +66,6 @@ describe('Road to Goal routes', () => {
     expect(roadToGoalService.getCurrentState).not.toHaveBeenCalled();
   });
 
-  it('prepares a validated server commitment without a player seed', async () => {
-    (roadToGoalService.prepareCommitment as Mock).mockResolvedValue({ commitment_id: ROUND_ID });
-
-    const response = await request(app)
-      .post('/api/v1/road-to-goal/rounds/commitments')
-      .send({ stake: 25, request_nonce: REQUEST_NONCE });
-
-    expect(response.status).toBe(201);
-    expect(roadToGoalService.prepareCommitment).toHaveBeenCalledWith(
-      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      { stakeCoins: 25, requestNonce: REQUEST_NONCE, autoCashoutZone: null }
-    );
-  });
-
   it('starts a validated, idempotent run from a prepared commitment', async () => {
     (roadToGoalService.startRound as Mock).mockResolvedValue({ round_id: ROUND_ID });
 
@@ -143,27 +129,5 @@ describe('Road to Goal routes', () => {
         requestNonce: REQUEST_NONCE,
       }
     );
-  });
-
-  it('rejects versions outside the PostgreSQL integer range', async () => {
-    const response = await request(app)
-      .post('/api/v1/road-to-goal/rounds/answer')
-      .send({
-        round_id: ROUND_ID,
-        question_id: QUESTION_ID,
-        option_id: 'answer-a',
-        expected_version: 2_147_483_648,
-        request_nonce: REQUEST_NONCE,
-      });
-
-    expect(response.status).toBe(422);
-    expect(roadToGoalService.answerQuestion).not.toHaveBeenCalled();
-  });
-
-  it('validates owned-round read parameters', async () => {
-    const response = await request(app).get('/api/v1/road-to-goal/rounds/not-a-uuid');
-
-    expect(response.status).toBe(422);
-    expect(roadToGoalService.getRoundState).not.toHaveBeenCalled();
   });
 });

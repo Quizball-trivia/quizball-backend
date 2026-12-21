@@ -15,11 +15,6 @@ const code = (fn: () => unknown) => {
 };
 
 describe('buscaminas duel engine', () => {
-  it('starts on a random opener with a 60 s turn', () => {
-    expect(engine.start(content, ctx([0.2]))).toMatchObject({ state: { phase: 'turn', r: 0, turn: 0, first: 0 }, phase: { ms: BM_TURN_MS } });
-    expect(engine.start(content, ctx([0.7])).state).toMatchObject({ turn: 1, first: 1 });
-  });
-
   it('openers alternate and each seat opens 1 easy, 2 medium and 2 hard rounds', () => {
     for (const first of [0, 1] as Seat[]) {
       const opened: Record<Seat, string[]> = { 0: [], 1: [] };
@@ -99,4 +94,44 @@ describe('buscaminas duel engine', () => {
     stray.rounds[1].ok[0] = 'nope';
     expect(() => engine.parseContent(stray)).toThrow();
   });
+
+  it('lays the cards out once per match: the same for both seats and every view, another order in another match', () => {
+    const order = (st: BuscaminasDuelState, seat: Seat) => (engine.view(st, content, seat, 'en') as { cards: Array<{ id: string }> }).cards.map((c) => c.id);
+    const a = engine.start(content, ctx([0.1, 0.2])).state;
+    const b = engine.start(content, ctx([0.1, 0.7])).state;
+    expect(order(a, 0)).toEqual(order(a, 1));
+    expect(order(a, 0)).toEqual(order(JSON.parse(JSON.stringify(a)), 0));
+    expect(order(a, 0)).not.toEqual(order(b, 0));
+    expect([...order(a, 0)].sort()).toEqual(content.rounds[0].cards.map((c) => c.id).sort());
+    // A match that began before the shuffle keeps the pack's order.
+    const { mix: _mix, ...old } = a;
+    expect(order(old as BuscaminasDuelState, 0)).toEqual(content.rounds[0].cards.map((c) => c.id));
+  });
+
+  it('ends once one seat leads by more than the rounds left are worth, never on a lead that can still be caught', () => {
+    let s = start();
+    while (s.phase !== 'over') {
+      // Seat 1 always picks an impostor: every round's points go to seat 0.
+      if (s.turn === 0) s = pick(s, 0, 'c0').state;
+      s = pick(s, 1, 'c12').state;
+      s = engine.expire(s, content, ctx()).state;
+    }
+    const left = BM_TIERS.slice(s.results.length).reduce((n, t) => n + ({ easy: 1, medium: 2, hard: 3 } as const)[t], 0);
+    expect(Math.abs(s.scores[0] - s.scores[1])).toBeGreaterThan(left);
+    // It stopped early, and only then: one round earlier the lead could still be caught (or tied).
+    const worth = (tiers: typeof BM_TIERS) => tiers.reduce((n, t) => n + ({ easy: 1, medium: 2, hard: 3 } as const)[t], 0);
+    const n = s.results.length;
+    expect(n).toBeLessThan(10);
+    expect(worth(BM_TIERS.slice(0, n - 1))).toBeLessThanOrEqual(worth(BM_TIERS.slice(n - 1)));
+  });
+
+  it('the review names the impostors of each round and every pick, once the round is over', () => {
+    let s = pick(start(), 0, 'c0').state;
+    s = pick(s, 1, 'c13').state;
+    const [round] = engine.review!(s, content, 'en') as Array<{ prompt: string; impostors: string[]; picks: unknown[]; by: number }>;
+    expect(round).toMatchObject({ prompt: 'Categoría 0 en', by: 1, impostors: ['Jugador 0.12', 'Jugador 0.13', 'Jugador 0.14', 'Jugador 0.15'] });
+    expect(round.picks).toEqual([{ name: 'Jugador 0.0', seat: 0, auto: false, fits: true }, { name: 'Jugador 0.13', seat: 1, auto: false, fits: false }]);
+    expect((engine.view(s, content, 0, 'en') as { results: unknown[] }).results).toEqual([{ outcome: 'mine', by: 1, points: [1, 0] }]);
+  });
 });
+

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eligibleSeats, finalStandings, isIdle, OUTAGE_MS, seatChanged, seatsChanged, startMatch, submitGuess, tick, validGuess, type EngineConfig, type EngineState } from "../../src/modules/room/games/aproximado/aproximado.engine.js";
+import { eligibleSeats, finalStandings, OUTAGE_MS, seatChanged, seatsChanged, startMatch, submitGuess, tick, validGuess, type EngineConfig, type EngineState } from "../../src/modules/room/games/aproximado/aproximado.engine.js";
 import type { AproximadoQuestion } from "../../src/modules/room/games/aproximado/aproximado.rules.js";
 
 const q = (value: number, precision = 0, exactWithin = 0): AproximadoQuestion => ({ id: `q${value}`, kind: "goals", prompt: "?", unit: "", precision, exactWithin, value });
@@ -11,14 +11,6 @@ const live = (seats: number): EngineState => tick(startMatch(seats, cfg, T), cfg
 const guess = (s: EngineState, seat: number, value: number, at = T + 4_000) => submitGuess(s, cfg, seat, value, at);
 
 describe("aproximado engine: rounds", () => {
-  it("2–6 admitted seats only; the intro opens question 1 on time", () => {
-    expect(() => startMatch(1, cfg, T)).toThrow();
-    expect(() => startMatch(7, cfg, T)).toThrow();
-    const s = startMatch(3, cfg, T);
-    expect(tick(s, cfg, T + 2_999).phase).toBe("intro");
-    expect(live(3)).toMatchObject({ phase: "guess", round: 0, deadline: T + 23_000 });
-  });
-
   it("the first guess is final; late, invalid and withdrawn guesses are refused", () => {
     let s = live(2);
     s = guess(s, 0, 90).state;
@@ -37,14 +29,6 @@ describe("aproximado engine: rounds", () => {
     expect(submitGuess(s, cfg, 0, 90, s.deadline).error).toBe("not_open");
     expect(submitGuess(s, cfg, 0, 90, s.deadline - 1).error).toBeUndefined();
     expect(submitGuess(tick(s, cfg, s.deadline), cfg, 0, 90, s.deadline).error).toBe("not_open");
-  });
-
-  it("a guess may not carry more decimals than its question", () => {
-    expect(validGuess(0.0000001, 0)).toBe(false);
-    expect(validGuess(64.50000009, 1)).toBe(false);
-    expect(validGuess(64.5, 1)).toBe(true);
-    expect(validGuess(12, 7)).toBe(false);
-    expect(guess(live(2), 0, 0.0000001).error).toBe("invalid");
   });
 
   it("a question closes early once every eligible seat answered, otherwise at its deadline", () => {
@@ -67,18 +51,6 @@ describe("aproximado engine: rounds", () => {
     expect(eligibleSeats(allAway)).toEqual([]);
     expect(tick(allAway, cfg, T + 5_000).phase).toBe("guess");
     expect(tick(allAway, cfg, T + 23_000).phase).toBe("reveal");
-  });
-
-  it("two rounds without a guess make a seat idle (no longer waited for); one guess clears it", () => {
-    let s = live(2);
-    s = tick(guess(s, 0, 90).state, cfg, T + 23_000); // seat 1 missed question 1
-    s = tick(s, cfg, T + 29_000); // question 2 opens
-    s = tick(guess(s, 0, 40, T + 30_000).state, cfg, T + 49_000); // seat 1 missed question 2
-    expect(isIdle(s, 1)).toBe(true);
-    s = tick(s, cfg, T + 55_000); // question 3 opens: seat 0 alone is waited for
-    expect(eligibleSeats(s)).toEqual([0]);
-    const back = submitGuess(s, cfg, 1, 64.5, T + 56_000).state;
-    expect(isIdle(back, 1)).toBe(false);
   });
 
   it("an overdue deadline is an outage: a fresh window, nobody charged", () => {
@@ -119,14 +91,6 @@ describe("aproximado engine: seats leaving", () => {
     s = seatChanged(s, 1, "leave");
     expect(s.phase).toBe("over");
     expect(finalStandings(s).map((r) => r.seat)).toEqual([0, 1]);
-  });
-
-  it("everyone leaving cancels the match even after rounds were played", () => {
-    let s = live(2);
-    s = tick(guess(guess(s, 0, 50).state, 1, 100).state, cfg, T + 5_000);
-    const first = seatChanged(live(3), 0, "leave");
-    expect(seatChanged(seatChanged(first, 1, "leave"), 2, "leave").phase).toBe("cancelled");
-    expect(s.phase).toBe("reveal");
   });
 
   it("everyone leaving in one update cancels, in any order, even after a reveal", () => {

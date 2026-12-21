@@ -15,9 +15,6 @@
  *   npm run bot:burnin -- --params /abs/params.json --limit 20
  *   npm run bot:burnin -- --params <p> --execute --season-end 2026-07-28
  */
-import { config as loadEnv } from 'dotenv';
-loadEnv({ path: '.env.local' });
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sql } from '../../src/db/index.js';
@@ -38,7 +35,7 @@ import { buildManifest, manifestHash as computeManifestHash } from './manifest.j
 import { buildSchedule } from './scheduler.js';
 import { buildReport, formatReport } from './report.js';
 import { writeFixtureChunkInTx, writeSeededProfilesInTx } from './writer.js';
-import { assertDbTarget } from './target-guard.js';
+import { assertDbTarget, poolDsn } from './target-guard.js';
 import { solveSeeds } from './seed-solver.js';
 
 const DEFAULT_SEASON_START = new Date('2026-07-21T00:00:00Z');
@@ -219,7 +216,7 @@ async function main(): Promise<void> {
   // malformed number/date, --execute --limit) surfaces before the tool looks at
   // a database at all.
   const args = parseArgs(argv);
-  assertDbTarget(process.env.DATABASE_URL ?? '', { allowRemote: argv.includes('--allow-remote') });
+  assertDbTarget(poolDsn(), { allowRemote: argv.includes('--allow-remote') });
 
   const params = parseBotModelParams(JSON.parse(readFileSync(resolve(args.paramsPath), 'utf8')));
 

@@ -93,7 +93,7 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
       completion: rules.completion,
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day ? { list: day.list, directory: day.directory } : null, now, extra),
     },
-    { calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'tenable_daily', good: (s) => s.f.length >= 10, played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   return {

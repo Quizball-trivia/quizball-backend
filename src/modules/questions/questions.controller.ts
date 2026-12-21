@@ -23,12 +23,23 @@ import type {
 } from './image-mcq.schemas.js';
 import type { Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
+import { PLAYER_READABLE_QUESTION_TYPES, verifiedDailies } from '../daily-challenges/verified/flag.js';
 
 /**
  * Questions controller.
  * Translates HTTP <-> Service calls. NO business logic.
  * Controllers read ONLY req.validated.* (never req.body directly).
  */
+/**
+ * Season 3 (verified dailies): players read only the types their solo flows play; daily-challenge content (its answers
+ * judged on the server) is not enumerable through this route.
+ */
+function playerType<T extends string | undefined>(isAdmin: boolean, requested: T): T {
+  if (isAdmin || !verifiedDailies()) return requested;
+  if (requested && (PLAYER_READABLE_QUESTION_TYPES as readonly string[]).includes(requested)) return requested;
+  return PLAYER_READABLE_QUESTION_TYPES[0] as T;
+}
+
 export const questionsController = {
   /**
    * GET /api/v1/questions
@@ -50,7 +61,7 @@ export const questionsController = {
         // be able to enumerate it (payloads carry answers for the solo flow).
         visibility: isAdmin ? query.visibility : 'public',
         difficulty: query.difficulty,
-        type: query.type,
+        type: playerType(isAdmin, query.type),
         mcqImage: isAdmin ? query.mcq_image : undefined,
         search: isAdmin ? query.search : undefined,
       },
@@ -85,6 +96,7 @@ export const questionsController = {
         question.status !== 'published'
         || question.ranked_eligible === false
         || question.visibility !== 'public'
+        || (verifiedDailies() && !(PLAYER_READABLE_QUESTION_TYPES as readonly string[]).includes(question.type))
       )
     ) {
       throw new NotFoundError('Question not found');

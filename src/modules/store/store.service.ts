@@ -1,4 +1,6 @@
+import { checkoutConfigured, verifyStripeAccount } from './stripe-mode.js';
 import { z } from 'zod';
+import type Stripe from 'stripe';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { config } from '../../core/config.js';
@@ -9,7 +11,27 @@ import { getRequestId } from '../../core/request-context.js';
 import { storeRepo } from './store.repo.js';
 import { notificationsService } from '../notifications/notifications.service.js';
 import { stripe } from './stripe.js';
-import { coinPartsToDisplay } from './coin-amount.js';
+import { COIN_MINOR_SCALE, coinPartsToDisplay } from './coin-amount.js';
+import {
+  isGameItemProductType,
+  isLegacyProductType,
+  isSeason3ItemsEnabled,
+  parseGameItemMetadata,
+  planGameItemPurchaseInTx,
+} from './game-items.js';
+import type { PurchaseReceiptRow } from './store.repo.js';
+import { roadForSeason } from '../season-road/road.definitions.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
+import {
+  buildSeasonPassQuoteInTx, claimKeyOf, parseChest, type RealMoneyGrantResult, chestMetadataSchema,
+  isAuctionPackRow, isQuotedRealMoneyRow, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow,
+  season3CoinPackMetadataSchema,
+} from './real-money.js';
+import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
+import { realMoneyRepo, type RealMoneyPurchaseRow } from './real-money.repo.js';
+import { itemMetaOf } from '../items/items.meta.js';
+import type { CheckoutLocale } from './checkout-locales.js';
+import { assertRealMoneyEnabled, isRealMoneyEnabled, realMoneyService, type CapturedPayment, type PaymentReceived, type PricingInput } from './real-money.service.js';
 import {
   avatarMetadataSchema,
   chanceCardMetadataSchema,
@@ -20,22 +42,38 @@ import {
   type ListStoreTransactionsQuery,
 } from './store.schemas.js';
 import type {
+  GameItemProductType,
   ManualAdjustmentInput,
   ManualAdjustmentResult,
   ProductMetadata,
   StoreInventoryItemResponse,
   StoreProductResponse,
+  StorePurchaseReceipt,
   StorePurchaseRow,
   StoreProductRow,
   StoreTransactionLogRow,
   StoreWalletResponse,
   WalletRow,
 } from './store.types.js';
+import { RETIRED_PRODUCT_TYPES } from './store.types.js';
 
 const manualAdjustmentLogMetadataSchema = z.object({
-  walletAfter: z.object({ coins: z.number().finite().nonnegative() }),
+  walletAfter: z.object({
+    coins: z.number().finite().nonnegative(),
+    coinDebt: z.number().finite().nonnegative().optional(),
+  }),
   inventoryApplied: z.array(manualInventoryGrantSchema),
 });
+
+function walletFromAdjustmentSnapshot(snapshot: { coins: number; coinDebt?: number }): StoreWalletResponse {
+  const wallet = buildWalletResponse({
+    coins: snapshot.coins,
+    coin_debt_minor: Math.round((snapshot.coinDebt ?? 0) * COIN_MINOR_SCALE),
+  });
+  // A receipt written with Season 3 items off never saw the debt; report it as unknown, not zero.
+  if (snapshot.coinDebt === undefined) delete wallet.coinDebt;
+  return wallet;
+}
 
 // Web bundles and phone tabs cached before tickets were removed still read these
 // fields and block ranked below 1 ticket, so every wallet reports a full,
@@ -43,14 +81,24 @@ const manualAdjustmentLogMetadataSchema = z.object({
 const LEGACY_CLIENT_TICKET_FIELDS = {
   tickets: 5,
   ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 },
+  ticketsEnabled: false,
 } as const;
 
-export function buildWalletResponse(wallet: Pick<WalletRow, 'coins' | 'coin_fraction_minor'>): StoreWalletResponse {
-  return {
+export function buildWalletResponse(
+  wallet: Pick<WalletRow, 'coins' | 'coin_fraction_minor' | 'coin_debt_minor'>
+): StoreWalletResponse {
+  const response: StoreWalletResponse = {
     coins: wallet.coin_fraction_minor == null ? wallet.coins : coinPartsToDisplay(wallet.coins, wallet.coin_fraction_minor),
     ...LEGACY_CLIENT_TICKET_FIELDS,
     ticketPurchaseCooldown: { ...LEGACY_CLIENT_TICKET_FIELDS.ticketPurchaseCooldown },
   };
+  // Season 3 only: with Items off the legacy wallet shape stays exactly as it was.
+  if (isSeason3ItemsEnabled()) response.coinDebt = Number(wallet.coin_debt_minor ?? 0) / COIN_MINOR_SCALE;
+  return response;
+}
+
+function ticketPackUnavailable(product: Pick<StoreProductRow, 'slug'>): AppError {
+  return new AppError('This item is not available right now', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
 }
 
 function getErrorMessage(error: unknown): string {
@@ -133,7 +181,7 @@ function parseProductMetadata(product: StoreProductRow): ProductMetadata {
   );
 }
 
-function toStoreProductResponse(row: StoreProductRow): StoreProductResponse {
+function toStoreProductResponse(row: StoreProductRow, metadata: ProductMetadata = parseProductMetadata(row)): StoreProductResponse {
   return {
     id: row.id,
     slug: row.slug,
@@ -142,7 +190,67 @@ function toStoreProductResponse(row: StoreProductRow): StoreProductResponse {
     description: parseI18nField(row.description),
     priceCents: row.price_cents,
     currency: row.currency,
-    metadata: parseProductMetadata(row),
+    metadata,
+  };
+}
+
+/**
+ * The metadata a reader may show for this product, or null to skip the row. The legacy types stay strict (a
+ * malformed row still fails loudly); game items are shown only under SEASON3_ITEMS_ENABLED and skipped when malformed;
+ * an unknown type (a newer backend's row) is skipped — one row must never take the whole listing down.
+ */
+function visibleProductMetadata(
+  type: string,
+  rawMetadata: unknown,
+  context: { productId: string; slug: string }
+): ProductMetadata | null {
+  // Season 3 replaces the legacy coin packs with its own (metadata.season 3) and adds chests; one set at a time.
+  if (type === 'coin_pack' && isSeason3CoinPackRow({ type, metadata: rawMetadata as Json })) {
+    if (!isSeason3ItemsEnabled()) return null;
+    const parsed = season3CoinPackMetadataSchema.safeParse(rawMetadata);
+    if (!parsed.success) logger.warn({ ...context, productType: type }, 'Skipping Season 3 coin pack with invalid metadata');
+    return parsed.success ? parsed.data : null;
+  }
+  if (type === 'chest') {
+    if (!isSeason3ItemsEnabled()) return null;
+    const parsed = chestMetadataSchema.safeParse(rawMetadata);
+    if (!parsed.success) logger.warn({ ...context, productType: type }, 'Skipping chest with invalid metadata');
+    return parsed.success ? (parsed.data as unknown as ProductMetadata) : null;
+  }
+  if ((RETIRED_PRODUCT_TYPES as readonly string[]).includes(type)) return null;
+  if (isLegacyProductType(type)) return parseProductMetadataByType(type, rawMetadata, context);
+  if (isGameItemProductType(type)) {
+    if (!isSeason3ItemsEnabled()) return null;
+    const metadata = parseGameItemMetadata(type, rawMetadata);
+    if (!metadata) logger.warn({ ...context, productType: type }, 'Skipping game item with invalid metadata');
+    return metadata;
+  }
+  logger.warn({ ...context, productType: type }, 'Skipping store product of an unknown type');
+  return null;
+}
+
+function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | null {
+  const metadata = visibleProductMetadata(row.type, row.metadata, { productId: row.id, slug: row.slug });
+  if (!metadata) return null;
+  return toStoreProductResponse(row, metadata);
+}
+
+function toReceipt(row: PurchaseReceiptRow, replayed: boolean): StorePurchaseReceipt {
+  const delta = row.inventory_delta;
+  const granted: Record<string, number> = {};
+  if (delta && typeof delta === 'object' && !Array.isArray(delta)) {
+    for (const [slug, quantity] of Object.entries(delta)) {
+      if (typeof quantity === 'number') granted[slug] = quantity;
+    }
+  }
+  return {
+    purchaseId: row.purchase_id,
+    requestId: row.request_id,
+    productSlug: row.request_slug ?? row.product_slug,
+    productType: row.product_type,
+    coinsSpent: row.amount_cents,
+    granted,
+    replayed,
   };
 }
 
@@ -205,13 +313,13 @@ function buildCoinPurchaseFailureContext(
 
   return {
     productId: product.id,
-    coinsDelta: product.type === 'coin_pack' ? 0 : -product.price_cents,
+    coinsDelta: product.type === 'coin_pack' ? 0 : isSeasonPassRow(product) ? -config.SEASON_PASS_PRICE_COINS : -product.price_cents,
     productSlug: product.slug,
     productType: product.type,
   };
 }
 
-async function applyWalletAdjustmentInTx(
+export async function applyWalletAdjustmentInTx(
   tx: TransactionSql,
   userId: string,
   adjustments: {
@@ -236,6 +344,80 @@ async function applyWalletAdjustmentInTx(
     throw new NotFoundError('User not found');
   }
   return buildWalletResponse(updated);
+}
+
+export interface GameItemQuote {
+  slug: string;
+  type: GameItemProductType;
+  listPrice: number;
+  price: number;
+  worth: number;
+  owned: boolean;
+  grants: Array<{ slug: string; quantity: number }>;
+}
+
+/**
+ * Buys a game item in the purchase transaction (wallet row already locked by the intent check): price and grants come
+ * from planGameItemPurchaseInTx, so a bundle charges only the children not owned yet. The intent id and slug are stored on the purchase row for replays.
+ */
+async function purchaseGameItemInTx(
+  tx: TransactionSql,
+  userId: string,
+  product: StoreProductRow & { type: GameItemProductType },
+  requestId: string,
+  maxPrice?: number
+): Promise<{ wallet: StoreWalletResponse; receipt: StorePurchaseReceipt }> {
+  const plan = await planGameItemPurchaseInTx(tx, userId, product, { lock: true });
+  if (maxPrice !== undefined && plan.price > maxPrice) {
+    throw new AppError('The price changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, price: plan.price, maxPrice });
+  }
+  const wallet = await applyWalletAdjustmentInTx(tx, userId, {
+    coinsDelta: -plan.price,
+    insufficientCoinsMessage: 'Not enough coins for this purchase',
+  });
+  const granted: Record<string, number> = {};
+  for (const grant of plan.grants) {
+    await storeRepo.upsertInventoryInTx(tx, userId, grant.product.id, grant.quantity);
+    granted[grant.product.slug] = (granted[grant.product.slug] ?? 0) + grant.quantity;
+  }
+  const purchase = await storeRepo.createCompletedPurchaseInTx(tx, {
+    userId,
+    productId: product.id,
+    amountCents: plan.price,
+    currency: 'coins',
+    requestId,
+    requestSlug: product.slug,
+  });
+  await storeRepo.insertTransactionLogInTx(tx, {
+    eventType: 'fulfillment_succeeded',
+    outcome: 'success',
+    purchaseId: purchase.id,
+    userId,
+    productId: product.id,
+    coinsDelta: -plan.price,
+    inventoryDelta: granted,
+    reason: 'coin_purchase',
+    requestId: getRequestId(),
+    metadata: {
+      productSlug: product.slug,
+      productType: product.type,
+      currency: 'coins',
+      purchaseRequestId: requestId,
+      worth: plan.worth,
+    } as unknown as Json,
+  });
+  return {
+    wallet,
+    receipt: {
+      purchaseId: purchase.id,
+      requestId,
+      productSlug: product.slug,
+      productType: product.type,
+      coinsSpent: plan.price,
+      granted,
+      replayed: false,
+    },
+  };
 }
 
 /**
@@ -287,14 +469,91 @@ async function notifyWalletChange(
   }
 }
 
+// Use the same per-season claim and grant history as old Stripe passes. The wallet lock serializes
+// retries with level rewards. Any failed grant rolls back the debit, receipt and claim together.
+async function buySeasonPassInTx(tx: TransactionSql, userId: string, product: StoreProductRow, maxPrice?: number) {
+  const price = config.SEASON_PASS_PRICE_COINS;
+  const key = claimKeyOf(product);
+  if (!roadItemsLive() || !key || !price) throw new NotFoundError('Season Pass unavailable');
+  if (!maxPrice || price > maxPrice) throw new AppError('The price changed', 409, ErrorCode.PRICE_CHANGED);
+  const wallet = await storeRepo.getWalletForUpdateInTx(tx, userId);
+  if (!wallet) throw new NotFoundError('User not found');
+  const [current] = await tx.unsafe<{ number: number }[]>(
+    'SELECT number FROM seasons WHERE starts_at <= now() AND (ends_at IS NULL OR ends_at > now()) ORDER BY starts_at DESC LIMIT 1'
+  );
+  if (!current || roadForSeason(current.number)?.season !== parseChest(product).season) {
+    throw new NotFoundError('Season Pass unavailable');
+  }
+  if (await realMoneyRepo.getChestClaimInTx(tx, userId, key, true)) {
+    throw new AppError('Season Pass already claimed or reserved', 409, ErrorCode.ALREADY_CLAIMED);
+  }
+  const quote = await buildSeasonPassQuoteInTx(tx, userId, product, { coins: price });
+  if (!quote.items.length) throw new AppError('All items already owned', 409, ErrorCode.ALREADY_OWNED);
+  if (wallet.coins < price) throw new AppError('Not enough coins', 400, ErrorCode.NOT_ENOUGH_COINS);
+  const walletAfter = await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -price });
+  const purchase = await storeRepo.createCompletedPurchaseInTx(tx, {
+    userId, productId: product.id, amountCents: price, currency: 'coins',
+  });
+  if (!await realMoneyRepo.reserveChestClaimInTx(tx, userId, key, purchase.id, null)
+    || !await realMoneyRepo.grantChestClaimInTx(tx, purchase.id)) {
+    throw new AppError('Season Pass already claimed', 409, ErrorCode.ALREADY_CLAIMED);
+  }
+  const items: RealMoneyGrantResult['items'] = [];
+  for (const { slug, productId, type, quantity } of quote.items) {
+    await storeRepo.upsertInventoryInTx(tx, userId, productId, quantity);
+    items.push({ slug, productId, type, quantity });
+  }
+  const grant: RealMoneyGrantResult = { items, coins: 0, totalCoins: 0, converted: [] };
+  await tx.unsafe('UPDATE store_purchases SET grant_quote = $2, grant_result = $3 WHERE id = $1', [
+    purchase.id, tx.json(quote as unknown as Json), tx.json(grant as unknown as Json),
+  ]);
+  await storeRepo.insertTransactionLogInTx(tx, {
+    eventType: 'fulfillment_succeeded', outcome: 'success', purchaseId: purchase.id, userId, productId: product.id,
+    coinsDelta: -price, inventoryDelta: Object.fromEntries(items.map(item => [item.slug, item.quantity])),
+    reason: 'season_pass_coins', requestId: getRequestId(), metadata: { productSlug: product.slug, currency: 'coins' },
+  });
+  return { wallet: walletAfter };
+}
+
 export const storeService = {
-  async listProducts(): Promise<{ items: StoreProductResponse[] }> {
+  async listProducts(nativeCatalogue?: ReadonlySet<string>): Promise<{ items: StoreProductResponse[] }> {
     const rows = await storeRepo.listActiveProducts();
-    return { items: rows.map(toStoreProductResponse) };
+    return {
+      items: rows.flatMap((row) => {
+        // Season 3 cash products (its coin packs and chests) are listed only while the cash switch is on. Nothing else
+        // is touched by the cash switch. Ticket packs were removed; old rows stay only for purchase history.
+        if (isSeasonPassRow(row) || (isSeason3RealMoneyRow(row) && (nativeCatalogue ? !nativeCatalogue.has(row.slug) : !isRealMoneyEnabled()))) return [];
+        if (row.type === 'ticket_pack') return [];
+        // Auction packs are sold from the Auction room and the Auction packs endpoints, never from this list.
+        if (isAuctionPackRow(row)) return [];
+        if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
+        if (isSeason3ItemsEnabled() && (row.type === 'cosmetic' || row.type === 'avatar')) {
+          // Not for coins (earned, or inside a cash product): never listed with a price. The Earn row lists them.
+          const meta = itemMetaOf(row.metadata);
+          if (meta.acquire === 'earn' || meta.buyVia !== null) return [];
+          const item = toVisibleProductResponse(row);
+          if (item && row.type === 'avatar' && meta.rarity) item.metadata = { ...item.metadata, rarity: meta.rarity } as ProductMetadata;
+          return item ? [item] : [];
+        }
+        const item = toVisibleProductResponse(row);
+        return item ? [item] : [];
+      }),
+    };
   },
 
-  async createCheckoutSession(userId: string, productSlug: string): Promise<{ url: string }> {
-    if (!stripe || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
+  async createCheckoutSession(
+    userId: string,
+    productSlug: string,
+    options: {
+      user?: { id: string; email?: string | null; is_guest?: boolean | null };
+      quoteHash?: string;
+      pricing?: PricingInput;
+      choice?: string | null;
+      locale?: CheckoutLocale;
+      replaces?: readonly string[];
+    } = {}
+  ): Promise<{ url: string; quote?: unknown; quoteHash?: string; sessionId?: string }> {
+    if (!stripe || !checkoutConfigured() || !config.STRIPE_SUCCESS_URL || !config.STRIPE_CANCEL_URL) {
       throw new ExternalServiceError('Stripe is not configured');
     }
 
@@ -302,12 +561,27 @@ export const storeService = {
     if (!product || !product.is_active) {
       throw new NotFoundError('Store product not found');
     }
+    if (product.type === 'ticket_pack') throw ticketPackUnavailable(product);
+    if (isQuotedRealMoneyRow(product)) {
+      return realMoneyService.createCheckout(options.user ?? { id: userId }, productSlug, options.quoteHash, {
+        ...(options.pricing ?? { country: null }),
+        choice: options.choice ?? null,
+        locale: options.locale,
+        replaces: options.replaces,
+      });
+    }
+    if (product.type === 'coin_pack' && isSeason3ItemsEnabled()) {
+      throw new NotFoundError('Store product not found');
+    }
+    // The cash switch covers the legacy Stripe path too, with Season 3 items on or off.
+    assertRealMoneyEnabled();
     if (product.type !== 'coin_pack') {
       throw new BadRequestError('Only coin packs are purchasable via Stripe checkout');
     }
     let purchase: StorePurchaseRow | null = null;
 
     try {
+      await verifyStripeAccount(stripe);
       purchase = await storeRepo.createPurchase({
         userId,
         productId: product.id,
@@ -398,21 +672,60 @@ export const storeService = {
 
   async purchaseWithCoins(
     userId: string,
-    productSlug: string
-  ): Promise<{ wallet: StoreWalletResponse }> {
+    productSlug: string,
+    options: { requestId?: string; maxPrice?: number } = {}
+  ): Promise<{ wallet: StoreWalletResponse; receipt?: StorePurchaseReceipt }> {
     let productForError: StoreProductRow | null = null;
+    const requestId = options.requestId?.toLowerCase() ?? null;
 
     try {
-      const wallet = await sql.begin(async (tx) => {
-        const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
+      return await sql.begin(async (tx): Promise<{ wallet: StoreWalletResponse; receipt?: StorePurchaseReceipt }> => {
+        const product = await storeRepo.getProductBySlugInTx(tx, productSlug, true);
+        // Purchase intents are a game-item contract only: an older replica ignores requestId, so honouring it for the
+        // legacy types would promise a no-double-charge that a mixed deploy can't keep. Legacy purchases ignore it.
+        if (requestId && (!product || isGameItemProductType(product.type))) {
+          // Wallet row first: a concurrent retry of this intent (or any purchase by this user) waits here, then sees
+          // the committed receipt. The receipt is replayed before any availability/price/ownership check.
+          const locked = await storeRepo.getWalletForUpdateInTx(tx, userId);
+          if (!locked) {
+            throw new NotFoundError('User not found');
+          }
+          const prior = await storeRepo.findPurchaseReceiptInTx(tx, userId, requestId);
+          if (prior) {
+            if (prior.request_slug !== productSlug) {
+              throw new AppError(
+                'This purchase request id was already used for another item',
+                409,
+                ErrorCode.REQUEST_ID_REUSED,
+                { requestId, productSlug }
+              );
+            }
+            return { wallet: buildWalletResponse(locked), receipt: toReceipt(prior, true) };
+          }
+        }
+
         productForError = product;
 
-        if (!product || !product.is_active) {
+        if (!product || !product.is_active || (RETIRED_PRODUCT_TYPES as readonly string[]).includes(product.type)) {
           throw new NotFoundError('Store product not found');
         }
 
-        if (product.type === 'coin_pack') {
-          throw new BadRequestError('Coin packs must be purchased via Stripe checkout');
+        if (isGameItemProductType(product.type)) {
+          if (!isSeason3ItemsEnabled()) {
+            throw new NotFoundError('Store product not found');
+          }
+          if (!requestId) {
+            throw new BadRequestError('requestId is required for this item');
+          }
+          return purchaseGameItemInTx(tx, userId, product as StoreProductRow & { type: GameItemProductType }, requestId, options.maxPrice);
+        }
+
+        if (isSeasonPassRow(product)) {
+          return buySeasonPassInTx(tx, userId, product, options.maxPrice);
+        }
+
+        if (product.type === 'coin_pack' || product.type === 'chest') {
+          throw new BadRequestError('Coin packs and chests must be purchased via Stripe checkout');
         }
 
         const coinsCost = product.price_cents;
@@ -428,8 +741,26 @@ export const storeService = {
         let inventoryDelta: Record<string, number> = {};
 
         switch (product.type) {
+          case 'ticket_pack':
+            throw ticketPackUnavailable(product);
           case 'avatar':
           case 'chance_card': {
+            if (product.type === 'avatar' && isSeason3ItemsEnabled()) {
+              // Earned frames and jerseys are never sold, even if one is switched on by mistake. (Season 3 only: with it
+              // off, the legacy avatar purchase is exactly as before.)
+              const item = itemMetaOf(product.metadata);
+              if (item.acquire === 'earn' || item.buyVia !== null) {
+                throw new NotFoundError('Store product not found');
+              }
+              // The wallet row first: a retried or doubled request waits here, then finds the item owned (one charge).
+              if (!(await storeRepo.getWalletForUpdateInTx(tx, userId))) throw new NotFoundError('User not found');
+              if ((await storeRepo.getInventoryQuantitiesInTx(tx, userId, [product.id])).has(product.id)) {
+                throw new AppError('You already own this', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+              }
+              if (options.maxPrice !== undefined && coinsCost > options.maxPrice) {
+                throw new AppError('The price changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, price: coinsCost, maxPrice: options.maxPrice });
+              }
+            }
             walletAfter = await applyWalletAdjustmentInTx(tx, userId, {
               coinsDelta: -coinsCost,
               insufficientCoinsMessage: 'Not enough coins for this purchase',
@@ -469,10 +800,8 @@ export const storeService = {
           } as unknown as Json,
         });
 
-        return walletAfter;
+        return { wallet: walletAfter };
       });
-
-      return { wallet };
     } catch (error) {
       const failureContext = buildCoinPurchaseFailureContext(productForError, productSlug);
 
@@ -497,16 +826,29 @@ export const storeService = {
     }
   },
 
-  async fulfillCheckout(stripeCheckoutId: string, paymentIntentId: string | null): Promise<void> {
+  async fulfillCheckout(
+    stripeCheckoutId: string,
+    paymentIntentId: string | null,
+    stripeEvent?: { id: string; type: string; session: Stripe.Checkout.Session; captured?: CapturedPayment; received?: PaymentReceived | null }
+  ): Promise<void> {
     let purchaseForFailure: StorePurchaseRow | null = null;
+    let duplicatePurchaseId: string | null = null;
+    let packsGrantedTo = null as string | null;
 
     try {
       await sql.begin(async (tx) => {
-        const completedPurchase = await storeRepo.markPurchaseCompletedInTx(
+        if (stripeEvent && !(await realMoneyRepo.recordWebhookEventInTx(tx, stripeEvent.id, stripeEvent.type, stripeCheckoutId))) {
+          return;
+        }
+        if (stripeEvent) await realMoneyService.attachSessionInTx(tx, stripeEvent.session);
+        let completedPurchase = await storeRepo.markPurchaseCompletedInTx(
           tx,
           stripeCheckoutId,
           paymentIntentId
         );
+        if (!completedPurchase && (stripeEvent?.session.payment_status === 'paid' || stripeEvent?.captured)) {
+          completedPurchase = await realMoneyService.completeFailedPaidInTx(tx, stripeCheckoutId, paymentIntentId);
+        }
 
         if (!completedPurchase) {
           const existingPurchase = await storeRepo.getPurchaseByStripeCheckoutIdInTx(
@@ -523,7 +865,7 @@ export const storeService = {
             );
           }
 
-          if (existingPurchase.status === 'completed') {
+          if (existingPurchase.status === 'completed' || existingPurchase.status === 'refunded') {
             return;
           }
 
@@ -547,8 +889,30 @@ export const storeService = {
           );
         }
 
+        const realMoneyPurchase = completedPurchase as RealMoneyPurchaseRow;
+        if (realMoneyPurchase.grant_quote != null) {
+          const result = await realMoneyService.grantInTx(tx, realMoneyPurchase, stripeEvent?.session ?? null, stripeEvent?.captured ?? stripeEvent?.received ?? null);
+          if (result.duplicateOf || result.nothingLeft) duplicatePurchaseId = completedPurchase.id;
+          if ((result.packs?.length ?? 0) > 0) packsGrantedTo = completedPurchase.user_id;
+          await storeRepo.insertTransactionLogInTx(tx, {
+            eventType: 'fulfillment_succeeded',
+            outcome: 'success',
+            purchaseId: completedPurchase.id,
+            userId: completedPurchase.user_id,
+            productId: completedPurchase.product_id,
+            stripeCheckoutId,
+            stripePaymentIntent: paymentIntentId,
+            coinsDelta: result.totalCoins,
+            inventoryDelta: Object.fromEntries(result.items.map((item) => [item.slug, item.quantity])),
+            requestId: getRequestId(),
+            metadata: { productSlug: product.slug, productType: product.type, eventId: stripeEvent?.id ?? null, result } as unknown as Json,
+          });
+          return;
+        }
+
         let coinsDelta = 0;
         let inventoryDelta: Record<string, number> = {};
+        let refundRequired = false;
 
         switch (product.type) {
           case 'coin_pack': {
@@ -580,6 +944,15 @@ export const storeService = {
             inventoryDelta = { [product.slug]: 1 };
             break;
           }
+          case 'ticket_pack':
+            // Tickets were removed and no cash ticket pack is active. A paid one is completed with nothing granted
+            // (a retried webhook can't help); its log row carries refundRequired so it can be found and refunded.
+            refundRequired = true;
+            logger.error(
+              { purchaseId: completedPurchase.id, userId: completedPurchase.user_id, productSlug: product.slug, stripeCheckoutId },
+              'Ticket pack paid after tickets were removed: nothing granted, refund it by hand'
+            );
+            break;
           default:
             throw new AppError(
               'Unsupported product type during fulfillment',
@@ -603,6 +976,7 @@ export const storeService = {
           metadata: {
             productSlug: product.slug,
             productType: product.type,
+            ...(refundRequired ? { refundRequired: true, refundReason: 'tickets_removed' } : {}),
           } as unknown as Json,
         });
       });
@@ -625,6 +999,18 @@ export const storeService = {
       logger.error({ err: error, stripeCheckoutId }, 'Store fulfillment failed');
       throw error;
     }
+    if (packsGrantedTo) announceAuctionPacksChanged(packsGrantedTo);
+    // A refund or dispute that came before this fulfilment is applied now (the reconciler retries a failure).
+    const due = await realMoneyRepo.reversalDueForCheckout(stripeCheckoutId).catch(() => null);
+    if (due?.stripe_payment_intent) {
+      await realMoneyService.reconcileReversals({ id: `reversal_due_${due.id}_${Date.now()}`, type: 'reconcile.reversal_due' }, due.stripe_payment_intent).catch((error: unknown) =>
+        logger.warn({ err: error, purchaseId: due.id }, 'Reversal that came before fulfilment not applied yet; the reconciler retries'));
+    }
+    // After the commit, never inside it: a failed refund is retried by the reconciler.
+    if (duplicatePurchaseId) {
+      await realMoneyService.refundOwed(duplicatePurchaseId).catch((error: unknown) =>
+        logger.error({ err: error, purchaseId: duplicatePurchaseId }, 'Duplicate once-only charge not refunded yet; the reconciler retries'));
+    }
   },
 
   async getWallet(userId: string): Promise<StoreWalletResponse> {
@@ -638,24 +1024,55 @@ export const storeService = {
   async getInventory(userId: string): Promise<{ items: StoreInventoryItemResponse[] }> {
     const rows = await storeRepo.listInventoryWithProducts(userId);
     return {
-      items: rows.map((row) => {
-        return {
+      items: rows.flatMap((row) => {
+        const metadata = visibleProductMetadata(
+          row.product_type,
+          row.product_metadata,
+          { productId: row.product_id, slug: row.product_slug }
+        );
+        if (!metadata) return [];
+        return [{
           inventoryId: row.inventory_id,
           productId: row.product_id,
           slug: row.product_slug,
           type: row.product_type,
           name: parseI18nField(row.product_name),
           description: parseI18nField(row.product_description),
-          metadata: parseProductMetadataByType(
-            row.product_type,
-            row.product_metadata,
-            { productId: row.product_id, slug: row.product_slug }
-          ),
+          metadata,
           quantity: row.quantity,
           acquiredAt: row.acquired_at,
-        };
+        }];
       }),
     };
+  },
+
+  /** What a game item costs this user now (a bundle: 25 % off the children not owned yet), without buying it. */
+  async quoteGameItem(userId: string, productSlug: string): Promise<GameItemQuote> {
+    if (!isSeason3ItemsEnabled()) {
+      throw new NotFoundError('Store product not found');
+    }
+    return sql.begin(async (tx) => {
+      const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
+      if (!product || !product.is_active || !isGameItemProductType(product.type)) {
+        throw new NotFoundError('Store product not found');
+      }
+      const base = { slug: product.slug, type: product.type, listPrice: product.price_cents };
+      try {
+        const plan = await planGameItemPurchaseInTx(tx, userId, product as StoreProductRow & { type: GameItemProductType });
+        return {
+          ...base,
+          price: plan.price,
+          worth: plan.worth,
+          owned: false,
+          grants: plan.grants.map((grant) => ({ slug: grant.product.slug, quantity: grant.quantity })),
+        };
+      } catch (error) {
+        if (error instanceof AppError && error.code === ErrorCode.ALREADY_OWNED) {
+          return { ...base, price: 0, worth: 0, owned: true, grants: [] };
+        }
+        throw error;
+      }
+    });
   },
 
   async applyManualAdjustment(
@@ -672,7 +1089,7 @@ export const storeService = {
         if (parsed.success) {
           return {
             applied: false,
-            wallet: buildWalletResponse(parsed.data.walletAfter),
+            wallet: walletFromAdjustmentSnapshot(parsed.data.walletAfter),
             inventoryApplied: parsed.data.inventoryApplied,
           };
         }
@@ -761,7 +1178,7 @@ export const storeService = {
           if (parsed.success) {
             return {
               applied: false,
-              wallet: buildWalletResponse(parsed.data.walletAfter),
+              wallet: walletFromAdjustmentSnapshot(parsed.data.walletAfter),
               inventoryApplied: parsed.data.inventoryApplied,
             };
           }

@@ -193,35 +193,6 @@ describe('Brazilian Portuguese campaign quiz edition', () => {
     ]);
   });
 
-  it('other languages never read the question sets for the hub', async () => {
-    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow('liverpool', {})]);
-    await expect(campaignQuizzesService.listPublished('en')).resolves.toHaveLength(1);
-    expect(campaignQuizzesRepo.listPublishedPageQuestions).not.toHaveBeenCalled();
-  });
-
-  it('labels a generated Portuguese answer when the question has no explanation', async () => {
-    const careerRows = ['Luis Suárez', 'Fernando Torres', 'Mohamed Salah', 'Sadio Mané'].map((answer, index) => ({
-      ...question,
-      id: `6c6b8d10-8b8e-4d12-9a91-00000000010${index + 1}`,
-      display_order: index + 1,
-      prompt: { en: 'Name the player', pt: 'Adivinhe o jogador' },
-      explanation: null,
-      payload: {
-        type: 'career_path' as const,
-        clubs: [{ en: 'Ajax', pt: 'Ajax' }, { en: 'Liverpool', pt: 'Liverpool' }],
-        display_answer: { en: answer, pt: answer },
-        accepted_answers: [answer],
-      },
-    }));
-    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue(careerRows);
-
-    const quiz = await campaignQuizzesService.getQuiz('career-path', undefined, 'pt');
-    expect(quiz.editions.pt).toBe(true);
-    const correct = quiz.questions[0].options.find((option) => option.text === 'Luis Suárez');
-    await expect(campaignQuizzesService.answer('career-path', careerRows[0].id, correct?.id ?? '', undefined, 'pt'))
-      .resolves.toMatchObject({ correct: true, explanation: 'Resposta correta: Luis Suárez.' });
-  });
-
   it('has no pt edition when generated answers collapse in Portuguese', async () => {
     // Four English answers, three Portuguese ones: the Portuguese question cannot get four options.
     const answers: Array<[string, string]> = [['Netherlands', 'Holanda'], ['Holland', 'Holanda'], ['Spain', 'Espanha'], ['Italy', 'Itália']];

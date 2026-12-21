@@ -1,0 +1,3 @@
+-- Rollback for 20261129130000 (store_chest_claims). Take the bundles off sale first (rollback for 20261129120050).
+-- Only with the backend rolled back below this version (drops who already claimed a once-only bundle):
+-- DROP TABLE IF EXISTS public.store_chest_claims;

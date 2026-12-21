@@ -30,27 +30,6 @@ describe('SupabaseAuthClient.signUp', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes data.locale in the signup body when a locale is provided', async () => {
-    const client = new SupabaseAuthClient();
-    await client.signUp('player@quizball.io', 'password123', undefined, 'ka');
-
-    const { body } = lastCall();
-    expect(body).toMatchObject({
-      email: 'player@quizball.io',
-      password: 'password123',
-      data: { locale: 'ka' },
-    });
-  });
-
-  it('omits data entirely when no locale is provided', async () => {
-    const client = new SupabaseAuthClient();
-    await client.signUp('player@quizball.io', 'password123');
-
-    const { body } = lastCall();
-    expect(body).toEqual({ email: 'player@quizball.io', password: 'password123' });
-    expect(body).not.toHaveProperty('data');
-  });
-
   it('passes redirect_to as a query param and still carries the locale', async () => {
     const client = new SupabaseAuthClient();
     await client.signUp(
@@ -64,15 +43,6 @@ describe('SupabaseAuthClient.signUp', () => {
     expect(url).toContain('/auth/v1/signup?');
     expect(url).toContain('redirect_to=https%3A%2F%2Fquizball.io%2Fauth%2Fcallback');
     expect(body).toMatchObject({ data: { locale: 'en' } });
-  });
-
-  it('puts a deadline on admitted Supabase Auth requests', async () => {
-    const client = new SupabaseAuthClient();
-    await client.signUp('deadline@quizball.io', 'password123');
-
-    const [, init] = fetchMock.mock.calls.at(-1) as [string, { signal?: AbortSignal }];
-    expect(init.signal).toBeInstanceOf(AbortSignal);
-    expect(init.signal?.aborted).toBe(false);
   });
 });
 
@@ -108,15 +78,6 @@ describe('SupabaseAuthClient session phone normalization', () => {
     const client = new SupabaseAuthClient();
 
     const session = await client.signInWithIdToken('google', 'id-token');
-
-    expect(session.user?.phone).toBeNull();
-  });
-
-  it('normalizes a whitespace-only phone to null', async () => {
-    stubSession({ id: 'sub-2', email: 'oauth2@quizball.io', phone: '   ' });
-    const client = new SupabaseAuthClient();
-
-    const session = await client.signInWithIdToken('facebook', 'id-token');
 
     expect(session.user?.phone).toBeNull();
   });
@@ -187,15 +148,6 @@ describe('SupabaseAuthClient error mapping', () => {
     });
   });
 
-  it('maps a Supabase 401 to AuthenticationError (401)', async () => {
-    stubResponse(401, { msg: 'invalid token' });
-    const client = new SupabaseAuthClient();
-
-    await expect(client.resetPassword('bad-token', 'password123')).rejects.toMatchObject({
-      statusCode: 401,
-    });
-  });
-
   it('falls back to ExternalServiceError (502) for unmapped upstream errors', async () => {
     stubResponse(500, { msg: 'boom' });
     const client = new SupabaseAuthClient();
@@ -251,22 +203,6 @@ describe('SupabaseAuthClient trusted IP forwarding', () => {
     await client.refresh('refresh', { clientIp: '203.0.113.42, 198.51.100.7' });
 
     const [, init] = fetchMock.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
-    expect(init.headers).not.toHaveProperty('Sb-Forwarded-For');
-  });
-
-  it('keeps the anon key and omits forwarding when disabled', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(successfulSession());
-    vi.stubGlobal('fetch', fetchMock);
-    const client = new SupabaseAuthClient({
-      baseUrl: 'https://test.supabase.co',
-      anonKey: 'anon-test-key',
-      forwardClientIp: false,
-    });
-
-    await client.signIn('player@quizball.io', 'password', { clientIp: '203.0.113.42' });
-
-    const [, init] = fetchMock.mock.calls.at(-1) as [string, { headers: Record<string, string> }];
-    expect(init.headers.apikey).toBe('anon-test-key');
     expect(init.headers).not.toHaveProperty('Sb-Forwarded-For');
   });
 

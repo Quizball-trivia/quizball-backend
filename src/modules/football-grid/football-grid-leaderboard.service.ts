@@ -1,3 +1,4 @@
+import { withFlair } from '../badges/badges.flair.js';
 import { getOrLoadJson } from '../../core/json-cache.js';
 import { boardCacheScope, GLOBAL_BOARD, type BoardFilter } from '../leaderboards/board-filter.js';
 import { userRankCacheKey } from '../leaderboards/rank-cache.js';
@@ -11,7 +12,7 @@ export const footballGridLeaderboardService = {
     return getOrLoadJson(
       `football-grid:leaderboard:v2:${boardCacheScope(filter)}:${limit}:${offset}`,
       LIVE_LEADERBOARD_CACHE_TTL_SECONDS,
-      () => footballGridLeaderboardRepo.listLeaderboard(limit, offset, filter),
+      () => footballGridLeaderboardRepo.listLeaderboard(limit, offset, filter).then(withFlair),
     );
   },
 

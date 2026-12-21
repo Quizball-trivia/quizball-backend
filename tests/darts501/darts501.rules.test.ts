@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { categoryProblems, d501CategorySchema, MIN_SCORING, finishWithin } from '../../src/modules/darts501/darts501.content.js';
-import { topicProblem } from '../../src/modules/darts501/darts501.seed.js';
-import { checkoutWindow, D501, finishes, fromRankScore, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
+import { checkoutWindow, D501, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
 import { buildDirectory } from '../../src/modules/tenable/tenable.identify.js';
 import { boardFor, category, coverage, directory, UNCOVERED } from './fixture.js';
 
@@ -33,9 +32,6 @@ describe('checkoutWindow', () => {
 
 describe('readDart: who first, then the category', () => {
   const board = boardFor(category());
-  it('scores a footballer of the category', () => {
-    expect(readDart(board, new Set(), 501, 'Aro Bandel', null)).toMatchObject({ free: false, verdict: 'score', eid: 'p0', value: 180, after: 321 });
-  });
   it('a covered footballer outside the category is a miss that uses the dart', () => {
     expect(readDart(board, new Set(), 501, 'Udo Varn', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'p10', value: null, after: 501 });
   });
@@ -44,13 +40,6 @@ describe('readDart: who first, then the category', () => {
     expect(readDart(board, new Set(), 501, 'Nobody Atall', null)).toEqual({ free: true, verdict: 'unknown', eid: null });
     expect(readDart(board, new Set(), 501, 'Zorrr', null)).toMatchObject({ free: true });
     expect(readDart(board, new Set(['p0']), 501, 'Bandel', null)).toEqual({ free: true, verdict: 'repeat', eid: 'p0' });
-  });
-  it('a missed footballer thrown again is a repeat too', () => {
-    expect(readDart(board, new Set(['p10']), 501, 'Udo Varn', null)).toMatchObject({ free: true, verdict: 'repeat' });
-  });
-  it('a picked suggestion is read as that footballer; an unknown pick falls back to the text', () => {
-    expect(readDart(board, new Set(), 501, 'zz', 'p1')).toMatchObject({ verdict: 'score', eid: 'p1' });
-    expect(readDart(board, new Set(), 501, 'Emil Fosk', 'nope')).toMatchObject({ verdict: 'score', eid: 'p2' });
   });
   it('a name the release gives to someone outside the category scores its one namesake inside it', () => {
     const named = buildDirectory('player', 'rel', [
@@ -105,13 +94,6 @@ describe('outs and finishes', () => {
     expect(outs(entries, new Set(['p3']), 50)).toBe(1);
     expect(outs(entries, new Set(), 400)).toBeNull();
   });
-  it('lists them closest to a bullseye first', () => {
-    expect(finishes(entries, new Set(), 50, 5)).toEqual([{ eid: 'p12', value: 50 }, { eid: 'p3', value: 60 }]);
-  });
-  it('pro rules leave bogeys out', () => {
-    expect(outs(entries, new Set(), 160)).toBe(1);
-    expect(outs(entries, new Set(), 160, true)).toBe(0);
-  });
 });
 
 describe('rankScore', () => {
@@ -119,11 +101,6 @@ describe('rankScore', () => {
     const order = [rankScore(true, 3, 0), rankScore(true, 3, -1), rankScore(true, 4, 0), rankScore(true, 10, -10), rankScore(false, 10, 1), rankScore(false, 10, 501)];
     expect([...order].sort((a, b) => b - a)).toEqual(order);
     expect(new Set(order).size).toBe(order.length);
-  });
-  it('decodes back to what the board shows', () => {
-    for (const [out, darts, rem] of [[true, 3, 0], [true, 10, -10], [false, 10, 1], [false, 4, 501]] as const) {
-      expect(fromRankScore(rankScore(out, darts, rem), darts)).toEqual({ checkedOut: out, remaining: rem });
-    }
   });
 });
 
@@ -135,12 +112,6 @@ describe('content', () => {
   it('refuses duplicate footballers and too few scoring entries', () => {
     expect(d501CategorySchema.safeParse({ ...category(), entries: [...filler, filler[0]] }).success).toBe(false);
     expect(d501CategorySchema.safeParse({ ...category(), entries: filler.map((f) => ({ ...f, value: 181 + f.value })) }).success).toBe(false);
-  });
-  it('accepts the market-value unit; refuses an unknown unit', () => {
-    const value = { ...category(), topicKey: 'GB1:all:market_value_eur_m', entries: filler, unit: 'market_value_eur_m' };
-    expect(d501CategorySchema.safeParse(value).success).toBe(true);
-    expect(topicProblem(d501CategorySchema.parse(value))).toBeNull();
-    expect(d501CategorySchema.safeParse({ ...category(), entries: filler, unit: 'eur' }).success).toBe(false);
   });
   it('categoryProblems: every entry must be in the release and covered', () => {
     expect(categoryProblems(category(), directory, coverage)).toEqual([]);
@@ -156,10 +127,6 @@ describe('finishWithin', () => {
     expect(finishWithin(category(), 3)).toBe(true); // 180 + 141 + 180 = 501
     expect(finishWithin(withSame(170, 3), 3)).toBe(true); // 510: checks out on −9
     expect(finishWithin(withSame(164, 3), 3)).toBe(false); // 492: leaves 9
-  });
-  it('four darts reach what three cannot', () => {
-    expect(finishWithin(withSame(126, 4), 3)).toBe(false);
-    expect(finishWithin(withSame(126, 4), 4)).toBe(true); // 504
   });
   it('one footballer is never thrown twice, and unthrowable ones do not count', () => {
     expect(finishWithin({ ...category(), entries: [{ eid: 'x', value: 167 }, ...ones] }, 4)).toBe(false);

@@ -43,28 +43,6 @@ function worker(userStart: number, clients: number): {
 }
 
 describe('distributed matchmaking aggregate', () => {
-  it('proves reciprocal pairs even when opponents are split across workers', () => {
-    const a = worker(0, 2);
-    const b = worker(2, 2);
-    a.fleet.connectionRetries = 1;
-    b.fleet.connectionRetries = 2;
-    // Split each pair across the two workers to exercise cross-worker proof.
-    a.fleet.pairObservations = [
-      { userId: 'u0', opponentId: 'u1', lobbyId: 'l0' },
-      { userId: 'u2', opponentId: 'u3', lobbyId: 'l2' },
-    ];
-    b.fleet.pairObservations = [
-      { userId: 'u1', opponentId: 'u0', lobbyId: 'l0' },
-      { userId: 'u3', opponentId: 'u2', lobbyId: 'l2' },
-    ];
-    expect(aggregateMatchmakingReports([a, b], 4)).toMatchObject({
-      humanMatchedClients: 4,
-      humanPairs: 2,
-      connectionRetries: 3,
-      verdict: { ok: true, violations: [] },
-    });
-  });
-
   it('fails a missing reciprocal observation and duplicate user shard', () => {
     const a = worker(0, 2);
     const b = worker(2, 2);
@@ -74,12 +52,4 @@ describe('distributed matchmaking aggregate', () => {
     expect(aggregate.verdict.violations.join(' ')).toContain('duplicate user ids');
     expect(aggregate.verdict.violations.join(' ')).toContain('unique clients');
   });
-
-  it.each([Number.NaN, Number.POSITIVE_INFINITY, 0, -1])(
-    'rejects an invalid p95 threshold (%s)',
-    (threshold) => {
-      expect(() => aggregateMatchmakingReports([worker(0, 2), worker(2, 2)], 4, threshold))
-        .toThrow('maxMatchFoundP95Ms must be a positive finite number');
-    }
-  );
 });

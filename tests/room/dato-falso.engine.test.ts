@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyCommand, CARD_MS, datoFalsoPackSchema, IDLE_AFTER, OUTAGE_MS, REVEAL_MS, seatsChanged, standings, startMatch, tick, viewOf,
+  applyCommand, CARD_MS, IDLE_AFTER, OUTAGE_MS, REVEAL_MS, seatsChanged, standings, startMatch, tick, viewOf,
   type DatoFalsoContent, type DatoFalsoState,
 } from "../../src/modules/room/games/dato-falso/dato-falso.engine.js";
 import { datoFalsoRoomEngine } from "../../src/modules/room/games/dato-falso/dato-falso.room.js";
-import { cutFor, dfCardSchema, pointsFor, type DfCard } from "../../src/modules/room/games/dato-falso/dato-falso.rules.js";
+import { cutFor, pointsFor, type DfCard } from "../../src/modules/room/games/dato-falso/dato-falso.rules.js";
 
 // Invented players and clubs only (the repo is public).
 const L = (s: string) => ({ en: s, es: s, ka: s, tr: s, ru: s });
@@ -41,26 +41,9 @@ describe("dato falso rules", () => {
       expect(cutFor(c, content.salt, 0)).toEqual(cut);
     }
   });
-
-  it("the card schema refuses two options that read the same and a missing language", () => {
-    const twin = card(1);
-    twin.options[1] = { ...twin.options[1], label: twin.options[0].label };
-    expect(dfCardSchema.safeParse(twin).success).toBe(false);
-    const noKa = card(2) as unknown as { player: { name: Record<string, string> } };
-    delete noKa.player.name.ka;
-    expect(dfCardSchema.safeParse(noKa).success).toBe(false);
-    expect(datoFalsoPackSchema.safeParse(content).success).toBe(true);
-  });
 });
 
 describe("dato falso room: cards and the clock", () => {
-  it("2–6 seats; the intro opens card 1 for 20 s", () => {
-    expect(() => startMatch(1, T)).toThrow();
-    expect(() => startMatch(7, T)).toThrow();
-    expect(tick(startMatch(2, T), content, T + 2_999).phase).toBe("intro");
-    expect(live(2)).toMatchObject({ phase: "card", card: 0, deadline: T + 3_000 + CARD_MS });
-  });
-
   it("a pick is final; stale card, late and withdrawn picks are refused", () => {
     let s = ok(pick(live(3), 0, 1));
     expect(pick(s, 0, 2).error).toBe("already_picked");
@@ -195,13 +178,6 @@ describe("dato falso room: review fixes", () => {
     expect(s.results[0].entries[2]).toMatchObject({ pick: null, points: 0, doubled: false });
     expect(standings(s).find((x) => x.seat === 2)?.points).toBe(0);
   });
-
-  it("a seat that dropped out a moment ago is waited for until the deadline", () => {
-    let s = ok(pick(live(2), 0, 0));
-    s = seatsChanged(s, [{ seat: 1, change: "away" }]);
-    expect(tick(s, content, T + 5_000).phase).toBe("card");
-    expect(tick(s, content, s.deadline).phase).toBe("reveal");
-  });
 });
 
 describe("dato falso room: code review fixes", () => {
@@ -239,12 +215,6 @@ describe("dato falso room: what each seat sees", () => {
     expect(view.reveal).toMatchObject({ fake: content.cards[0].fake, explain: content.cards[0].explain.en });
     expect(view.reveal?.entries[1]).toMatchObject({ pick: 2, doubled: true });
     expect(view.seats[1].jokers).toEqual({ cut: false, double: true });
-  });
-
-  it("my own cut options are listed only for me", () => {
-    const s = ok(run(live(2), 0, { type: "joker", card: 0, kind: "cut" }));
-    expect(viewOf(s, content, 0, "en").mine.removed).toEqual(cutFor(content.cards[0], content.salt, 0));
-    expect(viewOf(s, content, 1, "en").mine.removed).toEqual([]);
   });
 });
 

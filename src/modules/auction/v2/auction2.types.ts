@@ -198,15 +198,15 @@ export interface Auction2Awards {
 
 export interface Auction2Fixture {
   fixtureId: string;
-  stage: 'league' | 'final';
-  /** 1-based league matchday; 0 for the final. */
+  stage: 'league' | 'semi' | 'final';
+  /** 1-based league matchday; 0 for a semi-final and the final. */
   matchday: number;
   homeSeatId: string;
   awaySeatId: string;
   homeGoals: number;
   awayGoals: number;
   goals: Auction2Goal[];
-  /** Shootout score, final only, when the 90 minutes ended level. */
+  /** Shootout score, knockout games only (semi-finals and the final), when the 90 minutes ended level. */
   penalties: { home: number; away: number } | null;
   winnerSeatId: string | null;
   /** The match as it unfolded: chances, corners, cards and the goals, in order. */
@@ -250,9 +250,13 @@ export interface Auction2Tournament {
   /** League fixtures in playing order (matchday 1, 2, 3). */
   league: Auction2Fixture[];
   table: Auction2TableRow[];
+  /** Five or six managers: 1st v 4th and 2nd v 3rd after the league, the winners to the final. Absent otherwise. */
+  semis?: Auction2Fixture[];
   final: Auction2Fixture;
   championSeatId: string;
   awards?: Auction2Awards;
+  /** Each seat's chance to win the title, in whole percent, from simulations run when the league started (never a result). */
+  titleChances?: Record<string, number>;
 }
 
 export interface Auction2Ranking {
@@ -260,7 +264,7 @@ export interface Auction2Ranking {
   userId?: string | null;
   isBot: boolean;
   displayName: string;
-  /** 1 champion, 2 beaten finalist, 3–4 by league position. */
+  /** 1 champion, 2 beaten finalist, then beaten semi-finalists and the rest by league position. */
   rank: number;
   leaguePosition: number;
   points: number;
@@ -282,6 +286,8 @@ export interface Auction2MatchState {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   origin?: AuctionMatchOrigin;
   sourceLobbyId?: string;
+  /** Admitted to the rank layer when it was created: it plays on to its end and its outcome is rated. */
+  rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
   phase: Auction2Phase;
@@ -300,6 +306,12 @@ export interface Auction2MatchState {
    * to the first of them who needs it.
    */
   cannotPassOrder?: string[];
+  /** A friendly table's own bid clock (the host's setting). Absent: the default clock. */
+  bidClockMs?: number;
+  /** A friendly table's tournament format (the host's setting). Absent: the default for its size (ranked always). */
+  format?: { rounds: 1 | 2; semis: boolean };
+  /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
+  raiseClockMs?: number;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;
@@ -311,6 +323,8 @@ export interface Auction2MatchState {
   tournamentRevised?: boolean;
   /** How many team talks have closed so far. After each, the matches still to come were played again. */
   tournamentRevisions?: number;
+  /** The January transfer window between the two rounds of a home-and-away league (auction2.transfers.ts). */
+  transferWindow?: import('./auction2.transfers.js').Auction2TransferWindow;
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;

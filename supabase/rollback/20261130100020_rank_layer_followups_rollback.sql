@@ -1,0 +1,12 @@
+-- Rollback of 20261130100020_rank_layer_followups.sql. Run by hand, with ranked admission off and the backend rolled back first.
+-- DROP TRIGGER IF EXISTS trg_rank_layer_on_account_deleted ON public.users;
+-- DROP FUNCTION IF EXISTS public.rank_layer_on_account_deleted();
+-- DROP TABLE IF EXISTS public.rank_gate_leaves;
+-- DROP TABLE IF EXISTS public.ranked_coin_days;
+-- ALTER TABLE public.rated_admissions DROP COLUMN IF EXISTS signals;
+-- ALTER TABLE public.room_searches DROP COLUMN IF EXISTS ip_hash;
+-- DROP INDEX IF EXISTS public.uq_rank_claims_member;
+-- ALTER TABLE public.rank_claims DROP COLUMN IF EXISTS coins_paid;
+-- ALTER TABLE public.rating_changes DROP COLUMN IF EXISTS held_coins;
+-- ALTER TABLE public.rating_changes DROP COLUMN IF EXISTS coin_rule;
+-- ALTER TABLE public.rating_changes DROP COLUMN IF EXISTS pending_coins;

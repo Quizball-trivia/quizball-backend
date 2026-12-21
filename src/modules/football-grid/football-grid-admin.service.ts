@@ -1,9 +1,11 @@
+import { RANKED_ALLOWANCE_MARK } from './football-grid-settlement.service.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
 import { normalizeFootballGridAnswer } from './football-grid.answer-resolver.js';
 import { resetFootballGridAliasCache } from './football-grid.service.js';
 import { resetFootballGridTypeaheadCache } from './football-grid-typeahead.controller.js';
 import type { Json } from '../../db/types.js';
+import { settleGridHoldTx } from './football-grid.rank.js';
 import type { FootballGridAdminReportProposal } from './football-grid-admin.schemas.js';
 
 // Must match COIN_DAILY_CAP in football-grid-settlement.service.ts.
@@ -95,8 +97,8 @@ export const footballGridAdminService = {
 
   async reverseCoin(eventId: string, actorUserId: string, reason: string): Promise<void> {
     await sql.begin(async (tx) => {
-      const rows = await tx.unsafe<Array<{ id: string; match_id: string; user_id: string; amount: number; status: string; has_reversal: boolean }>>(
-        `SELECT e.id, e.match_id, e.user_id, e.amount, e.status,
+      const rows = await tx.unsafe<Array<{ id: string; match_id: string; user_id: string; amount: number; status: string; eligibility_reason: string; has_reversal: boolean }>>(
+        `SELECT e.id, e.match_id, e.user_id, e.amount, e.status, e.eligibility_reason,
                 EXISTS (SELECT 1 FROM football_grid_coin_events r WHERE r.reversal_of = e.id) AS has_reversal
            FROM football_grid_coin_events e WHERE e.id = $1 FOR UPDATE`,
         [eventId],
@@ -131,6 +133,16 @@ export const footballGridAdminService = {
          VALUES ($1,'reverse',$2,$3,$4)`,
         [eventId, event.amount, reason, actorUserId],
       );
+      // A hold that took room in the ranked daily allowance (Season 3 rewards) gives it back when denied: it paid
+      // nothing, so it must not cost one of the day's three paid ranked games. Once (a hold is denied once).
+      const reservedDay = event.status === 'held' ? event.eligibility_reason.split(RANKED_ALLOWANCE_MARK)[1] : undefined;
+      if (reservedDay && /^\d{4}-\d{2}-\d{2}$/.test(reservedDay)) {
+        await tx.unsafe(
+          `UPDATE ranked_coin_days SET coins = GREATEST(0, coins - $2), updated_at = now()
+            WHERE user_id = $1 AND utc_day = $3::date`,
+          [event.user_id, event.amount, reservedDay],
+        );
+      }
       if (event.status === 'held') {
         await tx.unsafe(
           `UPDATE football_grid_reward_eligibility
@@ -160,6 +172,9 @@ export const footballGridAdminService = {
       if (!event) throw new NotFoundError('Football Grid point event not found');
       if (event.status !== 'held') throw new ConflictError('Only held points can be released');
       if (event.has_reversal) throw new ConflictError('These held points were already denied');
+      // The hold is one decision for the match: ranked coins held on the series' receipt are released with the points.
+      // Before the wallet row is touched: a rank settlement locks the outcome first and the account after it.
+      await settleGridHoldTx(tx, event.match_id, event.user_id, 'released');
       await tx.unsafe(
         `UPDATE users
             SET tic_tac_toe_points = tic_tac_toe_points + $2,
@@ -246,6 +261,7 @@ export const footballGridAdminService = {
           WHERE match_id = $1 AND user_id = $2`,
         [event.match_id, event.user_id],
       );
+      if (event.status === 'held') await settleGridHoldTx(tx, event.match_id, event.user_id, 'refused');
       await tx.unsafe(
         `INSERT INTO football_grid_point_event_audit (
            point_event_id, action, amount, reason, actor_user_id

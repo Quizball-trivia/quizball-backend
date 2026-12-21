@@ -1,4 +1,4 @@
-import { declaredGames, declares, GATED_ROOM_GAMES } from '../../realtime/client-games.js';
+import { declaredGames, declares, GATED_LOBBY_GAMES } from '../../realtime/client-games.js';
 import type { Request, Response } from 'express';
 import { lobbiesService } from './lobbies.service.js';
 import type { ListPublicLobbiesQuery } from './lobbies.schemas.js';
@@ -21,7 +21,7 @@ export const lobbiesController = {
     const items = await lobbiesService.listPublicLobbies({
       limit: query.limit,
       joinableOnly: query.joinableOnly,
-      hideRoomGames: GATED_ROOM_GAMES.filter((game) => !declares({ games }, game)),
+      hideRoomGames: GATED_LOBBY_GAMES.filter((game) => !declares({ games }, game)),
     });
     res.json({ items });
   },

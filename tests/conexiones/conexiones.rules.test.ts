@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { guess, newState, open, orderOf, publicState, score, secs, type RunState } from "../../src/modules/conexiones/conexiones.rules.js";
+import { guess, newState, open, publicState, score, secs, type RunState } from "../../src/modules/conexiones/conexiones.rules.js";
 import type { CxBoard } from "../../src/modules/room/games/conexiones/conexiones.rules.js";
 
 // Invented players and links only (the repo is public).
@@ -28,13 +28,6 @@ describe("conexiones daily", () => {
     expect(show(s).tiles).toEqual([]);
     expect(() => guess(s, board, group(0), T)).toThrow();
     expect(show(opened()).tiles).toHaveLength(16);
-  });
-
-  it("a run's order is its own and the same on every read", () => {
-    const s = opened();
-    expect(orderOf(board, s.seed)).toEqual(orderOf(board, s.seed));
-    expect(show(s).tiles.map((t) => t.id)).toEqual(orderOf(board, s.seed));
-    expect([...orderOf(board, s.seed)].sort()).toEqual(board.tiles.map((t) => t.id).sort());
   });
 
   it("a hit locks the group and takes its tiles off; a repeat is refused and costs nothing", () => {

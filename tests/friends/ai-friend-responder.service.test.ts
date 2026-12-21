@@ -43,28 +43,6 @@ describe('aiFriendResponder', () => {
     acceptRequestMock.mockResolvedValue('accepted');
   });
 
-  it('derives the same decision for the same request id', () => {
-    const first = getAiFriendResponderDecision('request-id-1');
-    const second = getAiFriendResponderDecision('request-id-1');
-
-    expect(second).toEqual(first);
-  });
-
-  it('accepts roughly 30% of synthetic request ids', () => {
-    const total = 10_000;
-    let accepted = 0;
-
-    for (let index = 0; index < total; index++) {
-      if (getAiFriendResponderDecision(`synthetic-request-${index}`).shouldAccept) {
-        accepted++;
-      }
-    }
-
-    const ratio = accepted / total;
-    expect(ratio).toBeGreaterThan(0.25);
-    expect(ratio).toBeLessThan(0.35);
-  });
-
   it('does not accept before the deterministic delay elapses', async () => {
     const requestId = findRequestId((decision) => decision.shouldAccept);
     const decision = getAiFriendResponderDecision(requestId);

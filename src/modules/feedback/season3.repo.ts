@@ -11,7 +11,7 @@ export const season3Repo = {
       const [state] = await tx`SELECT *, snoozed_until > now() AS snoozed,
         last_prompt_at > now()-interval '1 day' AS recently_prompted
         FROM season3_survey_state WHERE user_id=${userId} FOR UPDATE`;
-      const responses = await tx`SELECT kind,created_at FROM season3_survey_responses WHERE user_id=${userId}`;
+      const responses = await tx`SELECT kind FROM season3_survey_responses WHERE user_id=${userId}`;
       if(action==='submit' && responses.some(r=>r.kind===input?.kind)) return { kind:null, saved:true };
       if(action==='dismiss') {
         if(state!.last_match_id===matchId) await tx`UPDATE season3_survey_state SET snoozed_until=now()+interval '7 days' WHERE user_id=${userId}`;
@@ -24,8 +24,8 @@ export const season3Repo = {
       let kind: Kind | null = state!.last_match_id===matchId ? state!.assigned_kind as Kind : null;
       if(state!.last_match_id!==matchId) {
         if(state!.recently_prompted) return {kind:null,saved:false};
-        const vote = responses.find(r=>r.kind==='vote');
-        kind = !vote ? 'vote' : !responses.some(r=>r.kind==='idea') && new Date(match.ended_at)>new Date(vote.created_at) ? 'idea' : null;
+        // The launch survey goes straight to free text. Keep existing answers and snoozes.
+        kind = responses.some(r=>r.kind==='idea') ? null : 'idea';
         if(action==='claim' && kind) await tx`UPDATE season3_survey_state SET last_match_id=${matchId},assigned_kind=${kind},last_prompt_at=now() WHERE user_id=${userId}`;
         else return {kind:null,saved:false};
       }

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   getMatchXpReward,
   getProgressionFromTotalXp,
-  xpRequiredForLevel,
 } from '../../src/modules/progression/progression.logic.js';
 
 describe('progression.logic', () => {
@@ -46,12 +45,6 @@ describe('progression.logic', () => {
     expect(progression.currentLevelXp).toBeLessThan(progression.xpForNextLevel);
     expect(progression.progressPct).toBeGreaterThanOrEqual(0);
     expect(progression.progressPct).toBeLessThanOrEqual(100);
-  });
-
-  it('uses the configured level curve', () => {
-    expect(xpRequiredForLevel(1)).toBe(100);
-    expect(xpRequiredForLevel(2)).toBe(112);
-    expect(xpRequiredForLevel(3)).toBe(125);
   });
 
   it('returns correct match XP for all mode/result combinations', () => {

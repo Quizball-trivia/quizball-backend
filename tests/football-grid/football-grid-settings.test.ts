@@ -35,10 +35,12 @@ describe('Football Tic Tac Toe settings', () => {
     expect(parseFootballGridSettings({ turnSeconds: 'fast' })).toEqual(DEFAULT_FOOTBALL_GRID_SETTINGS);
   });
 
-  it('round-trips a room\'s rules', () => {
+  it('normalizes legacy choices without changing timers or difficulty', () => {
     const { format, settings } = footballGridRoomRules({ rounds: 'bo5', turnSeconds: 20, answers: 'choice', difficulty: 'easy' });
     expect(format).toBe('bo5');
-    expect(settings).toEqual({ turnMs: 20_000, answerMode: 'choice', boardDifficulty: 'easy' });
+    expect(parseFootballGridSettings({ turnSeconds: 20, answerMode: 'choice', boardDifficulty: 'easy' })).toEqual(settings);
+    expect(storedFootballGridSettings({ ...settings, answerMode: 'choice' })).toEqual({ turnSeconds: 20, boardDifficulty: 'easy' });
+    expect(settings).toEqual({ turnMs: 20_000, answerMode: 'type', boardDifficulty: 'easy' });
     expect(parseFootballGridSettings(storedFootballGridSettings(settings))).toEqual(settings);
   });
 
@@ -77,11 +79,6 @@ describe('Football Tic Tac Toe settings', () => {
 
 describe('Football Tic Tac Toe bot level', () => {
   const record = (finished: number, wins: number, losses: number) => ({ finished, wins, losses });
-
-  it('starts a newcomer against a Youth Prospect bot whatever their quiz ranking', () => {
-    expect(footballGridBotTargetRp({ rankedTargetRp: 1900, placed: false, experience: record(0, 0, 0) })).toBe(450);
-    expect(footballGridBotTargetRp({ rankedTargetRp: 4200, placed: true, experience: record(0, 0, 0) })).toBe(450);
-  });
 
   it('moves one step per net win and never above a placed player\'s own level', () => {
     expect(footballGridBotTargetRp({ rankedTargetRp: 1900, placed: false, experience: record(3, 3, 0) })).toBe(1500);

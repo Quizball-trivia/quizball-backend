@@ -1,3 +1,4 @@
+import { withFlair } from '../badges/badges.flair.js';
 import { logger } from '../../core/logger.js';
 import { deleteJsonCacheKeys, getOrLoadJson } from '../../core/json-cache.js';
 import { GLOBAL_BOARD, type BoardFilter } from '../leaderboards/board-filter.js';
@@ -273,9 +274,10 @@ export const rankedService = {
     batchId: string;
     profilesReset: number;
     profilesArchived: number;
-    rpChangesArchived: number;
+    /** null: the reset stands, the archive copy failed and can be run again. */
+    rpChangesArchived: number | null;
   }> {
-    const result = await rankedRepo.resetLeaderboard(
+    const reset = await rankedRepo.resetLeaderboard(
       options.actorId,
       options.notes ?? null,
       options.seasonNumber ?? null
@@ -288,12 +290,21 @@ export const rankedService = {
       reason: options.notes ?? 'Leaderboard reset for event',
       requestId: getRequestId(),
       metadata: {
-        batchId: result.batchId,
-        profilesReset: result.profilesReset,
-        profilesArchived: result.profilesArchived,
-        rpChangesArchived: result.rpChangesArchived,
+        batchId: reset.batchId,
+        profilesReset: reset.profilesReset,
+        profilesArchived: reset.profilesArchived,
       } as unknown as Json,
+    }).catch((error: unknown) => {
+      // The reset is committed (its batch row names the admin): a failed audit row must not stop the copy below.
+      logger.error({ error, actorId: options.actorId, batchId: reset.batchId }, 'Leaderboard reset done, but its audit row could not be written');
     });
+
+    // The board is already reset: a failed copy must not read as a failed reset (someone would reset twice).
+    const rpChangesArchived = await rankedRepo.archiveRpChanges(reset.batchId).catch((error: unknown) => {
+      logger.error({ error, batchId: reset.batchId }, 'Leaderboard reset done, but copying its RP changes to the archive failed: run season-reset.ts --archive-changes');
+      return null;
+    });
+    const result = { ...reset, rpChangesArchived };
 
     logger.info(
       { actorId: options.actorId, ...result },
@@ -842,7 +853,7 @@ export const rankedService = {
 
   async getLeaderboard(limit: number, offset: number, filter: BoardFilter = GLOBAL_BOARD) {
     return getOrLoadJson(rankedBoardCacheKey.list(filter, limit, offset), LIVE_LEADERBOARD_CACHE_TTL_SECONDS, () =>
-      rankedRepo.listLeaderboard(limit, offset, filter)
+      rankedRepo.listLeaderboard(limit, offset, filter).then(withFlair)
     );
   },
 

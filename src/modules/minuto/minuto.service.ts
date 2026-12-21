@@ -46,7 +46,7 @@ export function createMinutoService(deps: MinutoDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.exactHits(s) } : null),
       publicState: (s, run, day, _now, extra) => rules.publicState(s, run.day, day?.goals ?? null, extra),
     },
-    { calendar: minutoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
+    { rewards: { game: 'minuto', good: () => false, played: (s) => s.res.length > 0 }, calendar: minutoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
   );
 
   return {

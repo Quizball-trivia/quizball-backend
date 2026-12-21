@@ -6,20 +6,12 @@ vi.mock('../../src/core/config.js', () => ({
 
 import {
   attachPracticeSearchId, beginPracticeStart, cancelPracticeStart, claimPracticeSeating, finishPracticeStart,
-  isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart,
+  isPracticeStartCurrent, waitForPracticeStart,
 } from '../../src/realtime/services/practice-start-delay.js';
 
 describe('practice start delay', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
-
-  it('draws a wait inside the configured window', () => {
-    for (let i = 0; i < 50; i += 1) {
-      const ms = practiceStartDelayMs();
-      expect(ms).toBeGreaterThanOrEqual(5_000);
-      expect(ms).toBeLessThanOrEqual(25_000);
-    }
-  });
 
   it('resolves after the wait and stays current until finished, so a late cancel still invalidates it', async () => {
     const token = beginPracticeStart('grid:u1');

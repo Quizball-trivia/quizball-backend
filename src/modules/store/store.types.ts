@@ -1,12 +1,45 @@
+import type { AvatarSlot } from '../users/avatar-customization.js';
 import type { Json } from '../../db/types.js';
 
-export const STORE_PRODUCT_TYPES = [
+/** The four types every deployed backend parses strictly. `ticket_pack` stays only for historic rows: never listed or sold. */
+export const LEGACY_STORE_PRODUCT_TYPES = [
   'coin_pack',
+  'ticket_pack',
   'avatar',
   'chance_card',
 ] as const;
 
+/** Season 3 game items (Quiz Match). Readers skip them unless SEASON3_ITEMS_ENABLED, and skip any unknown type. */
+export const GAME_ITEM_PRODUCT_TYPES = [
+  'cosmetic',
+  'cosmetic_bundle',
+] as const;
+
+/** Kick Off helplines and their packs (removed): kept only so historic rows still read; never listed, sold or granted. */
+export const RETIRED_PRODUCT_TYPES = ['helpline', 'helpline_pack'] as const;
+
+/**
+ * Real-money products (Stripe) with their own fulfilment: Season 3 chests (fixed contents; skipped by readers unless
+ * SEASON3_ITEMS_ENABLED) and Auction packs (never listed in the store catalogue; sold from the auction room).
+ */
+export const REAL_MONEY_PRODUCT_TYPES = ['chest', 'auction_pack'] as const;
+
+export const STORE_PRODUCT_TYPES = [...LEGACY_STORE_PRODUCT_TYPES, ...GAME_ITEM_PRODUCT_TYPES, ...REAL_MONEY_PRODUCT_TYPES, ...RETIRED_PRODUCT_TYPES] as const;
+
 export type StoreProductType = typeof STORE_PRODUCT_TYPES[number];
+export type LegacyStoreProductType = typeof LEGACY_STORE_PRODUCT_TYPES[number];
+export type GameItemProductType = typeof GAME_ITEM_PRODUCT_TYPES[number];
+
+export const ZONE_MATCH_GAME = 'zone_match' as const;
+export const COSMETIC_SLOTS = ['celebration', 'ball', 'tifo'] as const;
+export type CosmeticSlot = typeof COSMETIC_SLOTS[number];
+/** Starter (600) sits below Common; Iconic is earn-only (never sold, ITEM-RARITY R-1). */
+export const COSMETIC_RARITIES = ['starter', 'common', 'rare', 'epic', 'legendary', 'iconic'] as const;
+/** Profile-wide cosmetics (no game): sold as cosmetic / cosmetic_bundle rows whose metadata.game is 'profile'. */
+export const PROFILE_ITEMS_GAME = 'profile' as const;
+/** Card animations, store frames and home stadiums (earned frames are reward-only `avatar` items; titles are earned only, never sold). */
+export const PROFILE_COSMETIC_SLOTS = ['card_animation', 'frame', 'stadium'] as const;
+export type ProfileCosmeticSlot = typeof PROFILE_COSMETIC_SLOTS[number];
 
 export const STORE_TX_EVENT_TYPES = [
   'checkout_session_created',
@@ -36,6 +69,7 @@ export const STORE_TX_EVENT_TYPES = [
   'squad_spin_payout',
   'squad_spin_refund',
   'wl_reward',
+  'refund_clawback',
 ] as const;
 
 export type StoreTxEventType = typeof STORE_TX_EVENT_TYPES[number];
@@ -68,6 +102,8 @@ export interface StorePurchaseRow {
   currency: string;
   fulfilled_at: string | null;
   created_at: string;
+  request_id?: string | null;
+  request_slug?: string | null;
 }
 
 export interface UserInventoryRow {
@@ -120,6 +156,8 @@ export interface WalletRow {
   coins: number;
   /** Present on persisted wallet rows; optional for legacy lightweight wallet DTOs. */
   coin_fraction_minor?: number;
+  /** Coins owed from a refund, in minor units (bigint, so a string from postgres.js). */
+  coin_debt_minor?: number | string;
 }
 
 export interface WalletStateRow extends WalletRow {
@@ -134,7 +172,7 @@ export interface CoinPackMetadata {
 export interface AvatarMetadata {
   avatarKey: string;
   avatarPartId?: string;
-  slot?: 'skin' | 'jersey' | 'hair' | 'glasses' | 'facialHair' | 'headwear' | 'earwear' | 'frame';
+  slot?: AvatarSlot;
   assetUrl: string;
 }
 
@@ -142,10 +180,48 @@ export interface ChanceCardMetadata {
   effect: 'fifty_fifty';
 }
 
+export interface CosmeticMetadata {
+  game: typeof ZONE_MATCH_GAME;
+  slot: CosmeticSlot;
+  itemId: string;
+  rarity: typeof COSMETIC_RARITIES[number];
+}
+
+export interface CosmeticBundleMetadata {
+  game: typeof ZONE_MATCH_GAME;
+  bundleId: string;
+  slot: CosmeticSlot;
+  /** Child cosmetic product slugs. */
+  items: string[];
+  discountPercent: number;
+}
+
+export interface ProfileCosmeticMetadata {
+  game: typeof PROFILE_ITEMS_GAME;
+  slot: ProfileCosmeticSlot;
+  itemId: string;
+  rarity: typeof COSMETIC_RARITIES[number];
+}
+
+export interface ProfileCosmeticBundleMetadata {
+  game: typeof PROFILE_ITEMS_GAME;
+  bundleId: string;
+  slot: ProfileCosmeticSlot;
+  items: string[];
+  discountPercent: number;
+}
+
+export type GameItemMetadata =
+  | CosmeticMetadata
+  | CosmeticBundleMetadata
+  | ProfileCosmeticMetadata
+  | ProfileCosmeticBundleMetadata;
+
 export type ProductMetadata =
   | CoinPackMetadata
   | AvatarMetadata
-  | ChanceCardMetadata;
+  | ChanceCardMetadata
+  | GameItemMetadata;
 
 export interface StoreProductResponse {
   id: string;
@@ -158,8 +234,22 @@ export interface StoreProductResponse {
   metadata: ProductMetadata;
 }
 
+/** What a coin purchase did; a replay (same requestId) returns the first purchase's receipt. */
+export interface StorePurchaseReceipt {
+  purchaseId: string;
+  requestId: string;
+  productSlug: string;
+  productType: StoreProductType;
+  coinsSpent: number;
+  /** Product slug → units granted. */
+  granted: Record<string, number>;
+  replayed: boolean;
+}
+
 export interface StoreWalletResponse {
   coins: number;
+  /** Display coins still owed from a refund; the next coins gained repay it first. Absent on old replayed snapshots. */
+  coinDebt?: number;
   /** @deprecated Always 5: only for clients cached before tickets were removed. */
   tickets: number;
   /** @deprecated Never buyable: only for clients cached before tickets were removed. */
@@ -169,6 +259,8 @@ export interface StoreWalletResponse {
     remainingSeconds: number;
     ticketsRemainingInWindow: number;
   };
+  /** @deprecated Always false: clients cached before tickets were removed hide every ticket surface on it. */
+  ticketsEnabled: false;
 }
 
 export interface StoreInventoryItemResponse {

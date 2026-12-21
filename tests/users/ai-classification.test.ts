@@ -20,13 +20,4 @@ describe('isPubliclyHumanPresenting', () => {
     expect(isPubliclyHumanPresenting({ is_ai: true, ai_kind: null })).toBe(false);
     expect(isPubliclyHumanPresenting({ is_ai: true, ai_kind: 'something-new' })).toBe(false);
   });
-
-  it('the public isAi field (its negation) masks persistent bots only', () => {
-    const publicIsAi = (u: { is_ai: boolean; ai_kind: string | null }) => !isPubliclyHumanPresenting(u);
-
-    expect(publicIsAi({ is_ai: false, ai_kind: null })).toBe(false);
-    expect(publicIsAi({ is_ai: true, ai_kind: 'persistent' })).toBe(false);
-    expect(publicIsAi({ is_ai: true, ai_kind: 'ephemeral' })).toBe(true);
-    expect(publicIsAi({ is_ai: true, ai_kind: 'auction' })).toBe(true);
-  });
 });

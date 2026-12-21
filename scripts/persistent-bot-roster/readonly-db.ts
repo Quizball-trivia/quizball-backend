@@ -47,8 +47,8 @@ export interface ReadOnlyDb {
   query: ReadOnlyQuery;
 }
 
-export function openReadOnlyDb(options: { statementTimeoutMs?: number } = {}): ReadOnlyDb {
-  const dsn = process.env.ROSTER_MEASURE_DATABASE_URL;
+export function openReadOnlyDb(options: { statementTimeoutMs?: number; dsn?: string } = {}): ReadOnlyDb {
+  const dsn = options.dsn ?? process.env.ROSTER_MEASURE_DATABASE_URL;
   if (!dsn) {
     throw new Error(
       'ROSTER_MEASURE_DATABASE_URL is required (this script never uses DATABASE_URL). ' +

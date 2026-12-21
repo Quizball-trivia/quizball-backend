@@ -251,6 +251,7 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
     setLobbyStatus: (...args: unknown[]) => setLobbyStatusMock(...args),
     removeMember: (...args: unknown[]) => removeMemberMock(...args),
     removeMembers: (...args: unknown[]) => removeMembersMock(...args),
+    clearWaitingDisconnect: vi.fn(async () => undefined),
   },
 }));
 

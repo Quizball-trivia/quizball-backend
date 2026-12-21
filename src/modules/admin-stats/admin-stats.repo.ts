@@ -45,7 +45,7 @@ const DUAL_IDENTITY_RUN_TABLES = [
   'ultimo_runs', 'name_chain_runs', 'buscaminas_runs', 'minuto_runs',
   'pistas_runs', 'conexiones_runs', 'dato_falso_runs', 'codenames_runs',
   'tenable_runs', 'football_race_runs', 'darts501_runs', 'draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs',
-  'shared_player_runs',
+  'shared_player_runs', 'sky_shot_runs',
 ] as const;
 
 /** The timeline event type for a daily run table: 'minuto_runs' → 'minuto'. */
@@ -545,6 +545,13 @@ export const adminPersonsRepo = {
       ORDER BY g.created_at DESC
       LIMIT ${limit} OFFSET ${offset}
     `;
+  },
+
+  /** Bots and seed fillers have no journey: the person list never shows them, and neither does opening one by id. */
+  async isPerson(userId: string): Promise<boolean> {
+    const rows = await sql<{ ok: boolean }[]>`
+      SELECT true AS ok FROM users WHERE id = ${userId} AND NOT is_ai AND NOT is_seed`;
+    return rows.length > 0;
   },
 
   /** A registered player's activity, newest first — the DB-truth "journey". */

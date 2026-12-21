@@ -118,6 +118,7 @@ export const adminPersonsService = {
 
   async activity(params: import('./admin-stats.schemas.js').PersonParams): Promise<import('./admin-stats.schemas.js').PersonActivityResponse> {
     const { adminPersonsRepo } = await import('./admin-stats.repo.js');
+    if (params.kind !== 'guest' && !(await adminPersonsRepo.isPerson(params.id))) return { activity: [] };
     const rows = params.kind === 'guest'
       ? await adminPersonsRepo.guestActivity(params.id, 200)
       : await adminPersonsRepo.registeredActivity(params.id, 200);

@@ -243,7 +243,7 @@ export const wlOrchestratorRepo = {
       `;
       if (runs > 0) return;
       await txSql`DELETE FROM wl_questions WHERE tournament_id = ${input.tournamentId}`;
-      await wlInsertTournamentSlots(txSql, input.tournamentId, input.slots);
+      await wlInsertTournamentSlots(txSql, input.tournamentId, input.slots, { storedShowPack: true });
       await txSql`
         UPDATE wl_tournaments
         SET config = config || ${sql.json({ show_rounds: input.layout, show_pack_hash: input.hash } as never)},

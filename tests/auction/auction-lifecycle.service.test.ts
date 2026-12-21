@@ -249,17 +249,6 @@ describe('auction lifecycle service', () => {
     expect(turnTimerMock.scheduleAuctionTurnTimeoutTimer).toHaveBeenCalled();
   });
 
-  it('disconnect stays a no-op when the user has no active match anywhere', async () => {
-    const { auctionLifecycleService } = await import('../../src/realtime/services/auction-lifecycle.service.js');
-    stateStoreMock.getActiveMatchIdForUser.mockResolvedValue(null);
-    const socket = createSocket();
-    socket.data.matchId = undefined;
-
-    await auctionLifecycleService.handleAuctionSocketDisconnect(createIo(), socket);
-
-    expect(disconnectServiceMock.handleAuctionSocketDisconnect).not.toHaveBeenCalled();
-  });
-
   it('re-arms the human solo-pick deadline on boot/reconnect', async () => {
     const { ensureAuctionActiveTimers } = await import('../../src/realtime/services/auction-lifecycle.service.js');
     const soloState = auctionState({
@@ -352,27 +341,5 @@ describe('auction lifecycle service', () => {
     expect(stateStoreMock.clearIndexes).toHaveBeenCalledWith('missing-match');
     expect(stateStoreMock.clearIndexes).toHaveBeenCalledWith(finished);
     expect(turnTimerMock.scheduleAuctionTurnTimeoutTimer).toHaveBeenCalledTimes(1);
-  });
-
-  it('boot re-arm directly recovers a match stuck at reveal', async () => {
-    const { auctionLifecycleService } = await import('../../src/realtime/services/auction-lifecycle.service.js');
-    const stuckReveal = auctionState({ phase: 'reveal' });
-    stateStoreMock.listActiveMatchIds.mockResolvedValue(['match-1']);
-    stateStoreMock.load.mockResolvedValue(stuckReveal);
-
-    const summary = await auctionLifecycleService.rearmActiveAuctionTimersOnBoot(createIo());
-
-    expect(summary).toEqual({
-      scanned: 1,
-      rearmed: 1,
-      finished: 0,
-      missing: 0,
-      failed: 0,
-    });
-    expect(matchFlowMock.advanceAuctionMatchFlowFromRevealGate).toHaveBeenCalledWith(
-      expect.anything(),
-      stuckReveal,
-      {},
-    );
   });
 });

@@ -5,6 +5,19 @@ import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 import type { QuizballServer, QuizballSocket } from '../../src/realtime/socket-server.js';
 
+// The rank layer is the database's: here only whether Auction is ranked, and what the table did at its end.
+const rank = vi.hoisted(() => ({ on: false, admit: undefined as boolean | undefined, rosterShort: false, withdrawn: [] as string[], finished: [] as Array<{ matchId: string; phase: string }> }));
+vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/modules/auction/v2/auction2.rank.js')>(),
+  auctionRankedOn: () => rank.on,
+  withAuctionRank: async <T,>(players: T) => players,
+  admitAuctionTable: async () => rank.admit ?? rank.on,
+  withdrawAuctionTable: async (matchId: string) => { rank.withdrawn.push(matchId); },
+  finishAuctionRank: async (state: { matchId: string; phase: string }) => { rank.finished.push({ matchId: state.matchId, phase: state.phase }); return true; },
+}));
+const closeTable = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('../../src/realtime/services/auction-lobby-teardown.service.js', () => ({ teardownFinishedLobbyAuction: closeTable }));
+
 const store = vi.hoisted(() => {
   const states = new Map<string, unknown>();
   const userIndex = new Map<string, string>();
@@ -13,7 +26,15 @@ const store = vi.hoisted(() => {
     states,
     userIndex,
     async load(matchId: string) { const s = states.get(matchId); return s ? clone(s) : null; },
+    failSave: false,
+    failAfterSave: false,
     async save(state: any, options: { now?: Date } = {}) {
+      if (api.failSave) throw new Error('claim lost');
+      if (api.failAfterSave) {
+        api.failAfterSave = false;
+        states.set(state.matchId, clone(state));
+        throw new Error('index write failed');
+      }
       const saved = { ...state, updatedAt: (options.now ?? new Date()).toISOString() };
       states.set(saved.matchId, clone(saved));
       for (const seat of saved.seats) {
@@ -89,8 +110,16 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   rejoinAuctionMatch: vi.fn(async () => false),
   startAuctionMatchForHumans: vi.fn(),
 }));
+const countRated = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/realtime/services/auction-bot-selection.service.js', () => ({
-  reserveAuctionPersistentBots: vi.fn(async () => []),
+  countRatedAuctionBots: countRated,
+  // A rated table seats roster players (all of them, unless the test says the roster runs short); others: one-off seats.
+  reserveAuctionPersistentBots: vi.fn(async ({ count }: { count: number }) => (rank.on
+    ? Array.from({ length: rank.rosterShort ? count - 1 : count }, (_, i) => ({
+      userId: `roster-${i}`, displayName: `Roster${i}`, avatarUrl: null, elo: 1000,
+      botProfile: { baseSkill: 0.5, consistency: 0.5, personalitySeed: i },
+    }))
+    : [])),
 }));
 vi.mock('../../src/realtime/services/auction-bot-reservation.service.js', () => ({
   releaseAuctionReservations: vi.fn(async () => undefined),
@@ -198,6 +227,17 @@ afterEach(() => {
 });
 
 describe('auction 2.0 realtime', () => {
+  it('begins closing a friendly table before slow reward writes can block Play Again', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const state = store.states.get(started.matchId) as Auction2MatchState;
+    store.states.set(started.matchId, { ...state, origin: 'lobby', sourceLobbyId: 'table' });
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, state => state?.phase === 'finished');
+    expect(closeTable).toHaveBeenCalledWith(io, expect.objectContaining({ sourceLobbyId: 'table', phase: 'finished' }));
+    expect(closeTable.mock.invocationCallOrder[0]).toBeLessThan(persist.fn.mock.invocationCallOrder[0]!);
+  });
+
   it('plays a whole match on timers alone: four full squads, a league, a final, rewards', async () => {
     const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
     const { io, emitted } = makeIo(connected);
@@ -284,7 +324,9 @@ describe('auction 2.0 realtime', () => {
     const after = store.states.get(started.matchId) as Auction2MatchState;
     expect(sent.filter((s) => s.event === 'auction2:error')).toHaveLength(0);
     expect(after.currentLot!.highestBidderSeatId).toBe('seat-human-1');
-    expect(Date.parse(after.currentLot!.clockEndsAt!)).toBeGreaterThan(Date.parse(clockBefore));
+    // Ranked: the opening clock ran ten seconds; once the lot has a bid every bid restarts a six-second one.
+    expect(clockBefore).toBeTruthy();
+    expect(Date.parse(after.currentLot!.clockEndsAt!)).toBe(Date.now() + 6_000);
     expect(emitted.at(-1)!.payload.event).toEqual({ type: 'bid', seatId: 'seat-human-1', amount: 3_000_000 });
 
     // Bidding against yourself, and bidding on a lot that is not the open one.
@@ -375,6 +417,109 @@ describe('auction 2.0 realtime', () => {
     expect(store.states.has(started.matchId)).toBe(false);
     expect(persist.fn).not.toHaveBeenCalled();
     expect(a.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a ranked table the only human left plays on to its end, so his result comes when it would with people still there', async () => {
+    rank.on = true;
+    try {
+      const connected = new Map<string, any[]>();
+      const { io } = makeIo(connected);
+      const a = makeSocket('u1');
+      connected.set('u1', [a.raw]);
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+      // Its roster bots count the match for their day once it is on.
+      expect(countRated).toHaveBeenCalledWith(started.matchId, ['roster-0', 'roster-1', 'roster-2']);
+      a.raw.data.matchId = started.matchId;
+      await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 2);
+      await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+      expect(a.raw.data.matchId).toBeUndefined();
+      expect(rank.finished.filter((f) => f.matchId === started.matchId)).toHaveLength(0);
+
+      const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+      expect(final!.rankings!.find((r) => r.userId === 'u1')!.forfeited).toBe(true);
+      expect(rank.finished.filter((f) => f.matchId === started.matchId).map((f) => f.phase)).toEqual(['finished']);
+    } finally {
+      rank.on = false;
+    }
+  });
+
+  it('a ranked table that cannot be rated does not start (its tickets are refunded, not spent on an unrated game)', async () => {
+    rank.on = true;
+    rank.admit = false;
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/could not be rated/);
+      expect(store.states.size).toBe(0);
+    } finally {
+      rank.on = false;
+      rank.admit = undefined;
+    }
+  });
+
+  it('a ranked table the roster cannot fill does not start (no one-off seat at a rated table)', async () => {
+    rank.on = true;
+    rank.rosterShort = true;
+    countRated.mockClear();
+    const { releaseAuctionReservations } = await import('../../src/realtime/services/auction-bot-reservation.service.js');
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/could not be rated/);
+      expect(store.states.size).toBe(0);
+      expect(releaseAuctionReservations).toHaveBeenCalledWith(expect.any(String), 'seating_failed');
+      // Nobody played: no bot used up a match of its day.
+      expect(countRated).not.toHaveBeenCalled();
+    } finally {
+      rank.on = false;
+      rank.rosterShort = false;
+    }
+  });
+
+  it('a rated table saved before its start failed keeps its bots seated and counts them once', async () => {
+    rank.on = true;
+    store.failAfterSave = true;
+    countRated.mockClear();
+    const { releaseAuctionReservations } = await import('../../src/realtime/services/auction-bot-reservation.service.js');
+    vi.mocked(releaseAuctionReservations).mockClear();
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/index write failed/);
+      expect(releaseAuctionReservations).not.toHaveBeenCalled();
+      expect(countRated).toHaveBeenCalledTimes(1);
+      expect(countRated).toHaveBeenCalledWith(expect.any(String), ['roster-0', 'roster-1', 'roster-2']);
+    } finally {
+      rank.on = false;
+      store.failAfterSave = false;
+    }
+  });
+
+  it('a rated table whose state could not be saved is taken back from the rank layer (it never started)', async () => {
+    rank.on = true;
+    store.failSave = true;
+    try {
+      const { io } = makeIo(new Map());
+      await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' })).rejects.toThrow(/claim lost/);
+      expect(rank.withdrawn).toHaveLength(1);
+    } finally {
+      rank.on = false;
+      store.failSave = false;
+      rank.withdrawn.length = 0;
+    }
+  });
+
+  it('a rated table plays on to its end even if the ranked switch goes off meanwhile', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    rank.on = true;
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    rank.on = false;
+    a.raw.data.matchId = started.matchId;
+    await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
+    await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+    expect(store.states.has(started.matchId)).toBe(true);
+    const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    expect(final!.phase).toBe('finished');
   });
 
   it('does not punish leaving while the league is only being replayed', async () => {

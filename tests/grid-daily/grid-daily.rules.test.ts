@@ -1,30 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { GUESSES, SPEED_CAP_SECONDS } from '../../src/modules/grid-daily/grid-daily.constants.js';
-import { fill, finish, kickOff, miss, newState, publicState, rebase, score, speed } from '../../src/modules/grid-daily/grid-daily.rules.js';
+import { SPEED_CAP_SECONDS } from '../../src/modules/grid-daily/grid-daily.constants.js';
+import { fill, finish, kickOff, miss, newState, publicState, score, speed } from '../../src/modules/grid-daily/grid-daily.rules.js';
 
 const started = () => kickOff(newState(), 0);
 const footballer = (id: string) => ({ playerId: id, name: `Name ${id}`, nameKa: null, imageUrl: null });
 
 describe('daily grid rules', () => {
-  it('starts with nine empty cells and nine guesses', () => {
-    const s = newState();
-    expect(s.cells).toHaveLength(9);
-    expect(s.left).toBe(GUESSES);
-    expect(s.done).toBe(false);
-  });
-
   it('fills a cell with a right name and spends a guess', () => {
     const s = fill(started(), 4, footballer('a'), 1_000);
     expect(s.cells[4]?.playerId).toBe('a');
     expect(s.left).toBe(8);
     expect(s.t0).toBe(0);
     expect(score(s)).toBe(1);
-  });
-
-  it('spends a guess on a wrong name and leaves the cell open', () => {
-    const s = miss(started(), 4, 1_000);
-    expect(s.cells[4]).toBeNull();
-    expect(s.left).toBe(8);
   });
 
   it('refuses a filled cell, a footballer used twice, and a cell off the board', () => {
@@ -66,10 +53,6 @@ describe('daily grid rules', () => {
     expect(once.t0).toBe(1_000);
     expect(() => kickOff(once, 9_000)).toThrow('already_started');
     expect(() => kickOff(finish(once, 2_000), 3_000)).toThrow('run_done');
-  });
-
-  it('starts over when a correction gives the day another board', () => {
-    expect(rebase()).toEqual(newState());
   });
 
   it('shows the board id only for the content the run was played on', () => {

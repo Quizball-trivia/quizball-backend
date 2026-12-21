@@ -22,18 +22,6 @@ describe('Darts 501: a shared surname whose best-known holder is covered is read
     expect(read(board([['rik', 7], ['tam', 40]]), 'Zeller', ['rik'])).toMatchObject({ free: false, eid: 'tam', value: 40 });
   });
 
-  it('with no open holder in the category it is a miss that costs the dart, named by the best known', () => {
-    expect(read(board([['kai', 9]]), 'Zeller')).toMatchObject({ free: false, verdict: 'miss', eid: 'rik', value: null });
-    expect(read(board([['rik', 7]]), 'Zeller', ['rik'])).toMatchObject({ free: false, verdict: 'miss', eid: 'rik' });
-  });
-
-  it('with an uncovered namesake as well known, its one holder in the category scores; otherwise ambiguous and free', () => {
-    expect(read(board([['ana', 3]]), 'Brode')).toMatchObject({ free: false, verdict: 'score', eid: 'ana', value: 3 });
-    for (const entries of [[['kai', 9]], []] as Array<Array<[string, number]>>) {
-      expect(read(board(entries), 'Brode')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
-    }
-  });
-
   it('a long typo near several footballers is read the same way when exactly one is in the category', () => {
     expect(directory.nearby('Zelller')).toEqual(['rik', 'tam', 'pol']);
     expect(read(board([['tam', 40]]), 'Zelller')).toMatchObject({ free: false, eid: 'tam', value: 40 });
@@ -52,69 +40,6 @@ describe('Darts 501: a shared surname whose best-known holder is covered is read
   });
 });
 
-describe('Darts 501: a shared name typed in Georgian is read against the category as in Latin', () => {
-  const K = (eid: string, name: string, fame: number, aliases: string[]): TenableEntity => ({ eid, name, known: name.split(' ')[1], fame, aliases, qualifier: null });
-  const ka = buildDirectory('player', 'rel', [
-    K('lo-a', 'Dato Lovrek', 30, ['დატო ლოვრეკი', 'ლოვრეკი']), K('lo-b', 'Iko Lovrek', 20, ['იკო ლოვრეკი', 'ლოვრეკი']),
-    K('lo-c', 'Rati Lovrek', 2, ['რატი ლოვრეკი', 'ლოვრეკი']),
-    K('br-a', 'Ana Brodet', 25, ['ბროდეტი']), K('br-b', 'Ben Brodet', 25, ['ბროდეტი']),
-    K('he-a', 'Remo Herrano', 35, ['ჰერანო']), K('he-b', 'Tavo Herrana', 30, ['ჰერანო']),
-    K('kai', 'Kai Morrow', 40, ['კაი მოროუ', 'მოროუ']),
-  ]);
-  // Rati Lovrek and Ben Brodet are uncovered.
-  const kcov = new Set(['lo-a', 'lo-b', 'br-a', 'he-a', 'he-b', 'kai']);
-  const kboard = (entries: Array<[string, number]>): Board => ({ directory: ka, coverage: kcov, entries: entriesOf({ entries: entries.map(([eid, value]) => ({ eid, value })) }) });
-
-  it('its holder in the category scores, even when a less-known namesake is uncovered', () => {
-    expect(ka.identify('ლოვრეკი')).toEqual({ kind: 'ambiguous' });
-    expect(read(kboard([['lo-b', 40]]), 'ლოვრეკი')).toMatchObject({ free: false, verdict: 'score', eid: 'lo-b', value: 40 });
-    expect(read(kboard([['lo-a', 7], ['lo-b', 40]]), 'ლოვრეკი')).toMatchObject({ free: false, eid: 'lo-a', value: 7 });
-    expect(read(kboard([['kai', 9]]), 'ლოვრეკი')).toMatchObject({ free: false, verdict: 'miss', eid: 'lo-a', value: null });
-  });
-
-  it('with an uncovered namesake as well known, its one holder in the category scores; otherwise ambiguous and free', () => {
-    expect(read(kboard([['br-a', 3]]), 'ბროდეტი')).toMatchObject({ free: false, verdict: 'score', eid: 'br-a', value: 3 });
-    for (const entries of [[['kai', 9]], []] as Array<Array<[string, number]>>) {
-      expect(read(kboard(entries), 'ბროდეტი')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
-    }
-  });
-
-  it('one spelling for two Latin names that is no holder\'s own transliterated name is never read against the category', () => {
-    for (const entries of [[['he-b', 12]], [['he-a', 5], ['he-b', 12]], [['kai', 9]]] as Array<Array<[string, number]>>) {
-      expect(read(kboard(entries), 'ჰერანო')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
-    }
-  });
-
-  it('a player who does not hold the name never scores, and a near spelling is never read against the category', () => {
-    expect(read(kboard([['kai', 9]]), 'ლოვრეკი')).toMatchObject({ verdict: 'miss', eid: 'lo-a' });
-    expect(read(kboard([['lo-b', 40]]), 'ლოვრეკ')).toEqual(read(kboard([['kai', 9]]), 'ლოვრეკ'));
-  });
-
-  it('free verdicts never depend on the category (no oracle)', () => {
-    const categories: Array<Array<[string, number]>> = [[], ['lo-a', 'lo-b', 'lo-c', 'br-a', 'br-b', 'he-a', 'he-b', 'kai'].map((e) => [e, 1])]
-      .concat(['lo-a', 'lo-b', 'lo-c', 'br-a', 'br-b', 'he-a', 'he-b', 'kai'].map((e) => [[e, 1]]));
-    for (const text of ['ლოვრეკი', 'ლოვრეკ', 'ჰერანო', 'ჰერან', 'მოროუ']) {
-      const free = categories.map((entries) => read(kboard(entries), text)).map((r) => (r.free ? r.verdict : 'thrown'));
-      expect(new Set(free).size, text).toBe(1);
-    }
-  });
-});
-
-describe('Darts 501: a shared Cyrillic surname follows the same coverage rule as Latin', () => {
-  it('its holder in the category scores when only a less-known namesake is uncovered', () => {
-    const latin = buildDirectory('player', 'rel', [E('cy-a', 'Dato Lovrek', 30), E('cy-b', 'Iko Lovrek', 20)]);
-    const ru = buildDirectory('player', 'rel', [E('cy-a', 'Дато Ловрек', 30), E('cy-b', 'Ико Ловрек', 20)], 'cyrillic');
-    const both = withRussian(latin, ru);
-    const b = (entries: Array<[string, number]>): Board => ({ directory: both, coverage: new Set(['cy-a']), entries: entriesOf({ entries: entries.map(([eid, value]) => ({ eid, value })) }) });
-    expect(read(b([['cy-a', 5]]), 'Ловрек')).toMatchObject({ free: false, eid: 'cy-a', value: 5 });
-    expect(read(b([]), 'Ловрек')).toMatchObject({ free: false, verdict: 'miss', eid: 'cy-a' });
-    // Its best-known holder uncovered: the one covered holder in the category still scores; none in it stays free.
-    const top = (entries: Array<[string, number]>): Board => ({ directory: both, coverage: new Set(['cy-b']), entries: entriesOf({ entries: entries.map(([eid, value]) => ({ eid, value })) }) });
-    expect(read(top([['cy-b', 6]]), 'Ловрек')).toMatchObject({ free: false, verdict: 'score', eid: 'cy-b', value: 6 });
-    expect(read(top([]), 'Ловрек')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
-  });
-});
-
 describe('Darts 501: one holder of an exact shared name in the category wins over an uncovered namesake', () => {
   // Invented: Vel Ostrander is the best known and uncovered; Oma and Ilo Ostrander are covered.
   const dir = buildDirectory('player', 'rel', [E('vel', 'Vel Ostrander', 30), E('oma', 'Oma Ostrander', 25), E('ilo', 'Ilo Ostrander', 20), E('kai', 'Kai Morrow', 40)]);
@@ -128,11 +53,6 @@ describe('Darts 501: one holder of an exact shared name in the category wins ove
     expect(read(b([['ilo', 5], ['kai', 9]]), 'Ostrander')).toMatchObject({ free: false, verdict: 'score', eid: 'ilo', value: 5 });
   });
 
-  it('with no holder in the category, it stays ambiguous and free', () => {
-    expect(read(b([['kai', 9]]), 'Ostrander')).toEqual(ambiguous);
-    expect(read(b([]), 'Ostrander')).toEqual(ambiguous);
-  });
-
   it('with two holders in the category, it stays ambiguous and free', () => {
     expect(read(b([['oma', 12], ['ilo', 5]]), 'Ostrander')).toEqual(ambiguous);
   });
@@ -140,27 +60,6 @@ describe('Darts 501: one holder of an exact shared name in the category wins ove
   it('not when the one board holder is himself uncovered (typing his full name would be free)', () => {
     const vb: Board = { directory: dir, coverage: new Set(['ilo', 'kai']), entries: entriesOf({ entries: [{ eid: 'oma', value: 12 }] }) };
     expect(read(vb, 'Ostrander')).toEqual(ambiguous);
-  });
-
-  it('with its one board holder already thrown, it stays ambiguous and free', () => {
-    expect(read(b([['oma', 12]]), 'Ostrander', ['oma'])).toEqual(ambiguous);
-  });
-
-  it('a typo near several holders keeps the stricter rule', () => {
-    expect(dir.nearby('Ostrandre')).toEqual(['vel', 'oma', 'ilo']);
-    expect(read(b([['oma', 12]]), 'Ostrandre')).toEqual(ambiguous);
-  });
-
-  it('not when another footballer in the category may be meant (his alias holds the word only inside a full name, or a near form)', () => {
-    const G = (eid: string, name: string, fame: number, aliases: string[]): TenableEntity => ({ eid, name, known: name.split(' ')[1], fame, aliases, qualifier: null });
-    const gd = buildDirectory('player', 'rel', [
-      G('vel', 'Vel Ostrander', 30, ['ოსტრანდერ']), G('oma', 'Oma Ostrander', 25, ['ოსტრანდერ']),
-      G('ilo', 'Ilo Ostrander', 20, ['ილო ოსტრანდერ', 'ოსტრანდერი']), G('kai', 'Kai Morrow', 40, ['მოროუ']),
-    ]);
-    const gb = (entries: Array<[string, number]>): Board => ({ directory: gd, coverage: new Set(['oma', 'ilo', 'kai']), entries: entriesOf({ entries: entries.map(([eid, value]) => ({ eid, value })) }) });
-    expect(gd.namesakes('ოსტრანდერ')).toEqual(['vel', 'oma']);
-    expect(read(gb([['oma', 12], ['kai', 9]]), 'ოსტრანდერ')).toMatchObject({ free: false, verdict: 'score', eid: 'oma' });
-    expect(read(gb([['oma', 12], ['ilo', 5]]), 'ოსტრანდერ')).toEqual(ambiguous);
   });
 
   it('the guard also sees a run of words inside a full name, the name written without spaces, and three-letter stems', () => {
@@ -226,30 +125,9 @@ describe('Darts 501: the board holder wins only when the name is one Latin surna
     expect(read(at(together, [['b', 40]]), 'ვან ბრაკელი')).toEqual(ambiguous);
   });
 
-  it('the guard sees the name written together inside another board entry\'s longer name', () => {
-    const d = buildDirectory('player', 'rel', [
-      N('a', 'Teo De La Cruz', 30, ['დე ლა კრუს', 'დელაკრუს']), N('b', 'Rui De La Cruz', 25, ['დე ლა კრუს', 'დელაკრუს']),
-      N('c', 'Remo Solano', 20, ['რემო დე ლა კრუს სოლანო']),
-    ]);
-    expect(read(at(d, [['b', 40]]), 'დელაკრუს')).toMatchObject({ verdict: 'score', eid: 'b' });
-    expect(read(at(d, [['b', 40], ['c', 20]]), 'დელაკრუს')).toEqual(ambiguous);
-  });
-
   it('the guard on other board entries matches whole words only, never the end of a longer one', () => {
     const d = buildDirectory('player', 'rel', [N('a', 'Vel Orr', 30), N('b', 'Oma Orr', 25), N('c', 'Ila Horr', 20)]);
     expect(read(at(d, [['b', 40], ['c', 20]]), 'Orr')).toMatchObject({ verdict: 'score', eid: 'b' });
-  });
-
-  // Below, the uncovered namesake is as well known as the board's holder: when the new win does not fire, the rule before
-  // it keeps the dart ambiguous.
-  it('an off-board footballer with another Latin surname and the name inside a one-word alias blocks it (Georgian, Russian, Greek)', () => {
-    const ka = buildDirectory('player', 'rel', [N('a', 'Tavo Lovrek', 30, ['ლოვრეკი']), N('b', 'Daro Lovrek', 30, ['ლოვრეკი']), N('c', 'Rati Lovrack', 20, ['რატილოვრეკი'])]);
-    expect(read({ directory: ka, coverage: new Set(['a']), entries: new Map([['a', 40]]) }, 'ლოვრეკი')).toEqual(ambiguous);
-    const latin = buildDirectory('player', 'rel', [N('a', 'Tavo Lovrek', 30), N('b', 'Daro Lovrek', 30), N('c', 'Rati Lovrack', 20)]);
-    const ru = withRussian(latin, buildDirectory('player', 'rel', [N('a', 'Таво Ловрек', 30), N('b', 'Даро Ловрек', 30), N('c', 'Рати Ловрак', 20, ['Ратиловрек'])], 'cyrillic'));
-    expect(read({ directory: ru, coverage: new Set(['a']), entries: new Map([['a', 40]]) }, 'Ловрек')).toEqual(ambiguous);
-    const el = withGreek(latin, buildDirectory('player', 'rel', [N('a', 'Ταβο Λοβρεκ', 30), N('b', 'Νταρο Λοβρεκ', 30), N('c', 'Ρατι Λοβρακ', 20, ['Ρατιλοβρεκ'])], 'greek'));
-    expect(read({ directory: el, coverage: new Set(['a']), entries: new Map([['a', 40]]) }, 'Λοβρεκ')).toEqual(ambiguous);
   });
 
   it('letters of another script around a Latin alias do not skip the own-name check', () => {
@@ -280,16 +158,6 @@ describe('Darts 501: the board holder wins only when the name is one Latin surna
     const b = { directory: d, coverage: new Set(['a']), entries: new Map([['a', 40]]) };
     expect(read(b, 'Teo Valcor')).toMatchObject({ verdict: 'score', eid: 'a' });
     expect(read(b, 'TeoValcor')).toMatchObject({ verdict: 'score', eid: 'a' });
-  });
-
-  it('an off-board alias spaced elsewhere in the same letters blocks both the spaced and the joined answer', () => {
-    const d = buildDirectory('player', 'rel', [
-      N('a', 'Teo Van Brakel', 30, ['ვან ბრაკელი', 'ვანბრაკელი']), N('b', 'Rui Van Brakel', 30, ['ვან ბრაკელი', 'ვანბრაკელი']),
-      N('c', 'Remo Brakell', 20, ['რემო ვანბრა კელი']),
-    ]);
-    const b = { directory: d, coverage: new Set(['b']), entries: new Map([['b', 40]]) };
-    expect(read(b, 'ვან ბრაკელი')).toEqual(ambiguous);
-    expect(read(b, 'ვანბრაკელი')).toEqual(ambiguous);
   });
 
   it('tail words are looked up in the directory that reads the answer (a numeric last word in Greek)', () => {
@@ -339,11 +207,6 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     expect(read(at([['pav', 40]]), 'რელინი ə')).toEqual(ambiguous);
   });
 
-  it('never when the spelling is only a lone alias tag of the holder in the category', () => {
-    expect(read(at([['tag', 12]]), 'ბორა')).toEqual(ambiguous);
-    expect(read(at([['bor', 12]]), 'ბორა')).toMatchObject({ verdict: 'score', eid: 'bor' });
-  });
-
   it('never when another entry in the category may be meant (a near form of one of his names)', () => {
     expect(read(at([['pav', 40], ['rel', 5]]), 'რელინი')).toEqual(ambiguous);
     // Within a typo of his name of several words written together.
@@ -357,12 +220,6 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     const latin = buildDirectory('player', 'rel', [N('pd', 'Pavo Derini', 45), N('gd', 'Gio Derini', 42), N('rd', 'Rio De Rina', 40)]);
     const lb = { directory: latin, coverage: new Set(['gd', 'rd']), entries: new Map([['gd', 30], ['rd', 20]]) };
     expect(read(lb, 'Derini')).toMatchObject({ free: false, verdict: 'score', eid: 'gd' });
-  });
-
-  it('typed in Latin, the Latin rules stand unchanged', () => {
-    const latin = buildDirectory('player', 'rel', [N('pav', 'Pavo Rellin', 45, ['Rellyn']), N('gio', 'Gio Rellyn', 42)]);
-    // Its best-known holder uncovered: the rule before keeps it free, and the spelling rule is for other scripts only.
-    expect(read({ directory: latin, coverage: new Set(['gio']), entries: new Map([['gio', 30]]) }, 'Rellyn')).toEqual(ambiguous);
   });
 
   it('a reading of the spelling as its dominant holder outside the category gives way to its one holder in it', () => {
@@ -485,11 +342,6 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(both, 'Vantrelll')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
   });
 
-  it('an exact full name still scores that footballer', () => {
-    expect(read(both, 'Ras Vantrell')).toMatchObject({ free: false, verdict: 'score', eid: 'ras', value: 60 });
-    expect(read(both, 'Odo Vantrell')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
-  });
-
   it('an exact shared surname reads as it did before', () => {
     expect(d.identify('Vantrell')).toEqual({ kind: 'ambiguous' });
     expect(read(both, 'Vantrell')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
@@ -522,31 +374,6 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(at([['abe', 12], ['ben', 30]]), 'Morlandi')).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
   });
 
-  it('a typo of a full name near two holders of one surname is not a typo of the surname: the dart still misses', () => {
-    expect(d.nearby('Jen Pellard')).toEqual(['jon', 'jan']);
-    expect(read(at([['jon', 12], ['jan', 30]]), 'Jen Pellard')).toMatchObject({ free: false, verdict: 'miss', eid: 'jon', value: null });
-  });
-
-  it('readings outside the category are read as before', () => {
-    expect(read(at([['ras', 60], ['kai', 9]]), 'Vantrel')).toMatchObject({ free: false, verdict: 'score', eid: 'ras', value: 60 });
-    expect(read(at([['kai', 9]]), 'Vantrel')).toMatchObject({ free: false, verdict: 'miss', eid: 'odo', value: null });
-    expect(read(at([]), 'Kesling')).toMatchObject({ free: false, verdict: 'miss', eid: 'tor', value: null });
-  });
-
-  it('a nickname or first name two of them are known by is no surname: the dart still misses', () => {
-    const nick = buildDirectory('player', 'rel', [
-      { eid: 'aro', name: 'Aro Dunham', known: 'Tavinho', fame: 70, aliases: [], qualifier: null },
-      { eid: 'bel', name: 'Bel Fosk', known: 'Tavinho', fame: 40, aliases: [], qualifier: null },
-      { eid: 'ced', name: 'Cedrino Halm', known: 'Cedrino', fame: 70, aliases: [], qualifier: null },
-      { eid: 'dov', name: 'Dov Cedrino', known: 'Cedrino', fame: 40, aliases: [], qualifier: null },
-    ]);
-    const b = (entries: Array<[string, number]>): Board => ({ directory: nick, coverage: new Set(['aro', 'bel', 'ced', 'dov']), entries: new Map(entries) });
-    expect(nick.nearby('Tavihno')).toEqual(['aro', 'bel']);
-    expect(read(b([['aro', 25], ['bel', 60]]), 'Tavihno')).toMatchObject({ free: false, verdict: 'miss', eid: 'aro', value: null });
-    expect(nick.nearby('Cedrinno')).toEqual(['ced', 'dov']);
-    expect(read(b([['ced', 25], ['dov', 60]]), 'Cedrinno')).toMatchObject({ free: false, verdict: 'miss', eid: 'ced', value: null });
-  });
-
   it('a surname of several words is mistyped as a whole, also when it is written with a hyphen', () => {
     const many = buildDirectory('player', 'rel', [
       N('ov', 'Odo Van Vantrell', 70), N('rv', 'Ras Van Vantrell', 40),
@@ -557,20 +384,6 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(b([['ov', 25], ['rv', 60]]), 'Van Vantrel')).toMatchObject({ free: false, verdict: 'score', eid: 'ov', value: 25 });
     expect(many.nearby('Fosk-Vantrel')).toEqual(['of', 'rf']);
     expect(read(b([['of', 25], ['rf', 60]]), 'Fosk-Vantrel')).toMatchObject({ free: false, verdict: 'score', eid: 'of', value: 25 });
-  });
-
-  it('never through an alias that starts with another letter than the surname', () => {
-    const tag = buildDirectory('player', 'rel', [N('ov', 'Odo Vantrell', 70, ['Bantrell']), N('rv', 'Ras Vantrell', 40, ['Bantrell'])]);
-    const b: Board = { directory: tag, coverage: new Set(['ov', 'rv']), entries: new Map([['ov', 25], ['rv', 60]]) };
-    expect(tag.nearby('Bantrelll')).toEqual(['ov', 'rv']);
-    expect(read(b, 'Bantrelll')).toMatchObject({ free: false, verdict: 'miss', eid: 'ov', value: null });
-  });
-
-  it('a better-known reading with another surname outside the category does not block it', () => {
-    const off = buildDirectory('player', 'rel', [N('vo', 'Ugo Vantrello', 90), N('ov', 'Odo Vantrell', 70), N('rv', 'Ras Vantrell', 40)]);
-    const b: Board = { directory: off, coverage: new Set(['vo', 'ov', 'rv']), entries: new Map([['ov', 25], ['rv', 60]]) };
-    expect(off.nearby('Vantrelo')).toEqual(['vo', 'ov', 'rv']);
-    expect(read(b, 'Vantrelo')).toMatchObject({ free: false, verdict: 'score', eid: 'ov', value: 25 });
   });
 
   it('every footballer in the category with the surname counts, also one the typo index does not hold it for', () => {

@@ -230,11 +230,4 @@ describe.skipIf(!url)('content fixer on Football Grid (real PostgreSQL)', () => 
     const ctx = (await sql<[{ c: Record<string, any> }]>`SELECT hq.content_gap_context('grid_daily', 'club:vale|club:moor', ${P_HALF}, NULL, NULL) AS c`)[0].c;
     expect(ctx).toMatchObject({ found: true, targetRelease: null, people: [{ inRow: false, inColumn: false }] });
   });
-
-  it('membership on other games still goes to a person; the instructions gained a Grid section once', async () => {
-    const [m] = await sql`SELECT instructions FROM hq.members WHERE slug = 'answer-gap-monitor'`;
-    expect(m.instructions.match(/FOOTBALL GRID \(games football_grid/g)).toHaveLength(1);
-    const [v] = await sql`SELECT instructions FROM hq.members WHERE slug = 'content-verifier'`;
-    expect(v.instructions).toContain('FOOTBALL GRID memberships');
-  });
 });

@@ -18,14 +18,10 @@ vi.mock('../../src/core/config.js', () => ({
 }));
 
 import {
-  trackRoadToGoalQuestionResolved,
   trackRoadToGoalRunSettled,
   trackRoadToGoalRunStarted,
 } from '../../src/modules/road-to-goal/road-to-goal.analytics.js';
-import type {
-  RoadToGoalQuestionSnapshot,
-  RoadToGoalRoundRow,
-} from '../../src/modules/road-to-goal/road-to-goal.types.js';
+import type { RoadToGoalRoundRow } from '../../src/modules/road-to-goal/road-to-goal.types.js';
 
 const round: RoadToGoalRoundRow = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -55,70 +51,10 @@ const round: RoadToGoalRoundRow = {
   settled_at: null,
 };
 
-const question: RoadToGoalQuestionSnapshot = {
-  commitment_salt: 'a'.repeat(64),
-  question_id: '44444444-4444-4444-8444-444444444444',
-  difficulty: 'easy',
-  prompt: { en: 'Question', ka: 'Question' },
-  options: [
-    { id: 'a', text: { en: 'A', ka: 'A' } },
-    { id: 'b', text: { en: 'B', ka: 'B' } },
-  ],
-  correct_option_id: 'a',
-  expected_accuracy_bp: 7_000,
-  calibration_source: 'blended',
-};
-
 describe('Road to Goal analytics', () => {
   beforeEach(() => {
     mocks.nodeEnv = 'prod';
     mocks.trackEvent.mockReset();
-  });
-
-  it('tracks an idempotent authoritative run start', () => {
-    trackRoadToGoalRunStarted(round);
-
-    expect(mocks.trackEvent).toHaveBeenCalledWith(
-      'road_to_goal_run_started',
-      round.user_id,
-      expect.objectContaining({
-        $insert_id: `road-to-goal:${round.id}:started`,
-        round_id: round.id,
-        stake_coins: 25,
-        total_zones: 11,
-      }),
-    );
-  });
-
-  it('tracks correctness, survival, timing, and calibrated odds per zone', () => {
-    trackRoadToGoalQuestionResolved({
-      row: { ...round, cleared_zones: 1, phase: 'decision', state_version: 2 },
-      question,
-      zone: 1,
-      outcome: 'correct',
-      answerMs: 2_350,
-      survived: true,
-      expectedAccuracyBp: 7_000,
-      targetSurvivalBp: 8_000,
-      correctSurvivalBp: 8_300,
-      wrongSurvivalBp: 7_300,
-      appliedSurvivalBp: 8_300,
-      rollBp: 5_123,
-    });
-
-    expect(mocks.trackEvent).toHaveBeenCalledWith(
-      'road_to_goal_question_resolved',
-      round.user_id,
-      expect.objectContaining({
-        zone: 1,
-        difficulty: 'easy',
-        answered_correctly: true,
-        survived: true,
-        answer_duration_ms: 2_350,
-        correct_survival_bp: 8_300,
-        roll_bp: 5_123,
-      }),
-    );
   });
 
   it('tracks terminal economy and total duration without exposing answer text', () => {

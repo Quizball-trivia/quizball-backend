@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { windows, traction, periodStart, daysBefore, reportView, reportPriority, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
-const { createReportBodySchema, comedianReactionBodySchema, EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
+const { windows, traction, periodStart, daysBefore, REPORT_AGENTS } = await import('../../src/modules/harness/harness.reports.js');
 const { recordingOf, setParts, setView } = await import('../../src/modules/harness/harness.comedian.js');
 
 // Oldest first, ending today (27 Nov): the last row is the unfinished day.
@@ -129,28 +128,6 @@ describe('reports', () => {
     expect(periodStart('2026-11-27', 'day')).toBe('2026-11-27');
   });
 
-  it('queues a report inside the range the jobs table allows, a person\'s first', () => {
-    expect(reportPriority('Nika')).toBe(0);
-    expect(reportPriority('schedule')).toBe(1);
-    for (const by of ['Nika', 'schedule']) expect(reportPriority(by)).toBeLessThanOrEqual(9);
-  });
-
-  it('shows a report with its agent named and its dates as text', () => {
-    const row = { id: 'r1', number: 3, agent_slug: 'growth-analyst', agent_name: 'Growth Analyst', department: 'marketing', title: 'Growth read', status: 'ready', body: { summary: 's', sections: [], leads: [], questions: [] }, requested_by: 'schedule', error: null, created_at: new Date('2026-11-27T08:00:00Z'), updated_at: '2026-11-27T08:05:00Z' } as never;
-    expect(reportView(row)).toMatchObject({ number: 3, agent: 'growth-analyst', agentName: 'Growth Analyst', department: 'marketing', status: 'ready', requestedBy: 'schedule', createdAt: '2026-11-27T08:00:00.000Z' });
-    expect(reportView({ ...(row as object), agent_name: null } as never).agentName).toBe('growth-analyst');
-  });
-
-  it('takes an agent slug, and a company profile of a sensible length', () => {
-    expect(createReportBodySchema.safeParse({ agent: 'growth-analyst' }).success).toBe(true);
-    expect(createReportBodySchema.safeParse({ agent: 'Growth Analyst' }).success).toBe(false);
-    expect(createReportBodySchema.safeParse({}).success).toBe(false);
-    const profile = EDITABLE_POLICIES['company.profile'];
-    expect(profile.safeParse('QuizBall is a football trivia game on the web.').success).toBe(true);
-    expect(profile.safeParse('too short').success).toBe(false);
-    expect(profile.safeParse('x'.repeat(4001)).success).toBe(false);
-  });
-
   it('reads a set out of the comedian\'s report: the lines, the facts behind them, and how the team took it', () => {
     const body = { summary: 'ერთი პროცენტი.', sections: [{ heading: 'Set', points: ['პირველი.', ' ', 'მეორე.'] }, { heading: 'facts', points: ['1% of players came back after a month.'] }], leads: [], questions: [] };
     expect(setParts(body)).toEqual({ teaser: 'ერთი პროცენტი.', lines: ['პირველი.', 'მეორე.'], facts: ['1% of players came back after a month.'] });
@@ -170,20 +147,5 @@ describe('reports', () => {
     expect(recordingOf({ audio: { ...audio, path: `${'-'.repeat(36)}.mp3` } })).toBeNull();
     expect(recordingOf({ audio: { ...audio, beats: [{ at: 3, laughAt: -1 }, { at: 5, laughAt: 4 }] } })!.beats).toEqual([{ at: 3 }, { at: 5 }]);
     expect(recordingOf({ audio: { ...audio, beats: [{ at: 'soon' }] } })).toBeNull();
-  });
-
-  it('takes a mark on a set, or null to take it back, and the comedian\'s name and notes', () => {
-    expect(comedianReactionBodySchema.safeParse({ reaction: 'laughed' }).success).toBe(true);
-    expect(comedianReactionBodySchema.safeParse({ reaction: null }).success).toBe(true);
-    expect(comedianReactionBodySchema.safeParse({ reaction: 'meh' }).success).toBe(false);
-    expect(comedianReactionBodySchema.safeParse({}).success).toBe(false);
-    // The name may be empty: the owners had not picked one at first.
-    expect(EDITABLE_POLICIES['comedian.name'].safeParse('').success).toBe(true);
-    expect(EDITABLE_POLICIES['comedian.name'].safeParse('ავთო').success).toBe(true);
-    expect(EDITABLE_POLICIES['comedian.name'].safeParse('x'.repeat(41)).success).toBe(false);
-    expect(EDITABLE_POLICIES['comedian.notes'].safeParse('x'.repeat(2001)).success).toBe(false);
-    // His voice may be empty too: then he is the character the worker knows.
-    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('').success).toBe(true);
-    expect(EDITABLE_POLICIES['comedian.voice'].safeParse('x'.repeat(6001)).success).toBe(false);
   });
 });

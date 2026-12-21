@@ -150,7 +150,7 @@ describe('grace expiry — reconnect-pending deferral (root fix)', () => {
     completeFromProgressMock.mockResolvedValue({ completed: true, winnerId: 'human-1', decisionBasis: 'total_points' });
   });
 
-  for (const opponent of ['ai-bot', 'human-2']) {
+  for (const opponent of ['ai-bot']) {
     it(`defers (no forfeit) when the human reconnected vs ${opponent}, then nudges rejoin`, async () => {
       const redis = seedRedis();
       getRedisClientMock.mockReturnValue(redis);

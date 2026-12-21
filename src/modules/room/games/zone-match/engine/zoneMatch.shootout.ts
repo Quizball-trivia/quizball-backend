@@ -4,12 +4,16 @@
  * kicks alternate (the side that kicked off shoots first, the other keeps goal), both answer the same question, and the
  * kick is a goal when the shooter is right and the keeper wrong, or both are right and the shooter was faster (more
  * points). Level points is a save, both wrong a miss. Five kicks each, ending early once one side can't catch up; level
- * after that, sudden death in pairs until one scores and the other doesn't. Pure.
+ * after that, sudden death in pairs until one scores and the other doesn't — at most SHOOTOUT_SUDDEN_DEATH_PAIRS of
+ * them. Still level then, the side that answered right faster across the whole shootout wins. Pure.
  */
 
 import type { ZoneSide as DuelSide } from './zoneMatch.rules.js';
 
 export const SHOOTOUT_KICKS_EACH = 5;
+export const SHOOTOUT_SUDDEN_DEATH_PAIRS = 3;
+/** Every kick of a shootout that goes the distance; level after it, the faster side takes it (shootoutTiebreak). */
+export const SHOOTOUT_MAX_KICKS = (SHOOTOUT_KICKS_EACH + SHOOTOUT_SUDDEN_DEATH_PAIRS) * 2;
 /** Ranked 1.0's points: 10 per whole second left (after a short grace), 0 for a wrong answer. */
 const GRACE_MS = 500;
 
@@ -19,6 +23,8 @@ export interface Kick {
   shooter: DuelSide;
   result: KickResult;
   points: Record<DuelSide, number>;
+  /** How long each right answer took (null when wrong or not answered): the last tiebreak. */
+  timeMs?: Record<DuelSide, number | null>;
 }
 
 const other = (side: DuelSide): DuelSide => (side === 'player' ? 'opponent' : 'player');
@@ -31,11 +37,11 @@ export function answerPoints(correct: boolean, timeMs: number | null, questionMs
 }
 
 /** One kick: who shot, and how it went given both answers' points. */
-export function resolveKick(shooter: DuelSide, points: Record<DuelSide, number>): Kick {
+export function resolveKick(shooter: DuelSide, points: Record<DuelSide, number>, timeMs?: Record<DuelSide, number | null>): Kick {
   const keeper = other(shooter);
   const result: KickResult =
     points[shooter] > points[keeper] ? 'goal' : points[shooter] === 0 && points[keeper] === 0 ? 'missed' : 'saved';
-  return { shooter, result, points };
+  return timeMs ? { shooter, result, points, timeMs } : { shooter, result, points };
 }
 
 /** Who shoots the next kick: the opener, then alternating. */
@@ -66,6 +72,32 @@ export function shootoutWinner(kicks: Kick[], opener: DuelSide): DuelSide | null
   if (taken[opener] !== taken[second]) return null;
   if (goals.player === goals.opponent) return null;
   return goals.player > goals.opponent ? 'player' : 'opponent';
+}
+
+/** How a shootout still level after every kick was settled. */
+export type ShootoutDecider = 'points' | 'time' | 'coin';
+
+/**
+ * A shootout still level after every kick: more points across it (right and fast) wins; level points, the less total
+ * time on right answers — only when every right answer's time is known (kicks from before times were kept have none);
+ * otherwise null, and the caller tosses the coin.
+ */
+export function shootoutTiebreak(kicks: Kick[]): { winner: DuelSide; by: Exclude<ShootoutDecider, 'coin'> } | null {
+  const points = { player: 0, opponent: 0 };
+  const time = { player: 0, opponent: 0 };
+  let timed = true;
+  for (const kick of kicks) {
+    for (const side of ['player', 'opponent'] as const) {
+      points[side] += kick.points[side];
+      if (kick.points[side] === 0) continue;
+      const t = kick.timeMs?.[side];
+      if (t === null || t === undefined) timed = false;
+      else time[side] += t;
+    }
+  }
+  if (points.player !== points.opponent) return { winner: points.player > points.opponent ? 'player' : 'opponent', by: 'points' };
+  if (timed && points.player > 0 && time.player !== time.opponent) return { winner: time.player < time.opponent ? 'player' : 'opponent', by: 'time' };
+  return null;
 }
 
 export function isSuddenDeath(kicks: Kick[]): boolean {

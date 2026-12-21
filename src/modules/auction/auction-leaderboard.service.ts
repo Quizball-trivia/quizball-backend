@@ -1,3 +1,4 @@
+import { withFlair } from '../badges/badges.flair.js';
 import { getOrLoadJson } from '../../core/json-cache.js';
 import { boardCacheScope, GLOBAL_BOARD, type BoardFilter } from '../leaderboards/board-filter.js';
 import { userRankCacheKey } from '../leaderboards/rank-cache.js';
@@ -12,7 +13,7 @@ export const auctionLeaderboardService = {
   async getLeaderboard(limit: number, offset: number, filter: BoardFilter = GLOBAL_BOARD) {
     const key = `auction:leaderboard:v2:${boardCacheScope(filter)}:${limit}:${offset}`;
     return getOrLoadJson(key, LIVE_LEADERBOARD_CACHE_TTL_SECONDS, () =>
-      auctionLeaderboardRepo.listLeaderboard(limit, offset, filter)
+      auctionLeaderboardRepo.listLeaderboard(limit, offset, filter).then(withFlair)
     );
   },
 

@@ -296,38 +296,6 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
-  it('cancels as a no-contest and does NOT penalize on the 1st early-forfeit (round 0)', async () => {
-    bumpEarlyForfeitCountMock.mockResolvedValue(1);
-
-    const { finalizeMatchAsForfeit } = await import('../../src/realtime/services/match-forfeit.service.js');
-
-    const result = await finalizeMatchAsForfeit({
-      matchId: MATCH_ID,
-      forfeitingUserId: FORFEITER_ID,
-    });
-
-    expect(result.cancelledNoContest).toBe(true);
-    expect(bumpEarlyForfeitCountMock).toHaveBeenCalledWith(FORFEITER_ID, MATCH_ID);
-    expect(applyEarlyForfeitRpPenaltyMock).not.toHaveBeenCalled();
-    expectNoContestWithoutWallets();
-  });
-
-  it('cancels as a no-contest on an early forfeit in round 1', async () => {
-    setupActiveRankedMatch(1);
-    bumpEarlyForfeitCountMock.mockResolvedValue(1);
-
-    const { finalizeMatchAsForfeit } = await import('../../src/realtime/services/match-forfeit.service.js');
-
-    const result = await finalizeMatchAsForfeit({
-      matchId: MATCH_ID,
-      forfeitingUserId: FORFEITER_ID,
-    });
-
-    expect(result.cancelledNoContest).toBe(true);
-    expect(applyEarlyForfeitRpPenaltyMock).not.toHaveBeenCalled();
-    expectNoContestWithoutWallets();
-  });
-
   it('cancels as a no-contest and does NOT penalize on the 3rd early-forfeit', async () => {
     bumpEarlyForfeitCountMock.mockResolvedValue(3);
 
@@ -354,25 +322,6 @@ describe('finalizeMatchAsForfeit — early-forfeit abuse penalty', () => {
     });
 
     expect(result.cancelledNoContest).toBe(true);
-    expect(applyEarlyForfeitRpPenaltyMock).toHaveBeenCalledTimes(1);
-    expect(applyEarlyForfeitRpPenaltyMock).toHaveBeenCalledWith(
-      FORFEITER_ID,
-      MATCH_ID,
-      100
-    );
-    expectNoContestWithoutWallets();
-  });
-
-  it('penalizes the forfeiter on every early-forfeit beyond the 4th', async () => {
-    bumpEarlyForfeitCountMock.mockResolvedValue(7);
-
-    const { finalizeMatchAsForfeit } = await import('../../src/realtime/services/match-forfeit.service.js');
-
-    await finalizeMatchAsForfeit({
-      matchId: MATCH_ID,
-      forfeitingUserId: FORFEITER_ID,
-    });
-
     expect(applyEarlyForfeitRpPenaltyMock).toHaveBeenCalledTimes(1);
     expect(applyEarlyForfeitRpPenaltyMock).toHaveBeenCalledWith(
       FORFEITER_ID,

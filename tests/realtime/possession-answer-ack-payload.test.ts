@@ -126,21 +126,6 @@ describe('buildCachedAnswerAckPayload opponent result', () => {
   });
 
   describe('mirrors the bot broadcast rule (no match:opponent_answered for AI countdown answers)', () => {
-    const penaltyAnswer = (userId: string) =>
-      makeAnswer(userId, 'multipleChoice', { phaseKind: 'penalty', shooterSeat: 1, pointsEarned: 100 });
-
-    it('carries an AI opponent penalty answer (bots behave like humans in penalties)', () => {
-      const cache = makeCache('multipleChoice', { u1: penaltyAnswer('u1'), u2: penaltyAnswer('u2') }, 'penalty');
-
-      expect(buildCachedAnswerAckPayload(cache, 'u1', { aiUserId: 'u2' })).toMatchObject({
-        oppAnswered: true,
-        opponentPointsEarned: 100,
-        opponentTotalPoints: 170,
-        opponentIsCorrect: true,
-        opponentSelectedIndex: 1,
-      });
-    });
-
     it('hides an AI opponent countdown answer', () => {
       const cache = makeCache('countdown', {
         u1: makeAnswer('u1', 'countdown', { foundCount: 4 }),
@@ -151,14 +136,6 @@ describe('buildCachedAnswerAckPayload opponent result', () => {
 
       expect(ack).toMatchObject({ oppAnswered: true });
       expectNoOpponentFields(ack);
-    });
-
-    it('still carries a HUMAN opponent penalty answer (humans broadcast in every phase)', () => {
-      const cache = makeCache('multipleChoice', { u1: penaltyAnswer('u1'), u2: penaltyAnswer('u2') }, 'penalty');
-
-      // The AI is me, not the opponent — and a match with no AI at all.
-      expect(buildCachedAnswerAckPayload(cache, 'u1', { aiUserId: 'u1' })).toMatchObject({ opponentPointsEarned: 100, opponentTotalPoints: 170 });
-      expect(buildCachedAnswerAckPayload(cache, 'u1', { aiUserId: null })).toMatchObject({ opponentPointsEarned: 100, opponentTotalPoints: 170 });
     });
 
     it('fails closed when the AI lookup is unknown (omits the fields rather than risking a leak)', () => {

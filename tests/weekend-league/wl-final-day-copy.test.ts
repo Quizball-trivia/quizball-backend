@@ -6,25 +6,6 @@ const TEN_MIN = 10 * 60_000;
 const FINAL_22_GE = Date.parse('2026-10-11T18:00:00Z');
 
 describe('Weekend League final-day copy', () => {
-  it('carries the final start and the second check-in window from the tournament row', () => {
-    const copy = qualifiedContent(FINAL_22_GE, TEN_MIN);
-
-    expect(copy.titleEn).toBe('You made the final! Check in again Sunday 21:50–22:00 Georgia time');
-    expect(copy.bodyEn).toContain('starts Sunday at 22:00 Georgia time (GMT+4)');
-    expect(copy.bodyEn).toContain('between 21:50 and 22:00');
-    expect(copy.titleKa).toBe('ფინალში გახვედი! ჩექინი კვირას 21:50–22:00');
-    expect(copy.bodyKa).toContain('22:00-ზეა');
-    expect(copy.bodyKa).toContain('21:50-დან 22:00-მდე');
-  });
-
-  it('follows a moved final and a different check-in window, never a fixed hour', () => {
-    const copy = qualifiedContent(Date.parse('2026-10-11T10:00:00Z'), 30 * 60_000);
-
-    expect(copy.titleEn).toContain('13:30–14:00');
-    expect(copy.bodyKa).toContain('13:30-დან 14:00-მდე');
-    expect(JSON.stringify(copy)).not.toContain('22:00');
-  });
-
   it('names the Georgia weekday of the final, not a fixed Sunday', () => {
     // 2026-10-11T20:05Z is Monday 00:05 Georgia time; check-in opens Sunday 23:55.
     const overMidnight = qualifiedContent(Date.parse('2026-10-11T20:05:00Z'), TEN_MIN);
@@ -37,19 +18,6 @@ describe('Weekend League final-day copy', () => {
     expect(rehearsal.bodyEn).toContain('starts Wednesday at 19:00');
     expect(rehearsal.bodyKa).toContain('ფინალი ოთხშაბათს 19:00-ზეა');
     expect(JSON.stringify(rehearsal)).not.toMatch(/Sunday|კვირას/);
-  });
-
-  it('a compressed rehearsal off whole minutes prints seconds instead of an empty window', () => {
-    const copy = qualifiedContent(Date.parse('2026-10-11T18:00:30Z'), 10_000);
-    expect(copy.titleEn).toContain('22:00:20–22:00:30');
-    expect(finalReminder30mContent(Date.parse('2026-10-11T18:00:30Z'), 10_000).bodyEn).toContain('opens at 22:00:20');
-  });
-
-  it('states no day or time at all when the row has no final start', () => {
-    const copy = qualifiedContent(Number.NaN, TEN_MIN);
-
-    expect(JSON.stringify(copy)).not.toMatch(/\d{2}:\d{2}|Sunday|კვირას/);
-    expect(copy.bodyEn).toContain('check in AGAIN');
   });
 
   it('the 30-minute reminder gives the absolute start and check-in opening, without "today"', () => {

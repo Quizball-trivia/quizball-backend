@@ -18,6 +18,21 @@ const admission = new DbAdmissionController(
 
 // Keep the physical pool and the application admission budget aligned. This is
 // a per-replica pool; aggregate it across every replica before choosing values.
+/**
+ * Whether a connection string reaches Supavisor transaction mode (port 6543), which cannot keep prepared statements or
+ * session state. The effective port: the URL's (any spelling, e.g. 06543), else PGPORT, as postgres.js resolves it.
+ * Unparseable URLs count as the pooler (fail closed).
+ */
+export function usesTransactionPooler(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    // As postgres.js resolves it: the URL's port, else parseInt(PGPORT) ("6543abc" connects to 6543).
+    const port = new URL(url).port || env.PGPORT || '';
+    return Number.parseInt(port, 10) === 6543;
+  } catch {
+    return true;
+  }
+}
+
 const rawSql = postgres(config.DATABASE_URL ?? '', {
   max: DB_POOL_MAX,
   idle_timeout: 20,
@@ -33,7 +48,7 @@ const rawSql = postgres(config.DATABASE_URL ?? '', {
     idle_in_transaction_session_timeout: 15_000,
   },
   onnotice: () => {},
-  prepare: false,
+  prepare: config.DB_PREPARE && !usesTransactionPooler(config.DATABASE_URL ?? ''),
   debug: false,
 });
 

@@ -36,13 +36,13 @@ describeLocal('regression: friendly party-quiz lobby', () => {
     await teardownRun();
   });
 
-  it('lobby party-quiz (2 players) plays to completion with coherent standings', async () => {
+  it.each([2, 3, 4, 5, 6])('lobby party-quiz (%i players) plays to completion with coherent standings', async (players) => {
     const { bootFriendlyLobbyMatch, playLobbyMatch } = await import('../../game-regression/src/runner.mjs');
     const { checkPartyInvariants } = await import('../../game-regression/src/party-invariants.mjs');
     const { formatViolation } = await import('../../game-regression/src/invariants.mjs');
     const { checkPostMatchState, formatPostMatchViolation } = await import('../../game-regression/src/post-match.mjs');
 
-    const run = await bootFriendlyLobbyMatch({ variant: 'friendly_party_quiz', startTimeoutMs: 25_000 });
+    const run = await bootFriendlyLobbyMatch({ variant: 'friendly_party_quiz', extraPlayers: players - 2, startTimeoutMs: 25_000 });
 
     expect(run.lobbyId, 'lobby should be created').toBeTruthy();
     expect(run.matchId, 'host start should produce a match').toBeTruthy();

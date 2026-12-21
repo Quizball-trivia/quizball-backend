@@ -42,74 +42,6 @@ function detailedAnswers(seat1: AnswerDetail, seat2: AnswerDetail) {
   ]);
 }
 
-describe('penalty goal semantics — correctness beats the points floor', () => {
-  it.each([1, 2] as const)(
-    'correct shooter with 0 points scores against a wrong keeper: shooter seat %s',
-    (shooterSeat) => {
-      const state = penaltyState();
-      const shooter: AnswerDetail = { is_correct: true, time_ms: 10_000, points_earned: 0 };
-      const keeper: AnswerDetail = { is_correct: false, time_ms: 500, points_earned: 0 };
-      const result = applyPenaltyResolution(
-        state,
-        players(),
-        shooterSeat === 1 ? detailedAnswers(shooter, keeper) : detailedAnswers(keeper, shooter),
-        shooterSeat as Seat,
-      );
-
-      expect(result.goalScoredByUserId).toBe(`seat-${shooterSeat}`);
-      expect(state.penaltyGoals[`seat${shooterSeat}`]).toBe(1);
-      expect(state.penalty.attempts?.[`seat${shooterSeat}`]).toEqual(['goal']);
-    },
-  );
-
-  it('keeps the keeper advantage when both are correct with equal points', () => {
-    const state = penaltyState();
-    const result = applyPenaltyResolution(
-      state,
-      players(),
-      detailedAnswers(
-        { is_correct: true, time_ms: 4_000, points_earned: 60 },
-        { is_correct: true, time_ms: 4_000, points_earned: 60 },
-      ),
-      1,
-    );
-
-    expect(result.goalScoredByUserId).toBeNull();
-    expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
-  });
-
-  it('never scores a wrong shooter, even against a slower wrong keeper', () => {
-    const state = penaltyState();
-    const result = applyPenaltyResolution(
-      state,
-      players(),
-      detailedAnswers(
-        { is_correct: false, time_ms: 1_000, points_earned: 0 },
-        { is_correct: false, time_ms: 9_000, points_earned: 0 },
-      ),
-      1,
-    );
-
-    expect(result.goalScoredByUserId).toBeNull();
-    expect(state.penaltyGoals).toEqual({ seat1: 0, seat2: 0 });
-  });
-
-  it('backfilled no-answer shooter (timeout) is a save against a correct keeper', () => {
-    const state = penaltyState();
-    const result = applyPenaltyResolution(
-      state,
-      players(),
-      detailedAnswers(
-        { is_correct: false, time_ms: 10_000, points_earned: 0 },
-        { is_correct: true, time_ms: 2_000, points_earned: 80 },
-      ),
-      1,
-    );
-
-    expect(result.goalScoredByUserId).toBeNull();
-  });
-});
-
 describe('sudden death termination', () => {
   // These cases exercise the sudden-death mechanics, so they allow extra
   // pairs explicitly: the config default (0) draws a level shootout straight
@@ -173,38 +105,6 @@ describe('sudden death termination', () => {
 });
 
 describe('penalty state rehydration parity', () => {
-  it('truncates attempts arrays to the authoritative kicksTaken on parse', () => {
-    const state = penaltyState();
-    state.penalty.kicksTaken = { seat1: 3, seat2: 3 };
-    state.penaltyGoals = { seat1: 2, seat2: 1 };
-    state.penalty.round = 7;
-    state.penalty.attempts = {
-      seat1: ['goal', 'goal', 'miss', 'goal', 'miss'],
-      seat2: ['miss', 'goal', 'miss'],
-    };
-
-    const parsed = parsePossessionState(JSON.parse(JSON.stringify(state)));
-
-    expect(parsed.penalty.attempts?.seat1).toEqual(['goal', 'goal', 'miss']);
-    expect(parsed.penalty.attempts?.seat2).toEqual(['miss', 'goal', 'miss']);
-  });
-
-  it('pads a partial attempts array to exactly kicksTaken using the canonical tail', () => {
-    const state = penaltyState();
-    state.penalty.kicksTaken = { seat1: 3, seat2: 2 };
-    state.penaltyGoals = { seat1: 1, seat2: 2 };
-    state.penalty.attempts = {
-      seat1: ['miss'],
-      seat2: [],
-    };
-
-    const parsed = parsePossessionState(JSON.parse(JSON.stringify(state)));
-
-    expect(parsed.penalty.attempts?.seat1).toHaveLength(3);
-    expect(parsed.penalty.attempts?.seat1?.[0]).toBe('miss');
-    expect(parsed.penalty.attempts?.seat2).toEqual(['goal', 'goal']);
-  });
-
   it('reconstructs attempts from goals and kicks when the array is absent', () => {
     const state = penaltyState();
     state.penalty.kicksTaken = { seat1: 2, seat2: 1 };

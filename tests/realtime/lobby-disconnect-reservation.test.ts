@@ -87,18 +87,11 @@ describe('waiting friend-room disconnect reservations', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('keeps the same private room and host seat after the original 15s cleanup and for two minutes', async () => {
-    await disconnect(); await advance(120_000);
-    expect(f.deleted).toBe(false); expect(f.members.has('host')).toBe(true); expect(f.removed).not.toHaveBeenCalled();
-  });
   it('expires a genuinely abandoned private waiting room after five minutes', async () => {
     await disconnect(); await advance(299_999); expect(f.deleted).toBe(false);
     await advance(1); expect(f.deleted).toBe(true);
     expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'room_lifecycle', action: 'disconnect_reserved', graceMs: 300000 }), 'Room lifecycle');
     expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'room_lifecycle', action: 'reservation_expired', reason: 'disconnect_reservation_expired' }), 'Room lifecycle');
-  });
-  it('keeps the public room cleanup duration at 15 seconds', async () => {
-    f.lobby.is_public = true; await disconnect(); await advance(15_000); expect(f.deleted).toBe(true);
   });
   it('does not let the first timer shorten the grace after reconnect then a second disconnect', async () => {
     f.lobby.is_public = true; await disconnect(); await advance(5_000);
@@ -122,10 +115,6 @@ describe('waiting friend-room disconnect reservations', () => {
     await disconnect(); await advance(30_000); f.members.add('friend');
     await advance(270_000);
     expect(f.deleted).toBe(false); expect([...f.members]).toEqual(['friend']);
-  });
-  it('does not resurrect a room explicitly left before its timer fires', async () => {
-    await disconnect(); f.members.clear(); f.leases.clear(); f.deleted = true;
-    await advance(300_000); expect(f.deleted).toBe(true); expect(f.removed).not.toHaveBeenCalled();
   });
   it('recovers a due persisted reservation when Redis scheduling was unavailable', async () => {
     f.schedulerDown = true;

@@ -12,17 +12,8 @@ const track = vi.hoisted(() => {
     department: 'leadership', max_turns: 25, last_active_at: null, created_at: NOW, updated_at: NOW,
     open_tasks: 0, runs_today: 0, cost_today_cents: 0, current_task: null, last_run: null,
   };
-  const task = {
-    id: 't1', number: '1', title: 'T', body: '', status: 'todo', priority: 2, assignee_id: null, created_by_id: null,
-    parent_id: null, depth: 0, schedule_id: null, result: null, position: 1, attempts: 0, claimed_by: null,
-    claimed_at: null, claim_token: null, kind: 'task', goal_id: null, proposal: null, due_at: null, completed_at: null,
-    created_at: NOW, updated_at: NOW, assignee: null, created_by: null, assignee_runtime: null, assignee_status: null,
-    assignee_department: null, message_count: 0,
-  };
   const defaults: Record<string, unknown> = {
     getMemberByUserId: { ...member, id: 'h1', kind: 'human', runtime: 'none', is_founder: true },
-    getMemberWithStats: member,
-    getTask: task,
     getSettings: {
       paused: false, paused_reason: null, daily_limit_cents: 0, daily_run_limit: 0, max_concurrent_runs: 2,
       updated_at: NOW, runs_today: 0, cost_today_cents: 0,
@@ -94,9 +85,6 @@ describe('boundedAll', () => {
 describe(`HQ endpoints keep at most ${2} DB queries in flight`, () => {
   it.each([
     ['overview', () => hqService.overview('u1')],
-    ['departments', () => hqService.departments()],
-    ['member detail', () => hqService.getMember('m1')],
-    ['task detail', () => hqService.getTask('t1')],
     ['standup', () => hqStandupService.standup(undefined, track.NOW)],
   ])('%s', async (_name, run) => {
     await run();

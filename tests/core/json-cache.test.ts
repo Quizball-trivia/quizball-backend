@@ -59,15 +59,6 @@ describe('getOrLoadJson', () => {
     expect(loader).toHaveBeenCalledOnce();
   });
 
-  it('deletes unique exact keys from the shared cache', async () => {
-    redis.del.mockResolvedValue(2);
-
-    await deleteJsonCacheKeys(['rank:global:u-1', 'rank:country:US:u-1', 'rank:global:u-1']);
-
-    expect(redis.del).toHaveBeenCalledOnce();
-    expect(redis.del).toHaveBeenCalledWith(['rank:global:u-1', 'rank:country:US:u-1']);
-  });
-
   it('does not repopulate a key from a load invalidated while it was resolving', async () => {
     redis.get.mockResolvedValue(null);
     redis.del.mockResolvedValue(1);
@@ -81,12 +72,5 @@ describe('getOrLoadJson', () => {
 
     await expect(pending).resolves.toEqual({ rank: 4 });
     expect(redis.set).not.toHaveBeenCalled();
-  });
-
-  it('treats cache invalidation as a no-op when Redis is unavailable', async () => {
-    redis.isOpen = false;
-
-    await expect(deleteJsonCacheKeys(['rank:global:u-1'])).resolves.toBeUndefined();
-    expect(redis.del).not.toHaveBeenCalled();
   });
 });

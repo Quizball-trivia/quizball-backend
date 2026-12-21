@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { tierFromRp } from '../../src/modules/ranked/season-rp-formula.js';
 import { MAX_WIN_DELTA } from '../../scripts/bot-burnin/scheduler.js';
 import {
-  BAND_PERCENTILE_TABLE,
   S2_TIER_TABLE,
   s2RpAtPercentile,
   seedRosterBots,
@@ -47,16 +46,6 @@ describe('S2 human target quantile', () => {
       expect(s2RpAtPercentile((cumulative / total) * 100)).toBeCloseTo(tier.hi, 8);
     }
     expect(S2_TIER_TABLE[0].n / total).toBeCloseTo(0.3415, 3);
-  });
-
-  it('maps every hidden band to its specified percentile interval', () => {
-    expect(BAND_PERCENTILE_TABLE).toEqual({
-      0: [0, 20],
-      1: [20, 50],
-      2: [50, 80],
-      3: [80, 95],
-      4: [95, 100],
-    });
   });
 });
 

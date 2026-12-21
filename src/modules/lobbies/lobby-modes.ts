@@ -1,3 +1,4 @@
+import { isOnlineOnlyRoomGame } from '../room/room.types.js';
 import { config } from '../../core/config.js';
 import { isDuelGameEnabled } from '../duel/duel.config.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
@@ -5,7 +6,8 @@ import { roomGameSeats } from '../room/room.types.js';
 import type { LobbyGameMode } from '../../realtime/socket.types.js';
 
 export const FRIENDLY_LOBBY_MAX_MEMBERS = 6;
-export const FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS = 3;
+/** Legacy auction: three seats, bots fill the empty ones. Auction 2.0 (AUCTION_V2_ENABLED): the room is the table, 2 to 10 people and no bots. */
+export const FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS = config.AUCTION_V2_ENABLED ? 10 : 3;
 export const FOOTBALL_GRID_LOBBY_MAX_MEMBERS = 2;
 export const DUEL_LOBBY_MAX_MEMBERS = 2;
 export const ROOM_GAME_LOBBY_MAX_MEMBERS = 8;
@@ -61,15 +63,16 @@ export const LOBBY_MODES: Readonly<Record<LobbyGameMode, LobbyModeCapabilities>>
       ? null
       : { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe lobbies are temporarily unavailable' }),
   },
-  // Empty seats are backfilled with bots, so one human may start.
+  // Legacy: empty seats are backfilled with bots, so one human may start. Auction 2.0: everyone at the table is in the room.
   auction: {
     capacity: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS,
     playable: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS,
     guestAllowed: true,
+    // The table that starts (lobby-auction-start) asks for two at an Auction 2.0 one; a legacy client may start alone.
     hostStart: { min: 1, max: FRIENDLY_AUCTION_LOBBY_MAX_MEMBERS },
     needsCategories: false,
     promotesToPartyQuiz: false,
-    unavailable: alwaysAvailable,
+    unavailable: () => config.AUCTION_ENABLED ? null : { code: 'ROOM_GAME_UNAVAILABLE', message: 'Auction is unavailable' },
   },
   ranked_sim: {
     capacity: FRIENDLY_LOBBY_MAX_MEMBERS,
@@ -101,7 +104,8 @@ export const LOBBY_MODES: Readonly<Record<LobbyGameMode, LobbyModeCapabilities>>
     hostStart: { min: 2, max: ROOM_GAME_LOBBY_MAX_MEMBERS },
     needsCategories: false,
     promotesToPartyQuiz: false,
-    unavailable: (roomGame) => (isRoomGameEnabled(roomGame)
+    // (An online-only game has ranked tables, never a friend room.)
+    unavailable: (roomGame) => (isRoomGameEnabled(roomGame) && !isOnlineOnlyRoomGame(roomGame)
       ? null
       : { code: 'ROOM_GAME_UNAVAILABLE', message: 'This game cannot be played with friends right now' }),
   },

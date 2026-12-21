@@ -426,6 +426,7 @@ export const statSniperLeaderboardEntrySchema = z.object({
   rank: z.number().int().positive(),
   username: z.string(),
   avatarCustomization: z.unknown().nullable(),
+  ballId: z.string().optional(),
   country: z.string().nullable(),
   /** Accuracy 0–100: average proximity points over the day's questions. */
   score: z.number().int(),
@@ -628,6 +629,8 @@ export const completeDailyChallengeResponseSchema = z.object({
   xpAwarded: z.number().int().nonnegative(),
   wallet: z.object({
     coins: z.number().int().nonnegative(),
+    tickets: z.number().int().nonnegative()
+      .describe('Deprecated: always 5. Kept only for clients cached before tickets were removed.'),
   }).optional(),
 });
 

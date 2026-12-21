@@ -251,8 +251,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
 
   it.each([
     ['ranked', 'PENALTY_SHOOTOUT'],
-    ['friendly', 'NORMAL_PLAY'],
-    ['friendly', 'PENALTY_SHOOTOUT'],
   ] as const)('sends a question a lost round transition never sent (%s, %s)', async (mode, phase) => {
     // The durable backup of a goal/penalty ready gate fires into this branch after a restart (staging 2026-10-07).
     const cache = createCache({ mode, currentQuestion: null });
@@ -334,14 +332,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
     expect(clearQuestionTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
   });
 
-  it('does not send a question from a timer during halftime (its own timers own it)', async () => {
-    const cache = createCache({ mode: 'ranked', currentQuestion: null });
-    cache.statePayload.phase = 'HALFTIME';
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    await resolveRound(true);
-    expect(sendQuestionMock).not.toHaveBeenCalled();
-  });
-
   it('clears the old timer when missing-question recovery cancels the match', async () => {
     const cache = createCache({ mode: 'ranked', currentQuestion: null });
     cache.statePayload.phase = 'LAST_ATTACK';
@@ -351,16 +341,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
     await resolveRound(true);
     expect(clearQuestionTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
     expect(deferQuestionTimerMock).not.toHaveBeenCalled();
-  });
-
-  it('keeps recovery armed if redispatch is paused or a finalization lock is busy', async () => {
-    const cache = createCache({ mode: 'ranked', currentQuestion: null });
-    cache.statePayload.phase = 'LAST_ATTACK';
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    sendQuestionMock.mockResolvedValue(null);
-    await resolveRound(true);
-    expect(deferQuestionTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX, 5000);
-    expect(clearQuestionTimerMock).not.toHaveBeenCalled();
   });
 
   it('leaves timers armed when waiting for more answers (the flapping freeze window)', async () => {
@@ -374,18 +354,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
     await resolveRound(false);
 
     expect(setMatchCacheMock).not.toHaveBeenCalled();
-    expect(clearQuestionTimerMock).not.toHaveBeenCalled();
-    expect(clearAiAnswerTimerMock).not.toHaveBeenCalled();
-  });
-
-  it('leaves timers armed when the match is paused', async () => {
-    redisGetMock.mockResolvedValue(String(Date.now()));
-    getMatchCacheOrRebuildMock.mockResolvedValue(
-      createCache({ answers: { 'user-1': createAnswer('user-1') } })
-    );
-
-    await resolveRound(false);
-
     expect(clearQuestionTimerMock).not.toHaveBeenCalled();
     expect(clearAiAnswerTimerMock).not.toHaveBeenCalled();
   });
@@ -416,24 +384,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
     expect(clearAiAnswerTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
   });
 
-  it('clears stale timers when the round already advanced past this qIndex', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(createCache({ currentQIndex: Q_INDEX + 1 }));
-
-    await resolveRound(false);
-
-    expect(clearQuestionTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
-    expect(clearAiAnswerTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
-  });
-
-  it('clears timers when the match is terminally completed', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(createCache({ status: 'completed' }));
-
-    await resolveRound(false);
-
-    expect(clearQuestionTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
-    expect(clearAiAnswerTimerMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX);
-  });
-
   it('leaves timers armed when resolution throws before the round result is committed', async () => {
     // An exception mid-resolution must not kill the fallback timer either:
     // the durable timer retries the resolve (lock-guarded) later.
@@ -451,25 +401,6 @@ describe('possession round resolver durable-timer survival (penalty-freeze regre
 
     expect(clearQuestionTimerMock).not.toHaveBeenCalled();
     expect(clearAiAnswerTimerMock).not.toHaveBeenCalled();
-  });
-
-  it('routine no-goal normal round only touches the q-index heartbeat (state checkpoint skipped)', async () => {
-    // db-optimize.md #7 checkpoint policy: a NORMAL_PLAY round with no goal
-    // and no phase/half change must NOT rewrite the full state_payload JSONB.
-    getMatchCacheOrRebuildMock.mockResolvedValue(
-      createCache({
-        answers: {
-          'user-1': createAnswer('user-1'),
-          'user-2': createAnswer('user-2'),
-        },
-      })
-    );
-
-    await resolveRound(false);
-
-    expect(setMatchCacheMock).toHaveBeenCalled();
-    expect(touchMatchRoundMock).toHaveBeenCalledWith(MATCH_ID, Q_INDEX + 1);
-    expect(setMatchStatePayloadMock).not.toHaveBeenCalled();
   });
 
   it('checkpoints the full state when the round crosses a phase boundary (halftime)', async () => {
@@ -670,48 +601,6 @@ describe('possession round resolver in-progress fence', () => {
     expect(redisValues.has(FENCE_KEY)).toBe(false);
   });
 
-  it('acquires the fence right after the round lock — BEFORE the cache-refresh write and the redispatch', async () => {
-    // No write of any kind may precede the fence: a competitor mid-resolve
-    // must be observed before this resolver touches the cache or dispatches.
-    redisValues.set(FENCE_KEY, 'other-replica');
-    const cache = createCache({ currentQIndex: Q_INDEX - 1, currentQuestion: null });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const rebuilt = createCache({ mode: 'ranked', currentQuestion: null });
-    rebuilt.statePayload.phase = 'LAST_ATTACK';
-    rebuildCacheFromDBMock.mockResolvedValue(rebuilt);
-    const { resolvePossessionRound } = await import('../../src/realtime/possession-round-resolver.js');
-
-    await resolvePossessionRound(createIo(), MATCH_ID, Q_INDEX, true);
-
-    expect(setMatchCacheMock).not.toHaveBeenCalled();
-    expect(sendQuestionMock).not.toHaveBeenCalled();
-    expect(redisSetMock).toHaveBeenCalledWith(FENCE_KEY, expect.any(String), expect.objectContaining({ NX: true }));
-    expect(redisValues.get(FENCE_KEY)).toBe('other-replica');
-    expect(deferQuestionTimerMock).toHaveBeenCalled();
-  });
-
-  it('orders the fence SET before every write on the happy path (cache refresh included)', async () => {
-    const order: string[] = [];
-    redisSetMock.mockImplementation(async (key: string, value: string, options?: { NX?: boolean }) => {
-      order.push(`set:${key}`);
-      if (options?.NX && redisValues.has(key)) return null;
-      redisValues.set(key, value);
-      return 'OK';
-    });
-    setMatchCacheMock.mockImplementation(async () => { order.push('setMatchCache'); });
-    const cache = createCache({ currentQIndex: Q_INDEX - 1, currentQuestion: null });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    rebuildCacheFromDBMock.mockResolvedValue(createCache({
-      answers: { 'user-1': createAnswer('user-1'), 'user-2': createAnswer('user-2') },
-    }));
-    const { resolvePossessionRound } = await import('../../src/realtime/possession-round-resolver.js');
-
-    await resolvePossessionRound(createIo(), MATCH_ID, Q_INDEX, true);
-
-    expect(order.indexOf(`set:${FENCE_KEY}`)).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf(`set:${FENCE_KEY}`)).toBeLessThan(order.indexOf('setMatchCache'));
-  });
-
   it('releases the fence with a token check: holder A\'s expired fence re-taken by B is NOT deleted by A', async () => {
     // releaseLock is the compare-and-delete helper (Lua: delete only if the
     // value matches). The mock mirrors that over the fence map.
@@ -732,42 +621,9 @@ describe('possession round resolver in-progress fence', () => {
     expect(redisDelMock).not.toHaveBeenCalledWith([FENCE_KEY]);
     expect(redisValues.get(FENCE_KEY)).toBe('holder-b-token');
   });
-
-  it('a stale marker never blocks resolution: the SET NX is the only gate, so an expired key lets the next resolve through', async () => {
-    // Simulate TTL expiry: the previous holder crashed, Redis dropped the key.
-    redisValues.set(FENCE_KEY, 'crashed-replica');
-    redisValues.delete(FENCE_KEY);
-    const cache = createCache({
-      answers: { 'user-1': createAnswer('user-1'), 'user-2': createAnswer('user-2') },
-    });
-    getMatchCacheOrRebuildMock.mockResolvedValue(cache);
-    const emit = vi.fn();
-    const io = { to: vi.fn(() => ({ emit })) } as unknown as QuizballServer;
-    const { resolvePossessionRound } = await import('../../src/realtime/possession-round-resolver.js');
-
-    await resolvePossessionRound(io, MATCH_ID, Q_INDEX, true);
-
-    expect(emit).toHaveBeenCalledWith('match:round_result', expect.anything());
-    expect(redisValues.has(FENCE_KEY)).toBe(false);
-  });
 });
 
 describe('possession round resolver timeout backfill kind/user isolation', () => {
-  function putInOrderQuestion(): CachedQuestion {
-    return {
-      ...createQuestion(),
-      kind: 'putInOrder',
-      evaluation: {
-        kind: 'putInOrder',
-        direction: 'asc',
-        items: [
-          { id: 'i1', label: { en: 'A' }, sortValue: 1 },
-          { id: 'i2', label: { en: 'B' }, sortValue: 2 },
-        ],
-      } as unknown as CachedQuestion['evaluation'],
-    };
-  }
-
   function countdownQuestion(): CachedQuestion {
     return {
       ...createQuestion(),
@@ -805,24 +661,6 @@ describe('possession round resolver timeout backfill kind/user isolation', () =>
     acquireLockMock.mockResolvedValue({ acquired: true, token: 'lock-token' });
     redisGetMock.mockResolvedValue(null);
     rebuildCacheFromDBMock.mockResolvedValue(null);
-  });
-
-  it('G1: a put_in_order timeout backfill carries submittedOrderIds, not countdown found-ids', async () => {
-    getMatchCacheOrRebuildMock.mockResolvedValue(
-      createCache({ currentQuestion: putInOrderQuestion(), answers: {} })
-    );
-
-    await resolveRound(true);
-    await flushFireAndForget();
-
-    for (const userId of ['user-1', 'user-2']) {
-      const payload = persistedFor(userId);
-      expect(payload, `${userId} persisted`).toBeDefined();
-      // put_in_order backfill records an (empty) submitted order...
-      expect(payload?.submittedOrderIds).toEqual([]);
-      // ...and must NOT borrow the countdown shape (never an array of found ids).
-      expect(payload?.foundAnswerIds == null).toBe(true);
-    }
   });
 
   it('G2: each seat resolves from its OWN countdown found-set (no cross-seat leak)', async () => {

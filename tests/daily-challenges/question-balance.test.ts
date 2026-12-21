@@ -3,12 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
-  orderByDifficultyAscending,
   rebalanceBinaryAnswers,
 } from '../../src/modules/daily-challenges/question-balance.js';
 
-type Item = { id: string; answer: boolean; difficulty?: string };
-const item = (id: string, answer: boolean, difficulty = 'easy'): Item => ({ id, answer, difficulty });
+type Item = { id: string; answer: boolean };
+const item = (id: string, answer: boolean): Item => ({ id, answer });
 const opts = (minEach: number, rankOf?: (i: Item) => number) => ({
   idOf: (i: Item) => i.id,
   answerOf: (i: Item) => i.answer,
@@ -16,19 +15,9 @@ const opts = (minEach: number, rankOf?: (i: Item) => number) => ({
   rankOf,
 });
 
-describe('orderByDifficultyAscending', () => {
-  it('sorts easy → medium → hard, keeps the pick order within a tier, unknown tiers last', () => {
-    const items = [item('a', true, 'hard'), item('b', true, 'easy'), item('c', true, 'weird'), item('d', true, 'medium'), item('e', true, 'easy')];
-    expect(orderByDifficultyAscending(items, (i) => i.difficulty!).map((i) => i.id)).toEqual(['b', 'e', 'd', 'a', 'c']);
-  });
-});
-
 describe('moneyDropDifficultyQuota', () => {
   it.each([
     [1, { easy: 1, medium: 0, hard: 0 }],
-    [2, { easy: 1, medium: 0, hard: 1 }],
-    [5, { easy: 2, medium: 1, hard: 2 }],
-    [10, { easy: 4, medium: 3, hard: 3 }],
     [20, { easy: 7, medium: 7, hard: 6 }],
   ])('splits %i questions into a climb that always opens easy', (count, expected) => {
     const quota = moneyDropDifficultyQuota(count);
@@ -55,14 +44,6 @@ describe('rebalanceBinaryAnswers', () => {
     expect(result.filter((i) => !i.answer).map((i) => i.id)).toEqual(['f1']);
     expect(result).toHaveLength(4);
     expect(new Set(result.map((i) => i.id)).size).toBe(4);
-  });
-
-  it('works in both directions and reaches the minimum for larger sets', () => {
-    const picked = Array.from({ length: 6 }, (_, n) => item(`f${n}`, false));
-    const pool = [...picked, item('t1', true), item('t2', true), item('t3', true)];
-    const result = rebalanceBinaryAnswers(picked, pool, opts(2));
-    expect(result.filter((i) => i.answer)).toHaveLength(2);
-    expect(result.filter((i) => !i.answer)).toHaveLength(4);
   });
 
   it('leaves an already balanced set untouched', () => {

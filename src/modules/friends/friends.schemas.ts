@@ -21,6 +21,7 @@ export const socialPlayerSummarySchema = z.object({
   nickname: z.string().nullable(),
   avatarUrl: z.string().url().nullable(),
   avatarCustomization: avatarCustomizationSchema.nullable(),
+  ballId: z.string().optional(),
   level: z.number().int().positive(),
   pendingDeletion: z.boolean(),
   ranked: rankedProfileResponseSchema.nullable(),

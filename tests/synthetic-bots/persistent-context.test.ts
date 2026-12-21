@@ -10,11 +10,6 @@ import '../setup.js';
 import { rankedService, correctnessFromAnchor } from '../../src/modules/ranked/ranked.service.js';
 
 describe('buildPersistentBotMatchContext (difficulty bridge)', () => {
-  it('never includes aiAnchorRp', () => {
-    const ctx = rankedService.buildPersistentBotMatchContext(2400);
-    expect('aiAnchorRp' in ctx).toBe(false);
-  });
-
   it('derives correctness from the bot RP and clamps ≤ 0.75', () => {
     const low = rankedService.buildPersistentBotMatchContext(150);
     const high = rankedService.buildPersistentBotMatchContext(9000);

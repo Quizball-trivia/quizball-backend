@@ -38,6 +38,9 @@ export const MODE_LABELS: Record<string, string> = {
   room_conexiones: 'Conexiones (room)',
   room_darts501: 'Darts 501 (room)',
   room_draft: 'Football Draft (room)',
+  room_countdown: 'Countdown (room)',
+  room_career_path: 'Career Path (room)',
+  room_football_treble: 'Football Treble (room)',
   other: 'Other',
 };
 
@@ -165,16 +168,10 @@ async function computeAnalytics(days: number, priority: ReadPriority = 'interact
   // SEQUENTIAL on purpose: never fan heavy aggregates out over the per-replica pool.
   const gamesDay = tbilisiDay(new Date());
   let games = await adminStatsRepo.gamesPerDay(days);
-  const snapshot =
-    priority === 'background'
-      ? await hqGoalsRepo.analyticsSnapshot(days, 'background')
-      : await hqGoalsRepo.analyticsSnapshot(days);
+  const snapshot = await hqGoalsRepo.analyticsSnapshot(days, priority);
   const snapshotLast = snapshot.series.at(-1)?.date;
   if (snapshotLast && snapshotLast !== gamesDay) games = await adminStatsRepo.gamesPerDay(days);
-  const retention =
-    priority === 'background'
-      ? await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS, 'background')
-      : await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS);
+  const retention = await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS, priority);
   const firstDay = snapshot.series[0]?.date ?? tbilisiDay(new Date());
   const partner = await readPartnerSnapshot(firstDay);
   return buildAnalytics({ days, snapshot, games, retention, partner });

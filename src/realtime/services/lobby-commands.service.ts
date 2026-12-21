@@ -1,4 +1,4 @@
-import { declares, declaresRoomOptions, GATED_ROOM_GAMES, isGated, MEMBERS_NEED_RELOAD_MESSAGE, membersCanDraw, NEEDS_RELOAD_CODE, NEEDS_RELOAD_MESSAGE, roomOptionsKey, roomOptionsToken } from '../client-games.js';
+import { declares, declaresRoomOptions, GATED_LOBBY_GAMES, isGated, MEMBERS_NEED_RELOAD_MESSAGE, membersCanDraw, NEEDS_RELOAD_CODE, NEEDS_RELOAD_MESSAGE, roomOptionsKey, roomOptionsToken } from '../client-games.js';
 import type { LobbySeenGame, MatchVariant } from '../socket.types.js';
 import { hasCapability } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
@@ -20,7 +20,7 @@ import {
   matchesService,
   PARTY_QUIZ_TOTAL_QUESTIONS,
 } from '../../modules/matches/matches.service.js';
-import { acquireLock, releaseLock } from '../locks.js';
+import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 import { logger } from '../../core/logger.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import { beginMatchForLobby } from './match-realtime.service.js';
@@ -96,10 +96,15 @@ export async function createLobby(
   const unavailable = payload.mode === 'friendly' && payload.gameMode
     ? lobbyModeUnavailable(payload.gameMode, payload.gameMode === 'room_game' ? payload.roomGame : payload.duelGame)
     : null;
+  if (payload.mode === 'friendly' && !payload.gameMode && socket.data.user.is_guest && !config.AUCTION_ENABLED && !config.FOOTBALL_GRID_LOBBY_ENABLED) {
+    return { ok: false, code: 'ROOM_GAME_UNAVAILABLE', message: 'No guest default is available', retryable: false, correlationId };
+  }
   if (unavailable) {
     return { ok: false, code: unavailable.code, message: unavailable.message, retryable: false, correlationId };
   }
-  if (payload.gameMode === 'room_game' && !declares(socket.data, payload.roomGame)) {
+  // The game, and any newer version every match of it needs (a zone match: zone_match@2).
+  if (payload.gameMode === 'room_game'
+    && (!declares(socket.data, payload.roomGame) || !declaresRoomOptions(socket.data, { room_game: payload.roomGame, room_options: null }))) {
     return { ok: false, code: NEEDS_RELOAD_CODE, message: NEEDS_RELOAD_MESSAGE, retryable: false, correlationId };
   }
   const duelGame = payload.gameMode === 'duel' && isDuelGame(payload.duelGame) ? payload.duelGame : null;
@@ -160,9 +165,9 @@ export async function createLobby(
       }
       const inviteCode = generateInviteCode(6);
       const displayName = generateLobbyName();
-      // A requested mode opens the room in it (auction / grid are guest-playable); otherwise the repo
-      // default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
-      const initialGameMode = payload.gameMode ?? (hostIsGuest ? guestCompatibleInitialMode() : undefined);
+      // A requested mode opens the room in it; otherwise Auction (owner 2026-12-16, guest-playable) while it is on,
+      // else (and for the store app, whose room screen opens on the quiz) the repo default (friendly_possession), which is locked for guests, so a guest host opens in a playable mode.
+      const initialGameMode = payload.gameMode ?? (config.AUCTION_ENABLED && !socket.data.legacyClient ? 'auction' : hostIsGuest ? guestCompatibleInitialMode() : undefined);
       const lobby = await lobbiesRepo.createLobby({
         mode: 'friendly',
         hostUserId: userId,
@@ -255,7 +260,8 @@ export async function joinByCode(
   io: QuizballServer,
   socket: QuizballSocket,
   inviteCode: string,
-  correlationId = 'missing'
+  correlationId = 'missing',
+  challenge?: { lobbyId: string; hostId: string }
 ): Promise<LobbyJoinByCodeResult> {
   const userId = socket.data.user.id;
   const normalizedCode = inviteCode.toUpperCase();
@@ -281,6 +287,7 @@ export async function joinByCode(
 
       const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
         keepWaitingLobbyId: inviteLobby.id,
+        requireIdle: !!challenge,
       });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
@@ -330,6 +337,7 @@ export async function joinByCode(
           lobby.status !== 'waiting' ||
           lobby.mode !== 'friendly' ||
           !lobby.invite_code ||
+          (challenge && (lobby.id !== challenge.lobbyId || lobby.host_user_id !== challenge.hostId)) ||
           lobby.invite_code.toUpperCase() !== normalizedCode
         ) {
           result = {
@@ -486,8 +494,10 @@ async function boundLobbyId(socket: QuizballSocket, override?: string): Promise<
 function onSeenGame(lobby: { mode: string; game_mode: string | null; duel_game?: string | null; room_game?: string | null; room_options?: unknown }, seen: LobbySeenGame): boolean {
   const gameMode = lobby.game_mode ?? (lobby.mode === 'ranked' ? 'ranked_sim' : 'friendly_possession');
   if (gameMode !== seen.gameMode) return false;
-  // Clients that send the options they showed (older ones do not) are held to them too.
-  if (seen.roomOptions !== undefined && roomOptionsKey(lobby.room_options) !== seen.roomOptions) return false;
+  // Clients that send the options they showed (older ones do not) are held to them too: the options the room shows
+  // (an Auction room shows none while Auction 2.0 is off, whatever is stored).
+  const shown = gameMode === 'auction' && !config.AUCTION_V2_ENABLED ? null : lobby.room_options;
+  if (seen.roomOptions !== undefined && roomOptionsKey(shown) !== seen.roomOptions) return false;
   if (gameMode === 'duel') return (lobby.duel_game ?? null) === (seen.duelGame ?? null);
   if (gameMode === 'room_game') return !seen.roomGame || !lobby.room_game || lobby.room_game === seen.roomGame;
   return true;
@@ -535,7 +545,7 @@ export async function setReady(io: QuizballServer, socket: QuizballSocket, ready
     // Without the lock the check and the write are best effort (accepted for current pages). A page that cannot draw
     // every game could be readied for one it cannot show if a switch lands in between: it retries instead.
     // A Ready that names the board it saw (Codenames) is judged only under the lock: a board switch cannot slip between.
-    if (!guard.acquired && (!GATED_ROOM_GAMES.every((game) => declares(socket.data, game)) || seen?.roomOptions !== undefined)) {
+    if (!guard.acquired && (!GATED_LOBBY_GAMES.every((game) => declares(socket.data, game)) || seen?.roomOptions !== undefined)) {
       socket.emit('error', { code: 'LOBBY_SETTINGS_LOCKED', message: 'Lobby settings update is busy. Please retry.' });
       return;
     }
@@ -690,7 +700,10 @@ export async function updateSettings(
   let checkedMembers: string | null = null;
   if (payload.gameMode === 'room_game' && isGated(payload.roomGame) && payload.roomGame !== lobby.room_game) {
     const memberIds = (await lobbiesRepo.listMembersWithUser(lobbyId)).map((member) => member.user_id).sort();
-    if (!declares(socket.data, payload.roomGame) || !(await membersCanDraw(io, memberIds, payload.roomGame))) {
+    // A game whose every match needs a newer tab (a zone match: zone_match@2) asks for that too.
+    const token = roomOptionsToken({ room_game: payload.roomGame, room_options: null }) ?? undefined;
+    if (!declares(socket.data, payload.roomGame) || (token && !(socket.data.games ?? []).includes(token))
+      || !(await membersCanDraw(io, memberIds, payload.roomGame, token))) {
       socket.emit('error', { code: 'ROOM_GAME_UNAVAILABLE', message: MEMBERS_NEED_RELOAD_MESSAGE });
       return;
     }
@@ -928,6 +941,13 @@ export async function updateSettings(
   }
 }
 
+// Start limits are checked before a match is created. The roster and settings are still valid.
+function reportStartLimit(socket: QuizballSocket, error: unknown): boolean {
+  if (!(error instanceof Error) || !('code' in error) || error.code !== 'rate_limited') return false;
+  socket.emit('error', { code: 'RATE_LIMITED', message: 'Please wait before starting another match.' });
+  return true;
+}
+
 export async function startFriendlyMatch(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -1008,6 +1028,9 @@ export async function startFriendlyMatch(
     return;
   }
 
+  // A start can outlast the lease (content load, match creation): renewed, so a host transfer or a settings change
+  // cannot slip in and leave the match on the previous host's packs or options.
+  const heartbeat = startLockHeartbeat(lockKey, lock.token, 3000);
   try {
     // The bounded lock wait can outlive the snapshot above. Revalidate every
     // start precondition while holding the lock so a concurrent leave,
@@ -1055,10 +1078,17 @@ export async function startFriendlyMatch(
     // Auction runs on the auction state store, not the `matches` engine — it
     // needs no categories and creates no match row here.
     if (currentFriendlyMode === 'auction') {
+      const unavailable = lobbyModeUnavailable('auction');
+      if (unavailable) {
+        socket.emit('error', unavailable);
+        return;
+      }
       await startAuctionMatchFromLobby(io, socket, {
         lobbyId,
+        lobbyLockToken: lock.token,
         hostUserId: currentLobby.host_user_id,
         locale: await auctionContentService.playableContentLocale(locale ?? 'en').catch((): AuctionContentLocale => 'en'),
+        roomOptions: currentLobby.room_options ?? null,
       });
       return;
     }
@@ -1093,6 +1123,7 @@ export async function startFriendlyMatch(
       try {
         await startDuelMatchFromLobby(io, socket, { lobbyId, duelGame });
       } catch (error) {
+        if (reportStartLimit(socket, error)) return;
         logger.warn({ lobbyId, duelGame, error }, 'Failed to create friend duel');
         await lobbiesRepo.setAllReady(lobbyId, false);
         await emitLobbyState(io, lobbyId);
@@ -1113,6 +1144,7 @@ export async function startFriendlyMatch(
       try {
         await startRoomMatchFromLobby(io, socket, { lobbyId, roomGame, options: currentLobby.room_options ?? null });
       } catch (error) {
+        if (reportStartLimit(socket, error)) return;
         logger.warn({ lobbyId, roomGame, error }, 'Failed to create room match');
         await lobbiesRepo.setAllReady(lobbyId, false);
         await emitLobbyState(io, lobbyId);
@@ -1251,6 +1283,7 @@ export async function startFriendlyMatch(
 
     await beginMatchForLobby(io, lobbyId, result.match.id);
   } finally {
+    heartbeat.stop();
     await releaseLock(lockKey, lock.token);
   }
 }
@@ -1371,6 +1404,13 @@ export async function leaveLobby(
           // this NO-OPS and the human stays — the in-match machinery handles the
           // drop during an active match (Sol P1).
           await releaseRankedAiLobbyMemberSafely(lobbyId, userId);
+        } else if (lobby.status === 'waiting' && lobby.mode === 'friendly' && lobby.host_user_id === userId) {
+          const canceled = await lobbiesRepo.leaveWaitingHost(lobbyId, userId);
+          for (const { id, toUserId } of canceled) {
+            const status = { invitationId: id, status: 'canceled' as const, toUserId, lobbyId };
+            io.to(`user:${toUserId}`).emit('lobby:challenge_status', status);
+            io.to(`user:${userId}`).emit('lobby:challenge_status', status);
+          }
         } else {
           await lobbiesRepo.removeMember(lobbyId, userId, 'explicit_leave');
         }
@@ -1389,9 +1429,7 @@ export async function leaveLobby(
           return;
         }
 
-        if (lobby.host_user_id === userId) {
-          await transferHostIfNeeded(lobbyId, userId);
-        }
+        await transferHostIfNeeded(lobbyId, userId);
 
         await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
 

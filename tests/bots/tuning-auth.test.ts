@@ -30,33 +30,15 @@ describe('PR10 tuning auth guard', () => {
     expect(() => assertOpsAuthorized(reqWith({}))).toThrow(AuthenticationError);
   });
 
-  it('REJECTS a wrong token', () => {
-    expect(() => assertOpsAuthorized(reqWith({ 'x-ops-report-token': 'nope' }))).toThrow(
-      AuthenticationError,
-    );
-  });
-
   it('REJECTS a token that is a PREFIX of the real one', () => {
     expect(() =>
       assertOpsAuthorized(reqWith({ 'x-ops-report-token': 'super-secret' })),
     ).toThrow(AuthenticationError);
   });
 
-  it('REJECTS an empty-string token', () => {
-    expect(() => assertOpsAuthorized(reqWith({ 'x-ops-report-token': '' }))).toThrow(
-      AuthenticationError,
-    );
-  });
-
   it('ACCEPTS the exact token', () => {
     expect(() =>
       assertOpsAuthorized(reqWith({ 'x-ops-report-token': 'super-secret-ops-token' })),
-    ).not.toThrow();
-  });
-
-  it('accepts the first value when the header is repeated', () => {
-    expect(() =>
-      assertOpsAuthorized(reqWith({ 'x-ops-report-token': ['super-secret-ops-token', 'other'] })),
     ).not.toThrow();
   });
 

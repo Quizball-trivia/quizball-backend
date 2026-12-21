@@ -1,6 +1,7 @@
+import { hasShowDrafts, showPacksSql } from '../practice-questions/practice-questions.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
-import { LIVE_ROOM_STATUSES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
+import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
 
 type Q = TransactionSql | typeof sql;
 const exec = (q?: Q) => (q ?? sql) as typeof sql;
@@ -42,6 +43,10 @@ export interface RoomSeatRow {
   nickname: string | null;
   avatar_url: string | null;
   avatar_customization: AvatarCustomization | null;
+  /** The ready mark's time has come (database clock at this read). A mark set ahead (a queue table's computer seat) is not ready until then. */
+  ready_now?: boolean;
+  /** A server-driven bot seat (users.is_ai): never charged for paid moves. */
+  is_ai?: boolean;
 }
 
 export interface PresenceFence { matchId: string; gen: number }
@@ -52,15 +57,25 @@ export interface RoomPoolItem { item_id: string; difficulty: string; payload: un
 const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_version, phase_token, phase_deadline_at, result, clock_timestamp() AS now,
   EXISTS (SELECT 1 FROM room_match_content c WHERE c.match_id = room_matches.id) AS has_content`;
 
-/** Show drafts (harness.show_packs) exist where the HQ migrations ran; elsewhere only the loaded packs are read. */
-let draftsTable: Promise<boolean> | null = null;
-export const hasShowDrafts = (): Promise<boolean> => (draftsTable ??= sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.show_packs') IS NOT NULL AS ok`
-  .then(([row]) => row?.ok === true, (error: unknown) => { draftsTable = null; throw error; }));
-
-/** Every pack a show holds or is drafting, loaded or not (a question copied into a show keeps no bank id for most kinds). */
-const showPacksSql = (drafts: boolean) => (drafts
-  ? sql`SELECT pack AS doc FROM wl_show_packs UNION ALL SELECT pack FROM harness.show_packs UNION ALL SELECT questions FROM harness.show_packs`
-  : sql`SELECT pack AS doc FROM wl_show_packs`);
+/**
+ * Where a game's content is picked from, in room_pool's shape. The online-only (duel) games keep theirs in duel_pool;
+ * Countdown and Career Path play the published questions themselves, under the rules the daily challenges use: public
+ * only (never the Weekend League's private ones), rated content, and no market-only or featured category.
+ */
+function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDrafts = false) {
+  if (source === 'questions') return mcqPool(game, showDrafts);
+  const type = QUESTION_ROOM_GAMES[game];
+  if (type) {
+    return sql`(
+      SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty, qp.payload, true AS enabled, '{}'::text[] AS tags
+      FROM questions q JOIN question_payloads qp ON qp.question_id = q.id JOIN categories c ON c.id = q.category_id
+      WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+        AND c.is_active = true AND c.market_only = false
+        AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
+    )`;
+  }
+  return isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, '{}'::text[] AS tags FROM duel_pool)` : sql`room_pool`;
+}
 
 /**
  * What keeps a question of the bank out of every ranked game, whoever asks it (aliases: q questions, qp its payload):
@@ -94,6 +109,24 @@ export function rankedBankSql(showDrafts: boolean) {
   };
 }
 
+/**
+ * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
+ * the payload: those rankedBankSql allows, and none of the dailies', campaign, market-only and featured categories.
+ */
+function mcqPool(game: RoomGameId, showDrafts: boolean) {
+  const bank = rankedBankSql(showDrafts);
+  return sql`(
+    WITH ${bank.held}
+    SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty,
+      qp.payload || jsonb_build_object('prompt', q.prompt) AS payload, true AS enabled, '{}'::text[] AS tags
+    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+    JOIN categories c ON c.id = q.category_id
+    WHERE ${bank.allowed}
+      AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
+      AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
+  )`;
+}
+
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
     return sql.begin((tx) => fn(tx)) as Promise<T>;
@@ -104,9 +137,10 @@ export const roomRepo = {
    * room matches of the game, then the ones met longest ago (a player who has seen the whole pool never gets the last
    * match's items back first).
    */
-  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null): Promise<RoomPoolItem[]> {
+  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool'): Promise<RoomPoolItem[]> {
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
+    const pool = poolOf(game, source, source === 'questions' && (await hasShowDrafts())); // (The history below is the room's own, whatever the pool.)
     return sql<RoomPoolItem[]>`
       WITH recent_matches AS (
         -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only
@@ -127,16 +161,21 @@ export const roomRepo = {
       ), ranked AS (
         -- Ids only: the payloads (about 1 KB each) are fetched for the picked rows, not sorted with the whole pool.
         SELECT p.item_id, p.difficulty, rc.seen_at,
-               row_number() OVER (PARTITION BY p.difficulty ORDER BY rc.seen_at NULLS FIRST, random()) AS rn
-        FROM room_pool p LEFT JOIN recent rc ON rc.item_id = p.item_id
+               -- With categories, the counts hold per category (a chosen category gets its own share).
+               row_number() OVER (
+                 PARTITION BY p.difficulty, CASE WHEN ${categories}::text[] IS NULL THEN '' ELSE p.payload->'category'->>'id' END
+                 ORDER BY rc.seen_at NULLS FIRST, random()
+               ) AS rn
+        FROM ${pool} p LEFT JOIN recent rc ON rc.item_id = p.item_id
         WHERE p.game = ${game} AND p.enabled AND p.difficulty IN (SELECT difficulty FROM wanted)
           AND (${tag}::text IS NULL OR p.tags @> ARRAY[${tag}]::text[])
+          AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))
       )
       SELECT r.item_id, r.difficulty, r.seen_at, p.payload FROM ranked r JOIN wanted w ON w.difficulty = r.difficulty
-      JOIN room_pool p ON p.game = ${game} AND p.item_id = r.item_id
+      JOIN ${pool} p ON p.game = ${game} AND p.item_id = r.item_id
       WHERE r.rn <= w.n
       -- Unseen first within each difficulty: a game that draws spares takes them in this order.
       ORDER BY r.difficulty, r.rn
@@ -165,14 +204,29 @@ export const roomRepo = {
 
   async insertMatch(
     tx: TransactionSql,
-    data: { game: RoomGameId; engineVersion: number; lobbyId: string; readyMs: number; itemIds: string[]; content: unknown; seats: Array<{ userId: string; isGuest: boolean }> },
+    data: {
+      game: RoomGameId; engineVersion: number; readyMs: number; itemIds: string[]; content: unknown; seats: Array<{ userId: string; isGuest: boolean }>;
+      /** Null: a ranked queue table (no lobby behind it; `origin` says where it came from). */
+      lobbyId: string | null;
+      /** The match id when the caller needs it before the insert (a queue table's bot reservation names it). */
+      id?: string;
+      /** 'queue': started by a matchmaking queue (kept on the match: its synthetic lobby is purged after 30 days). */
+      origin?: 'queue' | null;
+    },
   ): Promise<{ id: string; phase_token: number; phase_deadline_at: Date }> {
     const q = exec(tx);
-    const [match] = await q<Array<{ id: string; phase_token: number; phase_deadline_at: Date }>>`
-      INSERT INTO room_matches (game, engine_version, lobby_id, status, phase_token, phase_deadline_at)
-      VALUES (${data.game}, ${data.engineVersion}, ${data.lobbyId}, 'ready', 1, clock_timestamp() + make_interval(secs => ${data.readyMs / 1000}))
-      RETURNING id, phase_token, phase_deadline_at
-    `;
+    // The column is written only when there is an origin: a room start never depends on it.
+    const [match] = data.origin
+      ? await q<Array<{ id: string; phase_token: number; phase_deadline_at: Date }>>`
+          INSERT INTO room_matches (id, game, engine_version, lobby_id, status, phase_token, phase_deadline_at, origin)
+          VALUES (COALESCE(${data.id ?? null}::uuid, gen_random_uuid()), ${data.game}, ${data.engineVersion}, ${data.lobbyId}, 'ready', 1, clock_timestamp() + make_interval(secs => ${data.readyMs / 1000}), ${data.origin})
+          RETURNING id, phase_token, phase_deadline_at
+        `
+      : await q<Array<{ id: string; phase_token: number; phase_deadline_at: Date }>>`
+          INSERT INTO room_matches (game, engine_version, lobby_id, status, phase_token, phase_deadline_at)
+          VALUES (${data.game}, ${data.engineVersion}, ${data.lobbyId}, 'ready', 1, clock_timestamp() + make_interval(secs => ${data.readyMs / 1000}))
+          RETURNING id, phase_token, phase_deadline_at
+        `;
     await q`INSERT INTO room_match_content (match_id, item_ids, content) VALUES (${match.id}, ${data.itemIds}, ${q.json(data.content as never)})`;
     const seats = data.seats.map((player, slot) => ({ match_id: match.id, user_id: player.userId, slot, is_guest: player.isGuest }));
     await q`INSERT INTO room_seats ${q(seats, 'match_id', 'user_id', 'slot', 'is_guest')}`;
@@ -212,7 +266,8 @@ export const roomRepo = {
     const rows = await exec(q)<Array<Omit<RoomSeatRow, 'avatar_customization'> & { avatar_customization: unknown }>>`
       SELECT s.user_id, s.slot, s.seat, s.admitted, s.is_guest, s.locale, s.ready_at, s.connected, s.absent_since,
              s.absence_deadline_at, s.absence_used_ms, s.presence_gen, s.active, s.left_at, s.place, s.points,
-             u.nickname, u.avatar_url, u.avatar_customization
+             u.nickname, u.avatar_url, u.avatar_customization, u.is_ai,
+             (s.ready_at IS NOT NULL AND s.ready_at <= clock_timestamp()) AS ready_now
       FROM room_seats s JOIN users u ON u.id = s.user_id
       WHERE s.match_id = ${id} ORDER BY s.slot
     `;
@@ -334,6 +389,11 @@ export const roomRepo = {
         WHERE id = ${row.lobby_id} AND status = 'active' AND game_mode = 'room_game'`;
       await q`UPDATE lobby_members SET is_ready = false WHERE lobby_id = ${row.lobby_id}`;
     }
+  },
+
+  /** The result of an ended match, completed later (its online table's coins, when the finish could not pay them). */
+  async saveResult(tx: TransactionSql, id: string, result: RoomResult): Promise<void> {
+    await exec(tx)`UPDATE room_matches SET result = ${exec(tx).json(result as never)} WHERE id = ${id}`;
   },
 
   async setPhase(tx: TransactionSql, id: string, deadlineAt: Date): Promise<{ phase_token: number; phase_deadline_at: Date }> {

@@ -1,0 +1,2 @@
+-- Rollback of 20261130100010_online_queue.sql. Run by hand, only while ranked admission is off (no search can be open).
+-- DROP TABLE IF EXISTS public.room_searches;

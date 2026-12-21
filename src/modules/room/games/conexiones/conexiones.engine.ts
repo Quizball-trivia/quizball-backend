@@ -76,6 +76,9 @@ export interface ConexionesState {
   found?: number[];
   named: CxNamed | null;
   end: CxEnd | null;
+  /** Ranked tables only (the payout's participation rule): per seat, the moves it was on turn for and those it made itself. Absent on friend rooms. */
+  had?: number[];
+  made?: number[];
 }
 
 const other = (seat: number) => (seat === 0 ? 1 : 0);

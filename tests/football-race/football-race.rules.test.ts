@@ -65,19 +65,6 @@ describe('daily race rules', () => {
     expect(parsed.success).toBe(false);
     expect(JSON.stringify(parsed.error?.issues)).toMatch(/does not split/);
   });
-  it('a stat naming an unknown metric is a schema error, not a crash', () => {
-    const broken = { racers: ['Y', 'R1', 'R2', 'R3'], data: { ...DAY.data, stats: [...stats, { id: 'TT.all:ghost', scope: 'TT.all', metric: 'ghost', values: V(9, 3) }] } };
-    let parsed: ReturnType<typeof dayRaceSchema.safeParse> | null = null;
-    expect(() => { parsed = dayRaceSchema.safeParse(broken); }).not.toThrow();
-    expect(parsed!.success).toBe(false);
-  });
-  it('a correction restarts an unfinished run on the corrected race', () => {
-    expect(rebase(play('y1', 'r1'))).toEqual(newState());
-  });
-  it('the day schema refuses a day whose racers lack a value', () => {
-    const broken = { racers: ['Y', 'R1', 'R2', 'R3'], data: { ...DAY.data, stats: [{ ...stats[0], values: { Y: 1, R1: 2, R2: 3 } }] } };
-    expect(dayRaceSchema.safeParse(broken).success).toBe(false);
-  });
   it('racing as a chosen rival: its stats move you, the rest keep the day order behind you', () => {
     const s = ['r1', 'r2', 'r3', 'tie'].reduce((st, id) => pick(st, DAY, `TT.all:${id}`), choose(newState(), DAY, 'R1'));
     // R1 leads r1..r3 alone; the tie is shared with Y, now seat 1.

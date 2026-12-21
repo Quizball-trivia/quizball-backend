@@ -26,11 +26,19 @@ coverage/
 supabase/.temp/
 # Secrets/scripts
 scripts/*
+!scripts/hq-clickhouse/
 !scripts/generate-image-question-preview.ts
+!scripts/season-awards.ts
+# Season 3 cutover operator scripts (docs/season3/SEASON3-DEPLOYMENT-PLAYBOOK.md).
+!scripts/season-reset.ts
+!scripts/rank-season.ts
+!scripts/badges/
 # Kick Off: loads the checkers' records before the pool seed (room-seed-pool.ts leaves unchecked questions off).
 !scripts/content-checks-load.ts
 # Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
 !scripts/zone-match-deal-check.ts
+scripts/badges/*
+!scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
 !scripts/wl-show-pack-load.ts
 !scripts/wl-show-pack-from-bank.ts
@@ -43,18 +51,28 @@ scripts/*
 # OpenAPI baseline regeneration — referenced by tests/openapi/spec-snapshot.test.ts
 # and the api:export npm script; must ship or the baseline rots unregenerable.
 !scripts/export-openapi.ts
+!scripts/season-road-backcredit.ts
+!scripts/season-close.ts
+!scripts/top-fan-month.ts
+!scripts/old-guard-snapshot.ts
 !scripts/import-spanish-content.ts
 !scripts/import-turkish-content.ts
 !scripts/bench/
 !scripts/grant-dev-unlimited.ts
+!scripts/refund-removed-ticket-packs-2026-12-20.ts
+!scripts/seed-stickers.ts
 !scripts/refund-removed-ticket-packs.ts
 !scripts/wl-weekly-announcement-blast.ts
 !scripts/auction-beta-announcement-blast.ts
 # Migration runner — must ship in the deploy image (Railway preDeployCommand).
 !scripts/run-migrations.mjs
+!scripts/sky-shot-seed-days.ts
+!scripts/sky-shot-import-questions.ts
+!scripts/sky-shot-builder-inventory.ts
 !scripts/migration-safety.mjs
 # Zone-match engine parity — imported by tests/room/zone-match.parity.test.ts; must ship or the test cannot run.
 !scripts/zone-engine-parity.ts
+!scripts/treble-engine-parity.ts
 # Minuto candidates loader for the HQ Day Builder (npm run minuto:candidates) — code only; the file it loads is private.
 !scripts/minuto-candidates-load.ts
 !scripts/verify-road-to-goal-calibration-staging.mjs
@@ -138,6 +156,7 @@ node_modules
 !scripts/football-grid-catalog-coverage.ts
 !scripts/football-grid-answer-corrections.ts
 !scripts/football-grid-judge-build.ts
+!scripts/football-grid-coverage.ts
 !scripts/football-grid-judge-replay.ts
 !scripts/content-gaps-grid-batch.ts
 !scripts/football-grid-staging-research.ts

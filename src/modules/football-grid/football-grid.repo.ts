@@ -1,6 +1,8 @@
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
+import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import type {
@@ -19,10 +21,14 @@ import type {
 } from './football-grid.types.js';
 import {
   FOOTBALL_GRID_HANDOFF_MS,
+  FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS,
+  FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   FOOTBALL_GRID_INITIAL_PAUSE_BUDGET_MS,
   FOOTBALL_GRID_SERVICE_INTERRUPTION_MS,
 } from './football-grid.engine.js';
+import { config } from '../../core/config.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
+import { pinGridRankSeasonTx, type GridRankPlayer } from './football-grid.rank.js';
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import {
   DEFAULT_FOOTBALL_GRID_SETTINGS,
@@ -77,6 +83,8 @@ interface GridMatchRow {
   reconnect_deadline_at: string | null;
   completion_reason: FootballGridState['completionReason'];
   draw_offer: FootballGridState['drawOffer'];
+  /** Present only once the challenge migration is applied; read only while the trial is on. */
+  challenge?: FootballGridState['challenge'];
   settings: unknown;
   database_now?: string;
 }
@@ -90,9 +98,11 @@ interface GridParticipantRow {
   no_action_timeout_count: number;
   pause_budget_remaining_ms: number;
   draw_offer_locked_until_turn: number;
+  challenge_used?: boolean;
 }
 
 interface GridClaimRow {
+  subject?: ChallengeSubject;
   cell_index: number;
   football_player_id: string;
   display_name: string;
@@ -380,6 +390,8 @@ async function loadStateRecordWithExecutor(
   if (!match) return null;
   const databaseNowMs = Date.parse(match.database_now ?? '');
   if (!Number.isFinite(databaseNowMs)) throw new Error('Football Grid database clock is unavailable');
+  // The "Prove it" trial: its table and column are read only while it is switched on.
+  const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED;
   const [related, board] = await Promise.all([
     executor.unsafe<GridRelatedStateRow[]>(
       `SELECT
@@ -392,7 +404,14 @@ async function loadStateRecordWithExecutor(
              'ready_at', p.ready_at,
              'no_action_timeout_count', p.no_action_timeout_count,
              'pause_budget_remaining_ms', p.pause_budget_remaining_ms,
-             'draw_offer_locked_until_turn', p.draw_offer_locked_until_turn
+             'draw_offer_locked_until_turn', p.draw_offer_locked_until_turn${challengeOn ? `,
+             'challenge_used', EXISTS (
+               SELECT 1 FROM football_grid_challenges ch
+                WHERE ch.challenger_user_id = p.user_id
+                  AND (ch.match_id = p.match_id OR ch.series_id = (
+                    SELECT gm.series_id FROM football_grid_matches gm WHERE gm.match_id = p.match_id
+                  ))
+             )` : ''}
            ) ORDER BY p.seat)
              FROM football_grid_participants p
             WHERE p.match_id = $1
@@ -404,7 +423,8 @@ async function loadStateRecordWithExecutor(
              'display_name', fp.name,
              'image_url', fp.image_url,
              'claimant_user_id', c.claimant_user_id,
-             'turn_number', c.turn_number
+             'turn_number', c.turn_number${challengeOn ? `,
+             'subject', jsonb_build_object('nationality', fp.nationality, 'positionGroup', fp.position_group, 'dateOfBirth', fp.date_of_birth::text)` : ''}
            ) ORDER BY c.created_at, c.cell_index)
              FROM football_grid_claims c
              JOIN football_players fp ON fp.id = c.football_player_id
@@ -431,6 +451,7 @@ async function loadStateRecordWithExecutor(
       noActionTimeouts: participant.no_action_timeout_count,
       pauseBudgetRemainingMs: participant.pause_budget_remaining_ms,
       drawOfferLockedUntilTurn: participant.draw_offer_locked_until_turn ?? 0,
+      ...(challengeOn ? { challengeAvailable: participant.challenge_used !== true } : {}),
     })) as FootballGridState['players'],
     openerUserId: match.opener_user_id,
     currentPlayerUserId: match.current_player_user_id,
@@ -444,6 +465,9 @@ async function loadStateRecordWithExecutor(
       displayName: claim.display_name,
       imageUrl: claim.image_url,
       claimantUserId: claim.claimant_user_id,
+      ...(challengeOn && claim.turn_number === match.turn_number - 1 && claim.subject
+        && !buildChallengeQuiz(claim.subject, cellCriteria(board, claim.cell_index), () => 0)
+        ? { challengeable: false } : {}),
       turnNumber: claim.turn_number,
     })),
     phaseDeadlineAt: match.phase_deadline_at,
@@ -454,6 +478,8 @@ async function loadStateRecordWithExecutor(
     reconnectDeadlineAt: match.reconnect_deadline_at,
     completionReason: match.completion_reason,
     drawOffer: match.draw_offer ?? null,
+    // Switched off, the trial still lets an open winning window run out, so the win it holds stands.
+    ...(challengeOn ? { challenge: match.challenge ?? null } : match.challenge?.status === 'window' ? { challenge: match.challenge } : {}),
     settings: parseFootballGridSettings(match.settings),
   };
   return { state, databaseNowMs };
@@ -693,7 +719,16 @@ export const footballGridRepo = {
     }));
   },
 
-  async listPendingHandoffMatchIds(limit = 100, afterMatchId: string | null = null): Promise<string[]> {
+  /**
+   * Matches whose handoff a human has not acknowledged yet, for redelivery. The next game of a running series is
+   * left out until its announcement is due (the game before it ended `seriesHoldMs` ago): it exists from the moment
+   * that game ended, and redelivering it at once would replace the finished board before anyone saw how it was won.
+   */
+  async listPendingHandoffMatchIds(
+    limit = 100,
+    afterMatchId: string | null = null,
+    seriesHoldMs = FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS + FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS,
+  ): Promise<string[]> {
     const rows = await sql.unsafe<Array<{ match_id: string }>>(
       `SELECT gm.match_id
          FROM football_grid_matches gm
@@ -704,9 +739,15 @@ export const footballGridRepo = {
             SELECT 1 FROM football_grid_participants p
              WHERE p.match_id = gm.match_id AND NOT p.is_bot AND p.handoff_ack_at IS NULL
           )
+          AND NOT EXISTS (
+            SELECT 1 FROM football_grid_matches previous
+             WHERE previous.match_id = gm.rematch_of_match_id
+               AND previous.series_id = gm.series_id
+               AND previous.ended_at > clock_timestamp() - ($3::int * interval '1 millisecond')
+          )
         ORDER BY gm.match_id
         LIMIT $1`,
-      [limit, afterMatchId],
+      [limit, afterMatchId, seriesHoldMs],
     );
     return rows.map((row) => row.match_id);
   },
@@ -972,6 +1013,19 @@ export const footballGridRepo = {
       );
       return rows[0].id;
     });
+  },
+
+  /** The earlier games of a match's series, in the order they were played. */
+  async getEarlierSeriesMatchIds(matchId: string): Promise<string[]> {
+    const rows = await sql<Array<{ match_id: string }>>`
+      SELECT earlier.match_id
+        FROM football_grid_matches gm
+        JOIN football_grid_matches earlier
+          ON earlier.series_id = gm.series_id AND earlier.rematch_index < gm.rematch_index
+       WHERE gm.match_id = ${matchId}
+       ORDER BY earlier.rematch_index
+    `;
+    return rows.map((row) => row.match_id);
   },
 
   /** Series progress as the clients see it, keyed by the given match. */
@@ -1839,6 +1893,8 @@ export const footballGridRepo = {
     theme = 'european',
     excludeBoardIds: string[] = [],
     profile: FootballGridDifficultyProfile | FootballGridDifficulty = 'gentle',
+    /** Last resort: also boards the active judge version never looked at. They play by their release's own answers. */
+    allowUnjudged = false,
   ): Promise<string | null> {
     // Weighted random by difficulty (Efraimidis–Spirakis keys): a 'gentle'
     // profile makes easy boards the usual draw, hard ones rare; 'balanced'
@@ -1854,6 +1910,8 @@ export const footballGridRepo = {
          FROM football_grid_boards b
          JOIN football_grid_content_releases r ON r.id = b.release_id
          LEFT JOIN football_grid_board_difficulty d ON d.board_id = b.id
+         LEFT JOIN football_grid_board_certifications jc
+           ON jc.judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND jc.board_id = b.id
         WHERE r.status = 'published'
           AND b.theme = $2
           AND NOT (b.id = ANY($3::uuid[]))
@@ -1863,6 +1921,13 @@ export const footballGridRepo = {
           AND NOT EXISTS (
             SELECT 1 FROM grid_daily_days g
              WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+          )
+          -- Only a board the active judge version can answer in every square, and that has no pointless square.
+          -- (No active version: nothing to ask, every published board stands.)
+          AND (
+            (SELECT id FROM football_grid_judge_versions WHERE status = 'active') IS NULL
+            OR (jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false')
+            OR ($10::boolean AND jc.board_id IS NULL)
           )
           AND NOT EXISTS (
             SELECT 1
@@ -1895,7 +1960,7 @@ export const footballGridRepo = {
         LIMIT 1`,
       [
         humanUserIds, theme, excludeBoardIds, weights.easy, weights.normal, weights.hard, only,
-        profile === 'starter', FOOTBALL_GRID_STARTER_MIN_SCORE,
+        profile === 'starter', FOOTBALL_GRID_STARTER_MIN_SCORE, allowUnjudged,
       ],
     );
     return rows[0]?.id ?? null;
@@ -1907,7 +1972,7 @@ export const footballGridRepo = {
     lobbyId: string | null;
     origin: FootballGridOrigin;
     theme?: string;
-    players: Array<{ userId: string; seat: 1 | 2; isBot?: boolean }>;
+    players: Array<GridRankPlayer & { seat: 1 | 2 }>;
     openerUserId: string;
     seriesId?: string | null;
     rematchOfMatchId?: string | null;
@@ -2019,6 +2084,7 @@ export const footballGridRepo = {
           [input.origin, input.lobbyId, theme, seriesFormat, sql.json(storedFootballGridSettings(settings) as Json)],
         );
         seriesId = created[0].id;
+        await pinGridRankSeasonTx(tx, seriesId, input.origin, input.players);
       }
       const usedBoardIds = (await tx.unsafe<Array<{ board_id: string }>>(
         `SELECT board_id FROM football_grid_matches WHERE series_id = $1`,
@@ -2032,6 +2098,7 @@ export const footballGridRepo = {
         await this.selectBoardIdForUsers(tx, humanUserIds, pack, exclude, profile)
           ?? (narrow ? await this.selectBoardIdForUsers(tx, humanUserIds, pack, exclude, 'gentle') : null)
       );
+      const requested = theme;
       let boardId = await pick(theme, usedBoardIds);
       if (!boardId && theme !== 'european') {
         // A pack whose boards are not yet published (or got quarantined) must
@@ -2044,6 +2111,15 @@ export const footballGridRepo = {
       // failing — which can repeat a board already played in this series.
       // Only reachable for tiny packs (a bo3 needs three boards).
       if (!boardId && usedBoardIds.length > 0) boardId = await pick(theme, []);
+      // Last resort, the requested pack first: a board the active answers never looked at.
+      for (const pack of boardId ? [] : [...new Set([requested, 'european'])]) {
+        boardId = await this.selectBoardIdForUsers(tx, humanUserIds, pack, [], 'gentle', true);
+        if (boardId) {
+          theme = pack;
+          logger.error({ theme, boardId }, 'Football Grid: the active answers cover no board of this pack; dealt one they never looked at');
+          break;
+        }
+      }
       if (!boardId) throw new Error('No published Football Grid board is available');
       const boards = await tx.unsafe<GridBoardRow[]>(
         `SELECT id, version, release_id, row_criteria, column_criteria, canonical_checksum
@@ -2081,10 +2157,11 @@ export const footballGridRepo = {
       const bot = input.players.find((player) => player.isBot);
       const botModelVersion = bot ? input.botModelVersion ?? 1 : null;
       const botConfigVersion = bot ? input.botConfigVersion ?? 1 : null;
-      const botTier = bot && botModelVersion === 2 && botConfigVersion === 1
+      const botTier = bot && botModelVersion === 2
         ? input.botTier ?? 'Reserve'
         : input.botTier ?? null;
-      const botStrengthAdjustment = bot && botModelVersion === 2 && botConfigVersion === 1
+      const trimmed = bot && botModelVersion === 2 && botConfigVersion === 1;
+      const botStrengthAdjustment = trimmed
         ? await footballGridBotGovernorService.pinStrengthAdjustmentInTx(tx, {
             modelVersion: botModelVersion,
             configVersion: botConfigVersion,
@@ -2358,6 +2435,7 @@ export const footballGridRepo = {
       pendingCommandId?: string;
     },
   ): Promise<void> {
+    const challengeOn = config.FOOTBALL_GRID_CHALLENGE_ENABLED || previous.challenge !== undefined;
     const updated = await tx.unsafe<Array<{ match_id: string; last_event_sequence: string | number }>>(
       `UPDATE football_grid_matches
           SET status = $2, phase = $3, opener_user_id = $4,
@@ -2369,7 +2447,8 @@ export const footballGridRepo = {
               reconnect_deadline_at = $14, completion_reason = $15,
               paused_from_phase = $17,
               pending_command_id = CASE WHEN $18::uuid IS NULL THEN pending_command_id ELSE NULL END,
-              draw_offer = $19::jsonb,
+              draw_offer = $19::jsonb,${challengeOn ? `
+              challenge = $20::jsonb,` : ''}
               bot_action_deadline_at = null,
               updated_at = now(), ended_at = CASE WHEN $3 = 'terminal' THEN now() ELSE ended_at END
         WHERE match_id = $1 AND state_version = $16
@@ -2395,10 +2474,26 @@ export const footballGridRepo = {
         next.pausedFromPhase ?? null,
         input.pendingCommandId ?? null,
         next.drawOffer ? sql.json({ ...next.drawOffer }) : null,
+        ...(challengeOn ? [next.challenge ? sql.json(JSON.parse(JSON.stringify(next.challenge))) : null] : []),
       ],
     );
     if (updated.length !== 1) {
       throw new Error('Football Grid state version changed during persistence');
+    }
+    // A quiz that ended (answered, timed out, or cut short by the match ending) closes its record.
+    if (challengeOn && previous.challenge?.status === 'quiz' && next.challenge?.status !== 'quiz') {
+      const ended = next.challenge?.status === 'resolved' ? next.challenge : null;
+      await this.finishChallengeInTx(tx, {
+        matchId: next.matchId, outcome: ended?.outcome ?? 'void', picks: ended?.picks ?? null,
+      });
+    }
+    // A failed "Prove it" clears the challenged square: the claim leaves the board and its footballer is free again.
+    for (const claim of previous.claims) {
+      if (next.claims.some((kept) => kept.cellIndex === claim.cellIndex)) continue;
+      await tx.unsafe(
+        `DELETE FROM football_grid_claims WHERE match_id = $1 AND cell_index = $2 AND football_player_id = $3`,
+        [next.matchId, claim.cellIndex, claim.footballPlayerId],
+      );
     }
     const sequence = parseEventSequence(updated[0].last_event_sequence);
     for (const player of next.players) {
@@ -2567,6 +2662,12 @@ export const footballGridRepo = {
     // atomic snapshot. The previous implementation opened a transaction only
     // for these two statements, adding BEGIN/SET LOCAL/COMMIT pool occupancy to
     // every gameplay command before the real state-transition transaction.
+    // The "Prove it" trial's column is read only while it is switched on, like everywhere else.
+    const challengeAdmission = config.FOOTBALL_GRID_CHALLENGE_ENABLED
+      ? `WHEN $5 <> 'forfeit' AND (SELECT challenge ->> 'status' FROM locked_match) IN ('window', 'quiz')
+             THEN 'CHALLENGE_PENDING'
+           `
+      : '';
     const rows = await sql.unsafe<GridCommandAdmissionResultRow[]>(
       `WITH locked_match AS MATERIALIZED (
          SELECT gm.*, clock_timestamp() AS database_now
@@ -2592,7 +2693,7 @@ export const footballGridRepo = {
              OR (SELECT phase FROM locked_match) <> 'turn'
            ) THEN 'INVALID_STATE'
            WHEN $5 <> 'forfeit' AND (SELECT current_player_user_id FROM locked_match) <> $2 THEN 'NOT_YOUR_TURN'
-           WHEN $5 <> 'forfeit' AND (
+${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
              (SELECT turn_deadline_at FROM locked_match) IS NULL
              OR (SELECT database_now FROM locked_match) > (SELECT turn_deadline_at FROM locked_match)
            ) THEN 'LATE_COMMAND'
@@ -2840,8 +2941,9 @@ export const footballGridRepo = {
     theme: string;
     profile: FootballGridDifficultyProfile | FootballGridDifficulty;
     excludeBoardIds: string[];
+    allowUnjudged?: boolean;
   }): Promise<string | null> {
-    return this.runInTransaction((tx) => this.selectBoardIdForUsers(tx, [], input.theme, input.excludeBoardIds, input.profile));
+    return this.runInTransaction((tx) => this.selectBoardIdForUsers(tx, [], input.theme, input.excludeBoardIds, input.profile, input.allowUnjudged));
   },
 
   /**
@@ -2989,6 +3091,56 @@ export const footballGridRepo = {
       locale: row.locale,
       acceptancePolicy: row.acceptance_policy,
     }));
+  },
+
+  /** "Prove it": what the quiz may ask about the challenged footballer. */
+  async getChallengeSubjectInTx(tx: TransactionSql, footballPlayerId: string): Promise<{
+    nationality: string | null; positionGroup: string | null; dateOfBirth: string | null;
+  } | null> {
+    const rows = await tx.unsafe<Array<{ nationality: string | null; position_group: string | null; date_of_birth: string | null }>>(
+      `SELECT nationality, position_group, date_of_birth::text AS date_of_birth FROM football_players WHERE id = $1`,
+      [footballPlayerId],
+    );
+    const row = rows[0];
+    return row ? { nationality: row.nationality, positionGroup: row.position_group, dateOfBirth: row.date_of_birth } : null;
+  },
+
+  /** Records a called challenge with its quiz and answer key. The unique indexes hold the one-per-series rule. */
+  async insertChallengeInTx(tx: TransactionSql, input: {
+    matchId: string; challengerUserId: string; targetUserId: string; cellIndex: number; footballPlayerId: string;
+    pendingWin: boolean; questions: unknown[]; answerKey: number[];
+  }): Promise<void> {
+    await tx.unsafe(
+      `INSERT INTO football_grid_challenges (
+         match_id, series_id, challenger_user_id, target_user_id, cell_index, football_player_id,
+         pending_win, questions, answer_key
+       ) SELECT $1, gm.series_id, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb
+           FROM football_grid_matches gm WHERE gm.match_id = $1`,
+      [
+        input.matchId, input.challengerUserId, input.targetUserId, input.cellIndex, input.footballPlayerId,
+        input.pendingWin, sql.json(JSON.parse(JSON.stringify(input.questions))), sql.json(input.answerKey),
+      ],
+    );
+  },
+
+  /** The answer key of the game's undecided challenge, locked for the transaction that will decide it. */
+  async getPendingChallengeKeyInTx(tx: TransactionSql, matchId: string): Promise<number[] | null> {
+    const rows = await tx.unsafe<Array<{ answer_key: number[] }>>(
+      `SELECT answer_key FROM football_grid_challenges WHERE match_id = $1 AND outcome = 'pending' FOR UPDATE`,
+      [matchId],
+    );
+    return rows[0]?.answer_key ?? null;
+  },
+
+  async finishChallengeInTx(tx: TransactionSql, input: {
+    matchId: string; outcome: 'passed' | 'failed' | 'timeout' | 'void'; picks: Array<number | null> | null;
+  }): Promise<void> {
+    await tx.unsafe(
+      `UPDATE football_grid_challenges
+          SET outcome = $2, picks = $3::jsonb, resolved_at = now()
+        WHERE match_id = $1 AND outcome = 'pending'`,
+      [input.matchId, input.outcome, input.picks ? sql.json(input.picks) : null],
+    );
   },
 
   async finishCommandInTx(input: {

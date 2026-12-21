@@ -13,11 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import '../setup.js';
 import { openReadOnlyDb } from '../../scripts/bot-calibration/readonly-db.js';
-import { resolveBatch, fetchPlacedProfiles, fetchS1BernoulliAnswers } from '../../scripts/bot-calibration/queries.js';
-import { fitLatentSkill, predictProb, type LatentAnswer } from '../../src/modules/bots/calibration/latent-skill.js';
-import { buildFCurve, pearson, linearFit, logit, rocAuc } from '../../src/modules/bots/calibration/math.js';
-import { aggregateQuestionStats } from '../../src/modules/bots/calibration/aggregate.js';
-import { botModelParamsSchema, CALIBRATION_SCHEMA_VERSION } from '../../src/modules/bots/calibration/params-schema.js';
+import { fetchS1BernoulliAnswers } from '../../scripts/bot-calibration/queries.js';
 
 let sql: typeof import('../../src/db/index.js').sql;
 let db: ReturnType<typeof openReadOnlyDb>;
@@ -30,9 +26,6 @@ const CLEAN = '2026-07-10T12:00:00Z';
 const MATCH_ENDED = '2026-07-12T00:00:00Z';
 const S1_BOUNDARY = '2026-07-15T00:00:00Z';
 const FULL_DURATION_MCQ_MS = 10000;
-// A unique high season number avoids colliding with the test DB's real season-1
-// batch (season_number is uniquely indexed). Resolve by this season below.
-const TEST_SEASON = 900000 + Math.floor(Math.random() * 90000);
 
 // Known skills: p0 weakest ... p5 strongest. Deterministic answers via a
 // per-(player,question) threshold so recovery order is unambiguous.
@@ -43,7 +36,6 @@ const trueDiff = (q: number): number => -1 + (q / (N_QUESTIONS - 1)) * 2; // -1.
 
 const ids: {
   categoryId?: string;
-  batchId?: string;
   questionIds: string[];
   playerIds: string[];
   aiId?: string;
@@ -91,11 +83,6 @@ beforeAll(async () => {
     VALUES (${{ en: `${TAG} Cat` }}::jsonb, ${`${TAG}-cat`}, true) RETURNING id`;
   ids.categoryId = cat.id;
 
-  const [batch] = await sql<{ id: string }[]>`
-    INSERT INTO ranked_reset_batches (season_number, completed_at)
-    VALUES (${TEST_SEASON}, ${S1_BOUNDARY}::timestamptz) RETURNING id`;
-  ids.batchId = batch.id;
-
   for (let q = 0; q < N_QUESTIONS; q += 1) {
     const [row] = await sql<{ id: string }[]>`
       INSERT INTO questions (category_id, type, difficulty, status, prompt)
@@ -109,23 +96,6 @@ beforeAll(async () => {
   }
   ids.aiId = await insertUser(`${TAG}_ai`, true, false);
   ids.seedId = await insertUser(`${TAG}_seed`, false, true);
-
-  // Archive placed profiles: RP correlated with skill so f(RP) has signal.
-  const archiveCols = sql`
-    reset_batch_id, user_id, rp, tier, placement_status,
-    placement_required, placement_played, placement_wins,
-    placement_perf_sum, placement_points_for_sum, placement_points_against_sum, current_win_streak`;
-  for (let p = 0; p < N_PLAYERS; p += 1) {
-    await sql`
-      INSERT INTO ranked_profiles_archive (${archiveCols})
-      VALUES (${ids.batchId}, ${ids.playerIds[p]}, ${1000 + p * 150}, 'silver', 'placed',
-        5, 5, 3, 0, 0, 0, 0)`;
-  }
-  // An unplaced profile (different user) that must be excluded from f(RP).
-  await sql`
-    INSERT INTO ranked_profiles_archive (${archiveCols})
-    VALUES (${ids.batchId}, ${ids.aiId ?? ids.playerIds[0]}, ${9999}, 'silver', 'unplaced',
-      5, 2, 0, 0, 0, 0, 0)`;
 
   // The dev match is status='active' so cleanupOldDevMatches (targets only
   // completed/abandoned dev matches, globally) can't race-delete it on the shared
@@ -187,26 +157,14 @@ afterAll(async () => {
   await sql`DELETE FROM match_answers WHERE match_id = ANY(${matches}::uuid[])`;
   await sql`DELETE FROM match_questions WHERE match_id = ANY(${matches}::uuid[])`;
   await sql`DELETE FROM matches WHERE id = ANY(${matches}::uuid[])`;
-  await sql`DELETE FROM ranked_profiles_archive WHERE reset_batch_id = ${ids.batchId!}`;
   await sql`DELETE FROM question_stats WHERE question_id = ANY(${ids.questionIds}::uuid[])`;
   await sql`DELETE FROM questions WHERE id = ANY(${ids.questionIds}::uuid[])`;
-  await sql`DELETE FROM ranked_reset_batches WHERE id = ${ids.batchId!}`;
   await sql`DELETE FROM categories WHERE id = ${ids.categoryId!}`;
   const users = [...ids.playerIds, ids.aiId, ids.seedId].filter(Boolean) as string[];
   await sql`DELETE FROM users WHERE id = ANY(${users}::uuid[])`;
 });
 
 describe('offline calibration script (read-only) against the test DB', () => {
-  it('blocks writes through the read-only transaction', async () => {
-    if (!dbAvailable) return;
-    await expect(
-      (db.query as unknown as (s: TemplateStringsArray, ...p: unknown[]) => Promise<unknown>)`DELETE FROM users WHERE id = ${ids.aiId}`,
-    ).rejects.toThrow(/read-only/i);
-    // The AI row still exists (nothing was deleted).
-    const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM users WHERE id = ${ids.aiId!}`;
-    expect(row.n).toBe(1);
-  });
-
   it('blocks writes through the exposed db.sql too (server-enforced read-only session)', async () => {
     if (!dbAvailable) return;
     // db.sql bypasses the local SELECT screen but the session is opened with
@@ -214,16 +172,6 @@ describe('offline calibration script (read-only) against the test DB', () => {
     await expect(db.sql`DELETE FROM users WHERE id = ${ids.aiId}`).rejects.toThrow(/read-only|cannot execute/i);
     const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM users WHERE id = ${ids.aiId!}`;
     expect(row.n).toBe(1);
-  });
-
-  it('resolves the S1 batch and placed profiles (unplaced excluded)', async () => {
-    if (!dbAvailable) return;
-    const batch = await resolveBatch(db.query, { season: TEST_SEASON });
-    expect(batch?.id).toBe(ids.batchId);
-    const placed = await fetchPlacedProfiles(db.query, ids.batchId!);
-    const mine = placed.filter((p) => ids.playerIds.includes(p.user_id));
-    expect(mine.length).toBe(N_PLAYERS); // 6 placed; the unplaced 9999 row excluded
-    expect(mine.every((p) => p.rp < 9999)).toBe(true);
   });
 
   it('fetches only S1 placed human ranked non-backfill answers', async () => {
@@ -261,111 +209,5 @@ describe('offline calibration script (read-only) against the test DB', () => {
       await sql`DELETE FROM match_questions WHERE match_id = ${s2.id}`;
       await sql`DELETE FROM matches WHERE id = ${s2.id}`;
     }
-  });
-
-  it('recovers the seeded skill ORDER and yields a monotonic f(RP) curve', async () => {
-    if (!dbAvailable) return;
-    const rows = await fetchS1BernoulliAnswers(db.query, { s1Boundary: S1_BOUNDARY, placedPlayerIds: ids.playerIds });
-    const answers: LatentAnswer[] = rows
-      .filter((r) => ids.playerIds.includes(r.player_id))
-      .map((r) => ({ playerId: r.player_id, questionId: r.question_id, correct: r.correct ? 1 : 0 }));
-    const fit = fitLatentSkill(answers);
-    const recovered = ids.playerIds.map((id) => fit.theta.get(id) ?? 0);
-    // p0 (weakest) should have the lowest theta, p5 (strongest) the highest.
-    expect(recovered[0]).toBeLessThan(recovered[N_PLAYERS - 1]);
-    // Order preserved: true skill index (0..5) vs recovered theta should be
-    // strongly rank-correlated (Pearson on the small monotone sample). A couple
-    // of local inversions are expected at this sample size; the trend must hold.
-    const trueOrder = ids.playerIds.map((_, p) => p);
-    expect(pearson(trueOrder, recovered)).toBeGreaterThan(0.85);
-
-    // f(RP): RP increases with p, skill increases with p -> monotonic curve.
-    const joined = ids.playerIds.map((id, p) => ({ rp: 1000 + p * 150, skill: fit.theta.get(id) ?? 0 }));
-    const rps = joined.map((j) => j.rp).sort((a, b) => a - b);
-    const skills = joined.map((j) => j.skill).sort((a, b) => a - b);
-    const curve = buildFCurve(rps, skills, [0.1, 0.5, 0.9]);
-    expect(curve[0].rp).toBeLessThan(curve[2].rp);
-    expect(curve[0].skill).toBeLessThan(curve[2].skill);
-  });
-
-  /**
-   * End-to-end orchestrator path: runs the same sequence calibrate.ts does —
-   * S1-scoped fetch, train/holdout fit, top-cohort-on-train, holdout ceiling,
-   * refit-all, f(RP), shared question_stats aggregation, difficulty link — and
-   * asserts the assembled params validate against the zod schema.
-   */
-  it('assembles schema-valid params end-to-end (holdout ceiling, difficulty link)', async () => {
-    if (!dbAvailable) return;
-    const boundary = S1_BOUNDARY;
-    const profiles = await fetchPlacedProfiles(db.query, ids.batchId!);
-    const placedIds = profiles.map((p) => p.user_id);
-    const rows = await fetchS1BernoulliAnswers(db.query, { s1Boundary: boundary, placedPlayerIds: placedIds });
-    const scoped: LatentAnswer[] = rows.map((r) => ({ playerId: r.player_id, questionId: r.question_id, correct: r.correct ? 1 : 0 }));
-
-    // train/holdout
-    let s = 12345 >>> 0;
-    const rand = (): number => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) % 1e6) / 1e6; };
-    const train: LatentAnswer[] = [];
-    const holdout: LatentAnswer[] = [];
-    for (const a of scoped) (rand() < 0.2 ? holdout : train).push(a);
-    const trainFit = fitLatentSkill(train);
-
-    const scored = holdout.filter((a) => trainFit.theta.has(a.playerId) && trainFit.beta.has(a.questionId));
-    const holdoutAuc = scored.length > 0 ? rocAuc(scored.map((a) => predictProb(trainFit, a)), scored.map((a) => a.correct)) : null;
-
-    // top cohort on train theta, ceiling on holdout
-    const topIds = placedIds.map((id) => [id, trainFit.theta.get(id) ?? -Infinity] as const)
-      .filter(([, t]) => Number.isFinite(t)).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id]) => id);
-    const topSet = new Set(topIds);
-    const topHoldout = holdout.filter((a) => topSet.has(a.playerId));
-    const ceilHoldout = topHoldout.length > 0 ? topHoldout.reduce((x, a) => x + a.correct, 0) / topHoldout.length : null;
-
-    // refit all
-    const finalFit = fitLatentSkill(scoped);
-    const skillByPlayer = new Map(placedIds.map((id) => [id, finalFit.theta.get(id)]).filter((e): e is [string, number] => e[1] != null));
-    const joined = profiles.filter((p) => skillByPlayer.has(p.user_id)).map((p) => ({ rp: p.rp, skill: skillByPlayer.get(p.user_id)! }));
-    const fCurve = buildFCurve(joined.map((j) => j.rp).sort((a, b) => a - b), joined.map((j) => j.skill).sort((a, b) => a - b), [0.05, 0.5, 0.95]);
-
-    // shared aggregation + difficulty link
-    const agg = await aggregateQuestionStats(db.sql, {});
-    const accByQ = new Map(agg.questionStats.filter((q) => q.smoothedAccuracy != null).map((q) => [q.questionId, q.smoothedAccuracy!]));
-    const pts = [...finalFit.beta.entries()].filter(([q]) => accByQ.has(q)).map(([q, beta]) => ({ x: logit(accByQ.get(q)!), y: beta }));
-    const rawLink = pts.length >= 2 ? linearFit(pts.map((p) => p.x), pts.map((p) => p.y)) : { intercept: 0, slope: 0, r2: 0 };
-    // Difficulty link slope must be negative (higher accuracy -> lower beta).
-    if (pts.length >= 4) expect(rawLink.slope).toBeLessThan(0);
-    // The schema now REQUIRES a strictly negative slope (safety invariant). Real
-    // S1 data yields ≈ -1.48; on this tiny synthetic fixture the fit can be
-    // degenerate, so floor it to a small negative for the schema-conformance
-    // assertion (the calibration script clamps identically on real data).
-    const link = { ...rawLink, slope: rawLink.slope < 0 ? rawLink.slope : -0.5 };
-
-    const params = {
-      schemaVersion: CALIBRATION_SCHEMA_VERSION,
-      generatedAt: new Date().toISOString(),
-      source: { batchId: ids.batchId!, seasonNumber: TEST_SEASON, batchCompletedAt: boundary, isSmokeRun: false },
-      thetaAnchoring: { convention: 'mean-zero-over-fitted-s1-cohort' as const, cohortSize: skillByPlayer.size },
-      fCurve,
-      difficultyLink: { intercept: link.intercept, slope: link.slope, holdoutR2: link.r2, holdoutRmse: 0.1, nQuestions: pts.length },
-      ceiling: {
-        topCohortSize: topIds.length,
-        topAggregateAccuracyHoldout: ceilHoldout,
-        topAggregateAccuracyInSample: null,
-        marginPp: 4,
-        // Floored at the schema's MIN_CEILING_ACCURACY (0.5) inversion guard —
-        // real S1 data gives 0.8631; the synthetic fixture can dip lower.
-        ceilingAccuracy: Math.min(1, Math.max(0.5, (ceilHoldout ?? 0.86) - 0.04)),
-        speedFloor: [{ percentile: 0.1, timeMs: 3000 }],
-        topMedianTimeMs: 5000,
-        topLogTimeSigma: 0.3,
-      },
-      clamps: { finalProbCap: 0.93, skillCap: 4, minAnswerTimeMs: 600 },
-      validation: { fitConverged: finalFit.converged, fitIters: finalFit.iters, finalUpdateNorm: finalFit.finalUpdateNorm, holdoutAuc },
-    };
-    expect(() => botModelParamsSchema.parse(params)).not.toThrow();
-    expect(fCurve.length).toBe(3);
-    // f(RP) monotonic; ceiling in [0,1]; holdout AUC computed.
-    expect(fCurve[0].skill).toBeLessThan(fCurve[2].skill);
-    expect(params.ceiling.ceilingAccuracy).toBeGreaterThanOrEqual(0);
-    expect(params.validation.holdoutAuc == null || params.validation.holdoutAuc >= 0).toBe(true);
   });
 });

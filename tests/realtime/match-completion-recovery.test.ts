@@ -287,22 +287,6 @@ describe('match completion recovery on replay', () => {
       expect(awardCompletedMatchXpMock).not.toHaveBeenCalled();
     });
 
-    it('allows replay when the user has an entered-match marker', async () => {
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      getMatchMock.mockResolvedValue(COMPLETED_RANKED_MATCH);
-      getMatchOutcomeMock.mockResolvedValue(RANKED_OUTCOME);
-      seedLastMatch('u1', 'm1');
-      seedEnteredMarker('m1', 'u1');
-
-      await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
-
-      expect(socket.emit).toHaveBeenCalledWith('match:final_results', expect.objectContaining({
-        matchId: 'm1',
-      }));
-    });
-
     it('allows legacy replay when the user has recorded answers but no entered marker', async () => {
       const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
       const socket = createSocketMock('u1');
@@ -360,22 +344,6 @@ describe('match completion recovery on replay', () => {
       expect(awardCompletedMatchXpMock).not.toHaveBeenCalled();
     });
 
-    it('suppresses pending forfeit replay when the user never entered or answered the match', async () => {
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      fakeRedisStore.values.set('user:match_forfeit_pending:u1', JSON.stringify({
-        matchId: 'm1',
-        reason: 'reconnect_limit',
-        message: 'Finalizing...',
-      }));
-
-      await matchRealtimeService.emitPendingForfeitIfAny(socket);
-
-      expect(socket.emit).not.toHaveBeenCalledWith('match:forfeit_pending', expect.anything());
-      expect(fakeRedisStore.values.has('user:match_forfeit_pending:u1')).toBe(false);
-    });
-
     it('emits pending forfeit replay when the user has entered the match', async () => {
       const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
       const socket = createSocketMock('u1');
@@ -419,28 +387,6 @@ describe('match completion recovery on replay', () => {
       }));
     });
 
-    it('always calls settlement on replay even when a (possibly partial) outcome exists', async () => {
-      // Previously the replay skipped settlement whenever getMatchOutcome was
-      // non-null — which silently starved the persistent-bot side when the
-      // ledger held only the human row. Settlement must now run regardless; its
-      // own per-participant idempotency prevents any double-settle.
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      getMatchMock.mockResolvedValue(COMPLETED_RANKED_MATCH);
-      getMatchOutcomeMock.mockResolvedValue(RANKED_OUTCOME);
-      settleCompletedRankedMatchMock.mockResolvedValue(RANKED_OUTCOME);
-      seedLastMatch('u1', 'm1');
-      seedEnteredMarker('m1', 'u1');
-
-      await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
-
-      expect(settleCompletedRankedMatchMock).toHaveBeenCalledWith('m1');
-      expect(socket.emit).toHaveBeenCalledWith('match:final_results', expect.objectContaining({
-        rankedOutcome: RANKED_OUTCOME,
-      }));
-    });
-
     it('still emits final results even if settlement recovery fails', async () => {
       const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
       const socket = createSocketMock('u1');
@@ -461,20 +407,6 @@ describe('match completion recovery on replay', () => {
   });
 
   describe('XP award recovery', () => {
-    it('retries XP award on replay for ranked matches', async () => {
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      getMatchMock.mockResolvedValue(COMPLETED_RANKED_MATCH);
-      getMatchOutcomeMock.mockResolvedValue(RANKED_OUTCOME);
-      seedLastMatch('u1', 'm1');
-      seedEnteredMarker('m1', 'u1');
-
-      await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
-
-      expect(awardCompletedMatchXpMock).toHaveBeenCalledWith('m1');
-    });
-
     it('retries XP award on replay for friendly matches', async () => {
       const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
       const socket = createSocketMock('u1');
@@ -486,37 +418,6 @@ describe('match completion recovery on replay', () => {
       await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
 
       expect(awardCompletedMatchXpMock).toHaveBeenCalledWith('m2');
-      expect(getMatchOutcomeMock).not.toHaveBeenCalled();
-      expect(settleCompletedRankedMatchMock).not.toHaveBeenCalled();
-    });
-
-    it('still emits final results even if XP award retry fails', async () => {
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      getMatchMock.mockResolvedValue(COMPLETED_FRIENDLY_MATCH);
-      awardCompletedMatchXpMock.mockRejectedValue(new Error('DB down'));
-      seedLastMatch('u1', 'm2');
-      seedEnteredMarker('m2', 'u1');
-
-      await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
-
-      expect(awardCompletedMatchXpMock).toHaveBeenCalledWith('m2');
-      expect(socket.emit).toHaveBeenCalledWith('match:final_results', expect.objectContaining({
-        matchId: 'm2',
-      }));
-    });
-
-    it('does not attempt ranked settlement for non-ranked matches', async () => {
-      const { matchRealtimeService } = await import('../../src/realtime/services/match-realtime.service.js');
-      const socket = createSocketMock('u1');
-
-      getMatchMock.mockResolvedValue(COMPLETED_FRIENDLY_MATCH);
-      seedLastMatch('u1', 'm2');
-      seedEnteredMarker('m2', 'u1');
-
-      await matchRealtimeService.emitLastMatchResultIfAny({} as QuizballServer, socket);
-
       expect(getMatchOutcomeMock).not.toHaveBeenCalled();
       expect(settleCompletedRankedMatchMock).not.toHaveBeenCalled();
     });

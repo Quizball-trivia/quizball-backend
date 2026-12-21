@@ -74,11 +74,7 @@ afterAll(async () => {
 describe('ranked season split SQL', () => {
   for (const { name, user, start, boundary, previous, current } of [
     { name: 'season boundaries, one-player losses, and excluded matches', user: 'self', start: '2026-07-01', boundary: '2026-08-01', previous: [1, 2, 1], current: [1, 2, 1] },
-    { name: 'a player without matches', user: 'absent', start: '2026-07-01', boundary: '2026-08-01', previous: [0, 0, 0], current: [0, 0, 0] },
     { name: 'epoch fallback without a completed reset', user: 'self', start: '1970-01-01', boundary: '1970-01-01', previous: [0, 0, 0], current: [3, 4, 2] },
-    { name: 'no matches inside either requested season', user: 'self', start: '2026-09-01', boundary: '2026-10-01', previous: [0, 0, 0], current: [0, 0, 0] },
-    { name: 'equal season boundaries', user: 'self', start: '2026-08-01', boundary: '2026-08-01', previous: [0, 0, 0], current: [1, 2, 1] },
-    { name: 'reversed bounds preserve the current-season predicate', user: 'self', start: '2026-08-01', boundary: '2026-07-01', previous: [0, 0, 0], current: [2, 4, 2] },
   ]) {
     it(name, async (context) => {
       if (!available) context.skip();

@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+
+const K = await import('../../src/modules/room/games/zone-match/zone-match.knowledge.js');
+const { zoneBotPlay, zoneBotInternals, botCategoryStats } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
+const { blendCrowd, ESTIMATE_WEIGHT } = await import('../../src/modules/room/room.item-crowd.js');
+const { itemAnswers, startMatch, tick, viewOf, applyCommand, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
+
+/** Invented: the right option first, a tempting wrong one second. */
+const EVERYONE = [0.94, 0.03, 0.02, 0.01];
+const NOBODY = [0.22, 0.5, 0.18, 0.1];
+const rightShare = (shares: number[], skill: number) => {
+  const knows = K.knowsChance(shares, 0, zoneBotPlay(skill).ability);
+  let lucky = 0;
+  for (let i = 0; i < 4000; i += 1) if (K.guessOption(shares, 0, [0, 1, 2, 3]) === 0) lucky += 1;
+  return knows + (1 - knows) * (lucky / 4000);
+};
+
+describe('what a computer player knows', () => {
+  it('everyone gets the easy one, only strong players the hard one', () => {
+    expect(rightShare(EVERYONE, 0.3)).toBeGreaterThan(0.85);
+    expect(rightShare(EVERYONE, 0.5)).toBeGreaterThan(0.9);
+    expect(rightShare(NOBODY, 0.3)).toBeLessThan(0.3);
+    expect(rightShare(NOBODY, 0.5)).toBeLessThan(0.35);
+    expect(rightShare(NOBODY, 0.97)).toBeGreaterThan(0.35);
+  });
+
+  it('at every strength the easier question is the likelier one', () => {
+    for (let s = 0; s <= 1; s += 0.05) {
+      const chance = [0.95, 0.8, 0.6, 0.4, 0.25].map((r) => K.knowsChance([r, 0, 0, 0], 0, K.abilityAt(s)));
+      expect([...chance].sort((a, b) => b - a)).toEqual(chance);
+    }
+    const ladder = [0, 0.3, 0.5, 0.7, 0.83, 0.915, 0.97, 1].map(K.abilityAt);
+    expect([...ladder].sort((a, b) => a - b)).toEqual(ladder);
+    expect(K.abilityAt(0.5)).toBe(0);
+  });
+
+  it('an ordinary player answers as the crowd does, wrong where the crowd goes wrong', () => {
+    const n = 20_000;
+    const seen = [0, 0, 0, 0];
+    for (let i = 0; i < n; i += 1) seen[Math.random() < K.knowsChance(NOBODY, 0, 0) ? 0 : K.guessOption(NOBODY, 0, [0, 1, 2, 3])] += 1;
+    seen.forEach((count, i) => expect(Math.abs(count / n - NOBODY[i])).toBeLessThan(0.04));
+    expect(seen[1]).toBeGreaterThan(seen[2] * 2);
+    expect([2, 3]).toContain(K.guessOption(NOBODY, 0, [2, 3]));
+  });
+
+  it('answers what it knows sooner, and easy ones soonest; never instantly', () => {
+    const median = (right: number, knows: boolean) => Array.from({ length: 1001 }, () => K.answerTimeMs(right, knows, 1)).sort((a, b) => a - b)[500];
+    expect(median(0.95, true)).toBeLessThan(median(0.35, true));
+    expect(median(0.35, true)).toBeLessThan(median(0.35, false));
+    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(900);
+  });
+
+  it('guesses a height within a few centimetres and an obscure fee far off, in numbers people type', () => {
+    const misses = (value: number, guess: { error: number; bias: number }, miss: number) =>
+      Array.from({ length: 2001 }, () => Math.abs(K.guessNumber({ value, step: 1 }, guess, miss) / value - 1)).sort((a, b) => a - b)[1000];
+    expect(misses(183, { error: 0.02, bias: 0 }, 1)).toBeLessThan(0.03);
+    expect(misses(47, { error: 0.4, bias: 0 }, 1)).toBeGreaterThan(0.25);
+    expect(misses(47, { error: 0.4, bias: 0 }, 0.35)).toBeLessThan(misses(47, { error: 0.4, bias: 0 }, 1.5));
+    for (let i = 0; i < 500; i += 1) expect(K.guessNumber({ value: 3, step: 1 }, { error: 0.6, bias: -0.3 }, 1.7)).toBeGreaterThan(0);
+  });
+
+  it('has its own strong and weak categories, the same every match, its country among the strong', () => {
+    expect(K.topicLean('u1', 'c1')).toBe(K.topicLean('u1', 'c1'));
+    expect(K.topicLean('u1', 'c1')).not.toBe(K.topicLean('u2', 'c1'));
+    expect(K.topicLean('u1', 'c1', { slug: 'la-liga', country: 'ES' })).toBeGreaterThan(K.topicLean('u1', 'c1', { slug: 'la-liga', country: 'TR' }));
+    const average = (lean: number) => {
+      let right = 0; let all = 0;
+      for (let i = 0; i < 400; i += 1) { const [a, c] = botCategoryStats(['c1'], 0.5, { c1: lean }).c1 ?? [0, 0]; all += a; right += c; }
+      return right / all;
+    };
+    expect(average(0.9)).toBeGreaterThan(average(-0.9) + 0.2);
+  });
+});
+
+describe('how the crowd answers', () => {
+  const row = { expected: [70, 20, 5, 5], picks: [0, 0, 0, 0], guess_error: null, guess_bias: null, guesses: 0, off_sum: 0, bias_sum: 0 };
+  it('starts from the estimate and follows real answers as they come in', () => {
+    expect(blendCrowd(row).options![0]).toBeCloseTo(0.7);
+    expect(blendCrowd({ ...row, picks: [10, 10, 5, 0] }).options![0]).toBeCloseTo((0.7 * ESTIMATE_WEIGHT + 10) / (ESTIMATE_WEIGHT + 25));
+    expect(blendCrowd({ ...row, picks: [100, 800, 50, 50] }).options![0]).toBeLessThan(0.13);
+    expect(blendCrowd({ ...row, expected: null, picks: [1, 1, 0, 0] }).options).toBeNull();
+    // 25 real guesses spread 0.4 around the truth: a typical miss of 0.674 × 0.4, weighed against the estimate's 0.1.
+    expect(blendCrowd({ ...row, guess_error: 0.1, guess_bias: 0, guesses: 25, off_sum: 8, sq_sum: 25 * 0.16 }).guess!.error).toBeCloseTo((2.5 + 25 * 0.674 * 0.4) / 50);
+    // Everybody 20 % high: they lean, they don't spread.
+    expect(blendCrowd({ ...row, expected: null, guesses: 25, off_sum: 5, bias_sum: 5, sq_sum: 25 * 0.04 }).guess).toEqual({ error: 0, bias: 0.2 });
+    // Which way people miss comes from them too: thought to guess high, they guess low.
+    expect(blendCrowd({ ...row, guess_error: 0.3, guess_bias: 0.3, guesses: 975, off_sum: 200, bias_sum: -195 }).guess!.bias).toBeCloseTo(-0.1875);
+  });
+});
+
+describe('a match records what its players answered', () => {
+  const text = (t: string) => ({ en: t });
+  const categories = Array.from({ length: 14 }, (_, i) => ({ id: `cat${i}`, name: text(`Category ${i}`), imageUrl: null, icon: null }));
+  const mcqs = categories.flatMap((c) => Array.from({ length: 12 }, (_, n) => ({
+    id: `${c.id}-q${n}`, categoryId: c.id, prompt: text(`Question ${n} of ${c.id}`), options: [text('a'), text('b'), text('c'), text('d')], correctIndex: n % 4,
+  })));
+  const content = zoneMatchPackSchema.parse({
+    seed: 7, categories, mcqs, fallback: mcqs.slice(0, 20).map((q) => q.id),
+    numerics: Array.from({ length: 8 }, (_, i) => ({ id: `n${i}`, prompt: text(`Invented number ${i}?`), unit: text('units'), value: 10 + i, step: 1, precision: 0 })),
+    rules: { counters: false, downsides: false, attackerWinsTies: false, energy: false, hiddenLoadouts: false, bicycle: 'comeback' },
+  });
+
+  it('each seat’s own pick per question and how far off its numbers were, never shown in a view', () => {
+    let s = startMatch(2, content, 0);
+    let now = 0;
+    const drivers = [0, 1].map(() => ({ timer: null, lease: null, planned: new Map<string, number>(), startedAt: 0, play: null, mind: null }));
+    for (let i = 0; i < 20_000 && s.phase === 'match'; i += 1) {
+      if (now >= s.deadline) { s = tick(s, content, now); continue; }
+      for (const seat of [0, 1]) {
+        const cmd = zoneBotInternals.decide(viewOf(s, content, seat, 'en'), content, drivers[seat], now);
+        if (cmd) { const r = applyCommand(s, content, seat, cmd, now); if (!r.error) s = r.state; }
+      }
+      now += 700;
+    }
+    expect(s.phase).toBe('over');
+    const answers = itemAnswers(s);
+    const picks = answers.flatMap((a) => ('pick' in a ? [a] : []));
+    expect(picks.length).toBeGreaterThan(8);
+    expect(picks.every((a) => a.pick >= 0 && a.pick <= 3 && mcqs.some((q) => q.id === a.itemId))).toBe(true);
+    expect(new Set(answers.map((a) => `${a.itemId}|${a.seat}`)).size).toBe(answers.length);
+    expect(JSON.stringify(viewOf(s, content, 0, 'en'))).not.toContain('"picks"');
+  });
+});
+
+describe('a roster bot keeps its category history', () => {
+  it('shows the same record in every match on a day, and never less on a later day', () => {
+    const day = Date.UTC(2026, 11, 21, 12);
+    const a = botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day);
+    expect(botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day + 3_600_000)).toEqual(a);
+    const later = botCategoryStats(['c1', 'c2', 'c3'], 0.5, {}, 'bot-1', day + 30 * 86_400_000);
+    for (const [id, [answered]] of Object.entries(a)) expect(later[id]![0]).toBeGreaterThanOrEqual(answered);
+  });
+});

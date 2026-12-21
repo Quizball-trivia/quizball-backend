@@ -137,6 +137,7 @@ export const dailyChallengesRepo = {
       FROM daily_challenge_completions c
       JOIN users u ON u.id = c.user_id
       WHERE c.challenge_type = ${challengeType} AND c.challenge_day = ${challengeDay}
+        AND (c.challenge_type <> 'statSniper' OR c.score BETWEEN 0 AND 100)
         -- The same eligibility as the other daily boards: no bots, guests, seeds, or deleted / pending-deletion accounts.
         AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_banned = false AND u.is_deleted = false
         AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
@@ -154,6 +155,7 @@ export const dailyChallengesRepo = {
         FROM daily_challenge_completions c
         JOIN users u ON u.id = c.user_id
         WHERE c.challenge_type = ${challengeType} AND c.challenge_day = ${challengeDay}
+          AND (c.challenge_type <> 'statSniper' OR c.score BETWEEN 0 AND 100)
           AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_banned = false AND u.is_deleted = false
           AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
       )
@@ -433,6 +435,7 @@ export const dailyChallengesRepo = {
       WHERE user_id = ${userId}
         AND challenge_type = ${challengeType}
         AND challenge_day < ${beforeDay}
+        AND (challenge_type <> 'statSniper' OR score BETWEEN 0 AND 100)
     `;
     return row?.best ?? null;
   },

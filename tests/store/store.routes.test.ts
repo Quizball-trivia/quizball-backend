@@ -30,6 +30,7 @@ vi.mock('../../src/http/middleware/auth.js', () => ({
     req.identity = { provider: 'test', subject: 'test-sub' };
     next();
   }),
+  optionalAuthMiddleware: vi.fn((_req, _res, next) => next()),
 }));
 
 vi.mock('../../src/http/middleware/require-role.js', () => ({
@@ -89,7 +90,8 @@ describe('Store Routes', () => {
     expect(response.body.url).toContain('checkout.stripe.com');
     expect(storeService.createCheckoutSession).toHaveBeenCalledWith(
       'test-user-id',
-      'coin_pack_550'
+      'coin_pack_550',
+      expect.objectContaining({ quoteHash: undefined, user: expect.objectContaining({ id: 'test-user-id' }) })
     );
   });
 
@@ -157,6 +159,22 @@ describe('Store Routes', () => {
 
     expect(response.status).toBe(422);
     expect(storeService.applyManualAdjustment).not.toHaveBeenCalled();
+  });
+
+  it('POST /dev/grant-self accepts ticketsDelta: 0 and rejects a non-zero ticketsDelta', async () => {
+    (storeService.applyDevSelfGrant as Mock).mockResolvedValue({ wallet: { coins: 10 } });
+
+    const zero = await request(app)
+      .post('/api/v1/store/dev/grant-self')
+      .send({ coinsDelta: 10, ticketsDelta: 0 });
+    expect(zero.status).toBe(200);
+
+    const nonZero = await request(app)
+      .post('/api/v1/store/dev/grant-self')
+      .send({ coinsDelta: 10, ticketsDelta: 5 });
+    expect(nonZero.status).toBe(422);
+    expect(nonZero.body.code).toBe('VALIDATION_ERROR');
+    expect(storeService.applyDevSelfGrant).toHaveBeenCalledTimes(1);
   });
 
   it('POST /admin/reset-ticket-window is gone', async () => {

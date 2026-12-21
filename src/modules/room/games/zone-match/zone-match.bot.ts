@@ -1,25 +1,87 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
+import { rankLayerKnown } from '../../../rank/rank.db.js';
+import { rankRepo } from '../../../rank/rank.repo.js';
 import { roomRepo } from '../../room.repo.js';
-import { CARDS, legalDeck, type CardId } from './engine/zoneMatch.cards.js';
+import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks.js';
+import { getRedisClient } from '../../../../realtime/redis.js';
 import type { ZoneMatchCommand, ZoneMatchContent, ZoneMatchView } from './zone-match.engine.js';
+import { DRAFT_BANS, draftBans, draftRanked } from './engine/zoneMatch.machine.js';
+import { itemCrowds } from '../../room.item-crowd.js';
+import { abilityAt, answerTimeMs, averageRight, EMPTY_MIND, guessNumber, guessOption, knowsChance, labelCrowd, topicLeans, type BotMind } from './zone-match.knowledge.js';
 import type { QuizballServer } from '../../../../realtime/socket-server.js';
 
 /**
  * The zone-match practice bot: one server-side player (a real users row, is_ai) seated by the lobby start when a host
- * plays alone (ZONE_MATCH_BOT_ENABLED). It plays through the same command path as a socket would — the engine
- * validates its moves like anyone's — but its driver lives in this process: a restart orphans the match and the
- * engine's idle forfeit ends it (the bot loses). Good enough for the beta; the queue bots come later.
+ * plays alone (ZONE_MATCH_BOT_ENABLED), or by the queue when no human turns up. It plays through the same command path
+ * as a socket would — the engine validates its moves like anyone's. Nothing a player sees marks it as a bot: it has an
+ * ordinary player's nickname, card and record.
  *
- * Skill: the driver reads the match content (it is the server), then deliberately answers at BOT_ACCURACY with
- * human-ish delays, so it neither stonewalls nor plays like an oracle.
+ * One replica drives each bot seat, holding a short Redis lease it renews every step. A driver whose lease is gone (its
+ * replica restarted or stalled) is replaced by the room maintenance's recovery sweep on any replica, so a restart pauses
+ * the bot for at most a lease and a sweep instead of leaving the match to the idle forfeit.
+ *
+ * Skill: the driver reads the match content (it is the server), then answers as a person of its strength would
+ * (`zoneBotPlay`, zone-match.knowledge): right on what people know, wrong where people go wrong, quick when it knows.
  */
 
-const BOT_NICKNAMES = ['Robo Keeper', 'Auto Libero', 'Circuit Striker', 'Servo Sweeper', 'Patch the Pivot'];
-const BOT_ACCURACY = 0.62;
+/** How one computer player plays, from its strength (0..1; 0.5 is the season's starting Elo). */
+export interface ZoneBotPlay {
+  /** How much more (or less) it knows than people do (zone-match.knowledge). */
+  ability: number;
+  /** Its share of the time people take to answer: better players answer sooner, which the engine pays. */
+  pace: number;
+  /** How far off its number guesses are, as a share of how far off people are. */
+  miss: number;
+}
+export function zoneBotPlay(skill = 0.5): ZoneBotPlay {
+  const s = Math.min(1, Math.max(0, skill));
+  return { ability: abilityAt(s), pace: 1.12 - 0.6 * Math.max(0, s - 0.3), miss: 1.7 - 1.4 * s };
+}
 const TICK_MS = 1100;
 const MAX_DRIVER_MS = 45 * 60 * 1000;
+const LEASE_PREFIX = 'zone_match:bot:lease:';
+/** A driver renews its lease every step (~1.1–1.5 s); a lease left this long is a driver that is gone. */
+const LEASE_MS = 10_000;
+
+/** First names from the game's audiences, and the ways players dress them up as handles. */
+const FIRST_NAMES = [
+  'luka', 'mateo', 'lucas', 'gabriel', 'leo', 'hugo', 'noah', 'theo', 'enzo', 'nathan', 'louis', 'arthur', 'emre',
+  'mert', 'burak', 'can', 'kerem', 'yusuf', 'nikos', 'giorgos', 'kostas', 'dimitris', 'andrei', 'ivan', 'dima', 'artem',
+  'sasha', 'pedro', 'joao', 'rafa', 'diego', 'pablo', 'javi', 'alvaro', 'sergio', 'marco', 'luca', 'matteo', 'tom',
+  'jack', 'ollie', 'harry', 'sam', 'max', 'felix', 'jonas', 'finn', 'paul', 'nika', 'giorgi', 'saba', 'dato', 'beka',
+  'tornike', 'sandro', 'levan', 'omar', 'ali', 'karim', 'thiago', 'bruno', 'caio', 'gustavo', 'vini', 'kai', 'milan',
+];
+const anyOf = <T>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)];
+const digits = (n: number) => String(Math.floor(Math.random() * 10 ** n)).padStart(n, '0');
+const HANDLE_STYLES: ReadonlyArray<(name: string) => string> = [
+  (n) => `${n}${digits(2)}`,
+  (n) => `${n}_${1995 + Math.floor(Math.random() * 15)}`,
+  (n) => `${n}${n.at(-1)!.repeat(1 + Math.floor(Math.random() * 3))}`,
+  (n) => `${n[0].toUpperCase()}${n.slice(1)}`,
+  (n) => `${n}_${digits(1 + Math.floor(Math.random() * 2))}`,
+  (n) => `${n}.${String.fromCharCode(97 + Math.floor(Math.random() * 26))}`,
+  (n) => `${n}${digits(3)}`,
+];
+
+/** A nickname that reads like a player's (a handle off a first name), none a real player holds. */
+export async function zoneBotNickname(): Promise<string> {
+  // Batches of handles, each checked against real players; later batches carry a longer number (fewer clashes).
+  for (let batch = 0; batch < 3; batch += 1) {
+    const candidates = Array.from({ length: 6 }, () => anyOf(HANDLE_STYLES)(anyOf(FIRST_NAMES)).slice(0, 14))
+      .map((c) => (batch === 0 ? c : `${c}${digits(2 + batch * 2)}`));
+    try {
+      const taken = await sql<Array<{ name: string }>>`
+        SELECT lower(nickname) AS name FROM users WHERE NOT is_ai AND lower(nickname) = ANY(${candidates.map((c) => c.toLowerCase())}::text[])`;
+      const free = candidates.find((c) => !taken.some((t) => t.name === c.toLowerCase()));
+      if (free) return free;
+    } catch {
+      // The check failed: the next batch tries again.
+    }
+  }
+  throw new Error('No free bot nickname');
+}
 
 /**
  * One fresh bot user per match: room_seats has UNIQUE(user_id) WHERE active, so a shared identity would allow one
@@ -28,7 +90,7 @@ const MAX_DRIVER_MS = 45 * 60 * 1000;
  */
 export async function createZoneBotUser(): Promise<string> {
   const id = randomUUID();
-  const nickname = BOT_NICKNAMES[Math.floor(Math.random() * BOT_NICKNAMES.length)];
+  const nickname = await zoneBotNickname();
   await sql`INSERT INTO users (id, nickname, is_ai, ai_kind, onboarding_complete) VALUES (${id}, ${nickname}, true, 'ephemeral', true)`;
   return id;
 }
@@ -38,41 +100,92 @@ export async function deleteZoneBotUser(id: string): Promise<void> {
   await sql`DELETE FROM users WHERE id = ${id} AND is_ai AND ai_kind = 'ephemeral'`;
 }
 
-/** A random legal loadout (driver code: ordinary randomness, not the match's seeded chance). */
-function randomLoadout(): CardId[] {
-  const pool = [...CARDS.map((card) => card.id)];
-  for (let i = pool.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  const picks: CardId[] = [];
-  for (const id of pool) {
-    const next = [...picks, id];
-    if (legalDeck(next).length === next.length) picks.push(id);
-    if (picks.length === 3) break;
-  }
-  return picks;
-}
-
 interface Driver {
   timer: ReturnType<typeof setTimeout> | null;
+  /** This driver's lease on the bot seat (null until taken). */
+  lease: string | null;
   /** Question key → when the planned answer goes in (a human-ish delay from when the bot first saw it). */
   planned: Map<string, number>;
   startedAt: number;
+  /** Read from the match's admission on the driver's first step (a driver that takes over plays the same). */
+  play: ZoneBotPlay | null;
+  /** What it knows: the crowd on this match's questions, and its own strong and weak categories. */
+  mind: BotMind | null;
 }
 const drivers = new Map<string, Driver>();
 
 const delay = (minMs: number, maxMs: number) => minMs + Math.random() * (maxMs - minMs);
+/** Mostly the first, now and then the second or third: a person's choice, not a formula the rival can read. */
+const mostlyFirst = <T>(xs: readonly T[]): T | undefined => {
+  const r = Math.random();
+  return xs[r < 0.65 || xs.length === 1 ? 0 : r < 0.9 || xs.length === 2 ? 1 : 2];
+};
 
-function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: number): ZoneMatchCommand | null {
+/** Repeatable "random" numbers for one key: the same bot shows the same history wherever it is asked. */
+function seeded(key: string): () => number {
+  const bytes = createHash('sha256').update(key).digest();
+  let at = 0;
+  return () => {
+    const n = bytes.readUInt32BE(at % 28);
+    at += 4;
+    return n / 2 ** 32;
+  };
+}
+
+const HISTORY_FROM = Date.UTC(2026, 11, 1);
+const DAY_MS = 86_400_000;
+
+/**
+ * A bot's record in each draft category: bots are never marked as bots, so it must read like a player's — some
+ * history (more in a few categories, nothing in some), right about as often as the bot answers right there. A roster
+ * bot's record is its own: the same from match to match, and growing a little day by day like anybody's.
+ */
+export function botCategoryStats(categoryIds: readonly string[], strength?: number, leans: Readonly<Record<string, number>> = {}, botId?: string, now = Date.now()): Record<string, [number, number]> {
+  const { ability } = zoneBotPlay(strength);
+  const random = botId ? seeded(`zone-history:${botId}`) : Math.random;
+  const experience = 4 + random() * 30;
+  const days = Math.max(0, Math.floor((now - HISTORY_FROM) / DAY_MS));
+  const out: Record<string, [number, number]> = {};
+  for (const id of categoryIds) {
+    const r = botId ? seeded(`zone-history:${botId}:${id}`) : Math.random;
+    const lean = leans[id] ?? 0;
+    const base = experience * r() * (1.6 + Math.max(0, lean));
+    // Played since: a share of days, more where the bot already plays a lot.
+    const grown = botId && base >= 1 ? Math.floor(days * r() * 0.4 * (1 + Math.max(0, lean))) : 0;
+    const answered = Math.round(base) + grown;
+    if (answered === 0) continue;
+    const skill = Math.min(0.95, Math.max(0.2, averageRight(ability + lean) + (r() - 0.5) * 0.1));
+    const correct = Math.min(answered, Math.max(0, Math.round(answered * skill + (r() - 0.5) * 2)));
+    out[id] = [answered, correct];
+  }
+  return out;
+}
+
+/** The draft: its bans, one after the other — mostly the rival's best categories by their record, else any. */
+function draftMove(view: ZoneMatchView, d: Driver, now: number): ZoneMatchCommand | null {
+  const draft = view.match.draft;
+  if (!draft || draft.step !== 'ban') return null;
+  const mine = draftBans(draft, 'player');
+  if (mine.length >= DRAFT_BANS) return null;
+  const key = `ban-${mine.length}`;
+  const at = d.planned.get(key) ?? d.planned.set(key, now + (mine.length === 0 ? delay(1500, 5000) : delay(900, 3200))).get(key)!;
+  if (now < at) return null;
+  const open = draft.pool.filter((id) => !mine.includes(id));
+  if (open.length === 0) return null;
+  return { type: 'ban', categoryId: mostlyFirst(draftRanked(draft, 'opponent', open)) ?? anyOf(open) };
+}
+
+function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: number, play: ZoneBotPlay = zoneBotPlay(), mind: BotMind = EMPTY_MIND): ZoneMatchCommand | null {
   if (view.phase === 'loadout') {
     if (view.loadoutIn.you) return null;
     const key = 'loadout';
     const at = d.planned.get(key) ?? d.planned.set(key, now + delay(1500, 5000)).get(key)!;
-    return now >= at ? { type: 'loadout', cards: randomLoadout() } : null;
+    // Only a match stored before loadouts were removed is still at this step; its cards are ignored.
+    return now >= at ? { type: 'loadout', cards: [] } : null;
   }
   if (view.phase !== 'match') return null;
   const m = view.match;
+  if (m.stage === 'draft') return draftMove(view, d, now);
   if (m.stage === 'play' && m.battleStep === 'category' && m.possession.attacker === 'player') {
     const open = m.categories.player.filter((c) => !m.usedCategories.player.includes(c.id));
     if (open.length === 0) return null;
@@ -90,16 +203,26 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
     return { type: 'card', duel: m.duelNo, card };
   }
   if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null && view.question) {
-    const key = `mcq-${m.mcq.key}`;
-    const at = d.planned.get(key) ?? d.planned.set(key, now + delay(2000, Math.max(2500, m.mcq.deadline - now - 1500))).get(key)!;
-    if (now < at) return null;
-    // The view hides the right answer; being the server, the bot looks it up — then plays at its skill, not as an oracle.
+    // The view hides the right answer; being the server, the bot looks it up, and answers it as well as its strength says.
     const pack = content.mcqs.find((q) => (q.prompt.en ?? Object.values(q.prompt)[0]) === view.question!.prompt);
-    const hidden = m.mcq.hidden.player;
-    const open = [0, 1, 2, 3].filter((i) => !hidden.includes(i));
-    let index = open[Math.floor(Math.random() * open.length)];
-    if (pack && Math.random() < BOT_ACCURACY) index = pack.correctIndex;
-    else if (pack && open.length > 1 && index === pack.correctIndex) index = open.find((i) => i !== pack.correctIndex) ?? index;
+    const shares = (pack && mind.crowd.get(pack.id)?.options) ?? labelCrowd(null, pack?.correctIndex ?? 0);
+    const ability = play.ability + (mind.leans[pack?.categoryId ?? ''] ?? 0);
+    // One draw per question: looking again never changes its mind.
+    const drawKey = `know-${m.mcq.key}`;
+    const draw = d.planned.get(drawKey) ?? d.planned.set(drawKey, Math.random()).get(drawKey)!;
+    const knows = Boolean(pack) && m.mcq.firstMiss.player === null && draw < knowsChance(shares, pack!.correctIndex, ability);
+    // (A second try is thought over again.)
+    const key = `mcq-${m.mcq.key}${m.mcq.firstMiss.player === null ? '' : '-again'}`;
+    // Its own clock: the shared deadline less any squeeze on it.
+    const ownDeadline = m.mcq.deadline - (m.mcq.squeeze?.player ?? 0);
+    const thought = answerTimeMs(shares[pack?.correctIndex ?? 0], knows, play.pace);
+    const at = d.planned.get(key) ?? d.planned.set(key, Math.max(now, Math.min(
+      ownDeadline - 600 - Math.random() * 1500,
+      m.mcq.firstMiss.player === null ? m.mcq.startedAt + thought : now + thought,
+    ))).get(key)!;
+    if (now < at) return null;
+    const open = [0, 1, 2, 3].filter((i) => i !== m.mcq!.firstMiss.player);
+    const index = knows ? pack!.correctIndex : pack ? guessOption(shares, pack.correctIndex, open) : anyOf(open);
     return { type: 'answer', key: m.mcq.key, index };
   }
   if (m.stage === 'play' && m.battleStep === 'numeric' && m.numeric && !m.numeric.result && m.numeric.guesses.player.value === null) {
@@ -108,27 +231,62 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
     if (now < at) return null;
     const prompt = m.numeric.question.prompt.en ?? Object.values(m.numeric.question.prompt)[0];
     const pack = content.numerics.find((q) => (q.prompt.en ?? Object.values(q.prompt)[0]) === prompt);
-    const base = pack ? pack.value : 50;
-    const step = pack?.step ?? 1;
-    const noisy = base * (1 + (Math.random() - 0.5) * 0.35);
-    const value = Math.round(noisy / step) * step;
-    return { type: 'guess', key: m.numeric.key, value: Number(value.toFixed(3)) };
+    return { type: 'guess', key: m.numeric.key, value: guessNumber(pack ?? { value: 50, step: 1 }, pack && mind.crowd.get(pack.id)?.guess, play.miss) };
   }
   return null;
 }
 
-/** Drives the bot's seat until the match ends; one driver per match, in this process only. */
+/** Holds (or renews) this driver's lease on the match's bot seat; false when another driver has it. */
+async function holdLease(matchId: string, d: Driver): Promise<boolean> {
+  const key = `${LEASE_PREFIX}${matchId}`;
+  if (d.lease) return extendLock(key, d.lease, LEASE_MS);
+  const lock = await acquireLock(key, LEASE_MS);
+  d.lease = lock.acquired && lock.token ? lock.token : null;
+  return d.lease !== null;
+}
+
+/** How the bot of this match plays: its strength pinned when the table formed, else an ordinary one. */
+async function playOf(matchId: string, botUserId: string): Promise<ZoneBotPlay> {
+  if (!rankLayerKnown()) return zoneBotPlay();
+  const admission = await rankRepo.admission(undefined, 'room', matchId);
+  return zoneBotPlay(admission?.seats.find((s) => s.userId === botUserId)?.botSkill);
+}
+
+/** What the bot of this match knows (loaded once per driver; it answers from the labels where nothing is known). */
+async function mindOf(content: ZoneMatchContent, botUserId: string): Promise<BotMind> {
+  const [items, leans] = await Promise.all([
+    itemCrowds('zone_match', [...content.mcqs.map((q) => q.id), ...content.numerics.map((n) => n.id)]),
+    topicLeans(botUserId, content.categories.map((c) => c.id)),
+  ]);
+  return {
+    leans,
+    crowd: new Map([...items.values()].map((i) => [i.itemId, {
+      options: i.options ?? labelCrowd(i.difficulty, content.mcqs.find((q) => q.id === i.itemId)?.correctIndex ?? 0),
+      ...(i.guess ? { guess: i.guess } : {}),
+    }])),
+  };
+}
+
+/** Drives the bot's seat until the match ends, while this process holds the seat's lease. */
 export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId: string): void {
   if (drivers.has(matchId)) return;
-  const d: Driver = { timer: null, planned: new Map(), startedAt: Date.now() };
+  const d: Driver = { timer: null, lease: null, planned: new Map(), startedAt: Date.now(), play: null, mind: null };
   drivers.set(matchId, d);
   const stop = () => {
     if (d.timer) clearTimeout(d.timer);
+    d.timer = null;
     drivers.delete(matchId);
+    if (d.lease) void releaseLock(`${LEASE_PREFIX}${matchId}`, d.lease).catch(() => {});
+    d.lease = null;
   };
   const step = async () => {
     try {
       if (Date.now() - d.startedAt > MAX_DRIVER_MS) return stop();
+      // Another replica drives this seat (or took over after this one stalled past the lease).
+      if (!(await holdLease(matchId, d))) {
+        d.lease = null;
+        return stop();
+      }
       // Loaded lazily (like the registry's deal): this module is imported before any database is configured.
       const [{ roomService }, { roomRealtimeService }] = await Promise.all([
         import('../../room.service.js'),
@@ -139,7 +297,12 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
       const view = snap.view as ZoneMatchView | null;
       if (snap.status === 'active' && view) {
         const content = (await roomRepo.getContent(undefined, matchId)) as ZoneMatchContent | null;
-        const cmd = content ? decide(view, content, d, Date.now()) : null;
+        const cmd = content ? decide(view, content, d, Date.now(), d.play ??= await playOf(matchId, botUserId), d.mind ??= await mindOf(content, botUserId)) : null;
+        // The reads above can be slow: the move goes in only while this driver still holds the seat.
+        if (cmd && !(await holdLease(matchId, d))) {
+          d.lease = null;
+          return stop();
+        }
         if (cmd) {
           const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd);
           // The human's screens hear of the bot's move the way they hear of anyone's: snapshots and timer effects.
@@ -152,8 +315,46 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
     } catch (error) {
       logger.warn({ matchId, error }, 'Zone bot step failed');
     }
-    d.timer = setTimeout(step, TICK_MS + Math.random() * 400);
+    if (drivers.get(matchId) === d) d.timer = setTimeout(step, TICK_MS + Math.random() * 400);
   };
   d.timer = setTimeout(step, TICK_MS);
   logger.info({ matchId, botUserId }, 'Zone bot driver started');
 }
+
+/**
+ * Bot seats of live zone matches that no driver holds (their replica restarted): a driver here takes each one over.
+ * Run by the room maintenance on every replica; the lease keeps it to one driver per seat. Returns how many it started.
+ */
+let recoveryCursor: string | null = null;
+const RECOVERY_PAGE = 200;
+export async function recoverZoneMatchBots(io: QuizballServer): Promise<number> {
+  // Only with Redis: without it each replica would grant itself a local lease and several would drive one seat.
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return 0;
+  // One page per sweep in match order, continuing where the last stopped: every live bot seat is looked at in turn.
+  const rows = await sql<Array<{ match_id: string; user_id: string }>>`
+    SELECT m.id AS match_id, s.user_id
+    FROM room_matches m
+    JOIN room_seats s ON s.match_id = m.id AND s.active
+    JOIN users u ON u.id = s.user_id AND u.is_ai
+    WHERE m.game = 'zone_match' AND m.status IN ('ready', 'active')
+      ${recoveryCursor ? sql`AND m.id > ${recoveryCursor}` : sql``}
+    ORDER BY m.id
+    LIMIT ${RECOVERY_PAGE}`;
+  recoveryCursor = rows.length === RECOVERY_PAGE ? rows.at(-1)!.match_id : null;
+  let started = 0;
+  for (const row of rows) {
+    if (drivers.has(row.match_id)) continue;
+    // A live lease is a driver elsewhere: leave it (its own steps keep it).
+    if (await redis.exists(`${LEASE_PREFIX}${row.match_id}`)) continue;
+    startZoneMatchBot(io, row.match_id, row.user_id);
+    started += 1;
+  }
+  return started;
+}
+
+/** Tests only. */
+export const zoneBotDrivers = drivers;
+
+/** Tests only. */
+export const zoneBotInternals = { decide };

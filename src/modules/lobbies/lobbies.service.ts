@@ -1,5 +1,9 @@
+import { profileFlairService, type Flair } from '../badges/badges.flair.js';
+import { auctionPacksPaidOn, hostUnlockedAuctionPacks } from '../auction/v2/auction2.pack-access.js';
+import { badgesVisible } from '../badges/badges.definitions.js';
+import { isSeason3ItemsEnabled } from '../store/game-items.js';
 import { config } from '../../core/config.js';
-import { lobbiesRepo, type FriendlyCategoryPool, type PoolCategoryRow } from './lobbies.repo.js';
+import { lobbiesRepo, type FriendlyCategoryPool, type PoolCategoryRow, type LobbyStateRow } from './lobbies.repo.js';
 import type { LobbyRow, LobbyMemberWithUser, LobbyCategoryWithDetails } from './lobbies.types.js';
 import { isRankedSettleEligible } from '../users/ai-classification.js';
 import type { DraftCategory, LobbyMember, LobbyState } from '../../realtime/socket.types.js';
@@ -30,7 +34,8 @@ function toDraftCategory(row: PoolCategoryRow): DraftCategory {
 function toLobbyMember(
   row: LobbyMemberWithUser,
   hostUserId: string,
-  rankPointsByUserId: Map<string, number>
+  rankPointsByUserId: Map<string, number>,
+  flair: Map<string, Flair> | null = null
 ): LobbyMember {
   return {
     userId: row.user_id,
@@ -41,6 +46,7 @@ function toLobbyMember(
     isReady: row.is_ready,
     isHost: row.user_id === hostUserId,
     ...(row.is_guest ? { isGuest: true } : {}),
+    ...(flair?.has(row.user_id) ? { flair: flair.get(row.user_id) } : {}),
   };
 }
 
@@ -135,12 +141,33 @@ export function invalidateCategoryCache(): void {
   rankedCategoryCache = null;
 }
 
+/** Members' flair (title + frame on lobby seats); never holds up the lobby: an error or a slow read shows none. */
+async function lobbyFlair(userIds: string[]): Promise<Map<string, Flair> | null> {
+  if (userIds.length === 0 || (!isSeason3ItemsEnabled() && !badgesVisible())) return null;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), 300);
+  });
+  try {
+    return await Promise.race([profileFlairService.forUsers(userIds, { pins: 1 }).catch(() => null), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const lobbiesService = {
-  async buildLobbyState(lobby: LobbyRow): Promise<LobbyState> {
-    const members = await lobbiesRepo.listMembersWithUser(lobby.id);
-    const rankPointsByUserId = await buildRankPointsByUserId(lobby, members);
+  async buildLobbyState(lobby: LobbyStateRow): Promise<LobbyState> {
+    const members = lobby.snapshotMembers ?? await lobbiesRepo.listMembersWithUser(lobby.id);
+    const auctionRoom = lobby.game_mode === 'auction' && config.AUCTION_V2_ENABLED && auctionPacksPaidOn();
+    const host = members.find((m) => m.user_id === lobby.host_user_id);
+    const [rankPointsByUserId, flair, auctionPacksUnlocked] = await Promise.all([
+      buildRankPointsByUserId(lobby, members),
+      lobbyFlair(members.filter((m) => !m.is_guest).map((m) => m.user_id)),
+      auctionRoom ? (host?.is_guest ? [] : lobby.snapshotPacks ?? hostUnlockedAuctionPacks(lobby.host_user_id)) : null,
+    ]);
     return {
       lobbyId: lobby.id,
+      snapshotAtMs: lobby.snapshotAtMs,
       mode: lobby.mode,
       status: lobby.status,
       inviteCode: lobby.invite_code,
@@ -151,15 +178,16 @@ export const lobbiesService = {
         gameMode: lobby.game_mode ?? (lobby.mode === 'ranked' ? 'ranked_sim' : 'friendly_possession'),
         duelGame: lobby.game_mode === 'duel' ? lobby.duel_game ?? null : null,
         roomGame: lobby.game_mode === 'room_game' ? lobby.room_game ?? null : null,
-        roomOptions: lobby.game_mode === 'room_game' || (lobby.game_mode === 'football_grid' && config.FOOTBALL_GRID_RULES_ENABLED)
+        roomOptions: lobby.game_mode === 'room_game' || (lobby.game_mode === 'football_grid' && config.FOOTBALL_GRID_RULES_ENABLED) || (lobby.game_mode === 'auction' && config.AUCTION_V2_ENABLED)
           ? lobby.room_options ?? null
           : null,
         gridRules: config.FOOTBALL_GRID_RULES_ENABLED,
+        ...(auctionPacksUnlocked ? { auctionPacksUnlocked } : {}),
         friendlyRandom: lobby.friendly_random ?? true,
         friendlyCategoryAId: lobby.friendly_category_a_id ?? null,
         friendlyCategoryBId: lobby.friendly_category_b_id ?? null,
       },
-      members: members.map((m) => toLobbyMember(m, lobby.host_user_id, rankPointsByUserId)),
+      members: members.map((m) => toLobbyMember(m, lobby.host_user_id, rankPointsByUserId, flair)),
     };
   },
 
@@ -335,6 +363,7 @@ export const lobbiesService = {
 
   async listPublicLobbies(params: { limit: number; joinableOnly: boolean; hideRoomGames?: readonly string[] }) {
     const rows = await lobbiesRepo.listPublicLobbies(params);
+    const flair = await lobbyFlair([...new Set(rows.map((row) => row.host_user_id))]);
     return rows.map((row) => ({
       lobbyId: row.lobby_id,
       inviteCode: row.invite_code,
@@ -345,12 +374,14 @@ export const lobbiesService = {
       isPublic: row.is_public,
       createdAt: row.created_at,
       memberCount: row.member_count,
+      participantAvatars: row.participant_avatars.map(parseStoredAvatarCustomization),
       maxMembers: lobbyCapacityForGameMode(row.game_mode ?? 'friendly_possession', row.room_game),
       host: {
         id: row.host_user_id,
         username: row.host_nickname ?? 'Player',
         avatarUrl: row.host_avatar_url ?? null,
         avatarCustomization: parseStoredAvatarCustomization(row.host_avatar_customization),
+        ...(flair?.has(row.host_user_id) ? { flair: flair.get(row.host_user_id) } : {}),
       },
     }));
   },

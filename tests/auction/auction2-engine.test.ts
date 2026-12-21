@@ -3,6 +3,7 @@ import { POSITION_GROUPS } from '../../src/modules/auction/auction.constants.js'
 import { getEmptySlots, getFilledCount, isTeamComplete } from '../../src/modules/auction/auction-rules.js';
 import type { AuctionFootballer, PositionGroup } from '../../src/modules/auction/auction.types.js';
 import type { AuctionEngineContext } from '../../src/modules/auction/auction-context.js';
+import type { AuctionMatchOrigin } from '../../src/modules/auction/auction-match-state.js';
 import {
   AUCTION2_BID_STEP,
   AUCTION2_MIN_PLAYER_COST,
@@ -22,6 +23,7 @@ import {
   finishAuction2Match,
   applyFormation,
   everyoneFormationReady,
+  applyLineup,
   applyTactic,
   beginTournament,
   changeWindowOpen,
@@ -72,11 +74,12 @@ function context(seed = 1): AuctionEngineContext {
 /** Most tests are about the auction: they go straight through the tactics step with everyone on balanced. */
 const openNextLotOrFinish: typeof openNextLot = (state, cards, ctx) => beginTournament(openNextLot(state, cards, ctx), ctx);
 
-function newMatch(ctx: AuctionEngineContext, humans = 4): Auction2MatchState {
+function newMatch(ctx: AuctionEngineContext, humans = 4, origin?: AuctionMatchOrigin): Auction2MatchState {
   return createAuction2Match({
     matchId: 'match-1',
     humans: Array.from({ length: humans }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
     context: ctx,
+    ...(origin ? { origin } : {}),
   });
 }
 
@@ -103,6 +106,20 @@ function assertInvariants(state: Auction2MatchState): void {
 }
 
 describe('auction 2.0 engine', () => {
+  it('offers friends only on the finished queue podium, including when bots have user IDs', () => {
+    const state = newMatch(context(), 2);
+    const seats = state.seats.map((s) => s.isBot ? { ...s, userId: 'roster-' + s.seatId } : s);
+    const result = toPublicAuction2MatchState({ ...state, seats, phase: 'finished' });
+    expect(result.seats.filter((s) => s.canAddFriend).map((s) => s.userId)).toEqual(
+      seats.map((s) => s.userId),
+    );
+    for (const seat of result.seats) expect(seat).not.toHaveProperty('isBot');
+    expect(toPublicAuction2MatchState(state).seats.some((s) => s.canAddFriend)).toBe(false);
+    for (const origin of ['lobby', 'practice'] as const) {
+      expect(toPublicAuction2MatchState({ ...state, seats, phase: 'finished', origin }).seats.some((s) => s.canAddFriend)).toBe(false);
+    }
+  });
+
   it('seats four managers on a 4-3-3 with the starting budget, filling with bots', () => {
     const state = newMatch(context(), 2);
     expect(state.seats).toHaveLength(AUCTION2_SEAT_COUNT);
@@ -412,11 +429,19 @@ describe('auction 2.0 engine', () => {
     expect(state.currentLot!.highestBidderSeatId).toBe(c);
   });
 
-  it.each([1, 2, 3, 4, 5, 6, 7, 8])('always completes four 11-player squads and a tournament (seed %i)', (seed) => {
+  function playTable(seed: number, count = 4, friendly = false) {
     const ctx = context(seed);
-    const cards = pool(30);
+    const cards = pool(Math.max(30, count * 6));
     const dice = seeded(seed * 97);
-    let state = newMatch(ctx);
+    let state = friendly ? createAuction2Match({
+      matchId: 'friendly-' + count,
+      origin: 'lobby',
+      seatCount: count,
+      humans: Array.from({ length: count }, (_, i) => ({ userId: 'u' + i, displayName: 'Player ' + i })),
+      context: ctx,
+    }) : newMatch(ctx);
+    expect(state.seats).toHaveLength(count);
+    expect(state.seats.every(seat => !seat.isBot)).toBe(true);
     let steps = 0;
 
     while (state.phase !== 'tournament') {
@@ -454,17 +479,35 @@ describe('auction 2.0 engine', () => {
       expect(getFilledCount(seat.team)).toBe(AUCTION2_SQUAD_SIZE);
     }
     const tournament = state.tournament!;
-    expect(tournament.league).toHaveLength(12);
-    expect(tournament.table.map((row) => row.played)).toEqual([6, 6, 6, 6]);
-    expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
-      tournament.table[0].seatId,
-      tournament.table[1].seatId,
-    ]);
+    const games = (count - 1) * (count <= 6 ? 2 : 1);
+    expect(tournament.league).toHaveLength(count * games / 2);
+    expect(tournament.table.map((row) => row.played)).toEqual(Array(count).fill(games));
+    if (count === 5 || count === 6) {
+      // Semi-finals: 1st v 4th, 2nd v 3rd; the winners, better-placed first, play the final.
+      const seatAt = (position: number) => tournament.table[position - 1].seatId;
+      expect(tournament.semis!.map((tie) => [tie.homeSeatId, tie.awaySeatId])).toEqual([[seatAt(1), seatAt(4)], [seatAt(2), seatAt(3)]]);
+      const winners = tournament.semis!.map((tie) => tie.winnerSeatId!);
+      expect([tournament.final.homeSeatId, tournament.final.awaySeatId].sort()).toEqual([...winners].sort());
+    } else {
+      expect(tournament.semis).toBeUndefined();
+      expect([tournament.final.homeSeatId, tournament.final.awaySeatId]).toEqual([
+        tournament.table[0].seatId,
+        tournament.table[1].seatId,
+      ]);
+    }
 
     const finished = finishAuction2Match(state, ctx);
     expect(finished.phase).toBe('finished');
-    expect(finished.rankings!.map((ranking) => ranking.rank)).toEqual([1, 2, 3, 4]);
+    expect(finished.rankings!.map((ranking) => ranking.rank)).toEqual(Array.from({ length: count }, (_, i) => i + 1));
     expect(finished.rankings![0].seatId).toBe(tournament.championSeatId);
+  }
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('always completes four 11-player squads and a tournament (seed %i)', (seed) => {
+    playTable(seed);
+  });
+
+  it.each([2, 3, 4, 5, 6, 7, 8, 9, 10])('plays through bidding and the final with %i friends', count => {
+    playTable(100 + count, count, true);
   });
 
   it('fills a position with an academy player when the category runs out of cards', () => {
@@ -496,20 +539,62 @@ describe('auction 2.0 engine', () => {
       expect(() => applyFormation(state, seatId, '4-4-2', false, ctx)).toThrow();
     });
 
+    it('runs ten seconds until the first bid, then six on every bid when the match has a raise clock (ranked)', () => {
+      const ctx = context(21);
+      let state = createAuction2Match({
+        matchId: 'match-raise',
+        humans: Array.from({ length: 4 }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+        bidClockMs: 10_000,
+        raiseClockMs: 6_000,
+        context: ctx,
+      });
+      state = openContested(state, cards, ctx);
+      const lot = state.currentLot!;
+      const opened = Date.parse(lot.clockEndsAt!);
+      const bidder = lot.eligibleSeatIds[0];
+      state = applyBid(state, bidder, minBidFor(lot), ctx);
+      const bidAt = Date.parse(state.currentLot!.updatedAt);
+      // The test clock moves 250 ms on every read.
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeGreaterThanOrEqual(6_000);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - bidAt).toBeLessThanOrEqual(6_500);
+      // The lot opened on the ten-second clock.
+      expect(opened - Date.parse(lot.startedAt)).toBeGreaterThanOrEqual(10_000);
+      expect(opened - Date.parse(lot.startedAt)).toBeLessThanOrEqual(10_500);
+      // A second bid restarts the six-second clock, never the opening ten.
+      const rival = state.currentLot!.eligibleSeatIds.find((seatId) => seatId !== bidder)!;
+      state = applyBid(state, rival, minBidFor(state.currentLot!), ctx);
+      const raisedAt = Date.parse(state.currentLot!.updatedAt);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - raisedAt).toBeGreaterThanOrEqual(6_000);
+      expect(Date.parse(state.currentLot!.clockEndsAt!) - raisedAt).toBeLessThanOrEqual(6_500);
+      expect(toPublicAuction2MatchState(state).rules).toMatchObject({ bidClockMs: 10_000, raiseClockMs: 6_000 });
+      // A match without one (a friendly table, or one from before) keeps its single clock.
+      let plain = openContested(createAuction2Match({ matchId: 'match-plain', humans: [{ userId: 'u1', displayName: 'A' }, { userId: 'u2', displayName: 'B' }], bidClockMs: 10_000, context: ctx }), cards, ctx);
+      const first = plain.currentLot!;
+      plain = applyBid(plain, first.eligibleSeatIds[0], minBidFor(first), ctx);
+      expect(Date.parse(plain.currentLot!.clockEndsAt!) - Date.parse(plain.currentLot!.updatedAt)).toBeGreaterThanOrEqual(10_000);
+      expect(toPublicAuction2MatchState(plain).rules.raiseClockMs).toBe(10_000);
+    });
+
     it('locks a formation in on ready, and knows when the whole table has', () => {
       const ctx = context(13);
       let state = newMatch(ctx, 2);
       const [first, second] = state.seats.filter((seat) => !seat.isBot).map((seat) => seat.seatId);
       state = applyFormation(state, first, '4-4-2', true, ctx);
       expect(everyoneFormationReady(state)).toBe(false);
-      // Locked: the same shape again is a no-op, another shape is refused.
+      // Locked: the same shape again is a no-op, another shape with "ready" is refused.
       expect(applyFormation(state, first, '4-4-2', true, ctx)).toBe(state);
-      expect(() => applyFormation(state, first, '3-5-2', false, ctx)).toThrow();
+      expect(() => applyFormation(state, first, '3-5-2', true, ctx)).toThrow();
+      // Taking "ready" back opens the shape again, until the whole table is ready.
+      const unready = applyFormation(state, first, '3-5-2', false, ctx);
+      expect(unready.seats.find((seat) => seat.seatId === first)).toMatchObject({ formationReady: false });
+      state = applyFormation(unready, first, '4-4-2', true, ctx);
       state = applyFormation(state, second, '4-3-3', false, ctx);
       expect(everyoneFormationReady(state)).toBe(false);
       state = applyFormation(state, second, '3-5-2', true, ctx);
       // The bots in the other seats never hold the table up.
       expect(everyoneFormationReady(state)).toBe(true);
+      // Everyone is ready: the first lot is on its way, so nobody can take it back now.
+      expect(() => applyFormation(state, second, '4-4-2', false, ctx)).toThrow();
       expect(everyoneFormationReady(openNextLot(state, cards, ctx))).toBe(false);
     });
 
@@ -536,6 +621,11 @@ describe('auction 2.0 engine', () => {
       state = applyTactic(state, a, 'aggressive', false, ctx);
       state = applyTactic(state, a, 'counter', true, ctx);
       expect(() => applyTactic(state, a, 'balanced', true, ctx)).toThrow();
+      // The same pick again changes nothing; taking "ready" back opens the lineup and the tactic again.
+      expect(applyTactic(state, a, 'counter', true, ctx)).toBe(state);
+      state = applyTactic(state, a, 'balanced', false, ctx);
+      expect(state.seats[0]).toMatchObject({ tactic: 'balanced', tacticReady: false });
+      state = applyTactic(state, a, 'counter', true, ctx);
       state = applyTactic(state, b, 'aggressive', true, ctx);
       state = applyTactic(state, c, 'balanced', true, ctx);
       expect(state.phase).toBe('tactics');
@@ -543,6 +633,40 @@ describe('auction 2.0 engine', () => {
       expect(state.phase).toBe('tournament');
       expect(state.seats.map((seat) => seat.tactic)).toEqual(['counter', 'aggressive', 'balanced', 'balanced']);
       expect(state.tournament!.league).toHaveLength(12);
+    });
+
+    it('lets a manager line his squad up in any shape, unseen until the league starts', () => {
+      const ctx = context(17);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      const [a, b] = state.seats.map((seat) => seat.seatId);
+      const bought = state.seats[0].team.slots;
+      // 4-3-3 bought; 3-4-3 played: the last defender steps into midfield.
+      const order = [...bought.GK, ...bought.DEF.slice(0, 3), bought.DEF[3], ...bought.MID, ...bought.FWD].map((footballer) => footballer.id);
+      expect(() => applyLineup(state, a, '3-4-3', order.slice(1), ctx)).toThrow();
+      expect(() => applyLineup(state, a, '3-4-3', [...order.slice(0, 10), order[0]], ctx)).toThrow();
+      state = applyLineup(state, a, '3-4-3', order, ctx);
+      // Nothing of it shows on the table while the others are still choosing.
+      expect(state.seats[0].team.formation.name).toBe('4-3-3');
+      expect(state.seats[0].lineup).toEqual({ formation: '3-4-3', order });
+
+      state = applyTactic(state, b, 'balanced', true, ctx);
+      expect(() => applyLineup(state, b, '4-4-2', order, ctx)).toThrow();
+      state = beginTournament(state, ctx);
+      const fielded = state.seats[0].team;
+      expect(fielded.formation.name).toBe('3-4-3');
+      expect(fielded.slots.DEF).toHaveLength(3);
+      expect(fielded.slots.MID).toHaveLength(4);
+      expect(fielded.slots.MID[0].id).toBe(bought.DEF[3].id);
+      expect(fielded.slots.MID[0].placed?.penalty).toBe(3);
+      expect(state.seats[0].lineup).toBeUndefined();
+      expect(state.seats[1].team.formation.name).toBe('4-3-3');
+      expect(() => applyLineup(state, a, '4-3-3', order, ctx)).toThrow();
     });
 
     it('starts the league on the clock with whatever each manager had selected', () => {
@@ -626,7 +750,7 @@ describe('auction 2.0 engine', () => {
 
     it('opens a team talk before every match that is left, the final included', () => {
       const ctx = context(23);
-      let state = newMatch(ctx);
+      let state = newMatch(ctx, 4, 'lobby');
       for (let steps = 0; state.phase !== 'tactics'; steps++) {
         if (steps > 5000) throw new Error('auction did not finish');
         if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
@@ -641,11 +765,15 @@ describe('auction 2.0 engine', () => {
       expect(auction2ChangeWindows(6)).toBe(6);
 
       const picks = ['counter', 'aggressive', 'balanced', 'counter', 'aggressive', 'balanced'] as const;
+      // A friendly league starts with its January window: the talk after matchday 3 (four squads), longer than the others.
+      const window = state.transferWindow?.matchday ?? null;
+      expect(window).toBe(3);
       for (let matchday = 1; matchday <= 6; matchday++) {
-        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday);
-        // Each talk follows its matchday's table and lasts seven seconds; the earlier talks have pushed it back.
-        expect(opensMs).toBe(t.introMs + matchday * (t.matchdayMs + t.tableMs) + (matchday - 1) * t.changeMs);
-        expect(closesMs - opensMs).toBe(7000);
+        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, window);
+        // Each talk follows its matchday's table and lasts seven seconds (the window longer); the earlier talks have pushed it back.
+        const extra = window !== null && matchday > window ? t.transferMs - t.changeMs : 0;
+        expect(opensMs).toBe(t.introMs + matchday * (t.matchdayMs + t.tableMs) + (matchday - 1) * t.changeMs + extra);
+        expect(closesMs - opensMs).toBe(matchday === window ? t.transferMs : 7000);
         expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
         expect(changeWindowOpen(state, started + opensMs)).toBe(true);
         expect(changeWindowOpen(state, started + closesMs)).toBe(false);
@@ -678,7 +806,7 @@ describe('auction 2.0 engine', () => {
       expect(toPublicAuction2MatchState(state).tournament).toEqual(state.tournament);
       // No seventh talk.
       expect(reviseTournament(state, at(10 * 60_000))).toBe(state);
-      expect(changeWindowOpen(state, started + auction2ChangeWindowMs(6).closesMs + 1)).toBe(false);
+      expect(changeWindowOpen(state, started + auction2ChangeWindowMs(6, window).closesMs + 1)).toBe(false);
     });
 
     it('auctions a manager for every seat after the forwards, and lets his style be played', () => {
@@ -712,6 +840,26 @@ describe('auction 2.0 engine', () => {
       for (const seatId of [b, c, d]) state = applyTactic(state, seatId, 'balanced', true, ctx);
       expect(state.phase).toBe('tournament');
       expect(state.seats[0].tactic).toBe('manager');
+    });
+
+    it('starts a ranked league without the January window: every talk is the usual length', () => {
+      const ctx = context(23);
+      let state = newMatch(ctx);
+      for (let steps = 0; state.phase !== 'tactics'; steps++) {
+        if (steps > 5000) throw new Error('auction did not finish');
+        if (state.phase !== 'bidding') { state = openNextLot(state, cards, ctx); continue; }
+        state = applyBid(state, state.currentLot!.eligibleSeatIds[0], minBidFor(state.currentLot!), ctx);
+        state = applyClockExpiry(state, ctx);
+      }
+      expect(state.origin).toBe('queue');
+      state = beginTournament(state, ctx);
+      expect(state.phase).toBe('tournament');
+      expect(state.transferWindow).toBeUndefined();
+      expect(toPublicAuction2MatchState(state).transferWindow).toBeNull();
+      for (let matchday = 1; matchday <= 6; matchday++) {
+        const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, state.transferWindow?.matchday ?? null);
+        expect(closesMs - opensMs).toBe(AUCTION2_TOURNAMENT_TIMELINE.changeMs);
+      }
     });
 
     it('refuses the manager tactic to a seat without a manager, and runs without the stage when there are none', () => {

@@ -17,6 +17,9 @@ export const AUCTION_PREMATCH_SHOWDOWN_MS = 3_000;
 // 3s "get ready" countdown (was 5s — the extra ticks were dead time).
 export const AUCTION_PREMATCH_COUNTDOWN_MS = 3_000;
 
+// Auction 2: the last managers walk in, everyone closes up, and the cards stay up long enough to be read.
+const AUCTION2_ROOM_INTRO_MS = 9_500;
+
 export function emitAuctionMatchFound(
   io: QuizballServer,
   matchId: string,
@@ -24,7 +27,8 @@ export function emitAuctionMatchFound(
   botPlayers: AuctionMatchFoundPayload['botPlayers'],
   locale: AuctionContentLocale,
   formation: FormationName,
-  origin: AuctionAnalyticsOrigin = 'queue'
+  origin: AuctionAnalyticsOrigin = 'queue',
+  roomIntro = false
 ): { countdownEndsAtMs: number } {
   const serverNowMs = Date.now();
   // Bots pop into the lineup at staggered, randomized moments — sometimes
@@ -33,6 +37,7 @@ export function emitAuctionMatchFound(
   const togetherRoll = Math.random();
   let previousDelayMs = 0;
   const staggeredBots = botPlayers.map((bot, index) => {
+    if (roomIntro) return { ...bot, joinDelayMs: 0 };
     const joinDelayMs = index === 0
       ? Math.round(Math.random() * 1_500)
       : togetherRoll < 0.25
@@ -42,8 +47,9 @@ export function emitAuctionMatchFound(
     return { ...bot, joinDelayMs };
   });
   const maxJoinDelayMs = staggeredBots.reduce((max, bot) => Math.max(max, bot.joinDelayMs), 0);
-  const lineupEndsAtMs = serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
-  const showdownEndsAtMs = lineupEndsAtMs + AUCTION_PREMATCH_SHOWDOWN_MS;
+  // Auction 2 introduces every seat inside one room. Keep the wire boundaries for older clients.
+  const lineupEndsAtMs = roomIntro ? serverNowMs : serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
+  const showdownEndsAtMs = lineupEndsAtMs + (roomIntro ? AUCTION2_ROOM_INTRO_MS : AUCTION_PREMATCH_SHOWDOWN_MS);
   const payload: AuctionMatchFoundPayload = {
     matchId,
     humanUserIds: humans.map((human) => human.userId),

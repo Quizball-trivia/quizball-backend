@@ -1,3 +1,4 @@
+import { portraitBalls } from '../badges/badges.flair.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { parseStoredAvatarCustomization } from '../users/avatar-customization.js';
@@ -57,9 +58,12 @@ export interface DailyRunRowBase<State> {
   closes_at: Date;
   /** The database clock has passed closes_at (evaluated when the row was read or written). */
   closed: boolean;
+  /** When the run was started (the server-issued attempt). */
+  created_at?: Date;
 }
 
 export interface DailyBoardEntryBase {
+  ballId?: string;
   rank: number;
   userId: string;
   username: string;
@@ -110,7 +114,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
   if (opts.boardPartition !== undefined && !/^[a-z]+$/.test(opts.boardPartition)) throw new Error(`Bad board partition: ${opts.boardPartition}`);
   const partitionOf = (alias: string) => `coalesce(${alias}.state->>'${opts.boardPartition}', '')`;
   const RUN_COLUMNS = `id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, ${t.stat},
-  completed_at, closes_at, clock_timestamp() >= closes_at AS closed`;
+  created_at, completed_at, closes_at, clock_timestamp() >= closes_at AS closed`;
 
   type RawRow = Omit<Row, 'content_version'> & { content_version: string | number };
   // content_version is bigint (a content hash); postgres.js returns int8 as a string.
@@ -209,7 +213,8 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       data: { state: State; stateVersion: number; contentVersion: number; completion: { score: number; stat: number } | null },
       /**
        * A write that only records what the clock already decided (a category lost to time) at `settledAt`: a ranked
-       * run that settled before its day closed is still written after the close. Never for a player's move.
+       * run that settled before its day closed is still written after the close. For a player's move only when an
+       * earlier write already took it in at that instant (an answer waiting for its verdict).
        */
       settledAt?: Date,
     ): Promise<Row | null> {
@@ -328,7 +333,11 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
         AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_deleted = false
         AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
     `;
-      return row ? toEntry(row) : null;
+      if (!row) return null;
+      const entry = toEntry(row);
+      // A completion transaction only reads the rank.
+      if (!tx) entry.ballId = (await portraitBalls([entry.userId])).get(entry.userId);
+      return entry;
     },
 
     /**
@@ -378,7 +387,12 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       LEFT JOIN ranked_profiles rp ON rp.user_id = u.id
       ORDER BY r.rank
     `, LEADERBOARD_STATEMENT_MS);
-      return { players: rows[0]?.players ?? 0, top: rows.map(({ players: _players, ...row }) => toEntry(row as unknown as RawEntry)) };
+      const balls = await portraitBalls(rows.map((row) => row.userId));
+      const top = rows.map(({ players: _players, ...row }) => ({
+        ...toEntry(row as unknown as RawEntry),
+        ballId: balls.get(row.userId),
+      }));
+      return { players: rows[0]?.players ?? 0, top };
     },
 
     /** Changes on every seed that writes (updated_at is touched by trigger), and on any insert or delete. */

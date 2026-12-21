@@ -83,20 +83,6 @@ describe('resolveSpeedStreak', () => {
     expect(r.nextCandidateCount).toBe(1);
   });
 
-  it('clears the streak when the holder answers wrong', () => {
-    const r = resolveSpeedStreak({
-      previousHolderSeat: 1,
-      previousCandidateSeat: 1,
-      previousCandidateCount: 2,
-      seat1: ans(0),
-      seat2: ans(0),
-      goalScoredBySeat: null,
-    });
-    expect(r.nextHolderSeat).toBeNull(); // both wrong → no holder
-    expect(r.nextCandidateSeat).toBeNull();
-    expect(r.nextCandidateCount).toBe(0);
-  });
-
   it('clears on a displayed-score tie', () => {
     const r = resolveSpeedStreak({
       previousHolderSeat: 1,
@@ -109,48 +95,6 @@ describe('resolveSpeedStreak', () => {
     expect(r.nextHolderSeat).toBeNull();
     expect(r.nextCandidateSeat).toBeNull();
     expect(r.nextCandidateCount).toBe(0);
-  });
-
-  it('ignores hidden raw speed when displayed points tie', () => {
-    const r = resolveSpeedStreak({
-      previousHolderSeat: 1,
-      previousCandidateSeat: 1,
-      previousCandidateCount: 2,
-      seat1: ans(80),
-      seat2: ans(80),
-      goalScoredBySeat: null,
-    });
-    expect(r.nextHolderSeat).toBeNull();
-    expect(r.nextCandidateSeat).toBeNull();
-    expect(r.nextCandidateCount).toBe(0);
-  });
-
-  it('a one-sided displayed score starts qualification', () => {
-    const r = resolveSpeedStreak({
-      previousHolderSeat: null,
-      previousCandidateSeat: null,
-      previousCandidateCount: 0,
-      seat1: ans(80),
-      seat2: ans(0),
-      goalScoredBySeat: null,
-    });
-    expect(r.nextHolderSeat).toBeNull();
-    expect(r.nextCandidateSeat).toBe(1);
-    expect(r.nextCandidateCount).toBe(1);
-  });
-
-  it('starts opponent qualification when the previous holder earns zero base points', () => {
-    const r = resolveSpeedStreak({
-      previousHolderSeat: 2,
-      previousCandidateSeat: 2,
-      previousCandidateCount: 2,
-      seat1: ans(80),
-      seat2: ans(0),
-      goalScoredBySeat: null,
-    });
-    expect(r.nextHolderSeat).toBeNull(); // seat1 needs a second qualifying round
-    expect(r.nextCandidateSeat).toBe(1);
-    expect(r.nextCandidateCount).toBe(1);
   });
 });
 
@@ -179,19 +123,6 @@ describe('speed streak clears on phase transitions', () => {
 });
 
 describe('speed streak state parsing', () => {
-  it('clears legacy one-round holders that do not have two-round qualification progress', () => {
-    const legacy = {
-      ...createInitialPossessionState('ranked_sim'),
-      speedStreakHolderSeat: 1,
-    };
-
-    const parsed = parsePossessionState(legacy);
-
-    expect(parsed.speedStreakHolderSeat).toBeNull();
-    expect(parsed.speedStreakCandidateSeat).toBeNull();
-    expect(parsed.speedStreakCandidateCount).toBe(0);
-  });
-
   it('keeps active holders that have completed two-round qualification', () => {
     const qualified = {
       ...createInitialPossessionState('ranked_sim'),

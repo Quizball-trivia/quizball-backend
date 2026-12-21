@@ -1,9 +1,11 @@
 import 'express-async-errors';
+import { checkoutConfigured } from './modules/store/stripe-mode.js';
 import express, { Express } from 'express';
 import helmet from 'helmet';
 import compression from 'compression';
 import { constants as zlibConstants } from 'node:zlib';
 import cors from 'cors';
+import { NATIVE_ORIGIN } from './http/native-origin.js';
 import rateLimit from 'express-rate-limit';
 import { pinoHttp, type Options } from 'pino-http';
 import type { IncomingMessage } from 'node:http';
@@ -34,6 +36,9 @@ export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
  */
 export function createApp(observe?: import("express").RequestHandler): Express {
   const app = express();
+  if (config.REAL_MONEY_ENABLED && !checkoutConfigured()) {
+    logger.warn('Stripe checkout settings are incomplete or incompatible with this environment. New sales are disabled.');
+  }
 
   // Trust exactly the ingress hop in front of the app. `true` trusts arbitrary
   // caller-supplied X-Forwarded-For chains and lets attackers rotate req.ip,
@@ -61,8 +66,8 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   // only knew the old domain (2026-09-09). The env var still covers
   // non-quizball origins (local dev, preview deploys).
   const FIRST_PARTY_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)*quizball\.io$/;
-  app.use(
-    cors({
+  const nativeCors = cors({ origin: NATIVE_ORIGIN, credentials: false, maxAge: 7200 });
+  const browserCors = cors({
       origin: (origin, callback) => {
         // Allow requests with no origin (like mobile apps or curl)
         if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin)) {
@@ -76,8 +81,12 @@ export function createApp(observe?: import("express").RequestHandler): Express {
       // to the spec default of 5 seconds, so nearly every authorized API call
       // pays an extra OPTIONS round trip. 7200s is Chromium's hard cap.
       maxAge: 7200,
-    })
-  );
+    });
+  app.use((req, res, next) => {
+    if (req.headers.origin !== NATIVE_ORIGIN) return browserCors(req, res, next);
+    if (req.headers.cookie) return next(new AuthorizationError('Native requests cannot use cookies'));
+    return nativeCors(req, res, next);
+  });
 
   // Cookie parsing (for httpOnly auth cookies)
   app.use(cookieParser());
@@ -134,7 +143,8 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   app.use(analyticsMiddleware);
 
   // Stripe webhook must be registered before /api/v1 rate limiter and body parsers.
-  if (storeStripe && config.STRIPE_WEBHOOK_SECRET) {
+  if (storeStripe && config.STRIPE_WEBHOOK_SECRET &&
+      (config.NODE_ENV === 'local' || config.STRIPE_WEBHOOK_SECRET.startsWith('whsec_'))) {
     app.use(createStoreWebhookRouter(storeStripe));
   }
 

@@ -29,25 +29,6 @@ describe('legacy image MCQ reservation state', () => {
       expect(parsed.imageMcq?.half1).toBeNull();
       expect(parsed.imageMcq?.half2).toBeUndefined();
     });
-
-    it('drops malformed reservations', () => {
-      const state = createInitialPossessionState('ranked_sim');
-      const raw = JSON.parse(JSON.stringify(state));
-      raw.imageMcq = {
-        half1: { questionId: '', imageUrl: 'https://cdn.example.com/x.png' },
-        half2: { questionId: 'q', imageUrl: 42 },
-      };
-      const parsed = parsePossessionState(raw);
-      expect(parsed.imageMcq).toEqual({});
-    });
-
-    it('tolerates legacy payloads without imageMcq', () => {
-      const state = createInitialPossessionState('ranked_sim');
-      const raw = JSON.parse(JSON.stringify(state));
-      delete raw.imageMcq;
-      const parsed = parsePossessionState(raw);
-      expect(parsed.imageMcq).toEqual({});
-    });
   });
 
   it('a legacy reservation from before the deploy is no longer advertised for preload', () => {

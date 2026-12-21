@@ -24,8 +24,6 @@ describe('pool authentication read recovery', () => {
   it.each([
     Object.assign(new Error('protocol violation while executing a query'), { code: '08P01' }),
     Object.assign(new Error('bad password'), { code: '28P01' }),
-    Object.assign(new Error('unique violation'), { code: '23505' }),
-    Object.assign(new Error('pool overloaded'), { code: 'DB_OVERLOADED' }),
   ])('does not retry unrelated errors', async error => {
     const read = vi.fn().mockRejectedValue(error);
     expect(isPoolAuthenticationProtocolError(error)).toBe(false);

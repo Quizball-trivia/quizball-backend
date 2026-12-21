@@ -1,3 +1,5 @@
+import { NATIVE_ORIGIN } from '../http/native-origin.js';
+import { GUEST_TOKEN_SHAPE } from '../modules/guest/guest.service.js';
 import { declaredGames } from './client-games.js';
 import type { Socket } from 'socket.io';
 import { guestCountry } from '../modules/guest/guest-country.js';
@@ -29,6 +31,8 @@ export interface SocketAuthData {
   lobbyId?: string;
   /** Room games this tab can draw (handshake `auth.games`); see client-games.ts. */
   games?: string[];
+  /** The client declares no games at all: the store app from before Auction 2.0, which can only draw the legacy auction. */
+  legacyClient?: boolean;
   /** Counts this socket's Ready / Un-ready commands: one that waited for the room lock gives way to a later one. */
   lobbyReadySeq?: number;
   matchId?: string;
@@ -76,7 +80,7 @@ function extractToken(socket: Socket): string | null {
   if (typeof authToken === 'string' && authToken.trim()) {
     return authToken;
   }
-  const cookieHeader = socket.handshake.headers?.cookie;
+  const cookieHeader = socket.handshake.headers?.origin === NATIVE_ORIGIN ? undefined : socket.handshake.headers?.cookie;
   if (typeof cookieHeader === 'string') {
     const cookies = Object.fromEntries(
       cookieHeader.split(';').map((part) => {
@@ -176,7 +180,12 @@ export async function socketAuthMiddleware(
         user = guest.user;
         span.setAttribute('quizball.is_guest', true);
       } else {
-        user = await usersService.getOrCreateFromIdentity(identity, detectedCountry);
+        // A browser that played as a guest sends its guest token beside the account's: when this connection is the one
+        // that creates the account, the guest session is linked in that same transaction (the sign-up record itself),
+        // so its journey and its provisional ranks bind to the account's creation, not to a later request.
+        const rawGuestToken = (socket.handshake.auth as { guestToken?: unknown } | undefined)?.guestToken;
+        const guestToken = typeof rawGuestToken === 'string' && GUEST_TOKEN_SHAPE.test(rawGuestToken) ? rawGuestToken : undefined;
+        user = await usersService.getOrCreateFromIdentity(identity, detectedCountry, guestToken ? { accountCreation: { guestToken } } : undefined);
       }
       // Partner staff are CMS principals, not players.
       if (user.role === 'partner_staff') {
@@ -194,6 +203,7 @@ export async function socketAuthMiddleware(
         identity,
         currentCountry: detectedCountry ?? cached?.country ?? user.country ?? null,
         games: declaredGames(socket.handshake.auth?.games),
+        legacyClient: !Array.isArray(socket.handshake.auth?.games),
       };
       socket.data = { ...(socket.data ?? {}), ...data };
 

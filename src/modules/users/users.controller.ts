@@ -1,3 +1,6 @@
+import { publicBadgesFor } from '../badges/badges.compose.js';
+import { badgesMode, badgesVisible } from '../badges/badges.definitions.js';
+import { cabinetHiddenFrom } from '../profile-items/profile-collection.service.js';
 import { assertCapability } from './capabilities.js';
 import type { Request, Response } from 'express';
 import { usersService } from './users.service.js';
@@ -92,6 +95,27 @@ export const usersController = {
   async getMyAchievements(req: Request, res: Response): Promise<void> {
     const achievements = await achievementsService.listForUser(req.user!.id);
     res.json(toAchievementsResponse(achievements));
+  },
+
+  async getUserBadges(req: Request, res: Response): Promise<void> {
+    const { userId } = req.validated.params as UserIdParam;
+    // Badges off: this Season 3 route does not exist (no read). Shadow: nothing is on show yet (no read either).
+    if (badgesMode() === 'off') throw new NotFoundError('Not found');
+    if (!badgesVisible()) {
+      res.json({ badges: [], tier: { grade: 0, count: 0 } });
+      return;
+    }
+    await usersService.assertPublicUserVisible(userId);
+    const target = await usersRepo.getById(userId);
+    // Banned players and bots show no honours (a persistent bot keeps its legacy record, never on show).
+    if (target?.is_banned || target?.is_ai) {
+      res.json({ badges: [], tier: { grade: 0, count: 0 } });
+      return;
+    }
+    const all = await publicBadgesFor(userId);
+    // Season 3 profile: a Collection kept to friends / the owner hides the cabinet too (the pins stay public).
+    const hidden = await cabinetHiddenFrom(req.user!.id, userId);
+    res.json(hidden ? { badges: all.badges.filter((b) => hidden.pins.includes(b.ref)), tier: { grade: 0, count: 0 } } : all);
   },
 
   async getUserAchievements(req: Request, res: Response): Promise<void> {

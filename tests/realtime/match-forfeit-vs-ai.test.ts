@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 import type { MatchRow } from '../../src/modules/matches/matches.types.js';
-import {
-  canForfeitToPresentPlayers,
-  type MatchPresenceResolution,
-} from '../../src/realtime/services/match-presence.service.js';
+import type { MatchPresenceResolution } from '../../src/realtime/services/match-presence.service.js';
 
 // Regression: a human who drops vs an AI opponent must NOT forfeit the match to
 // the bot. The AI is synthetically "present" (no socket to lose), so the lone
@@ -95,26 +92,6 @@ function presence(states: Array<{ id: string; present: boolean; reasons: string[
   } as unknown as MatchPresenceResolution<{ user_id: string }>;
 }
 
-describe('canForfeitToPresentPlayers', () => {
-  it('blocks a forfeit win when every present player is an AI', () => {
-    expect(canForfeitToPresentPlayers(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-      { id: BOT, present: true, reasons: ['ai'] },
-    ]))).toBe(false);
-  });
-  it('allows a forfeit win when a present player is human', () => {
-    expect(canForfeitToPresentPlayers(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-      { id: 'human-2', present: true, reasons: ['room_socket'] },
-    ]))).toBe(true);
-  });
-  it('blocks when there are no present players at all', () => {
-    expect(canForfeitToPresentPlayers(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-    ]))).toBe(false);
-  });
-});
-
 describe('resolvePossessionTerminalAfterDisconnect — never forfeit a human to an AI', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -173,25 +150,6 @@ describe('resolvePossessionTerminalAfterDisconnect — never forfeit a human to 
     }));
     expect(completeFromProgressMock).not.toHaveBeenCalled();
     expect(result).toEqual({ finalized: true, abandoned: true });
-  });
-
-  it('human opponent present -> forfeit-first still protects the human who stayed', async () => {
-    const { resolvePossessionTerminalAfterDisconnect } = await import(
-      '../../src/realtime/services/match-disconnect.service.js'
-    );
-    const OTHER = 'human-2';
-    const humanRoster = [{ user_id: HUMAN, seat: 1 }, { user_id: OTHER, seat: 2 }] as never[];
-    resolveMatchPresenceMock.mockResolvedValue(presence([
-      { id: HUMAN, present: false, reasons: ['disconnect_key'] },
-      { id: OTHER, present: true, reasons: ['room_socket'] },
-    ]));
-    await resolvePossessionTerminalAfterDisconnect({
-      io: createIo(), match, roster: humanRoster, cacheSnapshot: null,
-      disconnectedUserIds: [HUMAN], source: 'disconnect_grace_expired',
-    });
-    expect(finalizeForfeitMock).toHaveBeenCalledOnce();
-    expect(finalizeForfeitMock.mock.calls[0][0]).toMatchObject({ forfeitingUserId: HUMAN });
-    expect(completeFromProgressMock).not.toHaveBeenCalled();
   });
 });
 

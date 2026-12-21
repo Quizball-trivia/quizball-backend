@@ -16,6 +16,7 @@
  *       * any other remote → identity = the hostname.
  *     Confirmation is compared case-insensitively.
  */
+import { config } from '../../src/core/config.js';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
 interface TargetIdentity {
@@ -76,4 +77,15 @@ export function assertDbTarget(dsn: string, opts: { allowRemote: boolean }): voi
       `BURNIN_CONFIRM_ENV='${confirm}' does not match the target identity '${t.confirmToken}' (host '${t.host}'). Refusing — this prevents pointing a confirmation for one environment at another.`,
     );
   }
+}
+
+/**
+ * The DSN the app pool (src/db) was built from. Guard this one, not process.env read later: the pool is created when
+ * src/db is imported, so an env file loaded afterwards would let the guard approve one database while writes go to
+ * another. An empty DSN would silently mean libpq defaults, so it is refused.
+ */
+export function poolDsn(): string {
+  const dsn = config.DATABASE_URL ?? '';
+  if (dsn.trim() === '') throw new Error('DATABASE_URL is empty: set it in the shell or .env before running burn-in.');
+  return dsn;
 }

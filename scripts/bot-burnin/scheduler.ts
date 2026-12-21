@@ -125,7 +125,7 @@ function feasibleDepth(bot: MutableBot, target: number, daysSinceReset: number):
 function applyInMemoryOutcome(
   bot: MutableBot,
   isWin: boolean,
-  decision: 'goals' | 'penalty_goals',
+  decision: PlannedFixture['decision'],
   goalMargin: number,
   opponentIsStronger: boolean,
 ): void {

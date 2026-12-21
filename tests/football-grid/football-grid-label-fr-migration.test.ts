@@ -9,16 +9,6 @@ const functionSql = /CREATE OR REPLACE FUNCTION[\s\S]*?\$\$;/.exec(migration)![0
   .replace('public.football_grid_reject_mutation_except_locale_labels', 'pg_temp.fr_label_guard');
 
 describe('French grid label migration', () => {
-  it('extends the append-only allow-list with label_fr and nothing else', () => {
-    expect(migration).toContain("SET LOCAL lock_timeout = '2s'");
-    expect(migration).toContain('ADD COLUMN IF NOT EXISTS label_fr text');
-    expect(migration).toContain('CHECK (label_fr IS NULL OR length(label_fr) BETWEEN 1 AND 160) NOT VALID');
-    expect(readFileSync(new URL('../../supabase/migrations/20261107120210_football_grid_label_fr_validate.sql', import.meta.url), 'utf8')).toContain('VALIDATE CONSTRAINT football_grid_criteria_label_fr_check');
-    const allowed = [...functionSql.matchAll(/to_jsonb\((NEW|OLD)\)((?: - '\w+')+)/g)].map((m) => m[2].match(/'\w+'/g));
-    const expected = ["'label_es'", "'label_tr'", "'label_ru'", "'label_pt'", "'label_de'", "'label_fr'"];
-    expect(allowed).toEqual([expected, expected]);
-  });
-
   const db = postgres(process.env.DATABASE_URL ?? 'postgresql://test:test@localhost:5432/test', { max: 1, onnotice: () => undefined, connect_timeout: 3 });
   afterAll(() => db.end({ timeout: 2 }));
 

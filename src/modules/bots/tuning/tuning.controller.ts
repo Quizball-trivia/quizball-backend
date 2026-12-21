@@ -30,6 +30,7 @@ import { tierFromRp } from '../../ranked/season-rp-formula.js';
 import { governorRepo } from '../governor/governor.repo.js';
 import { tuningRepo, type OverrideField, type BotAdminEditEntry } from './tuning.repo.js';
 import { resolveTuning, invalidateBotTuningCache } from './tuning-config.service.js';
+import { DEFAULT_SAME_COUNTRY_SHARE, DEFAULT_SAME_LANGUAGE_SHARE } from '../../synthetic-bots/country-affinity.js';
 import {
   MAX_TARGET_WINRATE,
   MAX_GOVERNOR_STEP,
@@ -149,6 +150,8 @@ const OVERRIDE_FIELDS: OverrideField[] = [
   'topProtectionCriticalRp',
   'activityScale',
   'maxDailyCap',
+  'sameCountryShare',
+  'sameLanguageShare',
 ];
 
 export const tuningController = {
@@ -194,13 +197,28 @@ export const tuningController = {
       topProtectionCriticalRp: current.governor.topProtectionCriticalRp,
     });
     if (ringError) throw new BadRequestError(ringError);
+    // Same for the affinity shares: the database refuses a merged sum above 1, which would surface as a 500.
+    const merged = (key: 'sameCountryShare' | 'sameLanguageShare', fallback: number) =>
+      key in body ? (body[key] ?? fallback) : current[key];
+    const affinity = merged('sameCountryShare', DEFAULT_SAME_COUNTRY_SHARE) + merged('sameLanguageShare', DEFAULT_SAME_LANGUAGE_SHARE);
+    if (affinity > 1) {
+      throw new BadRequestError(`sameCountryShare + sameLanguageShare must be <= 1 (would be ${affinity.toFixed(2)})`);
+    }
 
     const fields: Partial<Record<OverrideField, number | null>> = {};
     for (const field of OVERRIDE_FIELDS) {
       if (field in body) fields[field] = body[field] ?? null;
     }
 
-    const updated = await tuningRepo.updateOverrides(fields, body.updatedBy ?? null);
+    // The check above reads the row before this write; a concurrent update of the other share can still make the sum
+    // exceed 1, which the database refuses by this constraint.
+    const updated = await tuningRepo.updateOverrides(fields, body.updatedBy ?? null).catch((error: unknown) => {
+      const pg = error as { code?: string; constraint_name?: string };
+      if (pg.code === '23514' && pg.constraint_name === 'bot_tuning_country_affinity_rail') {
+        throw new BadRequestError('sameCountryShare + sameLanguageShare must be <= 1');
+      }
+      throw error;
+    });
     await invalidateBotTuningCache();
 
     logger.info(

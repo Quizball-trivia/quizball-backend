@@ -60,7 +60,9 @@ export interface PlannedFixture {
   /** Winner user id, chosen by hidden-skill gap through the real formula. */
   winnerUserId: string;
   /** Winner-decision method persisted into state_payload.winnerDecisionMethod. */
-  decision: 'goals' | 'penalty_goals';
+  decision: 'goals' | 'penalty_goals' | 'forfeit';
+  /** Questions asked: rounds before the loser quit, or 12 plus the shootout kicks; absent means 12. */
+  questionsPlayed?: number;
   /** Whether either side treats this as a placement fixture at write time. */
   isPlacementContext: boolean;
   /** Plausible per-seat scoreline consistent with the winner + skill gap. */

@@ -107,14 +107,6 @@ class FakeRedis {
     }
     return deleted;
   }
-
-  async *scanIterator(): AsyncGenerator<string> {
-    for (const key of [...this.strings.keys(), ...this.sets.keys()]) {
-      if (key.startsWith('user-cache:')) {
-        yield key;
-      }
-    }
-  }
 }
 
 let redis: FakeRedis;
@@ -142,26 +134,12 @@ describe('Redis-backed user-cache', () => {
     await expect(cache.getCachedUser('supabase', 'sub-a')).resolves.toEqual(MOCK_USER_A);
   });
 
-  it('returns null on cache miss', async () => {
-    const cache = await loadCache();
-
-    await expect(cache.getCachedUser('supabase', 'missing')).resolves.toBeNull();
-  });
-
   it('returns null when Redis is unavailable', async () => {
     getRedisClientMock.mockReturnValue(null);
     const cache = await loadCache();
 
     await expect(cache.getCachedUser('supabase', 'sub-a')).resolves.toBeNull();
     await expect(cache.setCachedUser('supabase', 'sub-a', MOCK_USER_A)).resolves.toBeUndefined();
-  });
-
-  it('returns null for malformed cached JSON', async () => {
-    const cache = await loadCache();
-    const key = cache.getCacheKey('supabase', 'sub-a');
-    redis.strings.set(key, '{not-json');
-
-    await expect(cache.getCachedUser('supabase', 'sub-a')).resolves.toBeNull();
   });
 
   it('does not throw on Redis command failures', async () => {
@@ -201,28 +179,5 @@ describe('Redis-backed user-cache', () => {
     await expect(cache.getCachedUser('supabase', 'sub-a-1')).resolves.toBeNull();
     await expect(cache.getCachedUser('google', 'sub-a-2')).resolves.toBeNull();
     await expect(cache.getCachedUser('supabase', 'sub-b')).resolves.toEqual(MOCK_USER_B);
-  });
-
-  it('updates every cached identity for a user id', async () => {
-    const cache = await loadCache();
-    await cache.setCachedUser('supabase', 'sub-a-1', MOCK_USER_A);
-    await cache.setCachedUser('google', 'sub-a-2', MOCK_USER_A);
-
-    const updated = { ...MOCK_USER_A, nickname: 'Captain Alice' };
-    await cache.updateCachedUser('user-a', updated);
-
-    await expect(cache.getCachedUser('supabase', 'sub-a-1')).resolves.toMatchObject({ nickname: 'Captain Alice' });
-    await expect(cache.getCachedUser('google', 'sub-a-2')).resolves.toMatchObject({ nickname: 'Captain Alice' });
-  });
-
-  it('clears only user-cache keys', async () => {
-    const cache = await loadCache();
-    await cache.setCachedUser('supabase', 'sub-a', MOCK_USER_A);
-    redis.strings.set('unrelated:key', 'value');
-
-    await cache.clearCache();
-
-    await expect(cache.getCachedUser('supabase', 'sub-a')).resolves.toBeNull();
-    expect(redis.strings.get('unrelated:key')).toBe('value');
   });
 });

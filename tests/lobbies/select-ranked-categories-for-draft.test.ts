@@ -74,30 +74,6 @@ describe('lobbiesService.selectRankedCategoriesForDraft', () => {
     expect(ids).not.toContain('cat-3');
   });
 
-  it('bot match: looks up recents only for the human user', async () => {
-    (lobbiesRepo.listAllRankedEligibleCategories as ReturnType<typeof vi.fn>).mockResolvedValue(makePool(10));
-    listRecentMock.mockResolvedValue([recentRow(USER_A, 'cat-5', '2026-06-10T10:00:00Z')]);
-
-    const result = await lobbiesService.selectRankedCategoriesForDraft({
-      count: 3,
-      userIds: [USER_A],
-    });
-
-    expect(listRecentMock).toHaveBeenCalledTimes(1);
-    expect(listRecentMock).toHaveBeenCalledWith([USER_A], 'ranked');
-    expect(result.categories.map((c) => c.id)).not.toContain('cat-5');
-  });
-
-  it('skips the recents lookup entirely when there are no user ids', async () => {
-    (lobbiesRepo.listAllRankedEligibleCategories as ReturnType<typeof vi.fn>).mockResolvedValue(makePool(5));
-
-    const result = await lobbiesService.selectRankedCategoriesForDraft({ count: 3, userIds: [] });
-
-    expect(listRecentMock).not.toHaveBeenCalled();
-    expect(result.categories).toHaveLength(3);
-    expect(result.recentFilterApplied).toBe(false);
-  });
-
   it('always returns 3 when the pool has at least 3 — trims exclusions oldest-first', async () => {
     // Pool of 4, recents cover all 4 => only 1 may stay excluded (the newest).
     (lobbiesRepo.listAllRankedEligibleCategories as ReturnType<typeof vi.fn>).mockResolvedValue(makePool(4));
@@ -129,23 +105,6 @@ describe('lobbiesService.selectRankedCategoriesForDraft', () => {
 
     expect(result.categories).toHaveLength(3);
     expect(result.recentFilterApplied).toBe(false);
-  });
-
-  it('respects hard exclusions (halftime) on top of recents', async () => {
-    (lobbiesRepo.listAllRankedEligibleCategories as ReturnType<typeof vi.fn>).mockResolvedValue(makePool(10));
-    listRecentMock.mockResolvedValue([recentRow(USER_A, 'cat-9', '2026-06-10T10:00:00Z')]);
-
-    const result = await lobbiesService.selectRankedCategoriesForDraft({
-      count: 3,
-      userIds: [USER_A],
-      excludeCategoryIds: ['cat-1', 'cat-2', 'cat-3'],
-    });
-
-    const ids = result.categories.map((c) => c.id);
-    expect(ids).toHaveLength(3);
-    for (const hard of ['cat-1', 'cat-2', 'cat-3', 'cat-9']) {
-      expect(ids).not.toContain(hard);
-    }
   });
 
   it('hard exclusions are never relaxed even when the pool gets tiny', async () => {

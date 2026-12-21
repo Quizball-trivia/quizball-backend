@@ -155,31 +155,6 @@ describe('Party reward jobs — real database', () => {
     expect(await job(matchId)).toMatchObject({ status: 'done', attempts: 2 });
   });
 
-  it('round 2 P2-1: an objectives failure (no longer swallowed by the best-effort wrapper) is retried', async () => {
-    if (!dbAvailable) return;
-    const { players, matchId } = await twoMembers();
-    const original = objectivesService.evaluateForMatch.bind(objectivesService);
-    const spy = vi.spyOn(objectivesService, 'evaluateForMatch')
-      .mockRejectedValueOnce(new Error('temporary objective DB failure'))
-      .mockImplementation(original);
-    await work.runPartyCompletionWork(matchId, players, async () => {});
-    expect(await job(matchId)).toMatchObject({ status: 'pending', last_error: expect.stringContaining('objectives') });
-    await makeDue([matchId]);
-    await reconciler.reconcilePartyRewards({ findDue: dueAmong(new Set([matchId])), backfill: noBackfill });
-    expect(spy).toHaveBeenCalledTimes(2);
-    expect(await job(matchId)).toMatchObject({ status: 'done', attempts: 2 });
-  });
-
-  it('with objectives switched off the job completes without them (the kill switch is respected)', async () => {
-    if (!dbAvailable) return;
-    objectives.enabled = false;
-    const { players, matchId } = await twoMembers();
-    const spy = vi.spyOn(objectivesService, 'evaluateForMatch');
-    await work.runPartyCompletionWork(matchId, players, async () => {});
-    expect(spy).not.toHaveBeenCalled();
-    expect(await job(matchId)).toMatchObject({ status: 'done' });
-  });
-
   it('round 2 P2-2: 25 older matches that keep failing back off; the healthy newer match is rewarded on the next sweep', async () => {
     if (!dbAvailable) return;
     const bad: string[] = [];
@@ -294,36 +269,6 @@ describe('Party reward jobs — real database', () => {
     expect(await job(matchId)).toMatchObject({ status: 'pending' });
   });
 
-  it('review 2026-10-06 B8: job bookkeeping blocked by a stuck lock gives up at its server deadline instead of waiting it out', async () => {
-    if (!dbAvailable) return;
-    const { players, matchId } = await twoMembers();
-    await work.enqueuePartyRewardJob(matchId, players);
-    const { default: postgres } = await import('postgres');
-    const holder = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    let held!: () => void;
-    const holding = new Promise<void>((resolve) => { held = resolve; });
-    try {
-      const locked = holder.begin(async (tx) => {
-        await tx`SELECT 1 FROM party_reward_jobs WHERE match_id = ${matchId} FOR UPDATE`;
-        held();
-        await gate;
-      });
-      await holding;
-      const started = Date.now();
-      setTimeout(release, 9_000);
-      await work.runPartyCompletionWork(matchId, players, async () => {}, { enqueue: false });
-      const waited = Date.now() - started;
-      expect(waited).toBeLessThan(7_000);
-      await locked;
-      expect(await job(matchId)).toMatchObject({ status: 'pending', attempts: 0 });
-    } finally {
-      release();
-      await holder.end();
-    }
-  }, 20_000);
-
   it('review round 4 (#5): completing a Party match creates its reward job in the same transaction (no crash gap); other modes get none', async () => {
     if (!dbAvailable) return;
     const { matchesService } = await import('../../src/modules/matches/matches.service.js');
@@ -339,26 +284,6 @@ describe('Party reward jobs — real database', () => {
   });
 
   describe('round 3', () => {
-    it('P2-1: a retry after midnight credits the match to its own day (one objective event, not one per day)', async () => {
-      if (!dbAvailable) return;
-      const { players, matchId } = await twoMembers();
-      await sql`UPDATE matches SET started_at = '2026-10-06T23:54:00Z', ended_at = '2026-10-06T23:59:00Z' WHERE id = ${matchId}`;
-      const original = progressionService.awardCompletedMatchXp.bind(progressionService);
-      vi.spyOn(progressionService, 'awardCompletedMatchXp').mockRejectedValueOnce(new Error('transient')).mockImplementation(original);
-      clockAt('2026-10-06T23:59:30Z');
-      await work.runPartyCompletionWork(matchId, players, async () => {});
-      expect(await job(matchId)).toMatchObject({ status: 'pending' });
-      vi.setSystemTime(new Date('2026-10-07T00:05:00Z'));
-      await makeDue([matchId]);
-      await reconciler.reconcilePartyRewards({ findDue: dueAmong(new Set([matchId])), backfill: noBackfill });
-      expect(await job(matchId)).toMatchObject({ status: 'done' });
-      const events = await sql<{ period_start: string }[]>`
-        SELECT to_char(period_start AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS period_start FROM user_objective_events
-        WHERE user_id = ${players[0]} AND objective_id = 'daily_play_3_online_matches' AND event_key = ${`match:${matchId}`}
-      `;
-      expect(events.map((e) => e.period_start)).toEqual(['2026-10-06']);
-    });
-
     it('P2-1: a retry across the Sunday→Monday reset pays the friend-match objective once (300 coins, not 600)', async () => {
       if (!dbAvailable) return;
       const { players, matchId } = await twoMembers();

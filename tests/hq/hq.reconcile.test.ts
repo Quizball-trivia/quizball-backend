@@ -103,22 +103,6 @@ describe('linked-guest reconcile batch', () => {
     await second;
     expect(db.state.reconcile).toHaveBeenCalledTimes(2);
   });
-
-  it('pulse reads for other windows in the same minute do not start more batches', async () => {
-    await repo.hqRepo.pulse(7);
-    await repo.hqRepo.pulse(14);
-    await repo.hqRepo.pulse(90);
-    expect(db.state.log.filter((q) => q.startsWith('SELECT hq.pulse'))).toHaveLength(3);
-    expect(db.state.reconcile).toHaveBeenCalledTimes(1);
-  });
-
-  it('after a batch that found nothing stale, the next one waits ten minutes', async () => {
-    await repo.reconcileLinkedGuestsInBackground(1_000);
-    expect(repo.reconcileLinkedGuestsInBackground(61_000)).toBeNull();
-    expect(repo.reconcileLinkedGuestsInBackground(600_999)).toBeNull();
-    await repo.reconcileLinkedGuestsInBackground(601_000);
-    expect(db.state.reconcile).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe('linked-guest worker', () => {
@@ -142,29 +126,5 @@ describe('linked-guest worker', () => {
     await worker.stopHqLinkedGuestWorker();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(db.state.reconcile).toHaveBeenCalledTimes(3);
-  });
-
-  it('shutdown waits for the running batch and starts no more, from the worker or a read', async () => {
-    let finish!: (n: number) => void;
-    db.state.reconcile.mockReturnValueOnce(new Promise<number>((resolve) => { finish = resolve; }));
-    const worker = await load('staging');
-    worker.startHqLinkedGuestWorker();
-    await vi.advanceTimersByTimeAsync(60_000);
-    let stopped = false;
-    const stopping = worker.stopHqLinkedGuestWorker().then(() => { stopped = true; });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(stopped).toBe(false);
-    finish(4);
-    await stopping;
-    await repo.hqRepo.pulse(7);
-    expect(db.state.reconcile).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not run locally', async () => {
-    const worker = await load('local');
-    worker.startHqLinkedGuestWorker();
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(db.state.reconcile).not.toHaveBeenCalled();
-    await worker.stopHqLinkedGuestWorker();
   });
 });

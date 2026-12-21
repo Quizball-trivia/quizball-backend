@@ -11,8 +11,8 @@ bot-vs-bot history settled through the real Season-2026 RP formula.
   schedule, status), plus pristine `ranked_profiles` rows at 450/unplaced.
 - A zod-validated calibration params file (`--params`), parsed by
   `parseBotModelParams` from `src/modules/bots/calibration/params-schema.ts`.
-- `DATABASE_URL` available via `.env.local` or `.env` (both are loaded, with
-  `.env.local` taking precedence).
+- `DATABASE_URL` set in the shell or in `.env` (`src/core/config.ts` loads only
+  `.env`; `.env.local` is not read). An empty value is refused.
 
   > **Trap — setting `DATABASE_URL` in code does not work, and fails silently.**
   > ESM hoists every `import` above module-body statements, so `src/core/config.ts`

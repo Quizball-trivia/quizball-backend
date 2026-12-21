@@ -1,4 +1,4 @@
-import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode } from './lobby-membership.helpers.js';
+import { transferHostIfNeeded, removeUserFromLobbySockets, emitClosedLobbyStateForMode, withLobbyLeaveLock } from './lobby-membership.helpers.js';
 import { emitLobbyState } from '../lobby-utils.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
@@ -34,9 +34,11 @@ import { resolveMatchReplayEvidence } from './match-entry.service.js';
 import { footballGridRepo, footballGridService } from '../../modules/football-grid/index.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
 import { auctionStateStore } from '../../modules/auction/auction-state.store.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
+import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
 
 const SESSION_LOCK_TTL_MS = 4000;
 const LOBBY_LOCK_TTL_MS = 4000;
@@ -52,11 +54,15 @@ const GRID_USER_MAP_KEY = 'football_grid:mm:user';
 const GRID_SEARCH_KEY_PREFIX = 'football_grid:mm:search:';
 const ZONE_QUEUE_KEY = 'zone_match:mm:queue';
 const ZONE_USER_MAP_KEY = 'zone_match:mm:user';
+/** The online room queue's player → open search id: a hint the queue keeps (Postgres room_searches is the truth). */
+export const ROOM_QUEUE_USER_MAP_KEY = 'room_queue:mm:user';
 const ZONE_SEARCH_KEY_PREFIX = 'zone_match:mm:search:';
 const SHARED_PAIRING_USER_KEY_PREFIX = 'session:pairing:user:';
 const STALE_ACTIVE_MATCH_MS = 15 * 60 * 1000;
 const STALE_ACTIVE_MATCH_WITHOUT_SOCKETS_MS = 90 * 1000;
 const STALE_ACTIVE_LOBBY_MS = 30 * 60 * 1000;
+/** An Auction room's table is saved within moments of its start: started this long ago with none, it never got one. */
+const STALE_STARTED_AUCTION_LOBBY_MS = 2 * 60 * 1000;
 
 const SIMPLE_MM_CANCEL_SEARCH_SCRIPT = `
 local queueKey = KEYS[1]
@@ -114,7 +120,7 @@ type ResolveContext = {
   /** The live duel of the user's active duel room: that room's activity, not a `matches` row. */
   activeDuel: LiveDuel | null;
   queueSearchId: string | null;
-  queueKind: 'ranked' | 'auction' | 'grid' | 'zone' | null;
+  queueKind: 'ranked' | 'auction' | 'grid' | 'zone' | 'room' | null;
   queueCount: number;
   waitingLobbies: LobbyWithJoinedAt[];
   activeLobbies: LobbyWithJoinedAt[];
@@ -248,20 +254,23 @@ async function resolveContext(userId: string): Promise<ResolveContext> {
           redis.hGet(AUCTION_USER_MAP_KEY, userId),
           redis.hGet(GRID_USER_MAP_KEY, userId),
           redis.hGet(ZONE_USER_MAP_KEY, userId),
+          redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId),
         ])
-      : Promise.resolve<[string | null, string | null, string | null, string | null]>([null, null, null, null]);
+      : Promise.resolve<[string | null, string | null, string | null, string | null, string | null]>([null, null, null, null, null]);
 
     const [rawActiveMatch, openLobbies, queueSearchIds] = await Promise.all([
       matchesRepo.getActiveMatchForUser(userId),
       lobbiesRepo.listOpenLobbiesForUser(userId),
       queueSearchIdsPromise,
     ]);
-    const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId] = queueSearchIds;
+    const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId, roomSearchHint] = queueSearchIds;
+    const roomSearchId = await liveRoomSearchId(userId, roomSearchHint ?? null);
     const queueEntries = [
       rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
       auctionSearchId ? { kind: 'auction' as const, id: auctionSearchId } : null,
       gridSearchId ? { kind: 'grid' as const, id: gridSearchId } : null,
       zoneSearchId ? { kind: 'zone' as const, id: zoneSearchId } : null,
+      roomSearchId ? { kind: 'room' as const, id: roomSearchId } : null,
     ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
     const queueEntry = queueEntries[0] ?? null;
     const activeMatch = rawActiveMatch && isUserDroppedFromPartyMatch(rawActiveMatch, userId)
@@ -302,8 +311,9 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
           redis.hGet(AUCTION_USER_MAP_KEY, userId),
           redis.hGet(GRID_USER_MAP_KEY, userId),
           redis.hGet(ZONE_USER_MAP_KEY, userId),
+          redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId),
         ])))
-      : Promise.resolve(uniqueUserIds.map(() => [null, null, null, null] as [string | null, string | null, string | null, string | null]));
+      : Promise.resolve(uniqueUserIds.map(() => [null, null, null, null, null] as [string | null, string | null, string | null, string | null, string | null]));
     const [activeMatchesByUserId, openLobbiesByUserId, queueSearchIds] = await Promise.all([
       matchesRepo.getActiveMatchesForUsers(uniqueUserIds),
       lobbiesRepo.listOpenLobbiesForUsers(uniqueUserIds),
@@ -312,6 +322,8 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
     // One read for every active duel room across the batch (none for the usual batch).
     const liveDuels = await resolveLiveDuelsByLobbyId([...openLobbiesByUserId.values()].flat());
 
+    const roomSearchIds = await Promise.all(uniqueUserIds.map((userId, index) => liveRoomSearchId(userId, queueSearchIds[index][4] ?? null)));
+
     return new Map(uniqueUserIds.map((userId, index) => {
       const rawActiveMatch = activeMatchesByUserId.get(userId) ?? null;
       const activeMatch = rawActiveMatch && isUserDroppedFromPartyMatch(rawActiveMatch, userId)
@@ -319,11 +331,13 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
         : rawActiveMatch;
       const openLobbies = openLobbiesByUserId.get(userId) ?? [];
       const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId] = queueSearchIds[index];
+      const roomSearchId = roomSearchIds[index];
       const queueEntries = [
         rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
         auctionSearchId ? { kind: 'auction' as const, id: auctionSearchId } : null,
         gridSearchId ? { kind: 'grid' as const, id: gridSearchId } : null,
         zoneSearchId ? { kind: 'zone' as const, id: zoneSearchId } : null,
+        roomSearchId ? { kind: 'room' as const, id: roomSearchId } : null,
       ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
       const context: ResolveContext = {
         activeMatch,
@@ -356,10 +370,14 @@ async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
     .filter((member) => !member.is_ai)
     .map((member) => member.user_id);
   const matchIds = await Promise.all(
-    humanUserIds.map((memberUserId) => auctionStateStore.getActiveMatchIdForUser(memberUserId))
+    humanUserIds.flatMap((memberUserId) => [
+      auctionStateStore.getActiveMatchIdForUser(memberUserId),
+      // A friendly Auction 2.0 table lives in its own store.
+      auction2StateStore.getActiveMatchIdForUser(memberUserId),
+    ])
   );
   for (const matchId of new Set(matchIds.filter((value): value is string => Boolean(value)))) {
-    const state = await auctionStateStore.load(matchId);
+    const state = (await auctionStateStore.load(matchId)) ?? (await auction2StateStore.load(matchId));
     if (
       state
       && state.origin === 'lobby'
@@ -430,12 +448,16 @@ async function isActiveLobbyLive(
     }
   }
 
-  try {
-    const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
-    if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
-  } catch (error) {
-    logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
-    return true;
+  // A crash before the Auction was dealt leaves the clients attached to the lobby. Only a live table or the
+  // start grace below keeps that room active. Otherwise those clients would block their own recovery forever.
+  if (lobby.game_mode !== 'auction') {
+    try {
+      const sockets = await io.in(`lobby:${lobby.id}`).fetchSockets();
+      if (sockets.some((socket) => socket.data.lobbyId === lobby.id)) return true;
+    } catch (error) {
+      logger.warn({ error, lobbyId: lobby.id }, 'Failed to inspect active lobby socket presence');
+      return true;
+    }
   }
 
   if (lobby.game_mode === 'football_grid') {
@@ -462,7 +484,8 @@ async function isActiveLobbyLive(
   }
 
   const updatedAtMs = Date.parse(lobby.updated_at);
-  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= STALE_ACTIVE_LOBBY_MS;
+  const staleAfterMs = lobby.game_mode === 'auction' ? STALE_STARTED_AUCTION_LOBBY_MS : STALE_ACTIVE_LOBBY_MS;
+  return !Number.isFinite(updatedAtMs) || Date.now() - updatedAtMs <= staleAfterMs;
 }
 
 /**
@@ -559,7 +582,7 @@ async function healAbandonedWaitingLobbies(
       // lobby look fresh to that member's later heal — put the idle time back.
       // Only a row this attempt deleted counts: another writer may have removed
       // the requester from the lobby since the context read.
-      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby')) {
+      if (await removeUserFromLobby(io, { ...fresh, joined_at: lobby.joined_at }, userId, 'heal_abandoned_waiting_lobby', { lockHeld: true })) {
         removed += 1;
       }
       await lobbiesRepo.restoreWaitingIdleSince(fresh.id, fresh.updated_at);
@@ -765,7 +788,8 @@ async function removeUserFromLobby(
   io: QuizballServer,
   lobby: LobbyWithJoinedAt,
   userId: string,
-  reason: string
+  reason: string,
+  options: { lockHeld?: boolean } = {}
 ): Promise<boolean> {
   // A ranked-AI lobby is a 2-member (human + bot) pre-match lobby: the human
   // leaving ENDS it. Tear it down + free any persistent-bot reservation
@@ -793,8 +817,28 @@ async function removeUserFromLobby(
     return false;
   }
 
-  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer.
-  const removed = await lobbiesRepo.removeMember(lobby.id, userId, `session_guard:${reason}`);
+  // Non-ranked (friendly) lobby: the legacy per-member removal + host transfer, under the room's lock.
+  if (!options.lockHeld) return withLobbyLeaveLock(lobby.id, async (locked) => {
+    if (lobby.status === 'active' && lobby.game_mode === 'auction') {
+      // The initial probe may have raced a slow save. A live start owns this same lock until the table
+      // and all its seat pointers are published. No unlocked fallback for an active Auction.
+      if (!locked || await isActiveLobbyLive(io, lobby)) return false;
+    }
+    return removeFriendlyMember(io, lobby, userId, reason);
+  });
+  return removeFriendlyMember(io, lobby, userId, reason);
+}
+
+async function removeFriendlyMember(io: QuizballServer, lobby: LobbyWithJoinedAt, userId: string, reason: string): Promise<boolean> {
+  // The cleanup decided on the room as it read it; a start (or any status change) since then keeps the player seated,
+  // and the caller's re-check then refuses the conflicting entry. Checked in the delete's own transaction, so it holds
+  // even when the room lock could not be had.
+  const outcome = await lobbiesRepo.removeMemberIfRoomStatus(lobby.id, userId, lobby.status, `session_guard:${reason}`);
+  if (outcome === 'kept') {
+    logger.info({ lobbyId: lobby.id, userId, reason, read: lobby.status }, 'Session guard kept member: room changed state before removal');
+    return false;
+  }
+  const removed = outcome === 'removed';
   await removeUserFromLobbySockets(io, lobby.id, userId);
 
   const memberCount = await lobbiesRepo.countMembers(lobby.id);
@@ -805,7 +849,8 @@ async function removeUserFromLobby(
     return removed;
   }
 
-  if (lobby.status === 'waiting' && lobby.host_user_id === userId) {
+  // Not keyed off this lobby row's host or status: a hand-over or a start may have landed after it was read.
+  if ((await lobbiesRepo.getById(lobby.id))?.status === 'waiting') {
     await transferHostIfNeeded(lobby.id, userId);
   }
 
@@ -900,8 +945,37 @@ async function cancelSimpleQueueSearch(
   });
 }
 
+/**
+ * The online room queue's hint, checked against its Postgres row: a hint whose search is no longer open (it was seated
+ * or ended and the hint was never cleared: a crash between the two) is dropped instead of reading as "in a queue"
+ * for ever. Only runs for a user who has a hint. A failed check keeps the hint (the next read decides).
+ */
+async function liveRoomSearchId(userId: string, hinted: string | null): Promise<string | null> {
+  if (!hinted) return null;
+  try {
+    if (await onlineQueueRepo.isOpen(hinted)) return hinted;
+    const redis = getRedisClient();
+    // Compare and delete in one step: a newer search's hint written meanwhile stays.
+    if (redis?.isOpen) {
+      await redis.eval(`if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0`, { keys: [ROOM_QUEUE_USER_MAP_KEY], arguments: [userId, hinted] });
+    }
+    return null;
+  } catch {
+    return hinted;
+  }
+}
+
+/** The online room queue: its Postgres row first (the truth), then the hint. */
+async function cancelRoomQueueSearch(userId: string): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen || !(await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId))) return;
+  await onlineQueueRepo.cancel(userId, null, 'other_queue');
+  await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
+}
+
 async function cancelAllQueueSearches(userId: string): Promise<void> {
   await Promise.all([
+    cancelRoomQueueSearch(userId),
     cancelRankedQueueSearch(userId),
     cancelSimpleQueueSearch(userId, 'auction'),
     cancelSimpleQueueSearch(userId, 'grid'),
@@ -956,7 +1030,7 @@ async function cleanupOpenLobbies(
       if (await isActiveLobbyLive(io, lobby)) {
         continue;
       }
-      await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby');
+      if (!(await removeUserFromLobby(io, lobby, userId, 'cleanup_stale_active_lobby'))) continue;
       trackStaleLobbyHealed({
         userId,
         lobbyId: lobby.id,
@@ -1143,6 +1217,9 @@ export const userSessionGuardService = {
     }
   },
 
+  /** Another mode is pairing this user right now (its Redis fence). */
+  pairingInFlight: (userId: string): Promise<boolean> => hasAnyPairingInFlight(userId),
+
   async resolveState(userId: string): Promise<SessionStatePayload> {
     const context = await resolveContext(userId);
     return toSnapshot(context);
@@ -1313,6 +1390,7 @@ export const userSessionGuardService = {
     userId: string,
     options?: {
       keepWaitingLobbyId?: string;
+      requireIdle?: boolean;
     }
   ): Promise<{ ok: boolean; snapshot: SessionStatePayload; reason?: SessionBlockedPayload['reason']; message?: string }> {
     const cleanupStartedAtMs = Date.now();
@@ -1321,6 +1399,9 @@ export const userSessionGuardService = {
     // authoritative read for races and non-socket callers. As with ranked queue
     // entry, keep the clean IDLE path to one batched match+lobby read.
     let context = await resolveContext(userId);
+    if (options?.requireIdle && (context.openLobbies.some(lobby => lobby.id !== options.keepWaitingLobbyId) || context.queueCount || context.activeMatch)) {
+      return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'Leave your current session before starting another' };
+    }
     if (context.activeMatch) {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
       context = await resolveContext(userId);
@@ -1407,7 +1488,7 @@ export const userSessionGuardService = {
   async prepareForQueueJoin(
     io: QuizballServer,
     userId: string,
-    requestedQueue: 'ranked' | 'auction' | 'grid' | 'zone' = 'ranked',
+    requestedQueue: 'ranked' | 'auction' | 'grid' | 'zone' | 'room' = 'ranked',
     options?: {
       preserveWaitingLobbies?: boolean;
       /**

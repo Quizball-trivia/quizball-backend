@@ -243,11 +243,13 @@ describe.skipIf(!isolated && !adminTarget)('partner quiz-board on real Postgres'
     }
     expect(start.status).toBe(200);
     const control = traced.queries.filter((q) => /^(begin|commit|rollback)\b/i.test(q));
-    // trackEvent's background user lookup (analytics, cached per user) is not part of the start's own work.
-    const statements = traced.queries.filter((q) => !control.includes(q) && !/^SELECT is_ai, is_guest, partner_slug, role FROM users\b/.test(q));
+    // Not the start's own work: trackEvent's background user lookup (cached per user), and the type lookup postgres.js
+    // runs when the pool opens a connection mid-start (CI load does that, a quiet local run does not).
+    const background = /^(SELECT is_ai, is_seed, is_guest, partner_slug, role FROM users\b|select\s+b\.oid,\s*b\.typarray\s+from\s+pg_catalog\.pg_type\b)/i;
+    const statements = traced.queries.filter((q) => !control.includes(q) && !background.test(q));
     expect(control.filter((q) => /^begin/i.test(q))).toHaveLength(1);
     expect(statements.filter((q) => /INSERT INTO partner_quiz_board_tiles/.test(q))).toHaveLength(1);
-    expect(statements.length).toBeLessThanOrEqual(18);
+    expect(statements.length, statements.map((q) => q.replace(/\s+/g, ' ').slice(0, 90)).join('\n')).toBeLessThanOrEqual(18);
     const reloaded = await call(token, `current?playId=${start.body.board.playId}`);
     expect({ ...start.body.board, serverNow: null }).toEqual({ ...reloaded.body.board, serverNow: null });
     const [tiles] = await db.sql<{ n: number }[]>`

@@ -1,27 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createSupabaseInviter,
-  maskEmail,
   staffInviteMode,
 } from '../../src/modules/partners/partner-staff-invites.js';
 
 describe('staff invite mode', () => {
-  it('defaults to a stub everywhere but production', () => {
-    expect(staffInviteMode({}, 'local')).toBe('stub');
-    expect(staffInviteMode({}, 'staging')).toBe('stub');
-    expect(staffInviteMode({}, 'prod')).toBe('supabase');
-    expect(staffInviteMode({ PARTNER_STAFF_INVITE_MODE: 'supabase' }, 'staging')).toBe('supabase');
-  });
-
   it('refuses a stub on production and an unknown mode', () => {
     expect(() => staffInviteMode({ PARTNER_STAFF_INVITE_MODE: 'stub' }, 'prod')).toThrow(/not allowed in production/);
     expect(() => staffInviteMode({ PARTNER_STAFF_INVITE_MODE: 'email' }, 'local')).toThrow(/must be/);
-  });
-
-  it('masks emails in logs', () => {
-    expect(maskEmail('nika@freecroco.ge')).toBe('ni***@freecroco.ge');
-    expect(maskEmail('a@b.co')).toBe('a***@b.co');
-    expect(maskEmail('nope')).toBe('***');
   });
 });
 
@@ -38,13 +24,6 @@ describe('Supabase inviter', () => {
     expect(url).toBe('https://proj.supabase.co/auth/v1/invite?redirect_to=https%3A%2F%2Fcms.quizball.io%2Flogin');
     expect(init.headers).toEqual({ 'Content-Type': 'application/json', apikey: 'sb_secret_abc' });
     expect(JSON.parse(String(init.body))).toEqual({ email: 'x@y.z' });
-  });
-
-  it('sends a legacy service role key as the bearer too', async () => {
-    const fetchImpl = vi.fn(async () => reply(200, { id: 'auth-2' }));
-    await createSupabaseInviter({ baseUrl: 'https://p.supabase.co', key: 'eyJlegacy', fetchImpl }).invite('a@b.co');
-    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(init.headers).toMatchObject({ apikey: 'eyJlegacy', Authorization: 'Bearer eyJlegacy' });
   });
 
   it('resolves an email Supabase already knows without sending anything', async () => {

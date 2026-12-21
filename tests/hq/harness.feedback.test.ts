@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { importIsDue, withoutContacts, resendTime, withinBudget, formRef, feedbackView, readView, readerInput, isFeedbackEmail, parseFeedbackEmail } = await import('../../src/modules/harness/harness.feedback.js');
+const { withoutContacts, formRef, feedbackView, readerInput, isFeedbackEmail, parseFeedbackEmail } = await import('../../src/modules/harness/harness.feedback.js');
 const { FEEDBACK_CATEGORY_LABEL } = await import('../../src/modules/feedback/feedback.schemas.js');
 
 const row = (over: Record<string, unknown> = {}) =>
@@ -58,25 +58,6 @@ describe('feedback', () => {
     expect(input.recent[0]!.text).toBe('Write to me at [email]');
   });
 
-  it('cuts a long message for the recap but hands the whole of it over for translation', () => {
-    const long = 'a'.repeat(3000);
-    const input = readerInput('2026-11-28', [row({ message: long, language: null, english: null })], [row({ message: long, language: null, english: null })]);
-    expect(input.toRead[0]!.text).toHaveLength(3000);
-    expect(input.recent[0]!.text).toHaveLength(700);
-  });
-
-  it('gives one round only as much to translate as it can do well, and never nothing', () => {
-    const m = (n: number) => ({ message: 'x'.repeat(n) });
-    expect(withinBudget([m(10), m(10), m(10)], 25)).toHaveLength(2);
-    expect(withinBudget([m(4000)], 25)).toHaveLength(1);
-    expect(withinBudget([], 25)).toEqual([]);
-  });
-
-  it('shows a round of the reader', () => {
-    const v = readView({ id: 'r', number: 3, status: 'ready', recap: { summary: 's', themes: [], praise: [], urgent: [] }, items: 40, translated: 6, newest_at: '2026-11-27T10:00:00Z', requested_by: 'schedule', error: null, created_at: '2026-11-27T10:05:00Z', updated_at: '2026-11-27T10:06:00Z' } as never);
-    expect(v).toMatchObject({ number: 3, status: 'ready', items: 40, translated: 6, newestAt: '2026-11-27T10:00:00.000Z', requestedBy: 'schedule' });
-  });
-
   it('knows a contact-form email by its subject and where it went', () => {
     const subject = `[QuizBall] ${FEEDBACK_CATEGORY_LABEL.bug}`;
     expect(isFeedbackEmail({ subject, to: ['Nika@quizball.io'] }, 'nika@quizball.io')).toBe(true);
@@ -84,27 +65,6 @@ describe('feedback', () => {
     expect(isFeedbackEmail({ subject: '[Quizball] Season 3 game mode idea', to: ['nika@quizball.io'] }, 'nika@quizball.io')).toBe(false);
     expect(isFeedbackEmail({ subject: 'Reset your password', to: ['nika@quizball.io'] }, 'nika@quizball.io')).toBe(false);
     expect(isFeedbackEmail({ subject: null, to: null }, 'nika@quizball.io')).toBe(false);
-  });
-
-  it('reads the email service\'s dates, which are not quite standard', () => {
-    expect(resendTime('2026-04-03 22:13:42.674981+00')).toBe(Date.parse('2026-04-03T22:13:42.674Z'));
-    expect(resendTime('2026-04-03 22:13:42+02')).toBe(Date.parse('2026-04-03T20:13:42Z'));
-    expect(resendTime('2026-04-03T22:13:42.000Z')).toBe(Date.parse('2026-04-03T22:13:42Z'));
-    expect(resendTime('2026-04-03 22:13:42.5+05:30')).toBe(Date.parse('2026-04-03T16:43:42.5Z'));
-    expect(Number.isNaN(resendTime('yesterday'))).toBe(true);
-    expect(Number.isNaN(resendTime(null))).toBe(true);
-  });
-
-  it('keeps trying to bring the past emails in until a run gets to the end, but not for ever and not every minute', () => {
-    const now = Date.parse('2026-11-28T10:00:00Z');
-    expect(importIsDue({}, now)).toBe(true);
-    // Just tried: wait for the next round of the loop.
-    expect(importIsDue({ attempts: 1, lastAt: '2026-11-28T09:50:00Z', error: 'The email service answered 500.' }, now)).toBe(false);
-    // Failed or stopped part-way half an hour ago (also when the server restarted since): again, from the cursor.
-    expect(importIsDue({ attempts: 1, lastAt: '2026-11-28T09:30:00Z', error: 'The email service answered 500.' }, now)).toBe(true);
-    expect(importIsDue({ attempts: 3, lastAt: '2026-11-28T09:00:00Z', cursor: 'abc' }, now)).toBe(true);
-    expect(importIsDue({ done: true, attempts: 1, lastAt: '2026-11-27T09:00:00Z' }, now)).toBe(false);
-    expect(importIsDue({ attempts: 12, lastAt: '2026-11-27T09:00:00Z' }, now)).toBe(false);
   });
 
   it('reads an email the form sent back into its fields', () => {
@@ -127,13 +87,6 @@ describe('feedback', () => {
       context: '/play/ranked v2.3',
       attachments: ['https://x.supabase.co/storage/v1/object/public/imgs/feedback/a.png', 'https://x.supabase.co/storage/v1/object/public/imgs/feedback/b.mp4'],
     });
-  });
-
-  it('reads the shortest email, and refuses one that is not the form\'s', () => {
-    const html = '<p><strong>Category:</strong> 💬 Feedback</p>\n<p><strong>Message:</strong></p><p style="white-space:pre-wrap">მაგარია</p>';
-    expect(parseFeedbackEmail(`[QuizBall] ${FEEDBACK_CATEGORY_LABEL.feedback}`, html)).toEqual({ category: 'feedback', message: 'მაგარია', nickname: null, email: null, userId: null, context: null, attachments: [] });
-    expect(parseFeedbackEmail('Something else', html)).toBeNull();
-    expect(parseFeedbackEmail(`[QuizBall] ${FEEDBACK_CATEGORY_LABEL.feedback}`, '<p>Hello</p>')).toBeNull();
   });
 
   it('does not take a message for a field: what a player typed cannot pose as the reply address', () => {

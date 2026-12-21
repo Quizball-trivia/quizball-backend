@@ -222,18 +222,19 @@ export const friendsRepo = {
     return row ?? null;
   },
 
-  async createFriendRequest(senderUserId: string, receiverUserId: string): Promise<FriendRequestRow> {
+  /** Null when the receiver is an unreleased (staged) bot by the time the request would land. */
+  async createFriendRequest(senderUserId: string, receiverUserId: string): Promise<FriendRequestRow | null> {
     // Run the expire-then-insert in one transaction. If a previous request
     // between this pair has aged past 14 days but the hourly cron hasn't run
     // yet, the bidirectional unique partial index would block this insert —
     // sweep those rows first so the new request can proceed.
-    return sql.begin<FriendRequestRow>(async (tx) => {
+    return sql.begin<FriendRequestRow | null>(async (tx) => {
       await tx.unsafe(
         `
         UPDATE friend_requests
         SET status = 'cancelled', updated_at = NOW()
         WHERE status = 'pending'
-          AND created_at < NOW() - INTERVAL '14 days'
+          AND created_at <= NOW() - INTERVAL '14 days'
           AND (
             (sender_user_id = $1 AND receiver_user_id = $2)
             OR (sender_user_id = $2 AND receiver_user_id = $1)
@@ -241,6 +242,13 @@ export const friendsRepo = {
         `,
         [senderUserId, receiverUserId]
       );
+      // Bot batch deactivation stages bots under this row lock: either this request lands first (and keeps the bot
+      // visible) or it sees the bot staged and stops. Taken after the sweep, in acceptRequest's order (request, users).
+      const [receiver] = await tx.unsafe<{ staged: boolean }[]>(
+        `SELECT (is_ai AND ai_kind = 'staged') AS staged FROM users WHERE id = $1 FOR SHARE`,
+        [receiverUserId]
+      );
+      if (!receiver || receiver.staged) return null;
       const rows = await tx.unsafe<FriendRequestRow[]>(
         `
         INSERT INTO friend_requests (sender_user_id, receiver_user_id, status)
@@ -250,7 +258,7 @@ export const friendsRepo = {
         [senderUserId, receiverUserId]
       );
       return rows[0];
-    }) as Promise<FriendRequestRow>;
+    }) as Promise<FriendRequestRow | null>;
   },
 
   async getPendingRequestById(requestId: string): Promise<FriendRequestRow | null> {
@@ -259,6 +267,7 @@ export const friendsRepo = {
       FROM friend_requests
       WHERE id = ${requestId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
     `;
     return row ?? null;
   },
@@ -277,6 +286,7 @@ export const friendsRepo = {
         -- persistently failing accept.
         AND fr.created_at > NOW() - INTERVAL '3 days'
         AND receiver.is_ai = true
+        AND receiver.ai_kind IS DISTINCT FROM 'staged'
         AND receiver.is_deleted = false
         AND receiver.deleted_at IS NULL
         AND receiver.pending_deletion_at IS NULL
@@ -299,6 +309,7 @@ export const friendsRepo = {
         WHERE id = $1
           AND receiver_user_id = $2
           AND status = 'pending'
+          AND created_at > NOW() - INTERVAL '14 days'
         FOR UPDATE
         `,
         [requestId, receiverUserId]
@@ -373,6 +384,7 @@ export const friendsRepo = {
       WHERE id = ${requestId}
         AND receiver_user_id = ${receiverUserId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
       RETURNING id
     `;
     return Boolean(row);
@@ -385,6 +397,7 @@ export const friendsRepo = {
       WHERE id = ${requestId}
         AND sender_user_id = ${senderUserId}
         AND status = 'pending'
+        AND created_at > NOW() - INTERVAL '14 days'
       RETURNING id
     `;
     return Boolean(row);

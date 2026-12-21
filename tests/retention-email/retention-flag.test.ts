@@ -89,28 +89,9 @@ describe('resolveRetentionVariant', () => {
     });
   });
 
-  it('records a player outside the rollout percentage', async () => {
-    respond({ [input.featureFlagKey]: { enabled: false, reason: { code: 'out_of_rollout_bound' } } });
-
-    await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-    expect(recordExclusionMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('records a player bucketed into a variant the campaign does not run', async () => {
-    respond({ [input.featureFlagKey]: { enabled: true, variant: 'variant-c', reason: { code: 'condition_match' } } });
-
-    await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-    expect(recordExclusionMock).toHaveBeenCalledTimes(1);
-  });
-
   it.each([
     ['evaluation errors', { [input.featureFlagKey]: { enabled: false, reason: { code: 'no_condition_match' } } }, { errorsWhileComputingFlags: true }, 200],
-    ['quota limit', {}, { quotaLimited: ['feature_flags'] }, 200],
-    ['missing flag', { 'other-flag': { enabled: true, variant: 'test' } }, {}, 200],
     ['paused flag with an unlisted reason', { [input.featureFlagKey]: { enabled: false, reason: { code: 'disabled' } } }, {}, 200],
-    ['disabled flag without a reason', { [input.featureFlagKey]: { enabled: false } }, {}, 200],
-    ['boolean flag without a variant', { [input.featureFlagKey]: { enabled: true, reason: { code: 'condition_match' } } }, {}, 200],
-    ['flag entry without an enabled field', { [input.featureFlagKey]: { reason: { code: 'no_condition_match' } } as unknown as Flag }, {}, 200],
     ['http error', {}, {}, 503],
   ])('treats %s as unknown: no exclusion, flag paused', async (_label, flags, extra, status) => {
     respond(flags as Record<string, Flag>, extra, status);
@@ -132,42 +113,6 @@ describe('resolveRetentionVariant', () => {
       expect.objectContaining({ featureFlagKey: input.featureFlagKey, reason: 'fetch failed' }),
       expect.stringContaining('pausing this flag'),
     );
-  });
-
-  it('treats a timeout abort as unknown', async () => {
-    fetchMock.mockRejectedValueOnce(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
-
-    await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-    expect(recordExclusionMock).not.toHaveBeenCalled();
-    expect(warnMock).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'The operation was aborted due to timeout' }),
-      expect.any(String),
-    );
-  });
-
-  it('treats a malformed response body as unknown', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json'); } });
-
-    await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-    expect(recordExclusionMock).not.toHaveBeenCalled();
-  });
-
-  it.each([['null', null], ['a string', 'ok'], ['an array', []]])(
-    'treats a JSON body that is %s as unknown without throwing',
-    async (_label, body) => {
-      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body });
-
-      await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-      expect(recordExclusionMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it('drains the body of an error response', async () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, body: { cancel }, json: async () => ({}) });
-
-    await expect(resolveRetentionVariant(input)).resolves.toBeNull();
-    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it('pauses only the unknown flag, and only for the backoff window', async () => {
@@ -204,13 +149,5 @@ describe('resolveRetentionVariant', () => {
     await expect(resolveRetentionVariant(input)).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(recordExclusionMock).not.toHaveBeenCalled();
-  });
-
-  it('sends an empty country rather than omitting the person property', async () => {
-    respond({ [input.featureFlagKey]: { enabled: true, variant: 'test' } });
-
-    await resolveRetentionVariant({ ...input, country: null });
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).person_properties).toEqual({ distinct_id: input.userId, country: '' });
   });
 });

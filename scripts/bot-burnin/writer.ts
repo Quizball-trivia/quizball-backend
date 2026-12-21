@@ -208,7 +208,7 @@ export async function writeFixtureInTx(
       ranked_context
     )
     VALUES (
-      $1, 'ranked', 'completed', $2, false, $3, $4, $5, $6, 12, 12,
+      $1, 'ranked', 'completed', $2, false, $3, $4, $5, $6, 12, $9,
       $7::jsonb, $8::jsonb
     )
     `,
@@ -224,6 +224,7 @@ export async function writeFixtureInTx(
       // as a string, not an object.
       { winnerDecisionMethod: fixture.decision },
       { isPlacement: fixture.isPlacementContext, burnIn: true, fixtureKey: fixture.key },
+      fixture.questionsPlayed ?? 12,
     ],
   );
 
@@ -405,7 +406,7 @@ export async function writeFixtureInTx(
     const xpDelta = getMatchXpReward({
       mode: 'ranked',
       result: participant.settlement.result,
-      isForfeitLoss: false,
+      isForfeitLoss: fixture.decision === 'forfeit',
     });
     await tx.unsafe(
       `
@@ -555,6 +556,7 @@ export async function writeFixtureChunkInTx(
       categoryBId: fixture.categoryBId,
       statePayload: { winnerDecisionMethod: fixture.decision },
       rankedContext: { isPlacement: fixture.isPlacementContext, burnIn: true, fixtureKey: fixture.key },
+      questionsPlayed: fixture.questionsPlayed ?? 12,
     });
 
     playerRows.push(
@@ -604,7 +606,7 @@ export async function writeFixtureChunkInTx(
         xpDelta: getMatchXpReward({
           mode: 'ranked',
           result: settlement.result,
-          isForfeitLoss: false,
+          isForfeitLoss: fixture.decision === 'forfeit',
         }),
         createdAt: matchAt,
       });
@@ -648,7 +650,8 @@ export async function writeFixtureChunkInTx(
 
   // Burn-in deliberately invokes NO side-effect services — see the note at the
   // end of writeFixtureInTx. Batching changes only the statement count, never
-  // the set of tables written.
+  // the set of tables written. (batch.ts writes achievement rows once, from the
+  // finished history: history-achievements.ts.)
 }
 
 interface MatchRow {
@@ -660,6 +663,8 @@ interface MatchRow {
   categoryBId: string;
   statePayload: unknown;
   rankedContext: unknown;
+  /** Rounds played: 12, or where the loser quit. */
+  questionsPlayed: number;
 }
 
 interface MatchPlayerRow {
@@ -746,6 +751,7 @@ async function insertMatches(tx: TransactionSql, rows: readonly MatchRow[]): Pro
     // element would store a jsonb STRING (double-encoded) instead.
     rows.map((r) => r.statePayload),
     rows.map((r) => r.rankedContext),
+    rows.map((r) => r.questionsPlayed),
   ];
   assertAligned(cols, rows.length, 'matches');
   await tx.unsafe(
@@ -757,14 +763,14 @@ async function insertMatches(tx: TransactionSql, rows: readonly MatchRow[]): Pro
     )
     SELECT
       src.id, 'ranked', 'completed', src.winner_user_id, false,
-      src.started_at, src.ended_at, src.category_a_id, src.category_b_id, 12, 12,
+      src.started_at, src.ended_at, src.category_a_id, src.category_b_id, 12, src.current_q_index,
       src.state_payload, src.ranked_context
     FROM UNNEST(
       $1::uuid[], $2::uuid[], $3::timestamptz[], $4::timestamptz[],
-      $5::uuid[], $6::uuid[], $7::jsonb[], $8::jsonb[]
+      $5::uuid[], $6::uuid[], $7::jsonb[], $8::jsonb[], $9::int[]
     ) AS src(
       id, winner_user_id, started_at, ended_at,
-      category_a_id, category_b_id, state_payload, ranked_context
+      category_a_id, category_b_id, state_payload, ranked_context, current_q_index
     )
     `,
     cols,

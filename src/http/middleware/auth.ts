@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { CLIENT_PLATFORM_HEADER, parseClientPlatform } from '../../core/client-platform.js';
-import { AuthenticationError, AuthorizationError } from '../../core/errors.js';
+import { AppError, AuthenticationError, AuthorizationError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { detectCountryFromRequest } from '../../core/geo.js';
 import { getAuthProvider } from '../../modules/auth/index.js';
@@ -92,6 +92,18 @@ export async function authenticateRequest(req: Request, token: string): Promise<
   req.user = user;
 }
 
+/** The account a client is acting for. Sent by clients that can switch accounts under an open page; older clients send none. */
+export const EXPECTED_USER_HEADER = 'x-expected-user';
+
+/** Refuses a request made for one account but authenticated as another, before any handler runs. */
+export function assertExpectedUser(req: Request): void {
+  const expected = req.headers[EXPECTED_USER_HEADER];
+  if (typeof expected !== 'string' || !expected || !req.user) return;
+  if (expected.toLowerCase() !== req.user.id.toLowerCase()) {
+    throw new AppError('Signed in as another account', 409, ErrorCode.ACCOUNT_MISMATCH);
+  }
+}
+
 const authenticatedRequests = new WeakSet<Request>();
 
 /**
@@ -119,6 +131,7 @@ export async function authMiddleware(
     }
 
     await authenticateRequest(req, token);
+    assertExpectedUser(req);
 
     if (req.user?.role === 'partner_staff' && !isStaffAllowedRoute(req.method, req.originalUrl)) {
       throw new AuthorizationError('Partner staff accounts cannot use this endpoint');

@@ -14,12 +14,15 @@ import { l10n } from '../../src/modules/room/games/football-race/football-race.r
 import { RACE_INDONESIAN } from '../../src/modules/room/games/football-race/football-race.id.js';
 import { RACE_FRENCH } from '../../src/modules/room/games/football-race/football-race.fr.js';
 import { withAllDictionaryKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
+import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { skyShotAnswerSchema, LOCALES } from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { EMAIL_COPY, singleLanguageEmail } from '../../src/modules/retention-email/email-copy.js';
 import { qualifiedContent, wlEmailFor } from '../../src/modules/weekend-league/wl-notifications.js';
+import { STRIPE_CHECKOUT_LOCALE, WITHDRAWAL_WAIVER_TEXT } from '../../src/modules/store/real-money.js';
 
 describe('Indonesian locale', () => {
   it('is present exactly once in each game registry', () => {
-    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES]) {
+    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES, LOCALES]) {
       expect(locales.filter((locale) => locale === 'id')).toHaveLength(1);
     }
   });
@@ -44,6 +47,14 @@ describe('Indonesian locale', () => {
     expect(isClueBlocked('Roberto Baggio')).toBe(false);
   });
 
+  it('keeps the score and accepts Indonesian and original Sky Shot spellings', () => {
+    const answer = skyShotAnswerSchema.parse({ id: 'a', name: { en: 'England', id: 'Inggris' }, tier: 3 });
+    const match = buildMatcher([answer], false);
+    expect(match.find('INGGRIS')).toBe(0);
+    expect(match.find('England')).toBe(0);
+    expect(answer.tier).toBe(3);
+  });
+
   it('localizes Tenable units and decimals', () => {
     expect(formatFigure({ value: 1, unit: 'apps' }, 'id')).toBe('1 penampilan');
     expect(formatFigure({ value: 25, unit: 'apps' }, 'id')).toBe('25 penampilan');
@@ -63,12 +74,16 @@ describe('Indonesian locale', () => {
 
   it('preserves placeholders and the actual dates in Indonesian emails', () => {
     expect(singleLanguageEmail('id-ID')).toBe('id');
-    expect(EMAIL_COPY.id.wl.subject).toBe('Pendaftaran Weekend League ditutup dalam {timeLeft}');
     expect(EMAIL_COPY.id.wl.bodyNeeds).toContain('{qp}');
     const final = qualifiedContent(Date.parse('2026-10-11T20:05:00Z'), 600_000);
     const mail = wlEmailFor(final, 'id');
     expect(mail.subject).toContain('Minggu 23:55 – Senin 00:05');
     expect(mail.html).toContain('Main');
     expect(mail.html).not.toContain(final.bodyEn);
+  });
+
+  it('keeps checkout and its notice in the requested language', () => {
+    expect(STRIPE_CHECKOUT_LOCALE.id).toBe('id');
+    expect(WITHDRAWAL_WAIVER_TEXT.id).toContain('membatalkan pembelian dalam 14 hari');
   });
 });

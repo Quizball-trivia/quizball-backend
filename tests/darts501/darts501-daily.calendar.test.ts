@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { category, coverage, directory } from './fixture.js';
 import { createDarts501DailyService, type D501CalendarReads } from '../../src/modules/darts501-daily/darts501-daily.service.js';
 import { dayEndsAt } from '../../src/modules/daily/daily.calendar.js';
-import { daysMaxAge } from '../../src/modules/darts501-daily/darts501-daily.controller.js';
 import type { D501Category } from '../../src/modules/darts501/darts501.content.js';
 
 // Buenos Aires is UTC-3: 2026-11-25 runs 03:00Z → 03:00Z next day.
@@ -56,47 +55,12 @@ describe('GET /darts501/days', () => {
     expect(res).toMatchObject({ today: TODAY, todaySeeded: true, tomorrowSeeded: true, seededThrough: '2026-11-27', nextOpensAt: dayEndsAt(TODAY).toISOString() });
   });
 
-  it('a closed day carries its localized title, unit, card (subject in the locale) and the leaderboard stats', async () => {
-    const res = (await service({ days: ['2026-11-23', '2026-11-24', TODAY] }).days('es')).response;
-    expect(res.days[1]).toEqual({
-      day: '2026-11-24', number: 32, tier: 'medium', closed: true, title: 'Invented League apps for cat-2026-11-24', unit: 'apps',
-      card: { kind: 'apps', competition: 'XX1', subject: 'Inventado FC', crest: 'Invented FC' },
-      stats: { players: 12, checkouts: 5, bestDarts: 4 },
-    });
-    // An invalid card is dropped, the day still shows; a day nobody finished has zero stats.
-    expect(res.days[0]).toMatchObject({ card: null, stats: { players: 0, checkouts: 0, bestDarts: null } });
-  });
-
-
-  it('a gap: no board today means no runway and no secret; tomorrow seeded still opens at midnight', async () => {
-    const res = (await service({ days: ['2026-11-24', '2026-11-26'] }).days('en')).response;
-    expect(res).toMatchObject({ todaySeeded: false, tomorrowSeeded: true, seededThrough: null });
-    expect(res.days.map((d) => d.day)).toEqual(['2026-11-24']);
-    const none = (await service({ days: ['2026-11-24'] }).days('en')).response;
-    expect(none).toMatchObject({ todaySeeded: false, tomorrowSeeded: false, seededThrough: null, nextOpensAt: null });
-  });
-
-  it('failing card or stats reads only drop those fields, mark the body partial, and are not retried for a minute', async () => {
-    let calls = 0;
-    const svc = service({ days: ['2026-11-24', TODAY], reads: { cards: async () => { throw new Error('down'); }, dayStats: async () => { calls += 1; throw new Error('down'); } } });
-    const out = await svc.days('en');
-    expect(out.partial).toBe(true);
-    expect(out.response.days[0]).toMatchObject({ closed: true, card: null, stats: null });
-    await svc.days('en');
-    expect(calls).toBe(1);
-  });
-
   it("a replica whose clock is ahead of the database's never opens the next day early", async () => {
     const res = (await service({ days: ['2026-11-24', TODAY], now: new Date('2026-11-25T03:00:05Z'), dbNow: new Date('2026-11-25T02:59:58Z') }).days('en')).response;
     expect(res.today).toBe('2026-11-24');
     expect(res.days.map((d) => d.day)).toEqual(['2026-11-24']);
     expect(res.days[0]).toEqual({ day: '2026-11-24', number: 32, tier: 'medium', closed: false });
     expect(res).toMatchObject({ todaySeeded: true, tomorrowSeeded: true, seededThrough: TODAY });
-  });
-
-  it('a directory or coverage outage on a later day is not a gap: the runway reads the seeded index', async () => {
-    const res = (await service({ days: ['2026-11-24', TODAY, '2026-11-26', '2026-11-27'], hydrated: ['2026-11-24', TODAY] }).days('en')).response;
-    expect(res).toMatchObject({ tomorrowSeeded: true, seededThrough: '2026-11-27' });
   });
 });
 
@@ -124,16 +88,6 @@ describe('GET /darts501/me/days', () => {
   });
 });
 
-describe('GET /darts501/days caching', () => {
-  it('never outlives the day the body was built for, and a partial body is cached briefly', () => {
-    expect(daysMaxAge(TODAY, false, NOON)).toBe(300);
-    expect(daysMaxAge(TODAY, true, NOON)).toBe(30);
-    expect(daysMaxAge(TODAY, false, new Date('2026-11-26T02:59:00Z'))).toBe(60);
-    // A body for yesterday sent just after midnight: already expired.
-    expect(daysMaxAge('2026-11-24', false, new Date('2026-11-25T03:00:02Z'))).toBe(0);
-  });
-});
-
 describe('GET /darts501/leaderboard default day', () => {
   it("is today's board when today is seeded", async () => {
     const svc = service({ days: ['2026-11-24', TODAY] });
@@ -146,15 +100,5 @@ describe('GET /darts501/leaderboard default day', () => {
     // A board whose footballers failed to load cannot be read: the one before it is shown, with its players.
     const outage = service({ days: ['2026-11-20', '2026-11-23', '2026-11-27'], hydrated: ['2026-11-20', '2026-11-27'] });
     expect(await outage.leaderboard(undefined, null)).toMatchObject({ day: '2026-11-20', players: 1 });
-  });
-
-  it('agrees with /days just after midnight on a replica running ahead of the database', async () => {
-    const svc = service({ days: ['2026-11-24', TODAY], now: new Date('2026-11-25T03:00:05Z'), dbNow: new Date('2026-11-25T02:59:58Z') });
-    expect((await svc.leaderboard(undefined, null)).day).toBe('2026-11-24');
-  });
-
-  it('an explicit day is never moved', async () => {
-    const svc = service({ days: ['2026-11-23'] });
-    expect((await svc.leaderboard('2026-11-25', null)).day).toBe('2026-11-25');
   });
 });

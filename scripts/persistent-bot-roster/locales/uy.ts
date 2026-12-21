@@ -1,0 +1,57 @@
+import type { LocalePool } from './types.js';
+
+// Uruguay: given names, surnames, nicknames, handle words and cities.
+export const UY: LocalePool = {
+  country: 'UY',
+  firstNamesM: [
+    'Juan', 'Martín', 'Diego', 'Pablo', 'Federico', 'Nicolás', 'Santiago', 'Sebastián', 'Matías', 'Mathías', 'Facundo',
+    'Rodrigo', 'Gonzalo', 'Agustín', 'Ignacio', 'Joaquín', 'Maximiliano', 'Bruno', 'Franco', 'Mauricio', 'Gastón',
+    'Marcelo', 'Fernando', 'Andrés', 'Alejandro', 'Gustavo', 'Daniel', 'Leandro', 'Emiliano', 'Germán', 'Guillermo',
+    'Jorge', 'José', 'Luis', 'Carlos', 'Mario', 'Miguel', 'Álvaro', 'Enzo', 'Thiago', 'Mateo', 'Benjamín', 'Valentín',
+    'Felipe', 'Lucas', 'Bautista', 'Lautaro', 'Tomás', 'Rafael', 'Ramiro', 'Fabián', 'Gerardo', 'Hernán', 'Horacio',
+    'Hugo', 'Javier', 'Leonardo', 'Lorenzo', 'Manuel', 'Marcos', 'Mariano', 'Nahuel', 'Néstor', 'Óscar', 'Pedro',
+    'Ricardo', 'Roberto', 'Rubén', 'Sergio', 'Walter', 'Washington', 'Wilson', 'Richard', 'Jonathan', 'Kevin', 'Brian',
+    'Emanuel', 'Ezequiel', 'Fabricio', 'Francisco', 'Gabriel', 'Gerónimo', 'Damián', 'Cristian', 'Claudio', 'Alexis',
+    'Adrián', 'Axel', 'Elías', 'Esteban', 'Iván', 'Julián', 'Leonel', 'Luciano', 'Octavio', 'Renzo', 'Salvador',
+    'Simón', 'Vicente', 'Darío', 'Milton',
+  ],
+  firstNamesF: [
+    'María', 'Lucía', 'Sofía', 'Valentina', 'Camila', 'Florencia', 'Agustina', 'Micaela', 'Natalia', 'Carolina',
+    'Victoria', 'Martina', 'Paula', 'Andrea', 'Gabriela', 'Lorena', 'Romina', 'Daniela', 'Mariana', 'Fernanda',
+    'Jimena', 'Belén', 'Josefina', 'Catalina', 'Emilia', 'Isabella', 'Julieta', 'Sabrina', 'Silvana', 'Mónica', 'Ana',
+    'Laura', 'Cecilia', 'Rocío', 'Stefany', 'Noelia',
+  ],
+  surnames: [
+    'Rodríguez', 'González', 'Fernández', 'Pérez', 'García', 'Martínez', 'López', 'Silva', 'Sosa', 'Díaz', 'Gómez',
+    'Álvarez', 'Hernández', 'Suárez', 'Pereira', 'Ramírez', 'Benítez', 'Cabrera', 'Acosta', 'Romero', 'Núñez', 'Méndez',
+    'Castro', 'Vázquez', 'Olivera', 'Correa', 'Píriz', 'Cardozo', 'Ferreira', 'Medina', 'Techera', 'Viera', 'Machado',
+    'Morales', 'Moreira', 'Duarte', 'Castillo', 'Sánchez', 'Torres', 'Flores', 'Ruiz', 'Luna', 'Rivero', 'Barrios',
+    'Delgado', 'Lima', 'Silveira', 'Gutiérrez', 'Fagúndez', 'Larrosa', 'Ortiz', 'Pintos', 'Varela', 'Rocha', 'Cabral',
+    'Ríos', 'Muniz', 'Gularte', 'Lemos', 'Leites', 'Brum', 'Camacho', 'Lorenzo', 'Arismendi', 'Echeverría',
+    'Etcheverry', 'Larrañaga', 'Cáceres', 'Quintana', 'Aguirre', 'Amaral', 'Bello', 'Borges', 'Cuello', 'Dutra',
+    'Escobar', 'Falero', 'Ferrari', 'Figueroa', 'Franco', 'Giménez', 'Godoy', 'Ibarra', 'Luzardo', 'Márquez', 'Montero',
+    'Montes', 'Navarro', 'Ocampo', 'Paz', 'Peña', 'Perdomo', 'Pereyra', 'Quiroga', 'Reyes', 'Rossi', 'Sequeira',
+    'Sierra', 'Tejera', 'Toledo', 'Umpiérrez', 'Vera', 'Zeballos', 'Albín', 'Abreu', 'Antúnez', 'Arias', 'Ávila',
+    'Bermúdez', 'Caballero', 'Cedrés', 'Clavijo', 'Costa', 'Curbelo', 'Domínguez', 'Estévez', 'Garrido', 'Ledesma',
+    'Maciel', 'Marrero', 'Moreno', 'Muñoz', 'Ojeda', 'Pacheco', 'Prieto', 'Rivas', 'Soria', 'Villalba',
+  ],
+  diminutives: [
+    'nacho', 'seba', 'santi', 'mati', 'fede', 'nico', 'facu', 'rodri', 'juanma', 'juampi', 'gonza', 'rafa', 'pancho',
+    'lucho', 'beto', 'tito', 'maxi', 'agus', 'guille', 'manu', 'joaco', 'fran', 'juanchi', 'checho', 'tincho', 'pato',
+    'tato', 'charly', 'pocho', 'feli', 'lauti', 'benja', 'tomi', 'edu',
+  ],
+  cities: [
+    { name: 'Montevideo', tz: 'America/Montevideo', lat: -34.9011, lng: -56.1645, weight: 1900 },
+    { name: 'Salto', tz: 'America/Montevideo', lat: -31.3833, lng: -57.9667, weight: 105 },
+    { name: 'Ciudad de la Costa', tz: 'America/Montevideo', lat: -34.8167, lng: -55.9500, weight: 115 },
+    { name: 'Paysandú', tz: 'America/Montevideo', lat: -32.3214, lng: -58.0756, weight: 80 },
+    { name: 'Las Piedras', tz: 'America/Montevideo', lat: -34.7302, lng: -56.2192, weight: 80 },
+    { name: 'Rivera', tz: 'America/Montevideo', lat: -30.9053, lng: -55.5508, weight: 70 },
+    { name: 'Maldonado', tz: 'America/Montevideo', lat: -34.9000, lng: -54.9500, weight: 105 },
+    { name: 'Tacuarembó', tz: 'America/Montevideo', lat: -31.7333, lng: -55.9833, weight: 55 },
+    { name: 'Melo', tz: 'America/Montevideo', lat: -32.3667, lng: -54.1667, weight: 55 },
+    { name: 'Mercedes', tz: 'America/Montevideo', lat: -33.2524, lng: -58.0305, weight: 42 },
+    { name: 'Colonia del Sacramento', tz: 'America/Montevideo', lat: -34.4626, lng: -57.8398, weight: 27 },
+    { name: 'Minas', tz: 'America/Montevideo', lat: -34.3759, lng: -55.2377, weight: 40 },
+  ],
+};

@@ -11,7 +11,7 @@ import { warmupRealtimeService } from './warmup-realtime.service.js';
 
 /**
  * Host start of a friend duel room (game mode 'duel'). The lobby command layer dispatches here after its
- * generic host/ready/guest checks. Throws on failure; the caller resets readiness and reports MATCH_CREATE_FAILED.
+ * generic host/ready/guest checks. Start limits preserve readiness. Other failures reset readiness and report MATCH_CREATE_FAILED.
  * Everything after the commit is delivery only: a lost emit is repaired by the duel screen's resync and the
  * reconnect pointer, never by recreating the match.
  */

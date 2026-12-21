@@ -39,7 +39,7 @@ vi.mock('../../src/realtime/services/lobby-lifecycle.helpers.js', () => ({
 vi.mock('../../src/realtime/services/lobby-draft-start.service.js', () => ({
   startDraft: vi.fn(), tryAcquireDraftStartGuard: vi.fn().mockResolvedValue(true), releaseDraftStartGuard: vi.fn(),
 }));
-vi.mock('../../src/realtime/locks.js', () => ({ acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: (...a: unknown[]) => releaseLock(...a) }));
+vi.mock('../../src/realtime/locks.js', () => ({ startLockHeartbeat: vi.fn(() => ({ stop: vi.fn() })), acquireLock: vi.fn().mockResolvedValue({ acquired: true, token: 't' }), releaseLock: (...a: unknown[]) => releaseLock(...a) }));
 vi.mock('../../src/realtime/lobby-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/realtime/lobby-utils.js')>();
   return { ...actual, attachUserSocketsToLobby: vi.fn(), emitLobbyState: (...a: unknown[]) => emitLobbyState(...a), syncFriendlyLobbyModeForMemberCountLocked: vi.fn() };

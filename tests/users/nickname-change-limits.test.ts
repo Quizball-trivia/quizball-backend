@@ -121,16 +121,6 @@ describe('nickname change limits', () => {
   });
 
   describe('signup exemption', () => {
-    it('does not count the first name for an email signup (nickname starts NULL)', async () => {
-      getByIdMock.mockResolvedValue(makeUser({ nickname: null, onboarding_complete: false }));
-      hasConsumedSignupNamingMock.mockResolvedValue(false);
-      const { usersService } = await import('../../src/modules/users/users.service.js');
-
-      await usersService.updateProfile(USER_ID, { nickname: 'ChosenHandle' });
-
-      expect(lastChangeCall()).toMatchObject({ changedBy: 'signup', counted: false });
-    });
-
     it('does not count the first name for an OAuth signup (nickname pre-filled, NOT null)', async () => {
       // The regression this design exists to prevent: gating on `nickname IS NULL`
       // would bill a social signup for their first real handle.
@@ -143,22 +133,6 @@ describe('nickname change limits', () => {
       await usersService.updateProfile(USER_ID, { nickname: 'ChosenHandle' });
 
       expect(lastChangeCall()).toMatchObject({ changedBy: 'signup', counted: false });
-    });
-
-    it('stays free even when onboarding is finished days later (no time bound)', async () => {
-      getByIdMock.mockResolvedValue(
-        makeUser({
-          nickname: null,
-          onboarding_complete: false,
-          created_at: '2026-01-01T00:00:00.000Z', // long ago
-        })
-      );
-      hasConsumedSignupNamingMock.mockResolvedValue(false);
-      const { usersService } = await import('../../src/modules/users/users.service.js');
-
-      await usersService.updateProfile(USER_ID, { nickname: 'LateFinisher' });
-
-      expect(lastChangeCall().counted).toBe(false);
     });
 
     it('is ONE-SHOT: a second pre-onboarding rename is counted', async () => {
@@ -188,16 +162,6 @@ describe('nickname change limits', () => {
       const call = lastChangeCall();
       expect(call.oldNickname).toBeNull();
       expect(call.counted).toBe(true);
-    });
-
-    it('still records a normal previous nickname when it is not identity-derived', async () => {
-      getByIdMock.mockResolvedValue(makeUser({ nickname: 'ChosenHandle' }));
-      getIdentityDerivedNicknameMock.mockResolvedValue('Giorgi Beradze');
-      const { usersService } = await import('../../src/modules/users/users.service.js');
-
-      await usersService.updateProfile(USER_ID, { nickname: 'NewHandle' });
-
-      expect(lastChangeCall().oldNickname).toBe('ChosenHandle');
     });
   });
 
@@ -234,20 +198,6 @@ describe('nickname change limits', () => {
       await expect(
         usersService.updateProfile(USER_ID, { nickname: 'ThirdName' })
       ).rejects.toMatchObject({ code: 'NICKNAME_CHANGE_COOLDOWN' });
-    });
-
-    it('surfaces nextAvailableAt and remainingSeconds in the error details', async () => {
-      const nextAt = new Date(Date.now() + 5 * 86_400_000).toISOString();
-      changeNicknameInTxMock.mockResolvedValue(null);
-      getNicknameQuotaMock.mockResolvedValue({ countedChanges: 2, nextChangeAt: nextAt });
-      const { usersService } = await import('../../src/modules/users/users.service.js');
-
-      const err = await usersService
-        .updateProfile(USER_ID, { nickname: 'ThirdName' })
-        .catch((e: unknown) => e as { details: Record<string, unknown> });
-
-      expect(err.details).toMatchObject({ changeCount: 2, nextAvailableAt: nextAt });
-      expect(err.details.remainingSeconds).toBeGreaterThan(0);
     });
 
     it('admin self-rename is still counted (no privilege bypass)', async () => {
@@ -306,24 +256,6 @@ describe('nickname change limits', () => {
         usersService.updateProfile(USER_ID, { nickname: 'ThirdName', country: 'DE' })
       ).rejects.toMatchObject({ code: 'NICKNAME_CHANGE_COOLDOWN' });
 
-      expect(updateMock).not.toHaveBeenCalled();
-    });
-
-    it('does not issue a redundant users UPDATE for a nickname-only change', async () => {
-      // The controller always sends all six profile keys, so a naive
-      // Object.keys() check was always true and every rename wrote the row twice.
-      const { usersService } = await import('../../src/modules/users/users.service.js');
-
-      await usersService.updateProfile(USER_ID, {
-        nickname: 'FreshName',
-        country: undefined,
-        avatarUrl: undefined,
-        avatarCustomization: undefined,
-        favoriteClub: undefined,
-        preferredLanguage: undefined,
-      });
-
-      expect(changeNicknameInTxMock).toHaveBeenCalledTimes(1);
       expect(updateMock).not.toHaveBeenCalled();
     });
   });

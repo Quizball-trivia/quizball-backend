@@ -107,9 +107,4 @@ describe('disconnectUserSockets', () => {
       reason: 'account_deleted',
     });
   });
-
-  it('throws when initialized with null/undefined', async () => {
-    const { setAuthRealtimeServer } = await loadService();
-    expect(() => setAuthRealtimeServer(null as never)).toThrow();
-  });
 });

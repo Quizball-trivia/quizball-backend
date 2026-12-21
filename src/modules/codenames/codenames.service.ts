@@ -42,7 +42,7 @@ export function createCodenamesService(deps: CodenamesDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.misses(s) } : null),
       publicState: (s, run, day, _now, extra) => rules.publicState(s, run.day, day?.board ?? null, extra),
     },
-    { calendar: codenamesCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
+    { rewards: { game: 'codenames_daily', good: (s) => rules.found(s) >= 8 && rules.misses(s) === 0, played: (s) => s.flips.length > 0 }, calendar: codenamesCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
   );
 
   return {

@@ -39,10 +39,4 @@ describe('campaign category upsert', () => {
     const conflictClause = upsert.slice(conflictStart);
     expect(conflictClause).not.toContain('campaign_only');
   });
-
-  it('still creates new campaign categories inactive', () => {
-    // First layer of defence from 2b1643db — campaign_only is the second.
-    const upsert = categoryUpsert();
-    expect(upsert).toMatch(/VALUES \(.*FALSE, TRUE\)/s);
-  });
 });

@@ -1,3 +1,5 @@
+import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
+import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -7,7 +9,8 @@ import {
   type ResolvedAuctionEngineContext,
 } from '../../modules/auction/auction-context.js';
 import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
-import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
+import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
+import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
   auction2StateStore,
   saveAuction2,
@@ -16,11 +19,13 @@ import {
 import { AUCTION2_BOT_TIMING, decideAuction2Bot } from '../../modules/auction/v2/auction2.bot.js';
 import {
   AUCTION2_BID_CLOCK_MS,
+  AUCTION2_RAISE_CLOCK_MS,
   AUCTION2_FIRST_LOT_DELAY_MS,
   AUCTION2_FORMATION_PICK_MS,
   AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_SEAT_COUNT,
+  auction2FormatOf,
   auction2TournamentDurationMs,
   auction2ChangeWindowMs,
   AUCTION2_TOURNAMENT_TIMELINE,
@@ -28,6 +33,7 @@ import {
 import {
   applyBid,
   applyFormation,
+  applyLineup,
   everyoneFormationReady,
   applyTactic,
   beginTournament,
@@ -52,15 +58,21 @@ import {
   type RealtimeTimerPayload,
 } from '../realtime-timer-scheduler.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
+import { prepareTransferWindow, warmTransferMarket } from './auction2-transfer-market.js';
+import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../../modules/auction/v2/auction2.transfers.js';
 import type {
   Auction2BidPayload,
   Auction2FormationPayload,
   Auction2LotActionPayload,
+  Auction2LineupPayload,
   Auction2TacticPayload,
+  Auction2TransferPayload,
+  Auction2StatePayload,
   Auction2StateEvent,
 } from '../socket.types.js';
+import type { AuctionPlayer } from '../../modules/auction/auction.types.js';
 import { releaseAuctionReservations } from './auction-bot-reservation.service.js';
-import { reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
+import { countRatedAuctionBots, reserveAuctionPersistentBots } from './auction-bot-selection.service.js';
 import {
   AuctionPracticeStartAbandonedError,
   anonymizeAuctionBots,
@@ -70,7 +82,9 @@ import {
   type AuctionStartAiMatchOptions,
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
+import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { persistFinishedAuction2Match } from './auction2-persistence.service.js';
+import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
 /**
  * Live Auction 2.0: turns socket events and timers into engine transitions,
@@ -101,6 +115,7 @@ const BID_GRACE_MS = FAST ? 40 : 350;
 /** How long a manager may be disconnected before his seat forfeits. */
 const DISCONNECT_GRACE_MS = FAST ? 300 : 60_000;
 const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
+const RAISE_CLOCK_MS = harnessDelayMs(AUCTION2_RAISE_CLOCK_MS, 300);
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
@@ -115,7 +130,8 @@ const lotResultMs = (resolution: 'sold' | 'assigned' | 'unsold' | null): number 
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
-  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties));
+  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null,
+    Boolean(state.tournament?.semis?.length), Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
 };
 
 export class Auction2ActionError extends Error {
@@ -167,7 +183,7 @@ function emitError(socket: QuizballSocket, error: unknown): void {
 const revisionDue = (state: Auction2MatchState): boolean => nextChangeMatchday(state) !== null;
 /** When the next talk closes, after the replay started. In the harness the talks close a few milliseconds apart, all inside the replay. */
 const changeWindowEndMs = (state: Auction2MatchState): number => (
-  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday).closesMs
+  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday, state.transferWindow?.matchday ?? null).closesMs
 );
 
 /** What the table should be told after a transition, read off the state it produced. */
@@ -194,10 +210,14 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   const lot = state.currentLot;
   if (state.phase !== 'bidding' || !lot?.clockEndsAt) return;
   const latest = Date.parse(lot.clockEndsAt) - BOT_CLOCK_MARGIN_MS;
+  // A bot's pause runs from the last bid (or from the lot opening), not from this call: a manager dropping out
+  // re-plans the others, and that must not make them start thinking all over again.
+  const since = Date.parse(lot.bids[lot.bids.length - 1]?.placedAt ?? lot.startedAt);
+  const from = Number.isFinite(since) ? since : now.getTime();
   await Promise.all(state.seats.filter((seat) => seat.isBot).map(async (seat) => {
     const decision = decideAuction2Bot(state, seat.seatId, BOT_TIMING);
     if (decision.action === 'wait') return;
-    const dueAt = Math.max(now.getTime() + 20, Math.min(now.getTime() + decision.delayMs, latest));
+    const dueAt = Math.max(now.getTime() + 20, Math.min(from + decision.delayMs, latest));
     await scheduleRealtimeTimer('auction2_bot', `${state.matchId}:${seat.seatId}`, new Date(dueAt), {
       kind: 'auction2_bot',
       matchId: state.matchId,
@@ -246,6 +266,8 @@ export async function scheduleAuction2Timers(
       await advanceAt(Date.parse(state.currentLot?.updatedAt ?? state.updatedAt) + lotResultMs(state.currentLot?.resolution ?? null));
       return;
     case 'tactics':
+      // The league is next: have the transfer window's squads in memory by the time it starts.
+      warmTransferMarket();
       await advanceAt(tacticsEndAtMs(state));
       return;
     case 'tournament':
@@ -271,6 +293,15 @@ async function afterSave(
 }
 
 async function onFinished(io: QuizballServer, state: Auction2MatchState): Promise<void> {
+  // The final state has already enabled Play Again. Release the old room while rewards
+  // persist so ten players do not all wait for one another's account writes.
+  const closingTable = state.origin === 'lobby' && state.sourceLobbyId
+    ? teardownFinishedLobbyAuction(io, state).catch((error) => {
+        logger.warn({ error, matchId: state.matchId, lobbyId: state.sourceLobbyId }, 'Failed to close the room of a finished friendly auction 2.0');
+      })
+    : undefined;
+  // Before the rewards: their failure must not cost anyone their result.
+  await finishAuctionRank(state);
   const rewards = await persistFinishedAuction2Match(state);
   for (const ranking of state.rankings ?? []) {
     if (ranking.isBot || !ranking.userId) continue;
@@ -282,6 +313,7 @@ async function onFinished(io: QuizballServer, state: Auction2MatchState): Promis
     });
   }
   await releaseAuctionReservations(state.matchId, 'finish');
+  await closingTable;
   await detachRoom(io, state.matchId);
 }
 
@@ -328,10 +360,11 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
 
 export async function runAuction2AdvanceTimer(io: QuizballServer, payload: AdvanceTimer): Promise<void> {
   const context = engineContext();
+  warmTransferMarket();
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
-  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId);
+  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length);
 
   const result = await auction2StateStore.mutate<
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null
@@ -348,13 +381,17 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     }
     if (current.phase === 'tactics') {
       if (nowMs + slack < tacticsEndAtMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
-      return saveAuction2(beginTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+      return saveAuction2(prepareTransferWindow(beginTournament(current, context), context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
     if (current.phase === 'tournament') {
       const startedAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt);
       if (revisionDue(current)) {
         if (nowMs + slack < startedAt + changeWindowEndMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
-        return saveAuction2(reviseTournament(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+        // The January window closes with its talk: the signings are made before the rest of the league is played again.
+        // A window whose spins were never dealt before it closed signs nobody, bots included: none are dealt now.
+        const window = current.transferWindow;
+        const closing = window && nextChangeMatchday(current) === window.matchday ? closeTransferWindow(current) : prepareTransferWindow(current, context);
+        return saveAuction2(reviseTournament(closing, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
       }
       const dueAt = startedAt + tournamentMs(current);
       if (nowMs + slack < dueAt) return skipAuction2({ kind: 'early' as const, state: current });
@@ -407,29 +444,68 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
 
 // ── Starting a match ─────────────────────────────────────────────────────────
 
+/** A friendly table: the people in the room and nobody else, on the pack and settings the host chose. */
+export interface Auction2FriendlyTable {
+  packSlug: string | null;
+  startingBudget: number;
+  bidClockMs: number;
+  managers: boolean;
+  /** What the host chose of the tournament format (rounds, semi-finals); the rest is the default for the table. */
+  format?: { rounds?: 1 | 2; semis?: boolean };
+  /** The packs this table's host may put on it (paid Auction packs). Absent: every pack. */
+  usablePacks?: (slug: string) => boolean;
+  lobbyLockToken?: string;
+}
+
 export async function startAuction2MatchForHumans(
   io: QuizballServer,
-  input: StartAuctionMatchForHumansInput,
+  input: StartAuctionMatchForHumansInput & { friendly?: Auction2FriendlyTable },
   options: AuctionStartAiMatchOptions = {}
 ): Promise<Auction2MatchState> {
-  if (input.humanPlayers.length < 1 || input.humanPlayers.length > AUCTION2_SEAT_COUNT) {
-    throw new Error(`Auction match requires 1 to ${AUCTION2_SEAT_COUNT} human players`);
+  const friendly = input.friendly;
+  const seatCount = friendly ? input.humanPlayers.length : AUCTION2_SEAT_COUNT;
+  if (friendly && (seatCount < 2 || seatCount > AUCTION2_FRIENDLY_MAX_SEATS)) {
+    throw new Error(`A friendly auction needs 2 to ${AUCTION2_FRIENDLY_MAX_SEATS} players`);
+  }
+  if (input.humanPlayers.length < 1 || input.humanPlayers.length > seatCount) {
+    throw new Error(`Auction match requires 1 to ${seatCount} human players`);
   }
   const context = engineContext(options.context);
   // Throws when no category can fill four squads: the caller reports "content unavailable".
-  // A pack kept for one country or language is drawn only when everyone at the table belongs to it.
-  // A guest counts by the country and language his guest row holds (the detected country); someone with neither is unknown.
-  const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
-  const { category } = await auction2ContentService.pickRankedPool(context.random, context.now(), members);
+  // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
+  let category: Auction2ResolvedPool['category'];
+  if (friendly) {
+    const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now(), friendly.usablePacks);
+    if (!chosen) throw new Auction2NoPlayableCategoryError();
+    category = chosen.category;
+  } else {
+    const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
+    category = (await auction2ContentService.pickRankedPool(context.random, context.now(), members)).category;
+  }
   const matchId = context.createId('match');
-  const botCount = AUCTION2_SEAT_COUNT - input.humanPlayers.length;
+  const botCount = seatCount - input.humanPlayers.length;
 
   if (options.stillWanted && !options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
-  const persistentBots = await reserveAuctionPersistentBots({
+  const rated = (input.origin ?? 'queue') === 'queue' && !options.unrated && auctionRankedOn();
+  const persistentBots = botCount === 0 ? [] : await reserveAuctionPersistentBots({
     matchId,
     count: botCount,
     humanUserIds: input.humanPlayers.map((player) => player.userId),
+    rated,
   });
+  // A rated table seats roster players only: a one-off seat would never have a rank, a profile or a history.
+  // Short of them (the whole roster busy), the table is not played, like any table the rank layer cannot admit.
+  if (rated && persistentBots.length < botCount) {
+    if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
+    throw new AuctionRankedAdmissionError(matchId);
+  }
+  // A rated table's roster bots count their match for the day once the table is on (once).
+  let counted = false;
+  const countRatedBots = async () => {
+    if (!rated || counted) return;
+    counted = true;
+    await countRatedAuctionBots(matchId, persistentBots.flatMap((bot) => (bot.userId ? [bot.userId] : [])));
+  };
   const ephemeralBots = await generateAuctionBotProfiles(botCount - persistentBots.length);
   const bots = options.anonymousBots
     ? anonymizeAuctionBots(matchId, [...persistentBots, ...ephemeralBots])
@@ -437,36 +513,65 @@ export async function startAuction2MatchForHumans(
 
   let saved: Auction2MatchState;
   try {
-    const humans = await resolveHumanAvatars(input.humanPlayers);
-    const initial = createAuction2Match({
+    const managers = dressAuctionManagers(await dressAuctionBots(bots, Boolean(options.anonymousBots)));
+    const [humans, dressedBots] = await Promise.all([
+      resolveHumanAvatars(input.humanPlayers).then((players) => (rated ? withAuctionRank(players) : players)),
+      // A rated table shows a computer player's rank as anybody's: none until its placement games are played.
+      rated && !options.anonymousBots ? withAuctionRank(managers) : managers,
+    ]);
+    const created = createAuction2Match({
       matchId,
       humans,
-      bots,
+      bots: dressedBots,
       locale: input.locale,
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
       category: { id: category.id, slug: category.slug, title: category.title },
       // Managers are auctioned only when the pack has one for every seat.
-      managers: (await auction2ContentService.listManagers(category.id, context.now())).length >= AUCTION2_SEAT_COUNT,
+      managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
+      seatCount,
+      // The harness plays on its own fast clock; a host's clock would slow it to real time.
+      // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
+      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
+      // Ranked never carries a format: it always plays the default for its table.
+      ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
     });
+    const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
+    const initial: Auction2MatchState = rated ? { ...dealt, rated: true } : dealt;
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    saved = await auction2StateStore.save(initial, { now: context.now() });
+    const rosterElo = new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
+      ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : [])));
+    // A rated table is rated or not played.
+    if (rated && !(await admitAuctionTable(initial, rosterElo))) throw new AuctionRankedAdmissionError(matchId);
+    try {
+      saved = await auction2StateStore.save(initial, { now: context.now(), claimKey: options.claimKey, lobbyLockToken: friendly?.lobbyLockToken });
+    } catch (error) {
+      // Not started (a lost claim, Redis away): the admission goes too, or it would wait hours as a match nobody plays.
+      if (rated && !(await auction2StateStore.load(matchId).catch(() => initial))) {
+        await withdrawAuctionTable(matchId).catch((e) => logger.warn({ err: e, matchId }, 'Auction 2.0: unstarted table still admitted; closed as no contest later'));
+      }
+      throw error;
+    }
   } catch (error) {
-    // Reservations held with no match state would strand those bots until the sweeper.
-    if (persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
+    // Saved after all (a failure after the write, e.g. its indexes): the table is on, its bots stay seated and count.
+    // Unknown (the lookup failed): they stay reserved for the sweeper to judge. Not saved: released at once.
+    const live = persistentBots.length > 0 ? await auction2StateStore.load(matchId).catch(() => undefined) : null;
+    if (live) await countRatedBots();
+    else if (live === null && persistentBots.length > 0) await releaseAuctionReservations(matchId, 'seating_failed');
     throw error;
   }
 
+  await countRatedBots();
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
   }
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.
   await Promise.all(input.humanPlayers.map((player) => armDisconnectIfAbsent(io, saved.matchId, player.userId)));
 
-  const prematch = options.beforeStartEvents?.({ matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
+  const prematch = options.beforeStartEvents?.({ roomIntro: true, matchId: saved.matchId, formation: saved.formation, seats: saved.seats });
   if (prematch && Number.isFinite(prematch.countdownEndsAtMs) && !FAST) {
-    // The clients are now showing lineup → showdown → countdown: the first lot waits for it to end.
+    // The clients are introducing the managers: the first lot waits for it to end.
     saved = await auction2StateStore.mutate(saved.matchId, (current) => saveAuction2(
       { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
       (next) => next
@@ -580,6 +685,27 @@ export async function handleAuction2Formation(
   }
 }
 
+export async function handleAuction2Lineup(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2LineupPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      return saveAuction2(applyLineup(current, seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
 export async function handleAuction2Tactic(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -590,12 +716,49 @@ export async function handleAuction2Tactic(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyTactic(current, seat.seatId, input.tactic, input.ready, context), (saved) => ({ before: current, saved }));
+      return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
     });
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
+/** January transfer window: a manager's signing (or none). He may change it until the window closes. */
+export async function handleAuction2Transfer(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2TransferPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      let next: Auction2MatchState;
+      try {
+        next = chooseTransfer(current, seat.seatId, input.choice, context.now().getTime());
+      } catch (error) {
+        if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
+        throw error;
+      }
+      return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+    // The pick as the server now holds it, to him alone (the table learns nothing until the window closes).
+    const seat = result.saved.seats.find((entry) => entry.seatId === result.seatId);
+    if (seat) {
+      socket.emit('auction2:state', {
+        matchId: result.saved.matchId, state: toPublicAuction2MatchState(result.saved), stateVersion: result.saved.version,
+        serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(result.saved, seat),
+      });
+    }
   } catch (error) {
     emitError(socket, error);
   }
@@ -624,6 +787,16 @@ export async function handleAuction2Out(
   }
 }
 
+/** A manager's own choices, sent to him alone: the shared state keeps them from the table until they are revealed. */
+export function ownChoices(state: Auction2MatchState, seat: AuctionPlayer): NonNullable<Auction2StatePayload['own']> {
+  const choices = state.transferWindow?.choices;
+  return {
+    formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null,
+    tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null,
+    ...(choices && seat.seatId in choices ? { transfer: choices[seat.seatId] } : {}),
+  };
+}
+
 /** Seat the socket in its match room and send it the current state. False when there is nothing to rejoin. */
 export async function syncAuction2Socket(
   io: QuizballServer,
@@ -648,7 +821,7 @@ export async function syncAuction2Socket(
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
     // His own choices, which the shared state keeps from everyone until they are revealed.
-    own: { formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null, tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady) },
+    own: ownChoices(state, seat),
   });
   // A restart may have lost nothing durable, but re-arming costs one write and removes the doubt.
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {
@@ -764,9 +937,10 @@ export async function forfeitAuction2Seat(
   }
 
   const humansLeft = result.saved.seats.some((seat) => !seat.isBot && !seat.forfeited);
-  if (!humansLeft) {
-    // Nobody is watching: there is no one to play the league for.
-    await auction2StateStore.delete(matchId).catch((error) => {
+  if (!humansLeft && !auctionPlaysOn(result.saved)) {
+    // Nobody is watching: there is no one to play the league for. The rank still counts who left (before the state goes).
+    // Not written: the state stays, the rank layer's reconciler writes it from there.
+    if (await finishAuctionRank(result.saved)) await auction2StateStore.delete(matchId).catch((error) => {
       logger.warn({ error, matchId }, 'Auction 2.0: failed to delete abandoned match');
     });
     await Promise.all([
@@ -774,6 +948,12 @@ export async function forfeitAuction2Seat(
       cancelRealtimeTimer('auction2_advance', matchId),
     ]).catch(() => undefined);
     await releaseAuctionReservations(matchId, 'forfeit_finish');
+    // A friendly table everyone has left: its room closes too, or it would hold its members for the stale window.
+    if (result.saved.origin === 'lobby' && result.saved.sourceLobbyId) {
+      await teardownFinishedLobbyAuction(io, { matchId, origin: 'lobby', sourceLobbyId: result.saved.sourceLobbyId, phase: 'finished' }).catch((error) => {
+        logger.warn({ error, matchId, lobbyId: result.saved.sourceLobbyId }, 'Failed to close the room of an abandoned friendly auction 2.0');
+      });
+    }
     return;
   }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'forfeit', seatId: result.seatId }));

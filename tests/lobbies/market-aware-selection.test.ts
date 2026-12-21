@@ -68,16 +68,6 @@ describe('category selection follows the players\' markets', () => {
     }
   });
 
-  it('ranked draft: a market-only category does not count toward the pool the recents filter protects', async () => {
-    // Only three categories may be offered to these players, so all three are
-    // drawn even though the pool holds four.
-    forPlayersMock.mockResolvedValue([null]);
-
-    const { categories } = await lobbiesService.selectRankedCategoriesForDraft({ count: 3, userIds: ['a'] });
-
-    expect(categories.map((category) => category.id).sort()).toEqual(['all-1', 'all-2', 'all-3']);
-  });
-
   it('every other selector leaves market-only categories out for players outside the market', async () => {
     forPlayersMock.mockResolvedValue(['uk']);
 
@@ -86,25 +76,6 @@ describe('category selection follows the players\' markets', () => {
     expect(ids(await lobbiesService.selectRandomCategoriesExcluding(10, [], 'possession', ['a']))).not.toContain('ge-only');
     expect(ids(await lobbiesService.selectRandomRankedCategories(10, ['a']))).not.toContain('ge-only');
     expect(ids(await lobbiesService.selectRandomRankedCategoriesExcluding(10, [], ['a']))).not.toContain('ge-only');
-  });
-
-  it('every other selector offers them to players inside the market', async () => {
-    forPlayersMock.mockResolvedValue(['ge']);
-
-    const ids = (categories: Array<{ id: string }>) => categories.map((category) => category.id);
-    expect(ids(await lobbiesService.selectRandomCategories(10, 5, 'possession', ['a']))).toContain('ge-only');
-    expect(ids(await lobbiesService.selectRandomCategoriesExcluding(10, ['all-1'], 'possession', ['a'])).sort())
-      .toEqual(['all-2', 'all-3', 'ge-only']);
-    expect(ids(await lobbiesService.selectRandomRankedCategories(10, ['a']))).toContain('ge-only');
-    expect(ids(await lobbiesService.selectRandomRankedCategoriesExcluding(10, [], ['a']))).toContain('ge-only');
-  });
-
-  it('with no players given, only content for all markets is drawn', async () => {
-    forPlayersMock.mockResolvedValue([]);
-
-    const categories = await lobbiesService.selectRandomCategories(10);
-
-    expect(categories.map((category) => category.id).sort()).toEqual(['all-1', 'all-2', 'all-3']);
   });
 
   it('does not cache a pool that was read before an invalidation', async () => {

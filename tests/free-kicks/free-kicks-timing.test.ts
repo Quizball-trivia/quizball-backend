@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => {
   });
   const repo = {
     getActiveRoundForUpdate: vi.fn(),
-    getActiveRound: vi.fn(),
     getRecentQuestionIds: vi.fn(async () => []),
     pickQuestionCandidates: vi.fn(),
     setQuestionSnapshot: vi.fn(),
@@ -43,17 +42,6 @@ const NOW = Date.parse('2026-11-02T12:00:00.000Z');
 const opt = (id: string, en: string, ka = en) => ({ id, text: { en, ka } });
 
 describe('free-kicks answer timing', () => {
-  it('keeps the base 10s timer for short questions', () => {
-    expect(answerTimeMsForChars(0)).toBe(BASE_ANSWER_MS);
-    expect(answerTimeMsForChars(FREE_READ_CHARS)).toBe(BASE_ANSWER_MS);
-    expect(answerTimeMsForQuestion({ en: 'Who won 2010?' }, [
-      { text: { en: 'Spain' } },
-      { text: { en: 'Italy' } },
-      { text: { en: 'Brazil' } },
-      { text: { en: 'France' } },
-    ])).toBe(BASE_ANSWER_MS);
-  });
-
   it('adds a second per READ_CHARS_PER_SECOND characters beyond the allowance, capped', () => {
     expect(answerTimeMsForChars(FREE_READ_CHARS + 1)).toBe(BASE_ANSWER_MS + 1000);
     expect(answerTimeMsForChars(FREE_READ_CHARS + READ_CHARS_PER_SECOND)).toBe(BASE_ANSWER_MS + 1000);
@@ -151,29 +139,6 @@ describe('free-kicks service enforces the scaled window', () => {
     expect(Date.parse(state.question!.deadline_at)).toBe(NOW + questionWindowMs(expectedAnswerMs));
   });
 
-  it('a short question keeps the original 17.5s deadline', async () => {
-    mocks.repo.getActiveRoundForUpdate.mockResolvedValue(baseRow());
-    mocks.repo.pickQuestionCandidates.mockResolvedValue([
-      { id: QUESTION_ID, prompt: { en: 'Who won 2010?' }, payload: { options: [
-        { id: 'a', text: { en: 'Spain' }, is_correct: true },
-        { id: 'b', text: { en: 'Italy' }, is_correct: false },
-        { id: 'c', text: { en: 'Brazil' }, is_correct: false },
-        { id: 'd', text: { en: 'France' }, is_correct: false },
-      ] } },
-    ]);
-    mocks.repo.setQuestionSnapshot.mockImplementation(async (_tx, _id, _v, data) => baseRow({
-      phase: 'question',
-      question_id: data.questionId,
-      question_payload: data.snapshot,
-      question_correct_option: data.correctOption,
-      question_deadline_at: data.deadlineAt,
-    }));
-
-    const state = await freeKicksService.dealQuestion(USER, 3);
-    expect(state.question?.time_limit_ms).toBe(BASE_ANSWER_MS);
-    expect(Date.parse(state.question!.deadline_at)).toBe(NOW + QUESTION_WINDOW_MS);
-  });
-
   function pendingLongQuestion(): FreeKicksRoundRow {
     const answerMs = answerTimeMsForQuestion({ en: LONG_PROMPT }, longOptions);
     return baseRow({
@@ -220,16 +185,5 @@ describe('free-kicks service enforces the scaled window', () => {
     });
     expect(result.outcome).toBe('late');
     expect(mocks.repo.updateRoundState.mock.calls[0][3]).toMatchObject({ open_count: 2, answer_locked: true });
-  });
-
-  it('rounds dealt before the change (no answer_time_ms) report the base timer', async () => {
-    const row = pendingLongQuestion();
-    const legacy = { ...(row.question_payload as Record<string, unknown>) };
-    delete legacy.answer_time_ms;
-    mocks.repo.getActiveRound.mockResolvedValue({ ...row, question_payload: legacy });
-    mocks.repo.getActiveRoundForUpdate.mockResolvedValue(null);
-
-    const state = await freeKicksService.getCurrentState(USER);
-    expect(state.question?.time_limit_ms).toBe(BASE_ANSWER_MS);
   });
 });

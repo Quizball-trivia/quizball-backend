@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
-import { draw, judge, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+import { judge, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import {
   afterOutage, applyCommand, INTRO_MS, MAX_ROUNDS, matchOver, ROUND_END_MS, ROUNDS_TO_WIN, seatsChanged, standings, startMatch, tick, TURN_MS, viewOf,
   type NameChainContent, type NameChainState,
@@ -24,16 +24,6 @@ const say = (s: NameChainState, seat: number, text: string, now: number, attempt
 const pass = (s: NameChainState, seat: number, now: number, epoch = s.epoch) => applyCommand(s, content, seat, { type: 'pass', epoch }, now);
 
 describe('name chain: the chain', () => {
-  it('draws the same value for the same seed and counter, and different ones otherwise', () => {
-    expect(draw(7, 3)).toBe(draw(7, 3));
-    expect(draw(7, 3)).not.toBe(draw(7, 4));
-    expect(draw(8, 3)).not.toBe(draw(7, 3));
-    for (let i = 0; i < 50; i += 1) { expect(draw(i, i)).toBeGreaterThanOrEqual(0); expect(draw(i, i)).toBeLessThan(1); }
-  });
-  it('splits start names into two stable halves', () => {
-    expect(startBucket('p-bako')).toBe(startBucket('p-bako'));
-    expect(new Set(ROWS.map((p) => startBucket(p.pid))).size).toBe(2);
-  });
   it('picks a start nobody has used, the same one for the same draw', () => {
     const used = new Set(['p-bako']);
     const pick = pickStart(universe, used, 1, 0.3);
@@ -158,11 +148,6 @@ describe('name chain: seats leaving', () => {
     expect(s).toMatchObject({ phase: 'turn', turn: 1, alive: [false, true, true], status: ['withdrawn', 'in', 'in'], ended: { seat: 0, reason: 'left' }, deadline: 4_000 + TURN_MS, epoch: 2 });
   });
 
-  it('a seat that is not on turn leaves: the turn and its clock are untouched', () => {
-    const s = seatsChanged(from('p-bako', 3), [{ seat: 2, change: 'leave' }], 4_000);
-    expect(s).toMatchObject({ turn: 0, epoch: 1, deadline: TURN_MS, alive: [true, true, false] });
-  });
-
   it('leaving a two-seat match: cancelled before any round was won, a loss after', () => {
     expect(seatsChanged(from('p-bako'), [{ seat: 1, change: 'leave' }], 4_000).phase).toBe('cancelled');
     const later: NameChainState = { ...from('p-bako'), points: [1, 0], roundsWon: 1, round: 1 };
@@ -206,5 +191,23 @@ describe('name chain: what a seat is shown, and the pack', () => {
     const dealt = await nameChainRoomEngine.deal(async () => [{ item_id: 'nc-rel-1', difficulty: 'easy', payload: { id: 'nc-rel-1', release: 'rel-1' } }], null);
     expect(dealt).toMatchObject({ itemIds: ['nc-rel-1'], content: { release: 'rel-1' } });
     expect(await nameChainRoomEngine.deal(async () => [], null)).toBeNull();
+  });
+});
+
+describe('Name Chain review after the match', () => {
+  it('lists for each round the names still open when that round closed, not those taken in later rounds', () => {
+    // Round 1 stopped on O with Orlen used; Olbin, Onur Vex and Oran were open then and only taken in round 2.
+    const s: NameChainState = {
+      ...startMatch(2, 0), phase: 'over', ended: null,
+      used: ['p-bako', 'p-orlen', 'p-olbin', 'p-onur', 'p-oran'],
+      closed: [
+        { chain: [{ pid: 'p-bako', by: null }], letter: 'O', winner: 0, ended: { seat: 1, reason: 'time' }, usedCount: 2 },
+        { chain: [{ pid: 'p-olbin', by: null }], letter: 'O', winner: 1, ended: { seat: 0, reason: 'time' } },
+      ],
+    };
+    const review = (viewOf(s, content, 0) as { review: Array<{ could: string[] }> }).review;
+    expect(review[0].could.length).toBeGreaterThan(0);
+    // A round kept before the count existed falls back to every name used in the match.
+    expect(review[1].could).toEqual([]);
   });
 });

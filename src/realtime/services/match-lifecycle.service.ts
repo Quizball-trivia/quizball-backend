@@ -1,3 +1,4 @@
+import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import type { User } from '../../db/types.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
@@ -410,6 +411,7 @@ export async function beginMatchForLobby(
     rpByUserId = new Map(profiles.map((entry) => [entry.userId, entry.rp]));
   }
 
+  const balls = await portraitBalls(members.map((member) => member.user_id));
   const participants = members.map((member) => ({
     userId: member.user_id,
     username: member.nickname ?? 'Player',
@@ -482,6 +484,7 @@ export async function beginMatchForLobby(
           username: opponent.nickname ?? 'Player',
           avatarUrl: opponent.avatar_url,
           avatarCustomization: parseStoredAvatarCustomization(opponent.avatar_customization),
+          ballId: balls.get(opponent.user_id),
           favoriteClub: opponent.favorite_club,
           recentForm: recentFormByUserId.get(opponent.user_id) ?? [],
           ...(rpByUserId.has(opponent.user_id) ? { rp: rpByUserId.get(opponent.user_id) } : {}),

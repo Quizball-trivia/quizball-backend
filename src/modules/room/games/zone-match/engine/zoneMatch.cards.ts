@@ -81,7 +81,7 @@ export const CARDS: CardDef[] = [
   },
   { id: 'muddy-pitch', name: 'Muddy Pitch', icon: '🟫', type: 'sabotage', energy: 2, phase: 'blind', role: 'any' },
   {
-    id: 'fog', name: 'Fog', icon: '🌫️', type: 'sabotage', energy: 1, originalEnergy: 2, phase: 'blind', role: 'any',
+    id: 'fog', name: 'Fog', icon: '🌫️', type: 'sabotage', energy: 1, originalEnergy: 2, phase: 'live', role: 'any',
   },
   {
     id: 'yellow-card', name: 'Yellow Card', icon: '🟨', type: 'sabotage', energy: 2, phase: 'blind', role: 'any',
@@ -114,7 +114,7 @@ export const CARDS: CardDef[] = [
     id: 'counter-attack', name: 'Counter-Attack', icon: '↩️', type: 'tactical', energy: 2, originalEnergy: 1, phase: 'blind', role: 'defend',
     original: 'Win the ball back in this duel and move 2 zones.',
   },
-  { id: 'substitution', name: 'Substitution', icon: '🔄', type: 'tactical', energy: 1, phase: 'live', role: 'any' },
+  { id: 'substitution', name: 'Swap Question', icon: '🔄', type: 'tactical', energy: 1, phase: 'live', role: 'any' },
   {
     id: 'home-advantage', name: 'Home Advantage', icon: '🏠', type: 'tactical', energy: 2, phase: 'blind', role: 'any',
     original: 'You choose the topic of this question.',

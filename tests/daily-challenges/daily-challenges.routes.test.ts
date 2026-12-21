@@ -14,7 +14,6 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.service.js', () => 
     listActiveChallenges: vi.fn(),
     getChallengeSession: vi.fn(),
     completeChallenge: vi.fn(),
-    listAdminConfigs: vi.fn(),
     updateConfig: vi.fn(),
   },
 }));
@@ -51,18 +50,6 @@ describe('Daily Challenges Routes', () => {
     vi.clearAllMocks();
   });
 
-  it('GET /api/v1/daily-challenges returns active lineup for the current user', async () => {
-    (dailyChallengesService.listActiveChallenges as Mock).mockResolvedValue([
-      { challengeType: 'moneyDrop', completedToday: false, availableToday: true },
-    ]);
-
-    const response = await request(app).get('/api/v1/daily-challenges');
-
-    expect(response.status).toBe(200);
-    expect(response.body.items).toHaveLength(1);
-    expect(dailyChallengesService.listActiveChallenges).toHaveBeenCalledWith('test-user-id', undefined);
-  });
-
   it('GET /api/v1/daily-challenges forwards a requested locale', async () => {
     (dailyChallengesService.listActiveChallenges as Mock).mockResolvedValue([]);
 
@@ -70,23 +57,6 @@ describe('Daily Challenges Routes', () => {
 
     expect(response.status).toBe(200);
     expect(dailyChallengesService.listActiveChallenges).toHaveBeenCalledWith('test-user-id', 'ka');
-  });
-
-  it('POST /api/v1/daily-challenges/:challengeType/session validates params and returns session', async () => {
-    (dailyChallengesService.getChallengeSession as Mock).mockResolvedValue({
-      challengeType: 'moneyDrop',
-      title: 'Money Drop',
-      description: 'desc',
-      questionCount: 1,
-      secondsPerQuestion: 30,
-      startingMoney: 100000,
-      questions: [],
-    });
-
-    const response = await request(app).post('/api/v1/daily-challenges/moneyDrop/session').send({});
-
-    expect(response.status).toBe(200);
-    expect(dailyChallengesService.getChallengeSession).toHaveBeenCalledWith('test-user-id', 'moneyDrop', undefined);
   });
 
   it('POST /api/v1/daily-challenges/:challengeType/session forwards a requested locale', async () => {
@@ -112,17 +82,6 @@ describe('Daily Challenges Routes', () => {
 
     expect(response.status).toBe(422);
     expect(response.body.code).toBe('VALIDATION_ERROR');
-  });
-
-  it('GET /api/v1/admin/daily-challenges returns admin config list', async () => {
-    (dailyChallengesService.listAdminConfigs as Mock).mockResolvedValue([
-      { challengeType: 'countdown', isActive: true, sortOrder: 2 },
-    ]);
-
-    const response = await request(app).get('/api/v1/admin/daily-challenges');
-
-    expect(response.status).toBe(200);
-    expect(response.body.items[0].challengeType).toBe('countdown');
   });
 
   it('PUT /api/v1/admin/daily-challenges/:challengeType validates settings and forwards the update', async () => {

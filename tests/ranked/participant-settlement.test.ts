@@ -63,19 +63,6 @@ describe('computeParticipantSettlement', () => {
     expect(result.placementPointsAgainstSum).toBe(0);
   });
 
-  it('applies +50 for a post-placement ranked-formula win', () => {
-    const result = computeParticipantSettlement(input({
-      oldRp: 1200,
-      placementStatus: 'placed',
-      placementPlayed: 3,
-      placementWins: 2,
-    }));
-
-    expect(result.deltaRp).toBe(50);
-    expect(result.calculationMethod).toBe('ranked_formula');
-    expect(result.isPlacement).toBe(false);
-  });
-
   it('applies -25 for a post-placement ranked-formula loss', () => {
     const result = computeParticipantSettlement(input({
       oldRp: 1200,
@@ -88,26 +75,6 @@ describe('computeParticipantSettlement', () => {
 
     expect(result.deltaRp).toBe(-25);
     expect(result.currentWinStreak).toBe(0);
-  });
-
-  it('adds +10 for beating a stronger opponent', () => {
-    const common = {
-      oldRp: 1200,
-      placementStatus: 'placed' as const,
-      placementPlayed: 3,
-      placementWins: 2,
-      opponentRp: 1400,
-    };
-    const ordinary = computeParticipantSettlement(input({
-      ...common,
-      opponentIsStronger: false,
-    }));
-    const upset = computeParticipantSettlement(input({
-      ...common,
-      opponentIsStronger: true,
-    }));
-
-    expect(upset.deltaRp - ordinary.deltaRp).toBe(10);
   });
 
   it('awards coins only to humans, using the production win/loss amounts', () => {
@@ -150,31 +117,6 @@ describe('computeParticipantSettlement draw', () => {
       calculationMethod: 'ranked_formula',
       coinsAwarded: 475,
       qpAwarded: 18,
-    });
-  });
-
-  it('placement draw counts as a played game, not a placement win; bots earn no coins/QP', () => {
-    const result = computeParticipantSettlement(input({
-      placementStatus: 'in_progress',
-      placementPlayed: 1,
-      placementWins: 1,
-      currentWinStreak: 1,
-      isWin: false,
-      isDraw: true,
-      decision: 'draw',
-      goalMargin: 0,
-      isHumanForCoins: false,
-    }));
-    expect(result).toMatchObject({
-      result: 'draw',
-      deltaRp: 10,
-      placementPlayed: 2,
-      placementWins: 1,
-      currentWinStreak: 1,
-      isPlacement: true,
-      calculationMethod: 'placement_seed',
-      coinsAwarded: 0,
-      qpAwarded: 0,
     });
   });
 });

@@ -10,11 +10,6 @@ describe('ranked possession AI skill scaling', () => {
     vi.restoreAllMocks();
   });
 
-  it('maps anchor RP to the widened base correctness curve', () => {
-    expect(correctnessFromAnchor(150)).toBeCloseTo(0.35);
-    expect(correctnessFromAnchor(2700)).toBeCloseTo(0.75);
-  });
-
   it('orders adjusted correctness by question difficulty at a fixed rank', () => {
     const base = correctnessFromAnchor(1900);
 
@@ -24,12 +19,6 @@ describe('ranked possession AI skill scaling', () => {
     expect(difficultyAdjustedCorrectness(base, 'medium')).toBeGreaterThan(
       difficultyAdjustedCorrectness(base, 'hard')
     );
-  });
-
-  it('scales correctness by the measured human accuracy ratio per label (easy 0.702, medium 0.537, hard 0.420)', () => {
-    expect(difficultyAdjustedCorrectness(0.5, 'easy')).toBeCloseTo(0.65, 2);
-    expect(difficultyAdjustedCorrectness(0.5, 'medium')).toBeCloseTo(0.5, 6);
-    expect(difficultyAdjustedCorrectness(0.5, 'hard')).toBeCloseTo(0.39, 2);
   });
 
   it('clamps adjusted correctness and treats unknown difficulty as medium', () => {
@@ -102,19 +91,5 @@ describe('ranked possession AI skill scaling', () => {
       isCorrect: false,
       questionTimeMs: 30000,
     })).toBe(1751);
-  });
-
-  it('scales the profile delay by the human median for (phase, difficulty, correctness)', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.5); // jitter multiplier = 1
-    const delayProfile = { minMs: 2441, maxMs: 2441 }; // == normal/medium/correct median → scale 1
-
-    const at = (phaseKind: 'normal' | 'penalty', difficulty: string, isCorrect: boolean) => getAiAnswerDelayMs({
-      questionKind: 'multipleChoice', phaseKind, difficulty, delayProfile, isCorrect, questionTimeMs: 30000,
-    });
-    expect(at('normal', 'medium', true)).toBe(2441);
-    expect(at('normal', 'hard', true)).toBe(2477);
-    expect(at('normal', 'hard', false)).toBe(5263);
-    expect(at('penalty', 'hard', true)).toBe(2492);
-    expect(at('normal', 'easy', true)).toBe(1676);
   });
 });

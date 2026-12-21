@@ -1,3 +1,4 @@
+import { flairOrNull } from '../badges/badges.flair.js';
 import type { Request, Response } from 'express';
 import { rankedService } from './ranked.service.js';
 import { usersRepo } from '../users/users.repo.js';
@@ -86,6 +87,7 @@ export const rankedController = {
         username: user?.nickname ?? 'Player',
         avatarUrl: user?.avatar_url ?? null,
         avatarCustomization: parseStoredAvatarCustomization(user?.avatar_customization),
+        flair: await flairOrNull(userId),
         country: normalizeSupportedCountryCode(user?.country),
         rp: rankInfo.rp,
         tier: rankInfo.tier,
@@ -115,6 +117,7 @@ export const rankedController = {
       username: user?.nickname ?? 'Player',
       avatarUrl: user?.avatar_url ?? null,
       avatarCustomization: parseStoredAvatarCustomization(user?.avatar_customization),
+        flair: await flairOrNull(userId),
       country: normalizeSupportedCountryCode(user?.country),
       rp: profile.rp,
       tier: profile.tier,

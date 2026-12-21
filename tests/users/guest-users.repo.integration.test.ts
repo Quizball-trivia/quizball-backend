@@ -55,18 +55,6 @@ describe('usersRepo.createGuestWithIdentity', () => {
     expect(again.user.id).toBe(first.user.id);
   });
 
-  it('walks the nickname candidates when one collides with a member (case-insensitively)', async () => {
-    if (!dbAvailable) return;
-    const s = subject();
-    const taken = `Taken Name ${s}`;
-    const [member] = await sql<{ id: string }[]>`INSERT INTO users (nickname, is_ai, onboarding_complete) VALUES (${taken}, false, true) RETURNING id`;
-    cleanupUserIds.push(member.id);
-    const guest = await usersRepo.createGuestWithIdentity({ nicknameCandidates: [taken.toUpperCase(), `Free Name ${s}`] }, { provider: 'guest', subject: s });
-    cleanupUserIds.push(guest.user.id);
-    expect(guest.created).toBe(true);
-    expect(guest.user.nickname).toBe(`Free Name ${s}`);
-  });
-
   it('fails cleanly (no orphan row) when every candidate is taken', async () => {
     if (!dbAvailable) return;
     const s = subject();

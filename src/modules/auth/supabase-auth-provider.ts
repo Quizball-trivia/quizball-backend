@@ -1,4 +1,5 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from 'jose';
+import { eligible, rollout } from './jwks-rollout.js';
 import { JwksShadow } from './jwks-shadow.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
@@ -74,6 +75,7 @@ export class SupabaseAuthProvider implements AuthProvider {
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
   private readonly introspectionInFlight = new Map<string, Promise<AuthIdentity>>();
+  private readonly localTest: { issuer: string; jwks: ReturnType<typeof createRemoteJWKSet> } | null;
 
   constructor() {
     if (!config.SUPABASE_URL || !config.SUPABASE_ANON_KEY) {
@@ -94,13 +96,58 @@ export class SupabaseAuthProvider implements AuthProvider {
       this.jwks = null;
       logger.info('Using introspection fallback for Supabase tokens (no JWKS URL)');
     }
+    this.localTest = config.NODE_ENV === 'local' && config.LOCAL_TEST_AUTH_ISSUER && config.LOCAL_TEST_AUTH_JWKS_URL
+      ? { issuer: config.LOCAL_TEST_AUTH_ISSUER, jwks: createRemoteJWKSet(new URL(config.LOCAL_TEST_AUTH_JWKS_URL)) }
+      : null;
+    if (this.localTest) logger.info({ issuer: this.localTest.issuer }, 'Local test sign-in tokens accepted (NODE_ENV=local)');
+  }
+
+  /** The token was minted by the local test issuer (local stack only). Synchronous: real tokens take no extra step. */
+  private isLocalTest(token: string): boolean {
+    if (!this.localTest) return false;
+    try {
+      return decodeJwt(token).iss === this.localTest.issuer;
+    } catch {
+      return false;
+    }
+  }
+
+  private async verifyLocalTest(token: string): Promise<AuthIdentity> {
+    try {
+      const { payload } = await jwtVerify(token, this.localTest!.jwks, { issuer: this.localTest!.issuer, audience: 'authenticated' });
+      return this.extractIdentity(payload);
+    } catch {
+      throw new AuthenticationError('Invalid or expired token');
+    }
   }
 
   async verifyToken(token: string): Promise<AuthIdentity> {
+    const selected = !this.jwks && eligible(token, rollout.percent);
     return withSpan('auth.verify_token', {
       'quizball.auth_provider': 'supabase',
-      'quizball.auth_verify_method': this.jwks ? 'jwks' : 'introspection',
+      'quizball.auth_verify_method': this.jwks ? 'jwks' : selected ? 'jwks_rollout' : 'introspection',
     }, async () => {
+      if (this.isLocalTest(token)) return this.verifyLocalTest(token);
+      if (selected) {
+        const revision = rollout.revision;
+        rollout.record('selected');
+        try {
+          this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+          const identity = await this.verifyWithJwks(token, this.shadowKeys, true);
+          if (!eligible(token, rollout.percent)) return this.verifyWithCachedIntrospection(token);
+          rollout.record('verified');
+          identity.phoneVerifiedAt = null;
+          return this.withPhoneCheck(identity, token);
+        } catch (err) {
+          if (err instanceof AuthenticationError) {
+            rollout.record('rejected');
+            throw err;
+          }
+          rollout.record('fallback');
+          rollout.suspend(revision);
+          return this.verifyWithCachedIntrospection(token);
+        }
+      }
       if (this.jwks) {
         const identity = await this.verifyWithJwks(token);
         // JWT phone claims can be stale. Shadow comparisons still inspect the raw claims.
@@ -129,7 +176,7 @@ export class SupabaseAuthProvider implements AuthProvider {
   /**
    * Verify token using JWKS (preferred method).
    */
-  private async verifyWithJwks(token: string, keys = this.jwks!): Promise<AuthIdentity> {
+  private async verifyWithJwks(token: string, keys = this.jwks!, checkSession = false): Promise<AuthIdentity> {
     return withSpan('auth.verify_token.jwks', {
       'quizball.auth_provider': 'supabase',
     }, async () => {
@@ -143,6 +190,10 @@ export class SupabaseAuthProvider implements AuthProvider {
 
         // Match /user provisioning. Never infer a public nickname from OAuth metadata.
         if (!payload.sub || typeof payload.sub !== 'string') throw new AuthenticationError('Invalid subject');
+        if (checkSession) {
+          const { sessionActive } = await import('./jwks-session.js');
+          if (!await sessionActive(payload.sub, payload.session_id)) throw new AuthenticationError('Invalid session');
+        }
         return {
           provider: 'supabase',
           subject: payload.sub,
@@ -295,6 +346,34 @@ export class SupabaseAuthProvider implements AuthProvider {
     });
   }
 
+  /**
+   * Extract identity from JWT payload.
+   */
+  private extractIdentity(payload: JWTPayload): AuthIdentity {
+    if (!payload.sub) {
+      throw new AuthenticationError('Invalid token: no subject claim');
+    }
+
+    const userMetadata = payload.user_metadata as Record<string, unknown> | undefined;
+    const name =
+      (userMetadata?.full_name as string | undefined) ||
+      (userMetadata?.name as string | undefined) ||
+      (userMetadata?.preferred_username as string | undefined);
+    const avatarUrl =
+      (userMetadata?.avatar_url as string | undefined) ||
+      (userMetadata?.picture as string | undefined);
+
+    return {
+      provider: 'supabase',
+      subject: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : undefined,
+      phoneNumber: normalizeOptionalText(payload.phone),
+      phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
+      name,
+      avatarUrl,
+      claims: payload as Record<string, unknown>,
+    };
+  }
 }
 
 /**

@@ -1,0 +1,4 @@
+-- Rollback of 20261130190000..190020: only once no room_matches row of minuto / buscaminas / pistas / ultimo is left.
+-- ALTER TABLE public.room_matches DROP CONSTRAINT IF EXISTS chk_room_matches_game_v11;
+-- ALTER TABLE public.room_matches DROP CONSTRAINT IF EXISTS chk_room_matches_game;
+-- ALTER TABLE public.room_matches ADD CONSTRAINT chk_room_matches_game CHECK (game IN ('aproximado', 'shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'zone_match', 'draft')) NOT VALID;

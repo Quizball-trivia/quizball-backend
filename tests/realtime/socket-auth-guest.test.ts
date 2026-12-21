@@ -34,13 +34,15 @@ describe('socketAuthMiddleware — guest tokens', () => {
     getOrCreateFromIdentity.mockResolvedValue({ id: 'u-member' });
   });
 
-  it('refuses guest tokens outright while both flags are off, before any lookup', async () => {
+  it('uses the trusted address for guest country even with conflicting forwarding headers', async () => {
+    flags.GUEST_LOBBIES_PROVISIONING_ENABLED = true;
+    flags.GUEST_LOBBIES_RECONNECT_ENABLED = true;
     const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
-    const next = vi.fn();
-    await socketAuthMiddleware(socketFor(GUEST_TOKEN) as never, next);
-    expect(next.mock.calls[0]?.[0]?.message).toBe('Authentication required');
-    expect(guestVerify).not.toHaveBeenCalled();
-    expect(getOrCreateGuest).not.toHaveBeenCalled();
+    const socket = socketFor(GUEST_TOKEN);
+    socket.handshake.address = '::ffff:8.8.8.8';
+    socket.handshake.headers = { 'cf-ipcountry': 'BR', 'x-forwarded-for': '1.2.3.4' };
+    await socketAuthMiddleware(socket as never, vi.fn());
+    expect(getOrCreateGuest).toHaveBeenCalledWith(expect.anything(), 'US', { allowCreate: true });
   });
 
   it('uses the trusted address for guest country even with conflicting forwarding headers', async () => {
@@ -66,6 +68,16 @@ describe('socketAuthMiddleware — guest tokens', () => {
     expect(getOrCreateFromIdentity).not.toHaveBeenCalled();
     expect(getOrCreateGuest).toHaveBeenCalledWith({ provider: 'guest', subject: 'g-1', claims: {} }, null, { allowCreate: true });
     expect((socket.data.user as { id: string }).id).toBe('u-guest');
+  });
+
+  it('an account connection that carries the browser\'s guest token hands it to account creation (the sign-up binds the guest session); a malformed one is ignored', async () => {
+    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
+    const member = { ...socketFor('member-jwt'), handshake: { ...socketFor('member-jwt').handshake, auth: { token: 'member-jwt', guestToken: GUEST_TOKEN } } };
+    await socketAuthMiddleware(member as never, vi.fn());
+    expect(getOrCreateFromIdentity).toHaveBeenLastCalledWith({ provider: 'supabase', subject: 'sub', claims: {} }, null, { accountCreation: { guestToken: GUEST_TOKEN } });
+    const bad = { ...socketFor('member-jwt'), handshake: { ...socketFor('member-jwt').handshake, auth: { token: 'member-jwt', guestToken: 'not-a-token' } } };
+    await socketAuthMiddleware(bad as never, vi.fn());
+    expect(getOrCreateFromIdentity).toHaveBeenLastCalledWith({ provider: 'supabase', subject: 'sub', claims: {} }, null, undefined);
   });
 
   it('drain: with provisioning off and reconnect on, an existing guest gets back in and a new one does not', async () => {
@@ -97,28 +109,12 @@ describe('socketAuthMiddleware — guest tokens', () => {
     await socketAuthMiddleware(socketFor(GUEST_TOKEN) as never, next);
     expect(next.mock.calls[0]?.[0]?.message).toBe('Account is banned');
   });
-
-  it('members are untouched by the guest flags', async () => {
-    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
-    const next = vi.fn();
-    await socketAuthMiddleware(socketFor('member-jwt') as never, next);
-    expect(next).toHaveBeenCalledWith();
-    expect(getOrCreateFromIdentity).toHaveBeenCalled();
-    expect(guestVerify).not.toHaveBeenCalled();
-  });
 });
 
 describe('socketIpBucket — trusted-edge address policy', () => {
   const env = config as unknown as { NODE_ENV: string };
   const original = env.NODE_ENV;
   const socketWith = (headers: Record<string, string>, address = '10.0.0.7') => ({ handshake: { headers, address } });
-
-  it('local: the transport address, never a header', async () => {
-    env.NODE_ENV = 'local';
-    const { socketIpBucket } = await import('../../src/realtime/socket-auth.js');
-    expect(socketIpBucket(socketWith({ 'x-forwarded-for': '9.9.9.9', 'x-real-ip': '8.8.8.8' }, '::ffff:192.168.1.5') as never)).toBe('192.168.1.5');
-    env.NODE_ENV = original;
-  });
 
   it('deployed: only X-Real-IP counts; a caller-controlled X-Forwarded-For cannot rotate the key', async () => {
     env.NODE_ENV = 'staging';

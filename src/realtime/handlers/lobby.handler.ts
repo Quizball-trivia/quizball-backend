@@ -1,15 +1,20 @@
 import crypto from 'crypto';
+import { emitLobbyState } from '../lobby-utils.js';
+import { auctionRematch } from '../services/auction-rematch.service.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import {
   lobbyCreateSchema,
   lobbyChallengeDecisionSchema,
   lobbyChallengeSchema,
+  existingLobbyInviteSchema,
   lobbyJoinByCodeSchema,
   lobbyLeaveSchema,
   lobbyReadySchema,
   lobbyStartSchema,
-  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema } from '../schemas/lobby.schemas.js';
+  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema, lobbyTransferHostSchema } from '../schemas/lobby.schemas.js';
 import { setRoomOptions } from '../services/lobby-room-options.service.js';
+import { askHostForAuctionPack, auctionPackAskSchema } from '../services/auction-packs-realtime.service.js';
+import { transferLobbyHost } from '../services/lobby-host.service.js';
 import { allowDuelOperation } from '../services/duel-rate-limit.service.js';
 import { logger } from '../../core/logger.js';
 import { trackLobbyCreated, trackLobbyJoined, trackLobbyLeft } from '../../core/analytics/game-events.js';
@@ -26,6 +31,30 @@ function normalizeCorrelationId(payload: unknown): string {
 }
 
 export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket): void {
+  socket.on('lobby:resync', async () => {
+    const lobbyId = socket.data.lobbyId;
+    if (!lobbyId) return;
+    try {
+      if (await allowDuelOperation(socket.data.user.id + ':lobby-resync', 'sync', 'friends')) {
+        await emitLobbyState(io, lobbyId, { operation: 'resync' });
+      }
+    } catch (error) {
+      logger.warn({ error, lobbyId }, 'Lobby refresh failed');
+    }
+  });
+
+  socket.on('lobby:auction_rematch', async (matchId, ack) => {
+    if (typeof ack !== 'function') return;
+    try {
+      if (typeof matchId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(matchId)
+        || !await allowDuelOperation(socket.data.user.id + ':auction-rematch', 'sync', 'friends')) return ack(null);
+      ack(await auctionRematch(io, socket, matchId));
+    } catch (error) {
+      logger.warn({ error, userId: socket.data.user.id }, 'Could not rejoin auction table');
+      ack(null);
+    }
+  });
+
   socket.on('lobby:create', async (payload, ack) => {
     const correlationId = normalizeCorrelationId(payload);
     const parsed = lobbyCreateSchema.safeParse(payload);
@@ -63,20 +92,26 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     }
   });
 
-  socket.on('lobby:challenge', async (payload) => {
-    const parsed = lobbyChallengeSchema.safeParse(payload);
+  // A separate event keeps older servers from silently creating a replacement lobby.
+  socket.on('lobby:invite_friend', payload => sendChallenge(existingLobbyInviteSchema.safeParse(payload)));
+  socket.on('lobby:challenge', payload => sendChallenge(lobbyChallengeSchema.safeParse(payload)));
+  async function sendChallenge(parsed: ReturnType<typeof lobbyChallengeSchema.safeParse> | ReturnType<typeof existingLobbyInviteSchema.safeParse>) {
     if (!parsed.success) {
       logger.warn({ errors: parsed.error.flatten() }, 'Invalid lobby:challenge payload');
       return;
     }
 
     try {
+      if (!await allowDuelOperation(socket.data.user.id + ':invite', 'sync', 'friends')) {
+        socket.emit('error', { code: 'LOBBY_CHALLENGE_LIMITED', message: 'Please wait before inviting again' });
+        return;
+      }
       await lobbyRealtimeService.challengeFriend(io, socket, parsed.data);
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:challenge');
       socket.emit('error', { code: 'LOBBY_CHALLENGE_ERROR', message: 'Failed to create challenge' });
     }
-  });
+  }
 
   socket.on('lobby:challenge_accept', async (payload) => {
     const parsed = lobbyChallengeDecisionSchema.safeParse(payload);
@@ -193,6 +228,38 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:room_options');
       socket.emit('error', { code: 'LOBBY_SETTINGS_ERROR', message: 'Failed to update settings' });
+    }
+  });
+
+  socket.on('lobby:transfer_host', async (payload, ack) => {
+    const parsed = lobbyTransferHostSchema.safeParse(payload);
+    if (!parsed.success) {
+      ack?.({ ok: false, code: 'NOT_MEMBER', message: 'Invalid player' });
+      return;
+    }
+    try {
+      const result = await transferLobbyHost(io, socket, parsed.data);
+      ack?.(result);
+    } catch (error) {
+      logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:transfer_host');
+      ack?.({ ok: false, code: 'TRANSFER_FAILED', message: 'Could not change the host' });
+    }
+  });
+
+  socket.on('lobby:auction_pack_ask', async (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : undefined;
+    const parsed = auctionPackAskSchema.safeParse(payload);
+    if (!parsed.success) {
+      reply?.({ result: 'refused' });
+      return;
+    }
+    try {
+      // Run whether or not the caller waits for an answer (older pages send no callback).
+      const result = await askHostForAuctionPack(io, socket, parsed.data);
+      reply?.({ result });
+    } catch (error) {
+      logger.warn({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:auction_pack_ask');
+      reply?.({ result: 'refused' });
     }
   });
 

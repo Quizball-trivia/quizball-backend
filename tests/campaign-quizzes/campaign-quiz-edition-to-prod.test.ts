@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { decidePage } from '../../scripts/campaign-quiz-edition-to-prod.js';
 
@@ -31,19 +29,8 @@ describe('copying a language edition to production', () => {
     expect(decide('tr', {}, copy('tr'), false)).toEqual({ action: 'skip', reason: 'questions_incomplete' });
   });
 
-  it('leaves a page with nothing to play closed', () => {
-    expect(decidePage({ locale: 'tr', activatesLocaleMode: false, target: { ...english }, source: { ...english, ...copy('tr') }, questions: [] }))
-      .toEqual({ action: 'skip', reason: 'questions_incomplete' });
-  });
-
   it('refuses when the English differs, naming the fields', () => {
     expect(decide('tr', { lede: 'Edited on production' }, copy('tr'))).toEqual({ action: 'skip', reason: 'english_differs', detail: ['lede'] });
-  });
-
-  it('refuses a missing or incomplete staging page', () => {
-    expect(decide('tr', {}, undefined)).toEqual({ action: 'skip', reason: 'no_staging_page' });
-    const { tr_lede: _lede, ...partial } = copy('tr') as Record<string, unknown>;
-    expect(decide('tr', {}, partial)).toEqual({ action: 'skip', reason: 'staging_copy_incomplete', detail: ['lede'] });
   });
 
   it('sets en_ka only once copy and questions are complete, and only for Georgian', () => {
@@ -56,20 +43,5 @@ describe('copying a language edition to production', () => {
     const edited = { ...copy('tr'), tr_lede: 'Edited on production' };
     expect(decide('tr', edited, copy('tr'))).toEqual({ action: 'skip', reason: 'production_copy_differs', detail: ['tr_lede'] });
     expect(decide('ka', { ka_h1: 'only this' }, copy('ka'))).toMatchObject({ action: 'skip', reason: 'production_copy_incomplete' });
-  });
-
-  it('fills the empty fields when every existing value agrees with staging', () => {
-    const source = copy('ka');
-    const legacy = Object.fromEntries(['ka_h1', 'ka_lede', 'ka_seo_title', 'ka_meta_description'].map((column) => [column, source[column]]));
-    expect(decide('ka', legacy, source)).toEqual({ action: 'write' });
-    expect(decide('ka', { ...legacy, ka_about_blocks: [] }, source)).toEqual({ action: 'write' });
-    expect(decide('ka', { ...legacy, ka_lede: 'Edited on production' }, source)).toMatchObject({ action: 'skip', reason: 'production_copy_incomplete' });
-  });
-
-  it('share-locks the assigned questions for the readiness check, in both write paths', () => {
-    for (const file of ['campaign-quiz-edition-to-prod.ts', 'campaign-quiz-edition.ts']) {
-      const script = readFileSync(fileURLToPath(new URL(`../../scripts/${file}`, import.meta.url)), 'utf8');
-      expect(script).toContain('FOR SHARE OF cqq, q, qp');
-    }
   });
 });

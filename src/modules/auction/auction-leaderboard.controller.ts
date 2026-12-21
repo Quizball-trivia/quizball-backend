@@ -1,3 +1,4 @@
+import { flairOrNull } from '../badges/badges.flair.js';
 import type { Request, Response } from 'express';
 import { auctionLeaderboardService } from './auction-leaderboard.service.js';
 import { usersRepo } from '../users/users.repo.js';
@@ -56,6 +57,7 @@ export const auctionLeaderboardController = {
       username: user?.nickname ?? 'Player',
       avatarUrl: user?.avatar_url ?? null,
       avatarCustomization: parseStoredAvatarCustomization(user?.avatar_customization),
+        flair: await flairOrNull(userId),
       country: normalizeSupportedCountryCode(user?.country),
       auctionPoints: rankInfo.auctionPoints,
       tier: rankInfo.tier ?? null,

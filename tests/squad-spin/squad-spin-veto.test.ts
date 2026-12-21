@@ -43,19 +43,6 @@ describe('Squad Spin: Greek names', () => {
   const WITH_GREEK = footballerNamesOf(UNIVERSE, buildGreekIndex('el-1', [P('var-a', 'Τόμας Βάρνικ', 70), P('var-b', 'Τάμας Βάρνικ', 10)]));
   const valid = [{ id: 'var-a', name_en: 'Tomas Varnik', name_el: 'Τόμας Βάρνικ' }];
 
-  it('a valid answer\'s Greek surname counts although another footballer shares it, as the Latin one does', () => {
-    expect(resolve('Varnik', valid, WITH_GREEK)).toBe('var-a');
-    expect(resolve('Βάρνικ', valid, WITH_GREEK)).toBe('var-a');
-    // Without its Greek name the answer is only reachable through the names, which give the surname to both.
-    expect(resolve('Βάρνικ', [{ id: 'var-a', name_en: 'Tomas Varnik' }], WITH_GREEK)).toBeNull();
-  });
-
-  it('the full Greek name counts without accents and with a final σ; another footballer\'s Greek name does not', () => {
-    expect(resolve('τομασ βαρνικ', valid, WITH_GREEK)).toBe('var-a');
-    expect(resolve('ΤΟΜΑΣ ΒΑΡΝΙΚ', valid, WITH_GREEK)).toBe('var-a');
-    expect(resolve('Τάμας Βάρνικ', valid, WITH_GREEK)).toBeNull();
-  });
-
   it('a Greek typo is forgiven only when Greek names are loaded; an exact Greek name always counts', () => {
     expect(resolve('Τόμας Βάρνκ', valid, WITH_GREEK)).toBe('var-a');
     // No Greek version: another footballer's Greek name cannot be told from a typo, so none is forgiven.

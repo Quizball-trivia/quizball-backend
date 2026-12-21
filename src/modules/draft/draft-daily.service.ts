@@ -5,6 +5,7 @@ import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardRes
 import { dayEndsAt, releaseDay } from '../daily/daily.calendar.js';
 import { rejected } from '../daily/daily.errors.js';
 import { storeRepo } from '../store/store.repo.js';
+import { finishCounted, isRewardsEnabled } from '../rewards/rewards.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { draftDayContent, draftPacks, type IndexedDraftDay } from './draft.content.js';
@@ -66,15 +67,15 @@ function makeVariant(variant: Variant) {
           const u = draftPacks.ready(s.result.setup.release);
           if (!u) throw new LoadFirst(() => draftPacks.get(s.result!.setup.release));
           const old = publicRun({ u, mode: 'daily', setup: s.result.setup }, s);
-          return { ...old, result: old.result && !extra.ranked ? { ...old.result, coinsEarned: 0 } : old.result, day: run.day, done: true, ranked: extra.ranked, rank: extra.rank, number: null };
+          return { ...old, result: old.result && (!extra.ranked || isRewardsEnabled()) ? { ...old.result, coinsEarned: 0 } : old.result, day: run.day, done: true, ranked: extra.ranked, rank: extra.rank, number: null };
         }
         if (!day) throw new NotFoundError('Day not available');
         // Only a ranked run pays: practice must not promise coins it will not give.
         const shown = publicRun(ctxOf(day, variant), s);
-        return { ...shown, result: shown.result && !extra.ranked ? { ...shown.result, coinsEarned: 0 } : shown.result, day: run.day, done: s.phase === 'result', ranked: extra.ranked, rank: extra.rank, number: day.number };
+        return { ...shown, result: shown.result && (!extra.ranked || isRewardsEnabled()) ? { ...shown.result, coinsEarned: 0 } : shown.result, day: run.day, done: s.phase === 'result', ranked: extra.ranked, rank: extra.rank, number: day.number };
       },
     },
-    { calendar: draftCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
+    { rewards: { game: 'draft', source: `draft_${variant}`, good: (s) => s.result?.season.finish === 'perfect', played: () => true }, calendar: draftCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS },
   );
 
   const move = (player: DailyPlayer, runId: string, version: number, step: (ctx: RunContext, s: RunState) => RunState): Promise<DraftRunResponse> =>
@@ -83,7 +84,10 @@ function makeVariant(variant: Variant) {
   /** Coins for a finished daily, once per run; a failure here never takes the result away and the next read pays it. */
   async function payOnce(player: DailyPlayer, response: DraftRunResponse): Promise<void> {
     const coins = response.state.result?.coinsEarned ?? 0;
-    if (player.kind !== 'member' || coins <= 0 || !response.state.ranked) return;
+    // Season 3: a finished daily counts through the rewards ledger instead (its own coins are switched off).
+    if (player.kind !== 'member' || coins <= 0 || !response.state.ranked || isRewardsEnabled()) return;
+    // A run the Season 3 rewards already counted (the flag was on when it finished) never pays here too.
+    if (await finishCounted(`draft_${variant}`, response.run.id).catch(() => true)) return;
     try {
       await draftRepo.withTx(async (tx) => {
         const fresh = await draftRepo.recordAward(tx, { runId: response.run.id, userId: player.userId, day: response.state.day, source: 'daily', coins });

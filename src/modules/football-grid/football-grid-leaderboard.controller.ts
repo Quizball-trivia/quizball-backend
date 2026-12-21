@@ -1,3 +1,4 @@
+import { flairOrNull } from '../badges/badges.flair.js';
 import type { Request, Response } from 'express';
 import { usersRepo } from '../users/users.repo.js';
 import { parseStoredAvatarCustomization } from '../users/avatar-customization.js';
@@ -51,6 +52,7 @@ export const footballGridLeaderboardController = {
       username: user?.nickname ?? 'Player',
       avatarUrl: user?.avatar_url ?? null,
       avatarCustomization: parseStoredAvatarCustomization(user?.avatar_customization),
+        flair: await flairOrNull(userId),
       country: normalizeSupportedCountryCode(user?.country),
       ticTacToePoints: rankInfo.ticTacToePoints,
       tier: rankInfo.tier ?? null,

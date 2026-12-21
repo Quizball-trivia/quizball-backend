@@ -1,0 +1,8 @@
+-- Rollback of 20261203160000_season3_streaks.sql. Run by hand, with SEASON3_REWARDS_ENABLED off and the backend rolled
+-- back first (uncomment, then run). The ledger is the record of coins paid for freezes and repairs: export it first.
+-- DROP TRIGGER IF EXISTS trg_streaks_on_account_deleted ON public.users;
+-- DROP FUNCTION IF EXISTS public.streaks_on_account_deleted();
+-- DROP TABLE IF EXISTS public.streak_ledger;
+-- DROP TABLE IF EXISTS public.streak_cover_days;
+-- DROP TABLE IF EXISTS public.streak_days;
+-- DROP TABLE IF EXISTS public.streak_profiles;

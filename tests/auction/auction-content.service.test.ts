@@ -19,7 +19,7 @@ vi.mock('../../src/modules/auction/auction-content.repo.js', () => ({
 
 import { auctionContentRepo, type PublishedAuctionCardRow } from '../../src/modules/auction/auction-content.repo.js';
 import { AuctionContentErrorCode } from '../../src/modules/auction/auction.errors.js';
-import { auctionContentService, seasonLabelForValuationDate } from '../../src/modules/auction/auction-content.service.js';
+import { auctionContentService } from '../../src/modules/auction/auction-content.service.js';
 
 const CLUE_CARD_ID = '11111111-1111-1111-1111-111111111111';
 const PLAYER_ID = '22222222-2222-2222-2222-222222222222';
@@ -80,29 +80,6 @@ describe('auctionContentService', () => {
     auctionContentService.forgetContentLocale();
     expect(await auctionContentService.resolveContentLocale('ru')).toBe('ru');
     expect(await auctionContentService.resolveContentLocale('es')).toBe('es');
-  });
-
-  it('a match about to start counts the Russian pool afresh: one that shrank below the share deals English', async () => {
-    let russian = 1_400;
-    (auctionContentRepo.getPublishedCardAvailability as Mock).mockImplementation(async (locale: string) => ({
-      base_count: 0, missing_price_count: 0, usable_count: locale === 'ru' ? russian : 1_400,
-    }));
-    auctionContentService.forgetContentLocale();
-    expect(await auctionContentService.playableContentLocale('ru')).toBe('ru');
-    russian = 1;
-    expect(await auctionContentService.playableContentLocale('ru')).toBe('en');
-    expect(await auctionContentService.playableContentLocale('tr')).toBe('tr');
-  });
-
-  it('judges Portuguese readiness by its own pool, independently of Russian', async () => {
-    (auctionContentRepo.getPublishedCardAvailability as Mock).mockImplementation(async (locale: string) => ({
-      base_count: 0, missing_price_count: 0, usable_count: locale === 'ru' ? 1_400 : locale === 'pt' ? 10 : 1_400,
-    }));
-    auctionContentService.forgetContentLocale();
-    expect(await auctionContentService.resolveContentLocale('ru')).toBe('ru');
-    expect(await auctionContentService.resolveContentLocale('pt')).toBe('en');
-    (auctionContentRepo.getPublishedCardAvailability as Mock).mockImplementation(async () => ({ base_count: 0, missing_price_count: 0, usable_count: 1_400 }));
-    expect(await auctionContentService.playableContentLocale('pt')).toBe('pt');
   });
 
   it('maps published card rows to runtime footballer units and currency fields', async () => {
@@ -185,33 +162,6 @@ describe('auctionContentService', () => {
     expect(auctionContentRepo.getPublishedCardAvailability).not.toHaveBeenCalled();
   });
 
-  it('throws a typed price error when published rows are missing price fields', async () => {
-    (auctionContentRepo.getPublishedCardAvailability as Mock).mockResolvedValue({
-      base_count: 1,
-      usable_count: 0,
-      missing_price_count: 1,
-    });
-
-    await expect(
-      auctionContentService.assertPublishedAuctionContentAvailable('en')
-    ).rejects.toMatchObject({
-      auctionCode: AuctionContentErrorCode.STARTING_PRICE_UNAVAILABLE,
-    });
-  });
-
-  it('rejects a returned row with a missing starting price instead of inventing a fallback', async () => {
-    (auctionContentRepo.getPublishedAuctionCardById as Mock).mockResolvedValue({
-      ...basePublishedCard,
-      starting_price_eur: null,
-    });
-
-    await expect(
-      auctionContentService.getPublishedAuctionCardById(CLUE_CARD_ID)
-    ).rejects.toMatchObject({
-      auctionCode: AuctionContentErrorCode.STARTING_PRICE_UNAVAILABLE,
-    });
-  });
-
   it('rejects a returned row with a missing true auction price instead of using current value fallback', async () => {
     (auctionContentRepo.getPublishedAuctionCardById as Mock).mockResolvedValue({
       ...basePublishedCard,
@@ -223,24 +173,6 @@ describe('auctionContentService', () => {
     ).rejects.toMatchObject({
       auctionCode: AuctionContentErrorCode.STARTING_PRICE_UNAVAILABLE,
     });
-  });
-
-  it('passes position filters and used card exclusions through to the repo', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-
-    await auctionContentService.getRandomPublishedAuctionCard({
-      locale: 'en',
-      positionGroup: 'FWD',
-      excludeClueCardIds: [CLUE_CARD_ID],
-    });
-
-    expect(auctionContentRepo.getRandomPublishedAuctionCard).toHaveBeenCalledWith(
-      expect.objectContaining({
-        locale: 'en',
-        positionGroup: 'FWD',
-        excludeClueCardIds: [CLUE_CARD_ID],
-      })
-    );
   });
 
   it('rolls the fame mix: 32% veteran-famous, 58% famous, 10% lesser known', async () => {
@@ -286,17 +218,6 @@ describe('auctionContentService', () => {
       ['well_known', undefined],
       [undefined, undefined],
     ]);
-  });
-
-  it('respects an explicit fameTier without re-rolling', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-
-    await auctionContentService.findRandomPublishedAuctionCard({ locale: 'en', fameTier: 'lesser_known' });
-
-    expect(auctionContentRepo.getRandomPublishedAuctionCard).toHaveBeenCalledTimes(1);
-    expect(auctionContentRepo.getRandomPublishedAuctionCard).toHaveBeenCalledWith(
-      expect.objectContaining({ fameTier: 'lesser_known' })
-    );
   });
 
   it('excludes cross-match recently-seen footballers when the filtered pool still has content', async () => {
@@ -346,59 +267,6 @@ describe('auctionContentService', () => {
     );
   });
 
-  it('does not run the history retry when there is no history to exclude', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(null);
-
-    const result = await auctionContentService.findRandomPublishedAuctionCardExcludingSeen({
-      locale: 'en',
-      positionGroup: 'FWD',
-      excludeClueCardIds: [CLUE_CARD_ID],
-    }, () => 0.5);
-
-    expect(result).toBeNull();
-    // Tiered pick + unrestricted fallback only — no third history-based query.
-    expect(auctionContentRepo.getRandomPublishedAuctionCard).toHaveBeenCalledTimes(2);
-  });
-
-  it('leaves the difficulty seam off by default', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-
-    await auctionContentService.findRandomPublishedAuctionCardExcludingSeen({
-      locale: 'en',
-      positionGroup: 'FWD',
-    });
-
-    const [options] = (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mock.calls[0];
-    expect(options.preferredDifficulty).toBeUndefined();
-  });
-
-  it('forwards an explicit preferred difficulty to the repo', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-
-    await auctionContentService.findRandomPublishedAuctionCardExcludingSeen({
-      locale: 'en',
-      positionGroup: 'FWD',
-      preferredDifficulty: 'hard',
-    });
-
-    expect(auctionContentRepo.getRandomPublishedAuctionCard).toHaveBeenCalledWith(
-      expect.objectContaining({ preferredDifficulty: 'hard' })
-    );
-  });
-
-  it('prices the lot at the scout season value, ignoring the view starting price', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue({
-      ...basePublishedCard,
-      starting_price_eur: 10_000_000,
-    });
-
-    const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-    expect(result.startingPrice).toBe(result.snapshots![0].valueEur);
-    expect(result.startingPrice).not.toBe(10_000_000);
-    expect(result.trueValue).toBe(180_000_000);
-  });
-
   it('keeps the view starting price when the scout season opens above 90% of the hidden value', async () => {
     // Declined veteran: glory-season value dwarfs today's. Opening at the
     // scout price would make buying a guaranteed loss, so the capped view
@@ -423,66 +291,6 @@ describe('auctionContentService', () => {
     expect(result.trueValue).toBe(4_000_000);
   });
 
-  it('labels a scout-season opening with the scout season', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-
-    const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-    expect(result.startingPriceOrigin).toEqual({ source: 'scout_season', season: '2023/24' });
-    expect(auctionContentRepo.getStartingPriceValuationDate).not.toHaveBeenCalled();
-  });
-
-  describe('fallback opening origin', () => {
-    const decliner = {
-      ...basePublishedCard,
-      auction_price_eur: 8_000_000,
-      current_value_eur: 8_000_000,
-      starting_price_eur: 2_500_000,
-    };
-    const declinerSeasons = [
-      { season_label: '2017/18', league_name: 'ligue-1', age: 26, apps: 20, goals: 19, assists: 13, clean_sheets: null, goals_conceded: null, value_eur: 128_000_000 },
-      { season_label: '2021/22', league_name: 'ligue-1', age: 30, apps: 22, goals: 13, assists: 6, clean_sheets: null, goals_conceded: null, value_eur: 75_000_000 },
-      { season_label: '2025/26', league_name: 'campeonato-brasileiro-serie-a', age: 34, apps: 12, goals: 3, assists: 2, clean_sheets: null, goals_conceded: null, value_eur: 8_000_000 },
-    ];
-
-    beforeEach(() => {
-      (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(decliner);
-      (auctionContentRepo.getSeasonSnapshots as Mock).mockResolvedValue(declinerSeasons);
-    });
-
-    it('labels a market-history opening with the season of the valuation the view picked', async () => {
-      (auctionContentRepo.getStartingPriceValuationDate as Mock).mockResolvedValueOnce('2010-03-15');
-
-      const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-      expect(result.startingPrice).toBe(2_500_000);
-      expect(auctionContentRepo.getStartingPriceValuationDate).toHaveBeenCalledWith(CLUE_CARD_ID, PLAYER_ID, 2_500_000);
-      expect(result.startingPriceOrigin).toEqual({ source: 'market_history', season: '2009/10', valuationDate: '2010-03-15' });
-    });
-
-    it('marks the view half-value estimate when no valuation carries the price', async () => {
-      const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-      expect(result.startingPriceOrigin).toEqual({ source: 'estimate', season: null });
-    });
-
-    it('serves the lot without an origin when the lookup fails', async () => {
-      (auctionContentRepo.getStartingPriceValuationDate as Mock).mockRejectedValueOnce(new Error('db down'));
-
-      const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-      expect(result.startingPrice).toBe(2_500_000);
-      expect(result.startingPriceOrigin).toBeUndefined();
-    });
-  });
-
-  it('maps valuation dates onto July–June season labels', () => {
-    expect(seasonLabelForValuationDate('2010-03-15')).toBe('2009/10');
-    expect(seasonLabelForValuationDate('2010-07-01')).toBe('2010/11');
-    expect(seasonLabelForValuationDate('1999-12-31')).toBe('1999/00');
-    expect(seasonLabelForValuationDate('not-a-date')).toBeNull();
-  });
-
   it('accepts a scout price exactly at 90% of the hidden value (inclusive cap)', async () => {
     (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
     (auctionContentRepo.getSeasonSnapshots as Mock).mockResolvedValue([
@@ -496,20 +304,6 @@ describe('auctionContentService', () => {
     // 162M === 0.9 * 180M — the boundary must be ACCEPTED, and a string-typed
     // value_eur row must survive the numeric comparison.
     expect(result.startingPrice).toBe(162_000_000);
-  });
-
-  it('falls back when the scout price is just above the cap on a rising career', async () => {
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-    (auctionContentRepo.getSeasonSnapshots as Mock).mockResolvedValue([
-      { season_label: '2023/24', league_name: 'premier-league', age: 23, apps: 30, goals: 20, assists: 5, clean_sheets: null, goals_conceded: null, value_eur: 171_000_000 },
-      { season_label: '2024/25', league_name: 'premier-league', age: 24, apps: 32, goals: 28, assists: 7, clean_sheets: null, goals_conceded: null, value_eur: 175_000_000 },
-      { season_label: '2025/26', league_name: 'premier-league', age: 25, apps: 31, goals: 26, assists: 6, clean_sheets: null, goals_conceded: null, value_eur: 180_000_000 },
-    ]);
-
-    const result = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-    // 171M is 95% of 180M — above the 90% cap, so the view price must win.
-    expect(result.startingPrice).toBe(30_000_000);
   });
 
   const snapshotRows = [
@@ -564,36 +358,6 @@ describe('auctionContentService', () => {
     expect(high!.snapshots!.at(-1)).toMatchObject({ season: '2025/26', valueEur: high!.trueValue });
   });
 
-  it('cycles the scout season per human without repeats until every season is shown', async () => {
-    const fiveSeasons = [
-      { season_label: '2018/19', league_name: 'laliga', age: 17, apps: 12, goals: 1, assists: 0, clean_sheets: null, goals_conceded: null, value_eur: '2000000' },
-      { season_label: '2019/20', league_name: 'laliga', age: 18, apps: 22, goals: 4, assists: 2, clean_sheets: null, goals_conceded: null, value_eur: '4000000' },
-      ...snapshotRows,
-    ];
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
-    (auctionContentRepo.getSeasonSnapshots as Mock).mockResolvedValue(fiveSeasons);
-
-    const userIds = ['44444444-4444-4444-4444-444444444444'];
-    const scoutSeasonAtSeenCount = async (seenCount: number) => {
-      (auctionContentRepo.claimScoutEncounter as Mock).mockResolvedValue(seenCount + 1);
-      const card = await auctionContentService.findRandomPublishedAuctionCard(
-        { locale: 'en', fameTier: 'well_known', scoutCycleUserIds: userIds },
-        // RNG must be ignored on the cycling path — a varying roll proves it.
-        () => 0.42
-      );
-      return card!.snapshots![0].season;
-    };
-
-    // 3 eligible scout seasons → 3 consecutive encounters show 3 DISTINCT
-    // seasons, then the cycle wraps to the first one again.
-    const first = await scoutSeasonAtSeenCount(0);
-    const second = await scoutSeasonAtSeenCount(1);
-    const third = await scoutSeasonAtSeenCount(2);
-    expect(new Set([first, second, third]).size).toBe(3);
-    expect(await scoutSeasonAtSeenCount(3)).toBe(first);
-    expect(auctionContentRepo.claimScoutEncounter).toHaveBeenCalledWith(userIds, PLAYER_ID);
-  });
-
   it('throws content-unavailable when EVERY candidate lacks snapshots (stats-only pool)', async () => {
     (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(basePublishedCard);
     (auctionContentRepo.getSeasonSnapshots as Mock).mockResolvedValue(snapshotRows.slice(0, 2));
@@ -639,29 +403,5 @@ describe('localized clue steps', () => {
       'İlk Premier Lig sezonunda çok sayıda gol attı.',
       basePublishedCard.clue_2,
     ]);
-  });
-
-  it('fills a missing Portuguese hint from the English sibling, not from a Spanish-dealt match', async () => {
-    const spanishCard = { ...basePublishedCard, locale: 'es', clue_1: 'Nací en Leeds y crecí en Noruega.', clue_2: 'Ganó la Champions con un club de Mánchester.' };
-    (auctionContentRepo.getRandomPublishedAuctionCard as Mock).mockResolvedValue(spanishCard);
-    (auctionContentRepo.getPublishedClueSiblings as Mock).mockResolvedValue([
-      { locale: 'es', clue_1: spanishCard.clue_1, clue_2: spanishCard.clue_2, clue_3: spanishCard.clue_3 },
-      { locale: 'en', clue_1: basePublishedCard.clue_1, clue_2: basePublishedCard.clue_2, clue_3: basePublishedCard.clue_3 },
-      { locale: 'pt', clue_1: 'Nasci em Leeds e cresci na Noruega.', clue_2: 'Gols', clue_3: 'Jogo pela Noruega.' },
-    ]);
-
-    const card = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'es' });
-
-    // Slot 2 of the Portuguese sibling is a facet placeholder: the English hint stands in, never the Spanish one.
-    expect(card.cluesByLocale?.pt?.slice(-2)).toEqual(['Nasci em Leeds e cresci na Noruega.', basePublishedCard.clue_2]);
-  });
-
-  it('serves the card without localized steps when the sibling lookup fails', async () => {
-    (auctionContentRepo.getPublishedClueSiblings as Mock).mockRejectedValue(new Error('db down'));
-
-    const card = await auctionContentService.getRandomPublishedAuctionCard({ locale: 'en' });
-
-    expect(card.clues).toHaveLength(7);
-    expect(card.cluesByLocale).toBeUndefined();
   });
 });

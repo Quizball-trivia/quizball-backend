@@ -78,11 +78,4 @@ describe.skipIf(!url)('content-gap context for Ranked (real PostgreSQL)', () => 
     });
     expect((await ctx('squad_spin', '00000000-0000-4000-8000-0000000000ff')).found).toBe(false);
   });
-
-  it('the Fixer learned Ranked once; the other games still resolve', async () => {
-    const [m] = await sql`SELECT instructions FROM hq.members WHERE slug = 'answer-gap-monitor'`;
-    expect(m.instructions.match(/RANKED \(games clue_chain/g)).toHaveLength(1);
-    expect(m.instructions).toContain('SQUAD SPIN (game squad_spin)');
-    expect((await ctx('tenable', 'missing-list')).found).toBe(false);
-  });
 });

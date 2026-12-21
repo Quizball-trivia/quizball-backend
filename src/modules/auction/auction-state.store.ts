@@ -38,7 +38,32 @@ export class AuctionMatchLockUnavailableError extends AuctionStateStoreError {
   }
 }
 
+// The initial write must observe the claim and publish the state atomically.
+// Recovery fences this writer before probing both stores and refunding a debit.
+const CREATE_CLAIMED_MATCH = `
+local claim = redis.call('HMGET', KEYS[1], 'status', 'matchId', 'recoveryToken', 'leaseUntil')
+local now = redis.call('TIME')
+if claim[1] ~= 'claimed' or claim[2] ~= ARGV[1] or claim[3]
+  or (tonumber(claim[4]) or 0) <= now[1] * 1000 + math.floor(now[2] / 1000) then return 0 end
+return redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3], 'NX')
+`;
+
+export async function saveAuctionBlob(key: string, state: { matchId: string }, ttl: number, claimKey?: string) {
+  const redis = requireRedis();
+  const body = JSON.stringify(state);
+  if (!claimKey) {
+    await redis.set(key, body, { EX: ttl });
+    return;
+  }
+  const created = await redis.eval(CREATE_CLAIMED_MATCH, {
+    keys: [claimKey, key],
+    arguments: [state.matchId, body, String(ttl)],
+  });
+  if (created !== 'OK') throw new AuctionStateStoreError('Auction claim no longer owns this match');
+}
+
 export interface SaveAuctionMatchStateOptions {
+  claimKey?: string;
   expectedVersion?: number;
   now?: Date;
 }
@@ -93,8 +118,6 @@ export async function saveAuctionMatchState(
   state: AuctionMatchState,
   options: SaveAuctionMatchStateOptions = {}
 ): Promise<AuctionMatchState> {
-  const redis = requireRedis();
-
   if (options.expectedVersion !== undefined) {
     const existing = await loadAuctionMatchState(state.matchId);
     const actualVersion = existing?.version ?? null;
@@ -108,9 +131,7 @@ export async function saveAuctionMatchState(
     updatedAt: (options.now ?? new Date()).toISOString(),
   };
 
-  await redis.set(auctionMatchStateKey(saved.matchId), JSON.stringify(saved), {
-    EX: AUCTION_MATCH_STATE_TTL_SECONDS,
-  });
+  await saveAuctionBlob(auctionMatchStateKey(saved.matchId), saved, AUCTION_MATCH_STATE_TTL_SECONDS, options.claimKey);
   if (saved.phase === 'finished') {
     await clearAuctionMatchIndexes(saved);
   } else {

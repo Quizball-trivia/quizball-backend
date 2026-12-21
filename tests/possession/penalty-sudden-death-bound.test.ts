@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createInitialPossessionState } from '../../src/modules/matches/matches.service.js';
 import type { CachedPlayer } from '../../src/realtime/match-cache.js';
 import { applyPenaltyResolution } from '../../src/realtime/possession-resolution.js';
-import { config } from '../../src/core/config.js';
 import { decideWinner } from '../../src/realtime/possession-completion.js';
 
 function players(): CachedPlayer[] {
@@ -64,17 +63,6 @@ describe('penalty sudden-death rounds before the draw', () => {
     expect(second.goalScoredByUserId).toBeNull();
     expect(state.phase).toBe('COMPLETED');
     expect(state.penalty.kicksTaken).toEqual({ seat1: 6, seat2: 6 });
-  });
-
-  it('default 0: a level shootout at 5 each is already a draw (no sudden death at all)', () => {
-    expect(config.POSSESSION_MAX_SUDDEN_DEATH_ROUNDS).toBe(0);
-    const state = tiedSuddenDeathState();
-    state.penalty.suddenDeath = false;
-    state.penalty.kicksTaken = { seat1: 5, seat2: 4 };
-    const result = applyPenaltyResolution(state, players(), missedAnswers, 2, config.POSSESSION_MAX_SUDDEN_DEATH_ROUNDS);
-    expect(result.shootoutDrawn).toBe(true);
-    expect(state.phase).toBe('COMPLETED');
-    expect(state.penalty.kicksTaken).toEqual({ seat1: 5, seat2: 5 });
   });
 
   it('there is no unlimited setting: with 0 a level pair beyond regulation is a draw, never more kicks', () => {

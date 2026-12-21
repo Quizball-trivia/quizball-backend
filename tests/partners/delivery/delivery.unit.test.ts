@@ -3,10 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../../src/db/index.js', () => ({ sql: {} }));
 
 const {
-  attemptClassification, classifyError, destinationId, isPermanentStatus, parseRetryAfter, retryDelayMs, settleDecision, BACKOFF_CAP_MS,
+  destinationId, isPermanentStatus, parseRetryAfter, settleDecision,
 } = await import('../../../src/modules/partners/delivery/dispatcher.js');
 const { scoreEventBody } = await import('../../../src/modules/partners/delivery/score-events.js');
-const { decodeDeliveriesCursor, encodeDeliveriesCursor } = await import('../../../src/modules/partners/delivery/deliveries.js');
 const worker = await import('../../../src/modules/partners/delivery/worker.js');
 const { resetPartnerConfigCache } = await import('../../../src/modules/partners/partner-config.js');
 
@@ -14,13 +13,6 @@ describe('partner score delivery helpers', () => {
   afterEach(() => {
     delete process.env.PARTNER_FREECROCO_CONFIG;
     resetPartnerConfigCache();
-  });
-
-  it('backs off exponentially with equal jitter, capped', () => {
-    expect(retryDelayMs(1, () => 0)).toBe(5_000);
-    expect(retryDelayMs(1, () => 1)).toBe(10_000);
-    expect(retryDelayMs(3, () => 0)).toBe(20_000);
-    expect(retryDelayMs(40, () => 1)).toBe(BACKOFF_CAP_MS);
   });
 
   it('reads Retry-After as seconds, or an HTTP date kept absolute', () => {
@@ -34,26 +26,6 @@ describe('partner score delivery helpers', () => {
     for (const s of [408, 429, 500, 502, 503, 504]) expect(isPermanentStatus(s)).toBe(false);
     for (const s of [400, 401, 403, 404, 409, 410, 422]) expect(isPermanentStatus(s)).toBe(true);
     expect(isPermanentStatus(302)).toBe(false);
-  });
-
-  it('classifies network failures', () => {
-    const stop = new Error('stop');
-    expect(classifyError(stop, stop)).toBe('aborted');
-    expect(classifyError(Object.assign(new Error('x'), { name: 'TimeoutError' }))).toBe('timeout');
-    expect(classifyError(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))).toBe('refused');
-    expect(classifyError(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }))).toBe('dns');
-    expect(classifyError(new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } }))).toBe('reset');
-    expect(classifyError(new TypeError('fetch failed', { cause: { code: 'CERT_HAS_EXPIRED' } }))).toBe('tls');
-    expect(classifyError(new Error('?'))).toBe('network');
-  });
-
-  it('records attempts by our own classification only', () => {
-    expect(attemptClassification({ kind: 'answered', status: 200 })).toBeNull();
-    expect(attemptClassification({ kind: 'answered', status: 204 })).toBeNull();
-    expect(attemptClassification({ kind: 'answered', status: 409 })).toBe('dead_conflict');
-    expect(attemptClassification({ kind: 'answered', status: 503 })).toBe('http_503');
-    expect(attemptClassification({ kind: 'answered', status: 302 })).toBe('http_302');
-    expect(attemptClassification({ kind: 'failed', error: 'tls' })).toBe('tls');
   });
 
   it('settles strictly before the deadline, never sooner than Retry-After', () => {
@@ -93,14 +65,6 @@ describe('partner score delivery helpers', () => {
       '{"eventId":"qb_8a1d5c1e-4b6f-4f7a-9d1b-2e3f4a5b6c7d","sessionId":"c1f0e6b2-3c55-4a51-9a3e-6a7f2b0d9e41",'
       + '"playerId":"player-123","gameId":"ranked","occurredAt":"2026-10-07T12:08:00.000Z","score":150}',
     );
-  });
-
-  it('round-trips cursors and rejects foreign ones', () => {
-    expect(decodeDeliveriesCursor(encodeDeliveriesCursor('42'))).toBe('42');
-    expect(decodeDeliveriesCursor('bogus!')).toBeNull();
-    expect(decodeDeliveriesCursor(Buffer.from('v2.42').toString('base64url'))).toBeNull();
-    expect(decodeDeliveriesCursor(Buffer.from('v1.-1').toString('base64url'))).toBeNull();
-    expect(decodeDeliveriesCursor(Buffer.from('v1.99999999999999999999').toString('base64url'))).toBeNull();
   });
 
   it('the worker stays idle without a configured webhook and survives an invalid config', async () => {

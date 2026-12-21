@@ -103,11 +103,11 @@ export const hqController = {
   // analytics
   async analytics(req: Request, res: Response): Promise<void> {
     const { days, fresh } = req.validated.query as AnalyticsQuery;
-    res.json(await (fresh ? hqAnalyticsService.analytics(days, { fresh: true }) : hqAnalyticsService.analytics(days)));
+    res.json(await hqAnalyticsService.analytics(days, fresh ? { fresh: true } : undefined));
   },
   async mainNumbers(req: Request, res: Response): Promise<void> {
     const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
-    res.json(await (fresh ? hqMainNumbers.get({ fresh: true }) : hqMainNumbers.get()));
+    res.json(await hqMainNumbers.get(fresh ? { fresh: true } : undefined));
   },
   /** Table Derby's dashboard for HQ → Partners: integers per Tbilisi day only, read from partner_daily_stats. */
   async tableDerby(_req: Request, res: Response): Promise<void> {
@@ -115,7 +115,7 @@ export const hqController = {
   },
   async posthog(req: Request, res: Response): Promise<void> {
     const { days, fresh } = req.validated.query as AnalyticsQuery;
-    res.json(await (fresh ? hqAnalyticsService.posthog(days, { fresh: true }) : hqAnalyticsService.posthog(days)));
+    res.json(await hqAnalyticsService.posthog(days, fresh ? { fresh: true } : undefined));
   },
 
   async departments(_req: Request, res: Response): Promise<void> {

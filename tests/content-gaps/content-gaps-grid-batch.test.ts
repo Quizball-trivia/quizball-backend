@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batchFromFixes, gridAliasLocale, projectRef } from '../../scripts/content-gaps-grid-batch.js';
+import { batchFromFixes, projectRef } from '../../scripts/content-gaps-grid-batch.js';
 
 // Invented footballers only: the repository is public.
 const pack = { namesById: new Map([['p1', 'Aro Bandel'], ['p2', 'Wim Xell']]), criterionKeys: new Set(['club:vale', 'club:moor']) };
@@ -24,10 +24,6 @@ describe('verified Grid fixes → private correction batch', () => {
       { id: '3', reason: 'footballer not in the source pack' }, { id: '4', reason: 'incomplete membership' },
       { id: '5', reason: 'criterion not in the source pack' }, { id: '6', reason: 'already in an unpublished batch' },
     ]);
-  });
-
-  it('maps the eight game languages onto the Grid alias languages', () => {
-    expect(['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr'].map(gridAliasLocale)).toEqual(['es', 'en', 'ka', 'tr', 'ru', 'en', 'en', 'en']);
   });
 
   it('reads the project from the decoded user name or host, so an encoded production URL is still production', () => {

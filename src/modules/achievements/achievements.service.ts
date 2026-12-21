@@ -134,8 +134,13 @@ export const achievementsService = {
           continue;
         }
         const existing = existingById.get(definition.id);
-        const progress = computeProgress(definition.id, metrics);
         const alreadyUnlocked = existing?.unlocked_at != null;
+        const computed = computeProgress(definition.id, metrics);
+        // An unlock is permanent, so its progress never falls back (a bot's history-awarded Lightning Counter has no
+        // answer times behind it). Winning Streak alone tracks the current streak after unlocking.
+        const progress = alreadyUnlocked && definition.id !== 'winning_streak'
+          ? Math.max(existing?.progress ?? 0, computed)
+          : computed;
         const unlockedNow = progress >= definition.target;
         const shouldPersist =
           existing == null

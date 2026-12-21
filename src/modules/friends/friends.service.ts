@@ -1,7 +1,8 @@
+import { portraitBalls } from '../badges/badges.flair.js';
 import { assertCapability } from '../users/capabilities.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { isUserAccountInactive, usersRepo } from '../users/users.repo.js';
-import { isPartnerOrStaff } from '../users/account-kind.js';
+import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 import { progressionService } from '../progression/progression.service.js';
 import { notificationsService } from '../notifications/notifications.service.js';
 import { logger } from '../../core/logger.js';
@@ -53,8 +54,9 @@ function toPlayerSummary(row: {
 export const friendsService = {
   async listFriends(userId: string) {
     const rows = await friendsRepo.listFriends(userId);
+    const balls = await portraitBalls(rows.map((row) => row.id));
     return {
-      friends: rows.map((row) => toPlayerSummary(row, 'friends')),
+      friends: rows.map((row) => ({ ...toPlayerSummary(row, 'friends'), ballId: balls.get(row.id) })),
     };
   },
 
@@ -64,16 +66,17 @@ export const friendsService = {
       friendsRepo.listOutgoingRequests(userId),
     ]);
 
+    const balls = await portraitBalls([...incomingRows, ...outgoingRows].map((row) => row.id));
     return {
       incoming: incomingRows.map((row) => ({
         requestId: row.request_id,
         createdAt: row.created_at,
-        user: toPlayerSummary(row, 'pending_received'),
+        user: { ...toPlayerSummary(row, 'pending_received'), ballId: balls.get(row.id) },
       })),
       outgoing: outgoingRows.map((row) => ({
         requestId: row.request_id,
         createdAt: row.created_at,
-        user: toPlayerSummary(row, 'pending_sent'),
+        user: { ...toPlayerSummary(row, 'pending_sent'), ballId: balls.get(row.id) },
       })),
       incomingCount: incomingRows.length,
     };
@@ -84,20 +87,25 @@ export const friendsService = {
       throw new BadRequestError('You cannot send a friend request to yourself');
     }
 
-    const senderUser = await usersRepo.getById(senderUserId);
+    const [senderUser, targetUser] = await Promise.all([
+      usersRepo.getById(senderUserId),
+      usersRepo.getById(targetUserId),
+    ]);
     if (senderUser) assertCapability(senderUser, 'social');
     if (senderUser && isPartnerOrStaff(senderUser)) throw new NotFoundError('Target user not found');
-    const targetUser = await usersRepo.getById(targetUserId);
     // Guests, partner players and partner staff are never friend targets: they are not discoverable accounts.
-    if (!targetUser || isUserAccountInactive(targetUser) || targetUser.is_guest || isPartnerOrStaff(targetUser)) {
+    if (!targetUser || isUserAccountInactive(targetUser) || targetUser.is_guest || isPartnerOrStaff(targetUser) || isUnreleasedBot(targetUser)) {
       throw new NotFoundError('Target user not found');
     }
 
-    if (await friendsRepo.friendshipExists(senderUserId, targetUserId)) {
+    const [alreadyFriends, existingPendingRequest] = await Promise.all([
+      friendsRepo.friendshipExists(senderUserId, targetUserId),
+      friendsRepo.getPendingRequestBetween(senderUserId, targetUserId),
+    ]);
+    if (alreadyFriends) {
       throw new ConflictError('Users are already friends');
     }
 
-    const existingPendingRequest = await friendsRepo.getPendingRequestBetween(senderUserId, targetUserId);
     if (existingPendingRequest) {
       if (existingPendingRequest.sender_user_id === senderUserId) {
         throw new ConflictError('Friend request already sent');
@@ -106,6 +114,7 @@ export const friendsService = {
     }
 
     const request = await friendsRepo.createFriendRequest(senderUserId, targetUserId);
+    if (!request) throw new NotFoundError('Target user not found');
 
     // Persist a feed notification for the recipient (additive to the interactive
     // friend-request row; this gives the bell badge + toast + 3-day retention).
@@ -113,8 +122,7 @@ export const friendsService = {
     // request row itself still lands so the live 30/70 responder worker can act.
     if (!targetUser.is_ai) {
       try {
-        const sender = await usersRepo.getById(senderUserId);
-        const senderName = sender?.nickname?.trim() || 'Someone';
+        const senderName = senderUser?.nickname?.trim() || 'Someone';
         await notificationsService.notify(targetUserId, {
           type: 'friend_request',
           title: { en: 'New friend request', es: 'Nueva solicitud de amistad', tr: 'Yeni arkadaşlık isteği', ka: 'ახალი მეგობრობის მოთხოვნა', ru: 'Новая заявка в друзья', pt: 'Novo pedido de amizade', de: 'Neue Freundschaftsanfrage', id: "Permintaan pertemanan baru", ar: "طلب صداقة جديد", it: 'Nuova richiesta di amicizia', fr: "Nouvelle demande d’ami", el: 'Νέο αίτημα φιλίας' },

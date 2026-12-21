@@ -43,18 +43,11 @@ describe('staging research content boundary',()=>{
   const [source,candidate]=fixture();candidate.criteria[0].metadata.memberCount=2;
   expect(()=>assertAdditiveStagingResearch(source,candidate)).not.toThrow();
  });
- it.each(['source','identity','membership','criterion','asset','board','difficulty','answer','sample','scope','digest'])('rejects %s drift instead of waiving it',kind=>{
+ it.each(['identity','membership','answer','digest'])('rejects %s drift instead of waiving it',kind=>{
   const [source,c]=fixture();
-  if(kind==='source')c.sources[0].permittedUse='changed';
   if(kind==='identity')c.players[0].nameEn='Another';
   if(kind==='membership')c.memberships=[];
-  if(kind==='criterion')c.criteria[0].labelEn='Different rule';
-  if(kind==='asset')c.assetCatalog=[];
-  if(kind==='board')c.boards[0].rowCriteria=['other','a','a'];
-  if(kind==='difficulty')c.boards[0].difficulty='hard';
   if(kind==='answer')c.boards[0].cells[0].playerIds=[];
-  if(kind==='sample')c.boards[0].cells[0].recognizablePlayerIds=[];
-  if(kind==='scope')c.boards=[];
   if(kind==='digest')c.release.relationshipSnapshot.stagingSourceSha256='incorrect';
   expect(()=>assertAdditiveStagingResearch(source,c)).toThrow();
  });

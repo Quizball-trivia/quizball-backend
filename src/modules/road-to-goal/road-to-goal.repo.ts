@@ -778,7 +778,7 @@ export const roadToGoalRepo = {
     return sql<Array<{ nickname: string; payout_coins: number; stake_coins: number; settled_at: string }>>`
       SELECT u.nickname, r.payout_coins::int AS payout_coins, r.stake_coins, r.settled_at
       FROM road_to_goal_rounds r JOIN users u ON u.id = r.user_id
-      WHERE r.status IN ('cashed', 'completed') AND r.payout_coins > r.stake_coins
+      WHERE r.status IN ('cashed', 'completed') AND r.payout_coins > r.stake_coins AND u.ai_kind IS DISTINCT FROM 'staged'
       ORDER BY r.settled_at DESC LIMIT ${limit}
     `;
   },

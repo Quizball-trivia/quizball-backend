@@ -1,3 +1,6 @@
+import { careerSpellings } from '../footballers/footballers.career.js';
+import { config } from '../../core/config.js';
+import { withCareerNames } from './tenable.career.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { createDeadlineGuard } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
@@ -151,7 +154,11 @@ export const tenableDirectories = {
       const arabicPin = await arabicLookup;
       const arabic = arabicPin ? await arabicRows(sql, kind, releaseId, entities, arabicPin) : null;
       const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, arabic, 'arabic', typoVeto)) : null;
-      const directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
+      let directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
+      if (kind === 'player' && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on') {
+        const names = await boundedLookup(careerSpellings).catch(() => []);
+        directory = withCareerNames(directory, names);
+      }
       const done = Date.now();
       logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
       return directory;

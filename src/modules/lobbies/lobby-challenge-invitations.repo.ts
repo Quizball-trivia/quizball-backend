@@ -24,7 +24,7 @@ export interface PendingLobbyChallengeInvitationRow extends LobbyChallengeInvita
   from_avatar_url: string | null;
   from_avatar_customization: Json | null;
   lobby_invite_code: string | null;
-  lobby_game_mode: 'friendly_possession' | 'friendly_party_quiz' | 'football_grid';
+  lobby_game_mode: import('../../realtime/socket.types.js').LobbyGameMode;
 }
 
 /** A pending challenge aimed at a bot, for the delayed decline worker. */
@@ -121,7 +121,7 @@ export const lobbyChallengeInvitationsRepo = {
       WHERE i.to_user_id = ${userId}
         AND i.status = 'pending'
         AND i.expires_at > NOW()
-        AND l.status = 'waiting'
+        AND l.status = 'waiting' AND l.host_user_id = i.from_user_id
       ORDER BY i.created_at DESC
     `;
   },
@@ -138,14 +138,18 @@ export const lobbyChallengeInvitationsRepo = {
 
   async expireStalePendingBetween(fromUserId: string, toUserId: string): Promise<void> {
     await sql`
-      UPDATE lobby_challenge_invitations
-      SET status = 'expired', updated_at = NOW()
+      -- Release the partial unique index for hidden invites as well as expired ones.
+      UPDATE lobby_challenge_invitations i
+      SET status = CASE WHEN expires_at <= NOW() THEN 'expired' ELSE 'canceled' END, updated_at = NOW()
       WHERE (
         (from_user_id = ${fromUserId} AND to_user_id = ${toUserId})
         OR (from_user_id = ${toUserId} AND to_user_id = ${fromUserId})
       )
         AND status = 'pending'
-        AND expires_at <= NOW()
+        AND (expires_at <= NOW() OR NOT EXISTS (
+          SELECT 1 FROM lobbies l
+          WHERE l.id = i.lobby_id AND l.status = 'waiting' AND l.host_user_id = i.from_user_id
+        ))
     `;
   },
 

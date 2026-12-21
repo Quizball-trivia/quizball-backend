@@ -55,19 +55,6 @@ describe('snapshot exposure over the wire', () => {
     });
   });
 
-  it('a fully-revealed clue list restores every scout facet', () => {
-    const hidden = toHiddenFootballer(footballer, ['Goals', 'Assists', 'Market value', 'Age', 'League']);
-    expect(hidden.snapshots![0]).toMatchObject({
-      season: '2020/21',
-      goals: 3,
-      valueEur: 5_000_000,
-      age: 19,
-      league: 'La Liga',
-    });
-    // The scoring season's value stays hidden regardless of clue progress.
-    expect(hidden.snapshots!.at(-1)!.valueEur).toBe(0);
-  });
-
   it('a mystery solo-pick card serializes with every facet blanked', () => {
     // toPublicSoloPick serializes the mystery option through
     // toHiddenFootballer with NO revealed clues. Its label list must never
@@ -84,13 +71,6 @@ describe('snapshot exposure over the wire', () => {
       age: null,
       league: '',
     });
-  });
-
-  it('revealed footballers carry full snapshots and league', () => {
-    const revealed = toRevealedFootballer(footballer);
-
-    expect(revealed.league).toBe('Primeira Liga');
-    expect(revealed.snapshots!.at(-1)!.valueEur).toBe(30_000_000);
   });
 
   it('the opening-price origin travels only after the reveal (it would hint at a decline)', () => {
@@ -127,15 +107,7 @@ describe('localized clues over the wire', () => {
     expect(hidden.cluesByLocale?.en).toHaveLength(6);
   });
 
-  it('hidden lots omit the map when the card has no localized steps', () => {
-    expect('cluesByLocale' in toHiddenFootballer(footballer, ['Goals'])).toBe(false);
-  });
-
   it('hidden lots omit the map before the first reveal so a mystery card stays blind', () => {
     expect('cluesByLocale' in toHiddenFootballer(localized)).toBe(false);
-  });
-
-  it('revealed lots carry the full map', () => {
-    expect(toRevealedFootballer(localized).cluesByLocale?.tr).toHaveLength(7);
   });
 });

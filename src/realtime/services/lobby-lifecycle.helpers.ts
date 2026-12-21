@@ -1,4 +1,4 @@
-import { removeUserFromLobbySockets, transferHostIfNeeded } from './lobby-membership.helpers.js';
+import { removeUserFromLobbySockets, transferHostIfNeeded, withLobbyLeaveLock } from './lobby-membership.helpers.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
@@ -130,6 +130,20 @@ export function getNextDraftActorId(
 
 export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId: string): Promise<void> {
   const lobby = await lobbiesRepo.getById(lobbyId);
+  // Ranked-AI rooms serialize on their own advisory lock; a friend room waits for its room lock.
+  if (lobby && isRankedAiLobby(lobby)) return leaveLobbyNow(io, lobbyId, userId, lobby);
+  await withLobbyLeaveLock(lobbyId, async (locked) => {
+    const current = await lobbiesRepo.getById(lobbyId);
+    // Only a waiting room is left behind: one that started meanwhile keeps the player's seat.
+    if (current && current.status !== 'waiting') {
+      logger.info({ lobbyId, userId, status: current.status }, 'Auto-leave skipped: previous room started');
+      return;
+    }
+    await leaveLobbyNow(io, lobbyId, userId, current, locked);
+  });
+}
+
+async function leaveLobbyNow(io: QuizballServer, lobbyId: string, userId: string, lobby: Awaited<ReturnType<typeof lobbiesRepo.getById>>, lockHeld = false): Promise<void> {
 
   if (lobby && isRankedAiLobby(lobby)) {
     // Ranked-AI: the HUMAN member removal + bot release + teardown ALL happen
@@ -138,8 +152,10 @@ export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId
     // this NO-OPS and the human stays (Sol P1); the in-match machinery handles the
     // drop. Also no-ops if Redis is down / reservation already transferred.
     await releaseRankedAiLobbyMemberSafely(lobbyId, userId);
-  } else {
-    await lobbiesRepo.removeMember(lobbyId, userId, 'auto_leave_previous_room');
+  } else if (await lobbiesRepo.removeMemberIfRoomStatus(lobbyId, userId, 'waiting', 'auto_leave_previous_room') === 'kept') {
+    // Started since it was read (with or without the room lock): the seat stays.
+    logger.info({ lobbyId, userId }, 'Auto-leave skipped: previous room started');
+    return;
   }
   await removeUserFromLobbySockets(io, lobbyId, userId);
   logger.info({ lobbyId, userId }, 'Auto-removed from previous lobby');
@@ -149,11 +165,11 @@ export async function autoLeaveLobby(io: QuizballServer, lobbyId: string, userId
     return;
   }
 
-  if (lobby && lobby.status === 'waiting' && lobby.host_user_id === userId) {
+  if (lobby && lobby.status === 'waiting') {
     await transferHostIfNeeded(lobbyId, userId);
   }
 
-  await syncFriendlyLobbyModeForMemberCount(lobbyId);
+  await syncFriendlyLobbyModeForMemberCount(lobbyId, { lockHeld });
 
   await emitLobbyState(io, lobbyId);
 }
@@ -204,6 +220,7 @@ export async function closeLobbyIfEmpty(io: QuizballServer, lobbyId: string, rea
   await warmupRealtimeService.cleanupLobby(lobbyId);
   logger.info({ lobbyId }, 'Lobby deleted (no members)');
   io.to(`lobby:${lobbyId}`).emit('lobby:state', {
+    snapshotAtMs: Date.now(),
     lobbyId,
     mode: 'friendly',
     status: 'closed',

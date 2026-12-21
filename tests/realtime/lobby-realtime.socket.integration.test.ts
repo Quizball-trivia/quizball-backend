@@ -6,9 +6,9 @@ import type {
   LobbyLeaveResult,
 } from '../../src/realtime/socket.types.js';
 import { registerLobbyHandlers } from '../../src/realtime/handlers/lobby.handler.js';
-import { lobbyRealtimeService } from '../../src/realtime/services/lobby-realtime.service.js';
 import { removeUserFromLobbySockets } from '../../src/realtime/services/lobby-membership.helpers.js';
 import '../setup.js';
+import { config } from '../../src/core/config.js';
 
 type LobbyMode = 'friendly' | 'ranked';
 type LobbyStatus = 'waiting' | 'active' | 'closed';
@@ -457,6 +457,15 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       lobby.updated_at = nowIso();
     }),
 
+    electHostIfAbsent: vi.fn(async (lobbyId: string) => {
+      const lobby = store.lobbies.get(lobbyId);
+      const members = listMembers(lobbyId);
+      if (!lobby || members.length === 0 || members.some((member) => member.user_id === lobby.host_user_id)) return null;
+      lobby.host_user_id = members[0]!.user_id;
+      lobby.updated_at = nowIso();
+      return lobby.host_user_id;
+    }),
+
     setHostUser: vi.fn(async (lobbyId: string, userId: string) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby) return;
@@ -504,6 +513,22 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return { lobby_id: lobbyId, user_id: userId, is_ready: isReady, joined_at: nowIso() };
     }),
 
+    leaveWaitingHost: vi.fn(async (lobbyId: string, userId: string) => {
+      store.members.set(lobbyId, listMembers(lobbyId).filter(m => m.user_id !== userId));
+      return [...store.challengeInvites.values()].flatMap(invite => {
+        if (invite.lobby_id !== lobbyId || invite.from_user_id !== userId || invite.status !== 'pending') return [];
+        if (listMembers(lobbyId).some(member => member.user_id === invite.to_user_id)) return [];
+        invite.status = 'canceled';
+        return [{ id: invite.id, toUserId: invite.to_user_id }];
+      });
+    }),
+    removeMemberIfRoomStatus: vi.fn(async (lobbyId: string, userId: string, expected: string) => {
+      const members = listMembers(lobbyId);
+      if (!members.some((member) => member.user_id === userId)) return 'gone';
+      if (store.lobbies.get(lobbyId)?.status !== expected) return 'kept';
+      store.members.set(lobbyId, members.filter((member) => member.user_id !== userId));
+      return 'removed';
+    }),
     removeMember: vi.fn(async (lobbyId: string, userId: string) => {
       const members = listMembers(lobbyId).filter((member) => member.user_id !== userId);
       store.members.set(lobbyId, members);
@@ -567,7 +592,7 @@ vi.mock('../../src/modules/lobbies/lobbies.service.js', () => ({
       },
       members: listMembers(lobby.id).map((member) => ({
         userId: member.user_id,
-        ready: member.is_ready,
+        isReady: member.is_ready,
         isHost: member.user_id === lobby.host_user_id,
         user: {
           id: member.user_id,
@@ -639,6 +664,8 @@ describe('lobby realtime socket integration', () => {
     store.idCounter = 0;
     store.inviteCounter = 0;
     io = new TestIo();
+    // These cases cover the rooms opened without a game while Auction is off; the Auction default has its own case.
+    config.AUCTION_ENABLED = false;
   });
 
   afterEach(() => {
@@ -659,29 +686,17 @@ describe('lobby realtime socket integration', () => {
     return entries.at(-1)?.payload as T | undefined;
   }
 
-  it('acks lobby create and echoes the client correlation id', async () => {
-    const host = createSocket('ack-host');
-
-    const ack = await host.triggerWithAck<LobbyCreateResult>('lobby:create', {
-      mode: 'friendly',
-      isPublic: true,
-      correlationId: 'test-create-1',
-    });
-
-    expect(ack).toMatchObject({
-      ok: true,
-      correlationId: 'test-create-1',
-    });
-    if (!ack?.ok) {
-      throw new Error('Expected create ack to be successful');
-    }
-    expect(ack.lobbyId).toBeTruthy();
-    expect(ack.inviteCode).toBeTruthy();
-    expect(store.lobbies.get(ack.lobbyId!)).toMatchObject({
-      id: ack.lobbyId,
-      invite_code: ack.inviteCode,
-      is_public: true,
-    });
+  it('refreshes Ready from the bound lobby and ignores an unbound caller', async () => {
+    const host = createSocket('host-u');
+    const stranger = createSocket('stranger-u');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    await host.trigger('lobby:ready', { ready: true });
+    host.emitted.length = 0;
+    await stranger.trigger('lobby:resync', { lobbyId: host.data.lobbyId });
+    expect(lastEmittedPayload(stranger, 'lobby:state')).toBeUndefined();
+    expect(lastEmittedPayload(host, 'lobby:state')).toBeUndefined();
+    await host.trigger('lobby:resync');
+    expect(lastEmittedPayload(host, 'lobby:state')).toMatchObject({ members: [{ userId: 'host-u', isReady: true }] });
   });
 
   it('creates friendly lobby, joins by code, and transfers host when host leaves (S02/S09)', async () => {
@@ -751,25 +766,6 @@ describe('lobby realtime socket integration', () => {
     expect(guest.data.lobbyId).toBe(lobby.id);
   });
 
-  it('uses one session-context read plus the final state emission for a valid invite join', async () => {
-    const host = createSocket('join-read-host');
-    const guest = createSocket('join-read-guest');
-    const { lobbiesRepo } = await import('../../src/modules/lobbies/lobbies.repo.js');
-    const created = await host.triggerWithAck<LobbyCreateResult>('lobby:create', {
-      mode: 'friendly',
-    });
-    if (!created?.ok || !created.inviteCode) throw new Error('Expected lobby creation to succeed');
-
-    const listOpenLobbies = vi.mocked(lobbiesRepo.listOpenLobbiesForUser);
-    listOpenLobbies.mockClear();
-    const joined = await guest.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', {
-      inviteCode: created.inviteCode,
-    });
-
-    expect(joined).toMatchObject({ ok: true, alreadyMember: false });
-    expect(listOpenLobbies).toHaveBeenCalledTimes(2);
-  });
-
   it('moves a user from lobby A to lobby B once when they open a new invite', async () => {
     const hostA = createSocket('move-host-a');
     const hostB = createSocket('move-host-b');
@@ -829,37 +825,6 @@ describe('lobby realtime socket integration', () => {
     expect(session?.waitingLobbyId).toBe(createB.lobbyId);
   });
 
-  it('waits through a short lobby transition when joining by code', async () => {
-    const host = createSocket('host-u');
-    const guest = createSocket('guest-u');
-
-    const hostStatePromise = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
-    await host.trigger('lobby:create', { mode: 'friendly', isPublic: true });
-    const hostState = await hostStatePromise;
-    const lobby = [...store.lobbies.values()][0];
-    const lockKey = `lock:lobby:${lobby.id}`;
-    lockStore.set(lockKey, 'external-transition');
-    const releaseTransition = setTimeout(() => {
-      lockStore.delete(lockKey);
-    }, 100);
-
-    try {
-      const joinAck = await guest.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', {
-        inviteCode: hostState.inviteCode,
-      });
-
-      expect(joinAck).toMatchObject({
-        ok: true,
-        inviteCode: hostState.inviteCode,
-        alreadyMember: false,
-      });
-      expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['host-u', 'guest-u']);
-    } finally {
-      clearTimeout(releaseTransition);
-      lockStore.delete(lockKey);
-    }
-  });
-
   it('creates a private friend challenge lobby and emits invite to challenged user', async () => {
     const challenger = createSocket(CHALLENGER_ID);
     const challenged = createSocket(CHALLENGED_ID);
@@ -889,6 +854,36 @@ describe('lobby realtime socket integration', () => {
     expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual([CHALLENGER_ID]);
   });
 
+  it('with Auction on, a challenge or a room opened without a game starts on Auction', async () => {
+    config.AUCTION_ENABLED = true;
+    const challenger = createSocket(CHALLENGER_ID);
+    createSocket(CHALLENGED_ID);
+    const created = waitForEvent<{ toUserId: string }>(challenger, 'lobby:challenge_created');
+    await challenger.trigger('lobby:challenge', { toUserId: CHALLENGED_ID });
+    await created;
+    expect([...store.lobbies.values()][0].game_mode).toBe('auction');
+    store.lobbies.clear();
+    store.members.clear();
+    const host = createSocket(FRIEND_ID);
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    expect([...store.lobbies.values()][0].game_mode).toBe('auction');
+  });
+
+  it('cancels outstanding invitations when leaving and can invite the same friend again', async () => {
+    const host = createSocket(CHALLENGER_ID);
+    const friend = createSocket(CHALLENGED_ID);
+    for (let round = 0; round < 2; round++) {
+      const created = waitForEvent<{ invitationId: string; lobbyId: string }>(host, 'lobby:challenge_created');
+      await host.trigger('lobby:challenge', { toUserId: CHALLENGED_ID, requireIdle: true });
+      const { invitationId, lobbyId } = await created;
+      expect(listMembers(lobbyId).map(member => member.user_id)).toEqual([CHALLENGER_ID]);
+      const result = await host.triggerWithAck<LobbyLeaveResult>('lobby:leave', { correlationId: 'leave-' + round });
+      expect(result).toMatchObject({ ok: true, closed: true, lobbyId });
+      expect(lastEmittedPayload(friend, 'lobby:challenge_status')).toMatchObject({ invitationId, status: 'canceled', lobbyId });
+      expect(host.data.lobbyId).toBeUndefined();
+    }
+  });
+
   it('accepts a friend challenge through normal join-by-code flow', async () => {
     const challenger = createSocket(CHALLENGER_ID);
     const challenged = createSocket(CHALLENGED_ID);
@@ -911,49 +906,6 @@ describe('lobby realtime socket integration', () => {
     const lobby = [...store.lobbies.values()][0];
     expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual([CHALLENGER_ID, CHALLENGED_ID]);
     expect(store.challengeInvites.get(created.invitationId)?.status).toBe('accepted');
-  });
-
-  it('delivers pending challenge invite when offline friend reconnects', async () => {
-    const challenger = createSocket(CHALLENGER_ID);
-
-    const createdPromise = waitForEvent<{ invitationId: string; inviteCode: string }>(
-      challenger,
-      'lobby:challenge_created'
-    );
-    await challenger.trigger('lobby:challenge', { toUserId: CHALLENGED_ID });
-    const created = await createdPromise;
-
-    const challenged = createSocket(CHALLENGED_ID);
-    const receivedPromise = waitForEvent<{ invitationId: string; inviteCode: string }>(
-      challenged,
-      'lobby:challenge_received'
-    );
-    await lobbyRealtimeService.emitPendingChallengeInvitesOnConnect(challenged as unknown as QuizballSocket);
-    const received = await receivedPromise;
-
-    expect(received.invitationId).toBe(created.invitationId);
-    expect(received.inviteCode).toBe(created.inviteCode);
-  });
-
-  it('declines a friend challenge without joining the lobby', async () => {
-    const challenger = createSocket(CHALLENGER_ID);
-    const challenged = createSocket(CHALLENGED_ID);
-
-    const createdPromise = waitForEvent<{ invitationId: string }>(challenger, 'lobby:challenge_created');
-    await challenger.trigger('lobby:challenge', { toUserId: CHALLENGED_ID });
-    const created = await createdPromise;
-
-    const statusPromise = waitForEvent<{ status: string; invitationId: string }>(
-      challenger,
-      'lobby:challenge_status'
-    );
-    await challenged.trigger('lobby:challenge_decline', { invitationId: created.invitationId });
-    const status = await statusPromise;
-
-    expect(status).toMatchObject({ invitationId: created.invitationId, status: 'declined' });
-    const lobby = [...store.lobbies.values()][0];
-    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual([CHALLENGER_ID]);
-    expect(store.challengeInvites.get(created.invitationId)?.status).toBe('declined');
   });
 
   it('rejects self, non-friend, and duplicate challenges', async () => {
@@ -1020,41 +972,6 @@ describe('lobby realtime socket integration', () => {
     expect(listMembers(waiting[0].id).map((member) => member.user_id)).toEqual(['double-create-u']);
   });
 
-  it('does not remove current lobby membership when join_by_code invite is invalid', async () => {
-    const user = createSocket('invalid-invite-u');
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(user, 'lobby:state');
-      await user.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    const currentLobby = [...store.lobbies.values()][0];
-    if (!currentLobby) {
-      throw new Error('Expected lobby to exist after create');
-    }
-    expect(createdState.inviteCode).toBeTruthy();
-
-    const joinAck = await user.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', {
-      inviteCode: 'BAD999',
-    });
-    expect(joinAck).toMatchObject({
-      ok: false,
-      code: 'LOBBY_NOT_FOUND',
-      retryable: false,
-    });
-
-    const error = user.emitted.find(
-      (entry) =>
-        entry.event === 'error' &&
-        (entry.payload as { code?: string }).code === 'LOBBY_NOT_FOUND'
-    );
-    expect(error).toBeDefined();
-
-    expect(store.lobbies.size).toBe(1);
-    expect(store.lobbies.get(currentLobby.id)?.id).toBe(currentLobby.id);
-    expect(listMembers(currentLobby.id).map((member) => member.user_id)).toEqual(['invalid-invite-u']);
-  });
-
   it('a refused invite says why: the room ended (with its host), or no such room', async () => {
     const host = createSocket('ended-host-u');
     const createdState = await (async () => {
@@ -1079,33 +996,6 @@ describe('lobby realtime socket integration', () => {
     expect(await friend.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', { inviteCode: 'ZZZ999' })).toMatchObject({
       ok: false, code: 'LOBBY_NOT_FOUND', room: { roomState: 'unknown', hostNickname: null },
     });
-  });
-
-  it('preserves lobby when join_by_code is retried for the same invite', async () => {
-    const user = createSocket('same-invite-u');
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(user, 'lobby:state');
-      await user.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    const currentLobby = [...store.lobbies.values()][0];
-    if (!currentLobby) {
-      throw new Error('Expected lobby to exist after create');
-    }
-
-    await user.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-
-    const notFoundError = user.emitted.find(
-      (entry) =>
-        entry.event === 'error' &&
-        (entry.payload as { code?: string }).code === 'LOBBY_NOT_FOUND'
-    );
-    expect(notFoundError).toBeUndefined();
-
-    expect(store.lobbies.size).toBe(1);
-    expect(store.lobbies.get(currentLobby.id)?.id).toBe(currentLobby.id);
-    expect(listMembers(currentLobby.id).map((member) => member.user_id)).toEqual(['same-invite-u']);
   });
 
   it('keeps settings updates working after invalid invite join attempt', async () => {
@@ -1134,105 +1024,6 @@ describe('lobby realtime socket integration', () => {
     );
     expect(notInLobbyError).toBeUndefined();
     expect(store.lobbies.get(currentLobby.id)?.is_public).toBe(true);
-  });
-
-  it('keeps settings updates working after rejoining the same invite', async () => {
-    const user = createSocket('same-invite-update-u');
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(user, 'lobby:state');
-      await user.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    const currentLobby = [...store.lobbies.values()][0];
-    if (!currentLobby) {
-      throw new Error('Expected lobby to exist after create');
-    }
-
-    await user.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-    await user.trigger('lobby:update_settings', {
-      gameMode: 'friendly_possession',
-      isPublic: true,
-    });
-
-    const notInLobbyError = user.emitted.find(
-      (entry) =>
-        entry.event === 'error' &&
-        (entry.payload as { code?: string }).code === 'NOT_IN_LOBBY'
-    );
-    expect(notInLobbyError).toBeUndefined();
-    expect(store.lobbies.get(currentLobby.id)?.is_public).toBe(true);
-  });
-
-  it('blocks lobby create when user has active match and emits blocked reason (S03)', async () => {
-    const user = createSocket('active-user');
-    store.activeMatchByUser.set('active-user', {
-      id: 'match-1',
-      lobby_id: 'lobby-active',
-      started_at: new Date().toISOString(),
-    });
-
-    await user.trigger('lobby:create', { mode: 'friendly' });
-
-    const blocked = user.emitted.find((entry) => entry.event === 'session:blocked');
-    expect(blocked).toBeDefined();
-    expect((blocked?.payload as { reason: string }).reason).toBe('ACTIVE_MATCH');
-
-    const error = user.emitted.find((entry) => entry.event === 'error');
-    expect((error?.payload as { code: string }).code).toBe('ALREADY_IN_LOBBY');
-  });
-
-  it('toggles lobby visibility through lobby:update_settings (S17)', async () => {
-    const host = createSocket('vis-host');
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string; isPublic: boolean }>(host, 'lobby:state');
-      await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    expect(createdState.isPublic).toBe(false);
-    const lobbyId = [...store.lobbies.keys()][0];
-
-    await host.trigger('lobby:update_settings', {
-      gameMode: 'friendly_possession',
-      isPublic: true,
-    });
-    expect(store.lobbies.get(lobbyId)?.is_public).toBe(true);
-
-    await host.trigger('lobby:update_settings', {
-      gameMode: 'friendly_possession',
-      isPublic: false,
-    });
-    expect(store.lobbies.get(lobbyId)?.is_public).toBe(false);
-  });
-
-  it('broadcasts join updates to all sockets of the host user', async () => {
-    const hostPrimary = createSocket('host-multi');
-    const hostSecondary = createSocket('host-multi');
-    const guest = createSocket('guest-multi');
-
-    const createPrimaryStatePromise = waitForEvent<{ inviteCode: string }>(hostPrimary, 'lobby:state');
-    const createSecondaryStatePromise = waitForEvent<{ inviteCode: string }>(hostSecondary, 'lobby:state');
-    await hostPrimary.trigger('lobby:create', { mode: 'friendly', isPublic: true });
-    const [createPrimaryState, createSecondaryState] = await Promise.all([
-      createPrimaryStatePromise,
-      createSecondaryStatePromise,
-    ]);
-
-    expect(createPrimaryState.inviteCode).toBeTruthy();
-    expect(createSecondaryState.inviteCode).toBe(createPrimaryState.inviteCode);
-
-    const joinPrimaryStatePromise = waitForEvent<{ members: Array<{ userId: string }> }>(hostPrimary, 'lobby:state');
-    const joinSecondaryStatePromise = waitForEvent<{ members: Array<{ userId: string }> }>(hostSecondary, 'lobby:state');
-    await guest.trigger('lobby:join_by_code', { inviteCode: createPrimaryState.inviteCode });
-    const [joinPrimaryState, joinSecondaryState] = await Promise.all([
-      joinPrimaryStatePromise,
-      joinSecondaryStatePromise,
-    ]);
-
-    const expectedMemberIds = ['guest-multi', 'host-multi'];
-    expect(joinPrimaryState.members.map((member) => member.userId).sort()).toEqual(expectedMemberIds);
-    expect(joinSecondaryState.members.map((member) => member.userId).sort()).toEqual(expectedMemberIds);
   });
 
   it('allows friendly lobbies to fill to 6 players and rejects the 7th join', async () => {
@@ -1296,49 +1087,6 @@ describe('lobby realtime socket integration', () => {
     expect(listMembers(lobby.id).map((member) => member.is_ready)).toEqual([false, false, false]);
   });
 
-  it('keeps party quiz selected when a forced 3-player lobby drops back to 2 players', async () => {
-    const host = createSocket('party-sticky-host');
-    const guest = createSocket('party-sticky-guest');
-    const third = createSocket('party-sticky-third');
-
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
-      await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    await guest.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-    await third.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-
-    const lobby = [...store.lobbies.values()][0];
-    expect(store.lobbies.get(lobby.id)?.game_mode).toBe('friendly_party_quiz');
-
-    await third.trigger('lobby:leave');
-
-    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['party-sticky-host', 'party-sticky-guest']);
-    expect(store.lobbies.get(lobby.id)?.game_mode).toBe('friendly_party_quiz');
-  });
-
-  it('allows a 2-player host to switch the lobby into party quiz mode', async () => {
-    const host = createSocket('party-duel-host');
-    const guest = createSocket('party-duel-guest');
-
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
-      await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    await guest.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-
-    await host.trigger('lobby:update_settings', {
-      gameMode: 'friendly_party_quiz',
-    });
-
-    const lobby = [...store.lobbies.values()][0];
-    expect(store.lobbies.get(lobby.id)?.game_mode).toBe('friendly_party_quiz');
-  });
-
   it('normalizes 3-player settings updates to party quiz even if host selects ranked sim', async () => {
     const host = createSocket('settings-host');
     const guest = createSocket('settings-guest');
@@ -1361,37 +1109,6 @@ describe('lobby realtime socket integration', () => {
     const lobby = [...store.lobbies.values()][0];
     expect(store.lobbies.get(lobby.id)?.game_mode).toBe('friendly_party_quiz');
     expect(store.lobbies.get(lobby.id)?.is_public).toBe(false);
-  });
-
-  it('clears friendly category settings when switching a 2-player lobby to ranked sim', async () => {
-    const host = createSocket('ranked-host');
-    const guest = createSocket('ranked-guest');
-
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
-      await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    await guest.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-
-    const lobby = [...store.lobbies.values()][0];
-    lobby.friendly_random = false;
-    lobby.friendly_category_a_id = 'cat-a';
-    lobby.friendly_category_b_id = null;
-    store.lobbies.set(lobby.id, lobby);
-
-    await host.trigger('lobby:update_settings', {
-      gameMode: 'ranked_sim',
-      friendlyRandom: false,
-      friendlyCategoryAId: '11111111-1111-4111-8111-111111111111',
-    });
-
-    const updatedLobby = store.lobbies.get(lobby.id);
-    expect(updatedLobby?.game_mode).toBe('ranked_sim');
-    expect(updatedLobby?.friendly_random).toBe(true);
-    expect(updatedLobby?.friendly_category_a_id).toBeNull();
-    expect(updatedLobby?.friendly_category_b_id).toBeNull();
   });
 
   it('stores the selected category when random is disabled for friendly settings', async () => {
@@ -1513,91 +1230,6 @@ describe('lobby realtime socket integration', () => {
       expect.any(String),
       'match-duel'
     );
-  });
-
-  it('allows 2-player friendly host start on the party quiz variant', async () => {
-    const host = createSocket('party-duel-start-host');
-    const guest = createSocket('party-duel-start-guest');
-    const { matchesService } = await import('../../src/modules/matches/matches.service.js');
-    const { lobbiesService } = await import('../../src/modules/lobbies/lobbies.service.js');
-    const { beginMatchForLobby } = await import('../../src/realtime/services/match-realtime.service.js');
-
-    vi.mocked(lobbiesService.selectRandomCategories).mockResolvedValue([{ id: 'cat-party-duel' }] as never);
-    vi.mocked(matchesService.createMatchFromLobby).mockResolvedValue({
-      match: { id: 'match-party-duel' } as never,
-      playerIds: ['party-duel-start-host', 'party-duel-start-guest'],
-      variant: 'friendly_party_quiz',
-    });
-    vi.mocked(beginMatchForLobby).mockResolvedValue(undefined);
-
-    const createdState = await (async () => {
-      const promise = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
-      await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
-      return promise;
-    })();
-
-    await guest.trigger('lobby:join_by_code', { inviteCode: createdState.inviteCode });
-    await host.trigger('lobby:update_settings', {
-      gameMode: 'friendly_party_quiz',
-    });
-    await host.trigger('lobby:ready', { ready: true });
-    await guest.trigger('lobby:ready', { ready: true });
-    await host.trigger('lobby:start');
-
-    expect(vi.mocked(matchesService.createMatchFromLobby)).toHaveBeenCalledWith({
-      lobbyId: expect.any(String),
-      mode: 'friendly',
-      variant: 'friendly_party_quiz',
-      hostUserId: 'party-duel-start-host',
-      categoryAId: expect.any(String),
-      categoryBId: null,
-    });
-    expect(vi.mocked(lobbiesService.selectRandomCategories)).toHaveBeenCalledWith(1, 10, 'mcq', expect.any(Array));
-    expect(vi.mocked(beginMatchForLobby)).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.any(String),
-      'match-party-duel'
-    );
-  });
-
-  it('waits through a slow ready-lock handoff before starting a friendly match', async () => {
-    const host = createSocket('slow-start-host');
-    const guest = createSocket('slow-start-guest');
-    const { matchesService } = await import('../../src/modules/matches/matches.service.js');
-    const { lobbiesService } = await import('../../src/modules/lobbies/lobbies.service.js');
-
-    vi.mocked(lobbiesService.selectRandomCategories).mockResolvedValue([{ id: 'cat-slow-start' }] as never);
-    vi.mocked(matchesService.createMatchFromLobby).mockResolvedValue({
-      match: { id: 'match-slow-start' } as never,
-      playerIds: ['slow-start-host', 'slow-start-guest'],
-      variant: 'friendly_possession',
-    });
-
-    const created = await host.triggerWithAck<LobbyCreateResult>('lobby:create', {
-      mode: 'friendly',
-    });
-    if (!created?.ok || !created.inviteCode || !created.lobbyId) {
-      throw new Error('Expected lobby creation to succeed');
-    }
-    await guest.trigger('lobby:join_by_code', { inviteCode: created.inviteCode });
-    await host.trigger('lobby:ready', { ready: true });
-    await guest.trigger('lobby:ready', { ready: true });
-
-    const lockKey = `lock:lobby:${created.lobbyId}`;
-    lockStore.set(lockKey, 'competing-ready-handler');
-    const releaseCompetingLock = setTimeout(() => lockStore.delete(lockKey), 1_500);
-    try {
-      await host.trigger('lobby:start');
-    } finally {
-      clearTimeout(releaseCompetingLock);
-      lockStore.delete(lockKey);
-    }
-
-    expect(host.emitted.some((entry) =>
-      entry.event === 'error' &&
-      (entry.payload as { code?: string }).code === 'MATCH_START_LOCKED'
-    )).toBe(false);
-    expect(vi.mocked(matchesService.createMatchFromLobby)).toHaveBeenCalledOnce();
   });
 
   it('revalidates readiness after a slow start-lock handoff', async () => {

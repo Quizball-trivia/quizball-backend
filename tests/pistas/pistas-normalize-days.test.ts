@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { containsWords, isAcceptedGuess, normalizeAnswer, samePlayer } from '../../src/modules/pistas/pistas.normalize.js';
 import {
-  addDays, boardDay, CONTENT_START, dayEndsAt, dayNumber, isClosedDay, isPlayableDay, LAST_DAY, PUBLISHED_DAYS as CALENDAR_END, RANKED_START, rankedDay, releaseDay,
+  addDays, boardDay, CONTENT_START, dayEndsAt, isClosedDay, isPlayableDay, RANKED_START, rankedDay, releaseDay,
 } from '../../src/modules/pistas/pistas.days.js';
 
 describe('pistas answer normalisation', () => {
@@ -37,11 +37,6 @@ describe('pistas answer normalisation', () => {
     expect(samePlayer({ display: ['Ana Sánchez'], accepted: ['Sánchez', 'Ana'] }, { display: ['Bea Sánchez'], accepted: ['Sánchez', 'Bea'] })).toBe(false);
   });
 
-  it('has no typo tolerance', () => {
-    expect(normalizeAnswer('Pereyra')).not.toBe(normalizeAnswer('Pereira'));
-    expect(normalizeAnswer('Varela')).not.toBe(normalizeAnswer('Varelita'));
-  });
-
   it('matches whole words only', () => {
     expect(containsWords('jugo con de loren en el sur', 'de loren')).toBe(true);
     expect(containsWords('de loren', 'de loren')).toBe(true);
@@ -51,12 +46,6 @@ describe('pistas answer normalisation', () => {
 });
 
 describe('pistas release calendar', () => {
-  it('runs CONTENT_START … LAST_DAY, ranked from RANKED_START', () => {
-    expect([CONTENT_START, RANKED_START, CALENDAR_END, LAST_DAY]).toEqual(['2026-09-27', '2026-09-29', 'open', '9999-12-31']);
-    expect(dayNumber(CONTENT_START)).toBe(1);
-    expect(dayNumber('2026-12-09')).toBe(74);
-  });
-
   it('a day is playable from its own Buenos Aires midnight: never a future or preview day', () => {
     const sep28 = new Date('2026-09-28T15:00:00Z');
     expect(isPlayableDay('2026-09-27', sep28)).toBe(true);

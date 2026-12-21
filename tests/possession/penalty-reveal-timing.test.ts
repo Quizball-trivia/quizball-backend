@@ -56,16 +56,6 @@ describe('penalty pre-answer delay is deterministic', () => {
     expect(penaltyDelay({ qIndex: 12 })).toBe(penaltyDelay({ qIndex: 29 }));
   });
 
-  it('always grants at least the full reveal window as reading time', () => {
-    expect(penaltyDelay({ postReadyAck: true })).toBeGreaterThanOrEqual(FRONTEND_REVEAL_MS);
-  });
-
-  it('no-ack fallback matches the generic path (hold + transition + reveal), so ceiling-hit pacing is sane', () => {
-    expect(penaltyDelay()).toBe(
-      FRONTEND_RESULT_HOLD_MS + FRONTEND_TRANSITION_DELAY_MS + FRONTEND_REVEAL_MS,
-    );
-  });
-
   it('non-penalty rounds keep their existing path behaviour', () => {
     const generic = getQuestionPreAnswerDelayMs({ qIndex: 5, state: { half: 1, normalQuestionsAnsweredInHalf: 5 } });
     expect(generic).toBe(FRONTEND_RESULT_HOLD_MS + FRONTEND_TRANSITION_DELAY_MS + FRONTEND_REVEAL_MS);

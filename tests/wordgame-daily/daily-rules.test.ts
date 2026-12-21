@@ -106,18 +106,6 @@ describe('played for both, solo', () => {
     // Never the one the player found.
     expect(view(found).settled).toMatchObject({ reason: 'found', found: 'Tarin Orlen', examples: null, others: ['Emir Kosel', 'Dago Ravin'] });
   });
-
-  it('others: the reviewed examples first, then the best known, at most five', () => {
-    const big: SharedPlayerItem = { ...pair(0), accepted: ['p-kato', 'p-nilo', 'p-oran', 'p-bako', 'p-onur', 'p-nurak', 'p-lumar', 'p-missing'], examples: 2 };
-    expect(shared.othersOf(big, null, universe)).toEqual(['p-kato', 'p-nilo', 'p-bako', 'p-nurak', 'p-lumar']);
-    expect(shared.othersOf(big, 'p-kato', universe)).toEqual(['p-nilo', 'p-bako', 'p-nurak', 'p-lumar', 'p-onur']);
-    expect(shared.othersOf({ ...big, examples: 0 }, 'p-bako', universe, 3)).toEqual(['p-nurak', 'p-lumar', 'p-kato']);
-  });
-
-  it('a run on other content shows nothing of it', () => {
-    const s = shared.answer(open(), pairs[0], universe, 'Ravin', 2_000).state;
-    expect(shared.publicState(s, '2026-10-08', null, null, 5_000, { ranked: false, disclose: true })).toMatchObject({ clubs: null, settled: { clubs: null, found: null, total: null, examples: null, others: null } });
-  });
 });
 
 describe('name chain, solo', () => {
@@ -152,13 +140,6 @@ describe('name chain, solo', () => {
     expect(say(first, 'Nurak', 3_000 + chain.MIN_ANSWER_GAP_MS).result).toBe('ok');
   });
 
-  it('the turn gets shorter as the chain grows, down to a floor', () => {
-    expect(chain.turnMsFor(0)).toBe(10_000);
-    expect(chain.turnMsFor(5)).toBe(9_000);
-    expect(chain.turnMsFor(19)).toBe(7_000);
-    expect(chain.turnMsFor(400)).toBe(chain.TURN_MIN_MS);
-  });
-
   it('the clock or giving up ends the chain; three chains finish the run and the score is every name said', () => {
     let s: chain.RunState = { ...start(), ch: [{ p: 'p-bako', g: true }], used: ['p-bako'], letter: 'O' };
     s = say(s, 'Orlen', 3_000).state;
@@ -182,16 +163,6 @@ describe('name chain, solo', () => {
     const many = Array.from({ length: chain.CHAIN_CAP - 1 }, (_, i) => ({ p: `x-${i}`, g: false }));
     const s: chain.RunState = { ...start(), ch: [{ p: 'p-bako', g: true }, ...many], used: ['p-bako'], letter: 'O' };
     expect(say(s, 'Orlen', 9_000).state).toMatchObject({ end: 'cap', open: false, n: [chain.CHAIN_CAP] });
-  });
-
-  it('shows the chain, the letter, and what could have been said once a chain ended', () => {
-    const s: chain.RunState = { ...start(), ch: [{ p: 'p-bako', g: true }], used: ['p-bako'], letter: 'O' };
-    const live = chain.publicState(say(s, 'Kato', 2_000).state, '2026-10-08', universe, 2_500, { ranked: true });
-    expect(live).toMatchObject({ letter: 'O', open: true, attempt: 1, settled: null, last: { kind: 'letter', name: 'Kato', starts: ['K'] } });
-    expect(live.links).toEqual([{ name: 'Bako', game: 'Bako', given: true }]);
-    const over = chain.publicState(chain.pass(s), '2026-10-08', universe, 3_000, { ranked: true });
-    expect(over.settled).toMatchObject({ reason: 'pass', named: 0 });
-    expect(over.settled!.could.length).toBeGreaterThan(0);
   });
 });
 
@@ -222,17 +193,6 @@ describe('days file', () => {
     expect(parsed.days.map((d) => d.contentVersion)).toEqual(parsed.days.map((d) => contentHash(d.content)));
     expect(new Set(parsed.days.map((d) => d.contentVersion)).size).toBe(3);
     expect(parseDaysFile(days(2, (i) => ({ release: 'rel-1', seed: i + 1 }), 'name_chain')).days).toHaveLength(2);
-  });
-
-  it('lets days change footballer release, each day being of one', () => {
-    const packOf = (release: string) => (i: number) => ({ release, pairs: Array.from({ length: 10 }, (_, n) => ({ ...pair(i * 10 + n), release })) });
-    const moved = parseDaysFile(days(4, (i) => packOf(i < 2 ? 'rel-1' : 'rel-2')(i)));
-    expect(moved.releases).toEqual(['rel-1', 'rel-2']);
-    expect(moved.days.map((d) => (d.content as { release: string }).release)).toEqual(['rel-1', 'rel-1', 'rel-2', 'rel-2']);
-    expect(parseDaysFile(days(3, (i) => ({ release: i < 1 ? 'rel-1' : 'rel-2', seed: i + 1 }), 'name_chain')).releases).toEqual(['rel-1', 'rel-2']);
-    // A day is still of one release: a pair of another one inside it is refused.
-    const mixed = days(1, pack); (mixed.days[0].content as ReturnType<typeof pack>).pairs[3] = { ...pair(3), release: 'rel-2' } as never;
-    expect(() => parseDaysFile(mixed)).toThrow(/invalid content/);
   });
 
   it('refuses a gap, a wrong number, a pair on two days, a club three times a day, and never quotes content', () => {

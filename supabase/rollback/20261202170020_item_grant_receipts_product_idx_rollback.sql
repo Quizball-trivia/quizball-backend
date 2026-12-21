@@ -1,0 +1,2 @@
+-- Rollback for 20261202170020_item_grant_receipts_product_idx.sql (safe at any time; serials read slower without it).
+-- DROP INDEX CONCURRENTLY IF EXISTS public.idx_item_grant_receipts_product_live;

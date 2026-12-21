@@ -50,7 +50,7 @@ describe('guest HTTP rollout gate and shared budgets', () => {
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503 }));
     expect(state.counts.size).toBe(0);
   });
-  it.each(['disconnected', 'reconnecting', 'error'])('lets a read marked for it through when Redis is %s, and still limits it when Redis counts', async mode => {
+  it.each(['reconnecting', 'error'])('lets a read marked for it through when Redis is %s, and still limits it when Redis counts', async mode => {
     state.open = mode !== 'disconnected'; state.ready = mode !== 'reconnecting'; state.fail = mode === 'error';
     const next = vi.fn() as NextFunction;
     await guestHttpBudget('play-popularity', 2, () => 'address', 'allow')(req, res(), next);

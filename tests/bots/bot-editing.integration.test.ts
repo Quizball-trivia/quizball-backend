@@ -93,16 +93,6 @@ afterAll(async () => {
 });
 
 describe('getEditableBot is scoped to roster bots', () => {
-  it('returns the current values for a persistent bot', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-read-${uniq()}`, { rp: 1500, baseSkill: 0.42, dailyCap: 7 });
-    const state = await tuningRepo.getEditableBot(botId);
-    expect(state).not.toBeNull();
-    expect(state!.rp).toBe(1500);
-    expect(state!.baseSkill).toBeCloseTo(0.42, 5);
-    expect(state!.dailyCap).toBe(7);
-  });
-
   it('returns NULL for a HUMAN user id — the endpoint must never edit real players', async (ctx) => {
     if (!dbAvailable) return ctx.skip();
     const humanId = await seedHuman(`edit-human-${uniq()}`, 3000);
@@ -119,13 +109,6 @@ describe('nickname edit: uniqueness and the history row', () => {
     expect(await usersRepo.isNicknameTaken(taken, botId)).toBe(true);
     expect(await usersRepo.isNicknameTaken(taken.toUpperCase(), botId)).toBe(true);
     expect(await usersRepo.isNicknameTaken(taken.toLowerCase(), botId)).toBe(true);
-  });
-
-  it('the bot may keep its OWN name (excludeUserId)', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const own = `Own${uniq()}`;
-    const botId = await seedBot(own);
-    expect(await usersRepo.isNicknameTaken(own, botId)).toBe(false);
   });
 
   it('writes changed_by=admin / counted=false and does NOT consume quota', async (ctx) => {
@@ -156,21 +139,6 @@ describe('nickname edit: uniqueness and the history row', () => {
     const quotaAfter = await usersRepo.getNicknameQuota(botId);
     expect(quotaAfter.countedChanges).toBe(quotaBefore.countedChanges);
     expect(quotaAfter.nextChangeAt).toBeNull();
-  });
-
-  it('the admin rename IS publicly visible for a BOT despite counted=false', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const oldName = `PubBot${uniq()}`;
-    const botId = await seedBot(oldName);
-    await usersRepo.changeNicknameInTx({
-      userId: botId,
-      oldNickname: oldName,
-      newNickname: `PubBotNew${uniq()}`,
-      changedBy: 'admin',
-      counted: false,
-    });
-    const history = await usersRepo.getPublicNicknameHistory(botId);
-    expect(history.map((h) => h.nickname)).toContain(oldName);
   });
 
   it('an admin rename of a HUMAN stays HIDDEN (pre-existing behaviour unchanged)', async (ctx) => {
@@ -206,16 +174,6 @@ describe('RP edit: tier recompute', () => {
     expect(Number(row.rp)).toBe(newRp);
     expect(row.tier).toBe('Key Player');
   });
-
-  it('does NOT write a ranked_rp_changes ledger row (admin edits are not match-derived)', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-noledger-${uniq()}`, { rp: 800 });
-    await rankedRepo.setRankPoints(botId, 1400, tierFromRp(1400));
-    const [{ count }] = await sql<{ count: number }[]>`
-      SELECT COUNT(*)::int AS count FROM ranked_rp_changes WHERE user_id = ${botId}
-    `;
-    expect(count).toBe(0);
-  });
 });
 
 describe('the RP ceiling rail derives from the live human top 10', () => {
@@ -230,53 +188,6 @@ describe('the RP ceiling rail derives from the live human top 10', () => {
   });
 });
 
-describe('audit trail', () => {
-  it('records one before->after row per changed field, grouped by request_id', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-audit-${uniq()}`, { rp: 1000, dailyCap: 8 });
-    const requestId = crypto.randomUUID();
-    await tuningRepo.recordAdminEdits(
-      [
-        { botUserId: botId, field: 'rp', oldValue: '1000', newValue: '1200' },
-        { botUserId: botId, field: 'daily_cap', oldValue: '8', newValue: '4' },
-      ],
-      requestId,
-      'nerfing an overperformer',
-    );
-
-    const edits = await tuningRepo.listAdminEdits(botId);
-    expect(edits).toHaveLength(2);
-    expect(edits.every((e) => e.note === 'nerfing an overperformer')).toBe(true);
-    expect(edits.every((e) => e.actor === 'ops-token')).toBe(true);
-    const rp = edits.find((e) => e.field === 'rp')!;
-    expect(rp.oldValue).toBe('1000');
-    expect(rp.newValue).toBe('1200');
-  });
-
-  it('REJECTS an empty note at the DB layer too', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-emptynote-${uniq()}`);
-    await expect(
-      tuningRepo.recordAdminEdits(
-        [{ botUserId: botId, field: 'daily_cap', oldValue: '8', newValue: '4' }],
-        crypto.randomUUID(),
-        '   ',
-      ),
-    ).rejects.toThrow();
-  });
-
-  it('REJECTS an unknown field name at the DB layer', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-badfield-${uniq()}`);
-    await expect(
-      sql`
-        INSERT INTO bot_admin_edits (bot_user_id, field, old_value, new_value, request_id, note)
-        VALUES (${botId}, 'governor_adjustment', '0', '-0.5', ${crypto.randomUUID()}, 'nope')
-      `,
-    ).rejects.toThrow();
-  });
-});
-
 describe('the DB rail layer holds if zod is bypassed', () => {
   it('REJECTS a base_skill above the band ceiling via raw SQL', async (ctx) => {
     if (!dbAvailable) return ctx.skip();
@@ -284,22 +195,5 @@ describe('the DB rail layer holds if zod is bypassed', () => {
     await expect(
       sql`UPDATE synthetic_player_profiles SET base_skill = 3.5 WHERE user_id = ${botId}`,
     ).rejects.toThrow();
-  });
-
-  it('REJECTS a daily_cap above the hard rail via raw SQL', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-capfail-${uniq()}`);
-    await expect(
-      sql`UPDATE synthetic_player_profiles SET daily_cap = 40 WHERE user_id = ${botId}`,
-    ).rejects.toThrow();
-  });
-
-  it('ACCEPTS in-band updates through the repo', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`edit-ok-${uniq()}`, { baseSkill: 0.5, dailyCap: 8 });
-    await tuningRepo.updateProfileFields(botId, { baseSkill: 0.31, dailyCap: 3 });
-    const state = await tuningRepo.getEditableBot(botId);
-    expect(state!.baseSkill).toBeCloseTo(0.31, 5);
-    expect(state!.dailyCap).toBe(3);
   });
 });

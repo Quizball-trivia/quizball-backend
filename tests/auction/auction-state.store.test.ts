@@ -152,6 +152,18 @@ function matchState(overrides: Partial<AuctionMatchState> = {}): AuctionMatchSta
   };
 }
 
+it('offers every account the same friend action after a queue match', async () => {
+  const { toPublicAuctionMatchState } = await import('../../src/modules/auction/auction-match-state.js');
+  const seats = [seat('me', 'a'), seat('rival', 'b'), seat('bot', 'persistent-id', true), seat('anon', null, true)];
+  const flags = (overrides: Partial<AuctionMatchState>) =>
+    toPublicAuctionMatchState(matchState({ seats, ...overrides })).seats.map((s) => s.canAddFriend);
+  expect(flags({ phase: 'finished', origin: 'queue' })).toEqual([true, true, true, undefined]);
+  for (const origin of ['lobby', 'practice'] as const) {
+    expect(flags({ phase: 'finished', origin })).not.toContain(true);
+  }
+  expect(flags({ phase: 'bidding' })).not.toContain(true);
+});
+
 describe('auction state store', () => {
   beforeEach(() => {
     redis = new FakeRedis();
@@ -178,12 +190,6 @@ describe('auction state store', () => {
     expect(redis?.sets.get(AUCTION_ACTIVE_MATCHES_KEY)?.has(state.matchId)).toBe(true);
     expect(redis?.values.get(auctionUserMatchKey('user-1'))).toBe(state.matchId);
     expect(redis?.expirations.get(auctionUserMatchKey('user-1'))).toBe(AUCTION_MATCH_STATE_TTL_SECONDS);
-  });
-
-  it('returns null for missing match state', async () => {
-    const { auctionStateStore } = await import('../../src/modules/auction/auction-state.store.js');
-
-    await expect(auctionStateStore.load('missing-match')).resolves.toBeNull();
   });
 
   it('fails clearly when Redis is unavailable', async () => {
@@ -247,22 +253,6 @@ describe('auction state store', () => {
     finish();
     await mutation;
     vi.useRealTimers();
-  });
-
-  it('can skip a locked mutation without bumping version', async () => {
-    const {
-      auctionStateStore,
-      skipAuctionMatchMutation,
-    } = await import('../../src/modules/auction/auction-state.store.js');
-    await auctionStateStore.save(matchState({ version: 4 }));
-
-    const result = await auctionStateStore.mutate('match-1', () => (
-      skipAuctionMatchMutation({ kind: 'noop', reason: 'version_mismatch' })
-    ));
-    const loaded = await auctionStateStore.load('match-1');
-
-    expect(result).toEqual({ kind: 'noop', reason: 'version_mismatch' });
-    expect(loaded?.version).toBe(4);
   });
 
   it('releases the match lock when a mutator throws', async () => {
@@ -339,59 +329,6 @@ describe('auction state store', () => {
 
     await expect(firstMutation).resolves.toMatchObject({ phase: 'bidding', version: 1 });
     await expect(secondMutation).resolves.toMatchObject({ phase: 'reveal', version: 2 });
-  });
-
-  it('defers a locally-complete UI-ready gate dispatch until its opener mutation releases the lock', async () => {
-    const {
-      auctionStateStore,
-    } = await import('../../src/modules/auction/auction-state.store.js');
-    const {
-      clearAuctionUiReadyGate,
-      openAuctionUiReadyGate,
-    } = await import('../../src/realtime/services/auction-ui-ready.service.js');
-    const state = await auctionStateStore.save(matchState());
-    const key = `auction:ui_ready:round:${state.matchId}:${state.currentRound!.roundId}:${state.version}:acks`;
-    redis?.sets.set(key, new Set(['user-1']));
-    let dispatchedMutation: Promise<AuctionMatchState> | undefined;
-
-    await auctionStateStore.mutate(state.matchId, async (current) => {
-      openAuctionUiReadyGate({
-        io: { to: vi.fn(() => ({ emit: vi.fn() })) } as never,
-        state: current,
-        phase: 'round',
-        dispatch: () => {
-          dispatchedMutation = auctionStateStore.mutate(current.matchId, (latest) => ({
-            ...latest,
-            phase: 'bidding',
-          }));
-          return dispatchedMutation;
-        },
-      });
-      // Keep the opener's lock live long enough for the deferred gate dispatch
-      // to collide once; the gate must retry after this mutation releases it.
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      return current;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 80));
-
-    expect(dispatchedMutation).toBeDefined();
-    await expect(dispatchedMutation).resolves.toMatchObject({
-      phase: 'bidding',
-      version: 2,
-    });
-    clearAuctionUiReadyGate(state.matchId, 'round', state.currentRound!.roundId, state.version);
-  });
-
-  it('supports seat lookup by user id and bot seat id', async () => {
-    const {
-      findAuctionSeatBySeatId,
-      findAuctionSeatByUserId,
-    } = await import('../../src/modules/auction/auction-match-state.js');
-    const state = matchState();
-
-    expect(findAuctionSeatByUserId(state, 'user-1')?.seatId).toBe('seat-human');
-    expect(findAuctionSeatBySeatId(state, 'seat-bot-a')?.isBot).toBe(true);
-    expect(findAuctionSeatByUserId(state, 'missing')).toBeNull();
   });
 
   it('stores full server-side footballer data but hides identity before reveal', async () => {

@@ -22,35 +22,28 @@
  *   await preGenerateAiAvatars(96, false); // just cache URLs
  */
 
-import { normalizeCountryCode } from '../core/country.js';
+import { isSupportedIsoCountryCode, normalizeCountryCode } from '../core/country.js';
 import { getRandom } from '../core/rng.js';
 
 export const RANKED_AI_CORRECTNESS = 0.45;
 
+/** Only for a table no roster player is free for: handles as players of our countries write them. */
 const AI_NICKNAMES = [
-  // surname-style
-  'lukaberidze', 'giorgimenbde', 'sandroavaliani', 'giorgizandukeli',
-  'temogujejiani', 'datokhmaladze', 'nilogiorgadze', 'beaborjgali',
-  'lazareishvili', 'tornibakuradze', 'gaborchiladze', 'leaborjgali',
-  // stretched / repeated letters
-  'sabaaa', 'romeoooo12', 'cotneee', 'benzooo', 'tamazaa', 'kobaaaa',
-  'gagoshaa13', 'nikushaa', 'zukaaaa', 'datunaaaa', 'gioooo', 'beckaaaa',
-  'lukaaaa7', 'shotaaaa', 'rezooo99', 'nugziii', 'giooo777', 'bekaaa11',
-  // classic nicknames
-  'elosha89', 'talakha', 'murtalo', 'somekhii', 'chatlakhi0000',
-  'zveri007', 'nadiri99', 'khvedela', 'rostika', 'asata1111',
-  'bitchiko', 'papunaa', 'makvala22', 'kachua', 'tsikaaa', 'batooo',
-  'gujoo', 'dzmaaaa', 'bosikoo', 'jigaroo', 'zaqoo', 'patioo',
-  // number combos
-  'gio_2003', 'saba_04', 'luka2005', 'dato_99', 'beka777', 'tornike_01',
-  'nika2004', 'gela_ge', 'levo_tb', 'sandro_11', 'giorgi_33', 'temoo_07',
-  // stylized
-  'xinkali_king', 'tbiliseli', 'kartuli_bichi', 'mziuri_park',
-  'dinamo_fan', 'vefxistyao', 'rustaveli99', 'qartlosii',
-  'kolxida', 'borjgalo', 'didostati', 'suliko_ge',
-  // short punchy
-  'zuraa', 'mamuka', 'otari', 'nodari', 'archili', 'tamazi',
-  'vakhooo', 'zuraaa', 'jamboo', 'gotcha', 'mimino', 'kakhaberi',
+  // Spain, Latin America
+  'javi_92', 'alvaroo7', 'sergiogr', 'pablo.mtz', 'nachooo', 'dani_rm', 'ruben1998', 'carlitoss', 'mateo_10', 'santi.ar', 'leandrooo', 'fede_22',
+  'nico.perez', 'elmatias', 'cristobal_cl', 'juampi', 'andresmx', 'chuy_mty',
+  // Brazil, Portugal
+  'gabrielzinho', 'joaopedro_', 'vitor.sp', 'thiagoo', 'caio_rj', 'rafinha88', 'matheus.s', 'diogo_pt', 'tiago91', 'duarteee',
+  // Italy, France, Germany
+  'marco_to', 'lorenzo.b', 'matteoo', 'fede_napoli', 'ale1999', 'antho.69', 'hugoo_', 'theo_lyon', 'maxime13', 'nicolas.r', 'jonas_bln', 'lukas.m', 'timo95', 'felixx',
+  // Britain
+  'ollie_w', 'jack.h', 'callum99', 'harryy', 'tomb_7', 'lewis_lfc',
+  // Turkey
+  'emre1905', 'burakk', 'mert_34', 'kerem.y', 'yusuff', 'can_izmir', 'oguzhan61', 'furkan_01',
+  // Georgia
+  'saba_04', 'luka2005', 'dato_99', 'tornike_01', 'nika2004', 'sandro_11', 'giorgi_33', 'temoo_07', 'bekaaa', 'zuraa', 'beaborjgali', 'leaborjgali',
+  // Elsewhere
+  'nikos_ath', 'giorgosss', 'kostas.k', 'artem_spb', 'dimaaa', 'sashaa7', 'omar_dz', 'youssef.m', 'karimm', 'rizky_10', 'bagasss', 'dika.jkt', 'milan_ns', 'marekk',
 ];
 
 // Keep this in sync with frontend-web-next/src/lib/avatars.ts.
@@ -263,10 +256,26 @@ export function generateRankedAiGeo(playerCountryCode?: string | null): { city: 
  * Persistent bots carry a stable city/country/coords in
  * synthetic_player_profiles (unlike ephemeral bots, which sample AI_GEO_POOL per
  * match). We surface those real values; the flag + full country name come from
- * AI_GEO_POOL when the countryCode matches (its flags are curated), otherwise we
- * fall back to the raw country string and an empty flag. Any missing coord falls
- * back to a pool entry for the country so the map pin still renders.
+ * AI_GEO_POOL when the countryCode matches (its flags are curated), otherwise from
+ * the ISO code itself. Any missing coord falls back to a pool entry for the
+ * country so the map pin still renders.
  */
+const REGION_NAMES = new Intl.DisplayNames(['en'], { type: 'region' });
+
+/** English name and emoji flag of an ISO 3166 alpha-2 code; null for anything that is not one. */
+export function isoCountryDisplay(code: string): { country: string; flag: string } | null {
+  if (!isSupportedIsoCountryCode(code)) return null;
+  let country: string | undefined;
+  try {
+    country = REGION_NAMES.of(code);
+  } catch {
+    return null;
+  }
+  if (!country || country === code) return null;
+  const flag = String.fromCodePoint(...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+  return { country, flag };
+}
+
 export function buildPersistentBotGeo(profile: {
   country: string | null;
   home_city: string | null;
@@ -277,11 +286,12 @@ export function buildPersistentBotGeo(profile: {
   const poolMatch = countryCode
     ? AI_GEO_POOL.find((g) => g.countryCode === countryCode)
     : undefined;
+  const iso = poolMatch ? null : isoCountryDisplay(countryCode);
   return {
     city: profile.home_city ?? poolMatch?.city ?? '',
-    country: poolMatch?.country ?? profile.country ?? countryCode,
+    country: poolMatch?.country ?? iso?.country ?? profile.country ?? countryCode,
     countryCode,
-    flag: poolMatch?.flag ?? '',
+    flag: poolMatch?.flag ?? iso?.flag ?? '',
     lat: profile.home_lat ?? poolMatch?.lat ?? 0,
     lon: profile.home_lng ?? poolMatch?.lon ?? 0,
   };

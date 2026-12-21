@@ -60,9 +60,17 @@ test('production schema migration sequence preserves old writers at every bounda
     assert.equal(result.applied.length,0,'Second run must apply nothing');
     const [invalid]=await sql`SELECT count(*)::int AS count FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT i.indisvalid`;
     assert.equal(invalid.count,0);
-    // Ranked tickets were removed: the refill job stops, while the function stays for a rolled-back backend.
+    // Ranked tickets were removed: the refill job stops and packs are switched off, while the function, columns and
+    // pack rows stay for a rolled-back backend.
     const [refillFn]=await sql`SELECT to_regprocedure('public.refill_tickets_global()') IS NOT NULL AS present`;
     assert.equal(refillFn.present,true,'refill_tickets_global() stays until the contract migration');
+    // The rollback reschedules it: guest exclusion is still a behavior check, not merely a function-text check.
+    await sql`INSERT INTO users(nickname,is_guest,tickets) VALUES('guest-refill-probe',true,0),('member-refill-probe',false,1)`;
+    await sql`SELECT refill_tickets_global()`;
+    const users=await sql`SELECT nickname,tickets FROM users WHERE nickname IN ('guest-refill-probe','member-refill-probe') ORDER BY nickname`;
+    assert.deepEqual(users.map(x=>x.tickets),[0,2]);
+    const [activePacks]=await sql`SELECT count(*)::int AS count FROM store_products WHERE type='ticket_pack' AND is_active`;
+    assert.equal(activePacks.count,0,'ticket packs must be switched off');
     const [cronTable]=await sql`SELECT to_regclass('cron.job') IS NOT NULL AS present`;
     if(cronTable.present){
       const [refillJob]=await sql`SELECT count(*)::int AS count FROM cron.job WHERE jobname='refill-tickets-every-4h'`;

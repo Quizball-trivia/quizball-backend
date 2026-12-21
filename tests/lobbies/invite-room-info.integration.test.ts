@@ -29,7 +29,4 @@ suite('invite descriptor SQL (isolated local Postgres)', () => {
       expect(await lobbiesRepo.findFriendlyRoomByInviteCode('ABC123')).toMatchObject({ status: 'closed', has_active_match: false });
     }
   });
-  it('a genuinely missing invite stays unknown', async () => {
-    expect(await lobbiesRepo.findFriendlyRoomByInviteCode('000000')).toBeNull();
-  });
 });

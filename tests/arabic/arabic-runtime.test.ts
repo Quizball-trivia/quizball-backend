@@ -14,8 +14,11 @@ import { formatFigure } from '../../src/modules/tenable/tenable.figures.js';
 import { RACE_ARABIC } from '../../src/modules/room/games/football-race/football-race.ar.js';
 import { RACE_FRENCH } from '../../src/modules/room/games/football-race/football-race.fr.js';
 
+import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { skyShotAnswerSchema, LOCALES } from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { EMAIL_COPY, singleLanguageEmail } from '../../src/modules/retention-email/email-copy.js';
 import { qualifiedContent, wlEmailFor } from '../../src/modules/weekend-league/wl-notifications.js';
+import { STRIPE_CHECKOUT_LOCALE, WITHDRAWAL_WAIVER_TEXT } from '../../src/modules/store/real-money.js';
 
 import { nameProblem } from '../../src/modules/minuto/minuto.goal.js';
 import { normalizeAnswerString } from '../../src/modules/daily-challenges/answer-normalize.js';
@@ -28,7 +31,7 @@ import { shownName } from '../../src/modules/tenable/tenable.names.js';
 
 describe('Arabic locale', () => {
   it('is present exactly once in each game registry', () => {
-    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES]) {
+    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES, LOCALES]) {
       expect(locales.filter((locale) => locale === 'ar')).toHaveLength(1);
     }
   });
@@ -88,6 +91,13 @@ describe('Arabic locale', () => {
     expect(nameProblem('ليونيل ميسي')).toBeNull();
   });
 
+  it('accepts Arabic and Latin Sky Shot spellings', () => {
+    const answer = skyShotAnswerSchema.parse({ id: 'a', name: { en: 'England', ar: 'إنجلترا' }, tier: 3 });
+    const match = buildMatcher([answer], false);
+    expect(match.find('انجلترا')).toBe(0);
+    expect(match.find('England')).toBe(0);
+  });
+
   it('uses Arabic dual and plural forms, Western digits and actual local event times', () => {
     expect(formatFigure({ value: 2, unit: 'goals' }, 'ar')).toBe('هدفان');
     expect(formatFigure({ value: 3, unit: 'apps' }, 'ar')).toBe('3 مباريات');
@@ -97,6 +107,8 @@ describe('Arabic locale', () => {
     const mail = wlEmailFor(qualifiedContent(Date.parse('2026-10-11T20:05:00Z'), 600_000), 'ar');
     expect(mail.subject).toContain('الأحد 23:55 – الاثنين 00:05');
     expect(mail.html).toContain('dir="rtl"');
+    expect(STRIPE_CHECKOUT_LOCALE.ar).toBe('auto');
+    expect(WITHDRAWAL_WAIVER_TEXT.ar).toContain('14');
   });
 
   it('covers the race dictionary', () => {

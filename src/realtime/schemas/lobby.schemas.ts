@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { DUEL_GAMES } from '../../modules/duel/duel.types.js';
-import { ROOM_GAMES } from '../../modules/room/room.types.js';
+import { LOBBY_ROOM_GAMES } from '../../modules/room/room.types.js';
 import { LOBBY_GAME_MODES, LOBBY_MODES } from '../../modules/lobbies/lobby-modes.js';
 
 const correlationIdSchema = z.string().min(1).max(128).optional();
 const duelGameSchema = z.enum(DUEL_GAMES);
-const roomGameSchema = z.enum(ROOM_GAMES);
+// (Not the online-only games: no friend room can be of one.)
+const roomGameSchema = z.enum(LOBBY_ROOM_GAMES);
 
 /** A duel room names its game; no other room has one (mirrors lobbies_duel_game_check). */
 function refineDuelGame(data: { gameMode?: string; duelGame?: string | null; roomGame?: string | null }, ctx: z.RefinementCtx): void {
@@ -68,6 +69,13 @@ const seenGameSchema = z.object({
   roomOptions: z.string().max(400).nullable().optional(),
 });
 
+export const lobbyTransferHostSchema = z.object({
+  lobbyId: z.string().uuid().optional(),
+  toUserId: z.string().uuid(),
+  /** Server clock (ms) after which the page has stopped waiting: a hand-over delivered later is refused. */
+  deadlineAt: z.number().int().positive().optional(),
+}).strict();
+
 export const lobbyReadySchema = z.object({
   ready: z.boolean(),
   seen: seenGameSchema.optional(),
@@ -124,9 +132,15 @@ export const lobbyStartSchema = z.object({
 });
 
 export const lobbyChallengeSchema = z.object({
+  requireIdle: z.boolean().optional(),
   toUserId: z.string().uuid(),
   gameMode: z.enum(['friendly_possession', 'friendly_party_quiz', 'football_grid']).optional(),
 });
+
+export const existingLobbyInviteSchema = z.object({
+  toUserId: z.string().uuid(),
+  existingLobbyId: z.string().uuid(),
+}).strict();
 
 export const lobbyChallengeDecisionSchema = z.object({
   invitationId: z.string().uuid(),

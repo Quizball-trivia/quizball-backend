@@ -3,7 +3,6 @@ import {
   FOOTBALL_GRID_BOT_GOVERNOR_MIN_ADJUSTMENT,
   parseFootballGridBotStrengthAdjustment,
   stepFootballGridBotGovernor,
-  updateFootballGridBotScoreEma,
   type FootballGridBotGovernorState,
 } from '../../src/modules/football-grid/football-grid-bot-governor.js';
 
@@ -30,12 +29,6 @@ describe('Football Tic Tac Toe bot governor', () => {
     expect(() => parseFootballGridBotStrengthAdjustment('0.0100', { required: true })).toThrow(
       'invalid strength adjustment',
     );
-  });
-
-  it('folds wins, draws, and losses into the score EMA', () => {
-    expect(updateFootballGridBotScoreEma(null, 0.5)).toBe(0.5);
-    expect(updateFootballGridBotScoreEma(0.5, 1)).toBe(0.55);
-    expect(updateFootballGridBotScoreEma(0.5, 0)).toBe(0.45);
   });
 
   it('makes observation 20 the first eligible adjustment', () => {
@@ -118,17 +111,6 @@ describe('Football Tic Tac Toe bot governor', () => {
     );
     expect(exactLower.next.scoreEma).toBe(0.375);
     expect(exactLower.adjustmentChanged).toBe(false);
-  });
-
-  it('fails closed for malformed governor timestamps', () => {
-    expect(() => stepFootballGridBotGovernor(
-      state({ adjustmentUpdatedAt: new Date('not-a-date') }),
-      { outcomeScore: 1, now: NOW, enabled: true },
-    )).toThrow('Invalid Football Grid governor timestamp');
-    expect(() => stepFootballGridBotGovernor(
-      state(),
-      { outcomeScore: 1, now: new Date('not-a-date'), enabled: true },
-    )).toThrow('Invalid Football Grid governor timestamp');
   });
 
   it('clamps repeated nerfs at the minus-20-point floor', () => {

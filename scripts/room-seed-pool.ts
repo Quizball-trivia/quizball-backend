@@ -24,9 +24,9 @@ import { FACE_TAG, OBJECT_TAG } from '../src/modules/room/games/codenames/codena
 import { BOARD_FACES, BOARD_SIZE, codenamesCardSchema } from '../src/modules/room/games/codenames/codenames.rules.js';
 import { DATO_FALSO_CONTENT_LOCK, DF_PACK_WANTED, dfCardSchema, dfPlayerKeys } from '../src/modules/room/games/dato-falso/dato-falso.rules.js';
 import { CX_MATCH_ORDER } from '../src/modules/room/games/conexiones/conexiones.engine.js';
-import { zoneMcqPoolItemSchema, zoneStatPoolItemSchema } from '../src/modules/room/games/zone-match/zone-match.engine.js';
-import { ZONE_MCQS_WANTED } from '../src/modules/room/games/zone-match/zone-match.room.js';
-import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_DRAFT_MIN, ZONE_PICKABLE_STATS_MIN, ZONE_STATS_PER_CATEGORY } from '../src/modules/room/games/zone-match/zone-match.categories.js';
+import { ZONE_DRAFT_MIN, zoneMcqPoolItemSchema, zoneStatPoolItemSchema } from '../src/modules/room/games/zone-match/zone-match.engine.js';
+import { ZONE_MCQS_WANTED, ZONE_STATS_PER_CATEGORY } from '../src/modules/room/games/zone-match/zone-match.room.js';
+import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '../src/modules/room/games/zone-match/zone-match.categories.js';
 import { CONEXIONES_CONTENT_LOCK, cxBoardSchema } from '../src/modules/room/games/conexiones/conexiones.rules.js';
 import { refuseOverlap, requireApproved, writeLedger } from '../src/modules/conexiones/conexiones.seed.js';
 import { nameChainItemSchema } from '../src/modules/room/games/name-chain/name-chain.room.js';

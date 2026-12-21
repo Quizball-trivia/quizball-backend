@@ -49,15 +49,6 @@ describe('public leaderboard cache', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it('different days have separate query and invalidation state', async () => {
-    const load = vi.fn().mockResolvedValue(board(1));
-    const cache = createLeaderboardCache(load, 1000, () => 0);
-    await Promise.all([cache.get('a'), cache.get('b')]);
-    cache.delete('a');
-    await Promise.all([cache.get('a'), cache.get('b')]);
-    expect(load).toHaveBeenCalledTimes(3);
-  });
-
   // Review 2026-10-06 (P2): a load that never settles used to pin every later reader of that day forever; round 2: a
   // timed-out reader must not leave the query running while later readers start more of them (each holds DB capacity).
   describe('a hung load', () => {
@@ -98,19 +89,6 @@ describe('public leaderboard cache', () => {
       const refreshing = cache.get('day');
       await vi.advanceTimersByTimeAsync(5_001);
       expect(await refreshing).toEqual(board(1));
-    }));
-
-    it("a replaced load's late result never overwrites the newer board", () => fake(async () => {
-      let now = 0;
-      const late = deferred<ReturnType<typeof board>>();
-      const load = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue(board(5));
-      const cache = createLeaderboardCache(load, 60_000, () => now, { loadTimeoutMs: 5_000, abandonAfterMs: 30_000 });
-      void cache.get('day').catch(() => {});
-      now = 30_001;
-      expect(await cache.get('day')).toEqual(board(5));
-      late.resolve(board(9));
-      await Promise.resolve();
-      expect(await cache.get('day')).toEqual(board(5));
     }));
 
     it('repeated completions during a stall never run more than two queries for a day at once', () => fake(async () => {

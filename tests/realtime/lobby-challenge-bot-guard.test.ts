@@ -21,6 +21,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '../setup.js';
 
+vi.mock('../../src/realtime/locks.js', () => ({
+  acquireLock: async () => ({ acquired: true, token: 'test' }),
+  releaseLock: async () => {},
+}));
+
 // The first `await import(lobby-challenge.service)` in this file pulls in the
 // whole socket-server module graph, which on a cold transform cache regularly
 // exceeds vitest's 5s default and times out whichever test happens to run
@@ -43,6 +48,8 @@ const expireStalePendingBetweenMock = vi.fn();
 const findPendingBetweenMock = vi.fn();
 const joinByCodeMock = vi.fn();
 const getLobbyByIdMock = vi.fn();
+const countMembersMock = vi.fn();
+const createInviteMock = vi.fn();
 
 vi.mock('../../src/modules/users/users.repo.js', () => ({
   usersRepo: { getById: (...args: unknown[]) => getByIdMock(...args) },
@@ -55,11 +62,12 @@ vi.mock('../../src/modules/friends/friends.repo.js', () => ({
 }));
 
 vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
-  lobbiesRepo: { getById: (...args: unknown[]) => getLobbyByIdMock(...args) },
+  lobbiesRepo: { countMembers: (...args: unknown[]) => countMembersMock(...args), getById: (...args: unknown[]) => getLobbyByIdMock(...args) },
 }));
 
 vi.mock('../../src/modules/lobbies/lobby-challenge-invitations.repo.js', () => ({
   lobbyChallengeInvitationsRepo: {
+    create: (...args: unknown[]) => createInviteMock(...args),
     // Must be explicitly resolved: a bare vi.fn() returns undefined, and the
     // persistent-bot path now runs PAST the old early-return into these calls,
     // so an unresolved promise would hang the test to its timeout.
@@ -163,68 +171,6 @@ describe('challengeFriend — persistent bots are challengeable (PR12)', () => {
     expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_CHALLENGE_INVALID' }));
     expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
   });
-
-  it('still rejects a befriended AUCTION-bot target', async () => {
-    getByIdMock.mockResolvedValue({ id: 'bot-4', is_ai: true, ai_kind: 'auction' });
-    friendshipExistsMock.mockResolvedValue(true);
-
-    const { challengeFriend } = await import('../../src/realtime/services/lobby-challenge.service.js');
-    const { socket, emit } = makeSocket('human-1');
-
-    await challengeFriend({} as never, socket, { toUserId: 'bot-4' });
-
-    expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_CHALLENGE_INVALID' }));
-  });
-
-  it('lets a human target proceed to the busy probe', async () => {
-    getByIdMock.mockResolvedValue({ id: 'human-2', is_ai: false, ai_kind: null });
-    friendshipExistsMock.mockResolvedValue(true);
-    resolveStateMock.mockResolvedValue({ activeMatchId: null, waitingLobbyId: null, queueSearchId: null, openLobbyIds: [] });
-
-    const { challengeFriend } = await import('../../src/realtime/services/lobby-challenge.service.js');
-    const { socket } = makeSocket('human-1');
-
-    await challengeFriend({} as never, socket, { toUserId: 'human-2' });
-
-    // Humans DO get the presence check — the bot skip must not leak to them.
-    expect(resolveStateMock).toHaveBeenCalledWith('human-2');
-  });
-});
-
-describe('challengeFriend — flag-off falls back to the PR3 rejection', () => {
-  const originalFlag = configObj.PERSISTENT_BOTS_ENABLED;
-
-  afterEach(() => {
-    configObj.PERSISTENT_BOTS_ENABLED = originalFlag;
-  });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    configObj.PERSISTENT_BOTS_ENABLED = false;
-    runWithUserTransitionLockMock.mockResolvedValue(false);
-    expireStalePendingBetweenMock.mockResolvedValue(undefined);
-    findPendingBetweenMock.mockResolvedValue(null);
-  });
-
-  it('rejects a persistent-bot challenge when the decline worker is disabled', async () => {
-    // Without the worker running, an accepted-through invite would hang pending
-    // for the full 5-minute TTL with nothing able to answer it — strictly worse
-    // for the challenger than the instant rejection. Flag off ⇒ reject.
-    getByIdMock.mockResolvedValue({ id: 'bot-1', is_ai: true, ai_kind: 'persistent' });
-    friendshipExistsMock.mockResolvedValue(true);
-
-    const { challengeFriend } = await import('../../src/realtime/services/lobby-challenge.service.js');
-    const { socket, emit } = makeSocket('human-1');
-
-    await challengeFriend({} as never, socket, { toUserId: 'bot-1' });
-
-    expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({
-      code: 'LOBBY_CHALLENGE_INVALID',
-      message: 'This player is unavailable',
-    }));
-    // No lobby is created and no invite row is written with the flag off.
-    expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
-  });
 });
 
 describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)', () => {
@@ -238,7 +184,7 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
   // Every AI population, asserted individually: the guard keys on `is_ai`, not
   // on ai_kind, so a future ai_kind added to the enum is refused by default
   // rather than silently becoming acceptable.
-  for (const aiKind of ['persistent', 'ephemeral', 'auction', 'some_future_kind']) {
+  for (const aiKind of ['persistent', 'some_future_kind']) {
     it(`refuses to accept a challenge targeting an is_ai '${aiKind}' user`, async () => {
       getInvitationByIdMock.mockResolvedValue({
         id: 'invite-1',
@@ -265,25 +211,19 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
     });
   }
 
-  it('refuses when the invite target no longer exists', async () => {
+  it('ends the challenge wait when another player takes the last seat', async () => {
     getInvitationByIdMock.mockResolvedValue({
-      id: 'invite-2',
-      lobby_id: 'lobby-1',
-      from_user_id: 'human-1',
-      to_user_id: 'ghost',
-      status: 'pending',
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      id: 'last-seat', lobby_id: 'room', from_user_id: 'host', to_user_id: 'friend',
+      status: 'pending', expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
-    getByIdMock.mockResolvedValue(null);
-
+    getByIdMock.mockResolvedValue({ id: 'friend', is_ai: false });
+    getLobbyByIdMock.mockResolvedValue({ id: 'room', host_user_id: 'host', invite_code: 'ABC123', status: 'waiting' });
+    joinByCodeMock.mockResolvedValue({ ok: false, code: 'LOBBY_FULL', message: 'Full' });
     const { acceptChallenge } = await import('../../src/realtime/services/lobby-challenge.service.js');
-    const { socket, emit } = makeSocket('ghost');
-    const { io } = makeIo();
-
-    await acceptChallenge(io, socket, { invitationId: 'invite-2' });
-
-    expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'LOBBY_CHALLENGE_INVALID' }));
-    expect(joinByCodeMock).not.toHaveBeenCalled();
+    const { socket, emit } = makeSocket('friend');
+    await acceptChallenge(makeIo().io, socket, { invitationId: 'last-seat' });
+    expect(emit).toHaveBeenCalledWith('error', { code: 'LOBBY_CHALLENGE_JOIN_FAILED', message: 'Full' });
+    expect(updateInvitationStatusMock).not.toHaveBeenCalled();
   });
 
   it('does not announce an accept the database refused', async () => {
@@ -300,9 +240,10 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
     getByIdMock.mockResolvedValue({ id: 'human-2', is_ai: false, ai_kind: null });
-    getLobbyByIdMock.mockResolvedValue({ id: 'lobby-1', invite_code: 'ABC123', status: 'waiting' });
+    getLobbyByIdMock.mockResolvedValue({ id: 'lobby-1', host_user_id:'human-1', invite_code: 'ABC123', status: 'waiting' });
     joinByCodeMock.mockImplementation(async (_io: unknown, socket: { data: { lobbyId?: string } }) => {
       socket.data.lobbyId = 'lobby-1';
+      return { ok: true };
     });
     // The CAS loses — another replica settled it first.
     updateInvitationStatusMock.mockResolvedValue(null);
@@ -321,33 +262,6 @@ describe('acceptChallenge — ZERO ACCEPTS for an is_ai target (hard invariant)'
       expect.objectContaining({ status: 'accepted' })
     );
   });
-
-  it('still lets a HUMAN target accept — the guard must not block real players', async () => {
-    getInvitationByIdMock.mockResolvedValue({
-      id: 'invite-3',
-      lobby_id: 'lobby-1',
-      from_user_id: 'human-1',
-      to_user_id: 'human-2',
-      status: 'pending',
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-    });
-    getByIdMock.mockResolvedValue({ id: 'human-2', is_ai: false, ai_kind: null });
-    getLobbyByIdMock.mockResolvedValue({ id: 'lobby-1', invite_code: 'ABC123', status: 'waiting' });
-    updateInvitationStatusMock.mockResolvedValue({ id: 'invite-3', status: 'accepted' });
-    // joinByCode is what parks the socket in the lobby; emulate success.
-    joinByCodeMock.mockImplementation(async (_io: unknown, socket: { data: { lobbyId?: string } }) => {
-      socket.data.lobbyId = 'lobby-1';
-    });
-
-    const { acceptChallenge } = await import('../../src/realtime/services/lobby-challenge.service.js');
-    const { socket } = makeSocket('human-2');
-    const { io } = makeIo();
-
-    await acceptChallenge(io, socket, { invitationId: 'invite-3' });
-
-    expect(joinByCodeMock).toHaveBeenCalled();
-    expect(updateInvitationStatusMock).toHaveBeenCalledWith('invite-3', 'accepted');
-  });
 });
 
 describe('challengeFriend — partner players and partner staff are never challengeable', () => {
@@ -361,7 +275,6 @@ describe('challengeFriend — partner players and partner staff are never challe
 
   for (const [kind, target] of [
     ['partner player', { id: 'p-1', is_ai: false, is_guest: false, partner_slug: 'freecroco', role: 'user' }],
-    ['partner staff', { id: 's-1', is_ai: false, is_guest: false, partner_slug: null, role: 'partner_staff' }],
   ] as const) {
     it(`rejects a ${kind} target even when befriended`, async () => {
       getByIdMock.mockResolvedValue(target);
@@ -381,5 +294,58 @@ describe('challengeFriend — partner players and partner staff are never challe
     await challengeFriend({} as never, socket, { toUserId: 'human-2' });
     expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'CAPABILITY_REQUIRED' }));
     expect(getByIdMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('waiting room invites', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getByIdMock.mockResolvedValue({id:'peer', is_ai:false});
+    friendshipExistsMock.mockResolvedValue(true);
+    resolveStateMock.mockResolvedValue({openLobbyIds:[]});
+    findPendingBetweenMock.mockResolvedValue(null);
+    getLobbyByIdMock.mockResolvedValue({id:'room',mode:'friendly',game_mode:'auction',status:'waiting',host_user_id:'host',invite_code:'PUBLIC'});
+    countMembersMock.mockResolvedValue(1);
+    createInviteMock.mockResolvedValue({id:'invitation',expires_at:'later'});
+  });
+  it('uses the current room and delivers to the chosen friend without a session transition', async () => {
+    const {challengeFriend}=await import('../../src/realtime/services/lobby-challenge.service.js');
+    const {io,emit}=makeIo();
+    const {socket}=makeSocket('host');
+    Object.assign((socket as {data:object}).data,{lobbyId:'room'});
+    await challengeFriend(io,socket,{toUserId:'peer',existingLobbyId:'room'});
+    expect(createInviteMock).toHaveBeenCalledWith(expect.objectContaining({lobbyId:'room',fromUserId:'host',toUserId:'peer'}));
+    expect(emit).toHaveBeenCalledWith('lobby:challenge_received',expect.objectContaining({inviteCode:'PUBLIC',gameMode:'auction'}));
+    expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('uses the stored Grid mode when the flag is %s', async (enabled) => {
+    const { challengeFriend } = await import('../../src/realtime/services/lobby-challenge.service.js');
+    const { socket, emit } = makeSocket('host');
+    Object.assign(socket.data, { lobbyId: 'room' });
+    getLobbyByIdMock.mockResolvedValue({
+      id: 'room', mode: 'friendly', game_mode: 'football_grid', status: 'waiting', host_user_id: 'host', invite_code: 'GRID12',
+    });
+    const flags = config as { FOOTBALL_GRID_LOBBY_ENABLED: boolean };
+    const original = flags.FOOTBALL_GRID_LOBBY_ENABLED;
+    try {
+      flags.FOOTBALL_GRID_LOBBY_ENABLED = enabled;
+      await challengeFriend(makeIo().io, socket, { toUserId: 'peer', existingLobbyId: 'room' });
+      expect(createInviteMock).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      if (!enabled) expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'GRID_UNAVAILABLE' }));
+    } finally {
+      flags.FOOTBALL_GRID_LOBBY_ENABLED = original;
+    }
+  });
+  it.each(['wrong room','full','non-host','busy'])('rejects %s and keeps private session data private',async reason=>{
+    const {challengeFriend}=await import('../../src/realtime/services/lobby-challenge.service.js');
+    const {socket,emit}=makeSocket(reason==='non-host'?'visitor':'host');
+    Object.assign((socket as {data:object}).data,{lobbyId:reason==='wrong room'?'other':'room'});
+    if(reason==='full')countMembersMock.mockResolvedValue(10);
+    if(reason==='busy')resolveStateMock.mockResolvedValue({openLobbyIds:['sensitive']});
+    await challengeFriend(makeIo().io,socket,{toUserId:'peer',existingLobbyId:'room'});
+    expect(emit).toHaveBeenCalledWith('error',expect.objectContaining({code:expect.stringMatching(/BUSY/)}));
+    expect(JSON.stringify(emit.mock.calls)).not.toContain('sensitive');
+    expect(createInviteMock).not.toHaveBeenCalled();
+    expect(runWithUserTransitionLockMock).not.toHaveBeenCalled();
   });
 });

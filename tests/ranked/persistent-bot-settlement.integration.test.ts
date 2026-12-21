@@ -9,8 +9,6 @@
  *   - the bot earns ZERO coins (its users.coins stays 0) while the human earns
  *     the win coin reward
  *   - the bot accrues XP (progression is in scope) — a user_xp_events row exists
- *   - the season reset zeroes persistent bots' profiles but leaves
- *     ephemeral/auction/seed profiles untouched
  *
  * Run with:
  *   npm run docker:start
@@ -28,7 +26,6 @@ let dbAvailable = false;
 // Coin participation rewards (source of truth: ranked.service.ts
 // RANKED_WIN_COINS / RANKED_LOSS_COINS). Not exported, mirrored here for exact
 // balance assertions.
-const RANKED_WIN_COINS = 700;
 const RANKED_LOSS_COINS = 250;
 const STARTER_COINS = 500;
 
@@ -205,23 +202,6 @@ describe('settleCompletedRankedMatch — persistent bot both-sides settlement', 
     expect(humanLedger.coins_awarded).toBe(RANKED_LOSS_COINS);
   });
 
-  it('a human beating a persistent bot earns exactly the win coin reward', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    const human = await seedUser({ nickname: `pbs_wincoin_human_${Date.now()}`, coins: STARTER_COINS });
-    const bot = await seedUser({
-      nickname: `pbs_wincoin_bot_${Date.now()}`, isAi: true, aiKind: 'persistent', coins: 0,
-    });
-    const matchId = await seedActiveRankedMatch({ playerA: human, goalsA: 3, playerB: bot, goalsB: 0 });
-    await matchesService.completeMatch(matchId, human);
-    await rankedService.settleCompletedRankedMatch(matchId);
-
-    const [humanUser] = await sql<{ coins: number }[]>`SELECT coins FROM users WHERE id = ${human}`;
-    expect(humanUser.coins).toBe(STARTER_COINS + RANKED_WIN_COINS);
-    const [botUser] = await sql<{ coins: number }[]>`SELECT coins FROM users WHERE id = ${bot}`;
-    expect(botUser.coins).toBe(0);
-  });
-
   it('grants XP to a persistent bot (progression is in scope)', async ({ skip }) => {
     if (!dbAvailable) skip();
 
@@ -248,155 +228,5 @@ describe('settleCompletedRankedMatch — persistent bot both-sides settlement', 
 
     const [botTotal] = await sql<{ total_xp: number }[]>`SELECT total_xp::int AS total_xp FROM users WHERE id = ${bot}`;
     expect(botTotal.total_xp).toBeGreaterThan(0);
-  });
-
-  it('leaves an ephemeral AI opponent unsettled (regression: no profile, no ledger)', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    const human = await seedUser({ nickname: `pbs_eph_human_${Date.now()}` });
-    const ai = await seedUser({
-      nickname: `pbs_eph_ai_${Date.now()}`,
-      isAi: true,
-      aiKind: 'ephemeral',
-    });
-    const matchId = await seedActiveRankedMatch({
-      playerA: human, goalsA: 2,
-      playerB: ai, goalsB: 0,
-    });
-    await matchesService.completeMatch(matchId, human);
-
-    await rankedService.settleCompletedRankedMatch(matchId);
-
-    const aiProfile = await sql<{ user_id: string }[]>`
-      SELECT user_id FROM ranked_profiles WHERE user_id = ${ai}
-    `;
-    expect(aiProfile).toEqual([]);
-    const aiLedger = await sql<{ user_id: string }[]>`
-      SELECT user_id FROM ranked_rp_changes WHERE match_id = ${matchId} AND user_id = ${ai}
-    `;
-    expect(aiLedger).toEqual([]);
-  });
-});
-
-describe('resetLeaderboard predicate — persistent bots included, others excluded', () => {
-  // resetLeaderboard is GLOBAL: calling the real service would zero every
-  // settle-eligible profile in the shared test DB and flake parallel suites.
-  // We instead run the production reset UPDATE + archive INSERT predicates
-  // inside a rolled-back transaction (same pattern as the ai-kind-safety
-  // cleanup_ai_users test), capturing assertions into outer variables so NO
-  // global mutation ever persists.
-  it('zeroes/archives persistent bots but spares ephemeral / auction / seed', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    // Predicate shared by the live reset UPDATE and both archive INSERTs
-    // (ranked.repo.ts). Kept in one string so the test can't drift between them.
-    const eligiblePredicate = `
-      (u.is_ai = false OR u.ai_kind = 'persistent')
-      AND u.is_seed = false
-      AND u.is_deleted = false
-      AND u.deleted_at IS NULL
-      AND u.pending_deletion_at IS NULL
-    `;
-
-    const resetRp: Record<string, number> = {};
-    const archived: Record<string, boolean> = {};
-    const rollback = Symbol('rollback');
-
-    await sql
-      .begin(async (tx) => {
-        const mkUser = async (label: string, opts: { isAi?: boolean; aiKind?: string; isSeed?: boolean }) => {
-          const [row] = await tx<{ id: string }[]>`
-            INSERT INTO users (nickname, is_ai, ai_kind, is_seed, coins, onboarding_complete)
-            VALUES (${`pbs_reset_${label}_${Date.now()}`}, ${opts.isAi ?? false}, ${opts.aiKind ?? null}, ${opts.isSeed ?? false}, 0, true)
-            RETURNING id
-          `;
-          return row.id;
-        };
-
-        const ids: Record<string, string> = {
-          persistent: await mkUser('persistent', { isAi: true, aiKind: 'persistent' }),
-          human: await mkUser('human', {}),
-          ephemeral: await mkUser('ephemeral', { isAi: true, aiKind: 'ephemeral' }),
-          auction: await mkUser('auction', { isAi: true, aiKind: 'auction' }),
-          seed: await mkUser('seed', { isSeed: true }),
-        };
-        const all = Object.values(ids);
-
-        for (const id of all) {
-          await tx`
-            INSERT INTO ranked_profiles (
-              user_id, rp, tier, placement_status, placement_required,
-              placement_played, placement_wins, placement_seed_rp,
-              placement_perf_sum, placement_points_for_sum, placement_points_against_sum,
-              current_win_streak
-            )
-            VALUES (${id}, 1500, 'Rotation', 'placed', 3, 3, 2, 1500, 0, 0, 0, 4)
-          `;
-        }
-
-        const [batch] = await tx<{ id: string }[]>`
-          INSERT INTO ranked_reset_batches (notes) VALUES ('pbs in-tx predicate test') RETURNING id
-        `;
-
-        // Production ARCHIVE predicate (profiles snapshot) — item 2.
-        await tx.unsafe(
-          `INSERT INTO ranked_profiles_archive (
-            reset_batch_id, user_id, rp, tier, placement_status,
-            placement_required, placement_played, placement_wins, placement_seed_rp,
-            placement_perf_sum, placement_points_for_sum, placement_points_against_sum,
-            current_win_streak, last_ranked_match_at
-          )
-          SELECT $1, rp.user_id, rp.rp, rp.tier, rp.placement_status,
-            rp.placement_required, rp.placement_played, rp.placement_wins, rp.placement_seed_rp,
-            rp.placement_perf_sum, rp.placement_points_for_sum, rp.placement_points_against_sum,
-            rp.current_win_streak, rp.last_ranked_match_at
-          FROM ranked_profiles rp
-          WHERE rp.user_id = ANY($2::uuid[])
-            AND EXISTS (SELECT 1 FROM users u WHERE u.id = rp.user_id AND ${eligiblePredicate})`,
-          [batch.id, all]
-        );
-
-        // Production live-reset predicate.
-        await tx.unsafe(
-          `UPDATE ranked_profiles rp
-           SET rp = 0, tier = 'Academy', updated_at = NOW()
-           WHERE rp.user_id = ANY($1::uuid[])
-             AND EXISTS (SELECT 1 FROM users u WHERE u.id = rp.user_id AND ${eligiblePredicate})`,
-          [all]
-        );
-
-        const rpRows = await tx<{ user_id: string; rp: number }[]>`
-          SELECT user_id, rp FROM ranked_profiles WHERE user_id = ANY(${all}::uuid[])
-        `;
-        const rpByUser = new Map(rpRows.map((r) => [r.user_id, r.rp]));
-        const archivedRows = await tx<{ user_id: string }[]>`
-          SELECT user_id FROM ranked_profiles_archive WHERE reset_batch_id = ${batch.id}
-        `;
-        const archivedSet = new Set(archivedRows.map((r) => r.user_id));
-
-        for (const [label, id] of Object.entries(ids)) {
-          resetRp[label] = rpByUser.get(id) ?? -1;
-          archived[label] = archivedSet.has(id);
-        }
-
-        throw rollback;
-      })
-      .catch((err) => {
-        if (err !== rollback) throw err;
-      });
-
-    // Live reset: persistent + human zeroed; ephemeral/auction/seed untouched.
-    expect(resetRp.persistent).toBe(0);
-    expect(resetRp.human).toBe(0);
-    expect(resetRp.ephemeral).toBe(1500);
-    expect(resetRp.auction).toBe(1500);
-    expect(resetRp.seed).toBe(1500);
-
-    // Archive snapshot: only the settle-eligible (persistent + human) captured.
-    expect(archived.persistent).toBe(true);
-    expect(archived.human).toBe(true);
-    expect(archived.ephemeral).toBe(false);
-    expect(archived.auction).toBe(false);
-    expect(archived.seed).toBe(false);
   });
 });

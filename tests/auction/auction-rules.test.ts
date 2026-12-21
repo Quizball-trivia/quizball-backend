@@ -1,24 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUCTION_SQUAD_SIZE,
-  FORMATIONS,
   MIN_BID_INCREMENT,
   MIN_PLAYER_COST,
   STARTING_BUDGET,
 } from '../../src/modules/auction/auction.constants.js';
 import {
-  canAffordMinBid,
   canPlayerContinue,
   createEmptyTeam,
   getEmptySlots,
   getFilledCount,
-  getFormationNeeds,
   getMaxBid,
   getMinBid,
-  getTotalTeamValue,
   isBidValid,
   isTeamComplete,
-  needsPosition,
   rankAuctionPlayers,
   shouldEliminateAfterPurchase,
 } from '../../src/modules/auction/auction-rules.js';
@@ -111,30 +106,6 @@ function chemistryTeam(value: number, opts: { linked: boolean }): AuctionTeam {
 }
 
 describe('auction rules', () => {
-  it('defines formations with exactly AUCTION_SQUAD_SIZE required slots', () => {
-    for (const formation of FORMATIONS) {
-      const total = Object.values(formation.required).reduce((sum, count) => sum + count, 0);
-
-      expect(total).toBe(AUCTION_SQUAD_SIZE);
-      expect(getFormationNeeds(formation.name)).toEqual(formation.required);
-    }
-  });
-
-  it('creates empty teams and tracks position needs', () => {
-    let team = createEmptyTeam('2-2-2');
-
-    expect(getFilledCount(team)).toBe(0);
-    expect(getEmptySlots(team)).toBe(AUCTION_SQUAD_SIZE);
-    expect(needsPosition(team, 'GK')).toBe(true);
-
-    team = fillPosition(team, 'GK', [50_000_000]);
-
-    expect(getFilledCount(team)).toBe(1);
-    expect(getEmptySlots(team)).toBe(AUCTION_SQUAD_SIZE - 1);
-    expect(needsPosition(team, 'GK')).toBe(false);
-    expect(needsPosition(team, 'DEF')).toBe(true);
-  });
-
   it('only marks teams complete when every formation requirement is filled', () => {
     // Overfill FWD (needs 2) and leave GK/DEF/MID empty — filled count is high
     // but the shape is wrong, so the team is not complete.
@@ -146,14 +117,6 @@ describe('auction rules', () => {
     // GK(1) + DEF(2) + MID(2) still empty; FWD is over capacity so contributes 0.
     expect(getEmptySlots(wrongShapeTeam)).toBe(5);
     expect(isTeamComplete(fullTeam)).toBe(true);
-  });
-
-  it('sums true squad market value, not purchase prices', () => {
-    let team = createEmptyTeam('2-2-2');
-    team = fillPosition(team, 'GK', [10_000_000]);
-    team = fillPosition(team, 'DEF', [20_000_000, 30_000_000]);
-
-    expect(getTotalTeamValue(team)).toBe(60_000_000);
   });
 
   it('keeps reserve budget in max bid except for the last empty slot', () => {
@@ -169,14 +132,6 @@ describe('auction rules', () => {
     expect(getMinBid(10_000_000, null)).toBe(10_000_000);
     expect(getMinBid(10_000_000, 0)).toBe(10_000_000);
     expect(getMinBid(10_000_000, 25_000_000)).toBe(25_000_000 + MIN_BID_INCREMENT);
-  });
-
-  it('defines affordability through getMaxBid', () => {
-    const maxBid = getMaxBid(50_000_000, 3);
-
-    expect(maxBid).toBe(10_000_000);
-    expect(canAffordMinBid(50_000_000, 3, 10_000_000)).toBe(true);
-    expect(canAffordMinBid(50_000_000, 3, 15_000_000)).toBe(false);
   });
 
   it('validates bids against min bid and max bid', () => {

@@ -58,7 +58,7 @@ export function createConexionesService(deps: ConexionesDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.secs(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day ? { board: day.board } : null, now, extra),
     },
-    { calendar: conexionesCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'conexiones', good: (s) => rules.won(s) && s.mistakes === 0, played: (s) => s.tries.length > 0 }, calendar: conexionesCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   return {

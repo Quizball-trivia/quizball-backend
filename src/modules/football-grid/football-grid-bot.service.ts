@@ -1,3 +1,4 @@
+import { cellEase, gridFame, nameFootballer } from './football-grid-bot-fame.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
 import { config } from '../../core/config.js';
 import { appMetrics } from '../../core/metrics.js';
@@ -7,6 +8,7 @@ import { applyResolvedAnswer, FOOTBALL_GRID_WIN_LINES, passTurn,
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
 import { footballGridRepo } from './football-grid.repo.js';
+import { challengeQuizPossible } from './football-grid-challenge-eligibility.js';
 import type { FootballGridState } from './football-grid.types.js';
 
 const TIER_ORDER = [
@@ -58,6 +60,21 @@ export function footballGridBotTierPolicyV2(tier: string): FootballGridBotTierPo
   };
 }
 
+/** The policy of rated queue games: a ladder as wide as the rank's own, so a bot 200 Elo stronger wins about as often as its Elo says. */
+export const RATED_GRID_BOT = { modelVersion: 2, configVersion: 2 } as const;
+const isRatedGridBot = (modelVersion: number, configVersion: number): boolean => (
+  modelVersion === RATED_GRID_BOT.modelVersion && configVersion === RATED_GRID_BOT.configVersion
+);
+
+function footballGridBotTierPolicyRated(tier: string): FootballGridBotTierPolicy {
+  const index = tierIndex(tier);
+  return {
+    ...footballGridBotTierPolicyV2(tier),
+    accuracy: Number(Math.min(0.95, 0.36 + index * 0.06).toFixed(2)),
+    tacticalOptimality: Number(Math.min(0.98, 0.3 + index * 0.07).toFixed(2)),
+  };
+}
+
 export function footballGridBotTierPolicyForVersion(
   modelVersion: number,
   configVersion: number,
@@ -68,6 +85,7 @@ export function footballGridBotTierPolicyForVersion(
   // or replayed v1 matches.
   if (modelVersion === 1 && configVersion === 1) return footballGridBotTierPolicy(tier);
   if (modelVersion === 2 && configVersion === 1) return footballGridBotTierPolicyV2(tier);
+  if (isRatedGridBot(modelVersion, configVersion)) return footballGridBotTierPolicyRated(tier);
   throw new Error(`Unsupported Football Grid bot policy ${modelVersion}/${configVersion}`);
 }
 
@@ -77,7 +95,7 @@ export function footballGridBotScarcityMultiplier(
   chosenCellUnusedAnswerCount: number,
 ): number {
   if (modelVersion === 1 && configVersion === 1) return 1;
-  if (modelVersion !== 2 || configVersion !== 1) {
+  if (modelVersion !== 2 || (configVersion !== 1 && !isRatedGridBot(modelVersion, configVersion))) {
     throw new Error(`Unsupported Football Grid bot policy ${modelVersion}/${configVersion}`);
   }
   if (chosenCellUnusedAnswerCount <= 9) return 0.85;
@@ -120,6 +138,8 @@ export function footballGridBotEffectiveAccuracy(input: {
   strengthAdjustment: number;
   chosenCellUnusedAnswerCount: number;
   difficulty?: FootballGridBotDifficulty;
+  /** How much easier than an ordinary cell the chosen one is (rated bots, once it is known): replaces the answer count. */
+  ease?: number;
 }): { baseAccuracy: number; scarcityMultiplier: number; effectiveAccuracy: number } {
   const policy = footballGridBotTierPolicyForVersion(
     input.modelVersion,
@@ -143,6 +163,10 @@ export function footballGridBotEffectiveAccuracy(input: {
   if (input.chosenCellUnusedAnswerCount <= 0) {
     return { baseAccuracy: policy.accuracy, scarcityMultiplier, effectiveAccuracy: 0 };
   }
+  if (input.ease !== undefined && isRatedGridBot(input.modelVersion, input.configVersion)) {
+    const odds = (policy.accuracy / (1 - policy.accuracy)) * Math.exp(input.ease);
+    return { baseAccuracy: policy.accuracy, scarcityMultiplier: 1, effectiveAccuracy: Math.min(0.98, odds / (1 + odds)) };
+  }
   // The governor trims the tier baseline first; cell scarcity then makes the
   // selected intersection no easier. Final clamp is the invariant that no
   // modifier may ever strengthen a bot above its tier's safe v2 baseline.
@@ -160,7 +184,7 @@ export function footballGridBotRecognizableCandidates(
   orderedCandidateIds: string[],
 ): string[] {
   if (modelVersion === 1 && configVersion === 1) return orderedCandidateIds;
-  if (modelVersion === 2 && configVersion === 1) return orderedCandidateIds.slice(0, 5);
+  if ((modelVersion === 2 && configVersion === 1) || isRatedGridBot(modelVersion, configVersion)) return orderedCandidateIds.slice(0, 5);
   throw new Error(`Unsupported Football Grid bot policy ${modelVersion}/${configVersion}`);
 }
 
@@ -203,10 +227,17 @@ export function chooseFootballGridBotCell(
   seed: number,
   tier = 'Reserve',
   pinnedPolicy?: FootballGridBotTierPolicy,
+  /** How easy each open cell is for people (a rated bot): it goes where it has an answer, as they do. */
+  ease?: (cell: number) => number,
 ): number {
   const open = [4, 0, 2, 6, 8, 1, 3, 5, 7].filter(
     (cell) => !state.claims.some((claim) => claim.cellIndex === cell),
   );
+  if (ease) {
+    const place = (cell: number) => (cell === 4 ? 0.5 : cell % 2 === 0 ? 0.25 : 0);
+    const appeal = new Map(open.map((cell) => [cell, ease(cell) + place(cell) + 0.8 * seededUnit(seed, state.turnNumber * 9 + cell, 0x3ad8f1)]));
+    open.sort((a, b) => appeal.get(b)! - appeal.get(a)!);
+  }
   if (seededUnit(seed, state.turnNumber, 0x44aa91) <= (pinnedPolicy ?? footballGridBotTierPolicy(tier)).tacticalOptimality) {
     const win = completingCell(state, botUserId);
     if (win !== null) return win;
@@ -215,7 +246,9 @@ export function chooseFootballGridBotCell(
     if (block !== null) return block;
     return open[0] ?? 0;
   }
-  return open[Math.floor(seededUnit(seed, state.turnNumber, 0x72d5c3) * open.length)] ?? 0;
+  // (Somebody who misses the winning or blocking cell still plays one it fancies.)
+  const among = ease ? Math.min(3, open.length) : open.length;
+  return open[Math.floor(seededUnit(seed, state.turnNumber, 0x72d5c3) * among)] ?? 0;
 }
 
 /**
@@ -330,19 +363,25 @@ export const footballGridBotService = {
           telemetry: null,
         };
       }
-      const difficulty = footballGridBotDifficulty();
+      // A rated bot's rating is its strength: the easy setting is for unrated games.
+      const difficulty = isRatedGridBot(runtime.modelVersion, runtime.configVersion) ? 'adaptive' : footballGridBotDifficulty();
       const policy = applyFootballGridBotDifficulty(
         footballGridBotTierPolicyForVersion(runtime.modelVersion, runtime.configVersion, runtime.botTier),
         difficulty,
       );
+      const openCells = [0, 1, 2, 3, 4, 5, 6, 7, 8].filter((cell) => !previous.claims.some((claim) => claim.cellIndex === cell));
+      const known = isRatedGridBot(runtime.modelVersion, runtime.configVersion) ? gridFame() : null;
+      let answers = known ? await footballGridRepo.getUnusedAnswersForCellsInTx(tx, input.matchId, openCells, judged) : null;
+      const ease = known ? (cell: number) => cellEase(known, answers?.get(cell) ?? []) : undefined;
       const cellIndex = chooseFootballGridBotCell(
         previous,
         runtime.botUserId,
         runtime.rngSeed,
         runtime.botTier,
         policy,
+        ease,
       );
-      const answers = await footballGridRepo.getUnusedAnswersForCellsInTx(tx, input.matchId, [cellIndex], judged);
+      answers ??= await footballGridRepo.getUnusedAnswersForCellsInTx(tx, input.matchId, [cellIndex], judged);
       const candidates = answers.get(cellIndex) ?? [];
       const recognizableCandidates = footballGridBotRecognizableCandidates(
         runtime.modelVersion,
@@ -356,11 +395,13 @@ export const footballGridBotService = {
         strengthAdjustment: runtime.strengthAdjustment,
         chosenCellUnusedAnswerCount: candidates.length,
         difficulty,
+        ease: ease?.(cellIndex),
       });
       const accurate = recognizableCandidates.length > 0
         && seededUnit(runtime.rngSeed, previous.turnNumber, 0x19660d) <= accuracy.effectiveAccuracy;
       const footballPlayerId = accurate
-        ? recognizableCandidates[Math.floor(
+        ? (known && nameFootballer(known, candidates, tierIndex(runtime.botTier) / (TIER_ORDER.length - 1), seededUnit(runtime.rngSeed, previous.turnNumber, 0x3c6ef3)))
+          ?? recognizableCandidates[Math.floor(
             seededUnit(runtime.rngSeed, previous.turnNumber, 0x3c6ef3) * recognizableCandidates.length,
           )]
         : null;
@@ -375,6 +416,7 @@ export const footballGridBotService = {
             outcome: accurate ? 'correct' : 'wrong',
             footballPlayerId,
             nowMs,
+            challengeable: await challengeQuizPossible(tx, previous.board, cellIndex, { outcome: accurate ? 'correct' : 'wrong', playerId: footballPlayerId }),
           });
       await footballGridRepo.persistStateInTx(tx, previous, next, {
         eventType: accurate ? 'bot_cell_claimed' : passes ? 'bot_passed' : 'bot_wrong_answer',

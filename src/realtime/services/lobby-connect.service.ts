@@ -46,7 +46,8 @@ export async function rejoinWaitingLobbyOnConnect(io: QuizballServer, socket: Qu
     const members = await lobbiesRepo.listMembersWithUser(newestLobby.id);
     if (!members.some(member => member.user_id === userId)) return;
     await attachUserSocketsToLobby(io, userId, newestLobby.id);
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(current));
+    const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+    if (fresh) socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
   } finally {
     await releaseLock(`lock:lobby:${newestLobby.id}`, lock.token);
   }
@@ -85,20 +86,26 @@ export async function rejoinActiveDraftLobbyOnConnect(
   if (activeLobbies.length === 0) return;
 
   const newestLobby = activeLobbies[0];
+  // Auction keeps its source lobby active while bidding. Attaching it as
+  // a draft sets socket.data.lobbyId and prevents both auction reconnect
+  // handlers from restoring the seat and cancelling the forfeit timer.
+  if (newestLobby.game_mode === 'auction') return;
   if (!declares(socket.data, newestLobby.game_mode === 'room_game' ? newestLobby.room_game : null) || !declaresRoomOptions(socket.data, newestLobby)) {
     socket.emit('error', { code: NEEDS_RELOAD_CODE, message: NEEDS_RELOAD_MESSAGE });
     return;
   }
   await attachUserSocketsToLobby(io, userId, newestLobby.id);
+  const fresh = await lobbiesRepo.getById(newestLobby.id, { snapshot: true });
+  if (!fresh) return;
   // A duel room has no draft: re-bind the socket (Ready/Start after the duel need it) and show
   // the room. The duel runtime points the player back at the live duel itself (duel:found).
   if (newestLobby.game_mode === 'duel' || newestLobby.game_mode === 'room_game') {
-    socket.emit('lobby:state', await lobbiesService.buildLobbyState(newestLobby));
+    socket.emit('lobby:state', await lobbiesService.buildLobbyState(fresh));
     logger.info({ userId, lobbyId: newestLobby.id }, 'Socket rejoined active duel room');
     return;
   }
   const [state, categories, bans, members] = await Promise.all([
-    lobbiesService.buildLobbyState(newestLobby),
+    lobbiesService.buildLobbyState(fresh),
     lobbiesService.getLobbyCategories(newestLobby.id),
     lobbiesRepo.listLobbyCategoryBans(newestLobby.id),
     lobbiesRepo.listMembersWithUser(newestLobby.id),

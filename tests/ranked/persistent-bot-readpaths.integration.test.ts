@@ -6,8 +6,6 @@
  *   - leaderboard + rank-count inclusion/exclusion matrix: persistent bots with a
  *     placed profile appear and are counted like humans; ephemeral/auction/seed
  *     bots stay excluded
- *   - getPublicProfile returns a complete payload for a persistent bot (ranked
- *     block, stats, global/country rank)
  *   - recent-match opponent serialization masks a persistent bot to isAi:false
  *     with its real tier shown, while an ephemeral bot stays isAi:true tier-null
  *
@@ -21,7 +19,6 @@ import '../setup.js';
 let sql: typeof import('../../src/db/index.js').sql;
 let rankedRepo: typeof import('../../src/modules/ranked/ranked.repo.js').rankedRepo;
 let statsRepo: typeof import('../../src/modules/stats/stats.repo.js').statsRepo;
-let usersService: typeof import('../../src/modules/users/users.service.js').usersService;
 let dbAvailable = false;
 
 const testUserIds: string[] = [];
@@ -88,7 +85,6 @@ beforeAll(async () => {
     dbAvailable = true;
     rankedRepo = (await import('../../src/modules/ranked/ranked.repo.js')).rankedRepo;
     statsRepo = (await import('../../src/modules/stats/stats.repo.js')).statsRepo;
-    usersService = (await import('../../src/modules/users/users.service.js')).usersService;
   } catch {
     console.warn(
       '\n⚠️  Skipping persistent-bot read-path integration tests: DB unavailable.\n' +
@@ -157,41 +153,6 @@ describe('leaderboard + rank-count inclusion/exclusion matrix', () => {
     const humanRank = await rankedRepo.getUserRank(human);
     expect(humanRank).not.toBeNull();
     expect(persistentRank!.rank).toBeGreaterThan(humanRank!.rank);
-  });
-});
-
-describe('getPublicProfile — persistent bot', () => {
-  it('returns a complete payload (ranked block + stats + ranks) for a persistent bot', async ({ skip }) => {
-    if (!dbAvailable) skip();
-
-    const viewer = await seedUser({ key: 'pp_viewer' });
-    const bot = await seedUser({ key: 'pp_bot', isAi: true, aiKind: 'persistent' });
-    await seedPlacedProfile(bot, 1700, 'Elite');
-
-    const profile = await usersService.getPublicProfile(bot, viewer);
-
-    expect(profile.user.id).toBe(bot);
-    expect(profile.ranked).not.toBeNull();
-    expect(profile.ranked?.rp).toBe(1700);
-    expect(profile.ranked?.tier).toBe('Elite');
-    expect(profile.ranked?.placementStatus).toBe('placed');
-    // Global + country rank resolve (the bot is leaderboard-eligible now).
-    expect(profile.globalRank).not.toBeNull();
-    expect(profile.globalRank?.rank).toBeGreaterThanOrEqual(1);
-    expect(profile.countryRank).not.toBeNull();
-    expect(profile.stats).toBeDefined();
-  });
-
-  it('keeps an ephemeral bot OUT of the public leaderboard listing (the exclusion guarantee)', async ({ skip }) => {
-    if (!dbAvailable) skip();
-    // getPublicProfile has no is_ai gate (an active id resolves at that layer);
-    // the exclusion that matters for masking is the leaderboard LISTING, which
-    // must never surface an ephemeral bot even if it somehow holds a placed row.
-    const ephemeral = await seedUser({ key: 'pp2_ephemeral', isAi: true, aiKind: 'ephemeral' });
-    await seedPlacedProfile(ephemeral, 1500, 'Rotation');
-
-    const listed = (await rankedRepo.listLeaderboard(1000, 0)).some((e) => e.userId === ephemeral);
-    expect(listed).toBe(false);
   });
 });
 

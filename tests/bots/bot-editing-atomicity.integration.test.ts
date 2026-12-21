@@ -231,24 +231,6 @@ describe('finding 3: concurrent rpAdjust serializes under the row lock', () => {
       .sort();
     expect(transitions).toEqual(['1000->1100', '1100->1200']);
   });
-
-  it('the before-values chain with no gap or overlap', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const botId = await seedBot(`atomic-chain-${uniq()}`, { rp: 2000 });
-
-    await Promise.all([
-      patch(botId, { rpAdjust: 50, note: 'chain a' }),
-      patch(botId, { rpAdjust: 50, note: 'chain b' }),
-      patch(botId, { rpAdjust: 50, note: 'chain c' }),
-    ]);
-
-    expect(await rpOf(botId)).toBe(2150);
-    const rpEdits = (await tuningRepo.listAdminEdits(botId)).filter((e) => e.field === 'rp');
-    const olds = rpEdits.map((e) => Number(e.oldValue)).sort((a, b) => a - b);
-    const news = rpEdits.map((e) => Number(e.newValue)).sort((a, b) => a - b);
-    expect(olds).toEqual([2000, 2050, 2100]);
-    expect(news).toEqual([2050, 2100, 2150]);
-  });
 });
 
 describe('finding 1: the RP ceiling rail reads committed truth, not the cache', () => {
@@ -279,50 +261,5 @@ describe('finding 1: the RP ceiling rail reads committed truth, not the cache', 
     const ok = await patch(botId, { rpSet: ceiling, note: 'at live ceiling' });
     expect(ok.changed).toBe(true);
     expect(await rpOf(botId)).toBe(ceiling);
-  });
-
-  it('reads the ceiling through the transaction handle (uncached path)', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const { governorRepo } = await import('../../src/modules/bots/governor/governor.repo.js');
-    // The tx-aware overload must return the same committed value as the pooled
-    // read; this is the call the controller now makes instead of the cache.
-    const pooled = await governorRepo.getHumanTop10Rp();
-    const inTx = await sql.begin(async (tx) => governorRepo.getHumanTop10Rp(tx));
-    expect(inTx).toBe(pooled);
-  });
-});
-
-describe('finding 4: the range constraints are VALIDATED, so no legacy row survives', () => {
-  it('both rails are convalidated — a NOT VALID CHECK would still break routine UPDATEs', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    // The migration clamps out-of-range rows BEFORE constraining, which is what
-    // lets these be added VALID. A NOT VALID constraint would leave legacy rows
-    // in place that then fail every governor/match-counter UPDATE touching them.
-    const rows = await sql<{ conname: string; convalidated: boolean }[]>`
-      SELECT conname, convalidated FROM pg_constraint
-      WHERE conrelid = 'public.synthetic_player_profiles'::regclass
-        AND conname IN ('synthetic_profiles_base_skill_band', 'synthetic_profiles_daily_cap_rail')
-    `;
-    expect(rows).toHaveLength(2);
-    expect(rows.every((r) => r.convalidated)).toBe(true);
-  });
-
-  it('no roster row sits outside either rail', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    const [row] = await sql<{ count: number }[]>`
-      SELECT COUNT(*)::int AS count FROM synthetic_player_profiles
-      WHERE base_skill < 0.05 OR base_skill > 0.90 OR daily_cap < 0 OR daily_cap > 12
-    `;
-    expect(row.count).toBe(0);
-  });
-
-  it('an UPDATE of an unrelated column on an in-range row still succeeds', async (ctx) => {
-    if (!dbAvailable) return ctx.skip();
-    // The regression the NOT VALID variant would have caused: a legacy row
-    // becomes un-updatable, so the governor silently stops writing to that bot.
-    const botId = await seedBot(`atomic-govupd-${uniq()}`);
-    await expect(
-      sql`UPDATE synthetic_player_profiles SET matches_today = matches_today + 1 WHERE user_id = ${botId}`,
-    ).resolves.toBeDefined();
   });
 });

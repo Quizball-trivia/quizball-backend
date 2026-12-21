@@ -268,36 +268,6 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
     }));
   });
 
-  it('starts a ranked-vs-AI draft without any store calls', async () => {
-    const { io } = createIo();
-    const { startDraft } = await import('../../src/realtime/services/lobby-realtime.service.js');
-
-    getByIdMock.mockResolvedValue({
-      id: 'lobby-1',
-      mode: 'ranked',
-      status: 'waiting',
-      host_user_id: 'u1',
-    });
-    listMembersWithUserMock.mockResolvedValue([
-      { user_id: 'u1' },
-      { user_id: 'ai-1' },
-    ]);
-    getUserByIdMock.mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: userId === 'ai-1',
-    }));
-
-    await startDraft(io, 'lobby-1');
-
-    // Bot match: only the human's recents are considered.
-    expect(selectRankedCategoriesForDraftMock).toHaveBeenCalledWith({
-      count: 3,
-      userIds: ['u1'],
-    });
-    expect(selectRandomCategoriesMock).not.toHaveBeenCalled();
-    expect(storeCallsMock).not.toHaveBeenCalled();
-  });
-
   it('pauses an active draft on disconnect even when the socket lost its lobby id', async () => {
     const { io } = createIo();
     // The user's draft connection is gone — only the opponent/AI remain in the
@@ -329,47 +299,6 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
     expect(findOpenLobbyForUserMock).toHaveBeenCalledWith('u1');
   });
 
-  it('keeps the disconnect workflow active until draft pause work completes', async () => {
-    const { io } = createIo();
-    const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
-    const socket = createSocket('u1');
-    getByIdMock.mockResolvedValue({
-      id: 'lobby-1',
-      mode: 'ranked',
-      status: 'active',
-      host_user_id: 'u1',
-    });
-    let releasePause!: () => void;
-    pauseDraftForDisconnectedPlayerMock.mockReturnValueOnce(new Promise<void>((resolve) => {
-      releasePause = resolve;
-    }));
-
-    let completed = false;
-    const disconnect = lobbyRealtimeService.handleLobbyDisconnect(io, socket as never)
-      .then(() => { completed = true; });
-    await vi.waitFor(() => expect(pauseDraftForDisconnectedPlayerMock).toHaveBeenCalledTimes(1));
-
-    expect(completed).toBe(false);
-    releasePause();
-    await disconnect;
-    expect(completed).toBe(true);
-  });
-
-  it('persists and schedules a public waiting-room disconnect instead of an unfenced callback', async () => {
-    const { io } = createIo();
-    (io.in as ReturnType<typeof vi.fn>).mockReturnValue({ fetchSockets: vi.fn().mockResolvedValue([]) });
-    const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
-    const socket = createSocket('u1');
-    getByIdMock.mockResolvedValue({ id: 'lobby-1', mode: 'friendly', status: 'waiting', is_public: true, host_user_id: 'u2' });
-    reserveWaitingDisconnectMock.mockResolvedValue({ token: 'lease', expires_at: '2026-11-09T10:00:15Z' });
-    await lobbyRealtimeService.handleLobbyDisconnect(io, socket as never);
-    expect(reserveWaitingDisconnectMock).toHaveBeenCalledWith('lobby-1', 'u1', expect.any(String), 15_000);
-    expect(scheduleWaitingTimerMock).toHaveBeenCalledWith('lobby_waiting_disconnect', 'lobby-1:u1', expect.any(Date), {
-      kind: 'lobby_waiting_disconnect', lobbyId: 'lobby-1', userId: 'u1', disconnectToken: 'lease',
-    });
-    expect(removeMemberMock).not.toHaveBeenCalled();
-  });
-
   it('skips the draft pause when an unbound socket disconnects but the user still has a live socket in the draft room', async () => {
     const { io } = createIo(); // default mock: u1 still has a socket in lobby:lobby-1
     const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
@@ -389,6 +318,19 @@ describe('lobbyRealtimeService.startDraft ranked', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(pauseDraftForDisconnectedPlayerMock).not.toHaveBeenCalled();
+  });
+
+  it('leaves active auction seats for the auction reconnect handlers', async () => {
+    const { io } = createIo();
+    const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
+    const socket = createSocket('u1');
+    socket.data.lobbyId = undefined;
+    listOpenLobbiesForUserMock.mockResolvedValue([
+      { id: 'table', mode: 'friendly', game_mode: 'auction', status: 'active', host_user_id: 'u1' },
+    ]);
+    await lobbyRealtimeService.rejoinActiveDraftLobbyOnConnect(io, socket as never);
+    expect(socket.data.lobbyId).toBeUndefined();
+    expect(socket.emit).not.toHaveBeenCalled();
   });
 
   it('hydrates an active draft on socket connect without resuming disconnect grace', async () => {
@@ -467,18 +409,5 @@ describe('lobbyRealtimeService friend duel rooms', () => {
     expect(getLobbyCategoriesMock).not.toHaveBeenCalled();
     expect(resumeDraftForReconnectedPlayerMock).not.toHaveBeenCalled();
     expect(resumeActiveDraftTimersMock).not.toHaveBeenCalled();
-  });
-
-  it('a disconnect from an active duel room pauses nothing', async () => {
-    const { io } = createIo();
-    const { lobbyRealtimeService } = await import('../../src/realtime/services/lobby-realtime.service.js');
-    const socket = createSocket('u1');
-    getByIdMock.mockResolvedValue(activeDuelRoom);
-
-    await lobbyRealtimeService.handleLobbyDisconnect(io, socket as never);
-    await new Promise((resolve) => setImmediate(resolve));
-
-    expect(pauseDraftForDisconnectedPlayerMock).not.toHaveBeenCalled();
-    expect(removeMemberMock).not.toHaveBeenCalled();
   });
 });

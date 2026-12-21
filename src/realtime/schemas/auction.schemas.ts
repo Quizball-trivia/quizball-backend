@@ -84,11 +84,24 @@ export const auction2FormationSchema = z.object({
   ready: z.boolean().default(false),
 });
 
+export const auction2LineupSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  formation: z.enum(['4-3-3', '4-4-2', '3-5-2', '4-2-3-1', '4-5-1', '3-4-3', '5-3-2', '4-1-2-1-2', '5-4-1']),
+  /** One footballer id per slot: the goalkeeper's, then each line left to right, defence first. */
+  order: z.array(z.string().min(1).max(128)).length(11),
+});
+
 export const auction2TacticSchema = z.object({
   matchId: z.string().min(1).max(64),
   tactic: z.enum(['balanced', 'counter', 'aggressive', 'manager']),
   /** True locks the choice in; the league starts once every manager has. */
   ready: z.boolean().default(false),
+});
+
+/** January transfer window: one signing (the offered player and the man who makes way), or none. */
+export const auction2TransferSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  choice: z.object({ inId: z.string().min(1).max(128), outId: z.string().min(1).max(128) }).nullable(),
 });
 
 /** "Am I in a match?": with no id the server answers for the caller's own live match, or stays silent. */

@@ -49,6 +49,31 @@ describe('storeService', () => {
     vi.clearAllMocks();
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    config.SEASON3_ITEMS_ENABLED = false;
+    config.REAL_MONEY_ENABLED = true;
+  });
+
+  it('Season 3 on: the legacy Stripe path sells nothing (no legacy coin packs, no ticket packs) and never reaches Stripe', async () => {
+    config.REAL_MONEY_ENABLED = false;
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.getProductBySlug as Mock).mockResolvedValue({
+      id: 'prod-1', slug: 'coin_pack_100', type: 'coin_pack', name: { en: '100 Coins' }, description: {}, price_cents: 99,
+      currency: 'usd', metadata: { coins: 100 }, is_active: true, sort_order: 1, created_at: '2026-01-01T00:00:00.000Z',
+    });
+    await expect(storeService.createCheckoutSession('user-1', 'coin_pack_100')).rejects.toMatchObject({ statusCode: 404 });
+    expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('with the cash switch off, the legacy coin pack checkout is refused even with Season 3 items off', async () => {
+    config.REAL_MONEY_ENABLED = false;
+    config.SEASON3_ITEMS_ENABLED = false;
+    (storeRepo.getProductBySlug as Mock).mockResolvedValue({
+      id: 'prod-1', slug: 'coin_pack_100', type: 'coin_pack', name: { en: '100 Coins' }, description: { en: 'Coins' }, price_cents: 99,
+      currency: 'usd', metadata: { coins: 100 }, is_active: true, sort_order: 1, created_at: '2026-01-01T00:00:00.000Z',
+    });
+    await expect(storeService.createCheckoutSession('user-1', 'coin_pack_100')).rejects.toMatchObject({ statusCode: 403 });
+    expect(storeRepo.createPurchase).not.toHaveBeenCalled();
+    expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
   it('createCheckoutSession logs successful checkout creation', async () => {
@@ -140,7 +165,7 @@ describe('storeService', () => {
     });
 
     await expect(storeService.createCheckoutSession('user-1', 'ticket_pack_1'))
-      .rejects.toMatchObject<AppError>({ statusCode: 400 });
+      .rejects.toMatchObject<AppError>({ statusCode: 409, code: 'item_unavailable' });
 
     expect(stripe!.checkout.sessions.create).not.toHaveBeenCalled();
     expect(storeRepo.createPurchase).not.toHaveBeenCalled();
@@ -149,10 +174,41 @@ describe('storeService', () => {
   it('getWallet reports the fixed legacy ticket fields so old clients never block ranked', async () => {
     (storeRepo.getWallet as Mock).mockResolvedValue({ coins: 40, coin_fraction_minor: 50 });
 
-    await expect(storeService.getWallet('user-1')).resolves.toEqual({
+    const wallet = await storeService.getWallet('user-1');
+    expect(wallet).toEqual({
       coins: 40.5,
       tickets: 5,
       ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 },
+      ticketsEnabled: false,
+    });
+    expect(wallet).not.toHaveProperty('premium');
+  });
+
+  it('listProducts never lists a ticket pack, even one still switched on', async () => {
+    const row = (id: string, slug: string, type: string, currency: string, metadata: object) => ({
+      id, slug, type, name: { en: slug }, description: {}, price_cents: 199, currency, metadata, is_active: true,
+      sort_order: 1, created_at: '2026-01-01T00:00:00.000Z',
+    });
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([
+      row('p-1', 'coin_pack_100', 'coin_pack', 'usd', { coins: 100 }),
+      row('p-2', 'ticket_pack_1', 'ticket_pack', 'coins', { tickets: 1 }),
+      row('p-3', 'ticket_pack_25', 'ticket_pack', 'usd', { tickets: 25 }),
+    ]);
+
+    const { items } = await storeService.listProducts();
+    expect(items.map((item) => item.slug)).toEqual(['coin_pack_100']);
+  });
+
+  it('getWallet with Season 3 on adds the coin debt and tells Season 3 clients tickets are off', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.getWallet as Mock).mockResolvedValue({ coins: 40, coin_fraction_minor: 0, coin_debt_minor: '250' });
+
+    await expect(storeService.getWallet('user-1')).resolves.toEqual({
+      coins: 40,
+      coinDebt: 2.5,
+      tickets: 5,
+      ticketPurchaseCooldown: { canBuy: false, nextAvailableAt: null, remainingSeconds: 0, ticketsRemainingInWindow: 0 },
+      ticketsEnabled: false,
     });
   });
 
@@ -195,5 +251,41 @@ describe('storeService', () => {
     ]) {
       expect(write).not.toHaveBeenCalled();
     }
+  });
+
+  it('applyManualAdjustment replay with Season 3 on returns the stored coin debt', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.findManualAdjustmentSuccessByIdempotencyKey as Mock).mockResolvedValue({
+      id: 'log-2',
+      metadata: { walletAfter: { coins: 80.25, coinDebt: 125.5 }, inventoryApplied: [] },
+    });
+
+    const result = await storeService.applyManualAdjustment('admin-user', {
+      userId: '11111111-1111-1111-1111-111111111111',
+      reason: 'idempotent retry',
+      idempotencyKey: 'manual-adjustment-2',
+      coinsDelta: 10,
+    });
+
+    expect(result).toMatchObject({ applied: false, wallet: { coins: 80.25, coinDebt: 125.5, tickets: 5 } });
+    expect(storeRepo.setCoinsInTx).not.toHaveBeenCalled();
+  });
+
+  it('applyManualAdjustment replay of a receipt without a recorded debt reports no debt rather than zero', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.findManualAdjustmentSuccessByIdempotencyKey as Mock).mockResolvedValue({
+      id: 'log-3',
+      metadata: { walletAfter: { coins: 60 }, inventoryApplied: [] },
+    });
+
+    const result = await storeService.applyManualAdjustment('admin-user', {
+      userId: '11111111-1111-1111-1111-111111111111',
+      reason: 'idempotent retry',
+      idempotencyKey: 'manual-adjustment-3',
+      coinsDelta: 10,
+    });
+
+    expect(result.wallet).toMatchObject({ coins: 60, tickets: 5 });
+    expect(result.wallet).not.toHaveProperty('coinDebt');
   });
 });

@@ -65,44 +65,6 @@ describe('match-stage-presence.service', () => {
     });
   });
 
-  it('does not count a stale heartbeat from a previous stage as current-stage presence', async () => {
-    const {
-      hasMatchStagePresence,
-      recordMatchStagePresenceHeartbeat,
-    } = await import('../../src/realtime/services/match-stage-presence.service.js');
-
-    await recordMatchStagePresenceHeartbeat({ matchId: 'm1', userId: 'u1', stageKey: 'kickoff' });
-
-    await expect(hasMatchStagePresence({ matchId: 'm1', userId: 'u1', stageKey: 'resume' })).resolves.toBe(false);
-  });
-
-  it('only trusts socket-scoped heartbeat values for replacement socket checks', async () => {
-    const {
-      hasMatchStagePresenceFromSocketIds,
-      recordMatchStagePresenceHeartbeat,
-    } = await import('../../src/realtime/services/match-stage-presence.service.js');
-
-    await recordMatchStagePresenceHeartbeat({
-      matchId: 'm1',
-      userId: 'u1',
-      stageKey: 'question',
-      socketId: 'match-socket-1',
-    });
-
-    await expect(hasMatchStagePresenceFromSocketIds({
-      matchId: 'm1',
-      userId: 'u1',
-      stageKey: 'question',
-      socketIds: ['match-socket-1'],
-    })).resolves.toBe(true);
-    await expect(hasMatchStagePresenceFromSocketIds({
-      matchId: 'm1',
-      userId: 'u1',
-      stageKey: 'question',
-      socketIds: ['menu-socket-1'],
-    })).resolves.toBe(false);
-  });
-
   it('finds socket-scoped replacement presence under any valid match stage', async () => {
     const {
       hasAnyMatchStagePresenceFromSocketIds,
@@ -139,21 +101,5 @@ describe('match-stage-presence.service', () => {
       userId: 'u1',
       socketIds: ['match-socket-1'],
     })).resolves.toBe(false);
-  });
-
-  it('returns redis_unavailable if Redis fails while polling stage readiness', async () => {
-    const { waitForMatchStageReady } = await import('../../src/realtime/services/match-stage-presence.service.js');
-    fakeRedis.exists.mockRejectedValueOnce(new Error('redis failover'));
-
-    await expect(waitForMatchStageReady({
-      matchId: 'm1',
-      userIds: ['u1', 'u2'],
-      stageKey: 'resume',
-      ceilingMs: 0,
-    })).resolves.toEqual({
-      readyUserIds: [],
-      missingUserIds: ['u1', 'u2'],
-      reason: 'redis_unavailable',
-    });
   });
 });

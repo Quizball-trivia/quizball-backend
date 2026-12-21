@@ -1,3 +1,4 @@
+import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -9,6 +10,8 @@ import {
 } from '../../core/analytics/game-events.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { guestKitFor, guestNameCandidates } from '../../modules/guest/guest-identity.js';
+import { GRID_RANK_KEY } from '../../modules/football-grid/football-grid.rank.js';
+import { rankService } from '../../modules/rank/rank.service.js';
 import { rankedService } from '../../modules/ranked/ranked.service.js';
 
 import { resolveTrustedClientIp } from '../../http/client-ip.js';
@@ -19,10 +22,12 @@ import {
   footballGridBotService,
   footballGridSettlementService,
   FOOTBALL_GRID_COUNTDOWN_MS,
+  FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
 import type { FootballGridResultDeliveryRow } from '../../modules/football-grid/football-grid.repo.js';
 import { activeLiveCheck, onFootballGridLiveCheck, type LiveCheckEvent } from '../../modules/football-grid/football-grid-live-check.js';
+import { CHALLENGE_BOT_PASS_RATE } from '../../modules/football-grid/football-grid-challenge.js';
 import type { FootballGridRewardResult } from '../../modules/football-grid/football-grid-settlement.service.js';
 import {
   cancelRealtimeTimer,
@@ -497,19 +502,18 @@ async function advanceSeries(
   return { info, nextState };
 }
 
-const SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS = 3_000;
-
 /**
  * Announces the next game of a series once the finished game's result has
- * been emitted, so every client sees the score before the new handoff. The
- * handoff outbox redelivers the match if this best-effort emit is lost.
+ * been emitted, so every client sees the winning line and the score before
+ * the new handoff. The handoff redelivery (listPendingHandoffMatchIds) holds
+ * this game back for the same delay, then delivers it if this emit was lost.
  */
 function announceNextSeriesGame(io: QuizballServer, nextState: FootballGridState): void {
   setTimeout(() => {
     void footballGridRealtimeService.emitMatchFound(io, nextState).catch((error) => {
       logger.warn({ error, matchId: nextState.matchId }, 'Football Grid next game handoff deferred to recovery');
     });
-  }, SERIES_NEXT_GAME_ANNOUNCE_DELAY_MS);
+  }, FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS);
 }
 
 async function applyAndBroadcast(
@@ -517,7 +521,18 @@ async function applyAndBroadcast(
   operation: () => Promise<FootballGridState>,
 ): Promise<FootballGridState> {
   const state = await operation();
-  await scheduleStateDeadline(state);
+  // The state is saved: it goes out even if its clock could not be set, and the clock is set again from the latest
+  // saved state a moment later. Otherwise a saved move could stay unseen by both players.
+  try {
+    await scheduleStateDeadline(state);
+  } catch (error) {
+    logger.warn({ error, matchId: state.matchId }, 'Football Grid deadline not set; trying again');
+    setTimeout(() => {
+      void footballGridRepo.loadState(state.matchId)
+        .then((latest) => (latest ? scheduleStateDeadline(latest) : undefined))
+        .catch((retryError) => logger.error({ error: retryError, matchId: state.matchId }, 'Football Grid deadline still not set'));
+    }, 1_000);
+  }
   await emitState(io, state);
   return state;
 }
@@ -537,9 +552,12 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
  */
 export function opponentIdentity(input: {
   opponent: { userId: string; isBot?: boolean };
-  opponentUser: { nickname: string | null; avatar_url: string | null; avatar_customization: unknown } | undefined;
+  opponentUser: { nickname: string | null; avatar_url: string | null; avatar_customization: unknown; country?: string | null; favorite_club?: string | null } | undefined;
   viewerUserId: string;
   viewerIsGuest: boolean;
+  ballId?: string;
+  items?: StageItems;
+  flair?: Flair;
   rp: number | undefined;
 }): OpponentInfo {
   const { opponent, opponentUser, viewerUserId, viewerIsGuest, rp } = input;
@@ -557,6 +575,11 @@ export function opponentIdentity(input: {
     username: opponentUser?.nickname ?? 'Player',
     avatarUrl: opponentUser?.avatar_url ?? null,
     avatarCustomization: (opponentUser?.avatar_customization as OpponentInfo['avatarCustomization']) ?? null,
+    ...(input.ballId ? { ballId: input.ballId } : {}),
+    ...(input.items ? { items: input.items } : {}),
+    ...(input.flair ? { flair: input.flair } : {}),
+    ...(opponentUser?.country ? { countryCode: opponentUser.country } : {}),
+    ...(opponentUser?.favorite_club ? { favoriteClub: opponentUser.favorite_club } : {}),
     ...(rp !== undefined ? { rp } : {}),
   };
 }
@@ -711,12 +734,16 @@ export const footballGridRealtimeService = {
     const current = await footballGridRepo.loadState(state.matchId);
     if (!current || current.phase === 'terminal') return false;
     state = current;
-    const users = await usersRepo.getByIds(state.players.map((player) => player.userId));
+    const ids = state.players.map((player) => player.userId);
+    // One read for the portrait ball and the 3D set, so the two always agree.
+    const [users, items, flair] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids)]);
     const series = await footballGridRepo.getSeriesInfoForMatch(state.matchId).catch(() => null);
     // Ranked points feed the tier frames on the HUD and kickoff gate, same as
     // ranked/auction; a profile miss must never block the match handoff.
     const rpByUserId = new Map<string, number>();
-    await Promise.all(state.players.map(async (player) => {
+    const badges = await rankService.badges(GRID_RANK_KEY, ids).catch(() => null);
+    for (const [id, badge] of badges ?? []) if (badge.rp !== undefined) rpByUserId.set(id, badge.rp);
+    if (!badges) await Promise.all(state.players.map(async (player) => {
       try {
         const profile = await rankedService.ensureProfile(player.userId);
         rpByUserId.set(player.userId, profile.rp);
@@ -758,6 +785,9 @@ export const footballGridRealtimeService = {
         state,
         series,
         opponent: opponentIdentity({
+          ballId: items.get(opponent.userId)?.ball,
+          items: items.get(opponent.userId),
+          flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: player.userId,
@@ -765,7 +795,8 @@ export const footballGridRealtimeService = {
           rp: rpByUserId.get(opponent.userId),
         }),
         capabilities: {
-          canAddFriend: !opponent.isBot,
+          // Anyone met in a match can be added: a button that showed only for people would say who was a computer player.
+          canAddFriend: true,
           canChallenge: !opponent.isBot,
         },
         serverNow: new Date().toISOString(),
@@ -910,6 +941,131 @@ export const footballGridRealtimeService = {
     }
   },
 
+  /** "Prove it": the challenger doubts the rival's last answer; the rival is sent the quiz with the new state. */
+  async handleChallengeCall(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload,
+  ): Promise<void> {
+    const userId = socket.data.user.id;
+    const state = await applyAndBroadcast(io, () => footballGridService.callChallenge({
+      matchId: input.matchId, userId, expectedStateVersion: input.expectedStateVersion,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_called', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+    const target = state.players.find((player) => player.userId === state.challenge?.targetUserId);
+    if (target?.isBot && state.challenge?.status === 'quiz') {
+      // A bot has no quiz to take: it "answers" one question at a time after a short think, so the human sees it
+      // happen. Not durable on purpose: if this is lost the quiz clock runs out and the square is cleared, which
+      // only ever favours the human.
+      const questions = state.challenge.questions?.length ?? 0;
+      const passes = Math.random() < CHALLENGE_BOT_PASS_RATE;
+      const missAt = passes ? -1 : Math.floor(Math.random() * questions);
+      const sameChallenge = (latest: FootballGridState | null): latest is FootballGridState =>
+        latest?.challenge?.byUserId === state.challenge?.byUserId
+        && latest?.challenge?.cellIndex === state.challenge?.cellIndex
+        && latest?.challenge?.targetUserId === target.userId;
+      // Each try reads the saved state, so a pause, a resync, a busy command or a failure after an answer was saved
+      // only delays the bot. Pauses are waited out (the game caps them); failures get a few retries.
+      const giveUpAt = Date.now() + 5 * 60_000;
+      let repair = false;
+      const answer = (delayMs: number, failuresLeft: number): void => {
+        setTimeout(() => {
+          void (async () => {
+            if (Date.now() > giveUpAt) return;
+            let latest: FootballGridState | null;
+            try {
+              latest = await footballGridRepo.loadState(state.matchId);
+            } catch (error) {
+              if (failuresLeft > 0) answer(1_000, failuresLeft - 1);
+              else throw error;
+              return;
+            }
+            if (repair && sameChallenge(latest)) {
+              // The last try may have saved its answer and then failed to set the clock or send the state.
+              try {
+                await scheduleStateDeadline(latest);
+                await emitState(io, latest);
+                repair = false;
+              } catch (error) {
+                if (failuresLeft > 0) answer(1_000, failuresLeft - 1);
+                else throw error;
+                return;
+              }
+            }
+            if (!sameChallenge(latest) || latest.challenge?.status !== 'quiz') return;
+            if (latest.status === 'paused') {
+              answer(1_000, failuresLeft);
+              return;
+            }
+            const question = latest.challenge.picks?.length ?? 0;
+            if (question >= questions) return;
+            try {
+              const next = await applyAndBroadcast(io, () => footballGridService.pickChallenge({
+                matchId: state.matchId, userId: target.userId, expectedStateVersion: latest.stateVersion, question,
+                pick: null, botRight: question !== missAt,
+              }));
+              if (next.challenge?.status === 'quiz') answer(1_500 + Math.floor(Math.random() * 1_500), failuresLeft);
+            } catch (error) {
+              repair = true;
+              if (failuresLeft > 0) answer(error instanceof AppError ? 300 : 1_000, failuresLeft - 1);
+              else throw error;
+            }
+          })().catch((error) => {
+            logger.warn({ error, matchId: state.matchId }, 'Football Grid bot challenge answer failed');
+          });
+        }, delayMs);
+      };
+      if (questions > 0) answer(2_500 + Math.floor(Math.random() * 1_500), 8);
+    }
+  },
+
+  /** "Prove it", one answer at a time: judged at once, so both players see it right or wrong straight away. */
+  async handleChallengePick(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload & { question: number; pick: number },
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.pickChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion,
+      question: input.question, pick: input.pick,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_picked', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+  },
+
+  async handleChallengeAnswer(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload & { picks: Array<number | null> },
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.answerChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion, picks: input.picks,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_answered', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+  },
+
+  async handleChallengeWaive(
+    io: QuizballServer,
+    socket: QuizballSocket,
+    input: FootballGridVersionedCommandPayload,
+  ): Promise<void> {
+    const state = await applyAndBroadcast(io, () => footballGridService.waiveChallenge({
+      matchId: input.matchId, userId: socket.data.user.id, expectedStateVersion: input.expectedStateVersion,
+    }));
+    socket.emit('grid:command_result', {
+      matchId: input.matchId, commandId: input.commandId, outcome: 'challenge_waived', stateVersion: state.stateVersion,
+      resolvedPlayerId: null, attemptId: null, duplicate: false,
+    });
+  },
+
   async handleDrawRespond(
     io: QuizballServer,
     socket: QuizballSocket,
@@ -1000,9 +1156,12 @@ export const footballGridRealtimeService = {
       // example, the next BO3 game started while it was offline). Rejoin must
       // explicitly establish this match before ordinary snapshots are applied.
       const opponent = state.players.find((player) => player.userId !== socket.data.user.id)!;
-      const users = await usersRepo.getByIds([opponent.userId]);
+      const [users, items, flair, badges] = await Promise.all([
+        usersRepo.getByIds([opponent.userId]), stageItems([opponent.userId]), flairForMatch(matchId, [opponent.userId]),
+        rankService.badges(GRID_RANK_KEY, [opponent.userId]).catch(() => null),
+      ]);
       const opponentUser = users.get(opponent.userId);
-      const profile = await rankedService.ensureProfile(opponent.userId).catch(() => null);
+      const rp = badges ? badges.get(opponent.userId)?.rp : (await rankedService.ensureProfile(opponent.userId).catch(() => null))?.rp;
       // Commit the binding only after bootstrap data is available, so a
       // temporary lookup failure still retries this handoff on the next resync.
       socket.data.matchId = matchId;
@@ -1010,13 +1169,16 @@ export const footballGridRealtimeService = {
       socket.emit('grid:match_found', {
         matchId, state, series, serverNow: new Date().toISOString(),
         opponent: opponentIdentity({
+          ballId: items.get(opponent.userId)?.ball,
+          items: items.get(opponent.userId),
+          flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: socket.data.user.id,
           viewerIsGuest: socket.data.user.is_guest === true,
-          rp: profile?.rp,
+          rp,
         }),
-        capabilities: { canAddFriend: !opponent.isBot, canChallenge: !opponent.isBot },
+        capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
       });
     }
     // Looked up before the board is sent, so the check follows it at once and no move can slip in between.
@@ -1079,6 +1241,26 @@ export const footballGridRealtimeService = {
     socket.emit('grid:options', { matchId: input.matchId, cellIndex: input.cellIndex, ...result });
   },
 
+  /** Asked on the result screen: a failure is an empty reply there, never an error over the result. */
+  async handleAnswersRequest(socket: QuizballSocket, input: { matchId: string; cellIndex: number }): Promise<void> {
+    try {
+      const result = await footballGridService.getFinishedCellAnswers({ ...input, userId: socket.data.user.id });
+      socket.emit('grid:answers', { ...input, ...result });
+    } catch (error) {
+      logger.warn({ err: error, ...input }, 'Football Grid finished-cell answers not served');
+      socket.emit('grid:answers', { ...input, total: 0, players: null });
+    }
+  },
+
+  async handleReviewRequest(socket: QuizballSocket, matchId: string): Promise<void> {
+    try {
+      socket.emit('grid:review', { matchId, boards: await footballGridService.getSeriesReview(matchId, socket.data.user.id) });
+    } catch (error) {
+      logger.warn({ err: error, matchId }, 'Football Grid series review not served');
+      socket.emit('grid:review', { matchId, boards: null });
+    }
+  },
+
   async handleReport(socket: QuizballSocket, attemptId: string): Promise<void> {
     const reportId = await footballGridService.reportMissingAnswer(attemptId, socket.data.user.id);
     const analyticsFacts = await footballGridRepo.getMissingAnswerAnalyticsFacts(
@@ -1130,8 +1312,11 @@ export const footballGridRealtimeService = {
     if (payload.kind !== GRID_TIMER_KIND) return;
     const snapshot = await footballGridRepo.loadState(payload.matchId);
     if (!snapshot || snapshot.phase === 'terminal' || snapshot.stateVersion !== payload.expectedStateVersion) return;
+    // During a "Prove it" quiz the clock belongs to the challenged player too, not only the player to move.
+    const quizTargetUserId = snapshot.challenge?.status === 'quiz' ? snapshot.challenge.targetUserId : null;
     const presenceUsers = snapshot.phase === 'turn'
-      ? snapshot.players.filter((player) => !player.isBot && player.userId === snapshot.currentPlayerUserId)
+      ? snapshot.players.filter((player) => !player.isBot
+        && (player.userId === snapshot.currentPlayerUserId || player.userId === quizTargetUserId))
       : snapshot.phase === 'countdown'
         ? snapshot.players.filter((player) => !player.isBot)
         : snapshot.phase === 'paused'

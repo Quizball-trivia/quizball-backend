@@ -1,4 +1,6 @@
 import { randomInt } from 'node:crypto';
+import { isRewardsEnabled, recordFinishSafely } from '../rewards/rewards.service.js';
+import { recordGuestFinishSafely } from '../rewards/rewards.guest.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { storeRepo } from '../store/store.repo.js';
@@ -263,8 +265,9 @@ async function grantRewards(
 
   const grantedToday = await guessTheGoalRepo.coinsGrantedToday(tx, data.userId);
   const headroom = Math.max(0, GGT_DAILY_COIN_CAP - grantedToday);
-  const coins = Math.min(wantedCoins, headroom);
-  const capReached = coins < wantedCoins;
+  // Season 3: Guess the Goal coins come from the rewards ledger's first finish instead (switched off here; XP stays).
+  const coins = isRewardsEnabled() ? 0 : Math.min(wantedCoins, headroom);
+  const capReached = !isRewardsEnabled() && coins < wantedCoins;
 
   const suffix = data.idempotencySuffix ?? '';
   let walletCoins: number | null = null;
@@ -485,6 +488,21 @@ export const guessTheGoalService = {
         xp_awarded: awards.xp,
       });
       if (!updated) throw new ConflictError('Session update failed');
+      const ggtMinMs = Math.min(15_000, Math.max(3_000, Math.round((timings.duration * 1000) / 2)));
+      if (player.kind === 'guest') {
+        await recordGuestFinishSafely(tx, {
+          guestId: player.guestId, source: 'ggt', ref: session.id, game: 'guess_the_goal', kind: 'game', finishedAt: now, good: correct,
+          startedAt: session.started_at, minPlayMs: ggtMinMs,
+        });
+      }
+      if (player.kind === 'member') {
+        await recordFinishSafely(tx, {
+          userId: player.userId, source: 'ggt', ref: session.id, game: 'guess_the_goal', kind: 'game', finishedAt: now, good: correct,
+          // One guess is the whole game and its clip runs 3–30 s, so a finish is always under the general 30 s rule: it
+          // counts once half of this goal's replay has played since the server-issued start (3–15 s).
+          startedAt: session.started_at, minPlayMs: ggtMinMs,
+        });
+      }
 
       const outcome: GuessOutcome = {
         correct,

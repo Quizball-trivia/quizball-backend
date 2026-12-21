@@ -68,13 +68,6 @@ describe('zone match room engine', () => {
     expect(st.find((x) => x.seat === 1)!.place).toBe(2);
   });
 
-  it('plays the same match twice from the same seed and commands', () => {
-    const a = play(startMatch(2, content, 0), (seat) => seat === 0);
-    const b = play(startMatch(2, content, 0), (seat) => seat === 0);
-    expect(b.match.score).toEqual(a.match.score);
-    expect(b.match.feed).toEqual(a.match.feed);
-  });
-
   it('never shows a seat the right answer or the other answer before the reveal', () => {
     let s = startMatch(2, content, 0);
     s = applyCommand(s, content, 0, { type: 'loadout', cards: [] }, 0).state;
@@ -100,10 +93,11 @@ describe('zone match room engine', () => {
       // The real id never leaves the server (the questions API answers by id).
       expect(JSON.stringify(v)).not.toContain(s.match.mcq!.question.id);
     }
-    // A seat that can still answer sees no right answer anywhere; a locked seat gets it (instant own feedback).
-    expect(viewOf(s, content, 0, 'en').match.mcq!.question.correctIndex).toBe(-1);
+    // No seat sees the right answer before the reveal; the locked seat gets only whether its own answer was right.
+    for (const seat of [0, 1]) expect(viewOf(s, content, seat, 'en').match.mcq!.question.correctIndex).toBe(-1);
     expect(JSON.stringify(viewOf(s, content, 0, 'en'))).not.toContain('"correctIndex":' + s.match.mcq!.question.correctIndex + ',"categoryId"');
-    expect(viewOf(s, content, 1, 'en').match.mcq!.question.correctIndex).toBe(s.match.mcq!.question.correctIndex);
+    expect(viewOf(s, content, 1, 'en').match.mcq!.mine).toBe(s.match.mcq!.question.correctIndex === 2 ? 'correct' : 'wrong');
+    expect(viewOf(s, content, 0, 'en').match.mcq!.mine).toBeUndefined();
     expect(viewOf(s, content, 0, 'en').opponentAnswered).toBe(true);
     expect(viewOf(s, content, 1, 'en').match.mcq!.answers.player).toBe(2);
   });
@@ -169,5 +163,53 @@ describe('zone match room engine: review fixes', () => {
     expect(v.match.choice.opponent).toBeNull();
     expect(JSON.stringify(v.match.choice)).not.toContain('fog');
     expect(viewOf(s, content, 0, 'en').match.choice.player).toBe('fog');
+  });
+});
+
+describe('zone match room engine: Kick Off', () => {
+  /** Ticks (picking each attack's first category) until a question is open. */
+  function toQuestion(s0: ZoneMatchState, from = 0): { s: ZoneMatchState; now: number } {
+    let s = s0;
+    let now = from;
+    for (let i = 0; i < 200 && !(s.match.battleStep === 'mcq' && s.match.mcq && s.match.stage === 'play'); i += 1) {
+      const m = s.match;
+      if (m.stage === 'play' && m.battleStep === 'category') {
+        const seat = m.possession.attacker === 'player' ? 0 : 1;
+        const v = viewOf(s, content, seat, 'en').match;
+        const open = v.categories.player.find((c) => !v.usedCategories.player.includes(c.id))!;
+        s = applyCommand(s, content, seat, { type: 'category', round: m.round, categoryId: open.id }, now).state;
+        continue;
+      }
+      now = Math.max(now + 1, s.deadline);
+      s = tick(s, content, now);
+    }
+    return { s, now };
+  }
+
+  it('starts straight into the match with empty hands for both seats', () => {
+    const s = startMatch(2, content, 0);
+    expect(s.phase).toBe('match');
+    expect(s.match.deck.player).toEqual([]);
+    expect(s.match.deck.opponent).toEqual([]);
+    expect(s.match.stage).toBe('showdown');
+    // No reveal of loadouts: the showdown goes straight to the categories.
+    expect(tick(s, content, s.deadline).match.stage).toBe('categories');
+  });
+
+  it('resumes a stored match with retired cards without revealing or dealing them again', () => {
+    const saved = startMatch(2, content, 0);
+    saved.match.deck = JSON.parse('{"player":["ask-the-fans"],"opponent":["shuffle-press"]}');
+    expect(viewOf(saved, content, 0, 'en').match.deck).toEqual({ player: [], opponent: [] });
+    const { s } = toQuestion(saved);
+    expect(s.match.mcq).toBeTruthy();
+    expect(s.match.deck).toEqual({ player: [], opponent: [] });
+  });
+
+  it('rejects a stale client trying to play a helpline and accepts its answer', () => {
+    const { s, now } = toQuestion(startMatch(2, content, 0));
+    const m = s.match;
+    const used = applyCommand(s, content, 0, { type: 'live', duel: m.duelNo, key: m.mcq!.key, card: 'fifty-fifty' }, now + 100);
+    expect(used.error).toBeDefined();
+    expect(applyCommand(s, content, 0, { type: 'answer', key: m.mcq!.key, index: 0 }, now + 200).error).toBeUndefined();
   });
 });

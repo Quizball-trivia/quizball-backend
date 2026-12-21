@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { runwayRow, DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
+const { runwayRow } = await import('../../src/modules/harness/harness.runway.js');
 
 describe('daily runway', () => {
   const today = '2026-11-26';
@@ -23,10 +23,5 @@ describe('daily runway', () => {
   it('is zero for an empty game or one already past its end', () => {
     expect(runwayRow(game('2026-12-31'), null, today)).toMatchObject({ endsOn: null, daysLeft: 0 });
     expect(runwayRow(game('2026-11-01'), '2026-11-01', today).daysLeft).toBe(0);
-  });
-
-  it('lists each daily game once with a plain table name', () => {
-    expect(new Set(DAILY_GAMES.map((g) => g.key)).size).toBe(DAILY_GAMES.length);
-    for (const g of DAILY_GAMES) expect(g.table).toMatch(/^[a-z0-9_]+_days$/);
   });
 });

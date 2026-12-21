@@ -1,3 +1,5 @@
+import { dressAuctionBots } from './auction-card-balls.js';
+import { portraitBalls } from '../../modules/badges/badges.flair.js';
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { guestNameCandidates } from '../../modules/guest/guest-identity.js';
@@ -75,6 +77,8 @@ export interface AuctionStartAiMatchServiceInput {
 }
 
 export interface AuctionStartAiMatchOptions {
+  /** Queue workers recover failed saves via their durable matchmaking claim. */
+  claimKey?: string;
   context?: AuctionEngineContext;
   /**
    * Guest "Play now": every bot seat is presented as an anonymous guest-style
@@ -82,6 +86,8 @@ export interface AuctionStartAiMatchOptions {
    * room of guests. Bidding behaviour is untouched.
    */
   anonymousBots?: boolean;
+  /** Never rated: a start outside the queue (no active-match checks), whatever its origin says for coins. */
+  unrated?: boolean;
   /** Practice: checked right before bots are reserved (a cancel may have landed during the wait/admission). */
   stillWanted?: () => boolean;
   /** Practice: claims the non-cancellable seating step right before the table is saved; false = abandon. */
@@ -97,6 +103,7 @@ export interface AuctionStartAiMatchOptions {
    * (it waits for the clients' own "ready" acks).
    */
   beforeStartEvents?: (match: {
+    roomIntro?: boolean;
     matchId: string;
     formation: FormationName;
     seats: readonly AuctionPlayer[];
@@ -104,10 +111,13 @@ export interface AuctionStartAiMatchOptions {
 }
 
 export interface AuctionMatchHumanPlayer {
+  ballId?: string;
   userId: string;
   displayName: string;
   avatarCustomization?: unknown | null;
   /** Ranked identity for the pre-match showdown cards. */
+  country?: string | null;
+  favoriteClub?: string | null;
   tier?: string | null;
   rp?: number | null;
   /** Account-less friend-room guest: no ranked identity is created for the card. */
@@ -144,6 +154,7 @@ export const auctionRealtimeService = {
 
     try {
       const { startAuctionMatchInCurrentMode } = await import('./auction-mode.js');
+      // The direct start skips the queue's one-table-at-a-time checks: rated only through the queue.
       const saved = await startAuctionMatchInCurrentMode(io, {
         humanPlayers: [{
           userId: user.id,
@@ -152,7 +163,7 @@ export const auctionRealtimeService = {
         formation: input.formation,
         locale: input.locale,
         sourceSocket: socket,
-      }, options);
+      }, { ...options, unrated: true }, socket.data.legacyClient);
 
       logger.info(
         {
@@ -255,7 +266,7 @@ async function handleStartPracticeMatch(
       searchId: randomUUID(),
       locale: input.locale,
       queuedUserCount: 1,
-      seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount() - 1,
+      seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount(socket.data.legacyClient) - 1,
       fallbackAt: new Date(searchStartedAt + delayMs).toISOString(),
       queuedPlayers: [{ userId: user.id, displayName: humans[0].displayName, avatarCustomization }],
       botCount: 0,
@@ -301,11 +312,11 @@ async function handleStartPracticeMatch(
         ...options,
         anonymousBots: true,
         beforeStartEvents: (prepared) => {
-          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice');
+          return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice', prepared.roomIntro);
         },
         stillWanted: () => current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
-      });
+      }, socket.data.legacyClient);
       logger.info(
         { matchId: saved.matchId, userId: user.id, locale: input.locale, formation: saved.formation },
         'Auction guest practice match started'
@@ -366,13 +377,16 @@ export async function startAuctionMatchForHumans(
   try {
     // Resolve each human's real avatar so opponents render their actual avatar
     // (best-effort: a failed lookup just leaves it null → client falls back).
-    const humanPlayers = await resolveHumanAvatars(input.humanPlayers);
+    const [humanPlayers, dressedBots] = await Promise.all([
+      resolveHumanAvatars(input.humanPlayers),
+      dressAuctionBots(bots, Boolean(options.anonymousBots)),
+    ]);
     const initial = createInitialAuctionMatch({
       matchId,
       humanUserId: primary.userId,
       humanDisplayName: primary.displayName,
       humanPlayers,
-      bots,
+      bots: dressedBots,
       // Formation is chosen by the SERVER (random, same for all seats) — ignore any
       // client-supplied formation so every player in the match gets the same one.
       formation: undefined,
@@ -398,9 +412,7 @@ export async function startAuctionMatchForHumans(
     // Last look before the table exists (reservations are released by the
     // compensation below); from here on a cancel can no longer undo the seating.
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
-    saved = await auctionStateStore.save(withRound, {
-      now: context.now(),
-    });
+    saved = await auctionStateStore.save(withRound, { now: context.now(), claimKey: options.claimKey });
   } catch (error) {
     if (persistentBots.length > 0) {
       await releaseAuctionReservations(matchId, 'seating_failed');
@@ -494,7 +506,7 @@ export function anonymizeAuctionBots(matchId: string, bots: readonly AuctionBotS
   return bots.map((bot, index) => {
     const displayName = names.find((name) => !used.has(name)) ?? `${names[index % names.length]} ${index + 1}`;
     used.add(displayName);
-    return { ...bot, displayName, avatarUrl: null, tier: null, rp: null };
+    return { ...bot, displayName, avatarUrl: null, avatarCustomization: null, tier: null, rp: null };
   });
 }
 
@@ -542,15 +554,19 @@ export async function generateAuctionBotProfiles(
 export async function resolveHumanAvatars(
   players: readonly AuctionMatchHumanPlayer[]
 ): Promise<AuctionMatchHumanPlayer[]> {
+  const balls = portraitBalls(players.filter((player) => !player.isGuest).map((player) => player.userId));
   return Promise.all(
     players.map(async (player) => {
       let resolved = player;
       // Independent best-effort enrichments: a failed avatar lookup must not
       // also cost the player their tier frame (and vice versa).
       try {
-        if (resolved.avatarCustomization == null) {
+        if (!player.isGuest || resolved.avatarCustomization == null) {
           const user = await usersRepo.getById(player.userId);
-          resolved = { ...resolved, avatarCustomization: user?.avatar_customization ?? null };
+          resolved = {
+            ...resolved, avatarCustomization: resolved.avatarCustomization ?? user?.avatar_customization ?? null,
+            country: user?.country ?? null, favoriteClub: user?.favorite_club ?? null,
+          };
         }
       } catch (error) {
         logger.warn({ error, userId: player.userId }, 'Auction: failed to load human avatar');
@@ -566,7 +582,7 @@ export async function resolveHumanAvatars(
       } catch (error) {
         logger.warn({ error, userId: player.userId }, 'Auction: failed to load ranked identity');
       }
-      return resolved;
+      return { ...resolved, ballId: (await balls).get(player.userId) };
     })
   );
 }

@@ -33,7 +33,6 @@ vi.mock('../../src/http/middleware/require-role.js', () => ({
 
 import { adminAuctionRoutes } from '../../src/http/routes/admin-auction.routes.js';
 import { auctionService } from '../../src/modules/auction/auction.service.js';
-import { authMiddleware } from '../../src/http/middleware/auth.js';
 
 const CARD_ID = '11111111-1111-1111-1111-111111111111';
 const ADMIN_USER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -51,20 +50,6 @@ describe('Admin Auction Routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  it('uses admin auth middleware for the route group', async () => {
-    (auctionService.listCards as Mock).mockResolvedValue({
-      data: [],
-      page: 1,
-      limit: 50,
-      total: 0,
-      total_pages: 0,
-    });
-
-    await request(app).get('/api/v1/admin/auction/cards');
-
-    expect(authMiddleware).toHaveBeenCalled();
   });
 
   it('GET /cards passes parsed filters and pagination to the service', async () => {

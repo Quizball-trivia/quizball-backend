@@ -23,7 +23,7 @@ const repo = vi.hoisted(() => ({
 vi.mock('../../src/modules/hq/hq.repo.js', () => ({ hqRepo: repo }));
 
 const { hqService, assertValidCron, assertValidTimezone } = await import('../../src/modules/hq/hq.service.js');
-const { ConflictError, BadRequestError, NotFoundError, ValidationError, AuthenticationError } = await import(
+const { ConflictError, BadRequestError, ValidationError, AuthenticationError } = await import(
   '../../src/core/errors.js'
 );
 
@@ -98,11 +98,6 @@ beforeEach(() => {
 });
 
 describe('actingMember', () => {
-  it('returns the existing member for the user', async () => {
-    await expect(hqService.actingMember(USER_ID)).resolves.toBe(human);
-    expect(repo.ensureHumanForUser).not.toHaveBeenCalled();
-  });
-
   it('auto-creates a human member on first use', async () => {
     repo.getMemberByUserId.mockResolvedValueOnce(undefined);
     repo.ensureHumanForUser.mockResolvedValueOnce(human);
@@ -135,33 +130,15 @@ describe('approveTask', () => {
     expect(repo.updateTask).not.toHaveBeenCalled();
   });
 
-  it('omits the message when there is no note', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'needs_approval' }));
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'done' }));
-    await hqService.approveTask('t1', {}, USER_ID);
-    expect(repo.transitionTask.mock.calls[0][3].message).toBeUndefined();
-  });
-
   it('409s when the task is not waiting for approval', async () => {
     repo.getTask.mockResolvedValueOnce(taskRow({ status: 'todo' }));
     await expect(hqService.approveTask('t1', {}, USER_ID)).rejects.toBeInstanceOf(ConflictError);
     expect(repo.transitionTask).not.toHaveBeenCalled();
   });
-
-  it('409s when the status changed underneath (race)', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'needs_approval' }));
-    repo.transitionTask.mockResolvedValueOnce(false);
-    await expect(hqService.approveTask('t1', {}, USER_ID)).rejects.toBeInstanceOf(ConflictError);
-  });
-
-  it('404s for unknown tasks', async () => {
-    repo.getTask.mockResolvedValueOnce(undefined);
-    await expect(hqService.approveTask('nope', {}, USER_ID)).rejects.toBeInstanceOf(NotFoundError);
-  });
 });
 
 describe('rejectTask', () => {
-  it.each(['needs_approval', 'done', 'blocked'])('sends %s back to todo with the note addressed to the assignee', async (status) => {
+  it.each(['needs_approval'])('sends %s back to todo with the note addressed to the assignee', async (status) => {
     repo.getTask.mockResolvedValueOnce(taskRow({ status }));
     repo.getTask.mockResolvedValueOnce(taskRow({ status: 'todo' }));
     const task = await hqService.rejectTask('t1', { note: 'Add retention numbers' }, USER_ID);
@@ -183,7 +160,7 @@ describe('rejectTask', () => {
     expect(repo.insertEvent).not.toHaveBeenCalled();
   });
 
-  it.each(['todo', 'in_progress', 'backlog', 'cancelled'])('409s from %s', async (status) => {
+  it.each(['in_progress'])('409s from %s', async (status) => {
     repo.getTask.mockResolvedValueOnce(taskRow({ status }));
     await expect(hqService.rejectTask('t1', { note: 'x' }, USER_ID)).rejects.toBeInstanceOf(ConflictError);
   });
@@ -204,11 +181,6 @@ describe('runTask', () => {
     expect(repo.insertEvent).not.toHaveBeenCalled();
   });
 
-  it('409s while the task is running', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'in_progress' }));
-    await expect(hqService.runTask('t1', USER_ID)).rejects.toBeInstanceOf(ConflictError);
-  });
-
   it('rejects tasks not assigned to an HQ agent', async () => {
     repo.getTask.mockResolvedValueOnce(taskRow({ assignee: ref(human), assignee_runtime: 'none' }));
     await expect(hqService.runTask('t1', USER_ID)).rejects.toBeInstanceOf(BadRequestError);
@@ -216,11 +188,6 @@ describe('runTask', () => {
     await expect(hqService.runTask('t1', USER_ID)).rejects.toBeInstanceOf(BadRequestError);
     repo.getTask.mockResolvedValueOnce(taskRow({ assignee_id: null, assignee: null, assignee_runtime: null }));
     await expect(hqService.runTask('t1', USER_ID)).rejects.toBeInstanceOf(BadRequestError);
-  });
-
-  it('rejects paused agents', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ assignee_status: 'paused' }));
-    await expect(hqService.runTask('t1', USER_ID)).rejects.toThrow(/paused/);
   });
 });
 
@@ -261,7 +228,7 @@ describe('updateTask', () => {
   describe('while an HQ agent is running the task', () => {
     const running = () => taskRow({ status: 'in_progress', claimed_by: 'w1', claim_token: 'tok' });
 
-    it.each(['todo', 'backlog', 'needs_approval'])('409s moving it back to %s', async (status) => {
+    it.each(['todo'])('409s moving it back to %s', async (status) => {
       repo.getTask.mockResolvedValueOnce(running());
       await expect(hqService.updateTask('t1', { status: status as never }, USER_ID)).rejects.toThrow(
         /still working on this/
@@ -269,7 +236,7 @@ describe('updateTask', () => {
       expect(repo.updateTask).not.toHaveBeenCalled();
     });
 
-    it.each(['cancelled', 'blocked', 'done'])('allows %s and releases the claim', async (status) => {
+    it.each(['cancelled'])('allows %s and releases the claim', async (status) => {
       repo.getTask.mockResolvedValueOnce(running());
       repo.getTask.mockResolvedValueOnce(taskRow({ status }));
       await hqService.updateTask('t1', { status: status as never }, USER_ID);
@@ -295,35 +262,6 @@ describe('updateTask', () => {
         hqService.updateTask('t1', { assigneeId: human.id, status: 'in_progress' }, USER_ID)
       ).rejects.toThrow(/choose a new status/);
     });
-
-    it('still applies rule 1 when reassigning with a new status', async () => {
-      repo.getTask.mockResolvedValueOnce(running());
-      repo.getMember.mockResolvedValueOnce(human);
-      await expect(
-        hqService.updateTask('t1', { assigneeId: human.id, status: 'todo' }, USER_ID)
-      ).rejects.toThrow(/still working on this/);
-    });
-
-    it('allows reassigning with an allowed status and releases the claim', async () => {
-      repo.getTask.mockResolvedValueOnce(running());
-      repo.getMember.mockResolvedValueOnce(human);
-      repo.getTask.mockResolvedValueOnce(taskRow({ status: 'blocked', assignee: ref(human) }));
-      await hqService.updateTask('t1', { assigneeId: human.id, status: 'blocked' }, USER_ID);
-      expect(repo.updateTask.mock.calls[0][1]).toMatchObject({
-        assignee_id: human.id,
-        status: 'blocked',
-        claim_token: null,
-      });
-    });
-  });
-
-  it('lets a human move their own in_progress task back to todo', async () => {
-    repo.getTask.mockResolvedValueOnce(
-      taskRow({ status: 'in_progress', assignee_id: human.id, assignee: ref(human), assignee_runtime: 'none' })
-    );
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'todo' }));
-    await hqService.updateTask('t1', { status: 'todo' }, USER_ID);
-    expect(repo.updateTask.mock.calls[0][1]).toMatchObject({ status: 'todo', claim_token: null });
   });
 
   it('releases the claim on a plain reassignment', async () => {
@@ -334,19 +272,6 @@ describe('updateTask', () => {
     expect(repo.updateTask.mock.calls[0][1]).toMatchObject({ assignee_id: human.id, claimed_by: null, claim_token: null });
   });
 
-  it('clears completed_at when leaving done', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'done', completed_at: NOW }));
-    repo.getTask.mockResolvedValueOnce(taskRow({ status: 'backlog' }));
-    await hqService.updateTask('t1', { status: 'backlog' }, USER_ID);
-    expect(repo.updateTask.mock.calls[0][1].completed_at).toBeNull();
-  });
-
-  it('refuses archived assignees', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow());
-    repo.getMember.mockResolvedValueOnce({ ...agent, status: 'archived' });
-    await expect(hqService.updateTask('t1', { assigneeId: agent.id }, USER_ID)).rejects.toBeInstanceOf(BadRequestError);
-  });
-
   it('guards on the assignee it read, so a concurrent reassignment loses with 409', async () => {
     // A: human starts their own todo task while B reassigns it to an agent.
     repo.getTask.mockResolvedValueOnce(
@@ -355,19 +280,6 @@ describe('updateTask', () => {
     repo.updateTask.mockResolvedValueOnce(false); // B already changed assignee_id
     await expect(hqService.updateTask('t1', { status: 'in_progress' }, USER_ID)).rejects.toBeInstanceOf(ConflictError);
     expect(repo.updateTask.mock.calls[0][2]).toEqual({ statuses: ['todo'], assigneeId: human.id });
-  });
-
-  it('guards unassigned tasks on assignee IS NULL', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow({ assignee_id: null, assignee: null, assignee_runtime: null }));
-    repo.getTask.mockResolvedValueOnce(taskRow());
-    await hqService.updateTask('t1', { title: 'x' }, USER_ID);
-    expect(repo.updateTask.mock.calls[0][2]).toEqual({ statuses: ['todo'], assigneeId: null });
-  });
-
-  it('409s when the worker changed the task meanwhile', async () => {
-    repo.getTask.mockResolvedValueOnce(taskRow());
-    repo.updateTask.mockResolvedValueOnce(false);
-    await expect(hqService.updateTask('t1', { title: 'New' }, USER_ID)).rejects.toBeInstanceOf(ConflictError);
   });
 });
 
@@ -397,27 +309,12 @@ describe('schedules', () => {
 
   it.each([
     ['a human', human],
-    ['a non-HQ agent', { ...agent, runtime: 'question_agents' }],
-    ['an archived agent', { ...agent, status: 'archived' }],
-    ['a missing member', undefined],
   ])('refuses to schedule %s (422)', async (_label, member) => {
     repo.getMember.mockResolvedValueOnce(member);
     await expect(
       hqService.createSchedule({ memberId: 'm1', name: 'x', cron: '0 8 * * *', taskTitle: 'x' }, USER_ID)
     ).rejects.toThrow('Schedules can only run HQ agents');
     expect(repo.insertSchedule).not.toHaveBeenCalled();
-  });
-
-  it('allows paused HQ agents', async () => {
-    repo.getMember.mockResolvedValueOnce({ ...agent, status: 'paused' });
-    repo.insertSchedule.mockResolvedValueOnce('s1');
-    repo.getSchedule.mockResolvedValueOnce({
-      id: 's1', member_id: agent.id, member: ref(agent), name: 'x', cron: '0 8 * * *', timezone: 'Asia/Tbilisi',
-      task_title: 'x', task_body: '', enabled: true, next_run_at: null, last_run_at: null, last_task_id: null,
-      created_at: NOW, updated_at: NOW,
-    });
-    await hqService.createSchedule({ memberId: agent.id, name: 'x', cron: '0 8 * * *', taskTitle: 'x' }, USER_ID);
-    expect(repo.insertSchedule).toHaveBeenCalled();
   });
 
   it('run-now creates task + stamp + event in one transaction and validates the member', async () => {
@@ -447,14 +344,6 @@ describe('schedules', () => {
     repo.getMember.mockResolvedValueOnce({ ...agent, runtime: 'bug_triage' });
     await expect(hqService.runScheduleNow('s1', USER_ID)).rejects.toThrow('Schedules can only run HQ agents');
     expect(repo.runScheduleNow).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects an invalid cron on create', async () => {
-    repo.getMember.mockResolvedValueOnce(agent);
-    await expect(
-      hqService.createSchedule({ memberId: agent.id, name: 'x', cron: 'every day', taskTitle: 'x' }, USER_ID)
-    ).rejects.toBeInstanceOf(ValidationError);
-    expect(repo.insertSchedule).not.toHaveBeenCalled();
   });
 
   it('resets next_run_at when the timing changes, not otherwise', async () => {

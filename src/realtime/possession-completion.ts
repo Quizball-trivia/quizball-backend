@@ -596,7 +596,8 @@ export async function completePossessionMatch(
     }
 
     if (decision.totalPointsFallbackUsed) {
-      trackEvent('match_possession_total_points_fallback_used', decision.winnerId ?? matchId, {
+      // A match-level diagnostic: keyed to the match so it is never a person's (or a bot's) event.
+      trackEvent('match_possession_total_points_fallback_used', `match:${matchId}`, {
         matchId,
         winnerId: decision.winnerId,
         decisionBasis: decision.basis ?? 'natural',

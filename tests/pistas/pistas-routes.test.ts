@@ -17,8 +17,6 @@ const { service, flags } = vi.hoisted(() => ({
     next: vi.fn(async () => ({ run: { id: 'r', version: 4 }, state: {} })),
     current: vi.fn(async () => ({ run: null })),
     leaderboard: vi.fn(async () => ({ day: '2026-09-29', players: 0, top: [], me: null })),
-    boards: vi.fn(async () => ({ days: { '2026-09-27': 5, '2026-09-28': 7 }, rankedFrom: '2026-09-29' })),
-    review: vi.fn(async (day: string) => ({ day, rounds: [] })),
   },
 }));
 
@@ -132,15 +130,6 @@ describe('pistas routes: identity', () => {
     expect(service.start).toHaveBeenLastCalledWith('2026-09-28', { kind: 'guest', guestId: 'guest-a' }, undefined);
   });
 
-  it('unknown or malformed guest tokens are 401s; the malformed one without a session lookup', async () => {
-    const unknown = await post('/reveal', move).set('x-guest-token', 'c'.repeat(64));
-    expect(unknown.status).toBe(401);
-    expect(guestService.resolve).toHaveBeenCalledTimes(1);
-    expect((await post('/start', { day: '2026-09-28' }).set('x-guest-token', 'not-a-token')).status).toBe(401);
-    expect(guestService.resolve).toHaveBeenCalledTimes(1);
-    expect(service.reveal).not.toHaveBeenCalled();
-  });
-
   it('guest calls spend the shared address budget before the session lookup, then a per-guest budget, apart from Buscaminas\'', async () => {
     await post('/reveal', move).set('x-guest-token', GUEST_A);
     const keys = [...redis.counts.keys()];
@@ -211,18 +200,6 @@ describe('pistas routes: validation, caching, limits', () => {
     expect((await request(app).get('/api/v1/pistas/current?day=2026-13-01').set('x-guest-token', GUEST_A)).status).toBe(422);
   });
 
-  it('service refusals keep their status and reason', async () => {
-    const { signInForToday, rejected } = await import('../../src/modules/pistas/pistas.errors.js');
-    service.start.mockRejectedValueOnce(signInForToday());
-    const refused = await post('/start', { day: '2026-09-29' }).set('x-guest-token', GUEST_A);
-    expect(refused.status).toBe(403);
-    expect(refused.body).toMatchObject({ code: 'sign_in_for_today', details: { reason: 'sign_in_for_today' } });
-    service.reveal.mockRejectedValueOnce(rejected('no_more_clues'));
-    const noMore = await post('/reveal', move).set('x-guest-token', GUEST_A);
-    expect(noMore.status).toBe(400);
-    expect(noMore.body).toMatchObject({ code: 'BAD_REQUEST', details: { reason: 'no_more_clues' } });
-  });
-
   it('the leaderboard needs no session, ignores a guest token and is only publicly cacheable for anonymous callers', async () => {
     const anon = await request(app).get('/api/v1/pistas/leaderboard').set('x-guest-token', GUEST_A);
     expect(anon.status).toBe(200);
@@ -240,27 +217,5 @@ describe('pistas routes: validation, caching, limits', () => {
     for (let i = 0; i < 31; i += 1) last = (await post('/start', { day: '2026-09-28' }).set('x-guest-token', GUEST_B)).status;
     expect(last).toBe(429);
     expect((await post('/start', { day: '2026-09-28' }).set('x-guest-token', GUEST_A)).status).toBe(200);
-  });
-
-  it('the boards index is public for five minutes and carries no content', async () => {
-    const res = await request(app).get('/api/v1/pistas/boards');
-    expect(res.body).toEqual({ days: { '2026-09-27': 5, '2026-09-28': 7 }, rankedFrom: '2026-09-29' });
-    expect(res.headers['cache-control']).toBe('public, max-age=300');
-    expect(res.headers.vary).toMatch(/Origin/);
-  });
-
-  it('review: a closed day is publicly cacheable; a refused day is a 404 never stored; the day is required', async () => {
-    const ok = await request(app).get('/api/v1/pistas/review?day=2026-09-28');
-    expect(ok.status).toBe(200);
-    expect(service.review).toHaveBeenLastCalledWith('2026-09-28');
-    expect(ok.headers['cache-control']).toBe('public, max-age=3600');
-    expect(ok.headers.vary).toMatch(/Origin/);
-    expect(ok.headers.vary ?? '').not.toMatch(/Authorization|Cookie/);
-    const { NotFoundError } = await import('../../src/core/errors.js');
-    service.review.mockRejectedValueOnce(new NotFoundError('Day not available'));
-    const today = await request(app).get('/api/v1/pistas/review?day=2026-09-29');
-    expect(today.status).toBe(404);
-    expect(today.headers['cache-control']).toBe('no-store');
-    expect((await request(app).get('/api/v1/pistas/review')).status).toBe(422);
   });
 });

@@ -23,18 +23,26 @@ describe.skipIf(!process.env.SEASON3_TEST_DATABASE_URL)('Season 3 isolated datab
     await sql`INSERT INTO match_players VALUES(${m},${u})`;
   });
   afterAll(async()=>{await sql.end();});
-  const vote={matchId:m,locale:'en' as const,kind:'vote' as const,removeOrder:false,removeWho:true};
+  const feedback={matchId:m,locale:'en' as const,kind:'idea' as const,idea:'Love the new season'};
   it('rejects foreign, dev, incomplete and stale matches',async()=>{
     expect((await season3Repo.act(u,'33333333-3333-4333-8333-333333333333','claim')).kind).toBeNull();
     await sql`UPDATE matches SET is_dev=true`;expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
     await sql`UPDATE matches SET is_dev=false,status='active'`;expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
     await sql`UPDATE matches SET status='completed',ended_at=now()-interval '1 hour'`;expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
   });
-  it('serializes duplicate submissions and never switches the same match to idea',async()=>{
-    await season3Repo.act(u,m,'claim');
-    const results=await Promise.all([season3Repo.act(u,m,'submit',vote),season3Repo.act(u,m,'submit',vote)]);
+  it('offers free text first and saves concurrent submissions only once',async()=>{
+    expect((await season3Repo.act(u,m,'claim')).kind).toBe('idea');
+    const results=await Promise.all([season3Repo.act(u,m,'submit',feedback),season3Repo.act(u,m,'submit',feedback)]);
     expect(results.every(r=>r.saved)).toBe(true);
     expect((await sql`SELECT * FROM season3_survey_responses`).length).toBe(1);
+    expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
+  });
+  it('skips the retired vote and respects previous written answers',async()=>{
+    await sql`INSERT INTO season3_survey_responses(user_id,match_id,kind,locale,remove_order,remove_who,email_status)
+      VALUES(${u},gen_random_uuid(),'vote','en',false,true,'not_required')`;
+    expect((await season3Repo.act(u,m,'claim')).kind).toBe('idea');
+    await season3Repo.act(u,m,'submit',feedback);
+    await sql`UPDATE season3_survey_state SET last_match_id=gen_random_uuid(),last_prompt_at=now()-interval '2 days'`;
     expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
   });
   it('persists shared snooze even after match expires',async()=>{

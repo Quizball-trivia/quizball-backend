@@ -3,8 +3,9 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Copy package files
+# Copy package files and the dependency patches applied by postinstall
 COPY package*.json ./
+COPY patches ./patches/
 
 # Install dependencies
 RUN npm ci
@@ -16,6 +17,17 @@ COPY src ./src/
 # Build TypeScript
 RUN npm run build
 
+# Exercise the real JOSE verifier with ephemeral loopback keys in the
+# staging builder. No test keys or test code enter the runtime image.
+ARG RAILWAY_ENVIRONMENT_NAME
+COPY vitest.config.ts ./
+COPY tests/setup.ts ./tests/
+COPY tests/auth/supabase-jwks-*.test.ts ./tests/auth/
+COPY tests/users/users.service.test.ts ./tests/users/
+RUN if [ "$RAILWAY_ENVIRONMENT_NAME" = "staging" ]; then \
+      ./node_modules/.bin/vitest run tests/auth/supabase-jwks tests/users/users.service.test.ts --reporter=verbose; \
+    fi
+
 # Production stage
 FROM node:20-alpine AS production
 
@@ -23,6 +35,7 @@ WORKDIR /app
 
 # Copy package files and install production dependencies only
 COPY package*.json ./
+COPY patches ./patches/
 RUN npm ci --omit=dev
 
 # Copy built files from builder

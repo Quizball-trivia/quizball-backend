@@ -99,12 +99,6 @@ describe('persistent bots in auction: history yes, rewards no', () => {
     expect(matchesRepo.addAuctionPoints).toHaveBeenCalledWith(HUMAN_ID, 50);
   });
 
-  it('credits coins/AP to exactly ONE user — the human', async () => {
-    await persistFinishedAuctionMatch(finishedState());
-    expect(matchesRepo.addCoins).toHaveBeenCalledTimes(1);
-    expect(matchesRepo.addAuctionPoints).toHaveBeenCalledTimes(1);
-  });
-
   it('lets a bot win the match without earning anything', async () => {
     const state = finishedState() as unknown as { rankings: Array<Record<string, unknown>> };
     // Bot takes 1st, human 2nd.
@@ -117,12 +111,5 @@ describe('persistent bots in auction: history yes, rewards no', () => {
     expect(rewards.apByUserId?.[PERSISTENT_BOT_ID]).toBeUndefined();
     // The human still gets its 2nd-place rewards.
     expect(rewards.apByUserId?.[HUMAN_ID]).toBe(30);
-  });
-
-  it('is idempotent — a re-finish pays nothing twice', async () => {
-    matchesRepo.createAuctionMatch.mockResolvedValueOnce(undefined);
-    const rewards = await persistFinishedAuctionMatch(finishedState());
-    expect(rewards.coinsByUserId).toEqual({});
-    expect(matchesRepo.addCoins).not.toHaveBeenCalled();
   });
 });

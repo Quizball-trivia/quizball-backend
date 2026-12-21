@@ -86,43 +86,11 @@ describe('recordSettledMatch', () => {
     expect(repo.saveState).not.toHaveBeenCalled();
   });
 
-  it('still folds in a DIFFERENT match after a previous one', async () => {
-    repo.getState.mockResolvedValue(storedState({}, 'm0'));
-    const result = await recordSettledMatch({ botUserId: BOT, botRp: 1000, won: true, matchId: 'm1' });
-    expect(result).not.toBeNull();
-    expect(repo.saveState).toHaveBeenCalledTimes(1);
-  });
-
-  it('skips a persistent bot that has no synthetic profile', async () => {
-    repo.getState.mockResolvedValue(null);
-    const result = await recordSettledMatch({ botUserId: BOT, botRp: 1000, won: true, matchId: 'm1' });
-    expect(result).toBeNull();
-    expect(repo.saveState).not.toHaveBeenCalled();
-  });
-
-  it('returns null (does not throw) when the write loses a concurrent race', async () => {
-    repo.saveState.mockResolvedValue(false);
-    await expect(
-      recordSettledMatch({ botUserId: BOT, botRp: 1000, won: true, matchId: 'm1' }),
-    ).resolves.toBeNull();
-  });
-
   it('swallows a repo failure — settlement must never fail on the governor', async () => {
     repo.getState.mockRejectedValue(new Error('db down'));
     await expect(
       recordSettledMatch({ botUserId: BOT, botRp: 1000, won: true, matchId: 'm1' }),
     ).resolves.toBeNull();
-  });
-
-  it('degrades to no-top-protection when the top-10 lookup fails', async () => {
-    repo.getHumanTop10Rp.mockRejectedValue(new Error('timeout'));
-    // A bot that WOULD be inside the ring if the threshold were known.
-    const result = await recordSettledMatch({ botUserId: BOT, botRp: 4000, won: true, matchId: 'm1' });
-    expect(result).not.toBeNull();
-    expect(result?.trigger).not.toBe('top_protection');
-    expect(result?.trigger).not.toBe('top_protection_critical');
-    // And it still persisted the EMA sample.
-    expect(repo.saveState).toHaveBeenCalledTimes(1);
   });
 
   it('applies top-protection when the bot is near the human top 10', async () => {

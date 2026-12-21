@@ -92,6 +92,11 @@ const configSchema = z.object({
   DB_QUEUE_LIMIT: z.coerce.number().int().min(0).max(1_000).default(12),
   DB_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(1500),
   DB_MAX_LIFETIME_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
+  /**
+   * Prepared statements for operator scripts on a session connection (one round trip per query instead of two). Never
+   * for the API: Supavisor transaction mode (:6543) cannot keep them, and src/db refuses it there anyway.
+   */
+  DB_PREPARE: z.enum(["true", "false", ""]).default("false").transform((val) => val === "true"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
   DB_WATCHDOG_ENABLED: z
@@ -271,24 +276,6 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
-  FOOTBALL_GRID_LIVE_CHECK_ENABLED: z
-    .enum(["true", "false", "1", "0", ""])
-    .default("false")
-    .transform((val) => val === "true" || val === "1"),
-  FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
-  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
-  /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
-  FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),
-  FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
-  ANTHROPIC_API_KEY: z.preprocess(
-    (value) => value === '' ? undefined : value,
-    z.string().min(1).optional(),
-  ),
-  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
-  /** How long a player's typed answer may wait for its live check. */
-  ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
-  ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
-  ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
   FOOTBALL_GRID_QUEUE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
@@ -321,6 +308,22 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("true")
     .transform((val) => val !== "false" && val !== "0"),
+  // Tic Tac Toe "Prove it" trial: one challenge per player per series against the rival's last answer. Needs the
+  // football_grid_challenge migration; with the flag off neither its column nor its table is touched.
+  /** Tic Tac Toe: a known footballer the square's list lacks is checked by a model before he is refused. */
+  FOOTBALL_GRID_LIVE_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
+  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
+  /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
+  FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
+  FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),
+  FOOTBALL_GRID_CHALLENGE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   FOOTBALL_GRID_COINS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
@@ -354,6 +357,133 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 Quiz Match items (cosmetics, bundles): their catalogue entries, purchases, loadout writes and items match
+   * creation. Off = today's store; owned items and running items matches keep working.
+   */
+  SEASON3_ITEMS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Season 3 store crates (random item, published odds). Needs SEASON3_ITEMS_ENABLED too. Off by default. */
+  SEASON3_CRATES_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 stickers (album, packs from the Store / rank tiers / Road levels, loose stickers after wins, swaps). Needs
+   * SEASON3_ITEMS_ENABLED and SEASON3_REWARDS_ENABLED too. Off by default.
+   */
+  SEASON3_STICKERS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Season 3 Season Road (Season XP, levels, level rewards). Needs SEASON3_REWARDS_ENABLED too. Off by default. */
+  SEASON3_ROAD_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Football Chess (played in the browser): its question sets. Off by default: hidden for launch (owner 2026-12-21). */
+  SEASON3_FOOTBALL_CHESS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Season 3 unlock feed (new items / badges / titles announced once). Off by default. */
+  SEASON3_UNLOCKS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Season 3 Play page server data (synced favourites, done-today). Off by default: the routes answer 404. */
+  SEASON3_PLAY_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Auction packs (owner 2026-12-16): with this and REAL_MONEY_ENABLED on, every Auction 2.0 pack outside
+   * AUCTION_FREE_PACKS is hosted only by someone who bought it (sold as `auction_pack` store products). Off: every pack
+   * is free, as before. Only friendly rooms are gated: ranked, the online queue and practice draw every pack in the rotation.
+   */
+  AUCTION_PACKS_PAID: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Comma-separated Auction pack slugs every host may put on a friendly table while AUCTION_PACKS_PAID is on. */
+  AUCTION_FREE_PACKS: z
+    .string()
+    .default("all-stars")
+    .transform((val) => val.split(",").map((slug) => slug.trim()).filter((slug) => /^[a-z0-9-]{1,32}$/.test(slug))),
+  /**
+   * The one cash switch: every sale for real money (Stripe Checkout) — Season 3 coin packs and chests and the legacy
+   * coin pack checkout. Off = no cash product is listed or sold; webhooks for earlier payments still apply.
+   */
+  REAL_MONEY_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * PLACEHOLDER PRICE (owner 12-03: "will work on pricing later"). The Season 3 Season Pass in USD cents, standard and
+   * reduced tier; the Season Set's numbers until the owner sets the real ones. The pass's quote reads these, not its
+   * store_products row.
+   */
+  // New passes cost coins. Historical Stripe purchases retain their recorded USD quote.
+  SEASON_PASS_PRICE_COINS: z.coerce.number().int().positive().max(100000000).default(10000),
+  SEASON_PASS_PRICE_CENTS: z.coerce.number().int().min(99).default(799),
+  SEASON_PASS_REDUCED_PRICE_CENTS: z.coerce.number().int().min(99).default(449),
+  /**
+   * Season 3 ranked Elo: on = every ranked game is rated (Kick Off, Tic Tac Toe, Auction and the room games), no list.
+   * Off = no ranked admission anywhere (the product before Season 3). Admitted matches finish and settle either way.
+   */
+  SEASON3_RANKED_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Old per-game list (rank keys, comma-separated), still read so a deploy before SEASON3_RANKED_ENABLED changes nothing. */
+  SEASON3_RANKED_GAMES: z
+    .string()
+    .default('')
+    .transform((val) => val.split(',').map((game) => game.trim()).filter(Boolean)),
+  /**
+   * Season 3 Matchday and daily rewards: the Matchday calendar and streak, first-finish pay per game and day (one
+   * reward ledger), and with them OFF the legacy daily-challenge score pay, Draft and Guess the Goal coins. Off = today.
+   */
+  SEASON3_REWARDS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Season 3 badges, earned titles and stamped-frame stamps: 'off' = nothing is projected and nothing shows; 'shadow' =
+   * grants are written, nothing is shown; 'on' = everything. Legacy achievements and event awards are untouched in every state.
+   */
+  /**
+   * Season 3 profile: the Collection (the catalogue with what a player owns, on every profile), play-time stats (hours
+   * per game) and the per-member visibility of both. Off = none of their endpoints answer and the profile is today's.
+   */
+  SEASON3_PROFILE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  SEASON3_BADGES_ENABLED: z
+    .enum(["off", "shadow", "on", ""])
+    .default("off")
+    .transform((val) => (val === "" ? "off" : val)),
+  /**
+   * ISO time of the Season 3 ranked reset: until then the cabinet freezes the legacy Classics a player is shown as unlocked
+   * (their computed inputs change at the reset, so nothing new is frozen after it). Empty = no cutoff yet.
+   */
+  SEASON3_LEGACY_SNAPSHOT_UNTIL: z.string().default(''),
+  /**
+   * Season 3 kill switch for the server-verified classic Daily Challenges (on with SEASON3_REWARDS_ENABLED). Off with the
+   * rewards on: the legacy browser-judged flow, which then pays and counts nothing (as before the verified build).
+   */
+  SEASON3_VERIFIED_DAILIES_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val === "true" || val === "1"),
+  /** The online queue: only people can take the seat for this long, then a bot joins after a random wait up to the max. */
+  ONLINE_HUMAN_ONLY_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
+  ONLINE_BOT_JOIN_MAX_MS: z.coerce.number().int().min(0).max(120_000).default(30_000),
+  /** The league the ranked Football Draft queue plays (one table for everyone; changed per season or week). */
+  ONLINE_DRAFT_LEAGUE: z.string().trim().regex(/^[a-z0-9-]{1,20}$/).default('pl'),
   /** The bot-fallback window is drawn at random per search: a fixed delay reads as scripted (owner feedback 2026-08-26). */
   ZONE_MATCH_BOT_FALLBACK_MIN_MS: z.coerce.number().int().min(1_000).max(120_000).default(10_000),
   ZONE_MATCH_BOT_FALLBACK_MAX_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
@@ -435,6 +565,10 @@ const configSchema = z.object({
   SUPABASE_JWKS_URL: z.string().url().optional(),
   SUPABASE_JWT_ISSUER: z.string().optional(),
   SUPABASE_JWT_AUDIENCE: z.string().optional(),
+  // Local development only (honoured when NODE_ENV=local): tokens from this issuer are checked against this key set,
+  // so a local stack accepts both real sign-ins (the normal path) and invented test players.
+  LOCAL_TEST_AUTH_ISSUER: z.string().url().optional(),
+  LOCAL_TEST_AUTH_JWKS_URL: z.string().url().optional(),
   SUPABASE_JWT_SECRET: z
     .string()
     .min(32, "JWT secret must be at least 32 characters")
@@ -566,11 +700,45 @@ const configSchema = z.object({
   OPENAI_IMAGE_MODEL: z.string().min(1).default('gpt-image-2'),
   OPENAI_IMAGE_QUALITY: z.enum(['low', 'medium', 'high']).default('high'),
 
+  // Anthropic (live checks of typed answers the stored list does not know). Without a key they are off.
+  ANTHROPIC_API_KEY: z.preprocess(
+    (value) => value === '' ? undefined : value,
+    z.string().min(1).optional(),
+  ),
+  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  /** The longest a player waits for a verdict; a web search that takes longer finishes without them. */
+  ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
+  /** Checks a day per game, over all servers: what the model knows, and web searches (the costly ones). */
+  ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
+  ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
+  /** Sky Shot days kept built ahead from today, every hour, from reviewed questions in the library; 0 = off (HQ builds them). */
+  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(14),
+  /** Whether checked answers are looked at again and added to the lists by themselves. Off: they wait for HQ. */
+  ANSWER_LEARNING_ENABLED: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
+
+  // No native sales until the provider credentials and an explicit SKU map are present.
+  NATIVE_IAP_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  NATIVE_IAP_PRODUCTS: z.string().optional(),
+  APP_STORE_ROOT_CERTS_BASE64: z.string().optional(),
+  APP_STORE_APP_ID: z.preprocess(
+    value => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.coerce.number().int().positive().optional(),
+  ),
+  GOOGLE_PLAY_PUSH_AUDIENCE: z.string().optional(),
+  GOOGLE_PLAY_PUSH_EMAIL: z.string().optional(),
+  GOOGLE_PLAY_PUSH_SUBSCRIPTION: z.string().optional(),
+  APP_STORE_ISSUER_ID: z.string().optional(),
+  APP_STORE_KEY_ID: z.string().optional(),
+  APP_STORE_PRIVATE_KEY: z.string().optional(),
+  GOOGLE_PLAY_SERVICE_EMAIL: z.string().optional(),
+  GOOGLE_PLAY_PRIVATE_KEY: z.string().optional(),
   // Stripe (Store payments)
+  STRIPE_ACCOUNT_ID: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
-  STRIPE_SUCCESS_URL: z.string().url().optional(),
-  STRIPE_CANCEL_URL: z.string().url().optional(),
+  // Incomplete checkout settings disable sales without preventing subscription management or API startup.
+  STRIPE_SUCCESS_URL: z.string().url().optional().catch(undefined),
+  STRIPE_CANCEL_URL: z.string().url().optional().catch(undefined),
 
   // Grafana Loki log shipping
   GRAFANA_LOKI_URL: z.string().url().optional(),
@@ -770,34 +938,6 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
     }
   }
 
-  const hasAnyStripeConfig = Boolean(
-    result.data.STRIPE_SECRET_KEY ||
-    result.data.STRIPE_WEBHOOK_SECRET ||
-    result.data.STRIPE_SUCCESS_URL ||
-    result.data.STRIPE_CANCEL_URL,
-  );
-
-  if (hasAnyStripeConfig) {
-    const requiredStripeVars = [
-      "STRIPE_SECRET_KEY",
-      "STRIPE_WEBHOOK_SECRET",
-      "STRIPE_SUCCESS_URL",
-      "STRIPE_CANCEL_URL",
-    ] as const;
-
-    const missing = requiredStripeVars.filter((name) => {
-      const value = result.data[name];
-      return typeof value !== "string" || value.trim() === "";
-    });
-
-    if (missing.length > 0) {
-      throw new ConfigError(
-        `Invalid configuration: missing required Stripe vars: ${missing.join(", ")}`,
-        { missing },
-      );
-    }
-  }
-
   const hasAnyLokiConfig = Boolean(
     result.data.GRAFANA_LOKI_URL ||
     result.data.GRAFANA_LOKI_USER ||
@@ -833,3 +973,6 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
 }
 
 export const config = parseConfig(process.env);
+
+/** Some ranked game admits matches: the switch on, or a game left in the old list. */
+export const rankedLayerConfigured = (): boolean => config.SEASON3_RANKED_ENABLED || config.SEASON3_RANKED_GAMES.length > 0;

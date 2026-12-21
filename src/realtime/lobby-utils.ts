@@ -141,8 +141,9 @@ async function syncFriendlyLobbyModeForMemberCountInternal(
 
 export async function syncFriendlyLobbyModeForMemberCount(
   lobbyId: string,
-  options?: { clearReadyOnPartyTransition?: boolean }
+  options?: { clearReadyOnPartyTransition?: boolean; lockHeld?: boolean }
 ): Promise<void> {
+  if (options?.lockHeld) return syncFriendlyLobbyModeForMemberCountInternal(lobbyId, options);
   const lockKey = `lock:lobby:${lobbyId}`;
   const lock = await acquireLock(lockKey, LOBBY_LOCK_TTL_MS);
   if (!lock.acquired || !lock.token) {
@@ -164,20 +165,43 @@ export async function syncFriendlyLobbyModeForMemberCountLocked(
   await syncFriendlyLobbyModeForMemberCountInternal(lobbyId, options);
 }
 
+/** After a change already committed: a failed broadcast is tried once more, so the room does not stay stale. */
+export async function emitLobbyStateSettled(
+  io: QuizballServer,
+  lobbyId: string,
+  context?: { correlationId?: string; operation?: string }
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await emitLobbyState(io, lobbyId, context);
+      return true;
+    } catch (error) {
+      logger.warn({ err: error, lobbyId, attempt, operation: context?.operation }, 'Lobby state broadcast failed');
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  return false;
+}
+
 export async function emitLobbyState(
   io: QuizballServer,
   lobbyId: string,
   context?: { correlationId?: string; operation?: string }
 ): Promise<void> {
-  const lobby = await lobbiesRepo.getById(lobbyId);
+  const lobby = await lobbiesRepo.getById(lobbyId, { snapshot: true });
   if (!lobby) return;
 
   const state = await lobbiesService.buildLobbyState(lobby);
   const memberUserIds = new Set(state.members.map((member) => member.userId));
   const room = `lobby:${lobbyId}`;
   const sockets = await io.in(room).fetchSockets();
-  sockets.forEach((socket) => {
-    if (memberUserIds.has(socket.data.user.id)) return;
+  const outsiders = sockets.filter((socket) => !memberUserIds.has(socket.data.user.id));
+  // This state may be older than a join that landed meanwhile: only someone still not seated now is detached.
+  const seatedNow = outsiders.length > 0
+    ? new Set((await lobbiesRepo.listMembersWithUser(lobbyId)).map((member) => member.user_id))
+    : new Set<string>();
+  outsiders.forEach((socket) => {
+    if (seatedNow.has(socket.data.user.id)) return;
     socket.leave(room);
     if (socket.data.lobbyId === lobbyId) {
       socket.data.lobbyId = undefined;

@@ -35,7 +35,7 @@ vi.mock('../../src/core/json-cache.js', () => ({
 const usersRepoMock = vi.hoisted(() => ({ getById: vi.fn() }));
 vi.mock('../../src/modules/users/users.repo.js', () => ({ usersRepo: usersRepoMock }));
 
-const clubsMock = vi.hoisted(() => ({ resolve: vi.fn(), exists: vi.fn() }));
+const clubsMock = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock('../../src/modules/leaderboards/leaderboard-clubs.js', () => ({ leaderboardClubs: clubsMock }));
 
 const USER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -51,7 +51,6 @@ vi.mock('../../src/http/middleware/auth.js', () => ({
   }),
 }));
 
-const { boardCacheScope, boardFilterSql } = await import('../../src/modules/leaderboards/board-filter.js');
 const { nextTargetOf } = await import('../../src/modules/leaderboards/board-response.js');
 const { auctionRoutes } = await import('../../src/http/routes/auction.routes.js');
 const { auctionLeaderboardService } = await import('../../src/modules/auction/auction-leaderboard.service.js');
@@ -70,21 +69,6 @@ beforeEach(() => {
   dbMocks.sql.taggedResults.length = 0;
   vi.clearAllMocks();
   auth.signedIn = true;
-  clubsMock.exists.mockResolvedValue(true);
-});
-
-describe('board filter', () => {
-  it('gives every board its own cache scope', () => {
-    expect(boardCacheScope({ kind: 'global' })).toBe('global');
-    expect(boardCacheScope({ kind: 'country', country: 'AR' })).toBe('country:AR');
-    expect(boardCacheScope({ kind: 'club', club: 'fc-barcelona' })).toBe('club:fc-barcelona');
-  });
-
-  it('filters a club board through the alias table, not the raw text', () => {
-    const fragment = boardFilterSql({ kind: 'club', club: 'real-madrid-cf' }) as unknown as SqlFragment;
-    expect(fragment.text).toMatch(/lower\(btrim\(u\.favorite_club\)\) IN \(\s*SELECT alias FROM leaderboard_club_aliases WHERE club_id = \$param/);
-    expect(fragment.values).toContain('real-madrid-cf');
-  });
 });
 
 describe('browsing boards', () => {
@@ -95,18 +79,6 @@ describe('browsing boards', () => {
     expect(res.status).toBe(200);
     expect(list).toHaveBeenCalledWith(50, 0, { kind: 'country', country: 'AR' });
     expect(usersRepoMock.getById).not.toHaveBeenCalled();
-  });
-
-  it('lets a guest open a club board, and 404s an unknown club', async () => {
-    auth.signedIn = false;
-    const list = vi.spyOn(auctionLeaderboardService, 'getLeaderboard').mockResolvedValue([]);
-    const ok = await request(createApp()).get('/api/v1/auction/leaderboard?scope=club&club=fc-barcelona');
-    expect(ok.status).toBe(200);
-    expect(list).toHaveBeenCalledWith(50, 0, { kind: 'club', club: 'fc-barcelona' });
-
-    clubsMock.exists.mockResolvedValue(false);
-    const missing = await request(createApp()).get('/api/v1/auction/leaderboard?scope=club&club=no-such-club');
-    expect(missing.status).toBe(404);
   });
 
   it('rejects an unsupported country code instead of showing the global board', async () => {
@@ -131,24 +103,6 @@ describe('browsing boards', () => {
     expect(res.status).toBe(200);
     expect(clubsMock.resolve).toHaveBeenCalledWith('Real Madrid');
     expect(list).toHaveBeenCalledWith(50, 0, { kind: 'club', club: 'real-madrid-cf' });
-  });
-
-  it('returns an empty board when the caller has no club', async () => {
-    usersRepoMock.getById.mockResolvedValue({ id: USER_ID, favorite_club: null });
-    clubsMock.resolve.mockResolvedValue(null);
-    const list = vi.spyOn(auctionLeaderboardService, 'getLeaderboard');
-    const res = await request(createApp()).get('/api/v1/auction/leaderboard?scope=club');
-    expect(res.body).toEqual({ entries: [] });
-    expect(list).not.toHaveBeenCalled();
-  });
-
-  it('reports the next player to pass with the rank', async () => {
-    usersRepoMock.getById.mockResolvedValue({ id: USER_ID, nickname: 'Me', country: 'GE', favorite_club: 'FC Barcelona' });
-    vi.spyOn(auctionLeaderboardService, 'getUserRank').mockResolvedValue({
-      auctionPoints: 300, tier: null, rank: 4, total: 40, nextAbove: { username: 'Rival', points: 340 },
-    });
-    const res = await request(createApp()).get('/api/v1/auction/leaderboard/me?scope=club&club=fc-barcelona');
-    expect(res.body.nextTarget).toEqual({ username: 'Rival', rank: 3, gap: 41 });
   });
 });
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import type { GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import type { TransactionSql } from '../../db/index.js';
@@ -49,6 +50,7 @@ export interface DuelSnapshot {
   matchId: string; lobbyId: string | null; game: DuelGameId; stateVersion: number; status: DuelStatus;
   phaseToken: number; phaseDeadlineAt: string | null; serverNow: string; mySeat: Seat;
   seats: Array<{ seat: Seat; userId: string; username: string; avatarUrl: string | null;
+    flair?: Flair; items?: StageItems;
     avatarCustomization: DuelParticipantRow['avatar_customization']; isGuest: boolean; ready: boolean;
     connected: boolean; absenceBudgetMs: number }>;
   pausedFrom: DuelMatchRow['paused_from']; view: unknown; result: DuelResult | null;
@@ -567,8 +569,12 @@ export const duelService = {
     const engine = row.state !== null ? engineFor(row.game, row.engine_version) : null;
     const stored = engine ? await duelRepo.getContent(undefined, row.id) : null;
     const content = engine && stored ? parsedContent(engine, row.id, stored.content) : null;
+    const signedIn = participants.filter(p => !p.is_guest).map(p => p.user_id);
+    const [flair, items] = await Promise.all([flairForMatch(row.id, signedIn), stageItemsForMatch(row.id, signedIn)]);
     for (const { me, locale } of members) {
-      const view = engine && content ? engine.view(row.state, content, me.seat, locale) : null;
+      const shown = engine && content ? engine.view(row.state, content, me.seat, locale) : null;
+      const ended = row.status === 'completed' || row.status === 'cancelled';
+      const view = shown && ended && engine?.review ? { ...(shown as object), review: engine.review(row.state, content, locale) } : shown;
       snapshots.set(me.user_id, {
         matchId: row.id,
         lobbyId: row.lobby_id,
@@ -582,6 +588,8 @@ export const duelService = {
         seats: participants.map((p) => ({
           seat: p.seat, userId: p.user_id, username: p.nickname ?? 'Jugador', avatarUrl: p.avatar_url,
           avatarCustomization: p.avatar_customization, isGuest: p.is_guest, ready: p.ready_at !== null,
+          ...(flair?.has(p.user_id) ? { flair: flair.get(p.user_id) } : {}),
+          ...(items?.has(p.user_id) ? { items: items.get(p.user_id) } : {}),
           connected: p.connected, absenceBudgetMs: p.absence_budget_ms,
         })),
         pausedFrom: row.paused_from,

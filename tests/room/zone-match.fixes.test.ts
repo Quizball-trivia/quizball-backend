@@ -4,10 +4,11 @@ import {
   type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import {
-  IDLE, MCQ_MS, SHOOTOUT_MAX_KICKS, reducer, type MatchState,
+  IDLE, MCQ_MS, reducer, type MatchState,
 } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { seatView } from '../../src/modules/room/games/zone-match/engine/zoneMatch.view.js';
 import { withRandom } from '../../src/modules/room/games/zone-match/engine/zoneMatch.random.js';
+import { SHOOTOUT_MAX_KICKS } from '../../src/modules/room/games/zone-match/engine/zoneMatch.shootout.js';
 
 // Invented content only (the repo is public): made-up categories, questions and numbers.
 const text = (t: string) => ({ en: t });
@@ -47,6 +48,21 @@ describe('idle forfeit (connected seats cannot hold a match open)', () => {
     s = applyCommand(s, content, 1, { type: 'loadout', cards: [] }, 0).state;
     const end = run(s, () => null, 60 * 60 * 1000);
     expect(end.phase).toBe('cancelled');
+    // The screens say why: both idle (no loser), for both seats.
+    expect(end.end).toEqual({ reason: 'idle', loser: null });
+    expect(viewOf(end, content, 0, 'en').cancelReason).toBe('idle');
+    expect(viewOf(end, content, 1, 'en').cancelReason).toBe('idle');
+    expect(viewOf(end, content, 0, 'en').end).toBeNull();
+  });
+
+  it('keeps the generic reason for a match cancelled before the reason was stored, or for another cause', () => {
+    let s = startMatch(2, content, 0);
+    s = applyCommand(s, content, 0, { type: 'loadout', cards: [] }, 0).state;
+    s = applyCommand(s, content, 1, { type: 'loadout', cards: [] }, 0).state;
+    const live = viewOf(s, content, 0, 'en');
+    expect(live.cancelReason).toBeNull();
+    // Stored by an older build: cancelled with no end.
+    expect(viewOf({ ...s, phase: 'cancelled', end: null }, content, 0, 'en').cancelReason).toBe('players');
   });
 
   it('forfeits the one silent seat while the other keeps playing', () => {
@@ -68,7 +84,7 @@ describe('idle forfeit (connected seats cannot hold a match open)', () => {
       return null;
     }, 60 * 60 * 1000);
     expect(end.phase).toBe('over');
-    expect(end.end).toEqual({ reason: 'left', loser: 1 });
+    expect(end.end).toEqual({ reason: 'idle', loser: 1 });
   });
 
   it('does not charge an outage to the idle clock', () => {
@@ -110,7 +126,10 @@ describe('content exhaustion never replays a revealed answer', () => {
     const catIds = new Set(['cat0', ...machineContent.fallbackMcqs.map((q) => q.id)]);
     const used = [...machineContent.mcqByCategory.cat0.map((q) => q.id), ...machineContent.fallbackMcqs.map((q) => q.id)];
     const s = dueled({ usedQuestionIds: used });
-    const next = withRandom(4, () => reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: machineContent, now: 0 }));
+    // The pick is shown first; the question opens when that step ends.
+    const shown = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: machineContent, now: 0 });
+    expect(shown.battleStep).toBe('categoryShown');
+    const next = withRandom(4, () => reducer(shown, { type: 'ADVANCE', content: machineContent, now: shown.advanceAt! }));
     expect(next.mcq).not.toBeNull();
     expect(catIds.has(next.mcq!.question.id)).toBe(false);
     expect(used.includes(next.mcq!.question.id)).toBe(false);
@@ -119,16 +138,55 @@ describe('content exhaustion never replays a revealed answer', () => {
   it('with every number question used, the duel is settled by lot, not by a repeat', () => {
     const noNumerics = { ...machineContent, numerics: [] };
     let s = dueled({});
-    s = withRandom(5, () => reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: noNumerics, now: 0 }));
+    s = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId: 'cat0', content: noNumerics, now: 0 });
+    s = withRandom(5, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     const correct = machineContent.mcqByCategory.cat0.find((q) => q.id === s.mcq!.question.id)!.correctIndex;
-    s = withRandom(6, () => reducer(s, { type: 'ANSWER', side: 'player', index: correct, now: 100 }));
-    s = withRandom(7, () => reducer(s, { type: 'ANSWER', side: 'opponent', index: correct, now: 200 }));
+    const opened = s.mcq!.startedAt;
+    s = withRandom(6, () => reducer(s, { type: 'ANSWER', side: 'player', index: correct, now: opened + 100 }));
+    s = withRandom(7, () => reducer(s, { type: 'ANSWER', side: 'opponent', index: correct, now: opened + 200 }));
     s = withRandom(8, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     expect(s.battleStep).toBe('mcqReveal');
     s = withRandom(9, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     expect(s.numeric).toBeNull();
     expect(s.battleStep).toBe('outcome');
     expect(s.outcomeNote).toBe('out-of-numerics');
+  });
+});
+
+describe('the number question is about the round\'s category', () => {
+  const stat = (categoryId: string | undefined, n: number) => ({ id: `${categoryId ?? 'old'}-n${n}`, ...(categoryId ? { categoryId } : {}), prompt: text(`Invented ${n}?`), unit: text('u'), value: n, step: 1, precision: 0 });
+  /** Both answer the first question of `categoryId` right; what the engine goes to next. */
+  const bothRight = (numerics: ReturnType<typeof stat>[], categoryId: string, used: string[] = []) => {
+    const pack = { ...machineContent, numerics };
+    let s: MatchState = {
+      ...IDLE, stage: 'play', battleStep: 'category', categoryPool: engineCategories, usedNumericIds: used,
+      categories: { player: engineCategories.slice(0, 5), opponent: engineCategories.slice(5, 10) }, possession: { attacker: 'player', zone: 'centre' },
+    };
+    s = reducer(s, { type: 'PICK_CATEGORY', side: 'player', categoryId, content: pack, now: 0 });
+    s = reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+    const index = machineContent.mcqByCategory[categoryId].find((q) => q.id === s.mcq!.question.id)!.correctIndex;
+    const opened = s.mcq!.startedAt;
+    s = reducer(s, { type: 'ANSWER', side: 'player', index, now: opened + 100 });
+    s = reducer(s, { type: 'ANSWER', side: 'opponent', index, now: opened + 200 });
+    s = reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+    return reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
+  };
+  const numerics = ['cat0', 'cat1', 'cat2'].flatMap((id) => [0, 1, 2, 3].map((n) => stat(id, n)));
+
+  it('always comes from that category, whichever it is', () => {
+    for (const id of ['cat0', 'cat1', 'cat2']) {
+      for (let i = 0; i < 25; i += 1) expect(bothRight(numerics, id).numeric!.question.categoryId).toBe(id);
+    }
+  });
+
+  it('is settled by lot when the category has none left, never by another category\'s', () => {
+    const s = bothRight(numerics, 'cat1', [0, 1, 2, 3].map((n) => `cat1-n${n}`));
+    expect(s.numeric).toBeNull();
+    expect(s.outcomeNote).toBe('out-of-numerics');
+  });
+
+  it('a match dealt before number questions had a category plays on', () => {
+    expect(bothRight([stat(undefined, 1), stat(undefined, 2)], 'cat0').numeric).not.toBeNull();
   });
 });
 
@@ -191,15 +249,6 @@ describe('a Second Ball miss stays the misser’s secret while the question is o
     expect(revealed.battleStep).toBe('mcqReveal');
     expect(revealed.cardEvents).toEqual([expect.objectContaining({ card: 'second-ball', side: 'player', phase: 'question' })]);
     expect(seatView(revealed, 'opponent').state.cardEvents).toHaveLength(1);
-  });
-
-  it('a correct retry still fires the event at reveal (the opponent learns a second ball was needed)', () => {
-    const missed = withRandom(11, () => reducer(base, { type: 'ANSWER', side: 'player', index: 2, now: 1000 }));
-    const retried = withRandom(13, () => reducer(missed, { type: 'ANSWER', side: 'player', index: 1, now: 2000 }));
-    expect(retried.mcq!.answers.player).toBe(1);
-    expect(retried.cardEvents).toHaveLength(0); // still nothing while the question is open
-    const revealed = withRandom(12, () => reducer(retried, { type: 'ADVANCE', content: machineContent, now: 12_000 }));
-    expect(revealed.cardEvents).toEqual([expect.objectContaining({ card: 'second-ball', side: 'player' })]);
   });
 
   it('the one-card-per-question rule makes the Second-Ball-then-Substitution leak impossible', () => {

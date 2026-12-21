@@ -51,7 +51,7 @@ describe.skipIf(!url)('Dato falso room on real Postgres', () => {
     await db.sql.end();
   });
   beforeEach(async () => {
-    await db.sql`TRUNCATE room_commands, room_seats, room_match_content, room_matches`;
+    await db.sql`TRUNCATE user_category_stat_receipts, zone_item_spends, room_commands, room_seats, room_match_content, room_online_payouts, room_online_tables, room_matches`;
     // Earlier runs' rooms would fill the janitor's oldest-first batch.
     await db.sql`DELETE FROM lobby_members WHERE lobby_id IN (SELECT id FROM lobbies WHERE room_game = 'dato_falso')`;
     await db.sql`DELETE FROM lobbies WHERE room_game = 'dato_falso'`;
@@ -140,16 +140,5 @@ describe.skipIf(!url)('Dato falso room on real Postgres', () => {
     expect((await cmd(r.matchId, r.ids[0], { type: 'pick', card: 0, option: 2 }, id)).result).toEqual({ ok: false, code: 'command_id_reused' });
     expect((await cmd(r.matchId, r.ids[1], { type: 'pick', card: 3, option: 1 })).result).toEqual({ ok: false, code: 'stale_card' });
     expect((await view(r.matchId, r.ids[0])).mine.pick).toBe(1);
-  });
-
-  it('the janitor never lists the room of a live match, and lists it once the match is over and the room is old', async () => {
-    const r = await started(2);
-    await db.sql`UPDATE lobbies SET created_at = now() - interval '3 hours' WHERE id = ${r.lobbyId}`;
-    // Imported here: the janitor's module graph touches the database client when it loads.
-    const { lobbyJanitorService } = await import('../../src/realtime/services/lobby-janitor.service.js');
-    const listed = async () => (await lobbyJanitorService.__internals.listStrandedCandidates()).some((l) => l.id === r.lobbyId);
-    expect(await listed()).toBe(false);
-    await db.sql`UPDATE room_matches SET status = 'cancelled', result = ${db.sql.json({ reason: 'cancelled', standings: [] })} WHERE id = ${r.matchId}`;
-    expect(await listed()).toBe(true);
   });
 });

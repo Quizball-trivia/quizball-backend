@@ -14,12 +14,20 @@ import {
   type AuctionMatchHumanPlayer,
 } from './auction-realtime.service.js';
 import { toAuctionErrorPayload } from './auction-action-errors.js';
-import { activeAuctionMatchIdForUser, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
+import { activeAuctionMatchIdForUser, anyLegacyAuctionClient, isAuction2Enabled, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
+import { startAuction2MatchForHumans } from './auction2-realtime.service.js';
+import { auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
+import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
+import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
+import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 
 export interface StartAuctionMatchFromLobbyInput {
   lobbyId: string;
+  lobbyLockToken: string;
   hostUserId: string;
   locale?: AuctionContentLocale;
+  /** The room's stored options (`lobbies.room_options`): Auction 2.0's pack and settings. */
+  roomOptions?: unknown;
 }
 
 /**
@@ -35,6 +43,7 @@ export interface StartAuctionMatchFromLobbyInput {
  * MUST be called while holding `lock:lobby:<lobbyId>`; the caller's lock is what
  * makes a double `lobby:start` idempotent.
  */
+
 export async function startAuctionMatchFromLobby(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -46,11 +55,23 @@ export async function startAuctionMatchFromLobby(
     return;
   }
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
+  // A leave path can move the host without this lock: the packs dealt must belong to whoever hosts the room now.
+  const host = members.find((member) => member.user_id === hostUserId);
+  const current = host ? await lobbiesRepo.getById(lobbyId) : null;
+  if (!host || current?.host_user_id !== hostUserId || current.status !== 'waiting') {
+    socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'The room changed; try again' });
+    return;
+  }
+  // Auction 2.0: the room is the table (2 to 10 people, no bots), on the pack and settings its host chose.
+  // A member on the store app can only draw the legacy auction: the whole room plays that one.
+  const v2 = isAuction2Enabled() && !(await anyLegacyAuctionClient(io, members.map((member) => member.user_id)));
+  const minPlayers = v2 ? 2 : 1;
+  const maxPlayers = v2 ? AUCTION2_FRIENDLY_MAX_SEATS : AUCTION_SEAT_COUNT;
 
-  if (members.length < 1 || members.length > AUCTION_SEAT_COUNT) {
+  if (members.length < minPlayers || members.length > maxPlayers) {
     socket.emit('error', {
       code: 'LOBBY_NOT_READY',
-      message: `Auction supports 1 to ${AUCTION_SEAT_COUNT} players`,
+      message: `Auction supports ${minPlayers} to ${maxPlayers} players`,
     });
     return;
   }
@@ -88,6 +109,48 @@ export async function startAuctionMatchFromLobby(
 
   let matchId: string;
   try {
+    if (v2) {
+      // Read here, under the lobby lock: the packs of whoever hosts the room at the moment it starts.
+      const usablePacks = await usableAuctionPacks(hostUserId, host.is_guest === true);
+      // Claimed before dealing, in one write: Un-ready and leave paths don't take the lobby lock, so the room is turned
+      // active only if host, table, people and every Ready are still as read.
+      if (!(await lobbiesRepo.claimWaitingRoomForStart(lobbyId, hostUserId, members.map((member) => member.user_id), input.roomOptions ?? null))) {
+        socket.emit('error', { code: 'LOBBY_NOT_WAITING', message: 'The room changed; try again' });
+        await emitLobbyState(io, lobbyId);
+        return;
+      }
+      let started: Awaited<ReturnType<typeof startAuction2MatchForHumans>>;
+      try {
+        // Announces itself (`auction2:state`, match_started) to every member's sockets.
+        started = await startAuction2MatchForHumans(io, {
+          humanPlayers,
+          locale: input.locale ?? 'en',
+          origin: 'lobby',
+          sourceLobbyId: lobbyId,
+          sourceSocket: socket,
+          friendly: { ...auction2FriendlyTableOf(input.roomOptions), usablePacks, lobbyLockToken: input.lobbyLockToken },
+        });
+      } catch (error) {
+        // Saved before it failed (e.g. a timer after the save): the table is live, so the room stays started.
+        // A failed lookup is not evidence that no game exists. Keep the claim until the session guard can verify it.
+        const live = await liveTableOfLobby(lobbyId, humanPlayers.map((player) => player.userId)).catch((lookupError: unknown) => {
+          logger.error({ err: lookupError, lobbyId }, 'Could not verify Auction table after start failure');
+          return undefined;
+        });
+        if (live !== null) {
+          logger.error({ err: error, lobbyId, matchId: live }, 'Auction 2.0 start failed with a saved or unverified table; room kept started');
+          await emitLobbyState(io, lobbyId);
+          return;
+        }
+        await lobbiesRepo.setLobbyStatus(lobbyId, 'waiting');
+        throw error;
+      }
+      matchId = started.matchId;
+      await emitLobbyState(io, lobbyId);
+      await warmupRealtimeService.cleanupLobby(lobbyId);
+      logger.info({ lobbyId, matchId, humanUserIds: humanPlayers.map((player) => player.userId), pack: started.category?.slug }, 'Friendly auction 2.0 match created from lobby');
+      return;
+    }
     const saved = await startAuctionMatchForHumans(io, {
       humanPlayers,
       locale: input.locale ?? 'en',
@@ -139,6 +202,17 @@ export async function startAuctionMatchFromLobby(
     },
     'Friendly auction match created from lobby'
   );
+}
+
+/** The live Auction 2.0 table this room started, if one was saved. */
+async function liveTableOfLobby(lobbyId: string, userIds: readonly string[]): Promise<string | null> {
+  for (const userId of userIds) {
+    const matchId = await auction2StateStore.getActiveMatchIdForUser(userId);
+    if (!matchId) continue;
+    const state = await auction2StateStore.load(matchId);
+    if (state && state.sourceLobbyId === lobbyId && state.phase !== 'finished') return matchId;
+  }
+  return null;
 }
 
 /**

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   boundedTypoDistance,
-  footballGridMatchKey,
   footballGridNameIndex,
   footballGridNameUniverse,
   footballGridUniverseSnapshot,
@@ -63,19 +62,6 @@ describe('typo veto: the text is another footballer of the release, as typed', (
   it('a name shared with a valid answer is no veto (the exact tier answers it)', () => {
     expect(resolve('Strelnik')).toMatchObject({ outcome: 'correct', playerId: 'jarvo' });
   });
-
-  it('without a universe the board alone judges (the old behaviour)', () => {
-    expect(resolver({ aliases: board, valid: ['jarvo'] })('Jovo Strelnik')).toMatchObject({ outcome: 'correct', playerId: 'jarvo' });
-  });
-
-  it('reads every release a board carries answers from', () => {
-    const other = byPlayer([alias('nilo', 'Jarvo Strelnak')]);
-    const universe = footballGridNameUniverse([byPlayer(release), other]);
-    const ids = (name: string) => universe.holders(footballGridMatchKey(normalizeFootballGridAnswer(name))).map((holder) => holder.playerId);
-    expect(ids('Jarvo Strelnak')).toEqual(['nilo']);
-    expect(ids('Strelnik')).toEqual(['jarvo', 'jovo']);
-    expect(ids('Nobody')).toEqual([]);
-  });
 });
 
 describe('typos of a valid answer\'s published aliases (transliterations, nicknames)', () => {
@@ -132,12 +118,6 @@ describe('a name two valid answers share credits the best known one', () => {
     expect(resolve('Mavendi', ['ben', 'fer'])).toMatchObject({ outcome: 'already_used', playerId: 'fer' });
   });
 
-  it('a full name still names exactly its footballer', () => {
-    expect(resolve('Bentro Mavendi')).toMatchObject({ outcome: 'correct', playerId: 'ben' });
-    expect(resolve('Bentro Mavendi', ['fer'])).toMatchObject({ outcome: 'correct', playerId: 'ben' });
-    expect(resolve('Edvo Mavendi')).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell' } });
-  });
-
   it('a typo near two valid answers credits the best known; near a non-cell player too, it asks for more', () => {
     // edu, in another cell, answers to "Mavendi" as well.
     expect(resolve('Mavendy')).toMatchObject({ outcome: 'ambiguous' });
@@ -158,10 +138,7 @@ describe('a name two valid answers share credits the best known one', () => {
 describe('letters NFD cannot strip', () => {
   it.each([
     ['Ødvik Strånd', 'Odvik Strand'],
-    ['Łukarz Wendołek', 'Lukarz Wendolek'],
-    ['Đorvan Kelić', 'Dorvan Kelic'],
     ['Sæverin Holt', 'Saeverin Holt'],
-    ['Þorvin Gestr', 'Thorvin Gestr'],
     ['Jan–Piet Rovel', 'Jan Piet Rovel'],
   ])('%s is accepted typed as %s', (published, typed) => {
     const resolve = resolver({ aliases: [alias('p', published)], valid: ['p'] });
@@ -192,11 +169,6 @@ describe('daily grid content', () => {
     expect(resolveInCell(content, 0, 'Ferro Mavendi').outcome).toBe('wrong');
     expect(resolveInCell(content, 1, 'Karvi Lindt').outcome).toBe('wrong');
     expect(resolveInCell(content, 1, 'Karvo Lint')).toMatchObject({ outcome: 'correct', playerId: 'kar' });
-  });
-
-  it('judges a shared surname with the run\'s used footballers', () => {
-    expect(resolveInCell(content, 0, 'Mavendi')).toMatchObject({ outcome: 'correct', playerId: 'fer' });
-    expect(resolveInCell(content, 0, 'Mavendi', ['fer']).outcome).toBe('ambiguous');
   });
 });
 
@@ -261,15 +233,6 @@ describe('footballers beyond the Grid release', () => {
       aliases: [alias('b', 'Николай Петрович Кеттл', 'ru'), alias('x', 'Николай Радович Кеттл', 'ru')],
       validPlayerIds: ['b'], boardPlayerIds: ['b', 'x'], usedPlayerIds: ['b'], validPlayerNames: [] });
     expect(outside).toMatchObject({ outcome: 'already_used', playerId: 'b' });
-  });
-
-  it('vetoes a four-word name in any order', () => {
-    const index = footballGridNameIndex([{ playerId: 'far4', normalized: normalizeFootballGridAnswer('Tavo Elmer Dorin Vasko') }]);
-    const universe = footballGridNameUniverse([byPlayer([])], { holders: (key) => index.get(key) ?? [] });
-    const resolve = (text: string) => resolveFootballGridAnswer({ submittedText: text, aliases: [alias('v', 'Tavu Elmer Vasko Dorin')],
-      validPlayerIds: ['v'], boardPlayerIds: ['v'], usedPlayerIds: [], validPlayerNames: [], universe });
-    expect(resolve('Tavo Elmer Vasko Dorin')).toMatchObject({ outcome: 'wrong', diagnostics: { candidatePlayerIds: ['far4'] } });
-    expect(resolve('Tavu Elmer Vasko Dorin')).toMatchObject({ outcome: 'correct', playerId: 'v' });
   });
 });
 

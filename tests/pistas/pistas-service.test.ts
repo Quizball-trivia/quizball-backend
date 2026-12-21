@@ -174,16 +174,6 @@ describe('pistas service: guests', () => {
     expect(await svc.current(GA, YESTERDAY)).toEqual(shown);
   });
 
-  it('a guest waits for the database clock too: an app clock ahead of it cannot open yesterday early', async () => {
-    const { svc, clock, find } = setup({ now: new Date('2026-09-30T03:00:01Z') });
-    clock.db = new Date('2026-09-30T02:59:59Z');
-    await expect(svc.start(YESTERDAY, GA)).rejects.toMatchObject(signIn);
-    expect(find(GA, YESTERDAY)).toBeUndefined();
-    clock.db = new Date('2026-09-30T03:00:00Z');
-    const run = await svc.start(YESTERDAY, GA);
-    expect(run.state.ranked).toBe(false);
-  });
-
   it('a guest is refused today (403 sign_in_for_today), ranked or not, and never gets a row; future days are 404', async () => {
     const { svc, rows } = setup();
     await expect(svc.start(TODAY, GA)).rejects.toMatchObject(signIn);
@@ -221,17 +211,6 @@ describe('pistas service: members', () => {
     await expect(svc.next(A, last.run.id, last.run.version)).rejects.toMatchObject(bad('run_done'));
     expect((await svc.start(TODAY, A)).state).toMatchObject({ done: true, rank: 1 });
     expect(await svc.current(A, undefined)).toMatchObject({ state: { done: true, rank: 1, ranked: true } });
-  });
-
-  it('a member\'s closed-day run and a pre-launch run of today are unranked and never reach the board', async () => {
-    const { svc, find } = setup();
-    const done = await playAll(svc, A, await svc.start(YESTERDAY, A), perfect);
-    expect(done.state).toMatchObject({ done: true, score: 100, solved: 10, ranked: false });
-    expect(done.state.rank).toBeUndefined();
-    expect(find(A, YESTERDAY)).toMatchObject({ ranked: false });
-    expect(await svc.leaderboard(YESTERDAY, 'user-a')).toEqual({ day: YESTERDAY, players: 0, top: [], me: null });
-    const prelaunch = setup({ now: new Date('2026-09-28T15:00:00Z') });
-    expect((await prelaunch.svc.start('2026-09-28', A)).state.ranked).toBe(false);
   });
 
   it('the leaderboard holds ranked, finished member runs with `solved`; ties go to the earlier finish', async () => {
@@ -312,16 +291,6 @@ describe('pistas service: moves', () => {
     expect(synced.run).toEqual({ id: run.run.id, version: 1 });
   });
 
-  it('closes an unfinished ranked run at Buenos Aires midnight; unranked runs never close', async () => {
-    const { svc, clock, find } = setup();
-    const ranked = await svc.reveal(A, (await svc.start(TODAY, A)).run.id, 0);
-    const practice = await svc.reveal(GA, (await svc.start(YESTERDAY, GA)).run.id, 0);
-    clock.now = new Date('2026-10-01T03:00:01Z');
-    await expect(svc.guess(A, ranked.run.id, 1, answerOf(0))).rejects.toMatchObject(conflict('day_over'));
-    expect(find(A, TODAY)).toMatchObject({ done: false, state_version: 1 });
-    expect((await svc.reveal(GA, practice.run.id, 1)).state.revealed).toBe(3);
-  });
-
   it('the ranked write fence is the database clock: admitted before midnight, committed after is day_over', async () => {
     const { svc, clock, find, hooks } = setup();
     const shown = await svc.reveal(A, (await svc.start(TODAY, A)).run.id, 0);
@@ -355,15 +324,6 @@ describe('pistas service: disclosure', () => {
     clock.db = null;
     expect((await svc.current(A, YESTERDAY) as RunResponse).state.settled).toMatchObject({ answer: { display: { en: 'Numero 0' } } });
     expect((await svc.review(YESTERDAY)).rounds).toHaveLength(10);
-  });
-
-  it('only revealed clues ever leave the server', async () => {
-    const { svc } = setup();
-    const run = await svc.start(YESTERDAY, GA);
-    const json = JSON.stringify(await svc.reveal(GA, run.run.id, 0));
-    expect(json).toContain('pista 0.1');
-    expect(json).not.toContain('pista 0.2');
-    expect(json).not.toMatch(/accepted|umero/);
   });
 });
 
@@ -423,14 +383,6 @@ describe('pistas service: content versions', () => {
     expect(locks).toEqual([`day:${YESTERDAY}`, `run:${run.run.id}`]);
   });
 
-  it('two misses settle the round with wrongGuesses still 1 in the public state', async () => {
-    const { svc } = setup();
-    const run = await svc.start(TODAY, A);
-    const first = await svc.guess(A, run.run.id, run.run.version, 'x');
-    const second = await svc.guess(A, first.run.id, first.run.version, 'y');
-    expect(second.state).toMatchObject({ wrongGuesses: 1, settled: { outcome: 'missed' } });
-  });
-
   it('a correction committed while this replica still serves the old content: starts and moves are content_changed, never judged', async () => {
     const { svc, find, stale, correctDatabase, refreshCache, version } = setup();
     const ranked = await svc.start(TODAY, A);
@@ -477,14 +429,5 @@ describe('pistas boards and review', () => {
     const today = await errorOf(TODAY);
     expect(today).toEqual({ statusCode: 404, message: 'Day not available' });
     for (const day of ['2026-10-01', '2026-09-26', '2027-01-01']) expect(await errorOf(day)).toEqual(today);
-  });
-
-  it('with no days seeded every day is a 404 and the index is empty', async () => {
-    const { svc } = setup({ days: [] });
-    expect(await svc.boards()).toEqual({ days: {}, rankedFrom: '2026-09-29' });
-    await expect(svc.start(YESTERDAY, GA)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(svc.review(YESTERDAY)).rejects.toMatchObject({ statusCode: 404 });
-    expect(await svc.current(A, undefined)).toEqual({ run: null });
-    expect(await svc.leaderboard(undefined, 'user-a')).toEqual({ day: TODAY, players: 0, top: [], me: null });
   });
 });

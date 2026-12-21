@@ -6,6 +6,8 @@ import {
   AuctionMatchStateNotFoundError,
   AuctionMatchStateStaleError,
   AuctionStateUnavailableError,
+  saveAuctionBlob,
+  type SaveAuctionMatchStateOptions,
 } from '../auction-state.store.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
@@ -96,11 +98,20 @@ async function clearUserMatchIndex(userId: string, expectedMatchId?: string): Pr
   await redis.eval(DELETE_IF_EQUALS_SCRIPT, { keys: [key], arguments: [expectedMatchId] });
 }
 
+// A delayed start must still own the room when it publishes. All seat pointers become visible with
+// the table, so cleanup taking the lock next can never mistake a saved table for an abandoned start.
+const CREATE_LOBBY_TABLE = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if not redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3], 'NX') then return 0 end
+redis.call('SADD', KEYS[3], ARGV[4])
+for i = 4, #KEYS do redis.call('SET', KEYS[i], ARGV[4], 'EX', ARGV[3]) end
+return 1
+`;
+
 async function save(
   state: Auction2MatchState,
-  options: { expectedVersion?: number; now?: Date } = {}
+  options: SaveAuctionMatchStateOptions & { lobbyLockToken?: string } = {}
 ): Promise<Auction2MatchState> {
-  const redis = requireRedis();
   if (options.expectedVersion !== undefined) {
     const actual = (await load(state.matchId))?.version ?? null;
     if (actual !== options.expectedVersion) {
@@ -108,7 +119,16 @@ async function save(
     }
   }
   const saved: Auction2MatchState = { ...state, updatedAt: (options.now ?? new Date()).toISOString() };
-  await redis.set(auction2MatchStateKey(saved.matchId), JSON.stringify(saved), { EX: AUCTION2_MATCH_STATE_TTL_SECONDS });
+  if (options.lobbyLockToken) {
+    const created = await requireRedis().eval(CREATE_LOBBY_TABLE, {
+      keys: [`lock:lobby:${saved.sourceLobbyId}`, auction2MatchStateKey(saved.matchId), AUCTION2_ACTIVE_MATCHES_KEY,
+        ...humanUserIds(saved, { excludeForfeited: true }).map(auction2UserMatchKey)],
+      arguments: [options.lobbyLockToken, JSON.stringify(saved), String(AUCTION2_MATCH_STATE_TTL_SECONDS), saved.matchId],
+    });
+    if (created !== 1) throw new AuctionMatchLockUnavailableError(saved.matchId);
+    return saved;
+  }
+  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, AUCTION2_MATCH_STATE_TTL_SECONDS, options.claimKey);
   if (saved.phase === 'finished') await clearIndexes(saved);
   else await index(saved);
   return saved;

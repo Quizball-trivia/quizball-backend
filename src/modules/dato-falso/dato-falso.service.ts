@@ -63,7 +63,7 @@ export function createDatoFalsoService(deps: DatoFalsoDeps) {
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day ? { cards: day.cards } : null, now, extra),
       settledAt: rules.settledAt,
     },
-    { calendar: datoFalsoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'dato_falso', good: (s) => s.res.length > 0 && rules.rights(s) === s.res.length }, calendar: datoFalsoCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   /** A move on the open card; when its clock ran out before the move arrived, the card is settled (written now) and the move refused. */

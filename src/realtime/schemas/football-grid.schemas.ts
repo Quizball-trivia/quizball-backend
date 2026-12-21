@@ -44,8 +44,21 @@ export const footballGridOptionsRequestSchema = z.object({
   cellIndex: z.number().int().min(0).max(8),
 });
 
+/** A finished board: the accepted answers of one cell, or the review of its whole series. */
+export const footballGridAnswersRequestSchema = footballGridOptionsRequestSchema;
+export const footballGridReviewRequestSchema = z.object({ matchId });
+
 export const footballGridDrawRespondSchema = footballGridVersionedCommandSchema.extend({
   accept: z.boolean(),
+});
+/** "Prove it": the challenged player's quiz answers, one option index per question (null = not answered). */
+export const footballGridChallengeAnswerSchema = footballGridVersionedCommandSchema.extend({
+  picks: z.array(z.number().int().min(0).max(7).nullable()).max(4),
+});
+/** "Prove it", one answer at a time. */
+export const footballGridChallengePickSchema = footballGridVersionedCommandSchema.extend({
+  question: z.number().int().min(0).max(3),
+  pick: z.number().int().min(0).max(7),
 });
 export const footballGridResyncSchema = z.object({ matchId });
 

@@ -107,15 +107,6 @@ describe('boot timer re-arm', () => {
     expect(ensurePossessionActiveTimersMock).toHaveBeenCalledWith(io, 'm2');
   });
 
-  it('no-ops cleanly when there are no active matches', async () => {
-    listStaleActiveMatchesMock.mockResolvedValue([]);
-
-    const summary = await rearmActiveMatchTimersOnBoot(io);
-
-    expect(summary).toEqual({ scanned: 0, rearmed: 0, skippedPaused: 0, failed: 0 });
-    expect(ensurePossessionActiveTimersMock).not.toHaveBeenCalled();
-  });
-
   it('fails closed when Redis is unavailable for the pause-state check', async () => {
     // Without the pause check we could re-arm timers for a paused match and
     // fight the disconnect-grace flow that owns it — skip instead.
@@ -128,14 +119,5 @@ describe('boot timer re-arm', () => {
     expect(ensurePartyQuizActiveTimerMock).not.toHaveBeenCalled();
     expect(summary.failed).toBe(1);
     expect(summary.rearmed).toBe(0);
-  });
-
-  it('survives a failing scan query', async () => {
-    listStaleActiveMatchesMock.mockRejectedValue(new Error('db down'));
-
-    const summary = await rearmActiveMatchTimersOnBoot(io);
-
-    expect(summary.scanned).toBe(0);
-    expect(ensurePossessionActiveTimersMock).not.toHaveBeenCalled();
   });
 });

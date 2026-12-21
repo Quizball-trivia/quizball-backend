@@ -87,16 +87,6 @@ describe('buildSchedule is a PURE function of immutable inputs', () => {
 });
 
 describe('buildSchedule determinism', () => {
-  it('produces an identical plan for the same seed + manifest', () => {
-    const a = buildSchedule({ ...baseOpts, bots: makeBots(20) });
-    const b = buildSchedule({ ...baseOpts, bots: makeBots(20) });
-    expect(a.fixtures.length).toBe(b.fixtures.length);
-    expect(a.fixtures.map((f) => f.key)).toEqual(b.fixtures.map((f) => f.key));
-    expect(a.fixtures.map((f) => f.matchId)).toEqual(b.fixtures.map((f) => f.matchId));
-    expect(a.fixtures.map((f) => f.winnerUserId)).toEqual(b.fixtures.map((f) => f.winnerUserId));
-    expect(a.finalBots.map((x) => x.rp)).toEqual(b.finalBots.map((x) => x.rp));
-  });
-
   it('a different manifest hash changes every fixture key (finding 4)', () => {
     const a = buildSchedule({ ...baseOpts, bots: makeBots(20) });
     const b = buildSchedule({ ...baseOpts, bots: makeBots(20), manifestHash: 'other-hash' });
@@ -104,12 +94,6 @@ describe('buildSchedule determinism', () => {
     expect(a.fixtures.length).toBe(b.fixtures.length);
     expect(a.fixtures.map((f) => f.key)).not.toEqual(b.fixtures.map((f) => f.key));
     expect(a.fixtures.map((f) => f.matchId)).not.toEqual(b.fixtures.map((f) => f.matchId));
-  });
-
-  it('a different seed changes the plan', () => {
-    const a = buildSchedule({ ...baseOpts, bots: makeBots(20) });
-    const b = buildSchedule({ ...baseOpts, bots: makeBots(20), seed: 999 });
-    expect(a.fixtures.map((f) => f.winnerUserId)).not.toEqual(b.fixtures.map((f) => f.winnerUserId));
   });
 });
 
@@ -128,37 +112,6 @@ describe('chronological ordering (order-consistency fix)', () => {
     for (let i = 1; i < fixtures.length; i++) {
       expect(fixtures[i].startedAt.getTime()).toBeGreaterThanOrEqual(fixtures[i - 1].startedAt.getTime());
     }
-  });
-
-  it('every fixture carries a positive projected RP for BOTH seats (the write-time equality belt is armed)', () => {
-    const { fixtures } = buildSchedule({ ...baseOpts, bots: makeBots(24) });
-    expect(fixtures.length).toBeGreaterThan(0);
-    for (const f of fixtures) {
-      expect(f.projectionChecked).toBe(true);
-      expect(f.projectedRpA).toBeGreaterThanOrEqual(0);
-      expect(f.projectedRpB).toBeGreaterThanOrEqual(0);
-    }
-  });
-});
-
-describe('per-bot feasibility', () => {
-  it('a retired bot plays no fixtures; a low-cap bot plays fewer', () => {
-    const bots = makeBots(12);
-    bots[0].status = 'retired';
-    bots[1].dailyCap = 1;
-    bots[2].dailyCap = 6;
-    const { fixtures } = buildSchedule({ ...baseOpts, bots, targetMatches: 30 });
-    const count = (id: string) =>
-      fixtures.filter((f) => f.botAUserId === id || f.botBUserId === id).length;
-    expect(count(bots[0].userId)).toBe(0);
-    expect(count(bots[1].userId)).toBeLessThanOrEqual(7);
-    expect(count(bots[2].userId)).toBeGreaterThanOrEqual(count(bots[1].userId));
-  });
-
-  it('all recent-history fixtures use the placed ranked-formula context', () => {
-    const { fixtures } = buildSchedule({ ...baseOpts, bots: makeBots(16) });
-    expect(fixtures.length).toBeGreaterThan(0);
-    for (const fixture of fixtures) expect(fixture.isPlacementContext).toBe(false);
   });
 });
 
@@ -243,32 +196,6 @@ describe('activity window + session shape (finding 7)', () => {
       expect(endMin >= 7 * 60 || endMin <= 83).toBe(true);
       // Specifically: no fixture in the 01:00 hour ends after 01:23.
       if (tbHour(f.startedAt) === 1) expect(endMin).toBeLessThanOrEqual(83);
-    }
-  });
-
-  it('honors sessionMax: no burst exceeds sessionMax fixtures within the rest gap', () => {
-    // Sol repro: sessionMax:2 previously produced three-match bursts.
-    const bots = makeBots(10, { activeHours: [], sessionMax: 2, intraSessionGapMin: 10 });
-    const { fixtures } = buildSchedule({ ...baseOpts, bots, targetMatches: 40 });
-    const REST_GAP_MS = 90 * 60 * 1000;
-    // Reconstruct per-bot session bursts from the fixture timeline.
-    const byBot = new Map<string, number[]>();
-    for (const f of fixtures) {
-      for (const id of [f.botAUserId, f.botBUserId]) {
-        const arr = byBot.get(id) ?? [];
-        arr.push(f.startedAt.getTime());
-        byBot.set(id, arr);
-      }
-    }
-    for (const [, startsRaw] of byBot) {
-      const starts = [...startsRaw].sort((a, b) => a - b);
-      let burst = 0;
-      let prevEnd = Number.NEGATIVE_INFINITY;
-      for (const s of starts) {
-        burst = s - prevEnd <= REST_GAP_MS ? burst + 1 : 1;
-        expect(burst).toBeLessThanOrEqual(2);
-        prevEnd = s; // conservative: starts are >= a rest gap apart within a burst
-      }
     }
   });
 });

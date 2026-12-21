@@ -1,5 +1,6 @@
+import { botFormation, botOpeningTactic, botTalkTactic } from './auction2.bot.js';
 import { deckBandOf } from './auction2.packs.js';
-import { POSITION_GROUPS } from '../auction.constants.js';
+import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
   type AuctionEngineContext,
@@ -44,7 +45,9 @@ import {
   seatNeeds,
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
-import { playTournament, rankTournament } from './auction2.tournament.js';
+import { fieldLineup } from './auction2.positions.js';
+import { playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
+import { openTransferWindow } from './auction2.transfers.js';
 import type {
   Auction2CardPool,
   Auction2LotPosition,
@@ -72,16 +75,21 @@ export interface CreateAuction2MatchInput {
   humans: readonly {
     userId: string;
     displayName: string;
+    ballId?: string;
     avatarCustomization?: unknown | null;
+    country?: string | null;
+    favoriteClub?: string | null;
     tier?: string | null;
     rp?: number | null;
     isGuest?: boolean;
   }[];
   /** Profiles for the seats no human fills (see the legacy engine for the roster-bot contract). */
   bots?: readonly {
+    ballId?: string;
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
+    avatarCustomization?: unknown | null;
     botProfile?: AuctionBotProfile | null;
     tier?: string | null;
     rp?: number | null;
@@ -92,20 +100,31 @@ export interface CreateAuction2MatchInput {
   category?: Auction2MatchCategory | null;
   /** There is a manager for every seat: after the forwards, the table bids for managers. */
   managers?: boolean;
+  /** How many managers sit at the table; bots fill what the humans leave. Default: the ranked four. A friendly table is its humans, 2 to 10. */
+  seatCount?: number;
+  /** A friendly table's settings (the host's): what every manager starts with, and the bid clock. */
+  startingBudget?: number;
+  bidClockMs?: number;
+  /** The clock after a lot's first bid (ranked: shorter than the opening one). Absent: the same as the opening clock. */
+  raiseClockMs?: number;
+  /** A friendly table's tournament format. Absent: the default for the table's size. */
+  format?: { rounds: 1 | 2; semis: boolean };
   context?: AuctionEngineContext;
 }
 
 export function createAuction2Match(input: CreateAuction2MatchInput): Auction2MatchState {
   const context = resolveAuctionContext(input.context);
   if (input.humans.length < 1) throw new AuctionEngineError('Auction match needs at least one human');
-  if (input.humans.length > AUCTION2_SEAT_COUNT) {
+  const seatCount = input.seatCount ?? AUCTION2_SEAT_COUNT;
+  if (!Number.isInteger(seatCount) || seatCount < 2 || input.humans.length > seatCount) {
     throw new AuctionEngineError('Auction match cannot exceed seat count');
   }
+  const startingBudget = input.startingBudget ?? AUCTION2_STARTING_BUDGET;
   const now = context.nowIso();
   const matchId = input.matchId ?? context.createId('match');
   const base = () => ({
-    budget: AUCTION2_STARTING_BUDGET,
-    startingBudget: AUCTION2_STARTING_BUDGET,
+    budget: startingBudget,
+    startingBudget,
     team: createEmptyTeam(AUCTION2_FORMATION),
     isEliminated: false,
     ...(input.managers ? { needsManager: true } : {}),
@@ -116,26 +135,31 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       userId: human.userId,
       displayName: human.displayName,
       avatarCustomization: human.avatarCustomization ?? null,
+      ballId: human.ballId,
+      country: human.country,
+      favoriteClub: human.favoriteClub,
       tier: human.tier ?? null,
       rp: human.rp ?? null,
       isBot: false,
       ...(human.isGuest ? { isGuest: true } : {}),
       ...base(),
     })),
-    ...Array.from({ length: AUCTION2_SEAT_COUNT - input.humans.length }, (_, index) => ({
+    ...Array.from({ length: seatCount - input.humans.length }, (_, index) => ({
       seatId: context.createId('bot-seat') || `seat-bot-${index + 1}`,
       userId: input.bots?.[index]?.userId ?? null,
       displayName: input.bots?.[index]?.displayName ?? `Bot ${index + 1}`,
       avatarUrl: input.bots?.[index]?.avatarUrl ?? null,
+      avatarCustomization: input.bots?.[index]?.avatarCustomization ?? null,
+      ballId: input.bots?.[index]?.ballId,
       botProfile: input.bots?.[index]?.botProfile ?? null,
       tier: input.bots?.[index]?.tier ?? null,
       rp: input.bots?.[index]?.rp ?? null,
       isBot: true,
       ...base(),
     })),
-  ].map((seat, index) => (seat.isBot
+  ].map((seat) => (seat.isBot
     // A bot manager has his own favourite shape; most play the default.
-    ? { ...seat, team: createEmptyTeam(seededFormation(matchId, index)) }
+    ? { ...seat, team: createEmptyTeam(botFormation(matchId, seat)) }
     : seat));
 
   return {
@@ -145,6 +169,9 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     origin: input.origin ?? 'queue',
     ...(input.sourceLobbyId ? { sourceLobbyId: input.sourceLobbyId } : {}),
     category: input.category ?? null,
+    ...(input.bidClockMs ? { bidClockMs: input.bidClockMs } : {}),
+    ...(input.raiseClockMs ? { raiseClockMs: input.raiseClockMs } : {}),
+    ...(input.format ? { format: input.format } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -269,7 +296,7 @@ export function openNextLotOrFinish(
   return touch({
     ...opened,
     phase: 'bidding',
-    currentLot: { ...lot, clockEndsAt: addMs(context.now(), context.bidClockMs) },
+    currentLot: { ...lot, clockEndsAt: addMs(context.now(), opened.bidClockMs ?? context.bidClockMs) },
   }, context);
 }
 
@@ -297,7 +324,7 @@ function openManagerLot(
   if (needers.length === 1) {
     return settle(opened, lot, { resolution: 'assigned', winnerSeatId: needers[0].seatId, price: AUCTION2_MIN_PLAYER_COST }, context);
   }
-  return touch({ ...opened, phase: 'bidding', currentLot: { ...lot, clockEndsAt: addMs(context.now(), context.bidClockMs) } }, context);
+  return touch({ ...opened, phase: 'bidding', currentLot: { ...lot, clockEndsAt: addMs(context.now(), opened.bidClockMs ?? context.bidClockMs) } }, context);
 }
 
 /** A manager lot keeps the shape of every other lot: his name and picture ride in the footballer field. */
@@ -375,10 +402,10 @@ export function applyBid(
   if (challengers(state, priced).length === 0) {
     return settle(state, priced, { resolution: 'sold', winnerSeatId: seatId, price: amount }, context);
   }
-  // Open clock: every accepted bid buys the table a fresh ten seconds.
+  // Open clock: every accepted bid buys the table a fresh clock (in ranked the shorter raise clock).
   return touch({
     ...state,
-    currentLot: { ...priced, clockEndsAt: addMs(context.now(), context.bidClockMs) },
+    currentLot: { ...priced, clockEndsAt: addMs(context.now(), state.raiseClockMs ?? state.bidClockMs ?? context.bidClockMs) },
   }, context);
 }
 
@@ -469,11 +496,13 @@ export function applyFormation(
   if (!shape) throw new AuctionInvalidActionError('Unknown formation');
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
-  if (seat.formationReady) {
+  if (seat.formationReady && ready) {
     // A second "ready" for the same shape (a reconnect, a double tap) changes nothing.
     if (seat.team.formation.name === formation) return state;
     throw new AuctionInvalidActionError('Your formation is already locked in');
   }
+  // Taking "ready" back (owner 2026-12-20): open until the whole table is ready; then the first lot is already on its way.
+  if (seat.formationReady && everyoneFormationReady(state)) throw new AuctionInvalidActionError('Every manager is ready: the auction is starting');
   return touch({
     ...state,
     seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, team: createEmptyTeam(shape), formationReady: ready } : entry)),
@@ -484,6 +513,43 @@ export function applyFormation(
 export const everyoneFormationReady = (state: Auction2MatchState): boolean => (
   state.phase === 'created' && state.seats.every((seat) => seat.isBot || seat.forfeited || seat.formationReady)
 );
+
+/**
+ * Between the auction and the league: a manager lines his squad up as he likes, in any shape and with any
+ * player in any slot. The lineup is kept aside, unseen by the others, and takes the pitch when the league
+ * starts; until he locks his tactic in he may change it as often as he wants.
+ */
+export function applyLineup(
+  state: Auction2MatchState,
+  seatId: string,
+  formation: FormationName,
+  order: readonly string[],
+  contextInput?: AuctionEngineContext
+): Auction2MatchState {
+  const context = resolveAuctionContext(contextInput);
+  if (state.phase !== 'tactics') throw new AuctionInvalidActionError('The lineup can only be set before the league starts');
+  const seat = state.seats.find((entry) => entry.seatId === seatId);
+  if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
+  if (seat.tacticReady) throw new AuctionInvalidActionError('Your lineup is already locked in');
+  const shape = AUCTION2_LINEUP_FORMATIONS.find((entry) => entry.name === formation);
+  if (!shape) throw new AuctionInvalidActionError('Unknown formation');
+  if (!fieldLineup(seat.team, shape, order)) throw new AuctionInvalidActionError('A lineup needs every player of the squad, one per slot');
+  return touch({
+    ...state,
+    seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, lineup: { formation, order: [...order] } } : entry)),
+  }, context);
+}
+
+/** The squads as they take the pitch: a manager who set his own lineup plays it, the rest play as they bought. */
+function fieldLineups(seats: readonly AuctionPlayer[]): AuctionPlayer[] {
+  return seats.map((seat) => {
+    if (!seat.lineup) return seat;
+    const { lineup, ...rest } = seat;
+    const shape = AUCTION2_LINEUP_FORMATIONS.find((entry) => entry.name === lineup.formation);
+    const team = shape ? fieldLineup(seat.team, shape, lineup.order) : null;
+    return team ? { ...rest, team } : rest;
+  });
+}
 
 /** Between the auction and the league: a manager sets his tactic. The league starts once every manager is ready. */
 export function applyTactic(
@@ -504,7 +570,11 @@ export function applyTactic(
     return touch({ ...state, seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, nextTactic: tactic } : entry)) }, context);
   }
   if (state.phase !== 'tactics') throw new AuctionInvalidActionError('Tactics are closed');
-  if (seat.tacticReady) throw new AuctionInvalidActionError('Your tactic is already locked in');
+  // Locked in, a manager can only take "ready" back (owner 2026-12-20), and then change what he likes until the clock ends.
+  if (seat.tacticReady && ready) {
+    if ((seat.tactic ?? 'balanced') === tactic) return state;
+    throw new AuctionInvalidActionError('Your tactic is already locked in');
+  }
   const seats = state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, tactic, tacticReady: ready } : entry));
   const next = { ...state, seats };
   return everyoneReady(seats) ? startTournament(next, context) : touch(next, context);
@@ -532,7 +602,7 @@ export function changeWindowOpen(state: Auction2MatchState, nowMs: number): bool
   const matchday = nextChangeMatchday(state);
   if (matchday === null || !state.tournamentStartedAt) return false;
   const started = Date.parse(state.tournamentStartedAt);
-  const { opensMs, closesMs } = auction2ChangeWindowMs(matchday);
+  const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, state.transferWindow?.matchday ?? null);
   return nowMs >= started + opensMs && nowMs < started + closesMs;
 }
 
@@ -555,19 +625,25 @@ export function reviseTournament(
   // the rest of the league for each tactic before choosing one.
   const seed = `${state.matchId}|${context.createId('round')}`;
   const lost = new Set(last.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
-  const seats = state.seats.map((seat, index): AuctionPlayer => {
+  // Who each side meets next: the following matchday, or the final once the league has been shown.
+  const upcoming = state.tournament.league.filter((fixture) => fixture.matchday === matchday + 1);
+  const ahead = upcoming.length > 0 ? upcoming : state.tournament.semis?.length ? [] : [state.tournament.final];
+  const nextOpponent = (seatId: string): AuctionPlayer | null => {
+    const fixture = ahead.find((entry) => entry.homeSeatId === seatId || entry.awaySeatId === seatId);
+    const otherId = fixture ? (fixture.homeSeatId === seatId ? fixture.awaySeatId : fixture.homeSeatId) : null;
+    return state.seats.find((entry) => entry.seatId === otherId) ?? null;
+  };
+  const seats = state.seats.map((seat): AuctionPlayer => {
     const { nextTactic, ...rest } = seat;
-    if (seat.isBot && lost.has(seat.seatId)) {
-      const others = ([...AUCTION2_TACTICS, ...(seat.manager ? ['manager' as const] : [])] as AuctionTactic[]).filter((tactic) => tactic !== (seat.tactic ?? 'balanced'));
-      return { ...rest, tactic: others[Math.floor(seededUnit(`${seed}|retactic|${index}`) * others.length)] };
-    }
+    // A bot reads the tactic its opponent played last (never the one he has just picked, which nobody has seen).
+    if (seat.isBot) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), nextOpponent(seat.seatId)) };
     return nextTactic ? { ...rest, tactic: nextTactic } : rest;
   });
   return touch({
     ...state,
     seats,
     // Same calendar as before: only the results of what is still to be played are new.
-    tournament: playTournament(seats, seed, shown, state.matchId),
+    tournament: { ...playTournament(seats, seed, shown, state.matchId, { format: state.format }), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
     tournamentRevisions: closed,
     tournamentRevised: closed >= auction2ChangeWindows(new Set(state.tournament.league.map((fixture) => fixture.matchday)).size),
   }, context);
@@ -705,24 +781,6 @@ function settle(
   }, context);
 }
 
-function seededFormation(matchId: string, index: number): (typeof AUCTION2_FORMATIONS)[number] {
-  const roll = seededUnit(`${matchId}|formation|${index}`);
-  return roll < 0.5 ? AUCTION2_FORMATIONS[0] : roll < 0.78 ? AUCTION2_FORMATIONS[1] : AUCTION2_FORMATIONS[2];
-}
-
-/** A stable 0–1 draw from text (FNV-1a with one avalanche round). */
-function seededUnit(text: string): number {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  hash ^= hash >>> 15;
-  hash = Math.imul(hash, 0x2c1b3c6d);
-  hash ^= hash >>> 12;
-  return (hash >>> 0) / 4294967296;
-}
-
 const everyoneReady = (seats: readonly AuctionPlayer[]) => (
   seats.every((seat) => seat.isBot || seat.forfeited || seat.tacticReady)
 );
@@ -732,9 +790,9 @@ function startTactics(
   state: Auction2MatchState,
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
-  const seats = state.seats.map((seat, index): AuctionPlayer => (seat.isBot
-    // A bot that paid for a manager mostly plays his way.
-    ? { ...seat, tactic: seat.manager && seededUnit(`${state.matchId}|style|${index}`) < 0.6 ? 'manager' : AUCTION2_TACTICS[Math.floor(seededUnit(`${state.matchId}|tactic|${index}`) * AUCTION2_TACTICS.length)], tacticReady: true }
+  const seats = state.seats.map((seat): AuctionPlayer => (seat.isBot
+    // A bot that paid for a manager mostly plays his way; the others let their squad decide.
+    ? { ...seat, tactic: botOpeningTactic(state.matchId, seat), tacticReady: true }
     : { ...seat, tactic: seat.tactic ?? 'balanced', tacticReady: false }));
   const next = { ...state, seats, currentLot: null };
   if (everyoneReady(seats)) return startTournament(next, context);
@@ -749,13 +807,20 @@ function startTournament(
   state: Auction2MatchState,
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
-  return touch({
+  const seats = fieldLineups(state.seats);
+  // The January window is set up with the league and only then: a match already past its start never grows one.
+  return touch(openTransferWindow({
     ...state,
+    seats,
     phase: 'tournament',
     currentLot: null,
-    tournament: playTournament(state.seats, state.matchId),
+    // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
+    tournament: {
+      ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format }),
+      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format),
+    },
     tournamentStartedAt: context.nowIso(),
-  }, context);
+  }), context);
 }
 
 /** Fewest players first, then most money, then seat order. */

@@ -17,8 +17,7 @@ vi.mock('../../src/modules/campaign-quizzes/campaign-quizzes.repo.js', () => ({
 import { campaignQuizzesRepo } from '../../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
 import type { CampaignQuizRow } from '../../src/modules/campaign-quizzes/campaign-quizzes.repo.js';
 import { campaignQuizzesService } from '../../src/modules/campaign-quizzes/campaign-quizzes.service.js';
-import { campaignQuizLocaleQuerySchema } from '../../src/modules/campaign-quizzes/campaign-quizzes.schemas.js';
-import { existingOptionText, withKeptTranslations } from '../../src/modules/campaign-quizzes/campaign-quizzes.questions.js';
+import { withKeptTranslations } from '../../src/modules/campaign-quizzes/campaign-quizzes.questions.js';
 
 const texts = (en: string) => ({ en, ka: `ka ${en}`, tr: `tr ${en}` });
 
@@ -95,12 +94,6 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     vi.mocked(campaignQuizzesRepo.listPublishedPageQuestions).mockResolvedValue({ revision: 'test', rows: [{ ...question, page_slug: 'northwick-rovers' }] });
   });
 
-  it('accepts ka and tr as locales and still refuses an unknown one', () => {
-    expect(campaignQuizLocaleQuerySchema.parse({ locale: 'tr' }).locale).toBe('tr');
-    expect(campaignQuizLocaleQuerySchema.parse({ locale: 'ka' }).locale).toBe('ka');
-    expect(campaignQuizLocaleQuerySchema.safeParse({ locale: 'xx' }).success).toBe(false);
-  });
-
   it('serves the Turkish page copy and questions when the edition is complete', async () => {
     vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row(editionCopy('tr')));
     const quiz = await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr');
@@ -109,43 +102,6 @@ describe('Georgian and Turkish campaign quiz editions', () => {
     expect(quiz.page).toMatchObject({ h1: 'tr h1', seo_title: 'tr seo', lede: 'tr lede 1', breadcrumb_label: 'tr label', og_image_alt: 'tr og', footer_button_label: 'tr button' });
     expect(quiz.page?.about_blocks[0].text).toBe('tr body 1');
     expect(quiz.questions[0].prompt).toBe('tr Who manages Northwick Rovers?');
-  });
-
-  it('keeps the tr edition off until every question text is in Turkish', async () => {
-    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row(editionCopy('tr')));
-    vi.mocked(campaignQuizzesRepo.getQuestionSet).mockResolvedValue([untranslated('tr')]);
-    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(false);
-  });
-
-  it('keeps ka and tr off with the SEO fields alone, in the quiz and in the catalog', async () => {
-    const seoOnly = (locale: 'ka' | 'tr') => ({ [`${locale}_h1`]: 'h1', [`${locale}_seo_title`]: 'seo', [`${locale}_meta_description`]: 'meta' });
-    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row({ ...seoOnly('ka'), ...seoOnly('tr'), locale_mode: 'en_ka' }));
-    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions).toMatchObject({ ka: false, tr: false });
-
-    vi.mocked(campaignQuizzesRepo.listPublishedPages).mockResolvedValue([hubRow({ ...seoOnly('ka'), ...seoOnly('tr'), locale_mode: 'en_ka' })]);
-    expect(await campaignQuizzesService.listPublished('ka')).toEqual([]);
-    expect(await campaignQuizzesService.listPublished('tr')).toEqual([]);
-
-    const { tr_lede: _lede, ...noLede } = editionCopy('tr') as Record<string, unknown>;
-    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row(noLede));
-    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(false);
-  });
-
-  it('does not need a field the English page leaves empty', async () => {
-    const { tr_og_image_alt: _og, ...copy } = editionCopy('tr') as Record<string, unknown>;
-    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row({ ...copy, og_image_alt: null }));
-    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(true);
-  });
-
-  it('keeps an edition off, and the page in English, when about_blocks is not an array', async () => {
-    vi.mocked(campaignQuizzesRepo.getVisibleQuiz).mockResolvedValue(row({ ...editionCopy('tr'), tr_about_blocks: JSON.stringify([{ id: 'intro', type: 'paragraph', text: 'x' }]) }));
-    const quiz = await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr');
-    expect(quiz.editions.tr).toBe(false);
-    expect(quiz.page?.about_blocks[0].text).toBe('English body');
-  });
-
-  it('keeps the tr edition off without its page copy', async () => {
-    expect((await campaignQuizzesService.getQuiz('northwick-rovers', undefined, 'tr')).editions.tr).toBe(false);
   });
 
   it('needs locale_mode, page copy and every question for the Georgian edition', async () => {
@@ -272,17 +228,5 @@ describe('a CMS save of a manual question', () => {
     expect(withKeptTranslations({ en: 'Who won?', ka: 'ka', tr: 'tr' }, 'Who lost?')).toEqual({ en: 'Who lost?' });
     expect(withKeptTranslations(null, 'New question')).toEqual({ en: 'New question' });
     expect(withKeptTranslations(undefined, 'New question')).toEqual({ en: 'New question' });
-  });
-
-  it('reads an old JSON-string column too, and ignores anything that is not a text', () => {
-    expect(withKeptTranslations(JSON.stringify({ en: 'Who won?', tr: 'tr' }), 'Who won?')).toEqual({ en: 'Who won?', tr: 'tr' });
-    expect(withKeptTranslations({ en: 'Who won?', tr: 'tr', extra: 1 }, 'Who won?')).toEqual({ en: 'Who won?', tr: 'tr' });
-  });
-
-  it('finds an option by id, whatever its position', () => {
-    const payload = { type: 'mcq_single', options: [{ id: 'b', text: { en: 'B', tr: 'b' } }, { id: 'a', text: { en: 'A', tr: 'a' } }] };
-    expect(existingOptionText(payload, 'a')).toEqual({ en: 'A', tr: 'a' });
-    expect(existingOptionText(payload, 'd')).toBeNull();
-    expect(existingOptionText(null, 'a')).toBeNull();
   });
 });

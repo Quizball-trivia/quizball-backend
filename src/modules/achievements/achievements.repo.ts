@@ -71,10 +71,25 @@ export const achievementsRepo = {
       )
       ON CONFLICT (user_id, achievement_id)
       DO UPDATE SET
-        progress = EXCLUDED.progress,
+        -- An unlocked achievement keeps its progress against a stale concurrent evaluation (service rule:
+        -- achievements.service evaluateForMatch); Winning Streak alone tracks the current streak.
+        progress = CASE
+          WHEN user_achievements.unlocked_at IS NOT NULL AND user_achievements.achievement_id <> 'winning_streak'
+            THEN GREATEST(user_achievements.progress, EXCLUDED.progress)
+          ELSE EXCLUDED.progress
+        END,
         unlocked_at = COALESCE(user_achievements.unlocked_at, EXCLUDED.unlocked_at),
         source_match_id = COALESCE(user_achievements.source_match_id, EXCLUDED.source_match_id),
-        updated_at = COALESCE(${params.occurredAt ?? null}::timestamptz, NOW())
+        -- Like the service, which writes only on a change: a stale write that changes nothing keeps the timestamp.
+        updated_at = CASE
+          WHEN (CASE WHEN user_achievements.unlocked_at IS NOT NULL AND user_achievements.achievement_id <> 'winning_streak'
+                     THEN GREATEST(user_achievements.progress, EXCLUDED.progress) ELSE EXCLUDED.progress END)
+               IS DISTINCT FROM user_achievements.progress
+            OR (user_achievements.unlocked_at IS NULL AND EXCLUDED.unlocked_at IS NOT NULL)
+            OR (user_achievements.source_match_id IS NULL AND EXCLUDED.source_match_id IS NOT NULL)
+            THEN COALESCE(${params.occurredAt ?? null}::timestamptz, NOW())
+          ELSE user_achievements.updated_at
+        END
       RETURNING *
     `;
 
@@ -92,6 +107,9 @@ export const achievementsRepo = {
           m.winner_user_id,
           m.total_questions,
           COALESCE(m.state_payload->>'variant', '') AS variant,
+          -- Tic Tac Toe and Auction share this table with no questions (total_questions = 0) and no goals: a perfect
+          -- match or a clean sheet only means something in a quiz match.
+          COALESCE(m.game_variant, 'friendly_possession') IN ('friendly_possession', 'friendly_party_quiz', 'ranked_sim') AS quiz,
           mp.correct_answers,
           mp.goals AS self_goals,
           mp.penalty_goals AS self_penalty_goals
@@ -106,7 +124,7 @@ export const achievementsRepo = {
           WHERE winner_user_id = ${userId}
             AND variant = 'friendly_party_quiz'
         )::int AS party_quiz_wins,
-        bool_or(correct_answers >= total_questions) AS has_perfect_match,
+        COALESCE(bool_or(quiz AND total_questions > 0 AND correct_answers >= total_questions), false) AS has_perfect_match,
         EXISTS (
           SELECT 1
           FROM match_answers ma
@@ -116,6 +134,7 @@ export const achievementsRepo = {
         ) AS has_lightning_counter,
         bool_or(
           winner_user_id = ${userId}
+          AND quiz
           AND variant <> 'friendly_party_quiz'
           AND NOT EXISTS (
             SELECT 1

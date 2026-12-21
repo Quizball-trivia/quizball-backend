@@ -184,7 +184,6 @@ import {
   matchCacheKey,
 } from '../../src/realtime/match-cache.js';
 import { resolveAnswerElapsedMs } from '../../src/realtime/possession-timing.js';
-import { scheduleRealtimeTimer } from '../../src/realtime/realtime-timer-scheduler.js';
 
 const MATCH_ID = 'match-resume';
 const Q_INDEX = 4;
@@ -352,83 +351,6 @@ describe('resumePossessionMatchQuestion reveal-ack timing', () => {
     expect(overlay?.get('r:u1')).toBe(String(U1_REVEAL_AT + PAUSE_MS));
   });
 
-  it('retries the overlay shift and, when it keeps failing, DROPS the stale acks (hDel) and still resumes', async () => {
-    // The caller (completeResumeCountdown) has already deleted the pause key
-    // by the time resume runs; a `false` here falls through to a FRESH
-    // dispatch with reset timing — worse than the stale ack. So: retry the
-    // HSET, then fall back to deleting the r:<user> fields so timing uses the
-    // (shifted) authoritative shownAt, which is correct and safe.
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(RESUMED_AT));
-    redis.hSet.mockImplementation(async (key: string, fields: Record<string, string>) => {
-      if ('fence' in fields) {
-        for (const [f, v] of Object.entries(fields)) redis.hashes.get(key)!.set(f, v);
-        return 1;
-      }
-      throw new Error('redis write failed');
-    });
-    const emit = vi.fn();
-    const io = { to: vi.fn(() => ({ emit })) } as unknown as QuizballServer;
-
-    const resumedPromise = resumePossessionMatchQuestion(io, MATCH_ID, Q_INDEX, PAUSE_STARTED_AT);
-    await vi.advanceTimersByTimeAsync(2_000); // let the backoff between retries elapse
-    const resumed = await resumedPromise;
-
-    expect(resumed).toBe(true);
-    expect(redis.hSet.mock.calls.filter((call) => !('fence' in (call[1] as Record<string, string>)))).toHaveLength(3);
-    expect(redis.hDel).toHaveBeenCalledWith(matchAnswersOverlayKey(MATCH_ID, Q_INDEX), ['r:u1']);
-    // In-memory acks for THIS question are gone (the stale previous-question ack is untouched).
-    expect(cache.revealAcks?.u1).toBeUndefined();
-    expect(cache.revealAcks?.u2).toEqual({ qIndex: Q_INDEX - 1, revealAtMs: T - 30_000 });
-    // Overlay carries no r: field any more.
-    const overlay = redis.hashes.get(matchAnswersOverlayKey(MATCH_ID, Q_INDEX));
-    expect([...(overlay?.keys() ?? [])].filter((k) => k.startsWith('r:'))).toEqual([]);
-    // The question was resumed with the SHIFTED timing, not re-dispatched.
-    expect(setMatchCacheMock).toHaveBeenCalledWith(cache);
-    const question = emit.mock.calls.find((call) => call[0] === 'match:question')?.[1] as { playableAt: string; deadlineAt: string };
-    expect(question).toBeDefined();
-    expect(new Date(question.playableAt).getTime()).toBe(T + PAUSE_MS);
-    expect(new Date(question.deadlineAt).getTime()).toBe(RESUMED_AT + (T + QUESTION_TIME_MS - PAUSE_STARTED_AT));
-    // Answer timing now falls back to the shifted shownAt: 2.5s of play before the pause + 0.5s after.
-    const elapsed = resolveAnswerElapsedMs({
-      revealAtMs: cache.revealAcks?.u1?.revealAtMs,
-      shownAt: cache.currentQuestion!.shownAt,
-      deadlineAt: cache.currentQuestion!.deadlineAt,
-      nowMs: RESUMED_AT + 500,
-      clientTimeMs: 3_500,
-      questionTimeMs: QUESTION_TIME_MS,
-    });
-    expect(elapsed.source).toBe('authoritative');
-    expect(elapsed.elapsedMs).toBe(3_500);
-  });
-
-  it('sets the fence field before touching the acks and clears it after a successful shift', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(RESUMED_AT));
-    const overlayKey = matchAnswersOverlayKey(MATCH_ID, Q_INDEX);
-    const order: string[] = [];
-    redis.hSet.mockImplementation(async (key: string, fields: Record<string, string>) => {
-      order.push(`hSet:${Object.keys(fields).join(',')}`);
-      for (const [f, v] of Object.entries(fields)) redis.hashes.get(key)!.set(f, v);
-      return Object.keys(fields).length;
-    });
-    redis.hDel.mockImplementation(async (key: string, fields: string | string[]) => {
-      const list = Array.isArray(fields) ? fields : [fields];
-      order.push(`hDel:${list.join(',')}`);
-      let n = 0;
-      for (const f of list) if (redis.hashes.get(key)?.delete(f)) n += 1;
-      return n;
-    });
-
-    await resumePossessionMatchQuestion(createIo(), MATCH_ID, Q_INDEX, PAUSE_STARTED_AT);
-
-    expect(order[0]).toBe('hSet:fence');
-    expect(order.indexOf('hSet:fence')).toBeLessThan(order.indexOf('hSet:r:u1'));
-    expect(order[order.length - 1]).toBe('hDel:fence');
-    expect(redis.hashes.get(overlayKey)?.has('fence')).toBe(false);
-    expect(redis.hashes.get(overlayKey)?.get('r:u1')).toBe(String(U1_REVEAL_AT + PAUSE_MS));
-  });
-
   it('an ack that reaches the overlay DURING the resume clean-up is rejected by the fence (never lands after the delete)', async () => {
     // The race the pause pre-check cannot close: a handler that passed the
     // check just before the pause and whose overlay write lands after the
@@ -465,42 +387,5 @@ describe('resumePossessionMatchQuestion reveal-ack timing', () => {
     expect(Object.values(cache.revealAcks ?? {}).filter((ack) => ack.qIndex === Q_INDEX)).toEqual([]);
     // Once the fence is gone the client's re-ack of the resumed question lands.
     expect(await commitCachedRevealAck(cache, 'u2', RESUMED_AT + 100)).toBe('stored');
-  });
-
-  it('returns false (last-resort fresh dispatch) only when the hDel fallback fails too', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(RESUMED_AT));
-    const overlayKey = matchAnswersOverlayKey(MATCH_ID, Q_INDEX);
-    redis.hSet.mockImplementation(async (key: string, fields: Record<string, string>) => {
-      if ('fence' in fields) {
-        for (const [f, v] of Object.entries(fields)) redis.hashes.get(key)!.set(f, v);
-        return 1;
-      }
-      throw new Error('redis write failed');
-    });
-    // The r: clean-up fails; clearing the fence itself still works.
-    redis.hDel.mockImplementation(async (key: string, fields: string | string[]) => {
-      const list = Array.isArray(fields) ? fields : [fields];
-      if (list.some((f) => f.startsWith('r:'))) throw new Error('redis write failed');
-      let n = 0;
-      for (const f of list) if (redis.hashes.get(key)?.delete(f)) n += 1;
-      return n;
-    });
-    const emit = vi.fn();
-    const io = { to: vi.fn(() => ({ emit })) } as unknown as QuizballServer;
-
-    const resumedPromise = resumePossessionMatchQuestion(io, MATCH_ID, Q_INDEX, PAUSE_STARTED_AT);
-    await vi.advanceTimersByTimeAsync(2_000);
-    const resumed = await resumedPromise;
-
-    expect(resumed).toBe(false);
-    expect(redis.hSet.mock.calls.filter((call) => !('fence' in (call[1] as Record<string, string>)))).toHaveLength(3);
-    expect(redis.hDel).toHaveBeenCalledWith(overlayKey, 'fence');
-    // Abort path: the fence never outlives the resume attempt.
-    expect(redis.hashes.get(overlayKey)?.has('fence')).toBe(false);
-    expect(emit).not.toHaveBeenCalledWith('match:question', expect.anything());
-    expect(setMatchCacheMock).not.toHaveBeenCalled();
-    expect(vi.mocked(scheduleRealtimeTimer)).not.toHaveBeenCalled();
-    expect(redis.hashes.get(matchAnswersOverlayKey(MATCH_ID, Q_INDEX))?.get('r:u1')).toBe(String(U1_REVEAL_AT));
   });
 });

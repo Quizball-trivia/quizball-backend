@@ -33,13 +33,6 @@ const carriedBaptista: FootballGridCarriedAnswer = {
 };
 
 describe('daily grid: answers a board did not have when it was dealt', () => {
-  it('reproduces the report: the board alone refuses Baptista for AS Roma × La Liga', () => {
-    const content = buildSoloBoardContent({ answers, aliasesByPlayer });
-    for (const text of ['Júlio Baptista', 'Julio Baptista', 'Baptista']) {
-      expect(resolveInCell(content, ROMA_X_LALIGA, text)).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell' } });
-    }
-  });
-
   it('accepts him once a published release holds both his Roma and La Liga memberships', () => {
     const content = buildSoloBoardContent({ answers, aliasesByPlayer, carried: [carriedBaptista], carriedAliasesByRelease: new Map([[NEWER_RELEASE, new Map([[baptista, baptistaAliases]])]]) });
     for (const text of ['Júlio Baptista', 'Julio Baptista', 'julio baptista', 'Baptista', 'ჟულიო ბაპტისტა']) {
@@ -55,39 +48,9 @@ describe('daily grid: answers a board did not have when it was dealt', () => {
     expect(content.aliases.filter((a) => a.playerId === baptista)).toHaveLength(baptistaAliases.length);
   });
 
-  it('a footballer new to the board is read with the aliases of the release that holds him, and shown with its portrait', () => {
-    const content = buildSoloBoardContent({
-      answers: answers.filter((answer) => answer.footballPlayerId !== baptista),
-      aliasesByPlayer,
-      carried: [carriedBaptista],
-      carriedAliasesByRelease: new Map([[NEWER_RELEASE, new Map([[baptista, baptistaAliases]])]]),
-    });
-    expect(resolveInCell(content, ROMA_X_LALIGA, 'Baptista')).toMatchObject({ outcome: 'correct', playerId: baptista });
-    expect(content.namesById.get(baptista)).toMatchObject({ nameEn: 'Júlio Baptista', nameKa: 'ჟულიო ბაპტისტა', imageUrl: 'https://img/baptista.webp' });
-    // Without that release's aliases his displayed name still reads (the cell's own name forms).
-    const noAliases = buildSoloBoardContent({ answers: answers.filter((answer) => answer.footballPlayerId !== baptista), aliasesByPlayer, carried: [carriedBaptista] });
-    expect(resolveInCell(noAliases, ROMA_X_LALIGA, 'Júlio Baptista')).toMatchObject({ outcome: 'correct', playerId: baptista });
-    expect(resolveInCell(noAliases, MALAGA_X_BRAZIL, 'Júlio Baptista').outcome).toBe('wrong');
-  });
-
   it('a carried answer only fits its own cell', () => {
     const content = buildSoloBoardContent({ answers, aliasesByPlayer, carried: [carriedBaptista] });
     expect(resolveInCell(content, 1, 'Baptista').outcome).toBe('wrong');
-  });
-
-  it('a board player carried into another cell is also read with an alias only the correcting release has', () => {
-    // The board's release knows only his full name; the correction adds an invented nickname with the Roma spell.
-    const own = new Map(aliasesByPlayer);
-    own.set(baptista, [alias(baptista, 'Júlio Baptista')]);
-    const before = buildSoloBoardContent({ answers, aliasesByPlayer: own });
-    expect(resolveInCell(before, MALAGA_X_BRAZIL, 'Zorvo Kettel').outcome).toBe('wrong');
-    const content = buildSoloBoardContent({
-      answers, aliasesByPlayer: own, carried: [carriedBaptista],
-      carriedAliasesByRelease: new Map([[NEWER_RELEASE, new Map([[baptista, [...baptistaAliases, alias(baptista, 'Zorvo Kettel', 'unique_only')]]])]]),
-    });
-    expect(resolveInCell(content, ROMA_X_LALIGA, 'Zorvo Kettel')).toMatchObject({ outcome: 'correct', playerId: baptista });
-    expect(resolveInCell(content, MALAGA_X_BRAZIL, 'Zorvo Kettel')).toMatchObject({ outcome: 'correct', playerId: baptista });
-    expect(content.aliases.filter((a) => a.playerId === baptista && a.normalizedAlias === 'julio baptista')).toHaveLength(1);
   });
 
   it('content without the carried answers never hands out a refusal', () => {

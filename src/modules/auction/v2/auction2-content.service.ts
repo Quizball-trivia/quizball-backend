@@ -10,8 +10,9 @@ import {
   type Auction2Category,
   type Auction2PoolCounts,
 } from './auction2.categories.js';
-import { buildMatchDeck, buildPackPool, isPackOpenTo, isPackPlayable, primeCardPicker, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
+import { buildMatchDeck, buildPackPool, isPackOpenTo, isPackPlayable, packSeatLimit, primeCardPicker, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
 import type { Auction2CardPool } from './auction2.types.js';
+import type { AuctionFootballer } from '../auction.types.js';
 
 /**
  * A pool is a few hundred footballers and changes only when content does, so
@@ -53,8 +54,8 @@ async function loadPackPool(pack: Auction2Pack): Promise<PackContent> {
 }
 
 /** The pack as one match plays it: a player with two cards shows the one this match drew, and the match is dealt its own deck from them. */
-function poolForMatch(content: PackContent, matchId: string | null | undefined) {
-  return matchId ? buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId) : content.pool;
+function poolForMatch(content: PackContent, matchId: string | null | undefined, seatCount?: number) {
+  return matchId ? buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount) : content.pool;
 }
 
 function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {
@@ -64,6 +65,22 @@ function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {
   packCache.set(pack.id, { at: now.getTime(), value });
   value.catch(() => { if (packCache.get(pack.id)?.value === value) packCache.delete(pack.id); });
   return value;
+}
+
+export interface PackCoverStar {
+  name: string;
+  imageUrl: string;
+}
+
+/** The faces on a pack's wrapper: its best-rated players with a photo, one card per player. No ratings: they stay for owners. */
+function coverStars(pool: Partial<Record<'GK' | 'DEF' | 'MID' | 'FWD', readonly AuctionFootballer[]>>, count = 3): PackCoverStar[] {
+  const everyone = (['FWD', 'MID', 'DEF', 'GK'] as const).flatMap((group) => pool[group] ?? []);
+  const stars: PackCoverStar[] = [];
+  for (const card of [...everyone].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || a.name.localeCompare(b.name))) {
+    if (stars.length >= count) break;
+    if (card.imageUrl && !stars.some((star) => star.name === card.name)) stars.push({ name: card.name, imageUrl: card.imageUrl });
+  }
+  return stars;
 }
 
 export class Auction2NoPlayableCategoryError extends Error {
@@ -105,8 +122,11 @@ export const auction2ContentService = {
     // Packs first. Categories are the pre-pack model, used only while no pack is live.
     const packs = await auction2ContentRepo.listRankedPacks();
     // The audience is read from the pack as just loaded, not from the cached pool: an edit to who a pack is for must not wait out the cache.
-    const playablePacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
+    const loadedPacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
       .filter(({ entry }) => isPackPlayable(entry.pool));
+    // Paid packs gate only what a host puts on a friendly table (owner 2026-12-18): ranked, the queue and practice draw
+    // every pack in the rotation, bought or not.
+    const playablePacks = loadedPacks;
     const open = playablePacks.filter(({ pack }) => isPackOpenTo(pack, members));
     const packPools = (open.length > 0 ? open : playablePacks).map(({ entry }) => entry);
     if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];
@@ -133,13 +153,60 @@ export const auction2ContentService = {
   },
 
   /**
+   * The packs a host can choose for a friendly table: every active pack that can be played, whoever it is kept
+   * for in ranked (friends choose what they play), each with the largest table it can seat.
+   */
+  async listFriendlyPacks(now: Date = new Date()): Promise<{ pack: Auction2Pack; counts: Auction2PoolCounts; maxSeats: number; cover: PackCoverStar[] }[]> {
+    const packs = (await auction2ContentRepo.listPacks()).filter((pack) => pack.status === 'active');
+    const loaded = await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) })));
+    return loaded
+      .filter(({ entry }) => isPackPlayable(entry.pool))
+      .map(({ pack, entry }) => ({ pack, counts: entry.counts, maxSeats: packSeatLimit(entry.pool), cover: coverStars(entry.pool) }));
+  },
+
+  /**
+   * The pack a friendly table plays: the host's choice when the host may play it and it seats the table, else the first
+   * such pack (the one for everyone first). Null when none can.
+   */
+  async pickFriendlyPool(
+    packSlug: string | null | undefined,
+    seatCount: number,
+    now: Date = new Date(),
+    usable: (slug: string) => boolean = () => true
+  ): Promise<Auction2ResolvedPool | null> {
+    const packs = (await this.listFriendlyPacks(now)).filter((entry) => entry.maxSeats >= seatCount && usable(entry.pack.slug));
+    const chosen = packs.find((entry) => entry.pack.slug === packSlug) ?? packs[0];
+    return chosen ? getPackPool(chosen.pack, now) : null;
+  },
+
+  /** A pack's headline cards for its opening: the best of each line, then the best left, one card per player. */
+  async previewPack(packSlug: string, count = 5, now: Date = new Date()): Promise<AuctionFootballer[] | null> {
+    const entry = (await this.listFriendlyPacks(now)).find((candidate) => candidate.pack.slug === packSlug);
+    if (!entry) return null;
+    const { pool } = await getPackPool(entry.pack, now);
+    const byRating = (a: AuctionFootballer, b: AuctionFootballer) => (b.rating ?? 0) - (a.rating ?? 0) || a.name.localeCompare(b.name);
+    const picked: AuctionFootballer[] = [];
+    const names = new Set<string>();
+    const take = (cards: readonly AuctionFootballer[]) => {
+      const card = [...cards].sort(byRating).find((candidate) => !names.has(candidate.name));
+      if (!card || picked.length >= count) return;
+      picked.push(card);
+      names.add(card.name);
+    };
+    for (const group of ['FWD', 'MID', 'DEF', 'GK'] as const) take(pool[group] ?? []);
+    const everyone = (['FWD', 'MID', 'DEF', 'GK'] as const).flatMap((group) => pool[group] ?? []);
+    while (picked.length < count && everyone.some((card) => !names.has(card.name))) take(everyone);
+    return picked.sort(byRating);
+  },
+
+  /**
    * The pool of a match already in progress. The category is looked up by id
    * whatever its status: archiving a category must not starve the matches
    * still playing it. A category that no longer exists gives an empty pool
    * (the engine then fills squads with academy players).
    */
-  async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
-    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId), this.listManagers(categoryId, now)]);
+  async getPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null, seatCount?: number): Promise<Auction2CardPool> {
+    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId, seatCount), this.listManagers(categoryId, now)]);
     return { ...players, managers };
   },
 
@@ -177,12 +244,12 @@ export const auction2ContentService = {
     return value;
   },
 
-  async getPlayerPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null): Promise<Auction2CardPool> {
+  async getPlayerPoolByCategoryId(categoryId: string | null | undefined, now: Date = new Date(), matchId?: string | null, seatCount?: number): Promise<Auction2CardPool> {
     if (!categoryId) return {};
     const packHit = packCache.get(categoryId);
-    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId);
+    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId, seatCount);
     const pack = await auction2ContentRepo.getPack(categoryId);
-    if (pack) return poolForMatch(await getPackPool(pack, now), matchId);
+    if (pack) return poolForMatch(await getPackPool(pack, now), matchId, seatCount);
     const hit = cache.get(categoryId);
     if (hit && now.getTime() - hit.at < POOL_TTL_MS) return (await hit.value).pool;
     const category = await auction2ContentRepo.getCategory(categoryId);

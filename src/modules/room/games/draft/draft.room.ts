@@ -39,6 +39,12 @@ export interface DraftRoomState extends RoomEngineState {
   /** Two seats end in a tie. */
   tie: MatchDay | null;
   winner: number | null;
+  /**
+   * Ranked tables only (engine version 2): per seat, the turns it was on the clock for and the picks it made by hand
+   * (the payout's participation rule). Absent on friend rooms.
+   */
+  had?: number[];
+  made?: number[];
 }
 
 const WITHDRAWN_TURN_MS = 400;
@@ -51,7 +57,8 @@ export type DraftRoomCommand = z.infer<typeof draftRoomCommandSchema>;
 
 const modeOf = (seats: number) => (seats === 2 ? 'duel' : 'room') as 'duel' | 'room';
 
-function thaw(u: ServerUniverse, setup: RunSetup, st: DraftRoomState): DraftState {
+/** The draft as the rules see it now (exported for the ranked engine's computer seat: it reads only the squad on the table). */
+export function thaw(u: ServerUniverse, setup: RunSetup, st: DraftRoomState): DraftState {
   const base = newDraft(u, { mode: modeOf(st.seats), variant: setup.variant, leagueId: setup.leagueId, era: setup.era, formation: setup.formation as FormationId, seed: setup.seed, seats: Array.from({ length: st.seats }, (_, i) => ({ name: String(i), avatar: null, bot: false })) });
   const spin = u.clubSeason(st.spinId);
   if (!spin) throw new RoomContentUnavailable();

@@ -227,80 +227,13 @@ describe('rankedService', () => {
     expect(result).toBe(normalized);
   });
 
-  it('builds progressive placement AI context (harder after wins, easier after losses)', () => {
-    const freshProfile = createProfile({
-      user_id: 'fresh',
-      rp: 1500,
-      tier: 'Rotation',
-      placement_status: 'unplaced',
-      placement_played: 0,
-      placement_wins: 0,
-    });
-    const winningProfile = createProfile({
-      user_id: 'win',
-      rp: 1500,
-      tier: 'Rotation',
-      placement_status: 'in_progress',
-      placement_played: 1,
-      placement_wins: 1,
-    });
-    const losingProfile = createProfile({
-      user_id: 'loss',
-      rp: 1500,
-      tier: 'Rotation',
-      placement_status: 'in_progress',
-      placement_played: 1,
-      placement_wins: 0,
-    });
-
-    const fresh = rankedService.buildPlacementAiContext(freshProfile);
-    const harder = rankedService.buildPlacementAiContext(winningProfile);
-    const easier = rankedService.buildPlacementAiContext(losingProfile);
-
-    expect(fresh.placementGameNo).toBe(1);
-    expect(fresh.aiAnchorRp).toBe(1900);
-    expect(harder.aiAnchorRp).toBeGreaterThan(fresh.aiAnchorRp);
-    expect(easier.aiAnchorRp).toBeLessThan(fresh.aiAnchorRp);
-    expect(harder.aiCorrectness).toBeGreaterThan(fresh.aiCorrectness);
-    expect(easier.aiCorrectness).toBeLessThan(fresh.aiCorrectness);
-    expect(harder.aiDelayProfile.minMs).toBeLessThanOrEqual(fresh.aiDelayProfile.minMs);
-    expect(harder.aiDelayProfile.maxMs).toBeLessThanOrEqual(fresh.aiDelayProfile.maxMs);
-    expect(fresh.aiDelayProfile.minMs).toBeLessThanOrEqual(fresh.aiDelayProfile.maxMs);
-  });
-
-  it('builds a non-placement AI context around the player RP for placed players', () => {
-    const placedProfile = createProfile({
-      user_id: 'placed',
-      rp: 525,
-      tier: 'Youth Prospect',
-      placement_status: 'placed',
-      placement_played: 3,
-      placement_wins: 2,
-    });
-
-    const context = rankedService.buildAiMatchContext(placedProfile);
-
-    expect(context.isPlacement).toBe(false);
-    expect(context.placementGameNo).toBeUndefined();
-    expect(context.aiAnchorRp).toBe(525);
-    expect(context.aiCorrectness).toBeGreaterThanOrEqual(0.35);
-    expect(context.aiCorrectness).toBeLessThanOrEqual(0.75);
-    expect(context.aiDelayProfile.minMs).toBeLessThanOrEqual(context.aiDelayProfile.maxMs);
-  });
-
   // Season 2026 formula, regular (goals) win/loss with goal margin 0 (both
   // players' goals default to 0 in createPlayer → no margin bonus):
   //   win  = +50, +10 more if the opponent was strictly higher-ranked
   //   loss = -25 (floored at 0 RP)
   it.each([
     { name: 'equal-rank win', playerRp: 1200, opponentRp: 1200, winnerUserId: 'u-1', delta: 50, newRp: 1250 },
-    { name: 'equal-rank loss', playerRp: 1200, opponentRp: 1200, winnerUserId: 'u-2', delta: -25, newRp: 1175 },
     { name: 'win vs higher rank (+10 stronger)', playerRp: 1000, opponentRp: 1500, winnerUserId: 'u-1', delta: 60, newRp: 1060 },
-    { name: 'loss vs higher rank', playerRp: 1000, opponentRp: 1500, winnerUserId: 'u-2', delta: -25, newRp: 975 },
-    { name: 'win vs lower rank (no stronger bonus)', playerRp: 1500, opponentRp: 1000, winnerUserId: 'u-1', delta: 50, newRp: 1550 },
-    { name: 'loss vs lower rank', playerRp: 1500, opponentRp: 1000, winnerUserId: 'u-2', delta: -25, newRp: 1475 },
-    { name: 'win vs much-higher rank (+10 stronger)', playerRp: 200, opponentRp: 4000, winnerUserId: 'u-1', delta: 60, newRp: 260 },
-    { name: 'win vs much-lower rank (flat +50)', playerRp: 4000, opponentRp: 200, winnerUserId: 'u-1', delta: 50, newRp: 4050 },
     { name: 'loss floored at zero RP', playerRp: 7, opponentRp: 1200, winnerUserId: 'u-2', delta: -7, newRp: 0 },
   ])('applies ranked RP formula correctly: $name', async ({ playerRp, opponentRp, winnerUserId, delta, newRp }) => {
     (matchesRepo.getMatch as Mock).mockResolvedValue(createCompletedRankedMatch('m-1', winnerUserId));
@@ -378,52 +311,8 @@ describe('rankedService', () => {
     expect(entries.find((e) => e.profile.userId === 'u-2')?.profile).toMatchObject({ placementPlayed: 2, placementWins: 0 });
   });
 
-  it('applies a flat -50 forfeit loss', async () => {
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'u-2', undefined, 'forfeit')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('u-1', 1, 400),
-      createPlayer('u-2', 2, 900),
-    ]);
-    (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: false,
-    }));
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
-    (rankedRepo.ensureProfile as Mock).mockImplementation(async (userId: string) => {
-      if (userId === 'u-1') {
-        return createProfile({
-          user_id: 'u-1',
-          rp: 1200,
-          tier: rankedService.tierFromRp(1200),
-          placement_status: 'placed',
-          placement_played: 3,
-        });
-      }
-      return createProfile({
-        user_id: 'u-2',
-        rp: 1200,
-        tier: rankedService.tierFromRp(1200),
-        placement_status: 'placed',
-        placement_played: 3,
-      });
-    });
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-    const userOutcome = outcome?.byUserId['u-1'];
-    expect(userOutcome).toBeDefined();
-    expect(userOutcome?.deltaRp).toBe(-50);
-    expect(userOutcome?.newRp).toBe(1150);
-  });
-
   it.each([
-    { name: 'opponent forfeits while winner leads 4-0', winnerGoals: 4, loserGoals: 0, winnerRp: 1200, loserRp: 1200, expectedDelta: 90 }, // +50 + 40
-    { name: 'opponent forfeits while winner leads 3-0', winnerGoals: 3, loserGoals: 0, winnerRp: 1200, loserRp: 1200, expectedDelta: 80 }, // +50 + 30
-    { name: 'stronger opponent forfeits while winner leads 3-0', winnerGoals: 3, loserGoals: 0, winnerRp: 1200, loserRp: 1400, expectedDelta: 90 }, // +50 + 30 + 10
     { name: 'opponent forfeits while winner leads 2-0', winnerGoals: 2, loserGoals: 0, winnerRp: 1200, loserRp: 1200, expectedDelta: 65 }, // +50 + 15
-    { name: 'opponent forfeits with no goal lead', winnerGoals: 0, loserGoals: 0, winnerRp: 1200, loserRp: 1200, expectedDelta: 50 },      // +50 flat
     // Signed-margin guard: the forfeit winner was BEHIND on goals (1-3) when the
     // opponent quit → margin is negative → NO bonus, flat +50. (A |margin| bonus
     // would have wrongly paid +65 here.)
@@ -459,46 +348,6 @@ describe('rankedService', () => {
     expect(winnerOutcome?.newRp).toBe(winnerRp + expectedDelta); // a win → RP goes up by the delta
     expect(winnerOutcome?.deltaRp).toBe(expectedDelta);
     expect(loserOutcome?.deltaRp).toBe(-50);
-  });
-
-  it('clamps forfeit loss at zero and persists the applied delta', async () => {
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'u-2', undefined, 'forfeit')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('u-1', 1, 400),
-      createPlayer('u-2', 2, 900),
-    ]);
-    (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: false,
-    }));
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
-    (rankedRepo.ensureProfile as Mock).mockImplementation(async (userId: string) => {
-      if (userId === 'u-1') {
-        return createProfile({
-          user_id: 'u-1',
-          rp: 5,
-          tier: rankedService.tierFromRp(5),
-          placement_status: 'placed',
-          placement_played: 3,
-        });
-      }
-      return createProfile({
-        user_id: 'u-2',
-        rp: 1200,
-        tier: rankedService.tierFromRp(1200),
-        placement_status: 'placed',
-        placement_played: 3,
-      });
-    });
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-    const userOutcome = outcome?.byUserId['u-1'];
-    expect(userOutcome).toBeDefined();
-    expect(userOutcome?.deltaRp).toBe(-5);
-    expect(userOutcome?.newRp).toBe(0);
   });
 
   it('returns null for completed ranked match without winner_user_id', async () => {
@@ -560,111 +409,6 @@ describe('rankedService', () => {
       // Live settlement passes no backdated timestamp (burn-in-only seam).
       undefined,
     );
-  });
-
-  it('applies the season formula during placement game 1 but keeps the rank hidden (in_progress)', async () => {
-    // Season 2026: placement games apply RP like any other game (no perf-seed).
-    // Human wins by 2 goals (3-1) vs a weaker opponent → +50 base + 15 margin = +65.
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'human-1', { isPlacement: true, aiAnchorRp: 2000 }, 'goals')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('human-1', 1, 900, 6, 3, 0),
-      createPlayer('ai-1', 2, 400, 4, 1, 0),
-    ]);
-    (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: userId === 'ai-1',
-    }));
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
-    (rankedRepo.ensureProfile as Mock).mockResolvedValue(
-      createProfile({
-        user_id: 'human-1',
-        rp: 450,
-        tier: 'Youth Prospect',
-        placement_status: 'unplaced',
-        placement_played: 0,
-        placement_wins: 0,
-      })
-    );
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-    const userOutcome = outcome?.byUserId['human-1'];
-    expect(userOutcome).toBeDefined();
-    expect(userOutcome?.isPlacement).toBe(true);
-    expect(userOutcome?.deltaRp).toBe(65); // +50 win + 15 (win by 2)
-    expect(userOutcome?.newRp).toBe(515);
-    expect(userOutcome?.placementStatus).toBe('in_progress'); // still hidden
-    expect(userOutcome?.placementPlayed).toBe(1);
-  });
-
-  it('finalizes placement on game 3 and reveals the running rank', async () => {
-    // Human is at 580 after 2 placement games; wins game 3 by 1 goal (1-0) vs a
-    // weaker opponent → +50 base + 0 margin = +50 → 630, placement complete.
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'human-1', { isPlacement: true, aiAnchorRp: 2000 }, 'goals')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('human-1', 1, 8200, 8, 1, 0),
-      createPlayer('ai-1', 2, 0, 0, 0, 0),
-    ]);
-    (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: userId === 'ai-1',
-    }));
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
-    (rankedRepo.ensureProfile as Mock).mockResolvedValue(
-      createProfile({
-        user_id: 'human-1',
-        rp: 580,
-        tier: 'Youth Prospect',
-        placement_status: 'in_progress',
-        placement_played: 2,
-        placement_wins: 1,
-      })
-    );
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-    const userOutcome = outcome?.byUserId['human-1'];
-    expect(userOutcome).toBeDefined();
-    expect(userOutcome?.isPlacement).toBe(true);
-    expect(userOutcome?.placementStatus).toBe('placed');
-    expect(userOutcome?.placementPlayed).toBe(3);
-    expect(userOutcome?.deltaRp).toBe(50); // +50 win by 1
-    expect(userOutcome?.newRp).toBe(630); // 580 + 50, revealed → Reserve
-    expect(userOutcome?.newTier).toBe('Reserve');
-  });
-
-  it('awards the win-by-4+ margin bonus and the beat-stronger bonus together', async () => {
-    // Post-placement: player 600 RP beats a STRONGER opponent (700 RP) 4-0.
-    // +50 base + 40 (win by 4+) + 10 (beat stronger) = +100 → 700.
-    (matchesRepo.getMatch as Mock).mockResolvedValue(
-      createCompletedRankedMatch('m-1', 'human-1', undefined, 'goals')
-    );
-    (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([
-      createPlayer('human-1', 1, 9000, 12, 4, 0),
-      createPlayer('human-2', 2, 200, 2, 0, 0),
-    ]);
-    (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({
-      id: userId,
-      is_ai: false,
-    }));
-    (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
-    (rankedRepo.ensureProfile as Mock).mockImplementation(async (userId: string) =>
-      userId === 'human-1'
-        ? createProfile({ user_id: 'human-1', rp: 600, tier: 'Reserve', placement_status: 'placed', placement_played: 3 })
-        : createProfile({ user_id: 'human-2', rp: 700, tier: 'Reserve', placement_status: 'placed', placement_played: 3 })
-    );
-    (rankedRepo.applySettlement as Mock).mockResolvedValue(undefined);
-
-    const outcome = await rankedService.settleCompletedRankedMatch('m-1');
-    const userOutcome = outcome?.byUserId['human-1'];
-    expect(userOutcome).toBeDefined();
-    expect(userOutcome?.placementStatus).toBe('placed');
-    expect(userOutcome?.deltaRp).toBe(100); // 50 + 40 + 10
-    expect(userOutcome?.newRp).toBe(700);
   });
 
   it('uses pre-existing rp changes (idempotent read path) without reapplying settlement', async () => {

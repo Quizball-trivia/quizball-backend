@@ -1,0 +1,108 @@
+diff --git a/node_modules/postgres/cjs/src/connection.js b/node_modules/postgres/cjs/src/connection.js
+index 07f6716..f4d3edf 100644
+--- a/node_modules/postgres/cjs/src/connection.js
++++ b/node_modules/postgres/cjs/src/connection.js
+@@ -254,4 +254,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function nextWrite(fn) {
++    if (!socket) {
++      // closed() nulls the socket before a buffered write's immediate runs. Reject the queries that wrote on the
++      // dead socket instead of throwing, and leave `initial` alone: it belongs to the reconnect, not this write.
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
++      stream && (stream.destroy(err), stream = null)
++      query && queryError(query, err)
++      while (sent.length)
++        queryError(sent.shift(), err)
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+@@ -438,6 +450,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+diff --git a/node_modules/postgres/src/connection.js b/node_modules/postgres/src/connection.js
+index 1b1cccd..5e76948 100644
+--- a/node_modules/postgres/src/connection.js
++++ b/node_modules/postgres/src/connection.js
+@@ -254,4 +254,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function nextWrite(fn) {
++    if (!socket) {
++      // closed() nulls the socket before a buffered write's immediate runs. Reject the queries that wrote on the
++      // dead socket instead of throwing, and leave `initial` alone: it belongs to the reconnect, not this write.
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
++      stream && (stream.destroy(err), stream = null)
++      query && queryError(query, err)
++      while (sent.length)
++        queryError(sent.shift(), err)
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+@@ -438,6 +450,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+diff --git a/node_modules/postgres/cjs/src/index.js b/node_modules/postgres/cjs/src/index.js
+--- a/node_modules/postgres/cjs/src/index.js
++++ b/node_modules/postgres/cjs/src/index.js
+@@ -238,2 +238,3 @@
+       , connection
++      , closedError
+       , prepare = null
+@@ -243,4 +244,10 @@
+       return await Promise.race([
+-        scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => connection.onclose = err => {
++          // The async transaction callback may outlive this physical connection.
++          closedError = err
++          while (queries.length)
++            queries.shift().reject(err)
++          reject(err)
++        }),
++        scope(connection, fn)
+       ])
+@@ -292,2 +299,4 @@
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (closedError)
++          return q.reject(closedError)
+         c.queue === full
+diff --git a/node_modules/postgres/src/index.js b/node_modules/postgres/src/index.js
+--- a/node_modules/postgres/src/index.js
++++ b/node_modules/postgres/src/index.js
+@@ -238,2 +238,3 @@
+       , connection
++      , closedError
+       , prepare = null
+@@ -243,4 +244,10 @@
+       return await Promise.race([
+-        scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => connection.onclose = err => {
++          // The async transaction callback may outlive this physical connection.
++          closedError = err
++          while (queries.length)
++            queries.shift().reject(err)
++          reject(err)
++        }),
++        scope(connection, fn)
+       ])
+@@ -292,2 +299,4 @@
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (closedError)
++          return q.reject(closedError)
+         c.queue === full

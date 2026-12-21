@@ -20,6 +20,7 @@ const { kickOffHq } = await import('../../src/modules/room/games/zone-match/zone
 const { contentWriter } = await import('../../src/modules/harness/harness.content-writer.js');
 const { rankedRunway } = await import('../../src/modules/harness/harness.ranked-runway.js');
 const { contentHash, heldElsewhere, inKickOffPool } = await import('../../src/modules/room/content-checks.js');
+const { wlSourcesTakenElsewhere, wlInsertTournamentSlots } = await import('../../src/modules/weekend-league/wl-seeder.js');
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
@@ -165,6 +166,29 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(asked.some((a) => a.candidate)).toBe(false);
   });
 
+  it('keeps a bank question in Kick Off (live, waiting, or made into a number question) out of shows and Weekend League draws', async () => {
+    await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
+    const [live, waiting, converted, free] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [live, waiting, converted, free]) {
+      await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'hard', 'published', ${db.sql.json(L(`Which comet club won season ${id.slice(0, 4)}?`))})`;
+    }
+    const poolId = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES
+      ('zone_match', ${poolId(live)}, 'easy', 'fp-kp-live', '{}', ARRAY['mcq'], true), ('zone_match', ${poolId(waiting)}, 'easy', 'fp-kp-wait', '{}', ARRAY['mcq'], false),
+      ('zone_match', ${`zs-${createHash('sha256').update(`bank:${converted}`).digest('hex').slice(0, 16)}`}, 'easy', 'fp-kp-conv', '{}', ARRAY['stat'], true)`;
+    expect((await wlSourcesTakenElsewhere(db.sql, randomUUID(), [live, waiting, converted, free])).sort()).toEqual([live, waiting, converted].sort());
+    const drawable = async (ids: string[]) => (await db.sql<Array<{ id: string }>>`SELECT q.id FROM questions q WHERE q.id = ANY(${ids}::uuid[]) AND NOT ${inKickOffPool(db.sql`q.id`, db.sql`q.prompt`)}`).map((r) => r.id);
+    expect(await drawable([live, waiting, converted, free])).toEqual([free]);
+    // Another bank row, or a written question, in the same English or Georgian words as one Kick Off has: not drawn either.
+    const [sameEn, sameKa] = [randomUUID(), randomUUID()];
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES
+      ('zone_match', 'written-x', 'easy', 'fp-written-x', ${db.sql.json({ prompt: { en: 'Which comet club won the invented halo cup?', ka: 'ქომეტა ჰალო თასი?' } })}, ARRAY['mcq'], false)`;
+    await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES
+      (${sameEn}::uuid, ${CAT}::uuid, 'mcq_single', 'hard', 'published', ${db.sql.json({ en: '  WHICH comet club won the   invented halo cup? ', ka: 'სხვა' })}),
+      (${sameKa}::uuid, ${CAT}::uuid, 'mcq_single', 'hard', 'published', ${db.sql.json({ en: 'Another wording entirely', ka: 'ქომეტა ჰალო თასი?' })})`;
+    expect(await drawable([sameEn, sameKa, free])).toEqual([free]);
+  });
+
   it('keeps a question a show took first out of Kick Off: by the show list source_id, by its wording, in the pool load test, the daily check and HQ', async () => {
     const [bankA, free] = [randomUUID(), randomUUID()];
     const zq = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
@@ -190,6 +214,35 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await expect(kickOffHq.setEnabled('zq-wording', true, 'a test', hash, await revOf('zq-wording'))).rejects.toThrow(/show or a Weekend League/);
     await db.sql`DELETE FROM harness.show_packs`;
     await expect(kickOffHq.setEnabled('zq-wording', true, 'a test', hash, await revOf('zq-wording'))).resolves.toMatchObject({ enabled: true });
+  });
+
+  it('holds a question the league dealt under another id by its wording, with accents composed or not, and refuses a lineup slot Kick Off has', async () => {
+    const [t] = await db.sql<Array<{ id: string }>>`INSERT INTO wl_tournaments (is_test) VALUES (true) RETURNING id`;
+    try {
+      // Dealt from the bank as the league stores it: its own payload, no stored pack, a bank id Kick Off never saw.
+      const dealt = { en: 'Which comet club won the invented Caf\u00e9 cup?', ka: 'ქომეტა კაფე?' };
+      await db.sql`INSERT INTO wl_questions (tournament_id, game_index, round_index, question_index, kind, payload, evaluation)
+        VALUES (${t!.id}, 0, 0, 0, 'mcq', ${db.sql.json({ prompt: dealt })}, '{}'::jsonb)`;
+      // The same words, the é written as e + combining accent: a player reads them the same.
+      const decomposed = { ...L('Other'), en: 'WHICH comet club won the invented Cafe\u0301 cup?' };
+      const held = await heldElsewhere(db.sql, [{ item_id: 'zq-league', prompt: decomposed }, { item_id: 'zq-free', prompt: L('Nobody holds me') }]);
+      expect([...held]).toEqual(['zq-league']);
+      // The other way round: a lineup slot whose wording Kick Off has (composed here, decomposed in the pool).
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled)
+        VALUES ('zone_match', 'zq-in-ko', 'easy', 'fp-in-ko', ${db.sql.json({ id: 'zq-in-ko', category, prompt: { ...L('x'), en: 'Which comet club won the invented Ru\u0302ne cup?' }, options: OPTIONS.map(L), correctIndex: 0 })}, ARRAY['mcq'], false)`;
+      const slot = (en: string) => ({ gameIndex: 0, roundIndex: 1, questionIndex: 0, reserveOrdinal: 0, kind: 'mcq', payload: { prompt: { en, ka: 'ა' } }, evaluation: {}, sourceQuestionId: null });
+      await expect(db.sql.begin((tx) => wlInsertTournamentSlots(tx as never, t!.id, [slot('which comet club won the invented R\u00fbne  cup?')] as never))).rejects.toThrow(/in Kick Off/);
+      await db.sql.begin((tx) => wlInsertTournamentSlots(tx as never, t!.id, [slot('A wording Kick Off does not have?')] as never));
+      // Only the Spanish reads the same (English and Georgian differ): a Spanish player would still see a Kick Off question.
+      const [{ es }] = await db.sql<Array<{ es: string }>>`SELECT payload->'prompt'->>'es' AS es FROM room_pool WHERE item_id = 'zq-in-ko'`;
+      const spanishOnly = { ...slot('Different English?'), roundIndex: 3, payload: { prompt: { en: 'Different English?', ka: 'სხვა', es: `  ${es.toUpperCase()} ` } } };
+      await expect(db.sql.begin((tx) => wlInsertTournamentSlots(tx as never, t!.id, [spanishOnly] as never))).rejects.toThrow(/in Kick Off/);
+      // A stored show pack being installed is itself the reservation: not refused.
+      await db.sql.begin((tx) => wlInsertTournamentSlots(tx as never, t!.id, [{ ...slot('which comet club won the invented R\u00fbne cup?'), roundIndex: 2 }] as never, { storedShowPack: true }));
+    } finally {
+      await db.sql`DELETE FROM wl_tournaments WHERE id = ${t!.id}`;
+      await db.sql`DELETE FROM room_pool WHERE item_id = 'zq-in-ko'`;
+    }
   });
 
   it('shows a verdict replaced under the same date and count in HQ at once', async () => {

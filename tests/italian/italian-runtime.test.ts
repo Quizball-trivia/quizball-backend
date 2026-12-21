@@ -14,12 +14,15 @@ import { l10n } from '../../src/modules/room/games/football-race/football-race.r
 import { RACE_ITALIAN } from '../../src/modules/room/games/football-race/football-race.it.js';
 import { RACE_FRENCH } from '../../src/modules/room/games/football-race/football-race.fr.js';
 import { withAllDictionaryKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
+import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { skyShotAnswerSchema, LOCALES } from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { EMAIL_COPY, singleLanguageEmail } from '../../src/modules/retention-email/email-copy.js';
 import { qualifiedContent, wlEmailFor } from '../../src/modules/weekend-league/wl-notifications.js';
+import { STRIPE_CHECKOUT_LOCALE, WITHDRAWAL_WAIVER_TEXT } from '../../src/modules/store/real-money.js';
 
 describe('Italian locale', () => {
   it('is present exactly once in each game registry', () => {
-    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES]) {
+    for (const locales of [CAMPAIGN_QUIZ_LOCALES, ROOM_LOCALES, CX_LOCALES, DF_LOCALES, D501_LOCALES, TENABLE_LOCALES, LOCALES]) {
       expect(locales.filter((locale) => locale === 'it')).toHaveLength(1);
     }
   });
@@ -42,6 +45,14 @@ describe('Italian locale', () => {
     expect(termLabelSchema.parse({ ...base, it: 'Italia' }).it).toBe('Italia');
     expect(isClueBlocked('vaffanculo!')).toBe(true);
     expect(isClueBlocked('Roberto Baggio')).toBe(false);
+  });
+
+  it('keeps the score and accepts Italian and original Sky Shot spellings', () => {
+    const answer = skyShotAnswerSchema.parse({ id: 'a', name: { en: 'England', it: 'Inghilterra' }, tier: 3 });
+    const match = buildMatcher([answer], false);
+    expect(match.find('INGHILTERRA')).toBe(0);
+    expect(match.find('England')).toBe(0);
+    expect(answer.tier).toBe(3);
   });
 
   it('localizes Tenable units and decimals', () => {
@@ -71,4 +82,8 @@ describe('Italian locale', () => {
     expect(mail.html).not.toContain(final.bodyEn);
   });
 
+  it('keeps checkout and its notice in the requested language', () => {
+    expect(STRIPE_CHECKOUT_LOCALE.it).toBe('it');
+    expect(WITHDRAWAL_WAIVER_TEXT.it).toContain('diritto di recesso di 14 giorni');
+  });
 });

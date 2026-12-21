@@ -282,14 +282,6 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(emitted(member, 'grid:error')).toEqual([expect.objectContaining({ code: 'GRID_PRACTICE_GUEST_ONLY' })]);
   });
 
-  it('does not create a new match while guest provisioning is draining', async () => {
-    flags.provisioning = false;
-    const guest = socket('draining-guest');
-    await footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
-    expect(state.createMatch).not.toHaveBeenCalled();
-    expect(emitted(guest, 'grid:error')).toEqual([expect.objectContaining({ code: 'GRID_UNAVAILABLE' })]);
-  });
-
   it('is a no-op behind the kill switch and under the rate limit', async () => {
     flags.guestBotMatches = false;
     const guest = socket('guest-2');
@@ -349,19 +341,16 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.emitMatchFound).toHaveBeenCalledTimes(1);
   });
 
-  it('gives a newcomer an easy bot and four answers to pick from, and a regular neither', async () => {
+  it('keeps newcomer bot difficulty without offering four choices', async () => {
     const { syntheticBotSelectionService } = await import('../../src/modules/synthetic-bots/synthetic-bot-selection.service.js');
     state.experience = { finished: 0, wins: 0, losses: 0 };
     await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-10'), { locale: 'en', theme: 'european' });
     expect(syntheticBotSelectionService.selectAndReserve).toHaveBeenLastCalledWith(expect.objectContaining({ targetRp: 450 }));
-    expect(state.createMatch).toHaveBeenLastCalledWith(expect.objectContaining({
-      settings: expect.objectContaining({ answerMode: 'choice', turnMs: 40_000 }),
-    }));
-
+    expect(state.createMatch.mock.calls.at(-1)![0].settings).toBeUndefined();
     state.experience = { finished: 6, wins: 5, losses: 1 };
     await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-11'), { locale: 'en', theme: 'european' });
     expect(syntheticBotSelectionService.selectAndReserve).toHaveBeenLastCalledWith(expect.objectContaining({ targetRp: 1850 }));
-    expect(state.createMatch.mock.calls.at(-1)![0]).toMatchObject({ settings: undefined });
+    expect(state.createMatch.mock.calls.at(-1)![0].settings).toBeUndefined();
   });
 
   it('borrows the nearest bot when none is in range; every bot plays at the ladder level', async () => {
@@ -384,15 +373,6 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-14'), { locale: 'en', theme: 'european' });
     // Inside the band too: Grid's ladder, not the bot's ranked tier, sets how well it plays.
     expect(state.createMatch.mock.calls.at(-1)![0]).toMatchObject({ botTier: 'Youth Prospect', botRp: 700 });
-  });
-
-  it('keeps a newcomer on typed answers while the rules switch is off, and still gives the easy bot', async () => {
-    const { syntheticBotSelectionService } = await import('../../src/modules/synthetic-bots/synthetic-bot-selection.service.js');
-    flags.rules = false;
-    state.experience = { finished: 0, wins: 0, losses: 0 };
-    await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-12'), { locale: 'en', theme: 'european' });
-    expect(syntheticBotSelectionService.selectAndReserve).toHaveBeenLastCalledWith(expect.objectContaining({ targetRp: 450 }));
-    expect(state.createMatch.mock.calls.at(-1)![0]).toMatchObject({ settings: undefined });
   });
 
   it('re-delivers the match a concurrent start created during the wait instead of failing', async () => {

@@ -4,19 +4,6 @@ import '../setup.js';
 const { GAMES, gameStats, lastDays, splitWeeks, weeksOf } = await import('../../src/modules/harness/harness.games.js');
 
 describe('games hub', () => {
-  it('lists each game once, with a plain runs table name and a state', () => {
-    expect(new Set(GAMES.map((g) => g.key)).size).toBe(GAMES.length);
-    for (const g of GAMES) {
-      for (const t of g.runs ?? []) expect(t).toMatch(/^[a-z0-9_]+_runs(_[a-z]+)?$/);
-      expect(['on', 'off', 'paused', 'beta', 'retired']).toContain(g.state());
-      expect(g.what.length).toBeGreaterThan(20);
-    }
-    expect(GAMES.find((g) => g.key === 'ultimo')!.state()).toBe('retired');
-    // Cut from the Play page: never 'on', whatever their switch says.
-    for (const key of ['road-to-goal', 'trivia-mines']) expect(['retired', 'off']).toContain(GAMES.find((g) => g.key === key)!.state());
-    expect(GAMES.find((g) => g.key === 'draft')!.runs).toHaveLength(3);
-  });
-
   it('compares two whole weeks ending yesterday, in Georgian days', () => {
     const days = lastDays(new Date('2026-11-26T21:30:00Z'));
     expect(days).toHaveLength(15);

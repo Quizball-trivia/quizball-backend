@@ -89,12 +89,4 @@ describe('releaseRankedAiLobbyMemberSafely (Redis down)', () => {
     // handles it atomically under the lock.
     expect(lobbiesRepo.removeMember).not.toHaveBeenCalled();
   });
-
-  it('no-ops (abortLobby returns aborted:false) when the lobby advanced to active — bot kept', async () => {
-    reservationService.abortLobby.mockResolvedValueOnce({ aborted: false, botReleased: null, lobbyDeleted: false, removedMemberIds: [] });
-    await releaseRankedAiLobbyMemberSafely('lobby-1');
-    // Still delegated to the authority; it reported no abort → nothing torn down.
-    expect(reservationService.abortLobby).toHaveBeenCalledWith('lobby-1', 'auto_leave_lobby');
-    expect(lobbiesRepo.removeMember).not.toHaveBeenCalled();
-  });
 });

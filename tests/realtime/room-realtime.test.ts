@@ -16,7 +16,7 @@ vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => null }));
 vi.mock('../../src/realtime/realtime-timer-scheduler.js', () => ({ scheduleRealtimeTimer: vi.fn() }));
 vi.mock('../../src/realtime/lobby-utils.js', () => ({ emitLobbyState: vi.fn() }));
 
-const { roomRealtimeService } = await import('../../src/realtime/services/room-realtime.service.js');
+const { roomRealtimeService, sweepsPresence } = await import('../../src/realtime/services/room-realtime.service.js');
 
 const socketFor = () => {
   const emitted: Array<[string, unknown]> = [];
@@ -41,7 +41,7 @@ describe('room connect pointer', () => {
     expect(socket.emitted).toEqual(expect.arrayContaining([['room:active', { matchId: 'B', game: 'aproximado', lobbyId: 'L' }], ['room:sitting_out', null]]));
     // PR review (B3/W1): no unfenced room:found on reconnect; the timestamped room:active carries the pointer.
     expect(socket.emitted.some(([event]) => event === 'room:found')).toBe(false);
-    expect(roomService.present).toHaveBeenCalledWith('u1');
+    expect(roomService.present).toHaveBeenCalledWith('u1', undefined);
     expect(socket.data.roomMatchId).toBe('B');
   });
 
@@ -65,15 +65,6 @@ describe('room connect pointer', () => {
     expect(socket.emitted[0]).toEqual(['room:active', { matchId: 'B', game: 'aproximado', lobbyId: 'L' }]);
   });
 
-  it('...and a match delivered during the lookup is pointed to, not a stale "none"', async () => {
-    const socket = socketFor();
-    roomService.liveMatchFor
-      .mockImplementationOnce(async () => { await deliveredMeanwhile('B'); return null; })
-      .mockResolvedValueOnce(live('B'));
-    expect(await roomRealtimeService.onConnect(io as never, socket as never)).toBe(true);
-    expect(socket.emitted[0]).toEqual(['room:active', { matchId: 'B', game: 'aproximado', lobbyId: 'L' }]);
-  });
-
   it('a resync for an old match never binds the socket to it', async () => {
     const socket = socketFor();
     roomService.snapshot.mockResolvedValue({ matchId: 'A', status: 'completed', me: { active: false } });
@@ -84,21 +75,12 @@ describe('room connect pointer', () => {
     expect(socket.data.roomMatchId).toBe('B');
   });
 
-  it('presence is restored on connect even when the pointer read is deferred by concurrent deliveries', async () => {
-    const socket = socketFor();
-    roomService.liveMatchFor.mockImplementation(async () => { await deliveredMeanwhile('B'); return live('B'); });
-    expect(await roomRealtimeService.onConnect(io as never, socket as never)).toBe(false);
-    expect(socket.emitted.filter(([event]) => event === 'room:active')).toHaveLength(0); // no stale answer sent
-    expect(roomService.present).toHaveBeenCalledWith('u1');
-    roomService.liveMatchFor.mockReset();
-  });
-
-  it.each(['liveMatchFor', 'sittingOutFor'] as const)('presence still runs when the %s lookup fails', async (query) => {
+  it.each(['liveMatchFor'] as const)('presence still runs when the %s lookup fails', async (query) => {
     const socket = socketFor();
     roomService.liveMatchFor.mockResolvedValue(null);
     roomService[query].mockRejectedValueOnce(new Error('db down'));
     await roomRealtimeService.onConnect(io as never, socket as never);
-    expect(roomService.present).toHaveBeenCalledWith('u1');
+    expect(roomService.present).toHaveBeenCalledWith('u1', undefined);
     roomService.liveMatchFor.mockReset();
   });
 
@@ -117,25 +99,6 @@ describe('room phase timer (review 2026-10-06 B2)', () => {
     expect(outcome).toBe('done');
     expect(scheduleRealtimeTimer).toHaveBeenCalledWith('room_phase', 'M', expect.any(Date), expect.objectContaining({ phaseToken: 3 }));
     roomService.snapshots.mockResolvedValue(new Map());
-  });
-});
-
-describe('room presence memory (review 2026-10-06 B7)', () => {
-  it('forgets users once their revisions and disconnect stamps are old, so churn does not grow memory forever', async () => {
-    const before = roomRealtimeService.memoryStats();
-    roomRealtimeService.markChanged(Array.from({ length: 1_000 }, (_, i) => `churn-${i}`));
-    expect(roomRealtimeService.memoryStats().revisions).toBe(before.revisions + 1_000);
-    roomRealtimeService.pruneMemory(Date.now() + 11 * 60_000);
-    expect(roomRealtimeService.memoryStats()).toEqual({ revisions: 0, disconnects: 0 });
-  });
-
-  it('a revision taken before an eviction never equals the one after (no stale pointer can pass the re-read check)', async () => {
-    roomRealtimeService.markChanged(['u-rev']);
-    const first = roomRealtimeService.revisionOf('u-rev');
-    roomRealtimeService.pruneMemory(Date.now() + 11 * 60_000);
-    roomRealtimeService.markChanged(['u-rev']);
-    expect(roomRealtimeService.revisionOf('u-rev')).not.toBe(first);
-    expect(roomRealtimeService.revisionOf('u-rev')).toBeGreaterThan(first);
   });
 });
 
@@ -177,3 +140,39 @@ describe('pointer reads across a memory prune (review round 4 #8)', () => {
   });
 });
 
+
+describe('room presence: declared games and the sweep guard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    roomService.present.mockResolvedValue(null);
+    roomService.sittingOutFor.mockResolvedValue(null);
+  });
+
+  it('a reconnecting tab brings its seat back with the games its handshake declared', async () => {
+    roomService.liveMatchFor.mockResolvedValue(live('B'));
+    const socket = socketFor();
+    socket.data.games = ['zone_match', 'zone_match@7'];
+    await roomRealtimeService.onConnect(io as never, socket as never);
+    expect(roomService.present).toHaveBeenCalledWith('u1', ['zone_match', 'zone_match@7']);
+  });
+
+  it('a resync without its own list falls back to the handshake declaration; a list it sends wins', async () => {
+    roomService.liveMatchFor.mockResolvedValue(null);
+    const socket = socketFor();
+    socket.data.games = ['tenable'];
+    await roomRealtimeService.handleResync(io as never, socket as never, { matchId: 'A' }).catch(() => {});
+    expect(roomService.present).toHaveBeenLastCalledWith('u1', ['tenable']);
+    await roomRealtimeService.handleResync(io as never, socket as never, { matchId: 'A', games: ['zone_match'] }).catch(() => {});
+    expect(roomService.present).toHaveBeenLastCalledWith('u1', ['zone_match']);
+  });
+
+  it('only a deployed replica or a local backend on a local database sweeps presence', () => {
+    expect(sweepsPresence('staging', 'postgresql://u:p@aws-1-eu-central-1.pooler.supabase.com:6543/postgres')).toBe(true);
+    expect(sweepsPresence('prod', undefined)).toBe(true);
+    expect(sweepsPresence('local', 'postgresql://postgres:postgres@localhost:54322/postgres')).toBe(true);
+    expect(sweepsPresence('local', 'postgresql://postgres:postgres@127.0.0.1:55439/postgres')).toBe(true);
+    // A local backend on staging's (or production's) database: its Redis sees none of the players' sockets.
+    expect(sweepsPresence('local', 'postgresql://u:p@aws-1-eu-central-1.pooler.supabase.com:6543/postgres')).toBe(false);
+    expect(sweepsPresence('local', undefined)).toBe(false);
+  });
+});

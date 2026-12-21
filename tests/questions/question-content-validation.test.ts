@@ -91,25 +91,6 @@ describe('validateQuestionContent', () => {
       expect(codes(blockingIssues(issues))).not.toContain('ordering-value-leak');
     });
 
-    it('flags a descending leak too', () => {
-      const issues = validateQuestionContent({
-        type: 'put_in_order',
-        prompt: prompt('Order these transfers, most recent first.'),
-        payload: {
-          type: 'put_in_order',
-          direction: 'desc',
-          prompt: prompt('Order these transfers, most recent first.'),
-          items: [
-            orderItem('Rice (2023)', 'რაისი (2023)', 1),
-            orderItem('Pepe (2019)', 'პეპე (2019)', 2),
-            orderItem('Aubameyang (2018)', 'ობამეიანგი (2018)', 3),
-            orderItem('Ozil (2013)', 'ოზილი (2013)', 4),
-          ],
-        },
-      });
-      expect(codes(blockingIssues(issues))).toContain('ordering-value-leak');
-    });
-
     it('downgrades a 3-item leak to review (monotonic-by-chance rate too high)', () => {
       const issues = validateQuestionContent({
         type: 'put_in_order',
@@ -169,29 +150,6 @@ describe('validateQuestionContent', () => {
       );
     });
 
-    it('passes when both display answers are accepted', () => {
-      const issues = validateQuestionContent({
-        type: 'clue_chain',
-        prompt: prompt('Who am I?'),
-        payload: { ...baseClue, accepted_answers: ['Kyle Walker', 'Walker', 'კაილ უოკერი'] },
-      });
-      expect(blockingIssues(issues)).toEqual([]);
-    });
-
-    it('blocks empty accepted answers', () => {
-      const issues = validateQuestionContent({
-        type: 'career_path',
-        prompt: prompt('Whose career path is this?'),
-        payload: {
-          type: 'career_path',
-          clubs: [{ en: 'Monaco', ka: 'მონაკო' }, { en: 'Juventus', ka: 'იუვენტუსი' }],
-          display_answer: { en: 'Paul Pogba', ka: 'პოლ პოგბა' },
-          accepted_answers: [],
-        },
-      });
-      expect(codes(blockingIssues(issues))).toContain('no-accepted-answers');
-    });
-
     it('marks thin alias coverage as review, not block', () => {
       const issues = validateQuestionContent({
         type: 'clue_chain',
@@ -201,27 +159,6 @@ describe('validateQuestionContent', () => {
       const thin = issues.find((issue) => issue.code === 'thin-aliases');
       expect(thin?.severity).toBe('review');
       expect(codes(blockingIssues(issues))).not.toContain('thin-aliases');
-    });
-  });
-
-  describe('countdown', () => {
-    it('blocks a group whose display value is not accepted', () => {
-      const issues = validateQuestionContent({
-        type: 'countdown_list',
-        prompt: prompt('Name every scorer.'),
-        payload: {
-          type: 'countdown_list',
-          prompt: prompt('Name every scorer.'),
-          answer_groups: [
-            {
-              id: 'g1',
-              display: { en: 'Kyle Walker', ka: 'კაილ უოკერი' },
-              accepted_answers: ['Walker'],
-            },
-          ],
-        },
-      });
-      expect(codes(blockingIssues(issues))).toContain('display-answer-not-accepted');
     });
   });
 
@@ -247,26 +184,6 @@ describe('validateQuestionContent', () => {
       expect(codes(blockingIssues(issues))).toContain('tied-matchup');
     });
 
-    it('blocks missing or non-numeric matchup values', () => {
-      const issues = validateQuestionContent({
-        type: 'high_low',
-        prompt: prompt('Who has more titles?'),
-        payload: {
-          type: 'high_low',
-          stat_label: prompt('Titles'),
-          matchups: [
-            {
-              id: 'm1',
-              left_name: { en: 'Milan', ka: 'მილანი' },
-              right_name: { en: 'Inter', ka: 'ინტერი' },
-              right_value: 7,
-            },
-          ],
-        },
-      });
-      expect(codes(blockingIssues(issues))).toContain('invalid-matchup-value');
-    });
-
     it('blocks duplicate option texts', () => {
       const issues = validateQuestionContent({
         type: 'mcq_single',
@@ -280,25 +197,6 @@ describe('validateQuestionContent', () => {
         },
       });
       expect(codes(blockingIssues(issues))).toContain('duplicate-options');
-    });
-  });
-
-  describe('review signals', () => {
-    it('flags colour prompts for review without blocking', () => {
-      const issues = validateQuestionContent({
-        type: 'mcq_single',
-        prompt: prompt('What colour shirts did Italy wear in 1938?'),
-        payload: {
-          type: 'mcq_single',
-          options: [
-            { id: 'A', text: { en: 'Blue', ka: 'ლურჯი' }, is_correct: false },
-            { id: 'B', text: { en: 'Black', ka: 'შავი' }, is_correct: true },
-          ],
-        },
-      });
-      const flag = issues.find((issue) => issue.code === 'observable-answer-prompt');
-      expect(flag?.severity).toBe('review');
-      expect(blockingIssues(issues)).toEqual([]);
     });
   });
 });

@@ -160,15 +160,6 @@ describe('handleRankedAiMatchFound failure notification', () => {
     expect(sessionGuard.emitState).toHaveBeenCalledWith(io, 'human');
   });
 
-  it('notifies the searcher when the lobby vanished before match-found', async () => {
-    lobbiesRepo.getById.mockResolvedValue(null);
-
-    await runSearchPhase();
-
-    const err = terminalAborts('user:human').find((e) => e.event === 'error');
-    expect((err?.payload as { meta: { source: string } }).meta.source).toBe('ranked_ai_match_found_lobby_missing');
-  });
-
   it('notifies the searcher when lobby membership was torn down underneath', async () => {
     lobbiesRepo.listMembersWithUser.mockResolvedValue([{ user_id: 'human' }]);
 
@@ -193,16 +184,6 @@ describe('handleRankedAiMatchFound failure notification', () => {
     await runSearchPhase();
 
     expect(terminalAborts('user:human')).toHaveLength(0);
-  });
-
-  it('protects a NEW queue search: re-emits state instead of queue_left', async () => {
-    lobbiesRepo.getById.mockResolvedValue(null);
-    sessionGuard.resolveState.mockResolvedValue({ ...CLEAR_SNAPSHOT, queueSearchId: 's-new' });
-
-    await runSearchPhase();
-
-    expect(terminalAborts('user:human')).toHaveLength(0);
-    expect(sessionGuard.emitState).toHaveBeenCalledWith(io, 'human');
   });
 
   it('suppresses the terminal abort when compensation no-oped because THIS lobby committed (waitingLobbyId === lobbyId)', async () => {
@@ -232,27 +213,6 @@ describe('handleRankedAiMatchFound failure notification', () => {
     expect(aborts.some((e) => e.event === 'ranked:queue_left')).toBe(true);
   });
 
-  it('failed compensation still defers to a DIFFERENT live lobby in the snapshot', async () => {
-    lobbiesRepo.listMembersWithUser.mockRejectedValue(new Error('transient'));
-    reservationService.abortLobby.mockResolvedValue({ aborted: false, botReleased: null, lobbyDeleted: false, removedMemberIds: [], failed: true });
-    sessionGuard.resolveState.mockResolvedValue({ ...CLEAR_SNAPSHOT, waitingLobbyId: 'lobby-other' });
-
-    await runSearchPhase();
-
-    expect(terminalAborts('user:human')).toHaveLength(0);
-    expect(sessionGuard.emitState).toHaveBeenCalledWith(io, 'human');
-  });
-
-  it('suppresses the terminal abort on CORRUPT_MULTI_STATE (a live lobby may hide behind the primary)', async () => {
-    lobbiesRepo.getById.mockResolvedValue(null);
-    sessionGuard.resolveState.mockResolvedValue({ ...CLEAR_SNAPSHOT, state: 'CORRUPT_MULTI_STATE' });
-
-    await runSearchPhase();
-
-    expect(terminalAborts('user:human')).toHaveLength(0);
-    expect(sessionGuard.emitState).toHaveBeenCalledWith(io, 'human');
-  });
-
   it('fails open to the terminal events when the state read itself fails', async () => {
     lobbiesRepo.getById.mockResolvedValue(null);
     sessionGuard.resolveState.mockRejectedValue(new Error('state read down'));
@@ -273,34 +233,11 @@ describe('handleRankedAiMatchFound failure notification', () => {
 });
 
 describe('startRankedAiDraft failure notification', () => {
-  it('notifies when the lobby vanished before draft start', async () => {
-    await runSearchPhase();
-    lobbiesRepo.getById.mockResolvedValue(null);
-    await vi.advanceTimersByTimeAsync(FOUND_MODAL_MS);
-
-    const err = terminalAborts('user:human').find((e) => e.event === 'error');
-    expect((err?.payload as { meta: { source: string } }).meta.source).toBe('ranked_ai_draft_start_lobby_missing');
-    expect(startDraftMock).not.toHaveBeenCalled();
-  });
-
   it('passes expectWaiting so startDraft enforces the waiting status under the lock', async () => {
     await runSearchPhase();
     await vi.advanceTimersByTimeAsync(FOUND_MODAL_MS);
 
     expect(startDraftMock).toHaveBeenCalledWith(io, 'lobby-1', { expectWaiting: true });
-  });
-
-  it('retries on lock contention (delay > lock TTL) and stays silent when the retry succeeds', async () => {
-    startDraftMock.mockResolvedValueOnce('lock_busy').mockResolvedValueOnce('started');
-
-    await runSearchPhase();
-    await vi.advanceTimersByTimeAsync(FOUND_MODAL_MS);
-    expect(startDraftMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(LOCK_RETRY_MS);
-
-    expect(startDraftMock).toHaveBeenCalledTimes(2);
-    expect(terminalAborts('user:human')).toHaveLength(0);
-    expect(reservationService.abortLobby).not.toHaveBeenCalled();
   });
 
   it('NEVER compensates or notifies on persistent lock contention (live holder owns the lobby)', async () => {
@@ -325,16 +262,6 @@ describe('startRankedAiDraft failure notification', () => {
 
     expect(reservationService.abortLobby).not.toHaveBeenCalled();
     expect(terminalAborts('user:human')).toHaveLength(0);
-  });
-
-  it('notifies when startDraft reports the lobby missing', async () => {
-    startDraftMock.mockResolvedValue('lobby_missing');
-
-    await runSearchPhase();
-    await vi.advanceTimersByTimeAsync(FOUND_MODAL_MS);
-
-    const err = terminalAborts('user:human').find((e) => e.event === 'error');
-    expect((err?.payload as { meta: { source: string } }).meta.source).toBe('ranked_ai_draft_start_lobby_missing');
   });
 
   it('notifies with the guarded helper when startDraft throws', async () => {

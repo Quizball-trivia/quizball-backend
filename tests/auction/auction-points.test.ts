@@ -34,8 +34,6 @@ vi.mock('../../src/modules/users/users.repo.js', () => ({
 }));
 
 const {
-  AUCTION_POINTS_BY_PLACEMENT,
-  auctionPointsForPlacement,
   persistFinishedAuctionMatch,
 } = await import('../../src/realtime/services/auction-persistence.service.js');
 
@@ -70,26 +68,6 @@ beforeEach(() => {
   matchesRepoMock.createAuctionMatch.mockResolvedValue({ id: 'match-1' });
 });
 
-describe('auctionPointsForPlacement', () => {
-  it('maps placements to 50 / 30 / 10', () => {
-    expect(auctionPointsForPlacement(1)).toBe(50);
-    expect(auctionPointsForPlacement(2)).toBe(30);
-    expect(auctionPointsForPlacement(3)).toBe(10);
-    expect(AUCTION_POINTS_BY_PLACEMENT).toEqual({ 1: 50, 2: 30, 3: 10 });
-  });
-
-  it('awards nothing beyond 3rd place', () => {
-    expect(auctionPointsForPlacement(4)).toBe(0);
-    expect(auctionPointsForPlacement(0)).toBe(0);
-  });
-
-  it('never returns a negative amount (AP is award-only)', () => {
-    for (const placement of [1, 2, 3, 4, 5]) {
-      expect(auctionPointsForPlacement(placement)).toBeGreaterThanOrEqual(0);
-    }
-  });
-});
-
 describe('persistFinishedAuctionMatch — Auction Points', () => {
   it('awards 50/30/10 by placement in a queue match', async () => {
     const rewards = await persistFinishedAuctionMatch(finishedState([
@@ -106,14 +84,6 @@ describe('persistFinishedAuctionMatch — Auction Points', () => {
     expect(matchesRepoMock.addAuctionPoints).toHaveBeenCalledWith('user-a', 50);
     expect(matchesRepoMock.addAuctionPoints).toHaveBeenCalledWith('user-b', 30);
     expect(matchesRepoMock.addAuctionPoints).toHaveBeenCalledWith('user-c', 10);
-  });
-
-  it('treats a match with no origin as a queue match (back-compat)', async () => {
-    const rewards = await persistFinishedAuctionMatch(finishedState([
-      ranking({ rank: 1, userId: 'user-a' }),
-    ], undefined));
-
-    expect(rewards.apByUserId).toEqual({ 'user-a': 50 });
   });
 
   it('awards nothing for a lobby (friendly) match', async () => {

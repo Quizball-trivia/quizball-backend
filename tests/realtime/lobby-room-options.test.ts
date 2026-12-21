@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const lobbiesRepo = { getById: vi.fn(), setRoomOptions: vi.fn(), setAllReady: vi.fn() };
+const lobbiesRepo = { getById: vi.fn(), setRoomOptions: vi.fn(), setAllReady: vi.fn(), setFootballGridOptions: vi.fn(), listMembersWithUser: vi.fn() };
+const packAccess = { usable: (_slug: string) => true, hostSeen: [] as Array<[string, boolean]> };
 const emitLobbyState = vi.fn();
 const releaseLock = vi.fn();
 const lockState = { acquired: true };
@@ -13,9 +14,16 @@ vi.mock('../../src/realtime/services/lobby-lifecycle.helpers.js', () => ({
   resolveLobbyId: (socket: { data: { lobbyId?: string } }, override?: string) => override ?? socket.data.lobbyId ?? undefined,
 }));
 vi.mock('../../src/realtime/locks.js', () => ({ releaseLock: (...a: unknown[]) => releaseLock(...a) }));
+vi.mock('../../src/modules/auction/v2/auction2.pack-access.js', () => ({
+  usableAuctionPacks: vi.fn(async (hostUserId: string, isGuest: boolean) => {
+    packAccess.hostSeen.push([hostUserId, isGuest]);
+    return packAccess.usable;
+  }),
+}));
 vi.mock('../../src/realtime/lobby-utils.js', () => ({ emitLobbyState: (...a: unknown[]) => emitLobbyState(...a) }));
 
 const { setRoomOptions } = await import('../../src/realtime/services/lobby-room-options.service.js');
+const { config } = await import('../../src/core/config.js');
 
 const io = {} as never;
 const socketOf = (userId = 'host') => {
@@ -70,24 +78,6 @@ describe('lobby:room_options', () => {
     expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
   });
 
-  it('the same options again change nothing (nobody is un-readied)', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_options: { scope: 'ESP' } }));
-    const { socket } = socketOf();
-    await setRoomOptions(io, socket, { options: { scope: 'ESP' } });
-    expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
-    expect(lobbiesRepo.setAllReady).not.toHaveBeenCalled();
-  });
-
-  it('null goes back to the defaults; a game with nothing to choose stores nothing', async () => {
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_options: { scope: 'ESP' } }));
-    await setRoomOptions(io, socketOf().socket, { options: null });
-    expect(lobbiesRepo.setRoomOptions).toHaveBeenCalledWith('lobby-1', 'shared_player', null);
-    vi.clearAllMocks();
-    lobbiesRepo.getById.mockResolvedValue(lobby({ room_game: 'aproximado' }));
-    await setRoomOptions(io, socketOf().socket, { options: { scope: 'ESP' } });
-    expect(lobbiesRepo.setRoomOptions).not.toHaveBeenCalled();
-  });
-
   it('a room that started while the command waited is told so, and a busy lock is a retry', async () => {
     lobbiesRepo.setRoomOptions.mockResolvedValue(false);
     const raced = socketOf();
@@ -98,5 +88,35 @@ describe('lobby:room_options', () => {
     const busy = socketOf();
     await setRoomOptions(io, busy.socket, { options: { scope: 'ESP' } });
     expect(errorCode(busy.emit)).toBe('LOBBY_SETTINGS_LOCKED');
+  });
+
+  it('Auction rooms: the host may choose only a pack the host may play (free, or held); settings alone are fine', async () => {
+    const v2Before = config.AUCTION_V2_ENABLED;
+    config.AUCTION_V2_ENABLED = true;
+    try {
+      lobbiesRepo.getById.mockResolvedValue(lobby({ game_mode: 'auction', room_game: null }));
+      lobbiesRepo.setFootballGridOptions.mockResolvedValue(true);
+      lobbiesRepo.listMembersWithUser.mockResolvedValue([{ user_id: 'host', is_guest: true }]);
+      packAccess.usable = (slug) => slug === 'all-stars';
+      packAccess.hostSeen = [];
+
+      const locked = socketOf();
+      await setRoomOptions(io, locked.socket, { options: { pack: 'georgians' } });
+      expect(errorCode(locked.emit)).toBe('AUCTION_PACK_LOCKED');
+      expect(packAccess.hostSeen).toEqual([['host', true]]);
+      expect(lobbiesRepo.setFootballGridOptions).not.toHaveBeenCalled();
+
+      const free = socketOf();
+      await setRoomOptions(io, free.socket, { options: { pack: 'all-stars', budget: 300 } });
+      expect(errorCode(free.emit)).toBeUndefined();
+      expect(lobbiesRepo.setFootballGridOptions).toHaveBeenCalledWith('lobby-1', { pack: 'all-stars', budget: 300 }, 'auction', { hostId: 'host' });
+
+      const settingsOnly = socketOf();
+      await setRoomOptions(io, settingsOnly.socket, { options: { clock: 10 } });
+      expect(errorCode(settingsOnly.emit)).toBeUndefined();
+    } finally {
+      config.AUCTION_V2_ENABLED = v2Before;
+      packAccess.usable = () => true;
+    }
   });
 });

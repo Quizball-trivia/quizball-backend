@@ -31,7 +31,14 @@ it('preserves sessions on a reset, recovers, and verifies cached keys without pu
     const identity = await provider.verifyToken(valid);
     expect(identity.name).toBeUndefined();
     expect(identity.subject).toBe('qa');
+    const refreshed = await sign();
     server.close();
+    await expect(provider.verifyToken(refreshed)).resolves.toMatchObject({ subject: 'qa' });
+    const other = await generateKeyPair('ES256');
+    const wrongSignature = await new SignJWT({ sub: 'qa' })
+      .setIssuer(issuer).setAudience('authenticated').setExpirationTime('5m')
+      .setProtectedHeader({ alg: 'ES256', kid: key.kid }).sign(other.privateKey);
+    await expect(provider.verifyToken(wrongSignature)).rejects.toMatchObject({ statusCode: 401 });
     await expect(provider.verifyToken(valid)).resolves.toMatchObject({ subject: 'qa' });
     for (const token of [await sign('wrong'), await sign(issuer, 'wrong'), await sign(issuer, 'authenticated', 1), 'malformed']) {
       await expect(provider.verifyToken(token)).rejects.toMatchObject({ statusCode: 401 });

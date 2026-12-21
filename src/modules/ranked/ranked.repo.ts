@@ -598,7 +598,6 @@ export const rankedRepo = {
   ): Promise<{
     batchId: string;
     profilesArchived: number;
-    rpChangesArchived: number;
     profilesReset: number;
     boardTrophies: number;
   }> {
@@ -629,29 +628,6 @@ export const rankedRepo = {
         WHERE EXISTS (
           SELECT 1 FROM users u
           WHERE u.id = rp.user_id
-            AND (u.is_ai = false OR u.ai_kind = 'persistent') AND u.is_guest = false
-            AND u.is_seed = false
-            AND u.is_deleted = false
-            AND u.deleted_at IS NULL
-            AND u.pending_deletion_at IS NULL
-        )`,
-        [batchId]
-      );
-
-      const archivedChanges = await tx.unsafe(
-        `INSERT INTO ranked_rp_changes_archive (
-          reset_batch_id, match_id, user_id, opponent_user_id, opponent_is_ai,
-          old_rp, delta_rp, new_rp, result, is_placement, placement_game_no,
-          placement_anchor_rp, placement_perf_score, calculation_method, source_created_at
-        )
-        SELECT
-          $1, rc.match_id, rc.user_id, rc.opponent_user_id, rc.opponent_is_ai,
-          rc.old_rp, rc.delta_rp, rc.new_rp, rc.result, rc.is_placement, rc.placement_game_no,
-          rc.placement_anchor_rp, rc.placement_perf_score, rc.calculation_method, rc.created_at
-        FROM ranked_rp_changes rc
-        WHERE EXISTS (
-          SELECT 1 FROM users u
-          WHERE u.id = rc.user_id
             AND (u.is_ai = false OR u.ai_kind = 'persistent') AND u.is_guest = false
             AND u.is_seed = false
             AND u.is_deleted = false
@@ -704,11 +680,50 @@ export const rankedRepo = {
       return {
         batchId,
         profilesArchived: archivedProfiles.count,
-        rpChangesArchived: archivedChanges.count,
         profilesReset: resetProfiles.count,
         boardTrophies: boardTrophies.count,
       };
     });
+  },
+
+  /**
+   * Copies the RP changes a reset closed into the archive (the live rows stay). Outside the reset's transaction and a
+   * few at a time: each copied row share-locks its players (foreign keys), so one big copy holds up purchases and
+   * match settlements (`users … FOR UPDATE`) until it commits. Safe to stop and run again: copied rows are skipped.
+   */
+  async archiveRpChanges(batchId: string, size = 2_000): Promise<number> {
+    let after = '00000000-0000-0000-0000-000000000000';
+    let copied = 0;
+    for (;;) {
+      const [page] = await sql<Array<{ last: string | null; n: number }>>`
+        WITH page AS (
+          SELECT rc.* FROM ranked_rp_changes rc WHERE rc.id > ${after} ORDER BY rc.id LIMIT ${size}
+        ), copied AS (
+          INSERT INTO ranked_rp_changes_archive (
+            reset_batch_id, match_id, user_id, opponent_user_id, opponent_is_ai,
+            old_rp, delta_rp, new_rp, result, is_placement, placement_game_no,
+            placement_anchor_rp, placement_perf_score, calculation_method, source_created_at
+          )
+          SELECT b.id, p.match_id, p.user_id, p.opponent_user_id, p.opponent_is_ai,
+            p.old_rp, p.delta_rp, p.new_rp, p.result, p.is_placement, p.placement_game_no,
+            p.placement_anchor_rp, p.placement_perf_score, p.calculation_method, p.created_at
+          FROM page p
+          JOIN ranked_reset_batches b ON b.id = ${batchId} AND p.created_at <= b.started_at
+          JOIN users u ON u.id = p.user_id
+            AND (u.is_ai = false OR u.ai_kind = 'persistent') AND u.is_guest = false
+            AND u.is_seed = false AND u.is_deleted = false
+            AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ranked_rp_changes_archive a
+            WHERE a.match_id = p.match_id AND a.user_id = p.user_id AND a.reset_batch_id = b.id
+          )
+          RETURNING 1
+        )
+        SELECT (SELECT p.id FROM page p ORDER BY p.id DESC LIMIT 1) AS last, (SELECT count(*)::int FROM copied) AS n`;
+      if (!page?.last) return copied;
+      copied += page.n;
+      after = page.last;
+    }
   },
 
   async listLeaderboard(limit: number, offset: number, filter: BoardFilter = GLOBAL_BOARD): Promise<RankedLeaderboardEntry[]> {

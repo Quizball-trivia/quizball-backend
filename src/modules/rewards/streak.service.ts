@@ -569,7 +569,12 @@ async function purchase(userId: string, requestId: string, kind: 'buy' | 'repair
           VALUES (${`${STREAK_DAY_KEY}-topup:${userId}:${d}`}, ${userId}, 'streak', ${owed}, ${tx.json([])}, (${now}::timestamptz AT TIME ZONE 'UTC')::date, ${d},
                   ${tx.json({ days, daily: true, topUp: true })}, 'streak_repair', ${requestId.toLowerCase()})
           ON CONFLICT (key) DO NOTHING RETURNING key`;
-        if (topUp) await storeRepo.addCoinsInTx(txn, userId, owed);
+        if (!topUp) continue;
+        await storeRepo.addCoinsInTx(txn, userId, owed);
+        // Counted in the day's total it is paid on, as every other reward is.
+        await tx`
+          INSERT INTO reward_days (user_id, utc_day, coins) VALUES (${userId}, (${now}::timestamptz AT TIME ZONE 'UTC')::date, ${owed})
+          ON CONFLICT (user_id, utc_day) DO UPDATE SET coins = reward_days.coins + EXCLUDED.coins, updated_at = now()`;
       }
       await recordStreakXpInTx(txn, userId);
     }

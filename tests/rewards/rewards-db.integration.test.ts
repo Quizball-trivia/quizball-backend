@@ -142,6 +142,32 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await rewards.finishCoinsByUser('auction', auction!.ref, [u])).toEqual({ [u]: 100 });
   });
 
+  it('who paid a finish is read from what was recorded, not from the switch as it stands now', async () => {
+    const u = await newUser();
+    const other = await newUser();
+    const paid = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction' }));
+    // Recorded by the rewards: theirs, also once they are switched off again; a seat with no receipt was paid nothing.
+    expect(await rewards.finishPayout('auction', paid!.ref, [u, other], new Date('2026-12-01T15:00:00Z'))).toEqual({ [u]: 100 });
+    rewards.setRewardsEnabledForTests(false);
+    expect(await rewards.finishPayout('auction', paid!.ref, [u], new Date('2026-12-01T15:00:00Z'))).toEqual({ [u]: 100 });
+    // Nothing recorded and the rewards off: the game's own amounts apply.
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date())).toBeNull();
+    rewards.setRewardsEnabledForTests(true);
+    // Nothing recorded with the rewards on: theirs (a friend room, or still queued) when it ended after they were
+    // switched on; a match from before that was paid by the game itself.
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date())).toEqual({});
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date('2025-06-01T00:00:00Z'))).toBeNull();
+    // Queued for the rewards and not recorded yet: theirs, with nothing paid so far, whenever it ended.
+    const waiting = finish(u, { source: 'auction', game: 'auction', finishedAt: new Date('2025-06-01T00:00:00Z') });
+    await db.sql`INSERT INTO reward_pending (source, ref, user_id, input, next_attempt_at) VALUES (${waiting.source}, ${waiting.ref}, ${u}, ${db.sql.json({ ...waiting, finishedAt: waiting.finishedAt.toISOString() })}, now() + interval '1 day')`;
+    expect(await rewards.finishPayout('auction', waiting.ref, [u], waiting.finishedAt)).toEqual({});
+    await db.sql`DELETE FROM reward_pending WHERE ref = ${waiting.ref}`;
+    // A friend room is recorded as "the rewards paid nothing", so its replay never depends on when they were switched on.
+    const room = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction', played: false, reason: 'friend_room', finishedAt: new Date('2025-06-01T00:00:00Z') }));
+    expect(room).toMatchObject({ outcome: 'not_eligible', reason: 'friend_room', coins: 0 });
+    expect(await rewards.finishPayout('auction', room!.ref, [u], new Date('2025-06-01T00:00:00Z'))).toEqual({});
+  });
+
   it('retries and two tabs at once pay one finish once', async () => {
     const u = await newUser();
     const same = finish(u);

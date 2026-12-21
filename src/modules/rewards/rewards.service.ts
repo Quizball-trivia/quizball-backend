@@ -413,12 +413,30 @@ export async function drainPendingFinishes(limit = 20): Promise<number> {
 }
 
 /** The coins the rewards paid each of `userIds` for one finish (a replayed result screen shows what was granted). */
-export async function finishCoinsByUser(source: string, ref: string, userIds: readonly string[]): Promise<Record<string, number>> {
-  if (userIds.length === 0 || !isRewardsEnabled() || !(await rewardsReady())) return {};
-  const rows = await sql<Array<{ user_id: string; coins: number }>>`
+export async function finishCoinsByUser(source: string, ref: string, userIds: readonly string[], q?: Q): Promise<Record<string, number>> {
+  if (userIds.length === 0 || !(await rewardsReady(q))) return {};
+  const rows = await db(q)<Array<{ user_id: string; coins: number }>>`
     SELECT user_id, SUM(coins)::int AS coins FROM reward_receipts
     WHERE finish_source = ${source} AND finish_ref = ${ref} AND user_id = ANY(${userIds as string[]}::uuid[]) GROUP BY user_id`;
   return Object.fromEntries(rows.map((row) => [row.user_id, row.coins]));
+}
+
+/**
+ * Whether one finish was the rewards' to pay, and what they paid each of `userIds` (a seat with no receipt was paid
+ * nothing). Null: it was settled while the rewards were off, so the game's own amounts apply. Decided by what was
+ * recorded for the finish, never by the switch as it stands now (it may have changed since): a recorded or queued
+ * finish is the rewards'; with neither, it is theirs only if it ended after they were switched on.
+ */
+export async function finishPayout(source: string, ref: string, userIds: readonly string[], finishedAt: Date): Promise<Record<string, number> | null> {
+  if (!(await rewardsReady())) return null;
+  const [recorded] = await sql<Array<{ ok: boolean }>>`SELECT true AS ok FROM reward_finishes WHERE source = ${source} AND ref = ${ref} LIMIT 1`;
+  if (recorded) return finishCoinsByUser(source, ref, userIds);
+  // Still queued for the rewards (their worker has not recorded it yet): theirs, and nothing is paid so far.
+  const [queued] = await sql<Array<{ ok: boolean }>>`SELECT true AS ok FROM reward_pending WHERE source = ${source} AND ref = ${ref} LIMIT 1`;
+  if (queued) return {};
+  if (!isRewardsEnabled()) return null;
+  const [activation] = await sql<Array<{ activated_at: Date }>>`SELECT activated_at FROM reward_activation LIMIT 1`;
+  return activation && finishedAt >= activation.activated_at ? {} : null;
 }
 
 /** Whether a finish was already counted by the rewards (a legacy writer must then never pay it). */

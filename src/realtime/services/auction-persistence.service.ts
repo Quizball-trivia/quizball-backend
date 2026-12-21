@@ -210,6 +210,14 @@ export async function persistFinishedAuctionMatch(
               && seatRows.every((other) => other.userId === row.userId || other.totalPoints < row.totalPoints) },
           }).catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'); return null; });
           coins = counted?.coins ?? 0;
+        } else {
+          // A friend room pays nothing. Recorded as such, so a replayed result reads "the rewards paid 0" rather than
+          // guessing from the switch.
+          await recordFinishOrQueue({
+            userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: false,
+            played: false, reason: 'friend_room',
+          }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction friend-room finish could not be recorded'));
         }
       } else {
         coins = auctionCoinsForPlacement(row.placement);

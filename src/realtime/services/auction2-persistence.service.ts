@@ -92,9 +92,17 @@ export async function persistFinishedAuction2Match(state: Auction2MatchState): P
         if (origin === 'queue') {
           const counted = await recordFinishOrQueue({
             userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
-            finishedAt: new Date(), good: row.ranking.rank === 1,
+            // The match's own end, so a persistence that runs past UTC midnight uses the day it was played on.
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: row.ranking.rank === 1,
           }).catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction finish could not be counted for rewards'); return null; });
           coins = counted?.coins ?? 0;
+        } else {
+          // A friend room pays nothing; recorded as such for a replayed result (see auction-persistence).
+          await recordFinishOrQueue({
+            userId: row.userId, source: 'auction', ref: state.matchId, game: 'auction', kind: 'game',
+            finishedAt: Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date(), good: false,
+            played: false, reason: 'friend_room',
+          }).catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Auction friend-room finish could not be recorded'));
         }
       } else {
         coins = auctionCoinsForPlacement(row.ranking.rank);

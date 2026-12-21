@@ -1,5 +1,5 @@
 import { logger } from '../../core/logger.js';
-import { finishCoinsByUser, isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
+import { finishPayout, isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { type AuctionEngineContext } from '../../modules/auction/auction-context.js';
 import { advanceTurnOrResolveRound, finishMatch, getTurnMs, stripSeatBidLeadership } from '../../modules/auction/auction-engine.js';
@@ -543,17 +543,18 @@ async function emitAuctionMatchFinishedReplay(socket: QuizballSocket, state: Auc
   const awardsAuctionPoints = auctionMatchOrigin(state) === 'queue';
   const coinsByUserId: Record<string, number> = {};
   const apByUserId: Record<string, number> | undefined = awardsAuctionPoints ? {} : undefined;
-  // Season 3 rewards on: the coins are whatever the rewards paid for this match (the day's allowance decides), read
-  // back from its receipts. Off: the placement amounts.
-  const rewardsOn = isRewardsEnabled();
-  const paidByRewards = rewardsOn
-    ? await finishCoinsByUser('auction', state.matchId, rankings.flatMap((r) => (r.isBot || !r.userId ? [] : [r.userId]))).catch(() => ({} as Record<string, number>))
-    : {};
+  // What was granted depends on who paid this match when it was settled, not on the rewards switch as it stands now:
+  // the rewards (their receipts: the day's allowance decided each amount), or the placement amounts.
+  const finishedAt = Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date();
+  const paidByRewards = await finishPayout('auction', state.matchId, rankings.flatMap((r) => (r.isBot || !r.userId ? [] : [r.userId])), finishedAt)
+    // The lookup failed: unknown is not "paid by placement". With the rewards on, show no coins rather than an amount
+    // that may never have been credited (the wallet is right either way).
+    .catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction replay could not read what the match paid'); return isRewardsEnabled() ? {} as Record<string, number> : null; });
   for (const ranking of rankings) {
     if (ranking.isBot || !ranking.userId) continue;
     const rankedSeat = state.seats.find((s) => s.seatId === ranking.seatId);
     const earned = rankedSeat && !rankedSeat.forfeited && !rankedSeat.isGuest;
-    coinsByUserId[ranking.userId] = !earned ? 0 : rewardsOn ? paidByRewards[ranking.userId] ?? 0 : auctionCoinsForPlacement(ranking.rank);
+    coinsByUserId[ranking.userId] = !earned ? 0 : paidByRewards ? paidByRewards[ranking.userId] ?? 0 : auctionCoinsForPlacement(ranking.rank);
     if (apByUserId) apByUserId[ranking.userId] = earned ? auctionPointsForPlacement(ranking.rank) : 0;
   }
   socket.emit('auction:state', {

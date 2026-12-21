@@ -239,6 +239,9 @@ describe.skipIf(!url)('Season 3 daily streak on real Postgres', { timeout: 30_00
     expect(await coinsOf(b)).toBe(await coinsOf(a));
     const [topUp] = await db.sql<Array<{ coins: number; detail: { days: number; topUp: boolean } }>>`SELECT coins, detail FROM reward_receipts WHERE key = ${`streakday-topup:${b}:2026-12-08`}`;
     expect(topUp).toMatchObject({ coins: 200, detail: { days: 7, topUp: true } });
+    // The top-up is counted in the day's total it was paid on (the repair's day), like every other reward.
+    const [day] = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_days WHERE user_id = ${b} AND utc_day = '2026-12-08'`;
+    expect(day!.coins).toBe(300 + 200);
   });
 
   it('play rule: a really-played loss counts; the day keeps the rule it was opened under', async () => {

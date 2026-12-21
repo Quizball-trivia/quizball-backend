@@ -485,6 +485,14 @@ describe.skipIf(!url)('Season close on real Postgres', { timeout: 60_000 }, () =
     // A Grid series entering the rank queue: running, then admitted with its result unsettled, then settled.
     const { pendingFor } = await import('../../src/modules/season-close/season-close.service.js');
     expect(await pendingFor(season.id)).toMatchObject({ noOutcome: 0, unsettled: 0, gridSeries: 1 });
+    // Settled without its contest (the rank write failed; the settlement worker still owes it): the close waits for it.
+    await db.sql`UPDATE football_grid_series SET status = 'closed', closed_at = now() WHERE id = ${g.series}`;
+    await db.sql`
+      INSERT INTO football_grid_settlement_outbox (match_id, terminal_state_version, reward_schedule_version, payload, status)
+      VALUES (${g.match}, 1, 1, '{"rankContest":{}}', 'completed')`;
+    expect(await pendingFor(season.id)).toMatchObject({ noOutcome: 0, unsettled: 0, gridSeries: 1 });
+    await db.sql`UPDATE football_grid_settlement_outbox SET payload = '{}' WHERE match_id = ${g.match}`;
+    expect(await pendingFor(season.id)).toMatchObject({ noOutcome: 0, unsettled: 0, gridSeries: 0 });
     await db.sql`UPDATE seasons SET status = 'closed', ends_at = now() WHERE id = ${season.id}`;
     await settleGridSeries(g, a, b);
     expect(await pendingFor(season.id)).toMatchObject({ noOutcome: 0, unsettled: 1, gridSeries: 0 });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { besideTx } from '../../db/beside.js';
 import type { TransactionSql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import type { AnyRoomEngine, RoomEngineState, RoomRefusal, RoomSeatCard, RoomSeatChange } from './room.engine.js';
@@ -16,7 +17,7 @@ import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { profileCards } from './room.profile-cards.js';
 import { badgeActivationTick, recordRoomBadgeFacts, unrecordedMatches as unrecordedBadgeMatches } from '../badges/badges.facts.js';
 import { recordRoomOutcomeTx } from '../rank/rank.outcome.js';
-import { finishOnlineTable } from '../online/online-tables.js';
+import { finishOnlineTable, releaseTableBots, unpaidTables, type UnpaidCursor } from '../online/online-tables.js';
 import { onlineStartContext } from '../online/online-start.js';
 import type { GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { ROOM_GAMES, ROOM_LOCALES, RoomError, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus, roomGameSeats } from './room.types.js';
@@ -64,6 +65,8 @@ type EngineState = RoomEngineState;
 
 /** Where this replica's badge sweep is (in memory: a restart simply starts over). */
 let badgeSweepCursor: { endedAt: Date; id: string } | null = null;
+/** The same for the sweep of unpaid online tables. */
+let payoutSweepCursor: UnpaidCursor = null;
 
 const ENGINE_UNSUPPORTED = 'engine_unsupported';
 /** For callers nobody is waiting on (a timer, a presence check): another replica owns a match this build cannot run. */
@@ -186,13 +189,24 @@ function resultOf(engine: AnyRoomEngine, state: EngineState, seats: RoomSeatRow[
 
 const cancelledResult = (): RoomResult => ({ reason: 'cancelled', standings: [] });
 
+/** A Season 3 write at a match's end: a failure is logged and never undoes or blocks the end of the match itself. */
+const besideFinish = <T, F>(tx: TransactionSql, matchId: string, what: string, work: (sp: TransactionSql) => Promise<T>, fallback: F): Promise<T | F> =>
+  besideTx(tx, work, (error) => {
+    logger.error({ err: error, matchId }, `${what} failed at the end of a room match; the match ended without it`);
+    return fallback;
+  });
+
 /** Ends a match. */
 async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'lobby_id'>, data: Parameters<typeof roomRepo.finish>[2], forfeited: readonly boolean[] | null = null, rewarded = true): Promise<void> {
   // An online table frees its bots and pays its places here, in the transaction that ends it (its result carries the coins).
-  data = { ...data, result: await finishOnlineTable(tx, row.id, data.status, data.result, forfeited, rewarded) };
+  // If that fails, its bots are freed on their own (not held for hours) and `retryTablePayouts` pays the table later: a
+  // completed table whose standings carry no coins is one that was never paid.
+  const result = await besideFinish(tx, row.id, 'Online table finish', (sp) => finishOnlineTable(sp, row.id, data.status, data.result, forfeited, rewarded), null);
+  if (result === null) await besideFinish(tx, row.id, 'Online table bot release', (sp) => releaseTableBots(sp, row.id), undefined);
+  data = { ...data, result: result ?? data.result };
   await roomRepo.finish(tx, row, data);
-  // A rated table (one with an admission) gets its outcome here, in the transaction that ends it; others: nothing.
-  await recordRoomOutcomeTx(tx, row.id, data);
+  // A rated table (one with an admission) gets its outcome here; if that fails, the rank reconciler writes it later.
+  await besideFinish(tx, row.id, 'Rated outcome', (sp) => recordRoomOutcomeTx(sp, row.id, data), false);
 }
 
 interface Loaded { row: RoomMatchRow; seats: RoomSeatRow[]; content: unknown; engine: AnyRoomEngine }
@@ -819,6 +833,34 @@ export const roomService = {
       const facts = engine?.badgeFacts ? engine.badgeFacts(match.state as EngineState) : null;
       const recorded = await roomRepo.withTx(async (tx) => recordRoomBadgeFacts(tx, match.id, await roomRepo.seats(tx, match.id), facts));
       if (recorded !== null) done += 1;
+    }
+    return done;
+  },
+
+  /**
+   * Completed online tables whose finish failed in the transaction that ended them: paid now from the stored final
+   * state, once (the match row's lock, and a receipt per player). One transaction per table; a table that keeps failing
+   * never holds up the ones behind it. Returns how many were paid.
+   */
+  async retryTablePayouts(limit = 20): Promise<number> {
+    const batch = await unpaidTables(limit, payoutSweepCursor);
+    payoutSweepCursor = batch.length < limit ? null : { endedAt: batch[batch.length - 1]!.ended_at, id: batch[batch.length - 1]!.id };
+    let done = 0;
+    for (const { id } of batch) {
+      try {
+        if (await roomRepo.withTx(async (tx) => {
+          const row = await roomRepo.lockMatch(tx, id);
+          // Another replica's sweep paid it while this one waited for the row.
+          if (!row || row.status !== 'completed' || !row.result || row.result.standings.some((s) => s.coins !== undefined)) return false;
+          const engine = roomEngineFor(row.game, row.engine_version);
+          if (!engine || !row.state) return false;
+          const state = row.state as EngineState;
+          await roomRepo.saveResult(tx, id, await finishOnlineTable(tx, id, 'completed', row.result, engine.forfeited?.(state) ?? null, engine.rewarded?.(state) ?? true));
+          return true;
+        })) done += 1;
+      } catch (error) {
+        logger.error({ err: error, matchId: id }, 'Online table payout retry failed; the next pass tries again');
+      }
     }
     return done;
   },

@@ -116,8 +116,8 @@ export async function preflight(seasonNumber: number, endNow: boolean): Promise<
 /** Admitted rated matches of the season whose result is not in a rank yet (a no-contest moves no rank). */
 export async function pendingFor(seasonId: number): Promise<Pending> {
   // Grid admits a series when it settles: a pinned series without its admission is still to come while it is running
-  // or one of its games is not settled (a series that settled as no contest has no admission and is done). One
-  // statement, one snapshot: a series admitted while this runs is either a running series or an unsettled result here.
+  // or one of its games is not settled, or settled with its contest still to be written (`rankContest`). A series that
+  // settled as no contest has no admission and is done. One statement, one snapshot: a series admitted while this runs is either a running series or an unsettled result here.
   const [pin] = await sql<Array<{ ok: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'football_grid_series' AND column_name = 'rank_season_id') AS ok`;
   const admitted = sql`
@@ -134,7 +134,7 @@ export async function pendingFor(seasonId: number): Promise<Pending> {
         AND NOT EXISTS (SELECT 1 FROM rated_admissions a WHERE a.source = 'grid' AND a.match_id = s.id)
         AND (s.status = 'active' OR EXISTS (
           SELECT 1 FROM football_grid_matches m JOIN football_grid_settlement_outbox x ON x.match_id = m.match_id
-          WHERE m.series_id = s.id AND x.status <> 'completed'))` : sql``}
+          WHERE m.series_id = s.id AND (x.status <> 'completed' OR x.payload ? 'rankContest')))` : sql``}
     ORDER BY created_at`;
   return {
     noOutcome: rows.filter((r) => r.kind === 'no_outcome').length,

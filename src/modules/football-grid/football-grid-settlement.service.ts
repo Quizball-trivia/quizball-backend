@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { appMetrics } from '../../core/metrics.js';
+import { besideTx } from '../../db/beside.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { getMatchXpReward } from '../progression/progression.logic.js';
@@ -33,6 +34,7 @@ const BOT_MATCH_DAILY_LIMIT = 5;
 const WORKER_INTERVAL_MS = 5_000;
 const WORKER_BATCH_SIZE = 20;
 const GOVERNOR_IDLE_INTERVAL_MS = 60_000;
+const PARKED_CONTEST_INTERVAL_MS = 60_000;
 
 interface SettlementRow {
   outbox_id: string;
@@ -76,6 +78,7 @@ export interface FootballGridRewardResult {
 let workerTimer: NodeJS.Timeout | null = null;
 let workerRunning = false;
 let nextGovernorScanAt = 0;
+let nextParkedContestScanAt = 0;
 
 function isForfeitReason(reason: string | null): boolean {
   return reason === 'forfeit' || reason === 'no_action_timeouts' || reason === 'disconnect_timeout';
@@ -247,6 +250,78 @@ async function evaluateRiskDecision(
   return { decision, reason, signals };
 }
 
+/** The rank layer's part of a settlement: a failure is logged and never rolls back or delays the match's own rewards. */
+const besideSettlement = <T, F>(tx: TransactionSql, matchId: string, what: string, work: (sp: TransactionSql) => Promise<T>, failed: () => F): Promise<T | F> =>
+  besideTx(tx, work, (error) => {
+    logger.error({ err: error, matchId }, `Football Grid ${what} failed; the match settled without it`);
+    return failed();
+  });
+
+type RankContest = Parameters<typeof recordGridContestTx>[1];
+/** A rated contest that could not be written, kept on its settlement's outbox row until it is. */
+type ParkedContest = Omit<RankContest, 'withheld' | 'held'> & { withheld: string[]; held: string[] };
+
+/**
+ * Keeps a contest the rank layer could not take on the settled outbox row (`payload.rankContest`): Grid paid no coins
+ * for it (the ranked payout does), so it must not be lost. `next_retry_at` on a completed row means only this.
+ */
+async function parkContestInTx(tx: TransactionSql, outboxId: string, contest: RankContest): Promise<void> {
+  const parked: ParkedContest = { ...contest, withheld: [...contest.withheld], held: [...contest.held] };
+  await tx.unsafe(
+    `UPDATE football_grid_settlement_outbox
+        SET payload = payload || jsonb_build_object('rankContest', $2::jsonb), next_retry_at = now() + interval '30 seconds'
+      WHERE id = $1`,
+    [outboxId, sql.json(parked as unknown as Json)],
+  );
+}
+
+/**
+ * Writes parked contests, once each (the outbox row's lock, and the admission's key), with the facts of their
+ * settlement; a risk hold an admin decided meanwhile counts as decided. One that fails again waits longer each time.
+ */
+async function writeParkedContests(): Promise<void> {
+  const due = await sql<Array<{ id: string; match_id: string }>>`
+    SELECT id, match_id FROM football_grid_settlement_outbox
+     WHERE status = 'completed' AND next_retry_at <= now() AND payload ? 'rankContest'
+     ORDER BY next_retry_at LIMIT ${WORKER_BATCH_SIZE}`;
+  for (const { id, match_id: matchId } of due) {
+    try {
+      const written = await sql.begin(async (tx) => {
+        const [row] = await tx.unsafe<Array<{ contest: ParkedContest | null }>>(
+          `SELECT payload->'rankContest' AS contest FROM football_grid_settlement_outbox
+            WHERE id = $1 AND next_retry_at <= now() FOR UPDATE SKIP LOCKED`, [id]); // another replica has it, or just tried
+        if (!row?.contest) return false;
+        const withheld = new Set(row.contest.withheld);
+        const held = new Set<string>();
+        for (const userId of row.contest.held) {
+          // Locked as the admin's decision locks it, so the decision either finds the contest or is read here (by a
+          // second statement: a denial only adds a row, which the locking one may have been too early to see).
+          const heldEvent = 'match_id = $1 AND user_id = $2 AND reversal_of IS NULL';
+          await tx.unsafe(`SELECT id FROM football_grid_point_events WHERE ${heldEvent} FOR UPDATE`, [matchId, userId]);
+          // A reversal carries its event's match and player, which are indexed; `reversal_of` is not.
+          const [event] = await tx.unsafe<Array<{ status: string; reversed: boolean }>>(
+            `SELECT status, EXISTS (SELECT 1 FROM football_grid_point_events r
+                                     WHERE r.match_id = e.match_id AND r.user_id = e.user_id AND r.reversal_of = e.id) AS reversed
+               FROM football_grid_point_events e WHERE ${heldEvent}`,
+            [matchId, userId]);
+          if (event?.reversed) withheld.add(userId);
+          else if (event?.status === 'held') held.add(userId);
+        }
+        await recordGridContestTx(tx, { ...row.contest, withheld, held });
+        await tx.unsafe(`UPDATE football_grid_settlement_outbox SET payload = payload - 'rankContest', next_retry_at = null WHERE id = $1`, [id]);
+        return true;
+      });
+      if (written) logger.info({ matchId }, 'Football Grid rated contest written after a failure');
+    } catch (error) {
+      logger.error({ err: error, matchId }, 'Football Grid rated contest still cannot be written; retried later');
+      await sql`
+        UPDATE football_grid_settlement_outbox
+           SET attempt_count = attempt_count + 1, next_retry_at = now() + LEAST(attempt_count, 60) * interval '1 minute'
+         WHERE id = ${id} AND status = 'completed' AND payload ? 'rankContest' AND next_retry_at <= now()`.catch(() => {});
+    }
+  }
+}
+
 async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<string, FootballGridRewardResult>> {
   const rows = await tx.unsafe<SettlementRow[]>(
     `SELECT o.id AS outbox_id, o.match_id, o.status, o.attempt_count,
@@ -287,6 +362,7 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
   // Guests stay in `participants` (opponent lookup, scoring) but never receive rewards.
   const humans = participants.filter((participant) => !participant.is_bot && !participant.is_guest);
   const results = new Map<string, FootballGridRewardResult>();
+  let lostContest: RankContest | null = null;
   // Durable: readSettledRewardsInTx rebuilds rewards from eligibility rows, and
   // result delivery is deferred while any human lacks one — a guest without a
   // row would stall the member's results on every replay.
@@ -364,6 +440,8 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
     await lockBudgets(tx, humans.map((human) => human.user_id));
     // Season 3 rank layer: a queue series settling while Tic Tac Toe's ranked switch is on (and a season is open) is
     // one rated contest; the ranked payout path then pays its coins instead of the coins below. Null: today's rules.
+    // Not guarded: a lookup that fails must fail the settlement (the outbox retries it whole), never settle a ranked
+    // series as unrated.
     const ratedSeasonId = await gridRatedSeason(tx, row.origin, matchId);
     const withheld = new Set<string>();
     const heldForCheck = new Set<string>();
@@ -577,13 +655,15 @@ async function settleInTx(tx: TransactionSql, matchId: string): Promise<Map<stri
       });
     }
     if (ratedSeasonId !== null) {
-      await recordGridContestTx(tx, {
+      const contest: RankContest = {
         seasonId: ratedSeasonId, matchId, participants, winnerUserId: row.winner_user_id,
         forfeit: isForfeitReason(row.completion_reason), durationMs, endedAt: row.ended_at, withheld, held: heldForCheck,
-      });
+      };
+      await besideSettlement(tx, matchId, 'Rated contest', (sp) => recordGridContestTx(sp, contest), () => { lostContest = contest; return null; });
     }
   }
   await markSettledInTx(tx, row.outbox_id, matchId);
+  if (lostContest) await parkContestInTx(tx, row.outbox_id, lostContest);
   return results;
 }
 
@@ -704,6 +784,10 @@ async function processPending(): Promise<void> {
        LIMIT ${WORKER_BATCH_SIZE}
     `;
     for (const row of rows) await footballGridSettlementService.settleMatch(row.match_id);
+    if (Date.now() >= nextParkedContestScanAt) {
+      nextParkedContestScanAt = Date.now() + PARKED_CONTEST_INTERVAL_MS;
+      await writeParkedContests().catch((error) => logger.error({ err: error }, 'Football Grid parked rated contests could not be read'));
+    }
     await processGovernorBacklog(rows.length > 0);
   } finally {
     workerRunning = false;
@@ -768,6 +852,9 @@ export const footballGridSettlementService = {
       return new Map();
     }
   },
+
+  /** Rated contests a settlement could not write (the worker's own pass; also for tests). */
+  writeParkedContests,
 
   start(): void {
     if (workerTimer) return;

@@ -27,10 +27,11 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 
 const { onlineQueueService } = await import('../../src/realtime/services/online-queue.service.js');
 const { onlineQueueRepo } = await import('../../src/modules/online/online-queue.repo.js');
-const { finishOnlineTable, seatOnlineTable, tableReservationKey } = await import('../../src/modules/online/online-tables.js');
+const { finishOnlineTable, releaseTableBots, seatOnlineTable, tableReservationKey } = await import('../../src/modules/online/online-tables.js');
 const { reconcileRoomReservation } = await import('../../src/modules/online/online-bots.js');
 const { onlineTable, TABLE_QUEUE, TABLE_DAILY_COINS } = await import('../../src/modules/online/online.registry.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
+const { storeRepo } = await import('../../src/modules/store/store.repo.js');
 const { setRankLayerKnownForTests } = await import('../../src/modules/rank/rank.db.js');
 setRankLayerKnownForTests(true);
 
@@ -410,6 +411,42 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     expect(receipt).toEqual({ coins: 0, due: 500 });
   });
 
+  it('two tables sharing two players in opposite finishing order pay at the same time without a deadlock', async () => {
+    const people = [await user(), await user(), await user(), await user()];
+    const tables: string[] = [];
+    for (let t = 0; t < 2; t += 1) {
+      const searches = [];
+      for (const p of people) searches.push(await search(p));
+      await pass();
+      const matchId = (await row(searches[0].id)).match_id!;
+      tables.push(matchId);
+      await db.sql`UPDATE room_matches SET status = 'completed', result = ${db.sql.json({ reason: 'score', standings: [] })} WHERE id = ${matchId}`;
+      await db.sql`UPDATE room_seats SET active = false WHERE match_id = ${matchId}`;
+    }
+    const finish = async (matchId: string, order: string[]) => {
+      const seats = await db.sql<Array<{ user_id: string }>>`SELECT user_id FROM room_seats WHERE match_id = ${matchId} ORDER BY slot`;
+      const standings = order.map((p, i) => ({ seat: seats.findIndex((s) => s.user_id === p), userId: p, points: 0, roundWins: 0, place: i + 1, withdrawn: false }));
+      return db.sql.begin((tx) => finishOnlineTable(tx as never, matchId, 'completed', { reason: 'score', standings }, null));
+    };
+    // Each payout stops after its first player until the other has paid one too (or is clearly waiting for this one).
+    const pay = storeRepo.addCoinsInTx.bind(storeRepo);
+    let first = 0;
+    const spy = vi.spyOn(storeRepo, 'addCoinsInTx').mockImplementation(async (...args) => {
+      const wallet = await pay(...args);
+      if ((first += 1) <= 2) for (let i = 0; i < 40 && first < 2; i += 1) await new Promise((r) => { setTimeout(r, 25); });
+      return wallet;
+    });
+    const [a, b, c, d] = people;
+    try {
+      const [one, two] = await Promise.all([finish(tables[0], [a, b, c, d]), finish(tables[1], [b, a, c, d])]);
+      expect(one.standings.map((s) => [s.userId, s.coins])).toEqual([[a, 500], [b, 300], [c, 0], [d, 0]]);
+      expect(two.standings.map((s) => [s.userId, s.coins])).toEqual([[b, 500], [a, 300], [c, 0], [d, 0]]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect([await coins(a), await coins(b)]).toEqual([800, 800]);
+  });
+
   it('computer seats are picked like Auction picks: near the level, on duty, under the daily cap, not met lately; each pick is counted', async () => {
     const tbilisiDay = db.sql`(now() AT TIME ZONE 'Asia/Tbilisi' - interval '7 hours')::date`;
     const hour = db.sql`extract(hour FROM now() AT TIME ZONE 'Asia/Tbilisi')::int`;
@@ -518,5 +555,25 @@ describe.skipIf(!url)('Football Treble online tables on real Postgres', { timeou
     await db.sql.begin((tx) => finishOnlineTable(tx as never, matchId, 'cancelled', { reason: 'cancelled', standings: [] }, null));
     expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations`).toHaveLength(0);
     expect(await db.sql`SELECT 1 FROM room_online_payouts`).toHaveLength(0);
+  });
+
+  it('a table whose finish failed still frees its own bots (and no other table\'s)', async () => {
+    const [a, b] = [await user(), await user()];
+    for (let i = 0; i < 6; i += 1) await bot();
+    const sa = await search(a, true);
+    await pass();
+    const sb = await search(b, true);
+    await pass();
+    const [ma, mb] = [(await row(sa.id)).match_id!, (await row(sb.id)).match_id!];
+    expect(ma).not.toBe(mb);
+    const keysOf = async (matchId: string) => (await db.sql<Array<{ keys: string[] }>>`SELECT reservation_keys AS keys FROM room_online_tables WHERE match_id = ${matchId}`)[0].keys;
+    const [ka, kb] = [await keysOf(ma), await keysOf(mb)];
+    expect(ka.length).toBeGreaterThan(0);
+    await db.sql.begin((tx) => releaseTableBots(tx as never, ma));
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${ka}::uuid[])`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${kb}::uuid[])`).toHaveLength(kb.length);
+    // A match that is not a table: nothing.
+    await db.sql.begin((tx) => releaseTableBots(tx as never, randomUUID()));
+    expect(await db.sql`SELECT 1 FROM synthetic_bot_reservations WHERE lobby_id = ANY(${kb}::uuid[])`).toHaveLength(kb.length);
   });
 });

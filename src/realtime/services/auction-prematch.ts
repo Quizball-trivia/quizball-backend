@@ -24,7 +24,8 @@ export function emitAuctionMatchFound(
   botPlayers: AuctionMatchFoundPayload['botPlayers'],
   locale: AuctionContentLocale,
   formation: FormationName,
-  origin: AuctionAnalyticsOrigin = 'queue'
+  origin: AuctionAnalyticsOrigin = 'queue',
+  roomIntro = false
 ): { countdownEndsAtMs: number } {
   const serverNowMs = Date.now();
   // Bots pop into the lineup at staggered, randomized moments — sometimes
@@ -33,6 +34,7 @@ export function emitAuctionMatchFound(
   const togetherRoll = Math.random();
   let previousDelayMs = 0;
   const staggeredBots = botPlayers.map((bot, index) => {
+    if (roomIntro) return { ...bot, joinDelayMs: 0 };
     const joinDelayMs = index === 0
       ? Math.round(Math.random() * 1_500)
       : togetherRoll < 0.25
@@ -42,8 +44,9 @@ export function emitAuctionMatchFound(
     return { ...bot, joinDelayMs };
   });
   const maxJoinDelayMs = staggeredBots.reduce((max, bot) => Math.max(max, bot.joinDelayMs), 0);
-  const lineupEndsAtMs = serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
-  const showdownEndsAtMs = lineupEndsAtMs + AUCTION_PREMATCH_SHOWDOWN_MS;
+  // Auction 2 introduces every seat inside one room. Keep the wire boundaries for older clients.
+  const lineupEndsAtMs = roomIntro ? serverNowMs : serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
+  const showdownEndsAtMs = lineupEndsAtMs + (roomIntro ? 2_500 : AUCTION_PREMATCH_SHOWDOWN_MS);
   const payload: AuctionMatchFoundPayload = {
     matchId,
     humanUserIds: humans.map((human) => human.userId),

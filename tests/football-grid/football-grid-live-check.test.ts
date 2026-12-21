@@ -149,6 +149,39 @@ describe('Tic Tac Toe live check: one move', () => {
     );
   });
 
+  describe('reviewed web evidence', () => {
+    const pair = { first: 'wildcard:position-mid', second: 'club:lumen-fc', source: page };
+    it.each(['ranked', 'unranked'] as const)('records the sourced %s acceptance against the current command', async policy => {
+      const move = input(policy);
+      expect(await runFootballGridLiveCheck({ ...move, reviews: [{ ...pair, decision: 'accept' }] })).toBe(true);
+      const insert = db.queries.find(q => q.query.includes('INSERT INTO football_grid_live_checks'))!;
+      expect(insert.values).toEqual(expect.arrayContaining(['cmd1', 'accepted', 'yes', true, page, 'cache', policy]));
+      expect(model.takeCheck).not.toHaveBeenCalled();
+      expect(events).toHaveLength(0);
+    });
+    it('rejects a reviewed miss immediately for an exact alias', async () => {
+      expect(await runFootballGridLiveCheck({ ...input('ranked'), typed: 'Lumen', resolvedExactly: true,
+        reviews: [{ ...pair, decision: 'reject' }] })).toBe(false);
+      expect(db.queries).toHaveLength(0);
+      expect(model.takeCheck).not.toHaveBeenCalled();
+    });
+    it('requests a spelling correction without revealing a different answer or starting a check', async () => {
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), locale: 'es',
+        reviews: [{ ...pair, decision: 'clarify' }] })).rejects.toMatchObject({
+        message: 'Revisa la ortografía y prueba con el nombre completo.', details: { gridCode: 'GRID_CHECK_SPELLING' },
+      });
+      expect(db.queries).toHaveLength(0);
+      expect(events).toHaveLength(0);
+    });
+    it.each([{ first: 'club:other' }, { source: '' }, { typed: 'Ivo Lumenn' }])(
+      'falls through for a different clue, missing source, or fuzzy identity %j', async change => {
+        model.search.mockResolvedValue({ ...no, source: page });
+        expect(await runFootballGridLiveCheck({ ...input('ranked'), ...change,
+          reviews: [{ ...pair, ...change, decision: 'accept' }] })).toBe(false);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
+  });
+
   describe('evidence before asking Sonnet', () => {
     const original = config.FOOTBALL_GRID_CONTRADICTIONS;
     beforeEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = 'enforce'; });
@@ -159,8 +192,70 @@ describe('Tic Tac Toe live check: one move', () => {
     const move = () => {
       const m = input('ranked');
       m.state.board.columns[1] = defender;
-      return { ...m, playerName: 'Lionel Messi', evidence };
+      return { ...m, typed: 'Lionel Messi', playerName: 'Lionel Messi', evidence };
     };
+
+    it.each(['club-quill-united', 'league:serie-a'])('accepts a single bound %s appearance in ranked, even after an unreviewed refusal', async key => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        const m = input('ranked');
+        m.state.board.columns[1] = criterion(key, 'Test', key.startsWith('club') ? 'club' : 'league');
+        db.replies[0].reply = () => [{ outcome: 'refused', searched: true, source_url: page, review: 'pending' }];
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
+          canonical: m.playerName, listed: ['club:lumen-fc'], proof: { [key]: '31415' },
+        }] });
+        expect(await runFootballGridLiveCheck({ ...m, evidence })).toBe(true);
+        const insert = db.queries.find(q => q.query.includes('INSERT INTO football_grid_live_checks'))!;
+        expect(insert.values).toEqual(expect.arrayContaining(['appearance', 'career', false,
+          'https://www.transfermarkt.com/spielbericht/index/spielbericht/31415']));
+        expect(events).toHaveLength(0);
+        expect(model.takeCheck).not.toHaveBeenCalled();
+      } finally { config.NODE_ENV = env; }
+    });
+
+    it.each([
+      ['major-leagues-3', { 'league:la-liga': '1', 'league:serie-a': '2', 'league:ligue-1': '3' }, true],
+      ['major-leagues-3', { 'league:la-liga': '1', 'league:serie-a': '1', 'league:ligue-1': '3' }, false],
+      ['titles-multiple-countries', { 'trophy:la-liga-title': '1', 'trophy:serie-a-title': '2' }, true],
+      ['titles-multiple-countries', { 'trophy:la-liga-title': '1', 'trophy:fa-cup': '2' }, false],
+    ] as const)('requires independent evidence for %s (%j)', async (key, proof, direct) => {
+      const env = config.NODE_ENV;
+      try {
+        config.NODE_ENV = 'staging';
+        const m = input('unranked');
+        m.state.board.columns[1] = criterion('wildcard:' + key, 'Test', 'wildcard');
+        db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => [{
+          canonical: m.playerName, listed: ['club:lumen-fc'], proof,
+        }] });
+        model.recall.mockResolvedValue(yes);
+        expect(await runFootballGridLiveCheck({ ...m, evidence })).toBe(true);
+        expect(model.recall).toHaveBeenCalledTimes(direct ? 0 : 1);
+      } finally { config.NODE_ENV = env; }
+    });
+
+    it.each(['outfield', 'conflicting years', 'fuzzy identity', 'verified birth'])('checks safe rejection boundaries for %s', async reason => {
+      config.FOOTBALL_GRID_CONTRADICTIONS = 'verified';
+      const m = input('ranked');
+      m.state.board.columns[1] = criterion(reason === 'outfield' ? 'wildcard:position-gk' : 'wildcard:born-1990s', 'Test', 'wildcard');
+      const listed = reason === 'conflicting years' ? [...evidence.listed, 'wildcard:born-1970s'] : evidence.listed;
+      model.search.mockResolvedValue({ ...yes, source: page });
+      const result = await runFootballGridLiveCheck({ ...m, evidence: { ...evidence, listed },
+        typed: reason === 'fuzzy identity' ? 'Ivo Lumn' : m.typed });
+      expect(result).toBe(reason !== 'verified birth');
+      expect(model.search).toHaveBeenCalledTimes(result ? 1 : 0);
+    });
+
+    it('accounts for returned tokens and web requests even on an unsure reading', async () => {
+      model.search.mockImplementation(async (_q, _name, _ms, usage) => {
+        usage({ input_tokens: 700, output_tokens: 40, server_tool_use: { web_search_requests: 1 } });
+        return null;
+      });
+      await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
+      const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
+      expect(JSON.parse(String(update.values.find(v => String(v).startsWith('{')))).search)
+        .toMatchObject({ input: 700, output: 40, searches: 1 });
+    });
 
     it('uses a reviewed staging fact before the ranked clock pauses even with broad rules off', async () => {
       const env = config.NODE_ENV;
@@ -186,7 +281,7 @@ describe('Tic Tac Toe live check: one move', () => {
           canonical: 'Ivo Lumen', excluded: true, listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
         }] });
         model.recall.mockResolvedValue(no);
-        await runFootballGridLiveCheck({ ...m, evidence });
+        await expect(runFootballGridLiveCheck({ ...m, evidence })).rejects.toThrow('try again');
         expect(model.takeCheck).toHaveBeenCalledOnce();
       } finally { config.NODE_ENV = env; }
     });
@@ -202,8 +297,9 @@ describe('Tic Tac Toe live check: one move', () => {
           canonical: 'Ivo Lumen', listed: ['club:lumen-fc'], proof: { 'manager:someone': '1234' },
         }] });
         model.search.mockResolvedValue({ ...no, source: page });
-        const result = await runFootballGridLiveCheck({ ...m, evidence });
-        expect(result).toBe(policy === 'unranked');
+        const result = runFootballGridLiveCheck({ ...m, evidence });
+        if (policy === 'ranked') await expect(result).rejects.toThrow('try again');
+        else await expect(result).resolves.toBe(true);
         expect(db.queries.filter(q => /football_career_snapshot|football_answer_facts/.test(q.query))).toHaveLength(1);
         expect(model.takeCheck.mock.calls.length > 0).toBe(policy === 'ranked');
         if (policy === 'unranked') expect(events).toHaveLength(0);
@@ -230,7 +326,7 @@ describe('Tic Tac Toe live check: one move', () => {
           model.search.mockResolvedValue({ ...yes, source: page });
           await runFootballGridLiveCheck({ ...m, evidence });
           expect(model.recall).not.toHaveBeenCalled();
-          const verify = status === 'fresh' || status === 'pending';
+          const verify = status !== 'confirmed';
           expect(model.search).toHaveBeenCalledTimes(verify ? 1 : 0);
           if (verify) expect(decided).toBe('accepted');
         } finally { config.NODE_ENV = env; }
@@ -447,6 +543,15 @@ describe('Tic Tac Toe live check: one move', () => {
     await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(false);
     expect(model.recall).not.toHaveBeenCalled();
     expect(db.queries.some((query) => query.query.includes('INSERT INTO football_grid_live_checks'))).toBe(false);
+  });
+
+  it('keeps missing provider allowance retryable, including replay', async () => {
+    model.takeCheck.mockResolvedValue(false);
+    await expect(runFootballGridLiveCheck(input('ranked'))).rejects.toThrow('try again');
+    expect(decided).toBe('unavailable');
+    db.replies.push({ match: 'SELECT outcome FROM football_grid_live_checks', reply: () => [{ outcome: 'unavailable' }] });
+    await expect(storedLiveCheck('cmd1', 'f2')).rejects.toThrow('try again');
+    expect(model.search).not.toHaveBeenCalled();
   });
 
   it('a reading of a brother or namesake settles nothing, even with a page', async () => {

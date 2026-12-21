@@ -13,7 +13,7 @@ The server checks both clues. A single contradiction suffices. A missing club, m
 
 ## Staging rollout
 
-Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. The default is off. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
+Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. The production default is off. Staging defaults to verified. In shadow, match the commandInboxId in the Football Grid clue contradiction log to football_grid_live_checks.command_inbox_id. Compare the proposed reason with the outcome and inspect the sources of every accepted conflict. Exclude cached answers and timeouts when calculating avoided calls. Track the number of submitted answers, checks, searches, accepted rescues, reported misses and elapsed time separately by ranked and friendly play.
 
 Before enforce, replay past accepted checks and review every contradiction against verified answers. Exercise both axes, translated names, reconnects, clock behavior, multiple roles and current transfers. Leave uncertain rules off if valid answers would be lost. Use off to stop the local refusals. No production configuration change is part of this work.
 
@@ -41,7 +41,7 @@ Run `npx tsx scripts/football-grid-coverage.ts check <review.json>` to compare s
 
 ## Shared staging pilot for Tic Tac Toe and Sky Shot
 
-Only staging reads football_answer_facts. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch, which stays off.
+Only staging reads football_answer_facts. Set FOOTBALL_CAREER_PILOT=off to bypass it in both games. This pilot is separate from the broader FOOTBALL_GRID_CONTRADICTIONS switch.
 
 Publish from the private career store using a stable player ID and matching birth date. Keep only unique exact full names across the sealed version. Use NFC lowercase keys. Bind each reviewed negative to a grid clue key prefixed with grid: or to questionKey for a Sky Shot question. Keep the same exclusions on each alias of a player. Expire every row within 31 days. Refresh after review or let it lapse. Never copy answer lists or the source export into Git.
 
@@ -59,6 +59,16 @@ The shared short-list matcher uses exact career spellings as a fallback for its 
 
 After local checks, ranked exceptions go directly to web search. A memory-only rejection from another game cannot decide a ranked move unless HQ confirmed it. A fresh yes or no needs a source and the same player. Unranked checks still start with recall.
 
-A timeout or an uncertain result cancels the answer through the existing retryable judge error. Replaying the command returns the same error. A new submission uses a new command and remains subject to the clock and check limits. No automated retry runs during play. With exhausted allowances the original answer list still decides the move.
+A timeout or an uncertain result cancels the answer through the existing retryable judge error. Replaying the command returns the same error. A new submission uses a new command and remains subject to the clock and check limits. No automated retry runs during play. Staging also cancels a lookup that runs out of allowance.
 
 Watch search consumption per UTC day in open_answer_checks for football_grid_ranked. Direct searches may use its allocation sooner. Separate unavailable results from sourced rejections, timeouts and uncertain results when measuring accuracy.
+
+## Staging evidence checks
+
+Staging uses the pinned version and exact clue bindings. A single missing club or league can be proved by a match sheet when the other clue already lists the player. The ranked path requires an exact identity and records the match URL under model career with searched false. Multi-clue additions, managers and aggregate facts still need independent ranked verification. When the model disagrees with positive match evidence, the player can retry. A primary position alone cannot rule out another role in verified mode.
+
+The staging publisher can include staging-prefixed proof keys for two separate senior match sheets spanning different coaches or competitions. The production publisher filters them out. Distinct appearances across three major leagues or title-winning campaigns in two countries can fill an unranked gap. The snapshot expiry and identity checks apply to all of these paths.
+
+HQ-confirmed, sourced positive checks take priority in the 30-day cache for the same version, player and unordered clue pair. Reused decisions never extend the original expiry. Corrections to the permanent lists still go through the content pipeline.
+
+Use check_details.route to group fallbacks. The recall and search objects record provider usage when returned. A null step means the request was attempted with no usage response. Sum estimatedMicroUsd across both steps and report missing usage separately. The estimate assumes standard Sonnet 5.5 pricing without caching. No new player text is collected.

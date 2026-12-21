@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { answerTag } from '../../src/modules/room/games/zone-match/zone-match.answer-check.js';
 import {
   applyCommand, categoryTally, seatsChanged, startMatch, tick, viewOf, zoneMatchPackSchema, type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
@@ -110,6 +111,16 @@ describe('zone match category tally', () => {
       }
       if (!acted) { now = Math.max(now + 1, s.deadline); s = tick(s, content, now); }
     }
+    // The open question brings each seat a check its right option alone matches, never the answer; gone once it is locked.
+    const right = s.match.mcq!.question.correctIndex;
+    for (const seat of [0, 1]) {
+      const view = viewOf(s, content, seat, 'en');
+      expect(view.match.mcq!.question.correctIndex).toBe(-1);
+      expect(view.answerCheck!.key).toBe(s.match.mcq!.key);
+      expect([0, 1, 2, 3].filter((o) => answerTag(view.answerCheck!.salt, o) === view.answerCheck!.tag)).toEqual([right]);
+    }
+    const locked = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: right }, now).state;
+    expect(viewOf(locked, content, 0, 'en').answerCheck).toBeUndefined();
     const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
     s = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: q.correctIndex }, now + 300).state;
     const left = seatsChanged(s, [{ seat: 1, change: 'leave' }]);

@@ -39,5 +39,10 @@ CREATE TABLE IF NOT EXISTS public.rank_head_starts (
   elo integer NOT NULL CHECK (elo BETWEEN 1000 AND 1200),
   PRIMARY KEY (user_id, game_key, season_number)
 );
-ALTER TABLE public.rank_head_starts ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.rank_head_starts'::regclass) THEN
+    ALTER TABLE public.rank_head_starts ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $$;
 REVOKE ALL ON public.rank_head_starts FROM PUBLIC, anon, authenticated;

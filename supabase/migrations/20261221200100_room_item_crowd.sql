@@ -18,5 +18,11 @@ CREATE TABLE IF NOT EXISTS public.room_item_crowd (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (game, item_id)
 );
-ALTER TABLE public.room_item_crowd ENABLE ROW LEVEL SECURITY;
+-- Only when it is off: a second run (staging had this file as 20261220140100) must not lock a table matches use.
+DO $$
+BEGIN
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.room_item_crowd'::regclass) THEN
+    ALTER TABLE public.room_item_crowd ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $$;
 REVOKE ALL ON public.room_item_crowd FROM PUBLIC, anon, authenticated;

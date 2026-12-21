@@ -127,7 +127,7 @@ const lotResultMs = (resolution: 'sold' | 'assigned' | 'unsold' | null): number 
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
-  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null);
+  return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length));
 };
 
 export class Auction2ActionError extends Error {

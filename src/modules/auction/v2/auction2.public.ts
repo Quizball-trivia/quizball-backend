@@ -321,8 +321,10 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     table: leagueOver ? tournament.table : state.seats.map((seat, index) => ({
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
-    // Who reaches the final is a result too, until the league is over.
-    final: leagueOver ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    // Who reaches the semi-finals is a result too, until the league is over; who wins them, until they are played.
+    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
+    // Who reaches the final is a result too, until the league is over (and, with semi-finals, until they are played).
+    final: leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }

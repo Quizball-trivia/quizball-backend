@@ -203,7 +203,9 @@ describe('registerAuctionHandlers', () => {
   it('a guest\'s cancel ends the waiting table it is about, not one started since', async () => {
     const { beginPracticeStart, attachPracticeSearchId, isPracticeStartCurrent } = await import('../../src/realtime/services/practice-start-delay.js');
     const { socket, handlers } = createSocket();
-    registerAuctionHandlers({} as QuizballServer, socket);
+    const roomEmit = vi.fn();
+    const to = vi.fn(() => ({ emit: roomEmit }));
+    registerAuctionHandlers({ to } as unknown as QuizballServer, socket);
     const [old, running] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
     const key = `auction:${socket.data.user!.id}`;
     const token = beginPracticeStart(key);
@@ -213,7 +215,9 @@ describe('registerAuctionHandlers', () => {
     expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenLastCalledWith(expect.anything(), socket, old);
     await handlers.get('auction:search_cancel')?.({ searchId: running });
     expect(isPracticeStartCurrent(key, token)).toBe(false);
-    expect(socket.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: running, reason: 'cancelled' });
+    // Every tab that shows the search hears it.
+    expect(to).toHaveBeenLastCalledWith('user:user-1');
+    expect(roomEmit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: running, reason: 'cancelled' });
   });
 
   it('a table that could not be read is a failed try, not a match that is gone', async () => {

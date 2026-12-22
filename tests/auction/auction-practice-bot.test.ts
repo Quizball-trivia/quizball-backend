@@ -265,6 +265,18 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     } finally { cancelled.ids.clear(); cancelled.all = false; }
   });
 
+  it('nor is one cancelled through another server while its table is being made, and its page is told', async () => {
+    const { io } = createIo();
+    const socket = createSocket({ id: 'guest-15', nickname: 'Quiet Libero 3000', is_guest: true });
+    auctionContentServiceMock.getRandomPublishedAuctionCard.mockImplementation(async () => { cancelled.all = true; return publishedCard(); });
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    } finally { cancelled.all = false; }
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    const events = socket.emit.mock.calls.filter(([event]) => String(event).startsWith('auction:search_'));
+    expect(events).toEqual([['auction:search_start', expect.anything()], ['auction:search_cancelled', { searchId: (events[0][1] as { searchId: string }).searchId, reason: 'cancelled' }]]);
+  });
+
   it('a cancel that arrives while the language is still looked up is kept', async () => {
     const { io } = createIo();
     const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });

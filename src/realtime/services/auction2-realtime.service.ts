@@ -588,6 +588,7 @@ export async function startAuction2MatchForHumans(
     });
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
     const initial: Auction2MatchState = rated ? { ...dealt, rated: true } : dealt;
+    if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     const rosterElo = new Map(persistentBots.flatMap((bot) => (bot.userId && bot.elo !== undefined
       ? [[bot.userId, { elo: bot.elo, skill: bot.botProfile?.baseSkill ?? 0.5 }] as const] : [])));

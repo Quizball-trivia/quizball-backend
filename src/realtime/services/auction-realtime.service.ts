@@ -233,6 +233,11 @@ async function handleStartPracticeMatch(
   attachPracticeSearchId(key, token, searchId);
   // The cancel may have reached another server, which cannot see this wait.
   const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
+  const endedElsewhere = async () => {
+    if (!await cancelledElsewhere()) return false;
+    if (current()) socket.emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    return true;
+  };
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
@@ -292,7 +297,7 @@ async function handleStartPracticeMatch(
       botCount: 0,
     } satisfies AuctionSearchStartedPayload);
     const proceed = await waitForPracticeStart(key, token, delayMs);
-    if (!proceed || await cancelledElsewhere()) return;
+    if (!proceed || await endedElsewhere()) return;
     // The tab that searched is gone; one that only shows its search would do so for ever.
     const endOrphanedSearch = async () => {
       if (await practiceStartedElsewhere('auction', user.id, searchId)) return;
@@ -312,7 +317,7 @@ async function handleStartPracticeMatch(
       return;
     }
   const completed = await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
-    if (await cancelledElsewhere() || !current()) return;
+    if (await endedElsewhere() || !current()) return;
     if (!socket.connected) { await endOrphanedSearch(); return; }
     // Under the lock: a table another replica/tab seated since the wait is
     // re-attached here, so two starts can never produce two tables.
@@ -349,7 +354,7 @@ async function handleStartPracticeMatch(
       );
     } catch (error) {
       if (error instanceof AuctionPracticeStartAbandonedError) {
-        if (current() && !socket.connected) await endOrphanedSearch();
+        if (current() && !await endedElsewhere() && !socket.connected) await endOrphanedSearch();
         return;
       }
       const payload = toAuctionErrorPayload(error, {
@@ -442,6 +447,7 @@ export async function startAuctionMatchForHumans(
 
     // Last look before the table exists (reservations are released by the
     // compensation below); from here on a cancel can no longer undo the seating.
+    if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     saved = await auctionStateStore.save(withRound, { now: context.now(), claimKey: options.claimKey });
   } catch (error) {

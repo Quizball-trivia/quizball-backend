@@ -701,6 +701,7 @@ async function startBotPair(
         // Last look before the match exists: a practice cancel that landed during
         // reservation/pairing aborts here (reservation + pairing are compensated
         // below); from here on a cancel can no longer undo the seating.
+        if (options.stillWanted && !await options.stillWanted()) throw new Error('GRID_PRACTICE_START_ABANDONED');
         if (options.claimSeating && !options.claimSeating()) throw new Error('GRID_PRACTICE_START_ABANDONED');
         state = (await withPairingHeartbeat(pairingToken, () => (
           footballGridService.createMatch({
@@ -984,6 +985,12 @@ export const footballGridMatchmakingService = {
     const searchId = randomUUID();
     // The cancel may have reached another server, which cannot see this wait.
     const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
+    /** That cancel may have named the id this search was resumed from, which its page no longer shows. */
+    const endedElsewhere = async () => {
+      if (!await cancelledElsewhere()) return false;
+      if (current()) emitSearchState(io, userId, { state: 'idle', searchId });
+      return true;
+    };
     try {
       if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
@@ -1026,7 +1033,7 @@ export const footballGridMatchmakingService = {
       });
       const proceed = await waitForPracticeStart(key, token, delayMs);
       // Cancelled or superseded: nothing to pair.
-      if (!proceed || await cancelledElsewhere()) return;
+      if (!proceed || await endedElsewhere()) return;
       if (!socket.connected) {
         await endOrphanedPractice(io, userId, search.searchId);
         return;
@@ -1084,7 +1091,7 @@ export const footballGridMatchmakingService = {
       });
       if (!paired) {
         // Cancelled while seating: the guest already got its idle state.
-        if (!current() || await cancelledElsewhere()) return;
+        if (!current() || await endedElsewhere()) return;
         // A concurrent start (second tab, repeated event) may have won the lock
         // and created the match: re-deliver it instead of reporting a failure.
         if (await deliverMatchMadeMeanwhile(io, userId)) return;

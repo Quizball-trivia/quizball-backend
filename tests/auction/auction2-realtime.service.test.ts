@@ -450,6 +450,15 @@ describe('auction 2.0 realtime', () => {
     }
   });
 
+  it('a table called off while it is being made is not saved', async () => {
+    const { io } = makeIo(new Map());
+    let looks = 0;
+    await expect(service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin: 'practice' }, {
+      stillWanted: async () => { looks += 1; return looks === 1; }, claimSeating: () => true,
+    })).rejects.toThrow();
+    expect([looks, store.states.size]).toEqual([2, 0]);
+  });
+
   it('a ranked table that cannot be rated does not start (its tickets are refunded, not spent on an unrated game)', async () => {
     rank.on = true;
     rank.admit = false;

@@ -406,6 +406,40 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(emitted(guest, 'grid:error')).toEqual([]);
   });
 
+  it('nor one cancelled there while that opponent is being booked, and its page is told', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    const guest = socket('guest-17');
+    const states = () => (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
+      .flatMap((r) => r.value.emit.mock.calls).filter(([event]) => event === 'grid:search_state').map(([, p]) => p as { state: string; searchId: string });
+    const before = states().length;
+    state.createPairing.mockImplementationOnce(async () => {
+      await rememberCancelledSearch(states().filter((p) => p.state === 'searching').at(-1)!.searchId);
+    });
+    await footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
+    const mine = states().slice(before);
+    expect(mine.at(-1)).toMatchObject({ state: 'idle', searchId: mine[0].searchId });
+  });
+
+  it('a restored guest search cancelled under its old id lets its page go', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const guest = socket('guest-18');
+    const old = '00000000-0000-4000-8000-0000000000a1';
+    const states = () => (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
+      .flatMap((r) => r.value.emit.mock.calls).filter(([event]) => event === 'grid:search_state').map(([, p]) => p as { state: string; searchId: string });
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european', resume: true, searchId: old });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const shown = states().at(-1)!;
+    expect(shown.state).toBe('searching');
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('guest-18'), old);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await run;
+    expect(state.createMatch).not.toHaveBeenCalled();
+    expect(states().at(-1)).toMatchObject({ state: 'idle', searchId: shown.searchId });
+    vi.useRealTimers();
+  });
+
   it('a restored guest search that is cancelled ends the one it came from too', async () => {
     vi.useFakeTimers();
     flags.delayMs = 5_000;

@@ -32,7 +32,7 @@ import {
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
-import { countUnnamedCancel, isSameSearch, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch, unnamedCancels } from './cancelled-search.js';
+import { countUnnamedCancel, isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch, unnamedCancels } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
@@ -350,7 +350,19 @@ export const auctionMatchmakingService = {
             await clearAuctionUserMatchIndexAnyMode(user.id, activeNow).catch(() => {});
           }
           const existingSearchId = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
-          if (existingSearchId) {
+          // Cancelled, but the cancel gave up waiting for this player's lock: it is carried out here.
+          const calledOff = existingSearchId
+            && (await isSearchCancelled(existingSearchId) || await unnamedCancels(user.id) > cancelsBefore);
+          if (calledOff) await removeQueuedSearchForUser(redis, user.id);
+          // Once more: the wait for this lock can outlast the cancel's own wait for the player's.
+          if (await stoppedByCancel()) {
+            if (calledOff) {
+              io.to(`user:${user.id}`).emit('auction:search_cancelled', { searchId: existingSearchId, reason: 'cancelled' });
+              emitAllQueueStatuses(io, await listQueuedSearches(redis));
+            }
+            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
+          }
+          if (existingSearchId && !calledOff) {
             const existing = await readSearch(redis, existingSearchId);
             if (existing) {
               // Re-attaching to an in-flight search (e.g. a page reload). Make
@@ -372,11 +384,6 @@ export const auctionMatchmakingService = {
               };
             }
             await redis.hDel(AUCTION_MM_USER_MAP_KEY, user.id);
-          }
-
-          // Once more: the wait for this lock can outlast the cancel's own wait for the player's.
-          if (await stoppedByCancel()) {
-            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
           }
 
           const now = Date.now();

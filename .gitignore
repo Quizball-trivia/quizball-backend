@@ -26,6 +26,7 @@ coverage/
 supabase/.temp/
 # Secrets/scripts
 scripts/*
+!scripts/grid-guest-search.mjs
 !scripts/hq-clickhouse/
 !scripts/generate-image-question-preview.ts
 !scripts/season-awards.ts

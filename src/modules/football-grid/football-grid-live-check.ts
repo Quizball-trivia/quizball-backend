@@ -3,7 +3,7 @@ import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
 import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
-import { careerSheets, ownTeammate, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
+import { careerSheets, ownTeammate, provenVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
@@ -56,8 +56,8 @@ export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLE
 /** Abuse guard, far above what anyone plays (81 in the busiest half day): past it a move is judged by our lists alone. */
 export const LIVE_CHECKS_PER_DAY = 300;
 
-/** Kept free for a web search when a career sheet is read first. */
-const SEARCH_MS = 5_500;
+/** Kept free for a web search and the lookup of its allowance when a career sheet or the model's memory is asked first. */
+const SEARCH_MS = 5_750;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -475,7 +475,8 @@ export async function runFootballGridLiveCheck(input: {
     if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5), false, 500))) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
     const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
-    const read = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    const read = said && provenVerdicts(said, sheets, [row, column]);
     // Only a refusal needs it, and it may not eat into the time kept for the search.
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
     const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
@@ -499,12 +500,13 @@ export async function runFootballGridLiveCheck(input: {
     }
     // Memory is asked only in the time a search does not need; without that time the search is asked at once.
     const recallMs = Math.min(left() - SEARCH_MS, 5_000);
-    const asksMemory = !searched && policy === 'unranked' && !disputed && recallMs >= 1_500;
-    if (asksMemory) {
-      if (!(await within(takeCheck(pool, 'recall', 0.25), false, 500))) unavailable = true;
-      else recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left() - SEARCH_MS, 5_000), meter('recall')));
+    if (!searched && policy === 'unranked' && !disputed && recallMs >= 1_500) {
+      // Null: the lookup was too slow, so the search is asked instead.
+      const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25), null, recallMs - 1_000);
+      if (allowed === false) unavailable = true;
+      else if (allowed) recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left() - SEARCH_MS, 5_000), meter('recall')));
     }
-    const needsSearch = !searched && !(asksMemory && (unavailable || recalled?.verdict === 'yes' || recalled?.verdict === 'no'));
+    const needsSearch = !searched && !unavailable && recalled?.verdict !== 'yes' && recalled?.verdict !== 'no';
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));

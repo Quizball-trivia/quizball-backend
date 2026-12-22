@@ -19,10 +19,10 @@ export function sheetIsHis(key: string, sheet: Record<string, unknown>, name: st
   const page = plain(String(sheet.page ?? ''));
   if (key.startsWith('manager:')) return key === `manager:${page}`;
   if (!name) return false;
-  if (!dob) return page === plain(name);
   const born = String(sheet.born ?? '');
-  // 1 January stands for a year without a day.
-  return born === dob || (dob.endsWith('-01-01') && born.slice(0, 4) === dob.slice(0, 4));
+  if (dob && born === dob) return true;
+  // 1 January stands for a year without a day: too little without his name.
+  return page === plain(name) && (!dob || (dob.endsWith('-01-01') && born.slice(0, 4) === dob.slice(0, 4)));
 }
 
 /** The stored career sheets a square needs, or null when one of them is missing: then only a web search can settle it. */
@@ -47,10 +47,11 @@ export const SHEET_TASK = `You judge one answer in a football quiz game. You get
 Decide each clue on its own:
 - "yes": the sheet itself proves it, never your knowledge alone, and proves that he played. Being at a club, or an honour on his list, proves nothing by itself: a man can miss a whole season or a whole cup run. So:
   a club or a league: a spell there with at least one league game;
-  a manager: he was at that club while the manager had it, and either his whole spell, with games, lies inside the manager's time there, or the two share at least two full seasons and he averaged about 15 or more games a season;
-  a teammate: the same, between the two spells, and the games of both must show it;
-  a trophy: the win is listed for his club, he averaged about 15 or more games a season there, and it is not from the season he came or left;
-  a national team: at least one cap.
+  a manager: he was at that club, or in that national team, while the manager had it, with games;
+  a teammate: both were at the same club in the same season, with games;
+  a league title: it is listed for his club in a season he played there;
+  a national team: at least one cap;
+  a cup, a European trophy or a treble: never, because the sheet counts league games only.
   When any of this is missing, say "unsure", however likely it is.
 - "no": the sheet rules it out, or it is silent where it would have to show it, and what you know agrees that it is false.
 - "unsure": the sheet does not settle it, years only touch (one leaves the year the other comes), a page looks incomplete, or your own knowledge disagrees with the sheet.
@@ -68,6 +69,73 @@ export function sheetQuestion(playerName: string, evidence: SheetEvidence,
     ...(evidence.clues[i] ? { 'his page': career(clues[i]!.family, evidence.clues[i]!.sheet) } : {}) });
   return JSON.stringify({ footballer: playerName, sheet: evidence.player.sheet, clue1: clue(0), clue2: clue(1) });
 }
+
+interface Spell { team: string; from: number; to: number; games: number }
+
+/** Pure: the dated spells of a sheet's list, such as "2011-2013 Lumen FC [40 league games]"; a manager's have no games. */
+export function spellsOf(list: unknown): Spell[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((line) => {
+    const read = /^((?:\d{4}(?:-(?:\d{4}|now))?(?:, )?)+) (.+?)(?: \(loan\))?(?: \[(\d+|\?) (?:league games|caps).*\])?$/.exec(String(line));
+    const years = read?.[1]!.split(', ') ?? [];
+    // The games of a spell in two parts cannot be told apart.
+    if (!read || (years.length > 1 && read[3] !== undefined)) return [];
+    const team = plain(read[2]!).split('-').filter((word) => !/^(fc|cf|afc|sc|ac)$/.test(word)).join('-');
+    return years.map((part) => {
+      const [from, to] = part.split('-');
+      return { team, from: Number(from), to: to === 'now' ? new Date().getUTCFullYear() : Number(to ?? from), games: Number(read[3]) || 0 };
+    });
+  });
+}
+
+const seasons = ({ from, to }: Spell): number => Math.max(1, to - from);
+/** The most seasons of a spell he can have missed: nobody plays more than about 38 league games in one. */
+const missed = (spell: Spell): number => (spell.games ? Math.max(0, seasons(spell) - Math.ceil(spell.games / 38)) : Infinity);
+/** Whole seasons two spells share. A spell inside one year counts only when the other man was there before and after it. */
+function shared(a: Spell, b: Spell): number {
+  if (a.team !== b.team) return 0;
+  if (a.from === a.to) return b.from < a.from && a.to < b.to ? 1 : 0;
+  if (b.from === b.to) return a.from < b.from && b.to < a.to ? 1 : 0;
+  return Math.max(0, Math.min(a.to, b.to) - Math.max(a.from, b.from));
+}
+
+/**
+ * Pure: whether the sheet's own numbers leave no way that he did not play. Between them the two men can have missed
+ * fewer seasons than they share. Null: nothing to count for this clue, the model's reading stands.
+ */
+export function playedProof(criterion: Pick<FootballGridCriterionView, 'family' | 'key'>, own: Record<string, unknown>, his: Record<string, unknown> | null): boolean | null {
+  const clubs = spellsOf(own.clubs);
+  if (criterion.family === 'teammate') {
+    return clubs.some((a) => spellsOf(his?.clubs).some((b) => missed(a) + missed(b) < shared(a, b)));
+  }
+  if (criterion.family === 'manager') {
+    const jobs = spellsOf(his?.managed);
+    // Caps are too few to count seasons with: all of them must fall in the manager's time.
+    const capped = spellsOf(own['national teams']).some((a) => a.games > 0 && jobs.some((b) => a.team === b.team && b.from < a.from && a.to < b.to));
+    return capped || clubs.some((a) => jobs.some((b) => missed(a) < shared(a, b)));
+  }
+  if (criterion.family === 'trophy_award') {
+    const title = /^trophy:(.+)-title$/.exec(criterion.key)?.[1];
+    if (!title || !Array.isArray(own.honours)) return false;
+    return own.honours.some((line) => {
+      const [, team, won, years] = /^(.+?): (.+?) (\d{4}–\d{2,4}(?:, .*)?)$/.exec(String(line)) ?? [];
+      if (!team || plain(won!) !== title) return false;
+      const [spell] = spellsOf([`2000 ${team}`]);
+      return [...years!.matchAll(/(\d{4})–/g)].some(([, year]) => clubs.some((a) => a.team === spell?.team && a.from < a.to
+        && a.from <= Number(year) && Number(year) < a.to && missed(a) === 0));
+    });
+  }
+  return criterion.key === 'wildcard:treble-winner' || criterion.key === 'wildcard:champions-league-2plus'
+    || criterion.key === 'wildcard:titles-multiple-countries' ? false : null;
+}
+
+/** Pure: a "yes" the sheet's numbers do not prove stays open, and one they prove needs no more than the model's "unsure". */
+export const provenVerdicts = (verdicts: readonly ClueVerdict[], evidence: SheetEvidence,
+  clues: ReadonlyArray<Pick<FootballGridCriterionView, 'family' | 'key'>>): ClueVerdict[] => verdicts.map((verdict, i) => {
+  if (verdict === 'no') return verdict;
+  const proof = playedProof(clues[i]!, evidence.player.sheet, evidence.clues[i]?.sheet ?? null);
+  return proof === null ? verdict : proof ? 'yes' : 'unsure';
+});
 
 /**
  * Pure: one clue ruled out refuses the answer, both proven accept it; anything else is left to a web search. So is a

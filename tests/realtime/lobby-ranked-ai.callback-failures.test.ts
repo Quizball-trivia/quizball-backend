@@ -74,6 +74,9 @@ vi.mock('../../src/realtime/services/lobby-draft-start.service.js', () => ({
   startDraft: (...args: unknown[]) => startDraftMock(...args),
 }));
 vi.mock('../../src/core/rng.js', () => ({ getRandom: () => 0.5 }));
+vi.mock('../../src/modules/partners/games/ranked/ranked-entries.js', () => ({
+  markPartnerRankedOpponentShown: vi.fn().mockResolvedValue(true),
+}));
 vi.mock('../../src/core/harness-timing.js', () => ({ harnessDelayMs: (n: number) => n }));
 
 type RoomEvent = { room: string; event: string; payload?: unknown };
@@ -287,5 +290,26 @@ describe('startRankedAiDraft failure notification', () => {
 
     expect(terminalAborts('user:human')).toHaveLength(0);
     expect(sessionGuard.emitState).toHaveBeenCalledWith(io, 'human');
+  });
+});
+
+describe('which bots a search may meet', () => {
+  it('a Freecroco player is offered Georgian bots only', async () => {
+    const started = await startRankedAiForUser(io, 'human', { skipSearchEmit: true, searchDurationMs: SEARCH_MS, partner: true });
+    expect(started).toBe(true);
+    expect(selectionService.selectAndReserve).toHaveBeenCalledWith(expect.objectContaining({ onlyCountries: ['GE'] }));
+  });
+
+  it('a Freecroco player whose Georgian pick fails still gets a bot', async () => {
+    selectionService.selectAndReserve.mockResolvedValueOnce(null);
+    const started = await startRankedAiForUser(io, 'human', { skipSearchEmit: true, searchDurationMs: SEARCH_MS, partner: true });
+    expect(started).toBe(true);
+    expect(selectionService.selectAndReserve).toHaveBeenCalledTimes(2);
+    expect(selectionService.selectAndReserve.mock.calls[1]![0]).not.toHaveProperty('onlyCountries');
+  });
+
+  it('a Quizball player keeps the international roster', async () => {
+    await runSearchPhase();
+    expect(selectionService.selectAndReserve.mock.calls[0]![0]).not.toHaveProperty('onlyCountries');
   });
 });

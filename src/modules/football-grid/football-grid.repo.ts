@@ -1846,18 +1846,15 @@ export const footballGridRepo = {
     return rows[0]?.later === true;
   },
 
-  /** The match was made for this player from this very queue search. */
-  async isMatchOfSearch(matchId: string, userId: string, searchId: string): Promise<boolean> {
-    const rows = await sql<Array<{ found: boolean }>>`
-      SELECT EXISTS (
-        SELECT 1 FROM football_grid_matches gm
-          JOIN football_grid_pairings p ON p.pairing_token = gm.pairing_token
-         WHERE gm.match_id = ${matchId}
-           AND ((p.user_a_id = ${userId} AND p.search_a_id = ${searchId})
-             OR (p.user_b_id = ${userId} AND p.search_b_id = ${searchId}))
-      ) AS found
+  /** The search of this player that made the match; null when none did (a friend room's, a later board). */
+  async getSearchOfMatch(matchId: string, userId: string): Promise<string | null> {
+    const rows = await sql<Array<{ search_id: string | null }>>`
+      SELECT (CASE WHEN p.user_a_id = ${userId} THEN p.search_a_id ELSE p.search_b_id END)::text AS search_id
+        FROM football_grid_matches gm
+        JOIN football_grid_pairings p ON p.pairing_token = gm.pairing_token
+       WHERE gm.match_id = ${matchId} AND ${userId} IN (p.user_a_id, p.user_b_id)
     `;
-    return rows[0]?.found === true;
+    return rows[0]?.search_id ?? null;
   },
 
   async getMatchTheme(matchId: string): Promise<string> {

@@ -2643,7 +2643,9 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: searchBId })).toBeNull();
       await footballGridService.acknowledgeHandoff({ matchId: board.matchId, userId: playerB, expectedStateVersion: board.stateVersion });
       expect(await footballGridService.callOffForCancelledSearch({ userId: playerB, searchId: searchBId })).toBeNull();
-      expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: searchAId }))
+      // The id it was restored from is that search too.
+      const old = randomUUID();
+      expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: old, sameSearch: async (a, b) => a === searchAId && b === old }))
         .toMatchObject({ matchId: board.matchId, phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
     });
   });

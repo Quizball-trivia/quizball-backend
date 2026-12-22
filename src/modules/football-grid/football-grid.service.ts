@@ -1163,10 +1163,12 @@ export const footballGridService = {
   /**
    * The player cancelled a search that had just been paired: the match it made is called off at once, so the other
    * player does not wait out the opening. Null when that search made no match, or the player already opened it.
+   * `sameSearch`: a restored search carries a new id, and its cancel may name the old one.
    */
-  async callOffForCancelledSearch(input: { userId: string; searchId: string }): Promise<FootballGridState | null> {
+  async callOffForCancelledSearch(input: { userId: string; searchId: string; sameSearch?: (a: string, b: string) => Promise<boolean> }): Promise<FootballGridState | null> {
     const matchId = await footballGridRepo.getActiveMatchIdForUser(input.userId);
-    if (!matchId || !await footballGridRepo.isMatchOfSearch(matchId, input.userId, input.searchId)) return null;
+    const searchId = matchId && await footballGridRepo.getSearchOfMatch(matchId, input.userId);
+    if (!matchId || !searchId || !(searchId === input.searchId || await input.sameSearch?.(searchId, input.searchId))) return null;
     return this.callOffUnopened({ userId: input.userId, matchId });
   },
 

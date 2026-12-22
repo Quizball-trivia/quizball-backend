@@ -43,6 +43,7 @@ import type {
   GridCheckingPayload,
   OpponentInfo,
 } from '../socket.types.js';
+import { isSameSearch } from './cancelled-search.js';
 import { footballGridPresenceService } from './football-grid-presence.service.js';
 import { transitionFootballGridSocket } from '../football-grid-socket-transition.js';
 import { getRedisClient } from '../redis.js';
@@ -1258,7 +1259,7 @@ export const footballGridRealtimeService = {
 
   /** A cancelled search that had already been paired: its unopened match ends for both, unrated. */
   async callOffCancelledSearch(io: QuizballServer, userId: string, searchId: string): Promise<void> {
-    const state = await footballGridService.callOffForCancelledSearch({ userId, searchId });
+    const state = await footballGridService.callOffForCancelledSearch({ userId, searchId, sameSearch: isSameSearch });
     if (state) await applyAndBroadcast(io, async () => state);
   },
 

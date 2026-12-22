@@ -904,6 +904,20 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
   });
 
+  it('removes the search when nobody can say whether the player is still here', async () => {
+    const { io, roomEmit, roomSockets } = createIo();
+    const firstSocket = socket('u1', 'One');
+    roomSockets.set('user:u1', []);
+    await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
+    const unanswered = { ...io, in: () => ({ fetchSockets: () => new Promise(() => {}) }) } as unknown as QuizballServer;
+
+    const leaving = auctionMatchmakingService.handleSocketDisconnect(unanswered, firstSocket);
+    await vi.advanceTimersByTimeAsync(2_100);
+    await leaving;
+
+    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.objectContaining({ reason: 'disconnect' }));
+  });
+
   it('removes the search of a player whose connection drops while it is being written', async () => {
     const { io, roomEmit, roomSockets } = createIo();
     const firstSocket = socket('u1', 'One');

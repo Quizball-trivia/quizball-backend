@@ -383,8 +383,6 @@ export async function runFootballGridLiveCheck(input: {
     }
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
-  const ruledOutMode = config.FOOTBALL_GRID_RULED_OUT;
-  let recordRuledOut: (() => Promise<void>) | null = null;
   if (!known && !verifyCareer && e && mode !== 'off') {
     const unavailable = (err: unknown): null => {
       logger.warn({ err }, 'Football Grid coverage unavailable');
@@ -393,31 +391,24 @@ export async function runFootballGridLiveCheck(input: {
     const enforced = (reason: string): boolean => mode === 'enforce' || (mode === 'verified' && exact && e.usable &&
       (reason === 'career' || reason === 'list' || (reason === 'birth_decade' &&
         e.listed.filter(k => k.startsWith('wildcard:born-')).length === 1)));
-    const { sourceId, dob } = e;
     // Fresher match evidence outranks a published career: when it did not answer, a ruled-out clue settles nothing.
-    // The same footballer the model would be asked about, so no exact spelling is needed.
-    const ruledOut = ruledOutMode !== 'off' && careerAnswered && e.usable && sourceId && dob
-      ? () => ruledOutClue(sql, input.judgeVersionId, input.footballPlayerId, sourceId, dob, row.key, column.key).catch(unavailable) : null;
+    const dated = config.FOOTBALL_GRID_RULED_OUT === 'on' && careerAnswered && e.usable && e.sourceId && e.dob;
     const clash = contradiction(e, row) ?? contradiction(e, column);
     // Side by side, so the second lookup takes no time from the check.
     const [reason, clue] = clash && enforced(clash) ? [clash, null] : await Promise.all([
       clash ?? within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id).catch(unavailable), null, 250),
-      ruledOut && ruledOutMode === 'on' ? within(ruledOut(), null, 250) : null,
+      dated ? within(ruledOutClue(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId!, e.dob!, row.key, column.key)
+        .catch(unavailable), null, 250) : null,
     ]);
     if (reason) {
       logger.info({ commandInboxId: input.commandInboxId, mode, reason }, 'Football Grid clue contradiction');
       if (enforced(reason)) return false;
     }
+    // The same footballer the model would be asked about, so no exact spelling is needed.
     if (clue) {
-      logger.info({ commandInboxId: input.commandInboxId, mode: ruledOutMode, policy, reason: 'ruled_out', clue }, 'Football Grid clue contradiction');
+      logger.info({ commandInboxId: input.commandInboxId, policy, reason: 'ruled_out', clue }, 'Football Grid clue contradiction');
       return false;
     }
-    // Watching must not cost the check any time or a database slot: it looks only once the verdict is stored.
-    if (ruledOut && ruledOutMode === 'shadow') recordRuledOut = async () => {
-      const found = await ruledOut();
-      if (found) await sql`UPDATE football_grid_live_checks SET check_details = check_details || jsonb_build_object('ruledOut', ${found}::text)
-        WHERE command_inbox_id = ${input.commandInboxId}`;
-    };
   }
   if (!known) {
     const spent = await within<ReadonlyArray<{ in_match: number; today: number }> | null>(sql<Array<{ in_match: number; today: number }>>`
@@ -519,6 +510,5 @@ export async function runFootballGridLiveCheck(input: {
           WHERE i.id = lc.command_inbox_id AND i.status = 'processing' AND i.processing_fence = ${input.processingFence}
        )
     RETURNING outcome`;
-  if (stored) void recordRuledOut?.().catch((err: unknown) => logger.warn({ err }, 'Football Grid ruled-out clue not recorded'));
   return stored ? settled(stored.outcome) : false;
 }

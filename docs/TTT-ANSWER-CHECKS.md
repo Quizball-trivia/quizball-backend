@@ -19,7 +19,7 @@ Before enforce, replay past accepted checks and review every contradiction again
 
 ## Clues a career rules out
 
-football_grid_ruled_out holds, per footballer, the clues his dated career makes impossible. The private career store computes and publishes it every night; rows expire after a few days, and no row means unknown. FOOTBALL_GRID_RULED_OUT is separate from FOOTBALL_GRID_CONTRADICTIONS: shadow (the default) still asks the model and, once the verdict is stored, records the clue in football_grid_live_checks.check_details->>'ruledOut'; on refuses at once; off skips the lookup. FOOTBALL_GRID_CONTRADICTIONS=off also skips it. Before switching to on, read every check that was accepted although a clue was ruled out.
+football_grid_ruled_out holds, per footballer, the clues his dated career makes impossible. The private career store computes and publishes it every night; rows expire after a few days, and no row means unknown. FOOTBALL_GRID_RULED_OUT is off by default and separate from FOOTBALL_GRID_CONTRADICTIONS; on refuses at once. FOOTBALL_GRID_CONTRADICTIONS=off also skips it. Nothing about it runs during a game while it is off: publish the rows first, then compare them with the checks already stored in football_grid_live_checks, and read every accepted check they would have refused before switching it on.
 
 A player has 8 model checks per match and 60 per day. After that the move is released with GRID_CHECK_LIMIT and he is asked to name someone else.
 

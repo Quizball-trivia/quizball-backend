@@ -401,7 +401,7 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(db.queries.some(q => q.query.includes('INSERT'))).toBe(false);
     });
 
-    it('asks the model when the career rules nothing out, in shadow mode, without a trusted identity or when the lookup fails', async () => {
+    it('asks the model when the career rules nothing out, with the switch off, without a trusted identity or when the lookup fails', async () => {
       config.FOOTBALL_GRID_RULED_OUT = 'on';
       const ruled = { match: 'football_grid_ruled_out r', reply: (): unknown[] => [] };
       db.replies.push(ruled);
@@ -411,26 +411,14 @@ describe('Tic Tac Toe live check: one move', () => {
       ruled.reply = () => [{ clue: 'club:lumen-fc' }];
       await expect(runFootballGridLiveCheck({ ...ranked, evidence: { ...evidence, usable: false } })).resolves.toBe(true);
       await expect(runFootballGridLiveCheck({ ...ranked, evidence: { ...evidence, sourceId: null } })).resolves.toBe(true);
-      config.FOOTBALL_GRID_RULED_OUT = 'shadow';
+      config.FOOTBALL_GRID_RULED_OUT = 'off';
+      const looked = db.queries.filter(q => q.query.includes('football_grid_ruled_out r')).length;
       await expect(runFootballGridLiveCheck(ranked)).resolves.toBe(true);
+      expect(db.queries.filter(q => q.query.includes('football_grid_ruled_out r'))).toHaveLength(looked);
       config.FOOTBALL_GRID_RULED_OUT = 'on';
       ruled.reply = () => { throw new Error('relation does not exist'); };
       await expect(runFootballGridLiveCheck(ranked)).resolves.toBe(true);
       expect(model.search).toHaveBeenCalledTimes(5);
-    });
-
-    it('only watching looks after the verdict is stored, records the clue, and a stuck lookup costs the check nothing', async () => {
-      config.FOOTBALL_GRID_RULED_OUT = 'shadow';
-      const ruled = { match: 'football_grid_ruled_out r', reply: (): unknown => [{ clue: 'club:lumen-fc' }] };
-      db.replies.push(ruled as (typeof db.replies)[number]);
-      model.search.mockResolvedValue({ ...yes, source: page });
-      const at = (part: string) => db.queries.findIndex(q => q.query.includes(part));
-      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
-      await vi.waitFor(() => expect(at("jsonb_build_object('ruledOut'")).toBeGreaterThan(0));
-      expect(at('football_grid_ruled_out r')).toBeGreaterThan(at('UPDATE football_grid_live_checks lc'));
-      expect(db.queries[at("jsonb_build_object('ruledOut'")].values).toEqual(['club:lumen-fc', 'cmd1']);
-      ruled.reply = () => new Promise(() => {});
-      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
     });
 
     it('a ruled-out clue still refuses when the other clue only has an unproven contradiction', async () => {

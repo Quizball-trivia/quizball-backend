@@ -15,7 +15,7 @@ export const FIRST_PARTY_EVENTS: ReadonlySet<string> = new Set([
   'api_error', 'auth_panel_shown', 'auth_started',
   'campaign_quiz_hub_click', 'campaign_quiz_hub_view', 'campaign_quiz_page_view',
   'daily_challenge_completed', 'daily_challenge_quit', 'daily_challenge_started',
-  'friend_lobby_invite_accepted', 'friend_lobby_invite_sent',
+  'friend_lobby_invite_accepted', 'friend_lobby_invite_sent', 'friend_message_sent',
   'game_complete', 'game_start', 'game_view',
   'guest_converted', 'guest_member_play_started', 'guest_play_started', 'guest_returning_member_linked',
   'item_purchased', 'lobby_created', 'lobby_joined',
@@ -37,6 +37,7 @@ export const FIRST_PARTY_EVENTS: ReadonlySet<string> = new Set([
 // The web still sends match_started for ranked/friendly (the server doesn't) and is the only match_forfeit producer.
 const SERVER_ONLY_EVENTS: ReadonlySet<string> = new Set([
   'account_created', 'match_completed', 'ranked_queue_join_ignored', 'lobby_created', 'lobby_joined',
+  'friend_message_sent',
 ]);
 
 export function isFirstPartyEvent(event: string): boolean {

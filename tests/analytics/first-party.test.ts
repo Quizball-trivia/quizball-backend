@@ -20,6 +20,7 @@ vi.mock('../../src/core/logger.js', () => ({
 }));
 
 import { config } from '../../src/core/config.js';
+import { isAnalyticsEventEnabled } from '../../src/core/analytics/disabled-events.js';
 import {
   __test,
   buildServerEventRow,
@@ -56,7 +57,7 @@ afterEach(() => {
 describe('allowlist', () => {
   it('marks server-only events, including every partner_* event', () => {
     for (const e of ['account_created', 'match_completed', 'lobby_created', 'lobby_joined',
-      'ranked_queue_join_ignored', 'partner_session_started', 'partner_anything_new']) {
+      'ranked_queue_join_ignored', 'friend_message_sent', 'partner_session_started', 'partner_anything_new']) {
       expect(isServerOnlyEvent(e)).toBe(true);
     }
     for (const e of ['$pageview', 'signup_click', 'game_start', 'api_error', 'onboarding_completed', 'game_view',
@@ -64,6 +65,14 @@ describe('allowlist', () => {
       expect(isServerOnlyEvent(e)).toBe(false);
       expect(isFirstPartyEvent(e)).toBe(true);
     }
+  });
+});
+
+describe('friend_message_sent', () => {
+  it('is kept first-party with its preset, and never sent to PostHog', () => {
+    expect(isFirstPartyEvent('friend_message_sent')).toBe(true);
+    expect(isAnalyticsEventEnabled('friend_message_sent')).toBe(false);
+    expect(sanitizeEventProperties({ preset: '🔥' })).toMatchObject({ props: { preset: '🔥' } });
   });
 });
 

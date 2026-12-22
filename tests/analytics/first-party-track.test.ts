@@ -78,6 +78,18 @@ describe('trackEvent first-party mirror', () => {
     });
   });
 
+  it('stores a friend message once with its sender and preset, and never sends it to PostHog', async () => {
+    process.env.POSTHOG_API_KEY = 'test-key';
+    const { trackFriendMessageSent } = await import('../../src/core/analytics/game-events.js');
+    trackFriendMessageSent(MEMBER, 'fire');
+    await settle();
+    const rows = firstParty.__test.peek();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ event: 'friend_message_sent', source: 'server', user_id: MEMBER });
+    expect(rows[0].props).toEqual({ preset: 'fire', access_type: 'member', event_source: 'server', environment: 'local' });
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
   it('skips AI users', async () => {
     analytics.trackEvent('match_started', AI);
     await settle();

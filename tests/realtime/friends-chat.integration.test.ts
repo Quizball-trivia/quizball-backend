@@ -24,6 +24,8 @@ const enabled = hasDb && spawnSync('redis-server', ['--version']).status === 0;
 const dir = enabled ? mkdtempSync(join(tmpdir(), 'qb-chat-')) : '';
 const path = join(dir, 'r.sock');
 const redis = createClient({ socket: { path, reconnectStrategy: false } });
+const messageSent = vi.hoisted(() => vi.fn());
+vi.mock('../../src/core/analytics/game-events.js', async (load) => ({ ...(await load<object>()), trackFriendMessageSent: messageSent }));
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 describe.skipIf(!enabled)('local friends socket', () => {
   const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()].sort();
@@ -228,12 +230,15 @@ describe.skipIf(!enabled)('local friends socket', () => {
     const pushed = new Promise((resolve) => clients[1].once('friends:changed', resolve));
     expect(await call(0, { op: 'send', friendId: b, preset: 'game' })).toMatchObject({ ok: true });
     expect(await pushed).toEqual({ friendId: a });
+    expect(messageSent.mock.calls).toEqual([[a, 'game']]);
     const first = await call(1, { op: 'history', friendId: a });
     if (!('messages' in first)) throw Error(JSON.stringify(first));
     expect(first.messages[0]).toMatchObject({ from: a, preset: 'game' });
     await call(0, { op: 'send', friendId: b, preset: '⚽' });
     await call(1, { op: 'read', friendId: a, through: first.messages[0].id });
     expect(await call(1, { op: 'list' })).toMatchObject({ friends: [{ unread: { count: 1, last: '⚽' } }] });
+    // Only accepted sends are counted: not reads, and not the refused sends of the first test.
+    expect(messageSent).toHaveBeenCalledTimes(2);
     const times = [];
     for (let i = 0; i < 40; i++) {
       const t = performance.now();

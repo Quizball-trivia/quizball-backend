@@ -31,6 +31,9 @@ export const DISABLED_ANALYTICS_EVENTS: ReadonlySet<string> = new Set([
   'ranked_match_found',
   'road_to_goal_question_resolved',
 
+  // Kept first-party only (analytics.events): chat use is read from our own reports, so PostHog is not billed for it.
+  'friend_message_sent',
+
   // Gameplay telemetry the production DB records authoritatively (matches,
   // lobbies, mode rounds — surfaced on the CMS "Analytics (live)" page since
   // 2026-10-31). Duplicating it in PostHog burned ~45% of the event quota and

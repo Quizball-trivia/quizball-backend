@@ -63,30 +63,68 @@ afterAll(async () => {
 });
 
 describe('letters stay until their player closes them', () => {
-  it('serves an unread letter first, however many newer rows there are, and once only', async ({ skip }) => {
+  /** Walk the feed the way a paging client would: the last row of each page is the next cursor. */
+  async function walk(userId: string, limit: number, between?: (page: number) => Promise<void>): Promise<string[]> {
+    const seen: string[] = [];
+    let cursor: { before: string; beforeId: string } | undefined;
+    for (let page = 0; page < 100; page += 1) {
+      const rows = await notificationsRepo.listForUser(userId, { limit, ...cursor });
+      if (rows.length === 0) return seen;
+      seen.push(...rows.map((row) => row.id));
+      const last = rows[rows.length - 1];
+      cursor = { before: new Date(last.created_at).toISOString(), beforeId: last.id };
+      await between?.(page);
+    }
+    throw new Error('the feed never ended');
+  }
+
+  it('serves a letter first, however many newer rows there are', async ({ skip }) => {
     if (!dbAvailable) skip();
     const userId = await newUser();
     const letterId = await addRow(sql, userId, { letter: true, ageDays: 30 });
     for (let i = 0; i < 25; i += 1) await addRow(sql, userId, { ageDays: i / 100 });
     // One row older than the letter, so the letter's date falls inside a later page.
-    await addRow(sql, userId, { ageDays: 40 });
+    const oldestId = await addRow(sql, userId, { ageDays: 40 });
 
     const first = await notificationsRepo.listForUser(userId, { limit: 20 });
     expect(first).toHaveLength(20);
     expect(first[0].id).toBe(letterId);
 
-    const last = first[first.length - 1];
-    const second = await notificationsRepo.listForUser(userId, {
-      limit: 20,
-      before: new Date(last.created_at).toISOString(),
-      beforeId: last.id,
-    });
-    expect(second.map((row) => row.id)).not.toContain(letterId);
-    // 27 rows in all: the letter and 19 others came first, 7 are left.
-    expect(second).toHaveLength(7);
+    // 27 rows in all, each served once, the oldest ordinary row last.
+    const all = await walk(userId, 20);
+    expect(all).toHaveLength(27);
+    expect(new Set(all).size).toBe(27);
+    expect(all[all.length - 1]).toBe(oldestId);
   });
 
-  it('keeps a read letter in date order like any other row', async ({ skip }) => {
+  it('pages cleanly when letters fill a page, down to one row a page', async ({ skip }) => {
+    if (!dbAvailable) skip();
+    const userId = await newUser();
+    const olderLetter = await addRow(sql, userId, { letter: true, ageDays: 30 });
+    const newerLetter = await addRow(sql, userId, { letter: true, ageDays: 20 });
+    const olderRow = await addRow(sql, userId, { ageDays: 2 });
+    const newerRow = await addRow(sql, userId, { ageDays: 1 });
+
+    expect(await walk(userId, 1)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
+    expect(await walk(userId, 2)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
+    expect(await walk(userId, 3)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
+  });
+
+  it('does not serve a letter twice when it is closed between two pages', async ({ skip }) => {
+    if (!dbAvailable) skip();
+    const userId = await newUser();
+    const letterId = await addRow(sql, userId, { letter: true, ageDays: 30 });
+    for (let i = 0; i < 5; i += 1) await addRow(sql, userId, { ageDays: i });
+    await addRow(sql, userId, { ageDays: 40 });
+
+    const all = await walk(userId, 3, async (page) => {
+      if (page === 0) expect(await notificationsRepo.markRead(userId, letterId)).toBe(true);
+    });
+    expect(all).toHaveLength(7);
+    expect(all.filter((id) => id === letterId)).toHaveLength(1);
+  });
+
+  it('keeps a read letter at the top, where the bell can reopen it', async ({ skip }) => {
     if (!dbAvailable) skip();
     const userId = await newUser();
     const letterId = await addRow(sql, userId, { letter: true, ageDays: 2 });
@@ -94,8 +132,20 @@ describe('letters stay until their player closes them', () => {
 
     expect(await notificationsRepo.markRead(userId, letterId)).toBe(true);
     const rows = await notificationsRepo.listForUser(userId, { limit: 20 });
-    expect(rows.map((row) => row.id)).toEqual([newerId, letterId]);
-    expect(rows[1].read_at).not.toBeNull();
+    expect(rows.map((row) => row.id)).toEqual([letterId, newerId]);
+    expect(rows[0].read_at).not.toBeNull();
+  });
+
+  it('reads a timestamp-only cursor as an ordinary row', async ({ skip }) => {
+    if (!dbAvailable) skip();
+    const userId = await newUser();
+    await addRow(sql, userId, { letter: true, ageDays: 30 });
+    const newerRow = await addRow(sql, userId, { ageDays: 1 });
+    const olderRow = await addRow(sql, userId, { ageDays: 2 });
+
+    const [cursorRow] = await sql<{ created_at: Date }[]>`SELECT created_at FROM notifications WHERE id = ${newerRow}`;
+    const rows = await notificationsRepo.listForUser(userId, { limit: 20, before: cursorRow.created_at.toISOString() });
+    expect(rows.map((row) => row.id)).toEqual([olderRow]);
   });
 
   it('"mark all read" and the unread badge leave a letter alone', async ({ skip }) => {

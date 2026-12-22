@@ -61,6 +61,16 @@ Tic Tac Toe runs both career reads in parallel with a shared 400 ms limit. Timeo
 
 The shared short-list matcher uses exact career spellings as a fallback for its existing typo veto. This covers Pistas, Último, Squad Spin and Pass Chain. A known footballer should never become a typo of another footballer. The index does not award extra points or invent new answers. Letter games and games with immutable releases must import and validate spellings at release time.
 
+## Names we could not settle
+
+A refused text whose footballer we cannot tell (football-grid-name-check.ts) is looked at before it costs the move: no name of ours is near it, it is near somebody else's name, or several footballers share it.
+
+- Shared name: the likeliest namesake (most clues on the list, then rank) whom no clue is ruled out for goes to the live check, identified by birth year. A namesake without a clue on the list is not asked about.
+- Otherwise the model reads which footballers the text names, without seeing the question. A name on the square's list is credited at once and costs no web search; an unlisted one goes to the live check. Asked about one of several namesakes, the model has to give his birth year back, or its verdict settles nothing.
+- In these cases the model's own "no" stands in ranked too (the answer used to be refused unasked). A yes in ranked still needs a searched page.
+
+FOOTBALL_GRID_NAME_CHECK=off switches it off; it also needs the live check on. Readings are counted in open_answer_checks under football_grid_names. A player gets 100 fresh readings a day per server. Reading and live check share one wait. Nothing found, no budget or no reply in time means the answer is refused as before; a check cut off by a restart lets the player answer again.
+
 ## Ranked exception handling
 
 After local checks, ranked exceptions go directly to web search. A memory-only rejection from another game cannot decide a ranked move unless HQ confirmed it. A fresh yes or no needs a source and the same player. Unranked checks still start with recall.

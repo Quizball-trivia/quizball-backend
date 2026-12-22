@@ -238,6 +238,8 @@ export interface FootballGridResolvedAnswer {
   aliasId: string | null;
   normalizedInput: string;
   diagnostics: FootballGridResolutionDiagnostics;
+  /** Everyone the name belongs to, when they are more than the diagnostics keep. */
+  namesakeIds?: string[];
 }
 
 export interface FootballGridBoardCandidate {

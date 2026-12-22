@@ -22,7 +22,7 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
 vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
 
 import {
-  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
+  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
 import type {
@@ -72,6 +72,13 @@ describe('Tic Tac Toe live check: the question uses the game\'s own rules', () =
     expect(question.rule).toContain('same club in the same season');
     expect(question.rule).toContain('national-team teammates alone do not count');
     expect(question.kind).toBe('a footballer');
+  });
+
+  it('takes a verdict about one of several namesakes only with his birth year', () => {
+    expect(nameJudged('Oskar Vesper', null)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1990)', 1990)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1991)', 1990)).toBeNull();
+    expect(nameJudged('Oskar Vesper', 1990)).toBeNull();
   });
 
   it('knows trophies need an appearance for the winners, nationality needs no caps, decades are birth years', () => {

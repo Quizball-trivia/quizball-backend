@@ -1,3 +1,4 @@
+import { footballGridLocalNames } from './football-grid-roster-names.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
 import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
@@ -59,6 +60,7 @@ async function closeFinishedGridLobby(tx: TransactionSql, lobbyId: string | null
 }
 
 interface GridMatchRow {
+  judge_version_id?: string | null;
   match_id: string;
   board_id: string;
   content_release_id: string;
@@ -106,6 +108,7 @@ interface GridClaimRow {
   cell_index: number;
   football_player_id: string;
   display_name: string;
+  names?: { nameKa?: string | null; nameRu?: string | null; nameEl?: string | null; nameAr?: string | null };
   image_url: string | null;
   claimant_user_id: string;
   turn_number: number;
@@ -421,6 +424,7 @@ async function loadStateRecordWithExecutor(
              'cell_index', c.cell_index,
              'football_player_id', c.football_player_id,
              'display_name', fp.name,
+             'names', jsonb_build_object('nameKa', jp.name_ka, 'nameRu', jp.name_ru, 'nameEl', jp.name_el, 'nameAr', arn.name_ar),
              'image_url', fp.image_url,
              'claimant_user_id', c.claimant_user_id,
              'turn_number', c.turn_number${challengeOn ? `,
@@ -428,9 +432,11 @@ async function loadStateRecordWithExecutor(
            ) ORDER BY c.created_at, c.cell_index)
              FROM football_grid_claims c
              JOIN football_players fp ON fp.id = c.football_player_id
+             LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = $2::uuid AND jp.football_player_id = c.football_player_id
+             LEFT JOIN football_grid_ar_names arn ON arn.football_player_id = c.football_player_id
             WHERE c.match_id = $1
          ), '[]'::jsonb) AS claims`,
-      [matchId],
+      [matchId, match.judge_version_id ?? null],
     ),
     loadBoard(executor, match.board_id),
   ]);
@@ -463,6 +469,7 @@ async function loadStateRecordWithExecutor(
       cellIndex: claim.cell_index,
       footballPlayerId: claim.football_player_id,
       displayName: claim.display_name,
+      ...footballGridLocalNames(claim.football_player_id, claim.names),
       imageUrl: claim.image_url,
       claimantUserId: claim.claimant_user_id,
       ...(challengeOn && claim.turn_number === match.turn_number - 1 && claim.subject
@@ -2543,7 +2550,7 @@ export const footballGridRepo = {
         || claim.turnNumber !== input.acceptedClaim.turnNumber) {
         throw new Error('Grid claim does not match the resolved turn');
       }
-      const [player] = await tx.unsafe<Array<{ name: string; image_url: string | null }>>(
+      const [player] = await tx.unsafe<Array<{ name: string; image_url: string | null; names: Parameters<typeof footballGridLocalNames>[1] }>>(
         `WITH claimed AS (
          INSERT INTO football_grid_claims (
            match_id, cell_index, football_player_id, claimant_user_id,
@@ -2556,8 +2563,11 @@ export const footballGridRepo = {
              FROM football_grid_matches gm WHERE gm.match_id = $1
          RETURNING football_player_id
          )
-         SELECT fp.name, fp.image_url
-           FROM claimed c JOIN football_players fp ON fp.id = c.football_player_id`,
+         SELECT fp.name, fp.image_url, jsonb_build_object('nameKa', jp.name_ka, 'nameRu', jp.name_ru, 'nameEl', jp.name_el, 'nameAr', arn.name_ar) AS names
+           FROM claimed c JOIN football_players fp ON fp.id = c.football_player_id
+           LEFT JOIN football_grid_matches gm ON gm.match_id = $1
+           LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = gm.judge_version_id AND jp.football_player_id = c.football_player_id
+           LEFT JOIN football_grid_ar_names arn ON arn.football_player_id = c.football_player_id`,
         [
           next.matchId,
           input.acceptedClaim.cellIndex,
@@ -2570,6 +2580,7 @@ export const footballGridRepo = {
       );
       if (!player) throw new Error('Missing player for persisted Grid claim');
       claim.displayName = player.name;
+      Object.assign(claim, footballGridLocalNames(input.acceptedClaim.footballPlayerId, player.names));
       claim.imageUrl = player.image_url;
     }
     const terminal = next.phase === 'terminal';

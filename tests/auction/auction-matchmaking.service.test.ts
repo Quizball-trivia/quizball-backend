@@ -1224,6 +1224,25 @@ describe('auctionMatchmakingService', () => {
     expect(Math.max(...shown)).toBe(2);
   });
 
+  it('someone who cancels while their table is being made is not shown at it', async () => {
+    const { io, roomEmit } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementationOnce(async (ids: string[]) => {
+      await rememberCancelledSearch(queued);
+      return free(ids);
+    });
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+    for (const room of ['user:u2', 'user:u3']) {
+      const shown = roomEmit.mock.calls.filter(([to, event]) => to === room && /search_(start|status)$/.test(event as string));
+      expect(shown.at(-1)![2]).toMatchObject({ queuedUserCount: 2, queuedPlayers: [{ userId: 'u2' }, { userId: 'u3' }] });
+    }
+  });
+
   it('a new press after such a cancel gets a search of its own', async () => {
     const { io } = createIo();
     const tab = socket('u1', 'One');

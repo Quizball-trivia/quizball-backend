@@ -517,11 +517,19 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
   return paired ?? null;
 }
 
-/** Cancelled after the last look at the queue, while its match was being made: nobody else may be waiting to end it. */
-async function callOffIfCancelled(io: QuizballServer, searches: readonly { userId: string; searchId: string }[]): Promise<void> {
+/**
+ * Cancelled after the last look at the queue, while its match was being made: nobody else may be waiting to end it.
+ * Asked before the match is announced (another tab of theirs would open it by itself), and once more after.
+ */
+async function callOffIfCancelled(
+  io: QuizballServer, searches: readonly { userId: string; searchId: string }[], calledOff: Set<string>,
+): Promise<void> {
   for (const { userId, searchId } of searches) {
+    if (calledOff.has(searchId)) continue;
     try {
-      if (await isSearchCancelled(searchId)) await footballGridRealtimeService.callOffCancelledSearch(io, userId, searchId);
+      if (!await isSearchCancelled(searchId)) continue;
+      calledOff.add(searchId);
+      await footballGridRealtimeService.callOffCancelledSearch(io, userId, searchId);
     } catch (error) {
       logger.warn({ error, userId, searchId }, 'Football Grid match of a cancelled search not called off');
     }
@@ -531,12 +539,14 @@ async function callOffIfCancelled(io: QuizballServer, searches: readonly { userI
 async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Promise<void> {
   const { pairingToken, state, searches } = result;
   const [a, b] = searches;
+  const calledOff = new Set<string>();
   // This function is deliberately invoked only after the global matchmaking
   // lock has been released. The handoff recovery loop owns redelivery, so all
   // transport and analytics work is best-effort.
   try {
     emitSearchState(io, a.userId, { state: 'matched', searchId: a.searchId });
     emitSearchState(io, b.userId, { state: 'matched', searchId: b.searchId });
+    await callOffIfCancelled(io, searches, calledOff);
     await footballGridRealtimeService.emitMatchFound(io, state);
     appMetrics.footballGridMatches.add(1, { opponent_type: 'human', origin: 'random' });
     appMetrics.footballGridQueueWaitDuration.record(
@@ -552,7 +562,7 @@ async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Pro
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid human handoff deferred to recovery');
   }
-  await callOffIfCancelled(io, searches);
+  await callOffIfCancelled(io, searches, calledOff);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());
@@ -774,9 +784,11 @@ async function startBotPair(
 
 async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise<void> {
   const { pairingToken, state, search, botUserId } = result;
+  const calledOff = new Set<string>();
   try {
     await syntheticBotSelectionService.recordRecentlyFaced(search.userId, botUserId);
     emitSearchState(io, search.userId, { state: 'matched', searchId: search.searchId });
+    await callOffIfCancelled(io, [search], calledOff);
     await footballGridRealtimeService.emitMatchFound(io, state);
     appMetrics.footballGridMatches.add(1, { opponent_type: 'bot', origin: search.practice ? 'practice' : 'random' });
     // Practice never waited in the queue: keep it out of the wait-time series.
@@ -787,7 +799,7 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid bot handoff deferred to recovery');
   }
-  await callOffIfCancelled(io, [search]);
+  await callOffIfCancelled(io, [search], calledOff);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());

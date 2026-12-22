@@ -542,6 +542,17 @@ describe('footballGridMatchmakingService session fencing', () => {
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
     expect(state.createMatch).toHaveBeenCalledOnce();
     expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', searchId]]);
+    // Told first, another tab of theirs would open it by itself, and an opened match is not called off.
+    expect(state.callOffCancelledSearch.mock.invocationCallOrder[0]).toBeLessThan(state.emitMatchFound.mock.invocationCallOrder[0]);
+  });
+
+  it('one cancelled while its match is being announced is called off too, once', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    state.emitMatchFound.mockImplementationOnce(async () => { await rememberCancelledSearch(searchId); return true; });
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', searchId]]);
   });
 
   it('a cancel that cannot get the queue still calls off a match its search has just made', async () => {

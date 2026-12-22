@@ -380,8 +380,8 @@ export const auctionMatchmakingService = {
               };
               await writeSearch(redis, rearmed);
               const queued = await listLiveSearchesLocked(redis, io);
-              const group = queueGroupForSearch(queued, rearmed.searchId);
               const claims = await claimFullHumanMatchesLocked(redis);
+              const group = await lineUpToShow(redis, queued, rearmed, claims);
               return {
                 claims, search: rearmed, group, reattached: true,
                 queueDepth: queued.length, pairingBlocked: false,
@@ -412,8 +412,8 @@ export const auctionMatchmakingService = {
             return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
           }
           const queued = await listLiveSearchesLocked(redis, io);
-          const group = queueGroupForSearch(queued, search.searchId);
           const claims = await claimFullHumanMatchesLocked(redis);
+          const group = await lineUpToShow(redis, queued, search, claims);
           return {
             claims, search, group, reattached: false,
             queueDepth: queued.length, pairingBlocked: false,
@@ -1529,6 +1529,18 @@ function emitAllQueueStatuses(
       emitSearchStatuses(io, group.slice(index, index + size));
     }
   }
+}
+
+/** The search's table as it is now: one that was full and still was not made has just lost somebody. */
+async function lineUpToShow(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  queued: readonly QueuedAuctionSearch[],
+  search: QueuedAuctionSearch,
+  claims: readonly ClaimedAuctionGroup[],
+): Promise<QueuedAuctionSearch[]> {
+  const group = queueGroupForSearch(queued, search.searchId);
+  if (claims.length > 0 || group.length < seatsFor(search)) return group;
+  return queueGroupForSearch(await listQueuedSearches(redis), search.searchId);
 }
 
 function queueGroupForSearch(

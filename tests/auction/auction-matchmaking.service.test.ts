@@ -1159,6 +1159,20 @@ describe('auctionMatchmakingService', () => {
       expect(await anyLegacyAuctionClient({ in: () => ({ fetchSockets: async () => { throw new Error('timeout'); } }) } as never, ['web'])).toBe(true);
     });
 
+    it('a room too big for the legacy auction: the app open beside a website tab does not stop it, a member with only the app does', async () => {
+      const web = { legacyClient: false, games: ['zone_match'] };
+      const released = { legacyClient: true, games: ['tenable'] };
+      const older = { legacyClient: true, games: [] };
+      const devices: Record<string, object[]> = { web: [web], web2: [web], web3: [web], both: [released, web], app: [released], olderBoth: [older, web] };
+      const io = { in: (room: string) => ({ fetchSockets: async () => (devices[room.slice('user:'.length)] ?? []).map((data) => ({ data })) }) } as never;
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'both'])).toBe(true);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'both'])).toBe(false);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'offline', 'both'])).toBe(false);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'app'])).toBe(true);
+      // An app that declares nothing was never let into a room it cannot draw, whatever else its player has open.
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'olderBoth'])).toBe(true);
+    });
+
     it('searching on the app and the web at once keeps the auction both can draw', async () => {
       const { io } = createIo();
       for (const s of [app('a1'), socket('a1')]) {

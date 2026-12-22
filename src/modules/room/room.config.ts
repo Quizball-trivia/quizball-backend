@@ -9,8 +9,8 @@ export const isKickOffQueueOpen = (): boolean =>
   config.ZONE_MATCH_QUEUE_ENABLED && config.ZONE_MATCH_BOT_ENABLED && isRoomGameEnabled('zone_match');
 
 /**
- * This connection may not start the old ranked quiz: Kick Off replaced it on the website. The store app (declares no
- * games) and partner players keep it. Pausing Kick Off (ROOM_GAMES_DISABLED) does not bring it back.
+ * This connection may not start the old ranked quiz: Kick Off replaced it on the website. The store app from
+ * before Season 3 and partner players keep it. Pausing Kick Off (ROOM_GAMES_DISABLED) does not bring it back.
  */
 export const oldQuizRetiredFor = (data: { legacyClient?: boolean; partner?: unknown }): boolean =>
   config.ZONE_MATCH_QUEUE_ENABLED === true && data.legacyClient === false && !data.partner;

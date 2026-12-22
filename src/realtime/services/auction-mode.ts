@@ -58,12 +58,18 @@ export async function startAuctionMatchInCurrentMode(
 
 /**
  * Someone here is connected from a client that cannot draw Auction 2.0. Which of their devices will play is unknown, and
- * every client draws the legacy auction, so one is enough; so is a lookup that fails.
+ * every client draws the legacy auction, so one is enough; so is a lookup that fails. A room with more people than the
+ * legacy auction seats could not start at all that way: there the released app (it declares games) counts only when its
+ * player has no other client open.
  */
 export async function anyLegacyAuctionClient(io: QuizballServer, userIds: readonly string[]): Promise<boolean> {
   try {
     const sockets = await Promise.all(userIds.map((userId) => io.in(`user:${userId}`).fetchSockets()));
-    return sockets.flat().some((socket) => (socket.data as { legacyClient?: boolean }).legacyClient === true);
+    const legacy = (socket: { data: unknown }) => (socket.data as { legacyClient?: boolean }).legacyClient === true;
+    const declaresNothing = (socket: { data: unknown }) => !(socket.data as { games?: readonly string[] }).games?.length;
+    return userIds.length > AUCTION_SEAT_COUNT
+      ? sockets.some((own) => own.some((socket) => legacy(socket) && (declaresNothing(socket) || own.every(legacy))))
+      : sockets.flat().some(legacy);
   } catch {
     return true;
   }

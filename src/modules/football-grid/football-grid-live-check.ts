@@ -1,18 +1,20 @@
 import { BadRequestError } from '../../core/errors.js';
 import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
-import { coveredMiss, ruledOutClue } from './football-grid-coverage.js';
+import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
+import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck } from '../open-answers/open-answers.budget.js';
-import { checksEnabled, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
+import { checksEnabled, readEvidence, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState } from './football-grid.types.js';
 
 /**
  * Tic Tac Toe live check. A typed name we recognise as exactly one footballer, refused only because the square's list
  * (the pinned judge version) does not hold him, is put to the shared answer check before the move is judged:
+ * - both: his stored career sheet (a copy of his Wikipedia page) is read first, and what it settles needs no web search;
  * - ranked: a cited page or a bound match sheet is required;
  * - other games: the model's own "yes" counts, and a search settles an "unsure".
  * The decision is stored once per move (football_grid_live_checks); the claim trigger accepts the footballer only with
@@ -53,6 +55,9 @@ export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLE
 
 /** Abuse guard, far above what anyone plays (81 in the busiest half day): past it a move is judged by our lists alone. */
 export const LIVE_CHECKS_PER_DAY = 300;
+
+/** Kept free for a web search and the lookup of its allowance when a career sheet or the model's memory is asked first. */
+const SEARCH_MS = 5_750;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -252,8 +257,8 @@ export async function liveCheckContext(matchId: string, footballPlayerId: string
 
 /**
  * Checks one move and returns whether the footballer is accepted. The same footballer for the same two clues reuses a
- * decision the model itself took in the last 30 days (never a reused one, never one HQ refused); past a player's
- * allowance a move is judged without a check.
+ * decision the model itself took in the last 30 days (never a reused one, never one HQ refused, never one read from a
+ * career record of ours, which may have changed since); past a player's allowance a move is judged without a check.
  */
 export async function runFootballGridLiveCheck(input: {
   commandInboxId: string;
@@ -397,7 +402,7 @@ export async function runFootballGridLiveCheck(input: {
     const spent = await within<ReadonlyArray<{ today: number }> | null>(sql<Array<{ today: number }>>`
       SELECT count(*)::int AS today FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
-         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, null);
+         AND model IS DISTINCT FROM 'cache' AND (model IS DISTINCT FROM 'career' OR check_details->>'decidedBy' = 'sheet')`, null);
     if (!spent && deployed) throw new FootballGridJudgeUnavailableError('insufficient check time');
     if (!spent || (spent[0]?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
@@ -441,28 +446,78 @@ export async function runFootballGridLiveCheck(input: {
   let recalled: Reading | null = null;
   let searched: Reading | null = null;
   const usage: Record<string, unknown> = {};
-  const meter = (step: 'search' | 'recall') => {
+  const price = new Map([['claude-opus-5-6', 4], ['claude-sonnet-5-6', 2], ['claude-sonnet-5-5', 2]]).get(config.ANSWER_CHECK_MODEL);
+  const meter = (step: 'search' | 'recall' | 'sheet') => {
     usage[step] = null; // A timeout with no provider usage has unknown cost.
     return (u: CheckUsage) => {
       const searches = u.server_tool_use?.web_search_requests ?? 0;
       const writes = u.cache_creation_input_tokens ?? 0;
       const reads = u.cache_read_input_tokens ?? 0;
       usage[step] = { input: u.input_tokens, output: u.output_tokens, searches, writes, reads,
-        // USD per million tokens = microdollars per token. No prompt caching requested.
-        estimatedMicroUsd: /^claude-sonnet-5-[56]$/.test(config.ANSWER_CHECK_MODEL) && !writes && !reads
-          ? 2 * u.input_tokens + 10 * u.output_tokens + searches * 10_000 : null };
+        // USD per million input tokens = microdollars per token; output costs five times as much. No prompt caching requested.
+        estimatedMicroUsd: price && !writes && !reads
+          ? price * (u.input_tokens + 5 * u.output_tokens) + searches * 10_000 : null };
     };
   };
+  // Our own records speak for a clue the sheet rules out: only the web can settle that, not the model's memory.
+  let disputed = false;
+  // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
+  const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
+    if (left() < SEARCH_MS + 1_500) return null;
+    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, READ_MS);
+    if (!sheets) return null;
+    const source = sheets.player.url;
+    if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
+    // Enough for the allowance lookup and a second for the model, or the allowance is not touched.
+    if (left() < SEARCH_MS + 1_500) return null;
+    // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
+    const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
+    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), false, 500))) return null;
+    const timeout = Math.min(left() - SEARCH_MS, 4_000);
+    const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
+    const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    const read = said && provableVerdicts(said, [row, column]);
+    // Only a refusal needs it, and it may not eat into the time kept for the search.
+    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
+    const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
+    disputed = verdict === 'unsure' && Boolean(read?.includes('no'));
+    return verdict === 'unsure' ? null : { verdict, source };
+  };
   let unavailable = false;
+  // Other games ask the model's memory beside the sheet, so an open sheet takes no time from it and a search keeps its
+  // own. Null: too slow or failed, so the search is asked instead.
+  const askMemory = async (): Promise<Reading | 'spent' | null> => {
+    const limit = Math.max(Math.min(left() - SEARCH_MS, 5_000), 1_500);
+    const end = Date.now() + limit;
+    const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25, limit), null, limit);
+    if (!allowed) return allowed === false ? 'spent' : null;
+    if (end - Date.now() < 1_000) return null;
+    return forFootballer(isSame, await recall(question, input.playerName, end - Date.now(), meter('recall')));
+  };
+  const memory = policy === 'unranked' ? askMemory().catch((err: unknown) => {
+    logger.warn({ err }, 'Football Grid memory check failed');
+    return null;
+  }) : null;
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
-    if (policy === 'unranked') {
-      if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
-      else if (left() > 1_000) {
-        recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000), meter('recall')));
+    // A positive match sheet that needs verifying goes to the web: a career page may lag behind it.
+    if (config.FOOTBALL_GRID_SHEETS === 'on' && !verifyCareer) {
+      const verdict = await readSheets().catch((err: unknown) => {
+        logger.warn({ err }, 'Football Grid career sheets unavailable');
+        return null;
+      });
+      if (verdict) {
+        searched = { ...verdict, name: input.playerName, rarity: 0 };
+        // Stored like a match sheet's decision, which no version of this code ever reuses.
+        usage.decidedBy = 'sheet';
       }
     }
-    const needsSearch = policy === 'ranked' || recalled?.verdict === 'unsure';
+    if (!searched && memory && !disputed) {
+      const answer = await memory;
+      if (answer === 'spent') unavailable = true;
+      else recalled = answer;
+    }
+    const needsSearch = !searched && !unavailable && recalled?.verdict !== 'yes' && recalled?.verdict !== 'no';
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
@@ -480,7 +535,7 @@ export async function runFootballGridLiveCheck(input: {
     UPDATE football_grid_live_checks lc
        SET outcome = CASE WHEN now() <= lc.cutoff_at THEN ${outcome} ELSE 'timeout' END,
            verdict = ${reading?.verdict ?? null}, searched = ${searched !== null},
-           source_url = ${searched?.source?.slice(0, 500) ?? null}, model = ${config.ANSWER_CHECK_MODEL}, decided_at = now(),
+           source_url = ${searched?.source?.slice(0, 500) ?? null}, model = ${usage.decidedBy ? 'career' : config.ANSWER_CHECK_MODEL}, decided_at = now(),
            check_details = check_details || ${JSON.stringify(usage)}::text::jsonb
      WHERE lc.command_inbox_id = ${input.commandInboxId} AND lc.outcome = 'pending'
        AND EXISTS (

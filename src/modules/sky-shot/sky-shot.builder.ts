@@ -45,7 +45,7 @@ export interface LiveCheck {
 }
 
 /** Measured 2026-12-20 on our prompts: dollars per model check; a search adds its fee and the pages it reads. */
-const PER_RECALL: Record<string, number> = { 'claude-sonnet-5-6': 0.003, 'claude-sonnet-5-5': 0.003, 'claude-haiku-5-5': 0.0002, 'claude-opus-5-5': 0.006 };
+const PER_RECALL: Record<string, number> = { 'claude-sonnet-5-6': 0.003, 'claude-sonnet-5-5': 0.003, 'claude-haiku-5-5': 0.0002, 'claude-opus-5-6': 0.006, 'claude-opus-5-5': 0.006 };
 const PER_SEARCH = 0.015;
 const costOf = (model: string, used: { recall: number; search: number }) =>
   Math.round(((PER_RECALL[model] ?? 0.003) * used.recall + PER_SEARCH * used.search) * 100) / 100;

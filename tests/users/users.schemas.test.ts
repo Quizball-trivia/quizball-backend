@@ -161,3 +161,18 @@ describe('toUserResponse', () => {
     expect(result.avatar_customization).toBeNull();
   });
 });
+
+describe('adminSetProgressionBodySchema', () => {
+  it('accepts a single game rank on its own', async () => {
+    const { adminSetProgressionBodySchema } = await import('../../src/modules/users/users.schemas.js');
+    const parsed = adminSetProgressionBodySchema.safeParse({ gameRanks: { auction: { mode: 'set', value: 1400 } }, reason: 'support grant' });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('refuses a request that changes nothing, and a rank beyond the ceiling', async () => {
+    const { adminSetProgressionBodySchema } = await import('../../src/modules/users/users.schemas.js');
+    expect(adminSetProgressionBodySchema.safeParse({ gameRanks: {}, reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ gameRanks: { kickoff: { mode: 'set', value: 10_001 } }, reason: 'support grant' }).success).toBe(false);
+  });
+});

@@ -2630,6 +2630,27 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       expect(await footballGridRepo.loadState(unopened.board.matchId)).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
     });
 
+    it('announced again by the recovery loop, a match of a cancelled search is called off instead', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const heard: string[] = [];
+      const io = { to: () => ({ emit: (event: string) => { heard.push(event); } }), in: () => ({ fetchSockets: async () => [] }) } as unknown as Parameters<typeof footballGridRealtimeService.redeliverHandoff>[0];
+      const cancelled = await import('../../src/realtime/services/cancelled-search.js');
+      const { board, playerA } = await justPaired();
+      const own = await footballGridRepo.getSearchOfMatch(board.matchId, playerA);
+      const marked = vi.spyOn(cancelled, 'isSearchCancelled').mockImplementation(async (searchId) => searchId === own);
+      try {
+        await footballGridRealtimeService.redeliverHandoff(io, board.matchId);
+        expect(await footballGridRepo.loadState(board.matchId)).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
+        expect(heard).not.toContain('grid:match_found');
+        const other = await justPaired();
+        await footballGridRealtimeService.redeliverHandoff(io, other.board.matchId);
+        expect(await footballGridRepo.loadState(other.board.matchId)).toMatchObject({ phase: 'handoff' });
+        expect(heard).toContain('grid:match_found');
+      } finally {
+        marked.mockRestore();
+      }
+    });
+
     it('searching again calls off a first board against a bot, never the next board of a running series', async (context) => {
       if (!hasRuntimeDb(context)) return;
       const asBot = (matchId: string, userId: string) => db`UPDATE football_grid_participants SET is_bot = true WHERE match_id = ${matchId} AND user_id = ${userId}`;

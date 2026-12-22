@@ -1539,7 +1539,8 @@ async function lineUpToShow(
   claims: readonly ClaimedAuctionGroup[],
 ): Promise<QueuedAuctionSearch[]> {
   const group = queueGroupForSearch(queued, search.searchId);
-  if (claims.length > 0 || group.length < seatsFor(search)) return group;
+  const seated = claims.some((claim) => claim.searches.some(({ searchId }) => searchId === search.searchId));
+  if (seated || queued.length < seatsFor(search)) return group;
   return queueGroupForSearch(await listQueuedSearches(redis), search.searchId);
 }
 

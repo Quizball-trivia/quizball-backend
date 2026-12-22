@@ -345,7 +345,10 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
       if (waiting && !newer && cancelPracticeStart(practiceKey, waiting) === 'cancelled') {
         await countCancel('auction', socket.data.user!.id, Boolean(shown)).catch(() => {});
         if (shown) await rememberCancelledSearch(shown).catch(() => {});
-        io.to(`user:${socket.data.user!.id}`).emit('auction:search_cancelled', { searchId: shown ?? null, reason: 'cancelled' });
+        // Another tab may show it under the id it has now; one whose start is not answered yet knows none.
+        for (const searchId of new Set([waiting, shown ?? null])) {
+          io.to(`user:${socket.data.user!.id}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+        }
         return;
       }
       await auctionMatchmakingService.handleSearchCancel(io, socket, shown);

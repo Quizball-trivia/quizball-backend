@@ -43,7 +43,7 @@ import type {
   GridCheckingPayload,
   OpponentInfo,
 } from '../socket.types.js';
-import { isSameSearch } from './cancelled-search.js';
+import { isSameSearch, isSearchCancelled } from './cancelled-search.js';
 import { footballGridPresenceService } from './football-grid-presence.service.js';
 import { transitionFootballGridSocket } from '../football-grid-socket-transition.js';
 import { getRedisClient } from '../redis.js';
@@ -699,14 +699,8 @@ export const footballGridRealtimeService = {
         while (true) {
           const pendingHandoffs = await footballGridRepo.listPendingHandoffMatchIds(100, handoffCursor);
           for (const matchId of pendingHandoffs) {
-            const state = await footballGridRepo.loadState(matchId);
-            // Only redeliver matches still genuinely awaiting handoff; a match
-            // terminalized since listing (e.g. administrative cancel) must not
-            // be resurrected onto a player who already moved on.
-            if (state && state.phase === 'handoff') {
-              await footballGridRealtimeService.emitMatchFound(io, state)
-                .catch((error) => logger.warn({ error, matchId }, 'Football Grid handoff redelivery failed'));
-            }
+            await footballGridRealtimeService.redeliverHandoff(io, matchId)
+              .catch((error) => logger.warn({ error, matchId }, 'Football Grid handoff redelivery failed'));
           }
           if (pendingHandoffs.length < 100) break;
           handoffCursor = pendingHandoffs[pendingHandoffs.length - 1];
@@ -731,6 +725,20 @@ export const footballGridRealtimeService = {
   stopCommandRecovery(): void {
     if (recoveryTimer) clearInterval(recoveryTimer);
     recoveryTimer = null;
+  },
+
+  async redeliverHandoff(io: QuizballServer, matchId: string): Promise<void> {
+    const state = await footballGridRepo.loadState(matchId);
+    // Only redeliver matches still genuinely awaiting handoff; a match
+    // terminalized since listing (e.g. administrative cancel) must not
+    // be resurrected onto a player who already moved on.
+    if (state?.phase !== 'handoff') return;
+    // Announced, a tab still open would open it by itself, and its player cancelled this search.
+    for (const { userId } of state.players.filter((player) => !player.isBot && !player.handoffAcknowledged)) {
+      const searchId = await footballGridRepo.getSearchOfMatch(matchId, userId);
+      if (searchId && await isSearchCancelled(searchId).catch(() => false)) await this.callOffCancelledSearch(io, userId, searchId);
+    }
+    await this.emitMatchFound(io, state);
   },
 
   /** `commandId`: the answer the error is about, so a late one is not taken for the player's next answer. */

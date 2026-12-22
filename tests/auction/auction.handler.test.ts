@@ -218,6 +218,12 @@ describe('registerAuctionHandlers', () => {
     // Every tab that shows the search hears it.
     expect(to).toHaveBeenLastCalledWith('user:user-1');
     expect(roomEmit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: running, reason: 'cancelled' });
+    // Cancelled before its id was known: the tabs that show it are told by name, a page still starting without one.
+    const next = beginPracticeStart(key);
+    attachPracticeSearchId(key, next, old);
+    roomEmit.mockClear();
+    await handlers.get('auction:search_cancel')?.(undefined);
+    expect(roomEmit.mock.calls.map(([, payload]) => (payload as { searchId: string | null }).searchId)).toEqual([old, null]);
   });
 
   it('nor one started while the ids are compared', async () => {

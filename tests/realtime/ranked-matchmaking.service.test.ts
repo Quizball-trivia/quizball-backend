@@ -444,6 +444,45 @@ describe('ranked-matchmaking.service queue behavior', () => {
     }
   });
 
+  describe('Kick Off replaced this quiz on the website', () => {
+    const flags = async (on: boolean) => {
+      const { config } = await import('../../src/core/config.js');
+      Object.assign(config, { ZONE_MATCH_QUEUE_ENABLED: on, ZONE_MATCH_BOT_ENABLED: on });
+    };
+    const join = async (data: Record<string, unknown>) => {
+      const service = await loadService();
+      const socket = { id: 's-web', connected: true, data: { user: { id: 'u1', role: 'user' }, ...data }, emit: vi.fn(), join: vi.fn(), leave: vi.fn() };
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'play_again', reason: 'initial' });
+      return socket.emit.mock.calls;
+    };
+    const refused = (calls: unknown[][]) => calls.some(([ev, p]) => ev === 'error' && (p as { code?: string }).code === 'INSUFFICIENT_TICKETS');
+    afterEach(() => flags(false));
+
+    it('refuses a new search from the website and queues nothing', async () => {
+      await flags(true);
+      expect(refused(await join({ legacyClient: false, games: ['zone_match'] }))).toBe(true);
+      expect(redisMock!.multi).not.toHaveBeenCalled();
+    });
+
+    it('still searches for the store app', async () => {
+      await flags(true);
+      expect(refused(await join({ legacyClient: true, games: [] }))).toBe(false);
+      expect(redisMock!.multi).toHaveBeenCalled();
+    });
+
+    it('still searches from the website while Kick Off is switched off', async () => {
+      await flags(false);
+      expect(refused(await join({ legacyClient: false, games: ['zone_match'] }))).toBe(false);
+      expect(redisMock!.multi).toHaveBeenCalled();
+    });
+
+    it('a player already in a match is sent back to it, not refused', async () => {
+      await flags(true);
+      getActiveMatchForUserMock.mockResolvedValue({ id: 'm-live', lobby_id: null, mode: 'ranked', status: 'active' });
+      expect(refused(await join({ legacyClient: false, games: ['zone_match'] }))).toBe(false);
+    });
+  });
+
   describe('abandoned waiting lobby heal on an explicit ranked join', () => {
     const STALE_MS = 31 * 60_000;
     function staleFriendlyLobby(id: string, ageMs = STALE_MS) {

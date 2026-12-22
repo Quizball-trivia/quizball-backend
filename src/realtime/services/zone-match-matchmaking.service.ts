@@ -4,7 +4,7 @@ import { harnessDelayMs } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
-import { isRoomGameEnabled } from '../../modules/room/room.config.js';
+import { isKickOffQueueOpen } from '../../modules/room/room.config.js';
 import { clientCanPlay } from '../../modules/room/room.registry.js';
 import { ZONE_MATCH_DRAFT_VERSION, ZONE_MATCH_ITEMS_VERSION, ZONE_MATCH_PAID_VERSION } from '../../modules/room/games/zone-match/zone-match.room.js';
 import { isSeason3ItemsEnabled } from '../../modules/store/game-items.js';
@@ -171,8 +171,7 @@ async function removeSearch(search: QueuedZoneSearch): Promise<void> {
   await cancelRealtimeTimer(FALLBACK_TIMER_KIND, search.searchId);
 }
 
-/** Matchmaking runs only while both its flags are on and the room-game kill switch leaves Zone match on. */
-const queueOpen = (): boolean => config.ZONE_MATCH_QUEUE_ENABLED && config.ZONE_MATCH_BOT_ENABLED && isRoomGameEnabled('zone_match');
+const queueOpen = isKickOffQueueOpen;
 
 function emitSearchState(io: QuizballServer, userId: string, payload: ZoneMatchSearchStatePayload): void {
   io.to(`user:${userId}`).emit('zone:search_state', payload);

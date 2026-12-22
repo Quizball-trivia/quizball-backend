@@ -19,6 +19,7 @@ import { fetchUserRoomSockets } from './match-presence.service.js';
 import { scheduleRealtimeTimer } from '../realtime-timer-scheduler.js';
 import { SESSION_LOCK_WAIT_MS, userSessionGuardService } from './user-session-guard.service.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
+import { isKickOffQueueOpen } from '../../modules/room/room.config.js';
 import { withSpan } from '../../core/tracing.js';
 import { appMetrics } from '../../core/metrics.js';
 import {
@@ -1362,6 +1363,15 @@ export const rankedMatchmakingService = {
             stateSnapshot: snapshot,
           });
         }
+        return;
+      }
+      // Kick Off replaced this quiz on the website; it stays for the store app (declares no games) and partners. Only a
+      // NEW search is refused, so a match, draft or search already going still finishes. The ticket-era code is the one
+      // refusal pages opened before the change treat as final: they go back to Play instead of searching again.
+      if (!partner && socket.data.legacyClient === false && !earlySessionBlock?.queueSearchId && isKickOffQueueOpen()) {
+        logger.info({ userId, ...queueClientContext }, 'Ranked queue join refused: the website plays Kick Off');
+        span.setAttribute('quizball.queue_block_reason', 'REPLACED_BY_KICK_OFF');
+        socket.emit('error', { code: 'INSUFFICIENT_TICKETS', message: 'Refresh the page to play Kick Off' });
         return;
       }
       // Past the session block (fresh search or resumed one): this click has

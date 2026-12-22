@@ -32,10 +32,11 @@ function run(
   socket: QuizballSocket,
   event: string,
   operation: () => Promise<void>,
+  commandId?: string,
 ): void {
   void operation().catch((error) => {
     logger.error({ error, event, userId: socket.data.user.id }, 'Football Grid socket handler failed');
-    footballGridRealtimeService.emitError(socket, error);
+    footballGridRealtimeService.emitError(socket, error, commandId);
   });
 }
 
@@ -44,6 +45,7 @@ function runLimited(
   event: string,
   operation: Parameters<typeof allowFootballGridOperation>[1],
   task: () => Promise<void>,
+  commandId?: string,
 ): void {
   run(socket, event, async () => {
     if (!await allowFootballGridOperation(socket.data.user.id, operation)) {
@@ -51,7 +53,7 @@ function runLimited(
       return;
     }
     await task();
-  });
+  }, commandId);
 }
 
 export function registerFootballGridHandlers(io: QuizballServer, socket: QuizballSocket): void {
@@ -87,7 +89,7 @@ export function registerFootballGridHandlers(io: QuizballServer, socket: Quizbal
   socket.on('grid:submit_answer', (payload) => {
     const parsed = footballGridSubmitAnswerSchema.safeParse(payload);
     if (!parsed.success) return invalid(socket, 'grid:submit_answer', parsed.error.flatten());
-    runLimited(socket, 'grid:submit_answer', 'command', () => footballGridRealtimeService.handleAnswer(io, socket, parsed.data));
+    runLimited(socket, 'grid:submit_answer', 'command', () => footballGridRealtimeService.handleAnswer(io, socket, parsed.data), parsed.data.commandId);
   });
   socket.on('grid:options_request', (payload) => {
     const parsed = footballGridOptionsRequestSchema.safeParse(payload);

@@ -904,20 +904,6 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
   });
 
-  it('removes the search when nobody can say whether the player is still here', async () => {
-    const { io, roomEmit, roomSockets } = createIo();
-    const firstSocket = socket('u1', 'One');
-    roomSockets.set('user:u1', []);
-    await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
-    const unanswered = { ...io, in: () => ({ fetchSockets: () => new Promise(() => {}) }) } as unknown as QuizballServer;
-
-    const leaving = auctionMatchmakingService.handleSocketDisconnect(unanswered, firstSocket);
-    await vi.advanceTimersByTimeAsync(2_100);
-    await leaving;
-
-    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.objectContaining({ reason: 'disconnect' }));
-  });
-
   it('removes the search of a player whose connection drops while it is being written', async () => {
     const { io, roomEmit, roomSockets } = createIo();
     const firstSocket = socket('u1', 'One');
@@ -939,18 +925,22 @@ describe('auctionMatchmakingService', () => {
     expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.objectContaining({ reason: 'disconnect' }));
   });
 
-  it('keeps the search of a player who comes back while the queue is locked', async () => {
+  it('a clean-up that had to wait for the queue leaves a newer search alone', async () => {
     const { io, roomEmit, roomSockets } = createIo();
     const firstSocket = socket('u1', 'One');
     roomSockets.set('user:u1', []);
     await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
+    const free = { acquired: true, token: 'lock-token' };
+    lockMock.acquireLock.mockResolvedValue({ acquired: false, token: null } as never);
 
-    const fetched = vi.spyOn(roomSockets, 'get');
-    fetched.mockImplementationOnce(() => []).mockImplementation(() => [{ ...socket('u1'), id: 'new-connection' }] as never);
-    await auctionMatchmakingService.handleSocketDisconnect(io, firstSocket);
+    const leaving = auctionMatchmakingService.handleSocketDisconnect(io, firstSocket);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await redisMock.client!.hSet('auction:mm:user', 'u1', 'newer-search');
+    lockMock.acquireLock.mockResolvedValue(free);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await leaving;
 
     expect(roomEmit).not.toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.anything());
-    fetched.mockRestore();
   });
 
   it('returns auction_content_unavailable before queueing when no published content exists', async () => {

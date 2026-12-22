@@ -87,8 +87,6 @@ function randomFallbackDelayMs(): number {
 }
 /** How long joining the queue waits for the card's stats beyond its own checks. */
 const QUEUED_CARD_WAIT_MS = 150;
-/** Asked while the shared queue lock is held: far below what others wait for it. */
-const PRESENCE_WAIT_MS = 1_000;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
 
 type QueuedCard = Pick<AuctionQueuedPlayerSummary, 'country' | 'favoriteClub' | 'tier' | 'rp' | 'ballId'>;
@@ -513,23 +511,18 @@ export const auctionMatchmakingService = {
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
 
-    // Unknown counts as gone: losing a search is a tap, a seat in a rated match while away is a loss.
-    const here = () => Promise.race([
-      io.in(`user:${user.id}`).fetchSockets().then((sockets) => sockets.some((entry) => entry.id !== socket.id), () => false),
-      new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), PRESENCE_WAIT_MS); }),
-    ]);
-    if (await here()) return;
-    // None yet: a search this connection was still starting shows up once the lock is free.
     const left = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
 
     // Lock busy through the whole bounded wait: once more shortly after — an
     // unremoved search would otherwise match a user who is gone.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, 3_000); });
+      // Unknown counts as gone: losing a search is a tap, a seat in a rated match while away is a loss.
+      const otherSockets = await io.in(`user:${user.id}`).fetchSockets().catch(() => []);
+      if (otherSockets.some((entry) => entry.id !== socket.id)) return;
       const cleaned = await withAuctionMatchmakingLock(async () => {
-        // Back meanwhile, or a new search: not ours to end.
-        const current = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
-        if (!current || (left && current !== left) || await here()) return true;
+        // A search begun since then is a new one.
+        if (left && (await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id)) !== left) return true;
         const removed = await removeQueuedSearchForUser(redis, user.id);
         if (!removed) return true;
         io.to(`user:${user.id}`).emit('auction:search_cancelled', {

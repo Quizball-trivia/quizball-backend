@@ -19,7 +19,7 @@ import { fetchUserRoomSockets } from './match-presence.service.js';
 import { scheduleRealtimeTimer } from '../realtime-timer-scheduler.js';
 import { SESSION_LOCK_WAIT_MS, userSessionGuardService } from './user-session-guard.service.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
-import { isKickOffQueueOpen } from '../../modules/room/room.config.js';
+import { oldQuizRetiredFor } from '../../modules/room/room.config.js';
 import { withSpan } from '../../core/tracing.js';
 import { appMetrics } from '../../core/metrics.js';
 import {
@@ -1209,6 +1209,21 @@ export const rankedMatchmakingService = {
       // (A bare queueSearchId is NOT handled here: the debounce/resume logic
       // below re-emits the search with the correct REMAINING duration.)
       let earlySessionBlock = await getRankedMatchmakingSessionBlock(userId);
+      // The website only gets back into a match or draft already going (answered below). Anything else is refused before
+      // this join can heal a lobby, resume or queue. The ticket-era code is the one refusal that pages opened before the
+      // change treat as final: they leave the search instead of retrying.
+      const retired = oldQuizRetiredFor(socket.data);
+      if (retired && !(
+        earlySessionBlock
+        && (earlySessionBlock.activeMatchId
+          || (earlySessionBlock.waitingLobbyId && earlySessionBlock.primaryLobbyStatus === 'active')
+          || earlySessionBlock.state === 'PAIRING_IN_FLIGHT')
+      )) {
+        logger.info({ userId, ...queueClientContext }, 'Ranked queue join refused: the website plays Kick Off');
+        span.setAttribute('quizball.queue_block_reason', 'REPLACED_BY_KICK_OFF');
+        socket.emit('error', { code: 'INSUFFICIENT_TICKETS', message: 'Refresh the page to play Kick Off' });
+        return;
+      }
       // A waiting lobby only gets the heal attempt on an explicit click: a
       // reload re-emit must keep the old "ignore, re-emit state" behaviour.
       // Every click records its first arrival, blocked or not: a later replay
@@ -1243,7 +1258,7 @@ export const rankedMatchmakingService = {
       // Whether the heal spent this click for good (see the spend below).
       let clickSpent = false;
       const explicitJoin = Boolean(earlySessionBlock?.waitingLobbyId) && explicitClaim;
-      const lobbyOnlySessionBlock = Boolean(
+      const lobbyOnlySessionBlock = !retired && Boolean(
         earlySessionBlock?.waitingLobbyId
         && (earlySessionBlock.primaryLobbyStatus === 'active'
           || (earlySessionBlock.primaryLobbyStatus === 'waiting' && explicitJoin))
@@ -1363,15 +1378,6 @@ export const rankedMatchmakingService = {
             stateSnapshot: snapshot,
           });
         }
-        return;
-      }
-      // Kick Off replaced this quiz on the website; it stays for the store app (declares no games) and partners. Only a
-      // NEW search is refused, so a match, draft or search already going still finishes. The ticket-era code is the one
-      // refusal pages opened before the change treat as final: they go back to Play instead of searching again.
-      if (!partner && socket.data.legacyClient === false && !earlySessionBlock?.queueSearchId && isKickOffQueueOpen()) {
-        logger.info({ userId, ...queueClientContext }, 'Ranked queue join refused: the website plays Kick Off');
-        span.setAttribute('quizball.queue_block_reason', 'REPLACED_BY_KICK_OFF');
-        socket.emit('error', { code: 'INSUFFICIENT_TICKETS', message: 'Refresh the page to play Kick Off' });
         return;
       }
       // Past the session block (fresh search or resumed one): this click has

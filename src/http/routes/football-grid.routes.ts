@@ -11,6 +11,7 @@ import {
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { footballGridLeaderboardController } from '../../modules/football-grid/football-grid-leaderboard.controller.js';
+import { footballGridSuggestQuerySchema } from '../../modules/football-grid/football-grid-solo.schemas.js';
 import { footballGridTypeaheadController } from '../../modules/football-grid/football-grid-typeahead.controller.js';
 import { footballGridPackPreviewController } from '../../modules/football-grid/football-grid-pack-preview.controller.js';
 import {
@@ -37,6 +38,8 @@ router.post('/solo/options', byAddress(60), validate({ body: footballGridSoloOpt
 
 // Footballer names only, the same list for everyone: a guest needs suggestions as much as a member does.
 router.get('/typeahead', byAddress(30), footballGridTypeaheadController.getPlayers);
+// The same names searched here, six at a time. A whole school or mobile network can share one address.
+router.get('/suggest', byAddress(1_200), validate({ query: footballGridSuggestQuerySchema }), footballGridTypeaheadController.suggest);
 
 // Readable without an account (signed-out visitors browse the board); the country scope needs a session.
 router.get(

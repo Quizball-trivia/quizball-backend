@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+import { GridSuggestIndex } from '../../src/modules/football-grid/football-grid-suggest.js';
+import { footballGridSuggestQuerySchema } from '../../src/modules/football-grid/football-grid-solo.schemas.js';
+
+const p = (id: string, nameEn: string, rest: object = {}) => ({ id, nameEn, nameKa: null, nameRu: null, nameEl: null, nameAr: null, ...rest });
+const roster = [
+  p('ab', 'Abel Quillon'), p('ce', 'Cem Işık'), p('du', 'Dunmoor'), p('iv1', 'Ivo Quill', { nameKa: 'ივო ქვილი', nameRu: 'Иво Квилл', nameEl: 'Ίβο Κουίλ', nameAr: 'إيفو كويل' }),
+  p('iv2', 'Ivo Quill'), p('ma', 'Marcus Dunmoor-Vask'), p('qu', 'Quillan Ström'),
+].sort((a, b) => a.nameEn.localeCompare(b.nameEn));
+
+describe('Tic Tac Toe name search', () => {
+  it('finds a name by the start of any word, in any order, earlier words and shorter names first', async () => {
+    const index = await GridSuggestIndex.build(roster);
+    const ids = (q: string, locale = 'en') => index.search(q, locale).map((row) => row.id);
+    expect(ids('dunm')).toEqual(['du', 'ma']);
+    expect(ids('quil')).toEqual(['qu', 'iv1', 'ab']);
+    expect(ids('qui iv')).toEqual(['iv1']);
+    expect(ids('vask mar')).toEqual(['ma']);
+    expect(ids('strom')).toEqual(['qu']);
+    expect(ids('ISIK')).toEqual(['ce']);
+    expect(ids('q')).toEqual([]);
+    expect(ids('zzz')).toEqual([]);
+  });
+
+  it('answers in the alphabet of the language and sends no other name', async () => {
+    const index = await GridSuggestIndex.build(roster);
+    for (const [locale, q, field, name] of [['ka', 'ქვი', 'nameKa', 'ივო ქვილი'], ['ru', 'КВИ', 'nameRu', 'Иво Квилл'], ['el', 'κουιλ', 'nameEl', 'Ίβο Κουίλ'], ['ar', 'كوي', 'nameAr', 'إيفو كويل']] as const) {
+      expect(index.search(q, locale)).toEqual([{ id: 'iv1', nameEn: 'Ivo Quill', [field]: name }]);
+    }
+    expect(index.search('ivo', 'de')).toEqual([{ id: 'iv1', nameEn: 'Ivo Quill' }]);
+  });
+
+  it('never answers with more than six, and takes no word about a board', async () => {
+    const index = await GridSuggestIndex.build(Array.from({ length: 40 }, (_, i) => p(String(i), `Quill ${String.fromCharCode(97 + (i % 26))}${i}`)));
+    expect(index.search('quill', 'en')).toHaveLength(6);
+    expect(footballGridSuggestQuerySchema.safeParse({ q: 'ivo', locale: 'en', boardId: 'x' }).success).toBe(false);
+    expect(footballGridSuggestQuerySchema.safeParse({ q: 'i' }).success).toBe(false);
+  });
+});

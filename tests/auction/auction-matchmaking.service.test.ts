@@ -1009,6 +1009,34 @@ describe('auctionMatchmakingService', () => {
     expect(scheduledSearchIds()).toHaveLength(2);
   });
 
+  it('a resumed search that is cancelled ends the one it came from too', async () => {
+    const { io } = createIo();
+    const [tabOne, tabTwo] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tabOne, { locale: 'en' });
+    const first = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, tabOne);
+    await auctionMatchmakingService.handleSearchStart(io, tabTwo, { locale: 'en', resume: true, searchId: first });
+    await auctionMatchmakingService.handleSocketDisconnect(io, tabTwo);
+    await auctionMatchmakingService.handleSearchStart(io, tabTwo, { locale: 'en', resume: true, searchId: scheduledSearchIds()[1] });
+    expect(scheduledSearchIds()).toHaveLength(3);
+    await auctionMatchmakingService.handleSearchCancel(io, tabTwo);
+    await auctionMatchmakingService.handleSearchStart(io, tabOne, { locale: 'en', resume: true, searchId: first });
+    expect(scheduledSearchIds()).toHaveLength(3);
+    expect(tabOne.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: first, reason: 'cancelled' });
+  });
+
+  it('a cancel pressed before the resumed search is back in the queue still counts', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, tab);
+    await auctionMatchmakingService.handleSearchCancel(io, tab, searchId);
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+  });
+
   it('cancelled while the resume waited for the player\'s lock: nothing is queued', async () => {
     const { io } = createIo();
     const tab = socket('u1', 'One');

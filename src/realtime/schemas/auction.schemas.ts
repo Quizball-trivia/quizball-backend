@@ -27,6 +27,9 @@ export const auctionSearchStartSchema = auctionStartAiMatchSchema;
 /** Guest "Play now": an anonymous bot table, same payload as the AI match. */
 export const auctionPracticeBotStartSchema = auctionStartAiMatchSchema;
 
+/** Older pages send none. */
+export const auctionSearchCancelSchema = z.object({ searchId: z.string().uuid() }).optional().catch(undefined);
+
 export type AuctionSearchStartInput = z.infer<typeof auctionSearchStartSchema>;
 
 export const auctionBidSchema = z.object({

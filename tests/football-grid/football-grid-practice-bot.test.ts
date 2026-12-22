@@ -376,6 +376,22 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).toHaveBeenCalledTimes(1);
   });
 
+  it('a restored guest search that is cancelled ends the one it came from too', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const [back, stale] = [socket('guest-13'), socket('guest-13')];
+    const resume = { locale: 'en', theme: 'european', resume: true, searchId: 'lost-search' } as const;
+    const restored = footballGridMatchmakingService.handlePracticeBotStart(io, back, resume);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { searchId } = (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
+      .flatMap((r) => r.value.emit.mock.calls).filter(([event, p]) => event === 'grid:search_state' && (p as { state: string }).state === 'searching').at(-1)![1] as { searchId: string };
+    await footballGridMatchmakingService.handleSearchCancel(io, back, searchId);
+    await restored;
+    await footballGridMatchmakingService.handlePracticeBotStart(io, stale, resume);
+    expect(emitted(stale, 'grid:search_state')).toEqual([{ state: 'idle', searchId: 'lost-search' }]);
+    expect(state.createMatch).not.toHaveBeenCalled();
+  });
+
   it('keeps newcomer bot difficulty without offering four choices', async () => {
     const { syntheticBotSelectionService } = await import('../../src/modules/synthetic-bots/synthetic-bot-selection.service.js');
     state.experience = { finished: 0, wins: 0, losses: 0 };

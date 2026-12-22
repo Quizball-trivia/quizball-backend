@@ -495,6 +495,17 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBeNull();
   });
 
+  it('a resumed search that is cancelled ends the one it came from too', async () => {
+    const lost = '00000000-0000-4000-8000-000000000001';
+    const start = () => footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);
+    await start();
+    const restored = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(restored).not.toBeNull();
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), restored);
+    await start();
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+  });
+
   it('cancelled while the resume waited for the player\'s lock: nothing is queued', async () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const tab = socket('user-a');

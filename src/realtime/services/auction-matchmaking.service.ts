@@ -32,7 +32,7 @@ import {
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
-import { rememberCancelledSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
@@ -383,6 +383,7 @@ export const auctionMatchmakingService = {
             fallbackAt: now + randomFallbackDelayMs(),
             ...(legacyClient ? { legacyClient } : {}),
           };
+          await rememberResumedSearch(rawInput, search.searchId).catch(() => {});
           await writeSearch(redis, search);
           const queued = await listQueuedSearches(redis);
           const group = queueGroupForSearch(queued, search.searchId);
@@ -462,7 +463,8 @@ export const auctionMatchmakingService = {
     }
   },
 
-  async handleSearchCancel(io: QuizballServer, socket: QuizballSocket): Promise<void> {
+  /** `shownSearchId`: the search on the player's screen, which may be lost here and about to be resumed. */
+  async handleSearchCancel(io: QuizballServer, socket: QuizballSocket, shownSearchId?: string): Promise<void> {
     const user = socket.data.user;
     if (!user?.id) return;
     const redis = getRedisClient();
@@ -491,8 +493,8 @@ export const auctionMatchmakingService = {
           }
           const removed = await removeQueuedSearchForUser(redis, user.id);
           // Every tab that shows the search hears it; one that is offline now is told when it asks to resume.
-          if (removed) await rememberCancelledSearch(removed.searchId).catch(() => {});
-          const cancelled = { searchId: removed?.searchId ?? null, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload;
+          for (const searchId of new Set([removed?.searchId, shownSearchId])) if (searchId) await rememberCancelledSearch(searchId).catch(() => {});
+          const cancelled = { searchId: removed?.searchId ?? shownSearchId ?? null, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload;
           if (removed) io.to(`user:${user.id}`).emit('auction:search_cancelled', cancelled);
           else socket.emit('auction:search_cancelled', cancelled);
           if (removed) {

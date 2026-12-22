@@ -53,7 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
-import { rememberCancelledSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -1000,6 +1000,7 @@ export const footballGridMatchmakingService = {
       // client shows the ordinary search screen with this fallback time.
       const queuedAt = Date.now();
       const delayMs = practiceStartDelayMs();
+      await rememberResumedSearch(input, searchId).catch(() => {});
       await announcePracticeStart('grid', userId, searchId, delayMs);
       if (!current()) return;
       const search: QueuedGridSearch = {
@@ -1163,6 +1164,7 @@ export const footballGridMatchmakingService = {
             now + harnessDelayMs(config.FOOTBALL_GRID_BOT_FALLBACK_MS, 1_000),
           ),
         };
+        await rememberResumedSearch(input, search.searchId).catch(() => {});
         await writeSearch(search);
         await scheduleFallback(search);
         trackFootballGridQueueJoined({

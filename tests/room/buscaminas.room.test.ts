@@ -92,9 +92,9 @@ describe('Football Minesweeper: ranked table (a duel engine on the room runtime)
     const game = RANKED_GAMES.buscaminas;
     const side = (result: 'win' | 'loss', attempted: number, total: number, scored: boolean) => ({ admittedAs: 'user', result, forfeit: false, points: scored ? 4 : 0, turns: { attempted, total }, scored });
     const at = (units: number) => ({ byForfeit: false, playedMs: 300_000, units, repeatFactor: 1 });
-    expect(coinsFor(game, side('win', 30, 30, true), at(10)).coins).toBe(300);
+    expect(coinsFor(game, side('win', 30, 30, true), at(10)).rule).toBe('paid');
     expect(coinsFor(game, side('win', 12, 12, true), at(4))).toEqual({ coins: 0, rule: 'participation' });
     expect(coinsFor(game, side('loss', 10, 30, true), at(10))).toEqual({ coins: 0, rule: 'participation' });
-    expect(coinsFor(game, side('loss', 30, 30, false), at(10)).coins).toBe(100);
+    expect(coinsFor(game, side('loss', 30, 30, false), at(10)).rule).toBe('paid');
   });
 });

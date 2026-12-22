@@ -1,3 +1,4 @@
+import { botFormation, botOpeningTactic, botTalkTactic } from './auction2.bot.js';
 import { deckBandOf } from './auction2.packs.js';
 import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
@@ -84,11 +85,11 @@ export interface CreateAuction2MatchInput {
   }[];
   /** Profiles for the seats no human fills (see the legacy engine for the roster-bot contract). */
   bots?: readonly {
-    avatarCustomization?: unknown | null;
     ballId?: string;
     userId?: string | null;
     displayName: string;
     avatarUrl?: string | null;
+    avatarCustomization?: unknown | null;
     botProfile?: AuctionBotProfile | null;
     tier?: string | null;
     rp?: number | null;
@@ -156,9 +157,9 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
       isBot: true,
       ...base(),
     })),
-  ].map((seat, index) => (seat.isBot
+  ].map((seat) => (seat.isBot
     // A bot manager has his own favourite shape; most play the default.
-    ? { ...seat, team: createEmptyTeam(seededFormation(matchId, index)) }
+    ? { ...seat, team: createEmptyTeam(botFormation(matchId, seat)) }
     : seat));
 
   return {
@@ -624,12 +625,18 @@ export function reviseTournament(
   // the rest of the league for each tactic before choosing one.
   const seed = `${state.matchId}|${context.createId('round')}`;
   const lost = new Set(last.flatMap((fixture) => (fixture.winnerSeatId === null ? [] : [fixture.winnerSeatId === fixture.homeSeatId ? fixture.awaySeatId : fixture.homeSeatId])));
-  const seats = state.seats.map((seat, index): AuctionPlayer => {
+  // Who each side meets next: the following matchday, or the final once the league has been shown.
+  const upcoming = state.tournament.league.filter((fixture) => fixture.matchday === matchday + 1);
+  const ahead = upcoming.length > 0 ? upcoming : state.tournament.semis?.length ? [] : [state.tournament.final];
+  const nextOpponent = (seatId: string): AuctionPlayer | null => {
+    const fixture = ahead.find((entry) => entry.homeSeatId === seatId || entry.awaySeatId === seatId);
+    const otherId = fixture ? (fixture.homeSeatId === seatId ? fixture.awaySeatId : fixture.homeSeatId) : null;
+    return state.seats.find((entry) => entry.seatId === otherId) ?? null;
+  };
+  const seats = state.seats.map((seat): AuctionPlayer => {
     const { nextTactic, ...rest } = seat;
-    if (seat.isBot && lost.has(seat.seatId)) {
-      const others = ([...AUCTION2_TACTICS, ...(seat.manager ? ['manager' as const] : [])] as AuctionTactic[]).filter((tactic) => tactic !== (seat.tactic ?? 'balanced'));
-      return { ...rest, tactic: others[Math.floor(seededUnit(`${seed}|retactic|${index}`) * others.length)] };
-    }
+    // A bot reads the tactic its opponent played last (never the one he has just picked, which nobody has seen).
+    if (seat.isBot) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), nextOpponent(seat.seatId)) };
     return nextTactic ? { ...rest, tactic: nextTactic } : rest;
   });
   return touch({
@@ -774,24 +781,6 @@ function settle(
   }, context);
 }
 
-function seededFormation(matchId: string, index: number): (typeof AUCTION2_FORMATIONS)[number] {
-  const roll = seededUnit(`${matchId}|formation|${index}`);
-  return roll < 0.5 ? AUCTION2_FORMATIONS[0] : roll < 0.78 ? AUCTION2_FORMATIONS[1] : AUCTION2_FORMATIONS[2];
-}
-
-/** A stable 0–1 draw from text (FNV-1a with one avalanche round). */
-function seededUnit(text: string): number {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  hash ^= hash >>> 15;
-  hash = Math.imul(hash, 0x2c1b3c6d);
-  hash ^= hash >>> 12;
-  return (hash >>> 0) / 4294967296;
-}
-
 const everyoneReady = (seats: readonly AuctionPlayer[]) => (
   seats.every((seat) => seat.isBot || seat.forfeited || seat.tacticReady)
 );
@@ -801,9 +790,9 @@ function startTactics(
   state: Auction2MatchState,
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
-  const seats = state.seats.map((seat, index): AuctionPlayer => (seat.isBot
-    // A bot that paid for a manager mostly plays his way.
-    ? { ...seat, tactic: seat.manager && seededUnit(`${state.matchId}|style|${index}`) < 0.6 ? 'manager' : AUCTION2_TACTICS[Math.floor(seededUnit(`${state.matchId}|tactic|${index}`) * AUCTION2_TACTICS.length)], tacticReady: true }
+  const seats = state.seats.map((seat): AuctionPlayer => (seat.isBot
+    // A bot that paid for a manager mostly plays his way; the others let their squad decide.
+    ? { ...seat, tactic: botOpeningTactic(state.matchId, seat), tacticReady: true }
     : { ...seat, tactic: seat.tactic ?? 'balanced', tacticReady: false }));
   const next = { ...state, seats, currentLot: null };
   if (everyoneReady(seats)) return startTournament(next, context);

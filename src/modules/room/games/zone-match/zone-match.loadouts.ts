@@ -63,7 +63,9 @@ export function botLoadout(random: () => number = Math.random): ZoneSeatLoadout 
 export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersion: number): Promise<[ZoneSeatLoadout, ZoneSeatLoadout] | null> {
   if (!isSeason3ItemsEnabled() || (ctx?.maxVersion ?? 0) < itemsVersion || !ctx?.players || ctx.players.length !== 2) return null;
   const seat = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
-    if (p.isBot) return botLoadout();
+    // A roster player wears what it owns and equipped, like anyone (its items unreadable: the free defaults, never
+    // something it doesn't own); a per-match computer player gets a made-up locker.
+    if (p.isBot) return p.skill === undefined ? botLoadout() : memberLoadout(p.userId).catch(() => defaults());
     if (p.isGuest) return defaults();
     try {
       return await memberLoadout(p.userId);

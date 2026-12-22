@@ -9,7 +9,7 @@ import { roomRepo } from '../room/room.repo.js';
 import { ROOM_READY_MS, type RoomEffects } from '../room/room.service.js';
 import type { RoomResult } from '../room/room.types.js';
 import { storeRepo } from '../store/store.repo.js';
-import { drawPreference, sameLanguageCountries } from '../synthetic-bots/country-affinity.js';
+import { sameLanguageCountries } from '../synthetic-bots/country-affinity.js';
 import { syntheticBotsRepo } from '../synthetic-bots/synthetic-bots.repo.js';
 import { ROOM_RESERVATION_HOLDER_PREFIX } from './online-bots.js';
 import { lockBucket, type Bucket } from './online-queue.repo.js';
@@ -101,8 +101,8 @@ const SESSION_GAP_MIN = 20;
  */
 async function reserveBots(tx: TransactionSql, tuning: ResolvedBotTuning, input: { game: string; matchId: string; humans: string[]; count: number; firstSeat: number }): Promise<ReservedBot[]> {
   if (input.count === 0) return [];
-  // One draw per seat, as in Auction: a table's bots do not all come from one country.
-  const preferences = Array.from({ length: input.count }, () => drawPreference(rand(), tuning));
+  // Opponents from everywhere (owner 2026-12-19): no preference for the player's own country or language.
+  const preferences = Array.from({ length: input.count }, () => 'any' as const);
   const [who] = await db(tx)<Array<{ rp: number | null; countries: string[] }>>`
     SELECT (SELECT avg(r.rp)::float8 FROM ranked_profiles r WHERE r.user_id = ANY(${input.humans}::uuid[]) AND r.placement_status = 'placed') AS rp,
       COALESCE((SELECT array_agg(DISTINCT upper(u.country)) FROM users u WHERE u.id = ANY(${input.humans}::uuid[]) AND u.country IS NOT NULL), '{}') AS countries`;
@@ -286,7 +286,7 @@ let tablesReady = false;
  * Every room match's start and finish asks for its table, so a server started before the tables' migration must keep
  * running ordinary rooms: `to_regclass` never errors, so asking costs the transaction nothing when they are missing.
  */
-async function tablesReadyIn(tx: TransactionSql): Promise<boolean> {
+async function tablesReadyIn(tx?: TransactionSql): Promise<boolean> {
   if (tablesReady) return true;
   const [row] = await db(tx)<Array<{ ok: boolean }>>`SELECT to_regclass('public.room_online_tables') IS NOT NULL AND to_regclass('public.room_online_payouts') IS NOT NULL AS ok`;
   if (row?.ok === true) tablesReady = true;
@@ -325,7 +325,9 @@ export async function finishOnlineTable(tx: TransactionSql, matchId: string, sta
   if (!rewarded) return { ...result, standings: result.standings.map((s) => ({ ...s, coins: 0 })) };
   const kindOf = new Map(row.seats.map((s) => [s.userId, s.kind]));
   const paid = new Map<string, number>();
-  for (const s of result.standings) {
+  // By user id, not by place: two tables that share players then lock them in the same order and cannot deadlock.
+  const byUser = [...result.standings].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+  for (const s of byUser) {
     const due = row.rewards[s.place - 1] ?? 0;
     if (due <= 0 || kindOf.get(s.userId) !== 'user' || s.withdrawn || forfeited?.[s.seat]) continue;
     // One table payout at a time per person: the day's total is read and written under this lock.
@@ -349,6 +351,33 @@ export async function finishOnlineTable(tx: TransactionSql, matchId: string, sta
     }
   }
   return { ...result, standings: result.standings.map((s) => ({ ...s, coins: paid.get(s.userId) ?? 0 })) };
+}
+
+/** Only a table's bot bookings, for when its finish failed (otherwise they would be held until they expire, 4 h). */
+export async function releaseTableBots(tx: TransactionSql, matchId: string): Promise<void> {
+  if (!(await tablesReadyIn(tx))) return;
+  await db(tx)`
+    DELETE FROM synthetic_bot_reservations
+    WHERE lobby_id = ANY((SELECT reservation_keys FROM room_online_tables WHERE match_id = ${matchId})::uuid[])`;
+}
+
+/** How far back a table that was never paid is looked for. */
+const UNPAID_DAYS = 3;
+export type UnpaidCursor = { endedAt: Date; id: string } | null;
+
+/**
+ * Completed tables whose finish failed: a finish that ran writes every seat's coins into the standings (0 for the
+ * unpaid), so standings without them were never paid. Oldest first after the cursor, which the caller keeps.
+ */
+export async function unpaidTables(limit: number, after: UnpaidCursor = null): Promise<Array<{ id: string; ended_at: Date }>> {
+  if (!(await tablesReadyIn())) return [];
+  return sql<Array<{ id: string; ended_at: Date }>>`
+    SELECT m.id, m.ended_at FROM room_matches m JOIN room_online_tables t ON t.match_id = m.id
+    WHERE m.ended_at > now() - make_interval(days => ${UNPAID_DAYS}) AND m.status = 'completed'
+      AND m.result->'standings'->0 IS NOT NULL AND m.result->'standings'->0->'coins' IS NULL
+      AND (${after === null} OR (date_trunc('milliseconds', m.ended_at), m.id) > (${after?.endedAt ?? new Date(0)}::timestamptz, ${after?.id ?? '00000000-0000-0000-0000-000000000000'}::uuid))
+    ORDER BY date_trunc('milliseconds', m.ended_at), m.id
+    LIMIT ${limit}`;
 }
 
 /** Whether a reservation key belongs to a table that is still live (the reservation sweeper's question). */

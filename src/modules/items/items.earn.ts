@@ -198,9 +198,10 @@ export async function listEarnItems(userId: string | null): Promise<{ items: Ear
   }
   const nameOf = new Map(names.map((n) => [n.id, n.name ?? {}]));
   const progress = userId ? progressReader(userId) : null;
-  // The Road's items are listed while the Road is live; one already held stays listed.
+  // The Road's items (every one, the launch set and the older two) are listed while the Road is live; one already
+  // held stays listed.
   const roadLive = roadItemsLive();
-  const listed = products.filter((p) => roadLive || !ROAD_LAUNCH_SLUGS.has(p.slug) || owned.has(p.id));
+  const listed = products.filter((p) => roadLive || (p.earn.source !== 'road' && !ROAD_LAUNCH_SLUGS.has(p.slug)) || owned.has(p.id));
   const items = await Promise.all(listed.map(async (p): Promise<EarnItem> => {
     const meta = itemMetaOf(p.metadata);
     const where = slotOf(p)!;

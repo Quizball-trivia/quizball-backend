@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, ErrorCode, NotFoundError } from '../../core/errors.js';
 import { sql, type TransactionSql } from '../../db/index.js';
-import { utcDay, STREAK_EVERY, STREAK_EVERY_COINS, STREAK_MILESTONES, addDays, daysBetween, localDay, matchdayFor, nextMidnight, streakRewardsFor } from './rewards.rules.js';
+import { utcDay, STREAK_DAY_COINS, STREAK_EVERY, STREAK_EVERY_COINS, addDays, daysBetween, localDay, matchdayFor, nextMidnight, nextStreakTier, streakDayCoins, streakRewardsFor } from './rewards.rules.js';
 import {
-  STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, STREAK_FREEZE_MILESTONES, STREAK_REPAIR_COINS, STREAK_STARTER_FREEZES,
-  canRepair, isCelebration, nextCelebration, qualifies, repairUntilDay, settleGap, weekView, type OnlineResult, type StreakRule, type WeekDayState,
+  STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, STREAK_FREEZE_MILESTONES, STREAK_STARTER_FREEZES,
+  canRepair, repairCoins, isCelebration, nextCelebration, qualifies, repairUntilDay, settleGap, weekView, type OnlineResult, type StreakRule, type WeekDayState,
 } from './streak.rules.js';
 import { RELEASE_TIME_ZONE } from '../daily/daily.calendar.js';
 import { ensureProfile, isRewardsEnabled, rewardsReady, seasonAt, zoneAt, type RewardProfile } from './rewards.service.js';
@@ -16,8 +16,10 @@ type Q = TransactionSql | typeof sql;
 const FREEZES_HARD_MAX = 100;
 const db = (q: Q) => q as typeof sql;
 
-/** The streak's milestone receipts (`<key>:<user>:<season>:<days>`). */
+/** The streak's old milestone receipts (`<key>:<user>:<season>:<days>`): no longer written, still in the ledger. */
 export const MILESTONE_KEY = 'wstreak';
+/** The receipt of one streak day's coins (`<key>:<user>:<day>`): one per account and streak day. */
+export const STREAK_DAY_KEY = 'streakday';
 
 let ruleOverride: StreakRule | null = null;
 /** Missed days are settled this long after local midnight, so a match that ended just before it has settled. */
@@ -189,6 +191,8 @@ export interface FinishStreak {
   /** A celebration length reached by this finish. */
   milestone: number | null;
   freezeEarned: boolean;
+  /** What that streak day paid (0 when this finish did not open it). */
+  coins: number;
 }
 
 type Issue = (key: string, kind: 'streak' | 'streak_30', coins: number, extra: { local?: string | null; detail?: Record<string, unknown> }) => Promise<boolean>;
@@ -196,7 +200,7 @@ type Issue = (key: string, kind: 'streak' | 'streak_30', coins: number, extra: {
 /**
  * The streak step of a recorded, really-played finish (inside recordFinishInTx, under the users row lock): a result
  * that qualifies under the rule in force opens the player's local streak day, after settling the missed days before
- * it. Pays the streak milestones (coins once a season, as approved) and the milestone freezes.
+ * it. Pays the day's coins by the streak length it reaches, and the milestone freezes.
  */
 export async function recordStreakInTx(
   tx: TransactionSql,
@@ -214,7 +218,7 @@ export async function recordStreakInTx(
   const [existing] = await q<Array<{ n: number }>>`SELECT 1 AS n FROM streak_days WHERE user_id = ${userId} AND local_day = ${label.day}`;
   if (existing) {
     const run = await runAround(tx, userId, label.day);
-    return { day: label.day, days: run ? await streakDaysBetween(tx, userId, run.start, label.day) : 1, extended: false, milestone: null, freezeEarned: false };
+    return { day: label.day, days: run ? await streakDaysBetween(tx, userId, run.start, label.day) : 1, extended: false, milestone: null, freezeEarned: false, coins: 0 };
   }
 
   const [later] = await q<Array<{ n: number }>>`SELECT 1 AS n FROM streak_days WHERE user_id = ${userId} AND local_day > ${label.day} LIMIT 1`;
@@ -245,13 +249,18 @@ export async function recordStreakInTx(
   if (next?.d) await settle(tx, userId, streak, next.d);
 
   const paid = await payRun(tx, userId, streak, label.day, at, zone, issue, { source: input.source, ref: input.ref });
-  return { day: label.day, days: paid.daysAt, extended: true, milestone: isCelebration(paid.daysAt) ? paid.daysAt : null, freezeEarned: paid.freezeEarned };
+  // The day's coins: by the streak length this day reaches. Keyed by the day, so a retry or a second run never pays twice.
+  const coins = streakDayCoins(paid.daysAt);
+  const issued = await issue(`${STREAK_DAY_KEY}:${userId}:${label.day}`, 'streak', coins, { local: label.day, detail: { days: paid.daysAt, daily: true } });
+  return { day: label.day, days: paid.daysAt, extended: true, milestone: isCelebration(paid.daysAt) ? paid.daysAt : null, freezeEarned: paid.freezeEarned, coins: issued ? coins : 0 };
 }
 
 /**
- * What the run through `day` earns, once (keys): coins 3/7/14 once a season (counted inside the season), 1,500 for
- * every 30 wins in a row (dated by the 30th win), and a freeze at 7/30/100/365 in-season wins once a season each, even
- * at the cap (the cap limits buying only). Also heals a lost streak the run now joins again, and keeps `best`.
+ * What the run through `day` reaches besides the day's coins, once (keys): the 3/7/14 milestones once a season (counted
+ * inside the season) and one for every 30 days in a row (dated by the 30th), which pay no coins any more but stay as
+ * receipts because the Season Road reads them for milestone XP; and a freeze at 7/30/100/365 in-season days once a
+ * season each, even at the cap (the cap limits buying only). Also heals a lost streak the run now joins again, and
+ * keeps `best`.
  */
 async function payRun(
   tx: Q, userId: string, streak: StreakProfileRow, day: string, at: Date, zone: string, issue: Issue, finish: { source: string; ref: string },
@@ -321,7 +330,8 @@ export async function finishStreak(q: Q, userId: string, source: string, ref: st
   const days = run ? await streakDaysBetween(q, userId, run.start, opened.d) : 1;
   const [earned] = await db(q)<Array<{ ok: boolean }>>`
     SELECT true AS ok FROM streak_ledger WHERE user_id = ${userId} AND kind = 'earn' AND detail->>'source' = ${source} AND detail->>'ref' = ${ref} LIMIT 1`;
-  return { day: opened.d, days, extended: true, milestone: isCelebration(days) ? days : null, freezeEarned: Boolean(earned) };
+  const [paid] = await db(q)<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE key = ${`${STREAK_DAY_KEY}:${userId}:${opened.d}`}`;
+  return { day: opened.d, days, extended: true, milestone: isCelebration(days) ? days : null, freezeEarned: Boolean(earned), coins: paid?.coins ?? 0 };
 }
 
 export interface StreakState {
@@ -343,6 +353,23 @@ export interface StreakState {
   /** `pending`: a result is still settling, so the repair waits (it may not be needed). */
   lost: { days: number; lostDay: string; canRepair: boolean; pending: boolean; repairCoins: number; repairUntil: string } | null;
   nextCelebration: number;
+  /**
+   * The streak's coins: what today's Sky Shot pays (or paid, once done), the streak length that day makes, the next
+   * length that pays more (null at the top) and the whole ladder.
+   */
+  pay: { today: number; todayDays: number; next: { days: number; coins: number; inDays: number } | null; tiers: Array<{ from: number; coins: number }> };
+}
+
+/** The streak's coins for a player on `days`, with today's Sky Shot done or not. */
+export function streakPay(days: number, countedToday: boolean): StreakState['pay'] {
+  const todayDays = countedToday ? Math.max(1, days) : days + 1;
+  const next = nextStreakTier(todayDays);
+  return {
+    today: streakDayCoins(todayDays),
+    todayDays,
+    next: next ? { ...next, inDays: next.days - todayDays } : null,
+    tiers: STREAK_DAY_COINS.map((tier) => ({ ...tier })),
+  };
 }
 
 /** The end of local day `day + extra` (at or after `now`), in `zone`. */
@@ -402,7 +429,7 @@ async function stateInTx(tx: Q, userId: string, profile: RewardProfile, now: Dat
       lostDay: streak.lost_day,
       canRepair: open && !pending,
       pending,
-      repairCoins: STREAK_REPAIR_COINS,
+      repairCoins: repairCoins(streak.lost_length),
       repairUntil: (today <= until ? endOfDayAfter(now, zone, daysBetween(today, until)) : nextMidnight(new Date(`${until}T12:00:00Z`), zone)).toISOString(),
     };
   }
@@ -422,6 +449,7 @@ async function stateInTx(tx: Q, userId: string, profile: RewardProfile, now: Dat
     saved,
     lost,
     nextCelebration: nextCelebration(days),
+    pay: streakPay(days, label.counted),
   };
 }
 
@@ -481,7 +509,7 @@ async function purchase(userId: string, requestId: string, kind: 'buy' | 'repair
         throw new AppError('No streak to repair', 409, ErrorCode.NOT_REPAIRABLE);
       }
       if (await resultsPending(tx, userId)) throw new AppError('A result is still being counted', 409, ErrorCode.NOT_REPAIRABLE, { pending: true });
-      price = STREAK_REPAIR_COINS;
+      price = repairCoins(streak.lost_length);
     }
     const [charged] = await tx<Array<{ coins: number }>>`
       UPDATE users SET coins = coins - ${price}, updated_at = now() WHERE id = ${userId} AND coins >= ${price} RETURNING coins`;
@@ -518,11 +546,36 @@ async function purchase(userId: string, requestId: string, kind: 'buy' | 'repair
         VALUES (${key}, ${userId}, 'repair', ${price}, ${label.day}, ${tx.json({ from, to, days: streak.lost_length, freezesUsed: byFreeze.length })})`;
       await tx`UPDATE streak_profiles SET lost_run_end = NULL, lost_day = NULL, lost_length = NULL, updated_at = now() WHERE user_id = ${userId}`;
       const after = await lockedProfile(tx, userId, now);
-      // The repaired run earns what it reaches now, exactly as if the days had been kept (same keys as a win would use).
+      // The repaired run reaches the milestones and freezes it would have, exactly as if the days had been kept (same
+      // keys). The days the repair covers were not played, so they pay no coins.
       const [last] = await tx<Array<{ d: string }>>`
         SELECT MAX(local_day)::text AS d FROM streak_days WHERE user_id = ${userId} AND local_day <= ${label.day}`;
       const ref = { source: 'streak_repair', ref: requestId.toLowerCase() };
       await payRun(tx, userId, after, last!.d, now, zone, standaloneIssue(tx, userId, ref), ref);
+      // A day played after the loss but before this repair was paid as the start of a new streak. It is topped up to
+      // what it is worth in the repaired one, so playing first and repairing after never costs the player.
+      const run = await runAround(tx, userId, last!.d);
+      const playedAfter = await tx<Array<{ d: string }>>`
+        SELECT local_day::text AS d FROM streak_days WHERE user_id = ${userId} AND local_day > ${streak.lost_run_end!} AND local_day <= ${label.day} ORDER BY local_day`;
+      for (const { d } of playedAfter) {
+        const [paid] = await tx<Array<{ coins: number }>>`
+          SELECT COALESCE(SUM(coins), 0)::int AS coins FROM reward_receipts
+          WHERE user_id = ${userId} AND kind = 'streak' AND local_day = ${d} AND detail->>'daily' = 'true'`;
+        const days = run ? await streakDaysBetween(tx, userId, run.start, d) : 1;
+        const owed = streakDayCoins(days) - (paid?.coins ?? 0);
+        if (owed <= 0) continue;
+        const [topUp] = await tx<Array<{ key: string }>>`
+          INSERT INTO reward_receipts (key, user_id, kind, coins, items, utc_day, local_day, detail, finish_source, finish_ref)
+          VALUES (${`${STREAK_DAY_KEY}-topup:${userId}:${d}`}, ${userId}, 'streak', ${owed}, ${tx.json([])}, (${now}::timestamptz AT TIME ZONE 'UTC')::date, ${d},
+                  ${tx.json({ days, daily: true, topUp: true })}, 'streak_repair', ${requestId.toLowerCase()})
+          ON CONFLICT (key) DO NOTHING RETURNING key`;
+        if (!topUp) continue;
+        await storeRepo.addCoinsInTx(txn, userId, owed);
+        // Counted in the day's total it is paid on, as every other reward is.
+        await tx`
+          INSERT INTO reward_days (user_id, utc_day, coins) VALUES (${userId}, (${now}::timestamptz AT TIME ZONE 'UTC')::date, ${owed})
+          ON CONFLICT (user_id, utc_day) DO UPDATE SET coins = reward_days.coins + EXCLUDED.coins, updated_at = now()`;
+      }
       await recordStreakXpInTx(txn, userId);
     }
     const [wallet] = await tx<Array<{ coins: number }>>`SELECT coins FROM users WHERE id = ${userId}`;
@@ -534,7 +587,7 @@ export const buyStreakFreeze = (userId: string, requestId: string, now = new Dat
 /** Repairs the loss the offer was made for (`lostDay`): a different or ended loss is refused. */
 export const repairStreak = (userId: string, requestId: string, lostDay: string, now = new Date()) => purchase(userId, requestId, 'repair', now, lostDay);
 
-/** Pays a streak receipt outside a finish (a repair): its coins, keyed like the finish path. */
+/** Writes a streak receipt outside a finish (a repair), keyed like the finish path; credits its coins when it has any. */
 function standaloneIssue(tx: Q, userId: string, finish: { source: string; ref: string }): Issue {
   return async (key, kind, coins, extra) => {
     const [row] = await db(tx)<Array<{ key: string }>>`
@@ -567,4 +620,3 @@ export async function streakBest(q: Q, userId: string): Promise<{ best: number; 
   return { best: runs.reduce((m, r) => Math.max(m, r.length), 0), current: runs[0]?.length ?? 0, currentEnd: runs[0]?.end ?? null };
 }
 
-export { STREAK_MILESTONES };

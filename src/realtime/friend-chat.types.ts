@@ -8,6 +8,11 @@ export type FriendActivity = {
   inviteCode?: string;
   canInvite?: false;
   unread?: { count: number; last: FriendPreset };
+  stage?: 'lobby' | 'searching' | 'playing';
+  mode?: 'ranked' | 'online' | 'friends';
+  seats?: { taken: number; total: number };
+  idle?: true;
+  lastSeenAt?: number;
 };
 export type FriendsCommand =
   | { op: 'list' }

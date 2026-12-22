@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The pool is the database's: here an invented one that can be made to fail.
-const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12 }));
+const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12, cups: 0 }));
 vi.mock('../../src/db/index.js', () => ({
   sql: async (strings: TemplateStringsArray) => {
     db.reads += 1;
@@ -9,6 +9,7 @@ vi.mock('../../src/db/index.js', () => ({
     if (db.failOnce) { db.failOnce = false; throw new Error('connection lost'); }
     const query = strings.join('?');
     const ids = Array.from({ length: db.ids }, (_, i) => `moon${i}`);
+    if (query.includes('FROM categories')) return ids.map((id, i) => ({ id, slug: i === 0 && db.cups > 0 ? 'world-cup' : i < db.cups ? `world-cup-moon-${i}` : id }));
     return query.includes("ARRAY['mcq']")
       ? ids.map((id) => ({ id, category: { id, name: { en: id } }, questions: 40 }))
       : ids.map((id) => ({ id, n: 20 }));
@@ -24,6 +25,7 @@ describe('Kick Off category catalog', () => {
     db.failOnce = false;
     db.reads = 0;
     db.ids = 12;
+    db.cups = 0;
     zoneCategoryCatalog.forget();
   });
 
@@ -52,5 +54,18 @@ describe('Kick Off category catalog', () => {
     db.ids = 13;
     await before;
     expect((await zoneCategoryCatalog.get()).dealable).toHaveLength(13);
+  });
+
+  it('joins the World Cup categories, but never when that would leave too few to deal a match', async () => {
+    db.ids = 40;
+    db.cups = 20;
+    const catalog = await zoneCategoryCatalog.get();
+    expect(catalog.merged).toEqual({ into: 'moon0', ids: Array.from({ length: 20 }, (_, i) => `moon${i}`) });
+    expect([catalog.ready, catalog.choosable]).toEqual([true, true]);
+    zoneCategoryCatalog.forget();
+    db.ids = 30; // 20 of the World Cup and 10 others
+    const small = await zoneCategoryCatalog.get();
+    expect(small.merged).toBeNull();
+    expect([small.ready, small.choosable]).toEqual([true, true]);
   });
 });

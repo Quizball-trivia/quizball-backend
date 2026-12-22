@@ -17,6 +17,17 @@ COPY src ./src/
 # Build TypeScript
 RUN npm run build
 
+# Exercise the real JOSE verifier with ephemeral loopback keys in the
+# staging builder. No test keys or test code enter the runtime image.
+ARG RAILWAY_ENVIRONMENT_NAME
+COPY vitest.config.ts ./
+COPY tests/setup.ts ./tests/
+COPY tests/auth/supabase-jwks-*.test.ts ./tests/auth/
+COPY tests/users/users.service.test.ts ./tests/users/
+RUN if [ "$RAILWAY_ENVIRONMENT_NAME" = "staging" ]; then \
+      ./node_modules/.bin/vitest run tests/auth/supabase-jwks tests/users/users.service.test.ts --reporter=verbose; \
+    fi
+
 # Production stage
 FROM node:20-alpine AS production
 

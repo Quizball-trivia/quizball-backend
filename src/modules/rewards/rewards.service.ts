@@ -2,8 +2,10 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { storeRepo } from '../store/store.repo.js';
+import { RANKED_GAME_COINS } from '../rank/rank.games.js';
+import { earnRankedCoins } from '../rank/rank.payout.js';
 import {
-  DAILIES_PER_DAY, GAMES_PER_DAY, MIN_PLAY_MS,
+  GAMES_PER_DAY, MIN_PLAY_MS, RANKED_FINISH_GAMES,
   calendarStep, firstFinishCoins, localDay, matchdayFor, utcDay, type FinishKind,
 } from './rewards.rules.js';
 import type { OnlineResult } from './streak.rules.js';
@@ -192,10 +194,11 @@ async function recorded(tx: Q, input: Pick<FinishInput, 'source' | 'ref' | 'user
  * settlements at once count it once. Null when rewards are off, the tables are missing or the player is not a member
  * (guests, bots, partner identities earn nothing here).
  *
- * - Matchday: the local day (player's zone, §3.2) of the finish; the first verified finish of that day opens it, pays the
- *   calendar step, and extends the streak (milestones once per season; every 30th day 1,500).
- * - First finish: the first finish of `game` on the UTC day pays 75 (+25 good) or a daily 100 (+50 perfect), within
- *   6 games and 3 dailies a UTC day. A replay of the game that day pays nothing.
+ * - Matchday: the local day (player's zone, §3.2) of the finish; the first verified finish of that day opens it (no
+ *   coins: Matchdays drive season XP, badges and stickers).
+ * - Streak: the day's Sky Shot opens the streak day and pays by the streak length it reaches (`streakDayCoins`).
+ * - First finish: the first finish of any other `game` on the UTC day pays a token amount, for at most 4 games a UTC
+ *   day. A replay of the game that day pays nothing; a ranked result is paid by the ranked allowance instead.
  */
 export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): Promise<FinishRewards | null> {
   if (!isRewardsEnabled() || !(await rewardsReady(tx))) return null;
@@ -268,8 +271,7 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
       RETURNING number`;
     const step = calendarStep(opened!.number);
     matchday = { day: label.day, number: opened!.number, step: step.step, isNew: true };
-    await issue(`matchday:${input.userId}:${label.day}`, 'matchday', step.coins, { local: label.day, detail: { number: opened!.number, step: step.step } });
-
+    if (step.coins > 0) await issue(`matchday:${input.userId}:${label.day}`, 'matchday', step.coins, { local: label.day, detail: { number: opened!.number, step: step.step } });
   }
 
   // The daily streak: an online result that qualifies under the rule in force (its own day windows and lock row).
@@ -295,12 +297,12 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
     SELECT games, dailies FROM reward_days WHERE user_id = ${input.userId} AND utc_day = ${uDay} FOR UPDATE`;
   const firstKey = `first:${input.userId}:${uDay}:${input.game}`;
   const [paidBefore] = await q<Array<{ key: string }>>`SELECT key FROM reward_receipts WHERE key = ${firstKey}`;
-  let firstOutcome: 'paid' | 'replay' | 'games_cap' | 'dailies_cap';
-  if (paidBefore) firstOutcome = 'replay';
+  let firstOutcome: 'paid' | 'replay' | 'games_cap' | 'elsewhere';
+  const pay = firstFinishCoins(input.kind, input.game);
+  if (pay.base + pay.bonus === 0) firstOutcome = 'elsewhere';
+  else if (paidBefore) firstOutcome = 'replay';
   else if (dayRow!.games >= GAMES_PER_DAY) firstOutcome = 'games_cap';
-  else if (input.kind === 'daily' && dayRow!.dailies >= DAILIES_PER_DAY) firstOutcome = 'dailies_cap';
   else {
-    const pay = firstFinishCoins(input.kind, input.good);
     await issue(firstKey, 'first_finish', pay.base + pay.bonus, { game: input.game, detail: { base: pay.base, bonus: pay.bonus, kind: input.kind } });
     await q`
       UPDATE reward_days SET games = games + 1, dailies = dailies + ${input.kind === 'daily' ? 1 : 0}, updated_at = now()
@@ -308,14 +310,24 @@ export async function recordFinishInTx(tx: TransactionSql, input: FinishInput): 
     firstOutcome = 'paid';
   }
 
+  // A main ranked mode's queue match the rank layer did not settle: the flat ranked amount, inside the same daily
+  // allowance as rated results (so the day's first three ranked games pay, whichever of the three modes they are).
+  let rankedOutcome: 'paid' | 'limit' | null = null;
+  if (RANKED_FINISH_GAMES.has(input.game)) {
+    const earned = await earnRankedCoins(tx, { userId: input.userId, amount: RANKED_GAME_COINS, at, credit: false });
+    rankedOutcome = earned.coins > 0 ? 'paid' : 'limit';
+    if (earned.coins > 0) await issue(`rankgame:${input.userId}:${input.source}:${input.ref}`, 'first_finish', earned.coins, { game: input.game, detail: { base: earned.coins, bonus: 0, kind: 'ranked_game' } });
+  }
+
   if (coins > 0) {
     await storeRepo.addCoinsInTx(tx, input.userId, coins);
     await q`UPDATE reward_days SET coins = coins + ${coins}, updated_at = now() WHERE user_id = ${input.userId} AND utc_day = ${uDay}`;
   }
 
-  const counted = matchday.isNew || firstOutcome === 'paid' || Boolean(streak?.extended);
-  const outcome: FinishRewards['outcome'] = counted ? 'counted' : firstOutcome === 'replay' ? 'replay' : 'capped';
-  const reason = firstOutcome === 'paid' ? null : firstOutcome;
+  const counted = matchday.isNew || firstOutcome === 'paid' || rankedOutcome === 'paid' || Boolean(streak?.extended);
+  // A finish paid elsewhere (a ranked result, the streak game) that changed nothing here is a replay, never "capped".
+  const outcome: FinishRewards['outcome'] = counted ? 'counted' : firstOutcome === 'games_cap' || rankedOutcome === 'limit' ? 'capped' : 'replay';
+  const reason = rankedOutcome === 'limit' ? 'ranked_limit' : firstOutcome === 'paid' || firstOutcome === 'elsewhere' ? null : firstOutcome;
   await finishRow(outcome, reason, label.day);
   await recordSeasonXpInTx(tx, input, { localDay: label.day });
   await afterRewardFinishInTx(tx, input.userId, `${input.source}:${input.ref}`, { newMatchday: Boolean(matchday?.isNew) || Boolean(streak?.extended), ranked: input.kind === 'ranked', game: input.game, localDay: label.day });
@@ -398,6 +410,33 @@ export async function drainPendingFinishes(limit = 20): Promise<number> {
     }
   }
   return done;
+}
+
+/** The coins the rewards paid each of `userIds` for one finish (a replayed result screen shows what was granted). */
+export async function finishCoinsByUser(source: string, ref: string, userIds: readonly string[], q?: Q): Promise<Record<string, number>> {
+  if (userIds.length === 0 || !(await rewardsReady(q))) return {};
+  const rows = await db(q)<Array<{ user_id: string; coins: number }>>`
+    SELECT user_id, SUM(coins)::int AS coins FROM reward_receipts
+    WHERE finish_source = ${source} AND finish_ref = ${ref} AND user_id = ANY(${userIds as string[]}::uuid[]) GROUP BY user_id`;
+  return Object.fromEntries(rows.map((row) => [row.user_id, row.coins]));
+}
+
+/**
+ * Whether one finish was the rewards' to pay, and what they paid each of `userIds` (a seat with no receipt was paid
+ * nothing). Null: it was settled while the rewards were off, so the game's own amounts apply. Decided by what was
+ * recorded for the finish, never by the switch as it stands now (it may have changed since): a recorded or queued
+ * finish is the rewards'; with neither, it is theirs only if it ended after they were switched on.
+ */
+export async function finishPayout(source: string, ref: string, userIds: readonly string[], finishedAt: Date): Promise<Record<string, number> | null> {
+  if (!(await rewardsReady())) return null;
+  const [recorded] = await sql<Array<{ ok: boolean }>>`SELECT true AS ok FROM reward_finishes WHERE source = ${source} AND ref = ${ref} LIMIT 1`;
+  if (recorded) return finishCoinsByUser(source, ref, userIds);
+  // Still queued for the rewards (their worker has not recorded it yet): theirs, and nothing is paid so far.
+  const [queued] = await sql<Array<{ ok: boolean }>>`SELECT true AS ok FROM reward_pending WHERE source = ${source} AND ref = ${ref} LIMIT 1`;
+  if (queued) return {};
+  if (!isRewardsEnabled()) return null;
+  const [activation] = await sql<Array<{ activated_at: Date }>>`SELECT activated_at FROM reward_activation LIMIT 1`;
+  return activation && finishedAt >= activation.activated_at ? {} : null;
 }
 
 /** Whether a finish was already counted by the rewards (a legacy writer must then never pay it). */

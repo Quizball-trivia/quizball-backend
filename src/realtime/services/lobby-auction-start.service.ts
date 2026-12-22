@@ -14,7 +14,7 @@ import {
   type AuctionMatchHumanPlayer,
 } from './auction-realtime.service.js';
 import { toAuctionErrorPayload } from './auction-action-errors.js';
-import { activeAuctionMatchIdForUser, isAuction2Enabled, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
+import { activeAuctionMatchIdForUser, anyLegacyAuctionClient, isAuction2Enabled, isUserInLiveAuctionMatchAnyMode } from './auction-mode.js';
 import { startAuction2MatchForHumans } from './auction2-realtime.service.js';
 import { auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
 import { usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
@@ -63,7 +63,8 @@ export async function startAuctionMatchFromLobby(
     return;
   }
   // Auction 2.0: the room is the table (2 to 10 people, no bots), on the pack and settings its host chose.
-  const v2 = isAuction2Enabled();
+  // A member on the store app can only draw the legacy auction: the whole room plays that one.
+  const v2 = isAuction2Enabled() && !(await anyLegacyAuctionClient(io, members.map((member) => member.user_id)));
   const minPlayers = v2 ? 2 : 1;
   const maxPlayers = v2 ? AUCTION2_FRIENDLY_MAX_SEATS : AUCTION_SEAT_COUNT;
 

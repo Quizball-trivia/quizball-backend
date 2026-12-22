@@ -41,6 +41,12 @@ describe('Hosted Stripe environments', () => {
       config.STRIPE_SECRET_KEY = live ? 'sk_test_fixture' : 'sk_live_fixture';
       expect(stripeMode()).toBeNull();
       expect(checkoutConfigured()).toBe(false);
+      config.STRIPE_SECRET_KEY = live ? 'rk_live_fixture' : 'rk_test_fixture';
+      expect(stripeMode()).toBe(live ? 'live' : 'test');
+      config.STRIPE_SECRET_KEY = live ? 'rk_test_fixture' : 'rk_live_fixture';
+      expect(stripeMode()).toBeNull();
+      config.STRIPE_SECRET_KEY = live ? 'pk_live_fixture' : 'pk_test_fixture';
+      expect(stripeMode()).toBeNull();
     } finally {
       Object.assign(config, before);
     }

@@ -299,6 +299,12 @@ export class SupabaseAuthClient implements AuthClient {
             headers,
             signal: AbortSignal.timeout(config.AUTH_REQUEST_TIMEOUT_MS ?? 10_000),
           });
+          if (admittedResponse.status >= 500) {
+            // Gateways may return HTML. Keep the status without logging the body.
+            await admittedResponse.body?.cancel().catch(() => undefined);
+            logger.warn({ status: admittedResponse.status, path: path.split('?')[0] }, 'Supabase upstream failure');
+            throw new ExternalServiceError('Authentication service unavailable', { statusCode: admittedResponse.status });
+          }
           const admittedData: unknown = await admittedResponse.json();
           return { response: admittedResponse, data: admittedData };
         });
@@ -306,7 +312,7 @@ export class SupabaseAuthClient implements AuthClient {
         span.setAttribute('http.response.status_code', response.status);
 
         if (!response.ok) {
-          this.handleError(response.status, data);
+          this.handleError(path, response.status, data);
         }
 
         return data;
@@ -318,7 +324,12 @@ export class SupabaseAuthClient implements AuthClient {
           throw error;
         }
 
-        logger.error({ error, url }, 'Supabase request failed');
+        const failure = error as { name?: string; code?: string; cause?: { code?: string } };
+        logger.error({
+          path: path.split('?')[0],
+          name: failure?.name,
+          code: failure?.cause?.code ?? failure?.code,
+        }, 'Supabase request failed');
         throw new ExternalServiceError('Failed to communicate with auth service');
       }
     });
@@ -332,7 +343,7 @@ export class SupabaseAuthClient implements AuthClient {
   /**
    * Handle Supabase error responses.
    */
-  private handleError(status: number, data: unknown): never {
+  private handleError(path: string, status: number, data: unknown): never {
     const errorData = data as {
       code?: string;
       error_code?: string;
@@ -347,6 +358,10 @@ export class SupabaseAuthClient implements AuthClient {
       errorData.error ||
       errorData.message ||
       'Unknown error';
+
+    if (path === '/auth/v1/verify' && status === 403 && errorData.error_code === 'otp_expired') {
+      throw new BadRequestError('This verification code is invalid or expired. Check the code or request a new one.');
+    }
 
     logger.warn({ status, error: errorData }, 'Supabase error response');
 

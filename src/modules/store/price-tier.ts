@@ -1,13 +1,14 @@
 import type { Request } from 'express';
+import { config } from '../../core/config.js';
 import { detectCountryFromRequest } from '../../core/geo.js';
 import { normalizeCountryCode } from '../../core/country.js';
 import { getCurrentCountryForUser } from '../../realtime/session-country.js';
 
 /**
  * Two real-money price tiers in USD (owner 2026-12-01, REAL-MONEY-OFFERS-RESEARCH §4): the same price for everyone in
- * a country, never per person. The page shows the tier of the request's country; what decides the price actually paid
- * is the card's issuing country (a reduced-tier Checkout only authorizes, and the webhook captures it only for a card
- * from a reduced-tier country, else voids the hold). A standard price is accepted from any card.
+ * a country, never per person. The page shows the tier of the request's country, and any card may pay it. With
+ * STORE_CARD_COUNTRY_CHECK_ENABLED a reduced price also needs a card issued in a reduced-tier country (a reduced-tier
+ * Checkout only authorizes; the webhook captures it or voids the hold).
  */
 export type PriceTier = 'standard' | 'reduced';
 
@@ -43,9 +44,14 @@ export function priceTierForCountry(country: string | null | undefined): PriceTi
   return REDUCED_TIER_COUNTRIES.has(code) ? 'reduced' : 'standard';
 }
 
+/** Whether a card issued in `country` (null = Stripe did not say) may pay a reduced price. */
+export function cardMayPayReduced(country: string | null): boolean {
+  return !config.STORE_CARD_COUNTRY_CHECK_ENABLED || priceTierForCountry(country) === 'reduced';
+}
+
 /**
  * The country whose prices the page shows: Cloudflare's header, else the country the user's live session was seen in,
- * else an IP lookup. Never trusted for the price paid (the card decides), so a wrong or spoofed answer only changes
+ * else an IP lookup. With the card check on, the card decides the price paid, so a wrong or spoofed answer only changes
  * which price is offered.
  */
 export async function pricingCountryForRequest(req: Request, userId: string): Promise<string | null> {

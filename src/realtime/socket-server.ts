@@ -34,6 +34,7 @@ import {
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
 import { registerFriendsHandlers } from './handlers/friends.handler.js';
+import { recordLastSeen } from './friend-presence.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -248,26 +249,35 @@ async function trackUserOnline(userId: string): Promise<void> {
   }
 }
 
-async function trackUserOffline(io: QuizballServer, userId: string): Promise<void> {
+export async function trackUserOffline(io: Pick<QuizballServer, 'in'>, userId: string, member: boolean): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
 
   const lockKey = `presence:user:${userId}`;
+  // Another tab's disconnect may hold the lock and have counted this socket as still connected, so wait for it
+  // to be released (it expires after PRESENCE_LOCK_TTL_MS at the latest) and check again.
+  const giveUpAt = Date.now() + PRESENCE_LOCK_TTL_MS + 1000;
   let lockResult;
-  try {
-    lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
-  } catch (error) {
-    logger.warn({ error, userId }, 'Failed to acquire presence lock');
-    return;
+  for (;;) {
+    try {
+      lockResult = await acquireLock(lockKey, PRESENCE_LOCK_TTL_MS);
+    } catch (error) {
+      logger.warn({ error, userId }, 'Failed to acquire presence lock');
+      return;
+    }
+    if (lockResult.acquired) break;
+    if (Date.now() >= giveUpAt) {
+      logger.warn({ userId }, 'Presence lock still held; offline update skipped');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-
-  if (!lockResult.acquired) return;
 
   try {
     // Only remove if user has no other connected sockets
     const userSockets = await io.in(`user:${userId}`).fetchSockets();
     if (userSockets.length === 0) {
-      await redis.sRem(ONLINE_COUNT_KEY, userId);
+      await Promise.all([redis.sRem(ONLINE_COUNT_KEY, userId), member ? recordLastSeen(userId) : undefined]);
     }
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user offline in Redis');
@@ -933,7 +943,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
-      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id));
+      runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));
       scheduleOnlineCountBroadcast(io);
     });
 

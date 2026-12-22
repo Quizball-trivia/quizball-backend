@@ -93,11 +93,12 @@ export const realMoneyRepo = {
     return rows.length > 0;
   },
 
-  /** A Season 3 purchase marked failed (its session response was lost) that Stripe reports paid after all. */
+  /** A Season 3 purchase marked failed (its session response was lost) that Stripe reports paid after all; never one already refunded. */
   async markFailedPaidCompletedInTx(tx: TransactionSql, checkoutId: string, paymentIntentId: string | null): Promise<RealMoneyPurchaseRow | null> {
     const [row] = await tx.unsafe<RealMoneyPurchaseRow[]>(
       `UPDATE store_purchases SET status = 'completed', stripe_payment_intent = $2, fulfilled_at = NOW()
-       WHERE stripe_checkout_id = $1 AND status = 'failed' AND grant_quote IS NOT NULL RETURNING *`,
+       WHERE stripe_checkout_id = $1 AND status = 'failed' AND grant_quote IS NOT NULL
+         AND tier_check->>'outcome' IS DISTINCT FROM 'refunded' RETURNING *`,
       [checkoutId, paymentIntentId]
     );
     return row ?? null;
@@ -438,6 +439,20 @@ export const realMoneyRepo = {
       await tx.unsafe(`UPDATE user_inventory SET quantity = quantity - $3 WHERE user_id = $1 AND product_id = $2`, [userId, productId, taken]);
     }
     return taken;
+  },
+
+  /**
+   * Takes an avatar part off the figure when it is the one worn in its slot: an item whose ownership was taken back (a
+   * refund, a lost dispute) must not stay on the avatar. The slot falls back to the default look. True when it was worn.
+   */
+  async unequipAvatarPartInTx(tx: TransactionSql, userId: string, slot: string, partId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ id: string }>>(
+      `UPDATE users SET avatar_customization = avatar_customization - $2::text, updated_at = now()
+        WHERE id = $1 AND avatar_customization->>$2::text = $3
+        RETURNING id`,
+      [userId, slot, partId],
+    );
+    return rows.length > 0;
   },
 
   async getPurchaseStatusForUser(userId: string, checkoutId: string): Promise<PurchaseStatusRow | null> {

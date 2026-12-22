@@ -107,6 +107,9 @@ export const achievementsRepo = {
           m.winner_user_id,
           m.total_questions,
           COALESCE(m.state_payload->>'variant', '') AS variant,
+          -- Tic Tac Toe and Auction share this table with no questions (total_questions = 0) and no goals: a perfect
+          -- match or a clean sheet only means something in a quiz match.
+          COALESCE(m.game_variant, 'friendly_possession') IN ('friendly_possession', 'friendly_party_quiz', 'ranked_sim') AS quiz,
           mp.correct_answers,
           mp.goals AS self_goals,
           mp.penalty_goals AS self_penalty_goals
@@ -121,7 +124,7 @@ export const achievementsRepo = {
           WHERE winner_user_id = ${userId}
             AND variant = 'friendly_party_quiz'
         )::int AS party_quiz_wins,
-        bool_or(correct_answers >= total_questions) AS has_perfect_match,
+        COALESCE(bool_or(quiz AND total_questions > 0 AND correct_answers >= total_questions), false) AS has_perfect_match,
         EXISTS (
           SELECT 1
           FROM match_answers ma
@@ -131,6 +134,7 @@ export const achievementsRepo = {
         ) AS has_lightning_counter,
         bool_or(
           winner_user_id = ${userId}
+          AND quiz
           AND variant <> 'friendly_party_quiz'
           AND NOT EXISTS (
             SELECT 1

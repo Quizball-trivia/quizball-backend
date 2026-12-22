@@ -1,3 +1,4 @@
+import { rollout, rolloutKey } from './modules/auth/jwks-rollout.js';
 import { monitorReplicas } from './core/replica-monitor.js';
 import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
@@ -91,6 +92,9 @@ import {
 const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);
+if (config.NODE_ENV !== 'local' && config.SUPABASE_URL && !config.SUPABASE_JWKS_URL) {
+  rollout.start(replicaRedis, rolloutKey(config.NODE_ENV, config.SUPABASE_URL));
+}
 
 // Node's 5s keep-alive default is shorter than the Railway edge proxy's
 // connection-reuse window: the proxy can send a request down a connection the

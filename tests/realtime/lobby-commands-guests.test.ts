@@ -64,6 +64,12 @@ describe('guest rooms — create', () => {
     await createLobby(io as never, socketFor('g', true) as never, { mode: 'friendly', correlationId: 'c' });
     await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', correlationId: 'c' });
     expect(lobbiesRepo.createLobby.mock.calls.map((call) => call[0].gameMode)).toEqual(['auction', 'auction']);
+
+    // The store app's room screen opens on the quiz, as before.
+    const app = socketFor('m2');
+    (app.data as { legacyClient?: boolean }).legacyClient = true;
+    await createLobby(io as never, app as never, { mode: 'friendly', correlationId: 'c' });
+    expect(lobbiesRepo.createLobby.mock.calls[2][0].gameMode).toBeUndefined();
   });
 
   it('with Auction off: a guest host opens the room in Tic Tac Toe, a member host keeps the default', async () => {

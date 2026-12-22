@@ -30,10 +30,16 @@ import {
 import { needsPlacement, rankedService, selectionTargetRpForHuman } from '../../modules/ranked/ranked.service.js';
 import { tierFromRp } from '../../modules/ranked/season-rp-formula.js';
 import {
-  DEFAULT_FOOTBALL_GRID_SETTINGS,
-  FOOTBALL_GRID_STARTER_GAMES,
   footballGridBotTargetRp,
 } from '../../modules/football-grid/football-grid.settings.js';
+import { GRID_RANK_KEY } from '../../modules/football-grid/football-grid.rank.js';
+import { RATED_GRID_BOT } from '../../modules/football-grid/football-grid-bot.service.js';
+import { loadBotTuning } from '../../modules/bots/tuning/tuning-config.service.js';
+import { drawWish, nextPair, opponentCandidates, skillAtElo, standingOf } from '../../modules/matchmaking/opponent-pick.js';
+import { rankLayerReady } from '../../modules/rank/rank.db.js';
+import { tierOf } from '../../modules/rank/rank.formula.js';
+import { isRankedAdmissionOn } from '../../modules/rank/rank.games.js';
+import { rankRepo } from '../../modules/rank/rank.repo.js';
 import { reservationService } from '../../modules/synthetic-bots/reservation.service.js';
 import { syntheticBotSelectionService } from '../../modules/synthetic-bots/synthetic-bot-selection.service.js';
 import { syntheticBotsRepo } from '../../modules/synthetic-bots/synthetic-bots.repo.js';
@@ -375,13 +381,32 @@ async function chooseOpponent(anchor: QueuedGridSearch, candidates: QueuedGridSe
       { EX: PAIR_COUNT_CACHE_TTL_SEC },
     )));
   }
-  for (let index = 0; index < eligible.length; index += 1) {
-    const recent = cached[index] === null
-      ? fresh.get(eligible[index].userId) ?? 0
-      : Number(cached[index]);
-    if (recent < REPEAT_SOFT_LIMIT) return eligible[index];
+  const fairly = eligible.filter((candidate, index) => (
+    (cached[index] === null ? fresh.get(candidate.userId) ?? 0 : Number(cached[index])) < REPEAT_SOFT_LIMIT
+  ));
+  return (await nextPair([anchor, ...fairly], GRID_RANK_KEY))?.[1] ?? oldestFallback;
+}
+
+interface GridBot { userId: string; rp: number; tier: string; fence: number | null; elo?: number; skill?: number }
+
+/** The queue's computer player. Rated: from the shared picker, at its own strength. Practice and unrated: Grid's ladder. */
+async function reserveGridBot(search: QueuedGridSearch, experience: { finished: number; wins: number; losses: number }): Promise<GridBot | null> {
+  const season = !search.practice && isRankedAdmissionOn(GRID_RANK_KEY) && await rankLayerReady() ? await rankRepo.openSeason() : null;
+  if (season) {
+    const [{ elo, placed }, tuning] = await Promise.all([standingOf(undefined, search.userId, GRID_RANK_KEY, season.id), loadBotTuning()]);
+    const candidates = await opponentCandidates(undefined, { gameKey: GRID_RANK_KEY, seasonId: season.id, humans: [search.userId], wish: drawWish(elo, placed), tuning });
+    for (const bot of candidates) {
+      const reservation = await reservationService.acquire({ botUserId: bot.userId, lobbyId: search.searchId, ttlSec: SEARCH_TTL_SEC });
+      if (reservation) return { userId: bot.userId, rp: bot.elo, tier: tierOf(GRID_RANK_KEY, bot.strength), fence: reservation.fence, elo: bot.elo, skill: skillAtElo(bot.strength) };
+    }
+    return null;
   }
-  return oldestFallback;
+  // Guests get a synthetic unplaced profile here (no ranked row is created).
+  const humanProfile = await rankedService.ensureProfile(search.userId);
+  const targetRp = footballGridBotTargetRp({ rankedTargetRp: selectionTargetRpForHuman(humanProfile), placed: !needsPlacement(humanProfile), experience });
+  const selected = await syntheticBotSelectionService.selectAndReserve({ humanUserId: search.userId, humanProfile, lobbyId: search.searchId, targetRp, nearestOutOfBand: true });
+  // Grid's ladder sets how well this bot plays, not its ranked tier: it may be borrowed from outside the band.
+  return selected && { userId: selected.bot.user_id, rp: selected.bot.rp, tier: tierFromRp(targetRp), fence: selected.reservation.fence };
 }
 
 async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Promise<boolean> {
@@ -403,20 +428,6 @@ async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Pro
 }
 
 async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: QueuedGridSearch): Promise<HumanPairStart | null> {
-  // Two newcomers who meet each other get the same help a newcomer gets against a bot; one newcomer alone does
-  // not change the rules for an experienced opponent.
-  // A failed read only costs the pair that help: pairs are started side by side and one must not fail the others.
-  const bothNewcomers = config.FOOTBALL_GRID_RULES_ENABLED && await Promise.all([
-    footballGridRepo.getPlayerExperience(a.userId),
-    footballGridRepo.getPlayerExperience(b.userId),
-  ]).then(
-    (experiences) => experiences.every((experience) => experience.finished < FOOTBALL_GRID_STARTER_GAMES),
-    (error: unknown) => {
-      logger.warn({ error, userIds: [a.userId, b.userId] }, 'Football Grid newcomer check failed; pairing with the standard rules');
-      return false;
-    },
-  );
-  const settings = bothNewcomers ? { ...DEFAULT_FOOTBALL_GRID_SETTINGS, answerMode: 'choice' as const } : undefined;
   const paired = await userSessionGuardService.withUserSessionLocks(
     [a.userId, b.userId],
     async () => {
@@ -451,7 +462,6 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
                 { userId: b.userId, seat: 2 },
               ],
               openerUserId,
-              settings,
             })
           ))).state;
         } catch (error) {
@@ -621,23 +631,13 @@ async function startBotPair(
   if (isSearchExpired(search)) return null;
   if (!config.FOOTBALL_GRID_QUEUE_ENABLED || !config.FOOTBALL_GRID_CONTENT_ENABLED) return null;
   if (!config.FOOTBALL_GRID_BOTS_ENABLED || !reservationService.isEnabled()) return null;
-  // Guests get a synthetic unplaced profile here (no ranked row is created).
-  const humanProfile = await rankedService.ensureProfile(search.userId);
   // A failed read must not cost the player their fallback match: they are then paired as someone with games
   // behind them (no newcomer help; their ranked level, or the ladder's start without one).
   const experience = await footballGridRepo.getPlayerExperience(search.userId).catch((error: unknown) => {
     logger.warn({ error, userId: search.userId }, 'Football Grid experience read failed; pairing a bot without it');
     return { finished: Number.POSITIVE_INFINITY, wins: 0, losses: 0 };
   });
-  const targetRp = footballGridBotTargetRp({
-    rankedTargetRp: selectionTargetRpForHuman(humanProfile),
-    placed: !needsPlacement(humanProfile),
-    experience,
-  });
-  // A newcomer may pick each answer from four footballers until they have finished a few games.
-  const settings = config.FOOTBALL_GRID_RULES_ENABLED && experience.finished < FOOTBALL_GRID_STARTER_GAMES
-    ? { ...DEFAULT_FOOTBALL_GRID_SETTINGS, answerMode: 'choice' as const }
-    : undefined;
+
   const paired = await userSessionGuardService.withUserSessionLocks([search.userId], async () => {
     if (requireQueued) {
       if (!await searchesStillExclusivelyQueued([search])) return null;
@@ -649,17 +649,8 @@ async function startBotPair(
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) return null;
       if (options.stillWanted && !options.stillWanted()) return null;
     }
-    const selected = await syntheticBotSelectionService.selectAndReserve({
-      humanUserId: search.userId,
-      humanProfile,
-      lobbyId: search.searchId,
-      targetRp,
-      nearestOutOfBand: true,
-    });
-    if (!selected) return null;
-    // Grid's ladder sets how well the bot plays, not the bot's ranked tier: the roster's ranked RP drifts, and a
-    // bot borrowed from outside the band must still play at the level the player was meant to meet.
-    const botTier = tierFromRp(targetRp);
+    const bot = await reserveGridBot(search, experience);
+    if (!bot) return null;
     const pairingToken = randomUUID();
     if (!await claimPairingUsers([search.userId], pairingToken)) {
       await reservationService.abortLobby(search.searchId, 'match_found_cancel');
@@ -672,13 +663,13 @@ async function startBotPair(
           pairingToken,
           searchAId: search.searchId,
           userAId: search.userId,
-          userBId: selected.bot.user_id,
+          userBId: bot.userId,
           opponentType: 'bot',
           searchASnapshot: { ...search },
         });
         emitSearchState(io, search.userId, { state: 'pairing', searchId: search.searchId });
         await removeSearch(search);
-        const openerUserId = randomInt(2) === 0 ? search.userId : selected.bot.user_id;
+        const openerUserId = randomInt(2) === 0 ? search.userId : bot.userId;
         const seed = randomInt(1, 2_147_483_647);
         // Last look before the match exists: a practice cancel that landed during
         // reservation/pairing aborts here (reservation + pairing are compensated
@@ -691,29 +682,29 @@ async function startBotPair(
             theme: search.theme,
             players: [
               { userId: search.userId, seat: 1 },
-              { userId: selected.bot.user_id, seat: 2, isBot: true },
+              { userId: bot.userId, seat: 2, isBot: true, elo: bot.elo, skill: bot.skill },
             ],
             openerUserId,
-            botReservationFence: selected.reservation.fence,
-            botRp: selected.bot.rp,
-            botTier,
-            botModelVersion: config.FOOTBALL_GRID_BOT_MODEL_VERSION,
-            botConfigVersion: 1,
+            botReservationFence: bot.fence,
+            botRp: bot.rp,
+            botTier: bot.tier,
+            ...(bot.elo === undefined
+              ? { botModelVersion: config.FOOTBALL_GRID_BOT_MODEL_VERSION, botConfigVersion: 1 }
+              : { botModelVersion: RATED_GRID_BOT.modelVersion, botConfigVersion: RATED_GRID_BOT.configVersion }),
             botRngSeed: seed,
-            settings,
             afterCreateInTx: async (tx, matchId) => {
               const transferred = await reservationService.transferInTx(tx, {
-                botUserId: selected.bot.user_id,
+                botUserId: bot.userId,
                 lobbyId: search.searchId,
                 matchId,
               });
               if (!transferred) throw new Error('GRID_BOT_RESERVATION_LOST');
-              await syntheticBotsRepo.bumpMatchesTodayAndSelectedAtTx(tx, selected.bot.user_id);
+              await syntheticBotsRepo.bumpMatchesTodayAndSelectedAtTx(tx, bot.userId);
             },
           })
         ))).state;
       } catch (error) {
-        logger.error({ error, pairingToken, userId: search.userId, botUserId: selected.bot.user_id }, 'Football Grid bot pairing failed');
+        logger.error({ error, pairingToken, userId: search.userId, botUserId: bot.userId }, 'Football Grid bot pairing failed');
         await footballGridRepo.markPairingFailed(pairingToken, error instanceof Error ? error.message : 'unknown').catch(() => {});
         await reservationService.abortLobby(search.searchId, 'match_found_cancel');
         if (requireQueued) {
@@ -724,7 +715,7 @@ async function startBotPair(
         }
         return null;
       }
-      return { pairingToken, state, search, botUserId: selected.bot.user_id };
+      return { pairingToken, state, search, botUserId: bot.userId };
     } finally {
       await releasePairingUsers([search.userId], pairingToken).catch(() => {});
     }

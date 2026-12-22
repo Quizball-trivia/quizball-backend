@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { showPackSchema, showPackSlots } from '../../src/modules/weekend-league/show-packs/show-pack.js';
 import { wlLiveEngineInternals } from '../../src/modules/weekend-league/wl-live-engine.js';
-import { wlSkyBotAnswer, wlSkyRevealEvaluation, wlSkyScore } from '../../src/modules/weekend-league/wl-sky-shot.js';
+import { wlSkyAnswerName, wlSkyBotAnswer, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore } from '../../src/modules/weekend-league/wl-sky-shot.js';
 
 // Invented universe: none of these clubs or players exist.
 const evaluation = {
@@ -45,6 +45,28 @@ describe('sky shot in a show', () => {
     expect(r).not.toHaveProperty('answers');
   });
 
+  it('keeps an answer the live check accepted by name and rarity, in the reveal too', () => {
+    const id = wlSkyJudgedAnswer('Naro "N" Fintz', 3);
+    expect(wlSkyAnswerName(evaluation, id)).toEqual({ name: { en: 'Naro "N" Fintz' }, tier: 3 });
+    expect(wlSkyAnswerName(evaluation, '1')).toMatchObject({ tier: 2 });
+    expect(wlSkyAnswerName(evaluation, 'nonsense')).toBeNull();
+    const r = wlSkyRevealEvaluation(evaluation, { [id]: 3, '1': 2 });
+    expect(r['sky_found']).toMatchObject([{ id, name: { en: 'Naro "N" Fintz' }, tier: 3, points: 85, count: 3 }, { id: '1', count: 2 }]);
+  });
+
+  it('tells how many answers fit only when the list is complete', () => {
+    expect(wlSkyRevealEvaluation({ ...evaluation, open: false }, {})['sky_total']).toBe(4);
+    expect(wlSkyRevealEvaluation(evaluation, {})).not.toHaveProperty('sky_total');
+  });
+
+  it('hands the checker what it reads', () => {
+    const pack = showPackSchema.parse({
+      slug: 'orshabatoba', eventDate: '2026-12-14',
+      rounds: [{ kind: 'sky_shot', questions: [{ prompt: { ka: 'დაასახელე' }, sky: { ...evaluation, kind: 'footballer', rule: 'Only red shirts.', open: false } }] }],
+    });
+    expect(showPackSlots(pack)[0]!.evaluation).toMatchObject({ kind: 'footballer', rule: 'Only red shirts.', open: false });
+  });
+
   it('bots name a well-known answer or nothing', () => {
     const named = wlSkyBotAnswer(evaluation, true, 7);
     expect(['Zorvan Peltik', 'Lio Quennel']).toContain(named);
@@ -65,6 +87,16 @@ describe('sky shot in a show', () => {
     expect(slots[0]).toMatchObject({ kind: 'sky_shot', payload: { prompt: { ka: 'დაასახელე მოთამაშე' } } });
     expect(slots[0]!.payload).not.toHaveProperty('answers');
     expect(slots[1]!.evaluation).toMatchObject({ people: false });
+  });
+
+  it('a checked name is stored without what Postgres refuses in JSON', () => {
+    expect(wlSkyJudgedAnswer('Naro\u0000 Fi\ud83dntz', 3)).toBe('j:3:Naro Fi ntz');
+    expect(wlSkyJudgedAnswer('\u0000', 9)).toBe('j:4:?');
+  });
+
+  it('the reveal shows one checked answer once, however its name was spelled', () => {
+    const reveal = wlSkyRevealEvaluation(evaluation, { 'j:3:Náro Fintz': 2, 'j:3:Naro Fintz': 3, '"0"': 1 });
+    expect((reveal['sky_found'] as Array<{ count: number }>).map((r) => r.count)).toEqual([5, 1]);
   });
 
   it('refuses a sky_shot question without answers', () => {

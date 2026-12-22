@@ -56,6 +56,7 @@ import { matchPlayersRepo } from '../../src/modules/matches/match-players.repo.j
 import { usersRepo } from '../../src/modules/users/users.repo.js';
 import { rankedRepo } from '../../src/modules/ranked/ranked.repo.js';
 import { rankedService } from '../../src/modules/ranked/ranked.service.js';
+import { setRewardsEnabledForTests } from '../../src/modules/rewards/rewards.service.js';
 import type { MatchPlayerRow, MatchRow } from '../../src/modules/matches/matches.types.js';
 import type { RankedProfileRow, RankedRpChangeRow, RankedTier } from '../../src/modules/ranked/ranked.types.js';
 
@@ -312,6 +313,31 @@ describe('rankedService', () => {
   });
 
   it.each([
+    { how: 'goals', loser: 100 },
+    { how: 'forfeit', loser: undefined }, // whoever walked out earns nothing
+  ])('Season 3 pay: the flat ranked amount under the day\'s allowance, never 700/250 ($how)', async ({ how, loser }) => {
+    setRewardsEnabledForTests(true);
+    try {
+      (matchesRepo.getMatch as Mock).mockResolvedValue(createCompletedRankedMatch('m-1', 'u-1', undefined, how as 'goals'));
+      (matchPlayersRepo.listMatchPlayers as Mock).mockResolvedValue([createPlayer('u-1', 1, 900, 9, 2, 0), createPlayer('u-2', 2, 700, 7, 1, 0)]);
+      (usersRepo.getById as Mock).mockImplementation(async (userId: string) => ({ id: userId, is_ai: false }));
+      (rankedRepo.getRpChangesForMatch as Mock).mockResolvedValue([]);
+      (rankedRepo.ensureProfile as Mock).mockImplementation(async (userId: string) => createProfile({ user_id: userId, rp: 1200, tier: rankedService.tierFromRp(1200), placement_status: 'placed', placement_played: 3 }));
+      // The settlement's transaction says what the allowance let through: here the winner's 100, the loser's day was full.
+      (rankedRepo.applySettlement as Mock).mockImplementation(async (_entries: unknown, _at: unknown, onCoins: (userId: string, coins: number) => void) => { onCoins('u-1', 100); return new Set(['u-1', 'u-2']); });
+      const outcome = await rankedService.settleCompletedRankedMatch('m-1');
+      const entries = (rankedRepo.applySettlement as Mock).mock.calls[0]?.[0] as Array<{ change: { userId: string }; coinsAwarded: number; allowanceCoins?: number }>;
+      expect(entries.map((e) => e.coinsAwarded)).toEqual([0, 0]);
+      expect(entries.find((e) => e.change.userId === 'u-1')?.allowanceCoins).toBe(100);
+      expect(entries.find((e) => e.change.userId === 'u-2')?.allowanceCoins).toBe(loser);
+      expect(outcome?.byUserId['u-1']?.coinsAwarded).toBe(100);
+      expect(outcome?.byUserId['u-2']?.coinsAwarded).toBe(0);
+    } finally {
+      setRewardsEnabledForTests(null);
+    }
+  });
+
+  it.each([
     { name: 'opponent forfeits while winner leads 2-0', winnerGoals: 2, loserGoals: 0, winnerRp: 1200, loserRp: 1200, expectedDelta: 65 }, // +50 + 15
     // Signed-margin guard: the forfeit winner was BEHIND on goals (1-3) when the
     // opponent quit → margin is negative → NO bonus, flat +50. (A |margin| bonus
@@ -408,6 +434,7 @@ describe('rankedService', () => {
       ]),
       // Live settlement passes no backdated timestamp (burn-in-only seam).
       undefined,
+      expect.any(Function),
     );
   });
 

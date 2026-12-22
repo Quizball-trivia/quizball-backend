@@ -863,6 +863,7 @@
           },
           "rpChangesArchived": {
             "type": "integer",
+            "nullable": true,
             "minimum": 0
           }
         },

@@ -1,3 +1,4 @@
+import { RANKED_ALLOWANCE_MARK } from './football-grid-settlement.service.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
 import { normalizeFootballGridAnswer } from './football-grid.answer-resolver.js';
@@ -96,8 +97,8 @@ export const footballGridAdminService = {
 
   async reverseCoin(eventId: string, actorUserId: string, reason: string): Promise<void> {
     await sql.begin(async (tx) => {
-      const rows = await tx.unsafe<Array<{ id: string; match_id: string; user_id: string; amount: number; status: string; has_reversal: boolean }>>(
-        `SELECT e.id, e.match_id, e.user_id, e.amount, e.status,
+      const rows = await tx.unsafe<Array<{ id: string; match_id: string; user_id: string; amount: number; status: string; eligibility_reason: string; has_reversal: boolean }>>(
+        `SELECT e.id, e.match_id, e.user_id, e.amount, e.status, e.eligibility_reason,
                 EXISTS (SELECT 1 FROM football_grid_coin_events r WHERE r.reversal_of = e.id) AS has_reversal
            FROM football_grid_coin_events e WHERE e.id = $1 FOR UPDATE`,
         [eventId],
@@ -132,6 +133,16 @@ export const footballGridAdminService = {
          VALUES ($1,'reverse',$2,$3,$4)`,
         [eventId, event.amount, reason, actorUserId],
       );
+      // A hold that took room in the ranked daily allowance (Season 3 rewards) gives it back when denied: it paid
+      // nothing, so it must not cost one of the day's three paid ranked games. Once (a hold is denied once).
+      const reservedDay = event.status === 'held' ? event.eligibility_reason.split(RANKED_ALLOWANCE_MARK)[1] : undefined;
+      if (reservedDay && /^\d{4}-\d{2}-\d{2}$/.test(reservedDay)) {
+        await tx.unsafe(
+          `UPDATE ranked_coin_days SET coins = GREATEST(0, coins - $2), updated_at = now()
+            WHERE user_id = $1 AND utc_day = $3::date`,
+          [event.user_id, event.amount, reservedDay],
+        );
+      }
       if (event.status === 'held') {
         await tx.unsafe(
           `UPDATE football_grid_reward_eligibility

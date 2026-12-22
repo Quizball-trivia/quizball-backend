@@ -12,7 +12,9 @@ import { roomService } from '../../modules/room/room.service.js';
 import { RoomError } from '../../modules/room/room.types.js';
 import { createZoneBotUser, deleteZoneBotUser, startZoneMatchBot } from '../../modules/room/games/zone-match/zone-match.bot.js';
 import { loadSeatCards } from '../../modules/room/games/zone-match/zone-match.seat-cards.js';
-import { admitZoneMatchTx, zoneRankedOn } from '../../modules/room/games/zone-match/zone-match.rank.js';
+import { admitZoneMatchTx, zoneRankedOn, ZONE_RANK_KEY } from '../../modules/room/games/zone-match/zone-match.rank.js';
+import { bindZoneBotTx, releaseZoneBot, reserveZoneBot } from '../../modules/room/games/zone-match/zone-match.roster.js';
+import { nextPair, skillAtElo } from '../../modules/matchmaking/opponent-pick.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 import { toCapable } from '../client-games.js';
 import { getRedisClient } from '../redis.js';
@@ -323,10 +325,11 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
           );
       lobbyId = lobby.id;
       if (withBot) await lobbiesRepo.addMember(lobby.id, first.userId, true);
-      botUserId = withBot ? await createZoneBotUser() : null;
+      const roster = withBot && zoneRankedOn() ? await reserveZoneBot(first.userId, lobby.id) : null;
+      botUserId = roster?.userId ?? (withBot ? await createZoneBotUser() : null);
       const players = [
         ...searches.map((s) => ({ userId: s.userId, isGuest: s.isGuest })),
-        ...(botUserId ? [{ userId: botUserId, isGuest: false, isBot: true }] : []),
+        ...(botUserId ? [{ userId: botUserId, isGuest: false, isBot: true, ...(roster ? { elo: roster.elo, skill: skillAtElo(roster.strength) } : {}) }] : []),
       ];
       effects = await roomService.createFromLobby({
         lobbyId: lobby.id, game: 'zone_match', options: null, players, origin: 'queue',
@@ -334,7 +337,10 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
         // items (version 7: celebrations and tifos) only when every searcher's screens draw them too.
         maxVersion: draft ? (items ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION) : ZONE_MATCH_PAID_VERSION,
         // Season 3 rank layer: the rated admission is written with the match (nothing unless Quiz Match's ranked switch is on).
-        onCreatedTx: (tx, matchId) => admitZoneMatchTx(tx, matchId, players).then(() => undefined),
+        onCreatedTx: async (tx, matchId) => {
+          if (roster) await bindZoneBotTx(tx, roster.userId, lobby.id, matchId);
+          await admitZoneMatchTx(tx, matchId, players);
+        },
       });
     } catch (error) {
       // room_pool_short, a user who slipped into another session, a lost race: the searches stay queued; their
@@ -348,7 +354,7 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
           `;
           if (!live) {
             await lobbiesRepo.deleteLobby(lobbyId).catch(() => {});
-            if (botUserId) await deleteZoneBotUser(botUserId).catch(() => {});
+            if (botUserId) await Promise.all([deleteZoneBotUser(botUserId), releaseZoneBot(lobbyId)]).catch(() => {});
           }
         } catch {
           // Can't verify → don't delete: a live match's lobby must never go; an orphan lobby is the lesser harm.
@@ -392,15 +398,14 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
   return started ?? null;
 }
 
-/** Pairs the two oldest searches while two are queued. Returns false when the lock was busy. */
+/** Pairs the oldest search with the one closest to it in Elo while two are queued. Returns false when the lock was busy. */
 async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
   // The global lock covers one pairing at a time; each match is announced as soon as it exists (its ready gate runs).
   for (let i = 0; i < 5; i += 1) {
     let delivery: Delivery | null = null;
     const locked = await withMatchmakingLock(async () => {
-      const queued = await listSearches(io);
-      if (queued.length < 2) return;
-      delivery = await startQueueMatch(io, queued.slice(0, 2), false);
+      const pair = await nextPair(await listSearches(io), ZONE_RANK_KEY);
+      if (pair) delivery = await startQueueMatch(io, pair, false);
     });
     if (locked === null) return i > 0;
     if (!delivery) return true;

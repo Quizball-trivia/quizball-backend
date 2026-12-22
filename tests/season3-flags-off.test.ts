@@ -69,6 +69,7 @@ const BEFORE_SIGN_IN: Case[] = [
   { method: 'get', path: '/api/v1/stickers/me/new', status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/stickers/buy', body: { offer: 'one', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
   { method: 'post', path: `/api/v1/stickers/packs/${randomUUID()}/open`, status: 404, code: 'feature_disabled' },
+  { method: 'get', path: '/api/v1/practice-questions?game=chess&lang=en', status: 404, code: 'feature_disabled' },
   { method: 'post', path: '/api/v1/stickers/swap', body: { stickerId: 'geo-01', requestId: randomUUID() }, status: 404, code: 'feature_disabled' },
 ];
 
@@ -147,8 +148,10 @@ describe('every Season 3 flag at its default', () => {
       SEASON3_ITEMS_ENABLED: false,
       SEASON3_CRATES_ENABLED: false,
       SEASON3_ROAD_ENABLED: false,
+      SEASON3_FOOTBALL_CHESS_ENABLED: false,
       SEASON3_UNLOCKS_ENABLED: false,
       SEASON3_PLAY_ENABLED: false,
+      SEASON3_RANKED_ENABLED: false,
       SEASON3_RANKED_GAMES: [],
       SEASON3_REWARDS_ENABLED: false,
       SEASON3_PROFILE_ENABLED: false,

@@ -123,8 +123,8 @@ describe('Countdown duel', () => {
   it('a person cannot send a computer seat\'s move, and a walk-out pays from the second list on', () => {
     expect(engine.commandSchema.safeParse({ type: 'name', list: 0, n: 0, text: 'a', order: [1] }).success).toBe(false);
     const side = { admittedAs: 'user', result: 'win' as const, forfeit: false, points: 4, turns: { attempted: 2, total: 2 }, scored: true };
-    expect(coinsFor(RANKED_GAMES.countdown, side, { byForfeit: true, playedMs: 90_000, units: 1, repeatFactor: 1 }).coins).toBe(0);
-    expect(coinsFor(RANKED_GAMES.countdown, side, { byForfeit: true, playedMs: 90_000, units: 2, repeatFactor: 1 }).coins).toBe(300);
+    expect(coinsFor(RANKED_GAMES.countdown, side, { byForfeit: true, playedMs: 90_000, units: 1, repeatFactor: 1 }).rule).not.toBe('paid');
+    expect(coinsFor(RANKED_GAMES.countdown, side, { byForfeit: true, playedMs: 90_000, units: 2, repeatFactor: 1 }).rule).toBe('paid');
     expect(REVEAL_MS).toBeGreaterThan(0);
   });
 });

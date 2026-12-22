@@ -341,19 +341,16 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.emitMatchFound).toHaveBeenCalledTimes(1);
   });
 
-  it('gives a newcomer an easy bot and four answers to pick from, and a regular neither', async () => {
+  it('keeps newcomer bot difficulty without offering four choices', async () => {
     const { syntheticBotSelectionService } = await import('../../src/modules/synthetic-bots/synthetic-bot-selection.service.js');
     state.experience = { finished: 0, wins: 0, losses: 0 };
     await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-10'), { locale: 'en', theme: 'european' });
     expect(syntheticBotSelectionService.selectAndReserve).toHaveBeenLastCalledWith(expect.objectContaining({ targetRp: 450 }));
-    expect(state.createMatch).toHaveBeenLastCalledWith(expect.objectContaining({
-      settings: expect.objectContaining({ answerMode: 'choice', turnMs: 40_000 }),
-    }));
-
+    expect(state.createMatch.mock.calls.at(-1)![0].settings).toBeUndefined();
     state.experience = { finished: 6, wins: 5, losses: 1 };
     await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-11'), { locale: 'en', theme: 'european' });
     expect(syntheticBotSelectionService.selectAndReserve).toHaveBeenLastCalledWith(expect.objectContaining({ targetRp: 1850 }));
-    expect(state.createMatch.mock.calls.at(-1)![0]).toMatchObject({ settings: undefined });
+    expect(state.createMatch.mock.calls.at(-1)![0].settings).toBeUndefined();
   });
 
   it('borrows the nearest bot when none is in range; every bot plays at the ladder level', async () => {

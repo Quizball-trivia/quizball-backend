@@ -1,4 +1,5 @@
-import { statsRepo } from './stats.repo.js';
+import { statsRepo, type RecentMatchRow } from './stats.repo.js';
+import { kickOffStatsRepo } from './kick-off.repo.js';
 import { BadRequestError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
@@ -33,6 +34,7 @@ export interface RecentMatchSummary {
   matchId: string;
   mode: 'friendly' | 'ranked' | 'auction';
   competition: 'friendly' | 'placement' | 'ranked' | 'auction';
+  game: 'football_grid' | null;
   status: 'completed' | 'abandoned';
   result: 'win' | 'loss' | 'draw';
   endedAt: string | null;
@@ -113,8 +115,10 @@ async function getSeasonBoundary(): Promise<SeasonBoundary> {
     return seasonBoundaryCache.value;
   }
 
-  seasonBoundaryLoad ??= rankedRepo.listRecentCompletedSeasonResets().then((resets) => {
-    const [latest, penultimate] = resets;
+  // The old ladder's resets, then the seasons closed on the shared calendar (from Season 3 on).
+  seasonBoundaryLoad ??= Promise.all([rankedRepo.listRecentCompletedSeasonResets(), kickOffStatsRepo.closedSeasons()]).then(([resets, closed]) => {
+    const [latest, penultimate] = [...resets, ...closed.filter((s) => !resets.some((reset) => reset.seasonNumber === s.seasonNumber))]
+      .sort((a, b) => b.seasonNumber - a.seasonNumber);
     const value = latest
       ? {
           boundaryIso: latest.completedAt,
@@ -157,6 +161,21 @@ function emptyModeStats(): ModeStatsSummary {
   };
 }
 
+const RESULT_FIELD = { win: 'wins', loss: 'losses', draw: 'draws' } as const;
+
+const modeStats = (wins: number, losses: number, draws: number): ModeStatsSummary => ({ gamesPlayed: wins + losses + draws, wins, losses, draws, winRate: 0 });
+
+/**
+ * One result per match for history and form. Auction reads the player's place: 1st wins (1st shared with no winner,
+ * an old tie, draws); below it loses, a table everyone walked out of (all last) included.
+ */
+function formLetter(row: { winner_user_id: string | null; mode: string; placement: number | null }, userId: string): 'W' | 'L' | 'D' {
+  if (row.mode === 'auction' && row.placement !== null) return row.placement !== 1 ? 'L' : row.winner_user_id === null ? 'D' : 'W';
+  if (row.winner_user_id === userId) return 'W';
+  if (row.winner_user_id !== null) return 'L';
+  return row.mode === 'auction' ? 'L' : 'D';
+}
+
 export const statsService = {
   async getHeadToHead(userAId: string, userBId: string): Promise<HeadToHeadSummary> {
     if (userAId === userBId) {
@@ -176,20 +195,17 @@ export const statsService = {
   },
 
   async getRecentMatchesForUser(userId: string, limit: number): Promise<RecentMatchSummary[]> {
-    const rows = await statsRepo.listRecentMatchesForUser(userId, limit);
+    const [matchRows, kickOffRows] = await Promise.all([
+      statsRepo.listRecentMatchesForUser(userId, limit),
+      kickOffStatsRepo.recent(userId, limit),
+    ]);
+    const playedAt = (row: RecentMatchRow) => new Date(row.ended_at ?? row.started_at).getTime();
+    const rows = kickOffRows.length === 0
+      ? matchRows
+      : [...matchRows, ...kickOffRows].sort((a, b) => playedAt(b) - playedAt(a)).slice(0, limit);
     return rows.map((row) => {
-      // Auction has no single winner_user_id semantics for the viewer — derive
-      // result from the viewer's placement (1 = win, tie at 1 = draw, else loss).
-      const result: RecentMatchSummary['result'] =
-        row.mode === 'auction'
-          ? row.player_placement === 1
-            ? 'win'
-            : 'loss'
-          : row.winner_user_id === null
-            ? 'draw'
-            : row.winner_user_id === userId
-              ? 'win'
-              : 'loss';
+      const letter = formLetter({ winner_user_id: row.winner_user_id, mode: row.mode, placement: row.player_placement }, userId);
+      const result: RecentMatchSummary['result'] = letter === 'W' ? 'win' : letter === 'D' ? 'draw' : 'loss';
 
       const rawMethod = row.winner_decision_method;
       if (rawMethod && !(VALID_WINNER_DECISION_METHODS as readonly string[]).includes(rawMethod)) {
@@ -201,11 +217,13 @@ export const statsService = {
           : null;
       const competition: RecentMatchSummary['competition'] = row.mode === 'auction'
         ? 'auction'
-        : row.mode === 'friendly'
-          ? 'friendly'
-          : row.ranked_is_placement
-            ? 'placement'
-            : 'ranked';
+        : row.grid_ranked
+          ? row.grid_placement ? 'placement' : 'ranked'
+          : row.mode === 'friendly'
+            ? 'friendly'
+            : row.ranked_is_placement
+              ? 'placement'
+              : 'ranked';
 
       const opponents: RecentMatchOpponentSummary[] = (row.opponents ?? []).map((o) => ({
         id: o.id,
@@ -220,6 +238,7 @@ export const statsService = {
         matchId: row.match_id,
         mode: row.mode,
         competition,
+        game: row.game_variant === 'football_grid' ? 'football_grid' : null,
         status: row.status,
         result,
         endedAt: row.ended_at,
@@ -258,18 +277,22 @@ export const statsService = {
 
   async getUserStatsSummary(userId: string): Promise<UserStatsSummary> {
     const seasonBoundary = await getSeasonBoundary();
-    const [rows, split] = await Promise.all([
+    const [rows, split, kickOff, otherGames] = await Promise.all([
       statsRepo.getUserModeStats(userId),
       statsRepo.getRankedStatsSplitAtBoundary(
         userId,
         seasonBoundary.boundaryIso,
         seasonBoundary.previousStartIso,
       ),
+      kickOffStatsRepo.totals(userId, seasonBoundary.currentSeasonNumber),
+      kickOffStatsRepo.otherGames(userId),
     ]);
 
     const ranked = emptyModeStats();
     const friendly = emptyModeStats();
     const overall = emptyModeStats();
+    const current = modeStats(split.current_wins, split.current_losses, split.current_draws);
+    const previous = modeStats(split.previous_wins, split.previous_losses, split.previous_draws);
 
     for (const row of rows) {
       // Auction contributes to lifetime totals but has its own competition.
@@ -283,32 +306,29 @@ export const statsService = {
       target.wins = row.wins;
       target.losses = row.losses;
       target.draws = row.draws;
-      target.winRate = toWinRate(row.wins, row.games_played);
     }
-    overall.winRate = toWinRate(overall.wins, overall.gamesPlayed);
 
-    const currentGames = split.current_wins + split.current_losses + split.current_draws;
-    const previousGames = split.previous_wins + split.previous_losses + split.previous_draws;
+    for (const row of kickOff) {
+      const season = !row.ranked ? [] : row.season === 'current' ? [current] : row.season === 'previous' ? [previous] : [];
+      for (const target of [overall, row.ranked ? ranked : friendly, ...season]) {
+        target.gamesPlayed += row.played;
+        target[RESULT_FIELD[row.result]] += row.played;
+      }
+    }
+    // Lifetime totals only, as Auction: the splits below are Quiz Match's.
+    for (const row of otherGames) {
+      overall.gamesPlayed += row.played;
+      overall[RESULT_FIELD[row.result]] += row.played;
+    }
+    for (const stats of [overall, ranked, friendly, current, previous]) stats.winRate = toWinRate(stats.wins, stats.gamesPlayed);
 
     return {
       overall,
       ranked,
       friendly,
       rankedSeasons: {
-        current: {
-          gamesPlayed: currentGames,
-          wins: split.current_wins,
-          losses: split.current_losses,
-          draws: split.current_draws,
-          winRate: toWinRate(split.current_wins, currentGames),
-        },
-        previous: {
-          gamesPlayed: previousGames,
-          wins: split.previous_wins,
-          losses: split.previous_losses,
-          draws: split.previous_draws,
-          winRate: toWinRate(split.previous_wins, previousGames),
-        },
+        current,
+        previous,
         currentSeasonNumber: seasonBoundary.currentSeasonNumber,
         previousSeasonNumber: seasonBoundary.previousSeasonNumber,
       },
@@ -321,9 +341,7 @@ export const statsService = {
    */
   async getRecentFormForUser(userId: string, limit: number): Promise<Array<'W' | 'L' | 'D'>> {
     const rows = await statsRepo.listRecentFormForUser(userId, limit);
-    return rows.map((row) =>
-      row.winner_user_id === null ? 'D' : row.winner_user_id === userId ? 'W' : 'L',
-    );
+    return rows.map((row) => formLetter(row, userId));
   },
 
   async getRecentFormsForUsers(
@@ -336,9 +354,7 @@ export const statsService = {
     );
     const rows = await statsRepo.listRecentFormsForUsers(uniqueUserIds, limit);
     for (const row of rows) {
-      forms.get(row.user_id)?.push(
-        row.winner_user_id === null ? 'D' : row.winner_user_id === row.user_id ? 'W' : 'L',
-      );
+      forms.get(row.user_id)?.push(formLetter(row, row.user_id));
     }
     return forms;
   },

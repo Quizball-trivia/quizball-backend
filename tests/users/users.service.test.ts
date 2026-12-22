@@ -15,6 +15,7 @@ const getCachedUserMock = vi.fn();
 const setCachedUserMock = vi.fn();
 const updateCachedUserMock = vi.fn();
 const invalidateByUserIdMock = vi.fn();
+const invalidateUserMock = vi.fn();
 const getProfileMock = vi.fn();
 const getUserRankMock = vi.fn();
 const getUserStatsSummaryMock = vi.fn();
@@ -87,6 +88,7 @@ vi.mock('../../src/modules/users/user-cache.js', () => ({
   setCachedUser: (...args: unknown[]) => setCachedUserMock(...args),
   updateCachedUser: (...args: unknown[]) => updateCachedUserMock(...args),
   invalidateByUserId: (...args: unknown[]) => invalidateByUserIdMock(...args),
+  invalidateUser: (...args: unknown[]) => invalidateUserMock(...args),
 }));
 
 const disconnectUserSocketsMock = vi.fn();
@@ -604,6 +606,56 @@ describe('usersService.getOrCreateFromIdentity phone backfill', () => {
     expect(updateMock).toHaveBeenCalledWith(MOCK_USER.id, expect.objectContaining({ country: 'GE' }));
   });
 
+  const phone = '+995577123456';
+  const verified = '2026-01-01T12:00:00.000Z';
+  const phoneIdentity = { provider: 'supabase', subject: 'provider-sub', claims: {}, phoneNumber: phone };
+
+  it('keeps an already verified phone without a network check or timestamp rewrite', async () => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const resolvePhoneConfirmation = vi.fn();
+    getCachedUserMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: phone, phone_verified_at: verified });
+    const result = await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation });
+    expect(result.phone_verified_at).toBe(verified);
+    expect(resolvePhoneConfirmation).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 'malformed', 'offline'])('keeps a previous number when proof is %s', async proof => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    const prior = { ...MOCK_USER, phone_number: '+995577000000', phone_verified_at: verified };
+    getCachedUserMock.mockResolvedValueOnce(prior);
+    getActiveByPhoneNumberMock.mockResolvedValueOnce(null);
+    const resolvePhoneConfirmation = vi.fn(async () => {
+      if (proof === 'offline') throw new Error('offline');
+      return proof;
+    });
+    expect(await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation })).toBe(prior);
+    expect(resolvePhoneConfirmation).toHaveBeenCalledOnce();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([null, phone, '+995577000000'])('uses exact confirmed time on a phone update from %s', async previous => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: previous, phone_verified_at: null });
+    getActiveByPhoneNumberMock.mockResolvedValue(null);
+    updateMock.mockResolvedValueOnce({ ...MOCK_USER, phone_number: phone, phone_verified_at: verified });
+    await usersService.getOrCreateFromIdentity({ ...phoneIdentity, resolvePhoneConfirmation: async () => verified });
+    expect(updateMock).toHaveBeenCalledWith(MOCK_USER.id, {
+      expectedPhoneNumber: previous, phoneNumber: phone, phoneVerifiedAt: verified,
+    });
+  });
+
+  it.each([null, verified])('only links confirmed phones at signup with proof %s', async proof => {
+    const { usersService } = await import('../../src/modules/users/users.service.js');
+    getCachedUserMock.mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce(null);
+    createWithIdentityMock.mockResolvedValueOnce({ user: MOCK_USER, created: true });
+    await usersService.getOrCreateFromIdentity({ ...phoneIdentity, phoneVerifiedAt: proof });
+    expect(createWithIdentityMock.mock.calls[0][0]).toMatchObject({
+      phoneNumber: proof ? phone : null, phoneVerifiedAt: proof,
+    });
+  });
+
   it('normalizes blank identity phone numbers before creating a new user', async () => {
     getCachedUserMock.mockReturnValue(null);
     getByProviderSubjectMock.mockResolvedValue(null);
@@ -689,17 +741,28 @@ describe('usersService.getOrCreateGuest country recovery', () => {
     getCachedUserMock.mockReset();
   });
 
-  it('fills a cached guest once and refreshes the cached user', async () => {
+  it.each([true, false])('does not cache an old nickname when country is filled (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
-    getCachedUserMock.mockResolvedValueOnce(guest);
+    getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
+    if (!cached) getByProviderSubjectMock.mockResolvedValueOnce({ user: guest });
     fillGuestCountryMock.mockResolvedValueOnce(true);
     const result = await usersService.getOrCreateGuest(identity, 'ge', { allowCreate: false });
     expect(fillGuestCountryMock).toHaveBeenCalledWith(guest.id, identity.subject, 'GE');
     expect(result).toEqual({ created: false, user: { ...guest, country: 'GE' } });
-    expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, result.user);
+    expect(invalidateUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, guest.id);
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
+
+    // A profile update committed while the country write was pending.
+    const updated = { ...guest, nickname: 'Updated', country: 'GE' };
+    getCachedUserMock.mockResolvedValueOnce(null);
+    getByProviderSubjectMock.mockResolvedValueOnce({ user: updated });
+    expect((await usersService.getOrCreateGuest(identity, 'BR')).user).toEqual(updated);
+    expect(setCachedUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, updated);
+    expect(fillGuestCountryMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([true, false])('returns and caches the winning country after a concurrent fill (cache hit: %s)', async (cached) => {
+  it.each([true, false])('returns the winning country without caching a snapshot after a concurrent fill (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
     const winner = { ...guest, country: 'GE', nickname: 'Updated' };
     getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
@@ -709,8 +772,9 @@ describe('usersService.getOrCreateGuest country recovery', () => {
 
     expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: winner, created: false });
     expect(getByProviderSubjectMock).toHaveBeenLastCalledWith(identity.provider, identity.subject);
-    if (cached) expect(updateCachedUserMock).toHaveBeenCalledWith(guest.id, winner);
-    else expect(setCachedUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, winner);
+    expect(invalidateUserMock).toHaveBeenCalledWith(identity.provider, identity.subject, guest.id);
+    expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -735,11 +799,13 @@ describe('usersService.getOrCreateGuest country recovery', () => {
     expect(fillGuestCountryMock).not.toHaveBeenCalled();
   });
 
-  it('still admits a returning guest if country persistence fails', async () => {
+  it.each([true, false])('still admits a guest if country persistence fails (cache hit: %s)', async (cached) => {
     const { usersService } = await import('../../src/modules/users/users.service.js');
-    getCachedUserMock.mockResolvedValueOnce(guest);
+    getCachedUserMock.mockResolvedValueOnce(cached ? guest : null);
+    if (!cached) getByProviderSubjectMock.mockResolvedValueOnce({ user: guest });
     fillGuestCountryMock.mockRejectedValueOnce(new Error('unavailable'));
     expect(await usersService.getOrCreateGuest(identity, 'BR')).toEqual({ user: guest, created: false });
     expect(updateCachedUserMock).not.toHaveBeenCalled();
+    expect(setCachedUserMock).not.toHaveBeenCalled();
   });
 });

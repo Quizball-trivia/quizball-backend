@@ -1123,6 +1123,8 @@ export const matchesService = {
       placements?: Array<{ userId: string; placement: number }>;
       /** How a partner ranked match ended; its partner plays settle in this transaction. */
       partnerCause?: PartnerRankedCause;
+      /** No winner and no draw: everybody lost (a table every player walked out of). */
+      allLost?: true;
     } = {},
   ): Promise<void> {
     let partner = false;
@@ -1172,7 +1174,7 @@ export const matchesService = {
       // ranked RP system scores those as losses, so classify them as a loss to
       // keep the W/L/D record consistent with RP instead of inflating the
       // player's draw count.
-      const isRealDraw = winnerId === null && players.length >= 2;
+      const isRealDraw = winnerId === null && players.length >= 2 && !options.allLost;
 
       // Guests keep the match row (results, opponent history) but no per-mode stats.
       // Through `tx`: a pooled lookup while holding this transaction's slot can deadlock the pool.

@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { ANSWER_KINDS } from '../../sky-shot/sky-shot.rules.js';
 import { z, type ZodIssue } from 'zod';
 import type { SlotInsert } from '../wl-seeder.js';
 
@@ -62,11 +63,17 @@ const question = z.object({
   /** sky_shot: every right answer, typed; the rarer (tier 0..4), the more points. */
   sky: z.object({
     people: z.boolean().default(false),
+    /** The question's id in the Sky Shot library, when it came from there: a library question plays in one show only. */
+    library_id: z.string().min(1).max(80).optional(),
     answers: z.array(z.object({
       n: z.record(z.string().trim().min(1).max(120)).refine((n) => Boolean(n['ka'] ?? n['en']), 'an answer needs a ka or en name'),
       a: z.array(z.string().trim().min(1).max(120)).max(80).default([]),
       t: z.number().int().min(0).max(4),
     })).min(3).max(4_000),
+    /** What the live check reads: what an answer is, exactly what counts (in English), and whether more answers fit than are listed. */
+    kind: z.enum(ANSWER_KINDS).optional(),
+    rule: z.string().trim().max(1_000).optional(),
+    open: z.boolean().optional(),
   }).optional(),
 });
 
@@ -169,7 +176,10 @@ export function showPackSlots(pack: ShowPack): SlotInsert[] {
           gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
           kind: 'sky_shot',
           payload: { prompt: i18n(q.prompt), image: img(q.image), show },
-          evaluation: { people: q.sky.people, answers: q.sky.answers },
+          evaluation: {
+            people: q.sky.people, answers: q.sky.answers,
+            ...(q.sky.kind ? { kind: q.sky.kind } : {}), ...(q.sky.rule ? { rule: q.sky.rule } : {}), ...(q.sky.open !== undefined ? { open: q.sky.open } : {}),
+          },
           sourceQuestionId: null,
         });
         return;

@@ -112,6 +112,18 @@ describe('Football Tenable computer seat', () => {
     expect(wins([skill(1300, 0), skill(1000, 0)])).toBeGreaterThan(gap);
   });
 
+  it('an ordinary seat finds a slot as often as people do in ranked matches (46–47% of turns)', () => {
+    let turns = 0;
+    let found = 0;
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const { game } = play(seed * 104_729, [0.5, 0.5]).state;
+      turns += game.turnsHad![0] + game.turnsHad![1];
+      found += game.found[0] + game.found[1];
+    }
+    expect(found / turns).toBeGreaterThan(0.42);
+    expect(found / turns).toBeLessThan(0.51);
+  });
+
   it('a ranked table counts each seat\'s turns for the payout rule; a friend room (version 1) stores no counters', async () => {
     const { state } = play(53, [0.6, 0.4]);
     const played = engine.participation!(state);

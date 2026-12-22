@@ -7,6 +7,10 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/stats/kick-off.repo.js', () => ({
+  kickOffStatsRepo: { closedSeasons: vi.fn(async () => []), totals: vi.fn(async () => []), otherGames: vi.fn(async () => []), recent: vi.fn(async () => []) },
+}));
+
 vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
   rankedRepo: {
     listRecentCompletedSeasonResets: vi.fn(),

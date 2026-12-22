@@ -126,14 +126,16 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect((await play(u, at(s, 1, 11)))!.outcome).toBe('replay');
     await play(u, at(s, 1, 12), { source: 'ultimo', game: 'ultimo' });
     await play(u, at(s, 1, 13), { source: 'minuto', game: 'minuto' });
-    expect((await play(u, at(s, 1, 14), { source: 'conexiones', game: 'conexiones' }))!.outcome).toBe('capped');
+    // The day's four paid first finishes are used; the fifth game is capped for coins and still earns its XP.
+    expect((await play(u, at(s, 1, 14), { source: 'conexiones', game: 'conexiones' }))!.outcome).toBe('counted');
+    expect((await play(u, at(s, 1, 15), { source: 'dato_falso', game: 'dato_falso' }))!.outcome).toBe('capped');
     await rewards.recordFinish(first);
 
     const rows = await ledger(u);
-    // Debut 100 + Matchday 50 + 20 + good 10 + first game 20; then 20 + 10; then three new games at 50.
-    expect(rows.map((r) => r.xp)).toEqual([200, 30, 50, 50, 50]);
+    // Debut 100 + Matchday 50 + 20 + good 10 + first game 20; then 20 + 10; then four new games at 50.
+    expect(rows.map((r) => r.xp)).toEqual([200, 30, 50, 50, 50, 50]);
     expect(rows.every((r) => r.season_id === s.id && r.kind === 'finish' && !r.backfilled)).toBe(true);
-    expect(await progress(u, s)).toEqual({ xp: 380, level: 3 });
+    expect(await progress(u, s)).toEqual({ xp: 430, level: 3 });
     expect((await receipts(u)).map((r) => [r.level, r.reward_key, r.granted])).toEqual([[2, 'road-ball', true], [3, 'coins', true]]);
     expect(await heldRoadItems(u)).toEqual([{ slug: 'zm_ball_road', quantity: 1 }]);
     expect(await roadCoins(u)).toBe(50);
@@ -321,14 +323,14 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
       await play(u, when, { source: 'rank:room', ref: match, game: 'ranked:tenable', kind: 'ranked', online: { win: true } });
       return match;
     };
-    await ranked(at(s, 1, 10), { placement: 1, rp: 700 });
-    await ranked(at(s, 1, 11), { placement: 2, rp: 700 });
+    await ranked(at(s, 1, 10), { placement: 1, rp: 1050 });
+    await ranked(at(s, 1, 11), { placement: 2, rp: 1050 });
     expect((await ledger(u)).filter((r) => r.kind !== 'finish')).toEqual([]);
-    await ranked(at(s, 1, 12), { placement: 3, rp: 650 }); // placed in tier 4 (Bench, 600+)
-    await ranked(at(s, 1, 13), { placement: null, rp: 820 }); // tier 5
-    await ranked(at(s, 1, 14), { placement: null, rp: 500 }); // drop to tier 3
-    await ranked(at(s, 1, 15), { placement: null, rp: 830 }); // re-climb: nothing new
-    const repeatMatch = await ranked(at(s, 1, 16), { placement: null, rp: 840, repeat: 0.5 });
+    await ranked(at(s, 1, 12), { placement: 3, rp: 1010 }); // placed in tier 4 (Bench, 1000+)
+    await ranked(at(s, 1, 13), { placement: null, rp: 1120 }); // tier 5
+    await ranked(at(s, 1, 14), { placement: null, rp: 910 }); // drop to tier 3
+    await ranked(at(s, 1, 15), { placement: null, rp: 1130 }); // re-climb: nothing new
+    const repeatMatch = await ranked(at(s, 1, 16), { placement: null, rp: 1140, repeat: 0.5 });
     const rows = await ledger(u);
     expect(rows.filter((r) => r.kind === 'placement').map((r) => [r.ref, r.xp])).toEqual([[`tenable:S${s.id}`, 200]]);
     expect(rows.filter((r) => r.kind === 'peak').map((r) => [r.ref, r.xp]).sort()).toEqual([
@@ -347,7 +349,7 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     await db.sql`
       INSERT INTO rating_changes (source, match_id, seat_user_id, rated_user_id, subject_kind, game_key, season_id, result, forfeit,
         old_mmr, new_mmr, old_rp, new_rp, delta_rp, placement_game_no, repeat_factor, opponent_kind, opponent_mmr, coins, coin_rule, formula_version, event_at)
-      VALUES ('room', ${match}, ${u}, ${u}, 'user', 'tenable', ${a.id}, 'win', false, 1000, 1010, 300, 450, 150, null, 1, 'user', 1000, 0, 'paid', 1, ${late})`;
+      VALUES ('room', ${match}, ${u}, ${u}, 'user', 'tenable', ${a.id}, 'win', false, 1000, 1010, 900, 950, 50, null, 1, 'user', 1000, 0, 'paid', 1, ${late})`;
     await play(u, late, { source: 'rank:room', ref: match, game: 'ranked:tenable', kind: 'ranked', online: { win: true } });
     await play(u, at(b, 0, 3)); // an unrated finish at the same time: the season running then, as before
     const rows = await ledger(u);
@@ -505,23 +507,27 @@ describe.skipIf(!url)('Season Road on real Postgres', { timeout: 60_000 }, () =>
     expect(calls).toEqual([[u]]);
   });
 
-  it('Earn listing: the Road launch items are listed only while the Road is live, except one already held', async () => {
+  it('Earn listing: every Road item (the launch set and the older L40 ball and L45 stadium) is listed only while the Road is live, except one already held', async () => {
     const u = await newUser();
     const listed = async () => {
       resetEarnCachesForTests();
-      return new Set((await listEarnItems(u)).items.map((i) => i.slug));
+      return (await listEarnItems(u)).items;
     };
+    const roadSlugs = (items: Awaited<ReturnType<typeof listed>>) => items.filter((i) => i.path.source === 'road').map((i) => i.slug);
     const launch = [...ROAD_LAUNCH_SLUGS];
     const on = await listed();
-    expect(launch.filter((slug) => !on.has(slug))).toEqual([]);
+    expect(launch.filter((slug) => !roadSlugs(on).includes(slug))).toEqual([]);
+    expect(roadSlugs(on)).toEqual(expect.arrayContaining(['zm_ball_season3_road', 'profile_stadium_road']));
     road.setRoadEnabledForTests(false);
     let off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual([]);
-    expect([...on].filter((slug) => !ROAD_LAUNCH_SLUGS.has(slug)).every((slug) => off.has(slug))).toBe(true);
+    expect(roadSlugs(off)).toEqual([]);
+    expect(launch.filter((slug) => off.some((i) => i.slug === slug))).toEqual([]);
+    // Everything that is not the Road's stays listed.
+    expect(on.filter((i) => i.path.source !== 'road' && !ROAD_LAUNCH_SLUGS.has(i.slug)).every((i) => off.some((o) => o.slug === i.slug))).toBe(true);
     const [ball] = await db.sql<Array<{ id: string }>>`SELECT id FROM store_products WHERE slug = 'zm_ball_road'`;
     await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) VALUES (${u}, ${ball!.id}, 1)`;
     off = await listed();
-    expect(launch.filter((slug) => off.has(slug))).toEqual(['zm_ball_road']);
+    expect(roadSlugs(off)).toEqual(['zm_ball_road']);
   });
 
   it('flag off: no Road writes and recordFinish returns exactly what it returns with the Road on', async () => {

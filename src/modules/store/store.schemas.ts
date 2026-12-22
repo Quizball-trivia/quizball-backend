@@ -179,7 +179,8 @@ export const storeInventoryResponseSchema = z.object({
 const realMoneyQuoteItemResponseSchema = z.object({
   slug: z.string(),
   productId: z.string().uuid(),
-  type: z.literal('cosmetic'),
+  // A bundle line: a game cosmetic or an avatar jersey.
+  type: z.enum(['cosmetic', 'avatar']),
   quantity: z.number().int().positive(),
   from: z.string(),
   value: z.number().int().nonnegative(),

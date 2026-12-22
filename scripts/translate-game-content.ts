@@ -85,7 +85,6 @@ const dbUrl = env.match(/^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m)?.[1] ?? '';
 const PRODUCTION = process.argv.includes('--production');
 const PRODUCTION_TABLES = ['codenames_days', 'goal_choreographies', 'buscaminas_days'];
 if (PRODUCTION && LOCALE === 'ar' && mode === 'apply' && !DRY_RUN) throw new Error('Arabic production writes disabled');
-if (PRODUCTION && LOCALE === 'id' && mode === 'apply' && !DRY_RUN) throw new Error('Indonesian production writes disabled');
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }

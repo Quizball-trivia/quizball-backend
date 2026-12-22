@@ -47,10 +47,12 @@ describe.skipIf(!url)('guest journey durable attribution (real Postgres)', () =>
       throw new Error('temporary delivery failure');
     });
     vi.doMock('../../src/core/analytics.js', () => ({ getPostHogClient: () => ({ captureImmediate }) }));
+    vi.doMock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn() } }));
     vi.doMock('../../src/core/config.js', () => ({ config: { NODE_ENV: 'prod' } }));
     onTestFinished(() => {
       vi.doUnmock('../../src/core/analytics.js');
       vi.doUnmock('../../src/core/config.js');
+      vi.doUnmock('../../src/core/logger.js');
     });
     const { deliverGuestJourneyEvents } = await import('../../src/modules/guest/guest-journey.worker.js');
     await deliverGuestJourneyEvents();

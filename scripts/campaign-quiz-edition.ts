@@ -16,7 +16,7 @@
  *       the snapshot; a different non-empty column is kept unless --overwrite. A language with `activateLocaleMode` also
  *       sets locale_mode='en_ka' on pages whose copy and served questions are complete, and on no others.
  *       Writes require --slugs with 1 to 5 pages per invocation. Check replica and DB health between batches.
- *       Requires the corresponding locale migration. Italian also accepts --production --dry-run
+ *       Requires the corresponding locale migration. Italian and Indonesian also accept --production --dry-run
  *       or --production --write after the production question job. Uses the production snapshot only,
  *       rejects overwrites and aborts the transaction for missing, changed or incomplete pages.
  *
@@ -165,8 +165,8 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   const productionRead = flag('production-read-only');
   if (productionRead && (mode === 'apply' || flag('write'))) throw new Error('--production-read-only only accepts count or cache');
   const productionApply = flag('production');
-  if (productionApply && (locale !== 'it' || mode !== 'apply' || productionRead || (!DRY_RUN && !flag('write')) || flag('overwrite'))) {
-    throw new Error('Italian production apply requires --production with either --dry-run or --write, without --overwrite');
+  if (productionApply && (!['it', 'id'].includes(locale) || mode !== 'apply' || productionRead || (!DRY_RUN && !flag('write')) || flag('overwrite'))) {
+    throw new Error('Italian or Indonesian production apply requires --production with either --dry-run or --write, without --overwrite');
   }
   const PAGE_SNAPSHOT = join(SNAPSHOTS, `campaign-quizzes-${locale}${productionRead || productionApply ? '-production' : ''}.json`);
   const COLUMNS = [...EDITION_TEXT_FIELDS.map((f) => `${locale}_${f}`), `${locale}_about_blocks`];
@@ -181,7 +181,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
   if (productionRead && (decodeURIComponent(url.username) !== `postgres.${PROD_REF}` || !url.hostname.endsWith('.pooler.supabase.com')
     || [...url.searchParams.keys()].some((key) => key !== 'sslmode'))) throw new Error('Expected the production pooler with no connection overrides');
   if (url.hostname.endsWith('.pooler.supabase.com')) url.port = '6543';
-  const target = productionApply ? 'PRODUCTION (Italian)' : productionRead ? 'PRODUCTION (read only)' : local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
+  const target = productionApply ? 'PRODUCTION (' + locale + ')' : productionRead ? 'PRODUCTION (read only)' : local ? 'LOCAL' : `STAGING ${STAGING_REF}`;
   // Model calls can run for a long time with no queries: drop the idle connection ourselves.
   const sql = postgres(url.href, { ...POOLER_SAFE, ssl: local ? false : 'require', max: 1, connect_timeout: 20, idle_timeout: 20 });
 
@@ -465,7 +465,7 @@ export async function runEditionScript(rules: EditionRules): Promise<void> {
       if (productionApply && (!pages.length || (ONLY.size && pages.length !== ONLY.size)
         || counts.existing || counts.conflict || counts.incomplete
         || pages.some(p => !editionReady(p, sets.get(p.question_set_slug) ?? [], locale)))) {
-        throw new Error('Production pages or Italian questions incomplete, changed, or already edited. No writes.');
+        throw new Error('Production pages or localized questions incomplete, changed, or already edited. No writes.');
       }
 
       if (rules.activateLocaleMode) {

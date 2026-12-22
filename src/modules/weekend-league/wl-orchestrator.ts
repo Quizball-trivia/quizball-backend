@@ -34,6 +34,7 @@ import {
 import { getWlEngine } from './wl-engine.adapter.js';
 import { wlHostRunShowAt, wlHostRunUpcoming, wlUpcomingEventSchedule } from './wl-week.js';
 import { findShowPack } from './show-packs/index.js';
+import { ensureDefaultShowPack } from './show-packs/default-pack.js';
 import { SHOW_PACK_SLUGS, showPackHash, showPackLayout, showPackSlots } from './show-packs/show-pack.js';
 
 const ORCHESTRATOR_LOCK_KEY = 'lock:wl:orchestrator';
@@ -518,6 +519,8 @@ async function reconcileWaves(t: WlOrchestratorTournament): Promise<void> {
 const HOST_RUN_SLUG = SHOW_PACK_SLUGS[0];
 /** Weak bots added on top of the registered players at each show night's kickoff. */
 const WL_SHOW_BOTS = 35;
+/** The show is Sky Shot: every answer is typed, so each question stays open this long. */
+export const WL_SHOW_QUESTION_TIME_MS = 25_000;
 
 /**
  * Orshabatoba: there is always an upcoming show to register for. Each Monday's
@@ -551,7 +554,9 @@ async function ensureWeeklyHostRunEvent(nowMs: number): Promise<void> {
   }
   const existing = await wlOrchestratorRepo.getHostRunEvent(HOST_RUN_SLUG, week.eventDate);
   if (existing) {
-    await applyWeeklyShowPack(existing.id, week.eventDate);
+    // An event opened before the show's clock changed gets today's value, as long as the host has not pressed Start.
+    await wlOrchestratorRepo.setHostRunQuestionTime(existing.id, WL_SHOW_QUESTION_TIME_MS);
+    await ensureShowNightPack(existing.id, week.eventDate);
     return;
   }
 
@@ -562,7 +567,7 @@ async function ensureWeeklyHostRunEvent(nowMs: number): Promise<void> {
       launch_edition: true,
       free_entry: true,
       qp_target: 0,
-      question_time_ms: 10_000,
+      question_time_ms: WL_SHOW_QUESTION_TIME_MS,
       dispatch_lead_ms: 3_000,
       break_ms: 45_000,
       checkin_window_ms: 600_000,
@@ -584,8 +589,19 @@ async function ensureWeeklyHostRunEvent(nowMs: number): Promise<void> {
   });
   if (created) {
     logger.info({ eventDate: week.eventDate, tournamentId: created.id }, 'WL weekly host-run event created');
-    await applyWeeklyShowPack(created.id, week.eventDate);
+    await ensureShowNightPack(created.id, week.eventDate);
   }
+}
+
+/**
+ * The show night's questions: the stored pack, and when nobody stored one, the default Sky Shot pack built from the
+ * question library. A failure to build the default must never keep a stored pack from loading.
+ */
+async function ensureShowNightPack(tournamentId: string, eventDate: string): Promise<void> {
+  await ensureDefaultShowPack(HOST_RUN_SLUG, eventDate).catch((error) => {
+    logger.warn({ err: error, tournamentId, eventDate }, 'WL show: default pack could not be built');
+  });
+  await applyWeeklyShowPack(tournamentId, eventDate);
 }
 
 /**

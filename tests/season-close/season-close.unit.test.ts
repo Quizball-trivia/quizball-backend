@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { badgeEarns, seasonTierKey } from '../../src/modules/items/items.grants.js';
+import { badgeEarns } from '../../src/modules/items/items.grants.js';
 import { itemMetaOf } from '../../src/modules/items/items.meta.js';
 import { TIER_NAMES } from '../../src/modules/rank/rank.formula.js';
-import { CLOSE_COIN_BANDS, GOAT_GRADE, bestPlacement, coinBandOf, frameSlugOf, gradeOfPeak, tierScope } from '../../src/modules/season-close/season-close.rules.js';
+import { CLOSE_COIN_BANDS, GOAT_GRADE, bestPlacement, coinBandOf, gradeOfPeak, tierScope } from '../../src/modules/season-close/season-close.rules.js';
 
 const unusedDb = {} as never;
 
@@ -15,20 +15,14 @@ describe('season close rules', () => {
 
   it('a peak maps to its tier grade (1 = Academy … 11 = GOAT) on the game bands', () => {
     expect(gradeOfPeak('tenable', 0)).toBe(1);
-    expect(gradeOfPeak('tenable', 1449)).toBe(7);
-    expect(gradeOfPeak('tenable', 1450)).toBe(8);
-    expect(gradeOfPeak('tenable', 2399)).toBe(10);
-    expect(gradeOfPeak('tenable', 2400)).toBe(11);
+    expect(gradeOfPeak('tenable', 1424)).toBe(7);
+    expect(gradeOfPeak('tenable', 1425)).toBe(8);
+    expect(gradeOfPeak('tenable', 1899)).toBe(10);
+    expect(gradeOfPeak('tenable', 1900)).toBe(11);
     expect(GOAT_GRADE).toBe(11);
   });
 
-  it('every grade names one of the 11 season frame rows', () => {
-    expect(TIER_NAMES.map((_, i) => frameSlugOf(i + 1))).toEqual([
-      'avatar_frame_season_academy', 'avatar_frame_season_youth_prospect', 'avatar_frame_season_reserve', 'avatar_frame_season_bench',
-      'avatar_frame_season_rotation', 'avatar_frame_season_starting11', 'avatar_frame_season_key_player', 'avatar_frame_season_captain',
-      'avatar_frame_season_world_class', 'avatar_frame_season_legend', 'avatar_frame_season_goat',
-    ]);
-    expect(frameSlugOf(12)).toBeNull();
+  it('a tier grant is scoped to its season and game', () => {
     expect(tierScope(3, 'darts501')).toBe('S3:darts501');
   });
 
@@ -41,13 +35,12 @@ describe('season close rules', () => {
   });
 });
 
-describe('the earn predicate accepts season_tier sources', () => {
+describe('frames are not tied to rank', () => {
   const frame = (tier: string) => itemMetaOf({ rewardOnly: true, earn: { source: 'season_tier', tier, store: false } }).earn!;
 
-  it('a season_tier grant earns exactly its own tier frame', async () => {
-    expect(seasonTierKey(11)).toBe('goat');
-    expect(await badgeEarns(unusedDb, frame('captain'), 'season_tier', 'S3:tenable', 8)).toBe(true);
-    expect(await badgeEarns(unusedDb, frame('goat'), 'season_tier', 'S3:tenable', 11)).toBe(true);
+  it('a season_tier grant earns no frame, its own tier included', async () => {
+    expect(await badgeEarns(unusedDb, frame('captain'), 'season_tier', 'S3:tenable', 8)).toBe(false);
+    expect(await badgeEarns(unusedDb, frame('goat'), 'season_tier', 'S3:tenable', 11)).toBe(false);
     expect(await badgeEarns(unusedDb, frame('captain'), 'season_tier', 'S3:tenable', 9)).toBe(false);
     expect(await badgeEarns(unusedDb, frame('captain'), 'title_contender', 'S3', 8)).toBe(false);
   });

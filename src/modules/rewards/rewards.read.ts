@@ -4,9 +4,9 @@ import {
   STREAK_MILESTONES, ZONE_CHANGE_DAYS, calendarStep, isValidTimeZone, matchdayFor, nextGoal,
   utcDay, type NextGoal,
 } from './rewards.rules.js';
-import { ensureProfile, isRewardsEnabled, recordedFinish, rewardsReady, seasonKey, zoneAt, type FinishRewards } from './rewards.service.js';
+import { ensureProfile, isRewardsEnabled, recordedFinish, rewardsReady, zoneAt, type FinishRewards } from './rewards.service.js';
 import { STREAK_FREEZE_CAP, STREAK_FREEZE_COINS, nextCelebration } from './streak.rules.js';
-import { MILESTONE_KEY, streakRule, streakState, type StreakState } from './streak.service.js';
+import { streakPay, streakRule, streakState, type StreakState } from './streak.service.js';
 import { catchUpRankedFinishes, placementLeftFor } from './rewards.ranked.js';
 
 export interface RewardsState {
@@ -32,9 +32,11 @@ export interface RewardsState {
     /** This cycle's 7 steps; `done` ones are paid, `today` is the step today's Matchday paid. */
     steps: Array<{ step: number; coins: number; done: boolean; today: boolean }>;
   };
-  /** The daily streak (one online win a day, or one online game by config): STREAKS.md. */
+  /** The daily streak (the day's Sky Shot): STREAKS.md. `pay` is what it earns. */
   streak: StreakState & {
+    /** @deprecated Milestones no longer pay coins (`coins` is 0, `paid` false); clients from before read it. */
     milestones: Array<{ days: number; coins: number; paid: boolean }>;
+    /** @deprecated No longer pays; `coins` is 0. */
     every: { days: number; coins: number };
   };
   debut: { unlocked: boolean; at: string | null };
@@ -67,17 +69,14 @@ export async function rewardsState(userId: string, finish?: { source: string; re
   const matchdays = count?.n ?? 0;
   const streak: StreakState = (await streakState(userId, now)) ?? {
     rule: streakRule(), today: label.day, days: 0, countedToday: false, best: 0, freezes: 0, freezesMax: STREAK_FREEZE_CAP, freezeCoins: STREAK_FREEZE_COINS,
-    todayEndsAt: label.endsAt.toISOString(), week: [], saved: null, lost: null, nextCelebration: nextCelebration(0),
+    todayEndsAt: label.endsAt.toISOString(), week: [], saved: null, lost: null, nextCelebration: nextCelebration(0), pay: streakPay(0, false),
   };
 
   const uDay = utcDay(now);
   const [caps] = await sql<Array<{ games: number; dailies: number; coins: number }>>`
     SELECT games, dailies, coins FROM reward_days WHERE user_id = ${userId} AND utc_day = ${uDay}`;
-  const paid = await sql<Array<{ key: string; kind: string; created_at: Date }>>`
-    SELECT key, kind, created_at FROM reward_receipts WHERE user_id = ${userId} AND kind IN ('streak', 'debut')`;
-  const seasonId = await seasonKey(sql, now);
-  const paidMilestones = new Set(paid.filter((p) => p.kind === 'streak' && p.key.startsWith(`${MILESTONE_KEY}:${userId}:${seasonId}:`)).map((p) => Number(p.key.split(':').pop())));
-  const debut = paid.find((p) => p.kind === 'debut');
+  const [debut] = await sql<Array<{ created_at: Date }>>`
+    SELECT created_at FROM reward_receipts WHERE user_id = ${userId} AND kind = 'debut' LIMIT 1`;
 
   // This cycle: after a counted 7th step the next Matchday starts a new cycle.
   const lastStep = matchdays > 0 ? calendarStep(matchdays).step : 0;
@@ -104,12 +103,12 @@ export async function rewardsState(userId: string, finish?: { source: string; re
     calendar: { matchdays, steps },
     streak: {
       ...streak,
-      milestones: STREAK_MILESTONES.map((m) => ({ days: m.days, coins: m.coins, paid: paidMilestones.has(m.days) })),
+      milestones: STREAK_MILESTONES.map((m) => ({ days: m.days, coins: m.coins, paid: false })),
       every: { days: STREAK_EVERY, coins: STREAK_EVERY_COINS },
     },
     debut: { unlocked: Boolean(debut), at: debut ? debut.created_at.toISOString() : null },
     finish: finished,
-    nextGoal: nextGoal({ placementLeft, matchdays, countedToday: counted, streak: streak.days, streakCountedToday: streak.countedToday, paidMilestones }),
+    nextGoal: nextGoal({ placementLeft, streak: streak.days, streakCountedToday: streak.countedToday }),
   };
 }
 

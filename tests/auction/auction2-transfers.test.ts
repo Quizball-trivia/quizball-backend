@@ -52,6 +52,7 @@ function league(seats: AuctionPlayer[]): Auction2MatchState {
   return {
     matchId: 'match-tw',
     version: 1,
+    origin: 'lobby',
     phase: 'tournament',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -131,6 +132,14 @@ describe('Auction 2.0 January transfer window', () => {
     expect(auction2ChangeWindowMs(4, 3).opensMs).toBe(auction2ChangeWindowMs(4).opensMs + extra);
     expect(auction2TournamentDurationMs(6, false, 3)).toBe(auction2TournamentDurationMs(6) + extra);
     expect(openTransferWindow(league([1, 2, 3, 4, 5, 6, 7].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
+  });
+
+  it('opens only at a friendly table: ranked, the queue and practice play their league without one', () => {
+    const four = [squad('a', 80, 0), squad('b', 80, 0), squad('c', 80, 0), squad('d', 80, 0)];
+    expect(openTransferWindow(league(four)).transferWindow).toEqual({ matchday: 3 });
+    for (const origin of ['queue', 'practice', undefined] as const) {
+      expect(openTransferWindow({ ...league(four), origin }).transferWindow).toBeUndefined();
+    }
   });
 
   it('with semi-finals: hides who plays them until the league is over, and who reaches the final until they are played', () => {

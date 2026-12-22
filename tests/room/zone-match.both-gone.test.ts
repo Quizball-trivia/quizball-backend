@@ -98,6 +98,8 @@ describe('leaving once the last goal has decided the match', () => {
     expect(winnerOf(s)).toBe(0);
     expect(s.end).toEqual({ reason: 'score', loser: null });
     expect(outcome(s)).toMatchObject({ kind: 'result', cause: 'score' });
+    // The profile counts a withdrawn seat as a loss.
+    expect(s.status).not.toContain('withdrawn');
   });
 
   it('the loser leaving there lost on the score', () => {

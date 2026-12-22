@@ -1050,6 +1050,13 @@ async function claimSearchGroupLocked(
     }
     claimedUserIds.push(search.userId);
   }
+  // A friend room or another game may have taken someone out of the queue before his lock was held; from here on it waits for us.
+  const stillQueued = await Promise.all(searches.map((search) => redis.hGet(AUCTION_MM_USER_MAP_KEY, search.userId)))
+    .catch(() => [] as Array<string | null>);
+  if (searches.some((search, index) => stillQueued[index] !== search.searchId)) {
+    await userSessionGuardService.releaseActivityFences(claimedUserIds, claimToken);
+    return null;
+  }
 
   const claimedAt = Date.now();
   const claim: ClaimedAuctionGroup = {

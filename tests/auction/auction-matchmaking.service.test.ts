@@ -720,6 +720,29 @@ describe('auctionMatchmakingService', () => {
     expect(seated).toEqual(['u1']);
   });
 
+  it('a player who leaves the queue while the claim takes its locks is not seated', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const other = redisMock.client!.hashes.get('auction:mm:user')!.u2;
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const set = redisMock.client!.set.bind(redisMock.client);
+    const locking = vi.spyOn(redisMock.client!, 'set').mockImplementation(async (...args: Parameters<typeof set>) => {
+      if (String(args[0]).includes('u2')) {
+        await redisMock.client!.zRem('auction:mm:queue', other);
+        await redisMock.client!.hDel('auction:mm:user', 'u2');
+        await redisMock.client!.del(`auction:mm:search:${other}`);
+      }
+      return set(...args);
+    });
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    locking.mockRestore();
+    const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+    expect(seated).toEqual([]);
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBe(searchId);
+  });
+
   it('a claim that fails is tried again: nobody waits without a timer', async () => {
     const { io } = createIo();
     await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });

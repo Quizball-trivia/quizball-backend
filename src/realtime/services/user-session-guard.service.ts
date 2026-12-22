@@ -1000,16 +1000,31 @@ async function cancelRoomQueueSearch(userId: string): Promise<void> {
   await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
 }
 
-/** The Auction search it ended, if there was one. */
-async function cancelAllQueueSearches(userId: string): Promise<string | null> {
-  const [auctionSearchId] = await Promise.all([
+/** The Auction and Tic Tac Toe searches it ended: their pages start one again on a reconnect unless they are told. */
+async function cancelAllQueueSearches(userId: string): Promise<{ auction: string | null; grid: string | null }> {
+  const [auction, grid] = await Promise.all([
     cancelSimpleQueueSearch(userId, 'auction'),
+    cancelSimpleQueueSearch(userId, 'grid'),
     cancelRoomQueueSearch(userId),
     cancelRankedQueueSearch(userId),
-    cancelSimpleQueueSearch(userId, 'grid'),
     cancelSimpleQueueSearch(userId, 'zone'),
   ]);
-  return auctionSearchId;
+  return { auction, grid };
+}
+
+/** The player went into a friend's room, maybe in another tab: whatever searched is over in all of them. */
+async function endSearchesForRoom(io: QuizballServer, userId: string): Promise<void> {
+  const ended = await cancelAllQueueSearches(userId);
+  const tabs = io.to(`user:${userId}`);
+  if (ended.auction) {
+    tabs.emit('auction:search_cancelled', { searchId: ended.auction, reason: 'cancelled' });
+    // Last, as older pages act on this one only.
+    tabs.emit('auction:error', { code: 'auction_search_blocked', message: 'You are in a room', meta: { reason: 'lobby' } });
+  }
+  if (ended.grid) {
+    tabs.emit('grid:search_state', { state: 'idle', searchId: ended.grid });
+    tabs.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Your search ended: you are in a room' });
+  }
 }
 
 async function cleanupOpenLobbies(
@@ -1397,7 +1412,7 @@ export const userSessionGuardService = {
     }
 
     if (context.activeMatch?.id) {
-      const auctionSearchId = await cancelAllQueueSearches(userId);
+      const { auction: auctionSearchId } = await cancelAllQueueSearches(userId);
       // Another tab may be the one that shows this search.
       if (auctionSearchId) this.emitAuctionSearchEnded(io, userId, auctionSearchId, toSnapshot(context));
       if (context.openLobbies.length > 0) {
@@ -1414,7 +1429,7 @@ export const userSessionGuardService = {
       : null;
     const keepLobbyId = context.waitingLobbies[0]?.id ?? liveActiveLobby?.id;
     if (context.queueSearchId && keepLobbyId) {
-      await cancelAllQueueSearches(userId);
+      await endSearchesForRoom(io, userId);
     }
     const hasExtraLobby = context.openLobbies.some((lobby) => lobby.id !== keepLobbyId);
     if (hasExtraLobby) {
@@ -1455,7 +1470,7 @@ export const userSessionGuardService = {
       return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'You have started something else' };
     }
     if (context.queueCount > 1) {
-      await cancelAllQueueSearches(userId);
+      await endSearchesForRoom(io, userId);
       context = await resolveContext(userId);
       if (context.queueCount > 0) {
         return {
@@ -1504,7 +1519,7 @@ export const userSessionGuardService = {
       return { ok: true, snapshot };
     }
 
-    if (context.queueSearchId) await cancelAllQueueSearches(userId);
+    if (context.queueSearchId) await endSearchesForRoom(io, userId);
     if (hasLobbyToClean) {
       await cleanupOpenLobbies(io, userId, {
         keepWaitingLobbyId,

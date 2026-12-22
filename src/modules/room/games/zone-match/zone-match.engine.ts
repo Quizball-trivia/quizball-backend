@@ -505,7 +505,9 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
   const next = { ...s, status };
   const seats = live(next);
   if (s.phase === 'match' && decided(s.match)) {
-    if (seats.length > 0) return next;
+    // Who leaves the celebration has played his match: a withdrawn seat would count as a loss on his profile.
+    next.status = status.map((st) => (st === 'withdrawn' ? 'away' : st));
+    if (next.status.includes('in')) return next;
     return { ...next, phase: 'over', end: { reason: 'score', loser: null },
       match: { ...s.match, stage: 'fulltime', mcq: null, numeric: null, round: MATCH_ROUNDS, advanceAt: null } };
   }

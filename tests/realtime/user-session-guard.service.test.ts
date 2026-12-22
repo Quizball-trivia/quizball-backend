@@ -723,6 +723,29 @@ describe('user-session-guard.service', () => {
     });
   });
 
+  it.each([
+    ['auction', 'auction:mm:user', [['auction:search_cancelled', undefined], ['auction:error', 'lobby']]],
+    ['Tic Tac Toe', 'football_grid:mm:user', [['grid:search_state', undefined], ['grid:error', undefined]]],
+  ])('joining a room ends the %s search in every tab, so none of them starts it again', async (_game, map, told) => {
+    const search = new Map([['searcher', 'search-1']]);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0), set: vi.fn(async () => 'OK'),
+      hGet: vi.fn(async (key: string, field: string) => (key === map ? search.get(field) ?? null : null)),
+      hGetAll: vi.fn(async () => ({ status: 'queued', userId: 'searcher' })),
+      eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === map) search.clear(); return 1; }),
+    } as never);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    const emit = vi.fn();
+    const to = vi.fn(() => ({ emit }));
+    const io = { in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })), to } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    expect(await userSessionGuardService.prepareForLobbyEntry(io, 'searcher')).toMatchObject({ ok: true });
+    expect(to).toHaveBeenCalledWith('user:searcher');
+    expect(emit.mock.calls.map(([event, payload]) => [event, payload.meta?.reason])).toEqual(told);
+    expect(emit.mock.calls[0][1].searchId).toBe('search-1');
+  });
+
   it('cancels every stale queue before admitting a new queue search', async () => {
     const queueMaps = new Map<string, Map<string, string>>([
       ['ranked:mm:user', new Map([['multi-user', 'ranked-search']])],

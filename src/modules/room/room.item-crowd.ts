@@ -23,14 +23,37 @@ export interface ItemCrowd {
 /** The estimate counts as this many real answers. */
 export const ESTIMATE_WEIGHT = 25;
 
-export function blendCrowd(row: { expected: number[] | null; picks: number[] | null; guess_error: number | null; guess_bias: number | null; guesses: number; off_sum: number; bias_sum: number; sq_sum?: number }): Pick<ItemCrowd, 'options' | 'guess'> {
+/**
+ * The estimates thought better of people than they are. How often people really pick the right option of a question
+ * estimated at a given share: production, 2026-12-22, 18,000 first answers of people in Kick Off.
+ */
+const REALLY_RIGHT = [[0, 0.21], [0.257, 0.235], [0.354, 0.277], [0.447, 0.325], [0.542, 0.37], [0.65, 0.45], [0.748, 0.536], [0.85, 0.681], [0.939, 0.833], [1, 0.93]] as const;
+export function reallyRight(estimate: number): number {
+  const e = Math.min(1, Math.max(0, estimate));
+  const next = Math.max(1, REALLY_RIGHT.findIndex(([at]) => e <= at));
+  const [fromAt, from] = REALLY_RIGHT[next - 1];
+  const [toAt, to] = REALLY_RIGHT[next];
+  return from + ((e - fromAt) / (toAt - fromAt)) * (to - from);
+}
+
+/** An estimate (shares that sum to 1) with the right option brought down to what people manage; the wrong ones share the rest as before. */
+function corrected(shares: readonly number[], correctIndex: number | null | undefined): readonly number[] {
+  const right = correctIndex === null || correctIndex === undefined ? undefined : shares[correctIndex];
+  if (right === undefined) return shares;
+  const real = reallyRight(right);
+  return shares.map((share, i) => (i === correctIndex ? real : right < 1 ? (share * (1 - real)) / (1 - right) : (1 - real) / (shares.length - 1)));
+}
+
+export function blendCrowd(row: { correct_index?: number | null; expected: number[] | null; picks: number[] | null; guess_error: number | null; guess_bias: number | null; guesses: number; off_sum: number; bias_sum: number; sq_sum?: number }): Pick<ItemCrowd, 'options' | 'guess'> {
   const picks = row.picks ?? [0, 0, 0, 0];
   const answered = picks.reduce((a, b) => a + b, 0);
   const estimate = row.expected && row.expected.length === 4 ? row.expected : null;
   const base = estimate ?? [25, 25, 25, 25];
   const total = base.reduce((a, b) => a + b, 0);
+  const shares = base.map((share) => share / total);
+  const prior = estimate ? corrected(shares, row.correct_index) : shares;
   const options = estimate || answered >= ESTIMATE_WEIGHT
-    ? base.map((share, i) => (ESTIMATE_WEIGHT * (share / total) + picks[i]) / (ESTIMATE_WEIGHT + answered))
+    ? prior.map((share, i) => (ESTIMATE_WEIGHT * share + picks[i]) / (ESTIMATE_WEIGHT + answered))
     : null;
   // Real guesses: their lean, and their typical miss around it (0.674 of the spread, as `guessNumber` reads it).
   const lean = row.guesses > 0 ? row.bias_sum / row.guesses : 0;
@@ -45,7 +68,7 @@ export function blendCrowd(row: { expected: number[] | null; picks: number[] | n
 export async function itemCrowds(game: RoomGameId, itemIds: readonly string[]): Promise<Map<string, ItemCrowd>> {
   try {
     const rows = await sql<Array<Parameters<typeof blendCrowd>[0] & { item_id: string; difficulty: string | null }>>`
-      SELECT i.item_id, i.difficulty, c.expected, c.picks, c.guess_error, c.guess_bias, coalesce(c.guesses, 0) AS guesses, coalesce(c.off_sum, 0) AS off_sum, coalesce(c.bias_sum, 0) AS bias_sum, coalesce(c.sq_sum, 0) AS sq_sum
+      SELECT i.item_id, i.difficulty, (i.payload->>'correctIndex')::int AS correct_index, c.expected, c.picks, c.guess_error, c.guess_bias, coalesce(c.guesses, 0) AS guesses, coalesce(c.off_sum, 0) AS off_sum, coalesce(c.bias_sum, 0) AS bias_sum, coalesce(c.sq_sum, 0) AS sq_sum
       FROM room_pool i LEFT JOIN room_item_crowd c ON c.game = i.game AND c.item_id = i.item_id
       WHERE i.game = ${game} AND i.item_id = ANY(${[...itemIds]}::text[])`;
     return new Map(rows.map((r) => [r.item_id, { itemId: r.item_id, difficulty: r.difficulty, ...blendCrowd(r) }]));

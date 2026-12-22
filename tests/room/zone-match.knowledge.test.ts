@@ -3,7 +3,7 @@ import '../setup.js';
 
 const K = await import('../../src/modules/room/games/zone-match/zone-match.knowledge.js');
 const { zoneBotPlay, zoneBotInternals, botCategoryStats } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
-const { blendCrowd, ESTIMATE_WEIGHT } = await import('../../src/modules/room/room.item-crowd.js');
+const { blendCrowd, ESTIMATE_WEIGHT, reallyRight } = await import('../../src/modules/room/room.item-crowd.js');
 const { itemAnswers, startMatch, tick, viewOf, applyCommand, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 
 /** Invented: the right option first, a tempting wrong one second. */
@@ -48,7 +48,10 @@ describe('what a computer player knows', () => {
     const median = (right: number, knows: boolean) => Array.from({ length: 1001 }, () => K.answerTimeMs(right, knows, 1)).sort((a, b) => a - b)[500];
     expect(median(0.95, true)).toBeLessThan(median(0.35, true));
     expect(median(0.35, true)).toBeLessThan(median(0.35, false));
-    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(900);
+    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(2_500);
+    // As long as people take: about 5 s in the middle (the faster right answer wins a penalty).
+    expect(median(0.6, true)).toBeGreaterThan(4_300);
+    expect(median(0.6, true)).toBeLessThan(5_500);
   });
 
   it('guesses a height within a few centimetres and an obscure fee far off, in numbers people type', () => {
@@ -86,6 +89,23 @@ describe('how the crowd answers', () => {
     expect(blendCrowd({ ...row, expected: null, guesses: 25, off_sum: 5, bias_sum: 5, sq_sum: 25 * 0.04 }).guess).toEqual({ error: 0, bias: 0.2 });
     // Which way people miss comes from them too: thought to guess high, they guess low.
     expect(blendCrowd({ ...row, guess_error: 0.3, guess_bias: 0.3, guesses: 975, off_sum: 200, bias_sum: -195 }).guess!.bias).toBeCloseTo(-0.1875);
+  });
+});
+
+describe('the estimate is brought down to what people really manage', () => {
+  const row = { expected: [70, 20, 5, 5], picks: [0, 0, 0, 0], guess_error: null, guess_bias: null, guesses: 0, off_sum: 0, bias_sum: 0 };
+  it('lowers the right option, keeps the wrong ones in proportion, and lets real answers decide in the end', () => {
+    const [right, ...wrong] = blendCrowd({ ...row, correct_index: 0 }).options!;
+    expect(right).toBeCloseTo(reallyRight(0.7));
+    expect(right).toBeLessThan(0.55);
+    expect(wrong[0] / wrong[1]).toBeCloseTo(4);
+    expect(right + wrong.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
+    expect(blendCrowd({ ...row, correct_index: 0, picks: [9_000, 500, 250, 250] }).options![0]).toBeGreaterThan(0.89);
+    expect(blendCrowd({ ...row, expected: [100, 0, 0, 0], correct_index: 0 }).options!.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
+  });
+  it('an easier question stays the easier one', () => {
+    const steps = Array.from({ length: 21 }, (_, i) => reallyRight(i / 20));
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps);
   });
 });
 

@@ -1,6 +1,5 @@
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
-import { HUMAN_TIMING_PRIORS } from '../../../bots/calibration/human-timing-priors.js';
 
 /**
  * What a computer player knows. Every question carries how the crowd answers it (the share of players picking each
@@ -29,13 +28,13 @@ const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x
 const logit = (p: number) => Math.log(p / (1 - p));
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
-/** Right answers the crowd gives to a question nobody has rated, by its label (real answer rates, easy to hard). */
-const LABEL_RIGHT: Record<string, number> = { easy: 0.68, medium: 0.58, hard: 0.48 };
+/** Right answers the crowd gives to a question nobody has rated, by its label (people in Kick Off, production 2026-12-22). */
+const LABEL_RIGHT: Record<string, number> = { easy: 0.66, medium: 0.46, hard: 0.39 };
 const DEFAULT_GUESS = { error: 0.2, bias: 0 };
 /** Somebody who doesn't know still lands on the right option this often. */
 const LUCK = 0.2;
 /** The share of an ordinary mix of questions the crowd knows. */
-const CROWD_KNOWS = 0.53;
+const CROWD_KNOWS = 0.39;
 
 const known = (right: number) => clamp((right - LUCK) / (1 - LUCK), 0.02, 0.98);
 
@@ -76,9 +75,18 @@ export function guessOption(options: readonly number[], correctIndex: number, op
 
 const normal = (random: () => number) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 
+/**
+ * How long people take in Kick Off: right answers in shootouts, production 2026-12-22 (3,500 kicks: 3.5 s at the 10th
+ * percentile, 5.5 s in the middle, 8.8 s at the 90th), less the half second or so a bot's own steps add to its plan.
+ * A wrong answer takes longer; its time decides nothing.
+ */
+const ANSWER_TIME = {
+  easy: { correct: { p10Ms: 2700, medianMs: 4500, logSigma: 0.36 }, wrong: { p10Ms: 3000, medianMs: 5600, logSigma: 0.36 } },
+  hard: { correct: { p10Ms: 3000, medianMs: 5300, logSigma: 0.36 }, wrong: { p10Ms: 3300, medianMs: 6400, logSigma: 0.36 } },
+};
 /** How long the answer takes: what real players need when they know it and when they don't, longer the harder it is. */
 export function answerTimeMs(right: number, knows: boolean, pace: number, random: () => number = Math.random): number {
-  const { easy, hard } = HUMAN_TIMING_PRIORS.normal;
+  const { easy, hard } = ANSWER_TIME;
   const [from, to] = knows ? [easy.correct, hard.correct] : [easy.wrong, hard.wrong];
   const t = clamp((0.9 - right) / 0.55, 0, 1);
   const mix = (a: number, b: number) => a + (b - a) * t;

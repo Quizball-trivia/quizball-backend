@@ -371,6 +371,8 @@ export const syntheticBotSelectionService = {
      * bot's strength themselves (Grid), so its ranked RP only decides who is free, not how well it plays.
      */
     nearestOutOfBand?: boolean;
+    /** Only bots from these countries (Freecroco players meet Georgian bots only); all of them if none is free. */
+    onlyCountries?: readonly string[];
   }): Promise<SelectedPersistentBot | null> {
     const rankedPersistentOnly = params.allowOutOfBandFallback === true;
     if (!rankedPersistentOnly && !reservationService.isEnabled()) {
@@ -382,7 +384,7 @@ export const syntheticBotSelectionService = {
     const targetRp = params.targetRp ?? selectionTargetRpForHuman(params.humanProfile);
     const unavailableOutcome = rankedPersistentOnly ? 'unavailable' : 'ephemeral_fallback';
 
-    const [eligible, recentState, tuning, humanCountry] = await Promise.all([
+    const [roster, recentState, tuning, humanCountry] = await Promise.all([
       syntheticBotsRepo.listEligibleBots(),
       getRecentlyFaced(params.humanUserId, rankedPersistentOnly),
       loadBotTuning(),
@@ -393,6 +395,12 @@ export const syntheticBotSelectionService = {
       }),
     ]);
     const preference = drawPreference(Math.random(), tuning);
+    const onlyCountries = params.onlyCountries?.length ? new Set(params.onlyCountries.map((c) => c.toUpperCase())) : null;
+    const local = onlyCountries ? roster.filter((bot) => bot.country !== null && onlyCountries.has(bot.country)) : roster;
+    if (onlyCountries && local.length === 0) {
+      logger.warn({ humanUserId: params.humanUserId, onlyCountries: [...onlyCountries] }, 'persistent-bot selection: no bot of the required countries is free; using any');
+    }
+    const eligible = local.length > 0 ? local : roster;
     const { recentlyFacedList, weeklyCappedIds, recentOrder } = recentState;
 
     if (eligible.length === 0) {

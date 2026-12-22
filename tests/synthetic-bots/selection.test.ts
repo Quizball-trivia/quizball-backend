@@ -649,3 +649,55 @@ describe('home-country preference', () => {
     expect((await ranked())?.bot.user_id).toBe('ge-closest');
   });
 });
+
+describe('only bots of given countries (Freecroco players meet Georgian bots)', () => {
+  beforeEach(() => {
+    repo.getUserCountry.mockResolvedValue(null);
+  });
+
+  it('takes a Georgian bot even when a foreign one is nearer, in band or not', async () => {
+    reservation.isEnabled.mockReturnValue(true);
+    repo.listEligibleBots.mockResolvedValue([
+      bot('foreign-exact', { rp: 1500, country: 'ES' }),
+      bot('foreign-near', { rp: 1480, country: 'BR' }),
+      bot('georgian-far', { rp: 400, country: 'GE' }),
+    ]);
+    const result = await syntheticBotSelectionService.selectAndReserve({
+      humanUserId: 'human',
+      humanProfile: placedHuman,
+      lobbyId: 'lobby',
+      allowOutOfBandFallback: true,
+      onlyCountries: ['GE'],
+    });
+    expect(result?.bot.user_id).toBe('georgian-far');
+    expect(reservation.acquire).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses any bot when no bot of those countries is free, so the match still starts', async () => {
+    reservation.isEnabled.mockReturnValue(true);
+    repo.listEligibleBots.mockResolvedValue([bot('foreign-only', { rp: 1490, country: 'TR' })]);
+    const result = await syntheticBotSelectionService.selectAndReserve({
+      humanUserId: 'human',
+      humanProfile: placedHuman,
+      lobbyId: 'lobby',
+      allowOutOfBandFallback: true,
+      onlyCountries: ['GE'],
+    });
+    expect(result?.bot.user_id).toBe('foreign-only');
+  });
+
+  it('without the option the roster stays international', async () => {
+    reservation.isEnabled.mockReturnValue(true);
+    repo.listEligibleBots.mockResolvedValue([
+      bot('foreign-exact', { rp: 1500, country: 'ES' }),
+      bot('georgian-far', { rp: 400, country: 'GE' }),
+    ]);
+    const result = await syntheticBotSelectionService.selectAndReserve({
+      humanUserId: 'human',
+      humanProfile: placedHuman,
+      lobbyId: 'lobby',
+      allowOutOfBandFallback: true,
+    });
+    expect(result?.bot.user_id).toBe('foreign-exact');
+  });
+});

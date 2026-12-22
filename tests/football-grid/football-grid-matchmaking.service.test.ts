@@ -8,6 +8,7 @@ class FakeRedis {
   zsets = new Map<string, Map<string, number>>();
 
   async get(key: string) { return this.strings.get(key) ?? null; }
+  async incr(key: string) { const next = Number(this.strings.get(key) ?? 0) + 1; this.strings.set(key, String(next)); return next; }
   async set(key: string, value: string) { this.strings.set(key, value); return 'OK'; }
   async mGet(keys: string[]) { return keys.map((key) => this.strings.get(key) ?? null); }
   async del(key: string) { return this.strings.delete(key) ? 1 : 0; }
@@ -77,6 +78,7 @@ const state = vi.hoisted(() => ({
   activeSessionUserId: null as string | null,
   stalePairings: [] as Array<Record<string, unknown>>,
   markPairingFailed: vi.fn(),
+  callOffCancelledSearch: vi.fn(async () => undefined),
   createPairing: vi.fn(),
   heartbeatPairing: vi.fn(async () => true),
   createMatch: vi.fn(async (input: { players: Array<{ userId: string }> }) => ({
@@ -139,12 +141,14 @@ vi.mock('../../src/modules/football-grid/index.js', () => ({
   },
   footballGridService: {
     createMatch: (...args: unknown[]) => state.createMatch(...args),
-    getState: vi.fn(),
+    getState: vi.fn(async (matchId: string) => ({ matchId, phase: 'handoff' })),
+    resolveStaleMatchOnSearchStart: vi.fn(async () => 'resumable'),
   },
 }));
 vi.mock('../../src/realtime/services/football-grid-realtime.service.js', () => ({
   footballGridRealtimeService: {
     emitMatchFound: (...args: unknown[]) => state.emitMatchFound(...args),
+    callOffCancelledSearch: (...args: unknown[]) => state.callOffCancelledSearch(...args),
   },
 }));
 vi.mock('../../src/modules/ranked/ranked.service.js', () => ({
@@ -165,6 +169,7 @@ vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
   userSessionGuardService: {
     withUserSessionLock: vi.fn(async (_userId: string, work: () => Promise<unknown>) => work()),
     withUserSessionLocks: (...args: unknown[]) => state.withUserSessionLocks(...args),
+    mayBeInAuction: vi.fn(async () => false),
     prepareForQueueJoin: vi.fn(async () => ({
       ok: true,
       snapshot: { state: 'IDLE', activeMatchId: null, queueSearchId: null, openLobbyIds: [] },
@@ -295,6 +300,84 @@ describe('footballGridMatchmakingService session fencing', () => {
     });
   });
 
+  it('a refused search ends on the grid events too, which is all an older client listens to', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', message: 'You are in a match', snapshot: {} } as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european' });
+    expect(userSessionGuardService.emitBlocked).toHaveBeenCalledWith(userSocket, expect.objectContaining({ operation: 'grid:search_start', reason: 'ACTIVE_MATCH' }));
+    expect(vi.mocked((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).mock.calls).toEqual([
+      ['grid:search_state', { state: 'idle', searchId: null }],
+      ['grid:error', { code: 'GRID_SEARCH_REFUSED', message: 'You are in a match' }],
+    ]);
+  });
+
+  it('a start that waited while the player was being paired leads into that match', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const { footballGridRepo } = await import('../../src/modules/football-grid/index.js');
+    // Not there yet when this start looked first; there once the lock was free.
+    vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockResolvedValueOnce(null as never).mockResolvedValueOnce('grid-1' as never);
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', message: 'x', snapshot: { activeMatchId: 'grid-1' } } as never);
+    vi.mocked(userSessionGuardService.emitBlocked).mockClear();
+    state.emitMatchFound.mockResolvedValueOnce(true as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european' });
+    expect(state.emitMatchFound).toHaveBeenCalledOnce();
+    expect(userSessionGuardService.emitBlocked).not.toHaveBeenCalled();
+  });
+
+  it('a page that only resumes its search never takes the player out of a room joined meanwhile', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const prepare = vi.mocked(userSessionGuardService.prepareForQueueJoin);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'user-b', 'grid', { preserveWaitingLobbies: false });
+    prepare.mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', message: 'You are already in a lobby', snapshot: { waitingLobbyId: 'room', activeMatchId: null } } as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european', resume: true });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'user-a', 'grid', { preserveWaitingLobbies: true });
+    // Told as an ended search, as the other tabs were: there is no match to lead into.
+    expect((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('grid:error', expect.objectContaining({ code: 'GRID_QUEUE_UNAVAILABLE' }));
+  });
+
+  it('a page that only resumes goes to the match being opened, and never calls it off', async () => {
+    const { footballGridRepo, footballGridService } = await import('../../src/modules/football-grid/index.js');
+    vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockResolvedValue('grid-1' as never);
+    const resolve = vi.mocked(footballGridService.resolveStaleMatchOnSearchStart);
+    resolve.mockClear();
+    state.emitMatchFound.mockResolvedValue(true as never);
+    try {
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(state.emitMatchFound).toHaveBeenCalledOnce();
+      // Made between two looks: still never called off.
+      vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockResolvedValueOnce(null as never);
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true });
+      expect(resolve).not.toHaveBeenCalled();
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockReset().mockResolvedValue(null as never);
+      state.emitMatchFound.mockReset();
+    }
+  });
+
+  it('a search that could not be checked is unavailable, not refused over a match', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'QUEUE_UNAVAILABLE', message: 'Try again', snapshot: {} } as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european' });
+    expect((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Try again' });
+  });
+
+  it('a match being set up is no refusal: the screen keeps searching and only learns that', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', matchStarting: true, snapshot: {} } as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european' });
+    expect(userSessionGuardService.emitBlocked).toHaveBeenCalledWith(userSocket, expect.objectContaining({ operation: 'grid:search_start', matchStarting: true }));
+    expect((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).not.toHaveBeenCalled();
+  });
+
   it('keeps a search queued when another replica is draining matchmaking', async () => {
     state.matchmakingLockAvailable = false;
     const userSocket = socket('queued-user');
@@ -389,6 +472,180 @@ describe('footballGridMatchmakingService session fencing', () => {
     }
   });
 
+  it('a reloaded page never swaps the pack of a running search; a press does', async () => {
+    const start = (input: object) => footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', ...input } as never);
+    const tab = socket('user-a');
+    await start({ theme: 'england' });
+    const searchId = await state.redis!.hGet('football_grid:mm:user', 'user-a');
+    await start({ theme: 'european', resume: true });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchId);
+    await start({ theme: 'european' });
+    const swapped = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(swapped).not.toBe(searchId);
+    // The search it replaced is over too: a tab that missed the swap cannot bring it back.
+    await footballGridMatchmakingService.handleSearchCancel(io, tab, swapped);
+    await start({ theme: 'england', resume: true, searchId });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+  });
+
+  it('a page that missed the cancel of its search cannot bring it back; one whose search was only lost can', async () => {
+    const start = (userId: string, input: object) => footballGridMatchmakingService.handleSearchStart(io, userId === 'tab' ? tab : socket(userId), { locale: 'en', theme: 'european', ...input } as never);
+    const tab = socket('user-a');
+    await start('tab', {});
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), searchId);
+    await start('tab', { resume: true, searchId });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId });
+    await start('tab', { resume: true, searchId: '00000000-0000-4000-8000-000000000009' });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBeNull();
+  });
+
+  it('a cancel that found the queue busy is carried out when its page comes back', async () => {
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    vi.mocked(acquireLock).mockResolvedValueOnce({ acquired: false } as never);
+    await footballGridMatchmakingService.handleSearchCancel(io, tab, searchId);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true, searchId } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([]);
+  });
+
+  const busyCancel = async (userId: string, searchId: string) => {
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    vi.mocked(acquireLock).mockResolvedValueOnce({ acquired: false } as never);
+    await footballGridMatchmakingService.handleSearchCancel(io, socket(userId), searchId);
+  };
+
+  it('a cancelled search the queue still holds is never paired, and its opponent keeps waiting', async () => {
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await busyCancel('user-a', searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([await state.redis!.hGet('football_grid:mm:user', 'user-b')]);
+  });
+
+  it('one cancelled while its match is being made: the match is called off as soon as it exists', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    const make = state.createMatch.getMockImplementation()!;
+    state.createMatch.mockImplementationOnce(async (...args: never[]) => {
+      await rememberCancelledSearch(searchId);
+      return make(...args);
+    });
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).toHaveBeenCalledOnce();
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', searchId]]);
+    // Told first, another tab of theirs would open it by itself, and an opened match is not called off.
+    expect(state.callOffCancelledSearch.mock.invocationCallOrder[0]).toBeLessThan(state.emitMatchFound.mock.invocationCallOrder[0]);
+  });
+
+  it('one cancelled while its match is being announced is called off too, once', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    state.emitMatchFound.mockImplementationOnce(async () => { await rememberCancelledSearch(searchId); return true; });
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', searchId]]);
+  });
+
+  it('a cancel that cannot get the queue still calls off a match its search has just made', async () => {
+    await busyCancel('user-a', '00000000-0000-4000-8000-000000000003');
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', '00000000-0000-4000-8000-000000000003']]);
+  });
+
+  it('a new press after such a cancel is a search of its own', async () => {
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await busyCancel('user-a', searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const fresh = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(fresh).not.toBe(searchId);
+    // The tab that missed the cancel ends its own search, not this one.
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(fresh);
+  });
+
+  it('a reloaded page, which knows no id, does not bring such a search back', async () => {
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european' });
+    await busyCancel('user-a', (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!);
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId: null });
+  });
+
+  it('cancelled in another tab while a reloaded page asks for its search: nothing is queued', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    vi.mocked(userSessionGuardService.withUserSessionLock).mockImplementationOnce(async (_user, work) => {
+      await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), searchId);
+      return work();
+    });
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId: null });
+  });
+
+  it('a cancel that names the id a restored search came from ends it, and both ids are told', async () => {
+    const lost = '00000000-0000-4000-8000-000000000001';
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);
+    const restored = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    const emit = vi.fn();
+    vi.mocked((io as unknown as { to: ReturnType<typeof vi.fn> }).to).mockReturnValue({ emit });
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), lost);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(emit.mock.calls.filter(([event]) => event === 'grid:search_state')).toEqual([
+      ['grid:search_state', { state: 'idle', searchId: restored }], ['grid:search_state', { state: 'idle', searchId: lost }],
+    ]);
+  });
+
+  it('a resumed search that is cancelled ends the one it came from too', async () => {
+    const lost = '00000000-0000-4000-8000-000000000001';
+    const start = () => footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);
+    await start();
+    const restored = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(restored).not.toBeNull();
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), restored);
+    await start();
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+  });
+
+  it('cancelled while the resume waited for the player\'s lock: nothing is queued', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const tab = socket('user-a');
+    vi.mocked(userSessionGuardService.withUserSessionLock).mockImplementationOnce(async (_user, work) => {
+      await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), 'search-1');
+      return work();
+    });
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true, searchId: 'search-1' });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit.mock.calls).toEqual([['grid:search_state', { state: 'idle', searchId: 'search-1' }]]);
+  });
+
+  it('a cancel that arrives after the pairing calls its match off; one still in the queue only leaves it', async () => {
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), searchId);
+    expect(state.callOffCancelledSearch).not.toHaveBeenCalled();
+    expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([]);
+
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const paired = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).toHaveBeenCalledOnce();
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), paired);
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', paired]]);
+  });
+
   it('revalidates both users and refuses pairing when one joined a lobby', async () => {
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en' });
     state.lobbyConflictUserId = 'user-b';
@@ -460,6 +717,18 @@ describe('footballGridMatchmakingService session fencing', () => {
     );
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchA.searchId);
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-b')).toBeNull();
+  });
+
+  it('does not put someone who sat down at an Auction meanwhile back in the queue', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.mayBeInAuction).mockImplementation(async (userId: string) => userId === 'user-a');
+    const now = Date.now() - 30_000;
+    const search = (userId: string) => ({ searchId: `00000000-0000-4000-8000-00000000020${userId === 'user-a' ? 1 : 2}`, userId, displayName: 'P', locale: 'en', queuedAt: now, fallbackAt: now });
+    state.stalePairings = [{ pairingToken: 'pairing-token', userAId: 'user-a', userBId: 'user-b', opponentType: 'human', searchASnapshot: search('user-a'), searchBSnapshot: search('user-b') }];
+    await footballGridMatchmakingService.reconcileStalePairings(io);
+    vi.mocked(userSessionGuardService.mayBeInAuction).mockImplementation(async () => false);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-b')).toBe(search('user-b').searchId);
   });
 
   it('keeps pairing fences when recovery cannot acquire the user locks', async () => {

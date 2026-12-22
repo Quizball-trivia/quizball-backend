@@ -342,6 +342,30 @@ describe('user-session-guard.service', () => {
     expect(snapshot.activeMatchId).toBe('m1');
   });
 
+  it('a reconnect that ends an Auction search over a running match says so to the tab that shows it', async () => {
+    getActiveMatchForUserMock.mockResolvedValue({ id: 'board-2', status: 'active', started_at: new Date().toISOString(), updated_at: new Date().toISOString(), lobby_id: null });
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    const map = new Map([['u1', 'search-9']]);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0),
+      hGet: vi.fn(async (key: string, field: string) => (key === 'auction:mm:user' ? map.get(field) ?? null : null)),
+      eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === 'auction:mm:user') map.clear(); return 1; }),
+    } as never);
+    const said: unknown[][] = [];
+    const io = {
+      in: vi.fn(() => ({ fetchSockets: vi.fn(async () => [{ data: { user: { id: 'u1' } } }]) })),
+      to: vi.fn((room: string) => ({ emit: (event: string, payload: { code?: string; reason?: string }) => { said.push([room, event, payload.code ?? payload.reason]); } })),
+    } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    await userSessionGuardService.prepareForConnect(io, 'u1');
+    expect(map.size).toBe(0);
+    // The last one is all that pages from before the shared refusal act on; a cancelled search alone draws nothing there.
+    expect(said).toEqual([['user:u1', 'auction:search_cancelled', 'cancelled'], ['user:u1', 'session:blocked', 'ACTIVE_MATCH'], ['user:u1', 'auction:error', 'auction_search_blocked']]);
+    said.length = 0;
+    await userSessionGuardService.prepareForConnect(io, 'u1');
+    expect(said).toEqual([]);
+  });
+
   it('preserves active draft lobbies on reconnect before a match row exists', async () => {
     getActiveMatchForUserMock.mockResolvedValue(null);
     listOpenLobbiesForUserMock.mockResolvedValue([
@@ -497,6 +521,25 @@ describe('user-session-guard.service', () => {
     nowSpy.mockRestore();
   });
 
+  it('a start that waited keeps the room its player joined during the wait', async () => {
+    // As the database driver hands it over: a Date, whose milliseconds count (the press and the join share a second).
+    const joinedAt = Math.floor(Date.now() / 1_000) * 1_000 - 1_150;
+    listOpenLobbiesForUserMock.mockResolvedValue([{
+      id: 'friends-room', mode: 'friendly', game_mode: 'football_grid', status: 'waiting', host_user_id: 'friend',
+      updated_at: new Date(joinedAt).toISOString(), joined_at: new Date(joinedAt),
+    }]);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    const io = { in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })), to: vi.fn(() => ({ emit: vi.fn() })) } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+
+    const kept = await userSessionGuardService.prepareForQueueJoin(io, 'u1', 'auction', { pressedAtMs: joinedAt - 750 });
+    expect(kept).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'friends-room' } });
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    // One he was in when he pressed is given up, as before.
+    await userSessionGuardService.prepareForQueueJoin(io, 'u1', 'auction', { pressedAtMs: joinedAt + 500 });
+    expect(removeMemberMock).toHaveBeenCalledWith('friends-room', 'u1', expect.stringMatching(/^session_guard:/));
+  });
+
   it('heals a stranded lobby whose member is auctioning from a different lobby', async () => {
     getActiveMatchForUserMock.mockResolvedValue(null);
     const openLobbies = [{
@@ -519,7 +562,7 @@ describe('user-session-guard.service', () => {
       hGet: vi.fn().mockResolvedValue(null),
       exists: vi.fn().mockResolvedValue(0),
       get: vi.fn(async (key: string) => {
-        if (key === 'auction:user:u1:match' || key === 'auction:user:u2:match') return 'auction-match';
+        if (key === 'auction:user:u2:match') return 'auction-match';
         if (key === 'auction:match:auction-match') {
           return JSON.stringify({
             matchId: 'auction-match',
@@ -527,7 +570,7 @@ describe('user-session-guard.service', () => {
             sourceLobbyId: 'a-different-lobby',
             phase: 'bidding',
             seats: [
-              { userId: 'u1', isBot: false, forfeited: false },
+              { userId: 'u3', isBot: false, forfeited: false },
               { userId: 'u2', isBot: false, forfeited: false },
             ],
           });
@@ -614,7 +657,7 @@ describe('user-session-guard.service', () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const result = await userSessionGuardService.prepareForQueueJoin(io, 'u1');
 
-    expect(result).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    expect(result).toMatchObject({ ok: false, reason: mode === 'v2 unavailable' ? 'QUEUE_UNAVAILABLE' : 'ACTIVE_MATCH' });
     expect(removeMemberMock).not.toHaveBeenCalled();
   });
 
@@ -631,6 +674,106 @@ describe('user-session-guard.service', () => {
     expect(result).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
   });
 
+  describe('a live Auction, which only Redis knows', () => {
+    const io = {
+      in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })),
+      to: vi.fn(() => ({ emit: vi.fn() })),
+    } as unknown as QuizballServer;
+    /** One Auction table with the player on it, under the keys the real stores use. */
+    async function auctionTable(over: { phase?: string; seat?: Record<string, unknown>; sourceLobbyId?: string } = {}) {
+      const { auction2UserMatchKey, auction2MatchStateKey } = await import('../../src/modules/auction/v2/auction2-state.store.js');
+      const values = new Map<string, string>([
+        [auction2UserMatchKey('bidder'), 'table-1'],
+        [auction2MatchStateKey('table-1'), JSON.stringify({
+          matchId: 'table-1', phase: over.phase ?? 'lot', origin: over.sourceLobbyId ? 'lobby' : 'queue', ...(over.sourceLobbyId ? { sourceLobbyId: over.sourceLobbyId } : {}),
+          seats: [{ seatId: 's1', userId: 'bidder', isBot: false, forfeited: false, ...over.seat }, { seatId: 's2', isBot: true }],
+        })],
+      ]);
+      getRedisClientMock.mockReturnValue({
+        isOpen: true, hGet: vi.fn(async () => null), exists: vi.fn(async () => 0), eval: vi.fn(async () => 1), set: vi.fn(async () => 'OK'),
+        get: vi.fn(async (key: string) => values.get(key) ?? null),
+      } as never);
+      getActiveMatchForUserMock.mockResolvedValue(null);
+      const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+      return userSessionGuardService;
+    }
+
+    it.each(['grid', 'zone', 'room', 'ranked'] as const)('keeps its player out of the %s queue', async (queue) => {
+      const guard = await auctionTable();
+      expect(await guard.prepareForQueueJoin(io, 'bidder', queue)).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    });
+
+    it('and out of friend rooms, except the one it is played from', async () => {
+      const guard = await auctionTable({ sourceLobbyId: 'our-room' });
+      expect(await guard.prepareForLobbyEntry(io, 'bidder', { keepWaitingLobbyId: 'other-room' })).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+      expect(await guard.prepareForLobbyEntry(io, 'bidder')).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+      expect(await guard.prepareForLobbyEntry(io, 'bidder', { keepWaitingLobbyId: 'our-room' })).toMatchObject({ ok: true });
+    });
+
+    it('a check that could not be made refuses for now, rather than let a second game start', async () => {
+      const guard = await auctionTable();
+      const redis = getRedisClientMock() as unknown as { get: ReturnType<typeof vi.fn> };
+      redis.get.mockRejectedValue(new Error('timeout'));
+      expect(await guard.prepareForQueueJoin(io, 'bidder', 'grid')).toMatchObject({ ok: false, reason: 'QUEUE_UNAVAILABLE' });
+      expect(await guard.prepareForLobbyEntry(io, 'bidder')).toMatchObject({ ok: false, reason: 'QUEUE_UNAVAILABLE' });
+    });
+
+    it('a match of the player being set up is not another game: the refusal says so', async () => {
+      const guard = await auctionTable({ phase: 'finished' });
+      const redis = getRedisClientMock() as unknown as { exists: ReturnType<typeof vi.fn> };
+      redis.exists.mockResolvedValue(1);
+      expect(await guard.prepareForQueueJoin(io, 'bidder', 'auction')).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH', matchStarting: true });
+    });
+
+    it('the Auction search itself is not refused: it puts the player back at the table', async () => {
+      const guard = await auctionTable();
+      expect(await guard.prepareForQueueJoin(io, 'bidder', 'auction')).toMatchObject({ ok: true });
+    });
+
+    it.each([
+      ['finished', { phase: 'finished' }],
+      ['given up', { seat: { forfeited: true } }],
+      // Leaving the replay costs nothing, and its X tells the server nothing.
+      ['down to its replay', { phase: 'tournament' }],
+    ])('a table already %s stops nobody', async (_name, over) => {
+      const guard = await auctionTable(over);
+      expect(await guard.prepareForQueueJoin(io, 'bidder', 'grid')).toMatchObject({ ok: true });
+      expect(await guard.prepareForLobbyEntry(io, 'bidder')).toMatchObject({ ok: true });
+    });
+  });
+
+  it.each([
+    ['auction', 'auction:mm:user', [['auction:search_cancelled', undefined], ['auction:error', 'lobby']]],
+    ['Tic Tac Toe', 'football_grid:mm:user', [['grid:search_state', undefined], ['grid:error', undefined]]],
+    ['Kick Off', 'zone_match:mm:user', [['zone:search_state', undefined]]],
+    ['room game', 'room_queue:mm:user', [['room:search_state', undefined]]],
+  ])('joining a room ends the %s search in every tab, so none of them starts it again', async (_game, map, told) => {
+    const search = new Map([['searcher', 'search-1']]);
+    const set = vi.fn(async (_key: string) => 'OK');
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0), set,
+      hGet: vi.fn(async (key: string, field: string) => (key === map ? search.get(field) ?? null : null)),
+      hGetAll: vi.fn(async () => ({ status: 'queued', userId: 'searcher' })),
+      eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === map) search.clear(); return 1; }),
+      hDel: vi.fn(async (key: string) => { if (key === map) search.clear(); return 1; }),
+    } as never);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    const emit = vi.fn();
+    const to = vi.fn(() => ({ emit }));
+    const io = { in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })), to } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const { onlineQueueRepo } = await import('../../src/modules/online/online-queue.repo.js');
+    const spies = [vi.spyOn(onlineQueueRepo, 'isOpen').mockResolvedValue(true), vi.spyOn(onlineQueueRepo, 'cancel').mockResolvedValue(1)];
+    expect(await userSessionGuardService.prepareForLobbyEntry(io, 'searcher')).toMatchObject({ ok: true });
+    spies.forEach((spy) => spy.mockRestore());
+    expect(to).toHaveBeenCalledWith('user:searcher');
+    expect(emit.mock.calls.map(([event, payload]) => [event, payload.meta?.reason])).toEqual(told);
+    expect(emit.mock.calls[0][1].searchId).toBe('search-1');
+    // Remembered for a tab that is offline now: these two pages ask to resume their search by its id.
+    expect(set.mock.calls.some(([key]) => key === 'search:cancelled:search-1')).toBe(/mm:user/.test(map) && /auction|football_grid/.test(map));
+  });
+
   it('cancels every stale queue before admitting a new queue search', async () => {
     const queueMaps = new Map<string, Map<string, string>>([
       ['ranked:mm:user', new Map([['multi-user', 'ranked-search']])],
@@ -641,6 +784,7 @@ describe('user-session-guard.service', () => {
       isOpen: true,
       hGet: vi.fn(async (key: string, field: string) => queueMaps.get(key)?.get(field) ?? null),
       exists: vi.fn(async () => 0),
+      get: vi.fn(async () => null),
       eval: vi.fn(async (script: string, input: { keys: string[]; arguments: string[] }) => {
         if (script.includes('local expectedSearchId')) {
           const userMap = queueMaps.get(input.keys[1]);
@@ -965,6 +1109,30 @@ describe('user-session-guard.service — friend duel rooms', () => {
     expect(result.ok).toBe(false);
     expect(removeMemberMock).not.toHaveBeenCalled();
     expect(deleteLobbyMock).not.toHaveBeenCalled();
+  });
+
+  it('a room asked for again by itself never ends what the player started since', async () => {
+    listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('newer-room', 'waiting')]);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const ask = (automatic: boolean) => userSessionGuardService.prepareForLobbyEntry(ioWithRoomSocket(), 'u1', { keepWaitingLobbyId: 'invited-room', automatic });
+    expect(await ask(true)).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    // Asked for by hand: the newer room gives way, as before.
+    await ask(false);
+    expect(removeMemberMock).toHaveBeenCalled();
+  });
+
+  it('nor a practice game the guest is starting on another server', async () => {
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, hGet: vi.fn(async () => null), get: vi.fn(async () => null), eval: vi.fn(async () => 1), set: vi.fn(async () => 'OK'),
+      exists: vi.fn(async (keys: string | string[]) => [keys].flat().filter((key) => key === 'practice:starting:grid:u1').length),
+    } as never);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const ask = (automatic: boolean) => userSessionGuardService.prepareForLobbyEntry(ioWithRoomSocket(), 'u1', { automatic });
+    expect(await ask(true)).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    expect(await ask(false)).toMatchObject({ ok: true });
   });
 
   it('blocks entering another room while the duel is live', async () => {

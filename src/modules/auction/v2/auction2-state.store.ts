@@ -26,6 +26,13 @@ const LOCK_ACQUIRE_WAIT_MS = 3_000;
 const LOCK_ACQUIRE_STEP_MS = 40;
 export const AUCTION2_ACTIVE_MATCHES_KEY = 'auction2:matches:active';
 
+/** Finished matches whose result and rewards are not in the database yet, scored by when to try (again). */
+export const AUCTION2_UNSAVED_MATCHES_KEY = 'auction2:matches:unsaved';
+/** The finish itself saves the match; the sweep only looks at one it left behind. */
+const UNSAVED_FIRST_RETRY_MS = 20_000;
+/** A finished match is all there is to save and pay it from: kept until that is done, well past a long database outage. */
+export const AUCTION2_UNSAVED_STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
 export const auction2MatchStateKey = (matchId: string) => `auction2:match:${matchId}`;
 export const auction2MatchLockKey = (matchId: string) => `lock:auction2:match:${matchId}`;
 export const auction2UserMatchKey = (userId: string) => `auction2:user:${userId}:match`;
@@ -128,7 +135,9 @@ async function save(
     if (created !== 1) throw new AuctionMatchLockUnavailableError(saved.matchId);
     return saved;
   }
-  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, AUCTION2_MATCH_STATE_TTL_SECONDS, options);
+  // Listed before the match counts as over: a crash right after must not leave a finished match nobody saves.
+  if (saved.phase === 'finished') await requireRedis().zAdd(AUCTION2_UNSAVED_MATCHES_KEY, { score: Date.now() + UNSAVED_FIRST_RETRY_MS, value: saved.matchId });
+  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, saved.phase === 'finished' ? AUCTION2_UNSAVED_STATE_TTL_SECONDS : AUCTION2_MATCH_STATE_TTL_SECONDS, options);
   if (saved.phase === 'finished') await clearIndexes(saved);
   else await index(saved);
   return saved;
@@ -183,6 +192,17 @@ export const auction2StateStore = {
   },
   async getActiveMatchIdForUser(userId: string): Promise<string | null> {
     return requireRedis().get(auction2UserMatchKey(userId));
+  },
+  async markSaved(matchId: string): Promise<void> {
+    const redis = requireRedis();
+    await redis.zRem(AUCTION2_UNSAVED_MATCHES_KEY, matchId);
+    await redis.expire(auction2MatchStateKey(matchId), AUCTION2_MATCH_STATE_TTL_SECONDS);
+  },
+  async listDueUnsaved(nowMs: number, limit: number): Promise<string[]> {
+    return requireRedis().zRangeByScore(AUCTION2_UNSAVED_MATCHES_KEY, 0, nowMs, { LIMIT: { offset: 0, count: limit } });
+  },
+  async retryUnsavedAt(matchId: string, atMs: number): Promise<void> {
+    await requireRedis().zAdd(AUCTION2_UNSAVED_MATCHES_KEY, { score: atMs, value: matchId }, { XX: true });
   },
   async listActiveMatchIds(): Promise<string[]> {
     return requireRedis().sMembers(AUCTION2_ACTIVE_MATCHES_KEY);

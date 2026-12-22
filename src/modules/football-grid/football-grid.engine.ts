@@ -747,6 +747,22 @@ export function shortenDisconnectPause(
   return state;
 }
 
+/** The pause now waits for one player only: its deadline becomes that player's own, later or sooner than before. */
+export function retimeDisconnectPause(
+  inputState: FootballGridState,
+  reconnectDeadlineAtMs: number,
+): FootballGridState {
+  if (inputState.status !== 'paused' || inputState.phase !== 'paused') {
+    throw new FootballGridRuleError('INVALID_STATE', 'Match is not paused for disconnect');
+  }
+  const state = cloneState(inputState);
+  if (Date.parse(state.reconnectDeadlineAt ?? '') === reconnectDeadlineAtMs) return state;
+  state.reconnectDeadlineAt = iso(reconnectDeadlineAtMs);
+  state.phaseDeadlineAt = state.reconnectDeadlineAt;
+  state.stateVersion += 1;
+  return state;
+}
+
 export function resumeAfterReconnect(inputState: FootballGridState, nowMs: number): FootballGridState {
   if (inputState.status !== 'paused') {
     throw new FootballGridRuleError('INVALID_STATE', 'Match is not paused');

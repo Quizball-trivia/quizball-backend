@@ -292,11 +292,11 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     return row?.seats ? { game_key: 'football_grid', seats: row.seats } : null;
   },
 
-  /** Rated Auction tables of the last hours without an outcome: still being played, or their end was not written. */
+  /** Rated Auction tables without an outcome: still being played, their end was not written, or their state was lost. */
   async openAuctions(): Promise<string[]> {
     const rows = await sql<Array<{ match_id: string }>>`
       SELECT a.match_id FROM rated_admissions a
-      WHERE a.source = 'auction' AND a.created_at BETWEEN now() - interval '3 hours' AND now() - interval '2 minutes'
+      WHERE a.source = 'auction' AND a.created_at < now() - interval '2 minutes'
         AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
       ORDER BY a.created_at LIMIT 500`;
     return rows.map((r) => r.match_id);
@@ -306,12 +306,12 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
    * Auction tables whose live state was lost (it only lives in Redis) never reach an end: after the longest one could
    * still be running they count as no contest, so nothing waits for them.
    */
-  async closeLostAuctions(): Promise<void> {
+  async closeLostAuctions(matchIds: string[]): Promise<void> {
     await sql`
       INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at)
       SELECT a.source, a.match_id, a.game_key, a.seat_user_ids, '{"kind":"no_contest","cause":"cancelled"}'::jsonb, clock_timestamp()
       FROM rated_admissions a
-      WHERE a.source = 'auction' AND a.created_at < now() - interval '3 hours'
+      WHERE a.source = 'auction' AND a.match_id = ANY(${matchIds}) AND a.created_at < now() - interval '3 hours'
         AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
       ON CONFLICT (source, match_id) DO NOTHING`;
   },
@@ -379,7 +379,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     await db(tx)`
       UPDATE game_ratings SET mmr = ${r.mmr}, rp = ${r.rp}, placement_played = ${r.placement_played}, games = games + 1,
         wins = wins + ${result === 'win' ? 1 : 0}, draws = draws + ${result === 'draw' ? 1 : 0}, losses = losses + ${result === 'loss' ? 1 : 0},
-        peak_rp = GREATEST(peak_rp, ${r.placement_played >= PLACEMENT_GAMES ? r.rp : 0}), last_played_at = ${at}, updated_at = clock_timestamp()
+        peak_rp = GREATEST(peak_rp, ${r.placement_played >= PLACEMENT_GAMES ? r.rp : 0}), last_played_at = GREATEST(last_played_at, ${at}::timestamptz), updated_at = clock_timestamp()
       WHERE subject_id = ${r.subject_id} AND game_key = ${r.game_key} AND season_id = ${r.season_id}`;
   },
 

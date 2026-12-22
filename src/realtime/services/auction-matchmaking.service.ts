@@ -32,8 +32,10 @@ import {
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
+import { countCancel, isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, watchCancels } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
+import { roomRepo } from '../../modules/room/room.repo.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import { isRetired } from '../serving-servers.js';
@@ -46,6 +48,7 @@ import type {
 } from '../socket.types.js';
 import {
   emitAuctionError,
+  refuseAuctionSearch,
   toAuctionErrorPayload,
 } from './auction-action-errors.js';
 
@@ -141,6 +144,8 @@ const pendingClaimStarts: ClaimStartJob[] = [];
 export interface AuctionSearchStartServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
+  resume?: boolean;
+  searchId?: string;
 }
 
 export type AuctionMatchmakingFillPayload = {
@@ -216,16 +221,30 @@ export const auctionMatchmakingService = {
       return;
     }
 
+    const stoppedByCancel = await watchCancels('auction', user.id, rawInput);
+    /** The queued search whose cancel gave up waiting for this player's lock: it leaves the queue here. */
+    const dropCalledOff = async (client: NonNullable<ReturnType<typeof getRedisClient>>): Promise<string | null> => {
+      const queuedId = await client.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
+      if (!queuedId || !await isSearchCancelled(queuedId)) return null;
+      await removeQueuedSearchForUser(client, user.id);
+      return queuedId;
+    };
+    const tellStopped = (droppedId: string | null): void => {
+      if (droppedId) io.to(`user:${user.id}`).emit('auction:search_cancelled', { searchId: droppedId, reason: 'cancelled' });
+      socket.emit('auction:search_cancelled', { searchId: rawInput.searchId ?? null, reason: 'cancelled' });
+    };
+
     // Block only if the user is GENUINELY still in a live match/lobby. The
     // `socket.data.matchId` flag can go stale (match finished, user forfeited/
     // left, or a reconnect re-set it) — so we self-heal like ranked does:
     // verify the match in Redis and clear the flag if it's dead, instead of
     // dead-ending the user on "already in a match".
     if (socket.data.lobbyId) {
+      const playing = await roomRepo.liveMatchForUser(user.id).catch(() => null);
       emitAuctionError(socket, {
         code: 'auction_search_blocked',
         message: 'You are already in a match or lobby',
-        meta: { reason: 'lobby' },
+        meta: { reason: playing ? 'match' : 'lobby' },
       });
       return;
     }
@@ -299,15 +318,15 @@ export const auctionMatchmakingService = {
       io,
       socket,
       async () => {
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction');
+        // Under the lock, as the cancel is: one that comes later finds the search.
+        if (await stoppedByCancel()) {
+          tellStopped(await withAuctionMatchmakingLock(() => dropCalledOff(redis)));
+          return;
+        }
+        const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { preserveWaitingLobbies: input.resume === true });
         const snapshot = prepared.snapshot;
         if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'auction:search_start',
-            stateSnapshot: snapshot,
-          });
+          refuseAuctionSearch(socket, prepared, 'auction:search_start');
           return;
         }
 
@@ -330,7 +349,7 @@ export const auctionMatchmakingService = {
           }
           const activeNow = await activeAuctionMatchIdForUser(user.id);
           if (activeNow && (await isUserInLiveAuctionMatch(activeNow, user.id))) {
-            const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeNow).catch(() => false);
+            const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeNow);
             if (rejoined) {
               return {
                 claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false,
@@ -338,6 +357,13 @@ export const auctionMatchmakingService = {
               };
             }
             await clearAuctionUserMatchIndexAnyMode(user.id, activeNow).catch(() => {});
+          }
+          const droppedId = await dropCalledOff(redis);
+          // Once more: the wait for this lock can outlast the cancel's own wait for the player's.
+          if (await stoppedByCancel() || (droppedId && input.resume)) {
+            tellStopped(droppedId);
+            if (droppedId) emitAllQueueStatuses(io, await listQueuedSearches(redis));
+            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
           }
           const existingSearchId = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
           if (existingSearchId) {
@@ -353,9 +379,9 @@ export const auctionMatchmakingService = {
                 fallbackAt: Date.now() + randomFallbackDelayMs(),
               };
               await writeSearch(redis, rearmed);
-              const queued = await listQueuedSearches(redis);
-              const group = queueGroupForSearch(queued, rearmed.searchId);
+              const queued = await listLiveSearchesLocked(redis, io);
               const claims = await claimFullHumanMatchesLocked(redis);
+              const group = await lineUpToShow(redis, queued, rearmed, claims);
               return {
                 claims, search: rearmed, group, reattached: true,
                 queueDepth: queued.length, pairingBlocked: false,
@@ -377,10 +403,17 @@ export const auctionMatchmakingService = {
             fallbackAt: now + randomFallbackDelayMs(),
             ...(legacyClient ? { legacyClient } : {}),
           };
+          await rememberResumedSearch(rawInput, search.searchId).catch(() => {});
           await writeSearch(redis, search);
-          const queued = await listQueuedSearches(redis);
-          const group = queueGroupForSearch(queued, search.searchId);
+          // A cancel that came between the look above and this write found nothing queued to mark: it is ours to see.
+          if (await stoppedByCancel()) {
+            await removeQueuedSearchForUser(redis, user.id);
+            tellStopped(null);
+            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
+          }
+          const queued = await listLiveSearchesLocked(redis, io);
           const claims = await claimFullHumanMatchesLocked(redis);
+          const group = await lineUpToShow(redis, queued, search, claims);
           return {
             claims, search, group, reattached: false,
             queueDepth: queued.length, pairingBlocked: false,
@@ -400,6 +433,7 @@ export const auctionMatchmakingService = {
             reason: 'ACTIVE_MATCH',
             message: 'Your match is starting',
             operation: 'auction:search_start',
+            matchStarting: true,
             stateSnapshot: snapshot,
           });
           return;
@@ -451,14 +485,21 @@ export const auctionMatchmakingService = {
 
     if (!completed) {
       logger.warn({ userId: user.id }, 'Auction search start skipped: user transition lock busy');
+      emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Auction search is already changing. Please retry.' });
     }
   },
 
-  async handleSearchCancel(io: QuizballServer, socket: QuizballSocket): Promise<void> {
+  /** `shownSearchId`: the search on the player's screen, which may be lost here and about to be resumed. */
+  async handleSearchCancel(io: QuizballServer, socket: QuizballSocket, shownSearchId?: string): Promise<void> {
     const user = socket.data.user;
     if (!user?.id) return;
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
+    // Before anything waits: a search pressed after this cancel must not be taken for one before it.
+    // Marked, it makes no table even if this cancel gives up waiting for a lock below.
+    await countCancel('auction', user.id, Boolean(shownSearchId)).catch(() => {});
+    const cancelledId = shownSearchId ?? await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id).catch(() => null);
+    if (cancelledId) await rememberCancelledSearch(cancelledId).catch(() => {});
 
     await userSessionGuardService.runWithUserTransitionLock(
       io,
@@ -481,11 +522,15 @@ export const auctionMatchmakingService = {
             });
             return;
           }
-          const removed = await removeQueuedSearchForUser(redis, user.id);
-          socket.emit('auction:search_cancelled', {
-            searchId: removed?.searchId ?? null,
-            reason: 'cancelled',
-          } satisfies AuctionSearchCancelledPayload);
+          const queuedId = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
+          // Pressed since (an old page leaving its old search, or this cancel waited): not what it cancels.
+          const newer = queuedId && !(cancelledId && await isSameSearch(cancelledId, queuedId));
+          const removed = newer ? null : await removeQueuedSearchForUser(redis, user.id);
+          // Every tab that shows the search hears it; one that is offline now is told when it asks to resume.
+          if (removed) await rememberCancelledSearch(removed.searchId).catch(() => {});
+          const cancelled = { searchId: removed?.searchId ?? shownSearchId ?? null, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload;
+          if (removed) io.to(`user:${user.id}`).emit('auction:search_cancelled', cancelled);
+          else socket.emit('auction:search_cancelled', cancelled);
           if (removed) {
             emitAllQueueStatuses(io, await listQueuedSearches(redis));
           }
@@ -565,6 +610,7 @@ export const auctionMatchmakingService = {
       | { kind: 'none' }
       | { kind: 'extended'; searches: QueuedAuctionSearch[] }
       | { kind: 'claimed'; claim: ClaimedAuctionGroup }
+      | null
     > => {
       const anchor = await readSearch(redis, payload.searchId);
       if (!anchor) return { kind: 'none' };
@@ -573,16 +619,26 @@ export const auctionMatchmakingService = {
       // the same group again in the same wave.
       if (anchor.fallbackAt > Date.now() + 500) return { kind: 'none' };
 
-      const queued = await listQueuedSearches(redis);
-      const own = queued.find((entry) => entry.searchId === anchor.searchId);
+      let queued = await listQueuedSearches(redis);
+      let own = queued.find((entry) => entry.searchId === anchor.searchId);
       if (!own) return { kind: 'none' };
-      const fillGroup = await tableOf(queued, own);
+      let fillGroup = await tableOf(queued, own);
+      for (;;) {
+        const changed = await dropGoneLocked(redis, io, fillGroup);
+        if (changed === null) return null;
+        // Read again either way: a friend room or another game takes a player out of the queue without this lock.
+        queued = await listQueuedSearches(redis);
+        own = queued.find((entry) => entry.searchId === anchor.searchId);
+        if (!own) return { kind: 'none' };
+        if (!changed && fillGroup.every((search) => queued.some((entry) => entry.searchId === search.searchId))) break;
+        fillGroup = await tableOf(queued, own);
+      }
       if (fillGroup.length === 0) return { kind: 'none' };
 
       // Enough real humans to run a pure-human match — start it now.
       if (fillGroup.length >= seatsFor(own)) {
         const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, seatsFor(own)));
-        return claim ? { kind: 'claimed', claim } : { kind: 'none' };
+        return claim ? { kind: 'claimed', claim } : null;
       }
 
       // If another human arrived in the last five seconds, give this group one
@@ -603,25 +659,31 @@ export const auctionMatchmakingService = {
           humanWaitExtended: true,
           fallbackAt: now + AUCTION_MM_HUMAN_WAIT_EXTENSION_MS,
         }));
-        for (const search of extended) await writeSearch(redis, search);
-        return { kind: 'extended', searches: extended };
+        // Only these two fields: a search cancelled meanwhile must not be written back into the queue.
+        for (const search of extended) {
+          await redis.hSet(searchKey(search.searchId), { humanWaitExtended: '1', fallbackAt: String(search.fallbackAt) });
+          await redis.expire(searchKey(search.searchId), AUCTION_MM_SEARCH_TTL_SEC);
+        }
+        const stillQueued = new Set((await listQueuedSearches(redis)).map((search) => search.searchId));
+        return { kind: 'extended', searches: extended.filter((search) => stillQueued.has(search.searchId)) };
       }
 
       // Ranked-style bot fallback: once the human wait expires, select and
       // reserve the real smart-bot profiles, then start. We never expose a
       // synthetic "bot joined" count without the corresponding username.
       const claim = await claimSearchGroupLocked(redis, fillGroup);
-      return claim ? { kind: 'claimed', claim } : { kind: 'none' };
+      return claim ? { kind: 'claimed', claim } : null;
     });
 
     // The lock now contains queue mutation only, but a consumed durable timer
-    // must still re-arm if another replica briefly owns it.
+    // must still re-arm if another replica briefly owns it or the claim failed.
     if (outcome === null) {
       const stillQueued = await readSearch(redis, payload.searchId).catch(() => null);
       if (!stillQueued) return;
+      await redis.expire(searchKey(payload.searchId), AUCTION_MM_SEARCH_TTL_SEC).catch(() => false);
       logger.warn(
         { searchId: payload.searchId },
-        'Auction fill timer could not take the matchmaking lock; rescheduling'
+        'Auction fill timer could not decide now; rescheduling'
       );
       await scheduleRealtimeTimer(
         'auction_matchmaking_fill',
@@ -664,6 +726,62 @@ async function tableOf(waiting: readonly QueuedAuctionSearch[], anchor: QueuedAu
   return [anchor, ...queued.filter((search) => search !== anchor)].slice(0, seats);
 }
 
+/**
+ * Someone whose match went on while they waited (the next board of a Tic Tac Toe series) leaves the queue: that match
+ * is theirs to play. So does a search its player cancelled, when the cancel could not get the queue. True: the queue changed, look again. Null: nobody can say, so no table is made of them now.
+ */
+async function dropGoneLocked(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  io: QuizballServer | null,
+  searches: readonly QueuedAuctionSearch[],
+): Promise<boolean | null> {
+  const sessions = await userSessionGuardService.resolveStates(searches.map((search) => search.userId)).catch((error) => {
+    logger.warn({ error }, 'Auction table waits: the running match check failed');
+    return null;
+  });
+  if (!sessions) return null;
+  const cancelled = await Promise.all(searches.map(({ searchId }) => isSearchCancelled(searchId).catch(() => false)));
+  let dropped = false;
+  if (cancelled.includes(true)) {
+    await dropCancelledLocked(redis, io, searches.filter((_, index) => cancelled[index]));
+    dropped = true;
+  }
+  for (const [index, { userId, searchId }] of searches.entries()) {
+    if (cancelled[index]) continue;
+    const session = sessions.get(userId);
+    if (!session?.activeMatchId) continue;
+    await removeQueuedSearchForUser(redis, userId);
+    dropped = true;
+    if (io) userSessionGuardService.emitAuctionSearchEnded(io, userId, searchId, session);
+  }
+  return dropped;
+}
+
+/** Takes them out of the queue, and shows the others who is left. */
+async function dropCancelledLocked(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  io: QuizballServer | null,
+  searches: readonly QueuedAuctionSearch[],
+): Promise<void> {
+  for (const { userId, searchId } of searches) {
+    await removeQueuedSearchForUser(redis, userId);
+    io?.to(`user:${userId}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+  }
+  if (io) emitAllQueueStatuses(io, await listQueuedSearches(redis));
+}
+
+/** The queue without the searches whose cancel could not get it. */
+async function listLiveSearchesLocked(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  io: QuizballServer | null,
+): Promise<QueuedAuctionSearch[]> {
+  const queued = await listQueuedSearches(redis);
+  const cancelled = await Promise.all(queued.map(({ searchId }) => isSearchCancelled(searchId).catch(() => false)));
+  if (!cancelled.includes(true)) return queued;
+  await dropCancelledLocked(redis, io, queued.filter((_, index) => cancelled[index]));
+  return queued.filter((_, index) => !cancelled[index]);
+}
+
 async function claimFullHumanMatchesLocked(
   redis: NonNullable<ReturnType<typeof getRedisClient>>,
   maxGroups = Math.min(AUCTION_MM_MAX_GROUPS_PER_DRAIN, availableClaimStartSlots()),
@@ -674,7 +792,12 @@ async function claimFullHumanMatchesLocked(
   while (claims.length < maxGroups) {
     const queued = byAuction(await listQueuedSearches(redis)).find((group) => group.length >= seatsFor(group[0]));
     if (!queued) break;
-    const claim = await claimSearchGroupLocked(redis, await tableOf(queued, queued[0]));
+    const table = await tableOf(queued, queued[0]);
+    const changed = await dropGoneLocked(redis, matchmakingIo, table);
+    // Each of these searches has its own timer, which looks again.
+    if (changed === null) break;
+    if (changed) continue;
+    const claim = await claimSearchGroupLocked(redis, table);
     if (!claim) break;
     claims.push(claim);
   }
@@ -1002,6 +1125,13 @@ async function claimSearchGroupLocked(
       return null;
     }
     claimedUserIds.push(search.userId);
+  }
+  // A friend room or another game may have taken someone out of the queue before his lock was held; from here on it waits for us.
+  const stillQueued = await Promise.all(searches.map((search) => redis.hGet(AUCTION_MM_USER_MAP_KEY, search.userId)))
+    .catch(() => [] as Array<string | null>);
+  if (searches.some((search, index) => stillQueued[index] !== search.searchId)) {
+    await userSessionGuardService.releaseActivityFences(claimedUserIds, claimToken);
+    return null;
   }
 
   const claimedAt = Date.now();
@@ -1399,6 +1529,19 @@ function emitAllQueueStatuses(
       emitSearchStatuses(io, group.slice(index, index + size));
     }
   }
+}
+
+/** The search's table as it is now: one that was full and still was not made has just lost somebody. */
+async function lineUpToShow(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  queued: readonly QueuedAuctionSearch[],
+  search: QueuedAuctionSearch,
+  claims: readonly ClaimedAuctionGroup[],
+): Promise<QueuedAuctionSearch[]> {
+  const group = queueGroupForSearch(queued, search.searchId);
+  const seated = claims.some((claim) => claim.searches.some(({ searchId }) => searchId === search.searchId));
+  if (seated || queued.length < seatsFor(search)) return group;
+  return queueGroupForSearch(await listQueuedSearches(redis), search.searchId);
 }
 
 function queueGroupForSearch(

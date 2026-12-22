@@ -136,6 +136,8 @@ export interface AuctionPlayer {
   tacticReady?: boolean;
   /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
   leftReplay?: boolean;
+  /** Auction 2.0: `forfeited` because he quit, not because he was gone too long. */
+  quit?: boolean;
   /** Auction 2.0: this match auctions managers and the seat has yet to get one unless `manager` is set. */
   needsManager?: boolean;
   /** Auction 2.0: the manager the seat bought. `style` is a key of AUCTION2_MANAGER_STYLES. */

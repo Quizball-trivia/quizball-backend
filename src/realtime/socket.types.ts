@@ -882,6 +882,8 @@ export interface FootballGridTurnResolvedPayload extends FootballGridStatePayloa
 export interface FootballGridCompletedPayload extends FootballGridStatePayload {
   terminalStateVersion: number;
   ackToken: string;
+  /** A result can arrive long after its match, even over the next one. */
+  endedAt: string;
   samples: Array<{
     cellIndex: number;
     players: Array<{

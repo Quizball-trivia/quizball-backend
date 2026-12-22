@@ -785,15 +785,26 @@ export async function handleAuction2Tactic(
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
     const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved }));
+      return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
     }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+    if (result.saved.phase === 'tournament') confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
     emitError(socket, error);
   }
+}
+
+/** The pick as the server now holds it, to him alone (the table learns nothing until the window closes). */
+function confirmChoice(socket: QuizballSocket, saved: Auction2MatchState, seatId: string): void {
+  const seat = saved.seats.find((entry) => entry.seatId === seatId);
+  if (!seat) return;
+  socket.emit('auction2:state', {
+    matchId: saved.matchId, state: toPublicAuction2MatchState(saved), stateVersion: saved.version,
+    serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(saved, seat),
+  });
 }
 
 const choicesUnderWay = new Map<string, Promise<void>>();
@@ -835,14 +846,7 @@ export async function handleAuction2Transfer(
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
     }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
-    // The pick as the server now holds it, to him alone (the table learns nothing until the window closes).
-    const seat = result.saved.seats.find((entry) => entry.seatId === result.seatId);
-    if (seat) {
-      socket.emit('auction2:state', {
-        matchId: result.saved.matchId, state: toPublicAuction2MatchState(result.saved), stateVersion: result.saved.version,
-        serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(result.saved, seat),
-      });
-    }
+    confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
     emitError(socket, error);
   }
@@ -940,8 +944,9 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
     event: { type: 'sync' }, own: ownChoices(state, seat),
   });
   const rank = state.rankings?.find((row) => row.userId === userId)?.rank;
-  const payout = await loadAuction2Payout(matchId).catch(() => null);
-  if (rank && payout) socket.emit('auction2:finished', finishedPayload(matchId, rank, userId, payout));
+  // Unreadable or not written yet is "still on its way": the page asks again.
+  const payout = await loadAuction2Payout(matchId).catch(() => null) ?? { persisted: false, coinsByUserId: {} };
+  if (rank) socket.emit('auction2:finished', finishedPayload(matchId, rank, userId, payout));
   return true;
 }
 

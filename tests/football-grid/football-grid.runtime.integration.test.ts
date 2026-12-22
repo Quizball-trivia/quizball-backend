@@ -1119,7 +1119,9 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       const socket = sockets.get(player.userId)!;
       const completion = emitted
         .filter((entry) => entry.room === `user:${player.userId}` && entry.event === 'grid:completed')
-        .at(-1)?.payload as { terminalStateVersion: number; ackToken: string };
+        .at(-1)?.payload as { terminalStateVersion: number; ackToken: string; endedAt: string };
+      const [row] = await db!<Array<{ ended_at: Date }>>`SELECT ended_at FROM football_grid_matches WHERE match_id = ${match.matchId}`;
+      expect(Math.abs(Date.parse(completion.endedAt) - new Date(row.ended_at).getTime())).toBeLessThan(1_000);
       expect(completion.ackToken).toMatch(/^[0-9a-f-]{36}$/);
       await footballGridRealtimeService.handleCompletedAck(
         socket as unknown as Parameters<typeof footballGridRealtimeService.handleCompletedAck>[0],

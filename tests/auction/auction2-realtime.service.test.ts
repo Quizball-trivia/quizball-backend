@@ -608,6 +608,38 @@ describe('auction 2.0 realtime', () => {
     else expect(codes).not.toContain('auction2_busy_elsewhere');
   });
 
+  it('a tactic that was taken is confirmed to the player alone', async () => {
+    const { AUCTION2_TOURNAMENT_TIMELINE: timeline } = await import('../../src/modules/auction/v2/auction2.constants.js');
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin: 'lobby', sourceLobbyId: 'l1' } as never);
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    const live = await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    // The first team talk.
+    vi.setSystemTime(Date.parse(live!.tournamentStartedAt!) + timeline.introMs + timeline.changeAfterMatchday * (timeline.matchdayMs + timeline.tableMs) + 500);
+    a.sent.length = 0;
+    emitted.length = 0;
+    await service.handleAuction2Tactic(io, a.socket, { matchId: started.matchId, tactic: 'counter', ready: true } as never);
+    expect(a.sent.map(({ event, payload }) => [event, payload.own?.nextTactic ?? payload.code])).toEqual([['auction2:state', 'counter']]);
+    expect(JSON.stringify(emitted)).not.toContain('nextTactic');
+  });
+
+  it('a podium whose pay cannot be read says it is still on its way', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    persist.fn.mockResolvedValueOnce(null as never);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    a.sent.length = 0;
+    await service.handleAuction2Sync(io, a.socket, started.matchId);
+    expect(a.sent.map(({ event, payload }) => [event, payload.payoutPending])).toEqual([['auction2:state', undefined], ['auction2:finished', true]]);
+  });
+
   it('two quick changes of tactic end on the last one, however long the first is checked', async () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const { roomRepo } = await import('../../src/modules/room/room.repo.js');

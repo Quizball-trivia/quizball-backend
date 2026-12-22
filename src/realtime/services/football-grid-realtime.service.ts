@@ -361,6 +361,7 @@ async function processTerminalDeliveries(
           ...payload,
           terminalStateVersion: delivery.terminal_state_version,
           ackToken: delivery.ack_token,
+          endedAt: new Date(delivery.created_at).toISOString(),
           samples,
           rewards: rewards.get(delivery.user_id)!,
           rematch,

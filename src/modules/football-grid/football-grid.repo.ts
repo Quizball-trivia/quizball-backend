@@ -184,6 +184,8 @@ export interface FootballGridResultDeliveryRow {
   terminal_state_version: number;
   attempt_count: number;
   ack_token: string;
+  /** Written in the transaction that ended the match. */
+  created_at: Date | string;
 }
 
 export interface FootballGridCompletionAnalyticsFacts {
@@ -787,7 +789,7 @@ export const footballGridRepo = {
               last_error = null, updated_at = now()
          FROM candidates c
         WHERE d.match_id = c.match_id AND d.user_id = c.user_id
-       RETURNING d.match_id, d.user_id, d.terminal_state_version, d.attempt_count, d.ack_token`,
+       RETURNING d.match_id, d.user_id, d.terminal_state_version, d.attempt_count, d.ack_token, d.created_at`,
       [input.matchId ?? null, limit, input.userId ?? null],
     ));
   },

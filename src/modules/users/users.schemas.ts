@@ -345,6 +345,22 @@ export const adminBanUserBodySchema = z.object({
 export type AdminBanUserBody = z.infer<typeof adminBanUserBodySchema>;
 
 /**
+ * Admin: a player's rank in one game this season. `rp` is null when they have no rank row yet; the number is on the
+ * game's leaderboard only once `placed`.
+ */
+export const adminGameRankSchema = z.object({
+  rp: z.number().int().nullable(),
+  placement_played: z.number().int().nonnegative(),
+  placed: z.boolean(),
+});
+
+export type AdminGameRank = z.infer<typeof adminGameRankSchema>;
+
+/** The three main ranked games an admin can set a rank in, by their rank-layer key. */
+export const ADMIN_RANK_GAMES = { kickoff: 'zone_match', tic_tac_toe: 'football_grid', auction: 'auction' } as const;
+export type AdminRankGame = keyof typeof ADMIN_RANK_GAMES;
+
+/**
  * Admin: a single user row in the admin list, flattened with ranked + wallet data.
  */
 export const adminUserListItemSchema = z.object({
@@ -358,6 +374,12 @@ export const adminUserListItemSchema = z.object({
   rp: z.number().int().nullable(),
   tier: z.string().nullable(),
   placement_status: z.enum(['unplaced', 'in_progress', 'placed']).nullable(),
+  // This season's rank in each main ranked game; null while no season is open.
+  game_ranks: z.object({
+    kickoff: adminGameRankSchema,
+    tic_tac_toe: adminGameRankSchema,
+    auction: adminGameRankSchema,
+  }).nullable(),
   coins: z.number().int().nonnegative(),
   tickets: z.number().int().nonnegative()
     .describe('Deprecated: always 0. Tickets were removed; kept only for admin clients that still read it.'),
@@ -409,16 +431,30 @@ const progressionAdjustmentSchema = z.object({
 // runtime and crashes the server on startup (healthcheck fails → rollback).
 // The "at least one of xp/rp" rule is enforced by the `.refine()` below; the
 // OpenAPI doc note lives in the endpoint registration (users.openapi.ts).
+// A game rank is an Elo: the floor is the formula's (nobody is rated below it), the ceiling keeps a typo off the board.
+const gameRankAdjustmentSchema = z.object({
+  mode: z.enum(['set', 'delta']),
+  value: z.number().int().min(-10_000).max(10_000),
+});
+
 export const adminSetProgressionBodySchema = z
   .object({
     xp: progressionAdjustmentSchema.optional(),
+    // The old Kickoff ladder (ranked_profiles): still what the mobile app shows.
     rp: progressionAdjustmentSchema.optional(),
+    // This season's rank in a main ranked game: what the web leaderboards and matchmaking use.
+    gameRanks: z.object({
+      kickoff: gameRankAdjustmentSchema.optional(),
+      tic_tac_toe: gameRankAdjustmentSchema.optional(),
+      auction: gameRankAdjustmentSchema.optional(),
+    }).optional(),
     reason: z.string().min(3).max(200),
     // When true (default), send the user an in-app notification about the change.
     notify: z.boolean().optional().default(true),
   })
-  .refine((body) => body.xp !== undefined || body.rp !== undefined, {
-    message: 'At least one of xp or rp must be provided',
+  .refine((body) => body.xp !== undefined || body.rp !== undefined
+    || (body.gameRanks !== undefined && Object.values(body.gameRanks).some((v) => v !== undefined)), {
+    message: 'At least one of xp, rp or gameRanks must be provided',
   });
 
 export type AdminSetProgressionBody = z.infer<typeof adminSetProgressionBodySchema>;
@@ -433,6 +469,11 @@ export const adminProgressionResultSchema = z.object({
   level: z.number().int().positive(),
   rp: z.number().int().nullable(),
   tier: z.string().nullable(),
+  game_ranks: z.object({
+    kickoff: adminGameRankSchema,
+    tic_tac_toe: adminGameRankSchema,
+    auction: adminGameRankSchema,
+  }).nullable(),
 });
 
 export type AdminProgressionResult = z.infer<typeof adminProgressionResultSchema>;

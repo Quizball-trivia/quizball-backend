@@ -53,6 +53,8 @@ import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { guestKitFor, guestNameCandidates } from '../guest/guest-identity.js';
 import { profileItemsService } from '../profile-items/profile-items.service.js';
+import { adminGameRanksOf, adminSetGameRank } from './admin-game-ranks.js';
+import { ADMIN_RANK_GAMES, type AdminRankGame } from './users.schemas.js';
 
 interface UpdateProfileOptions {
   requesterRole?: string | null;
@@ -354,9 +356,11 @@ async function assertPhoneCanBeLinked(userId: string, phoneNumber: string): Prom
  * fields that actually changed are mentioned. Best-effort: a notification
  * failure must not fail the underlying point change (which already committed).
  */
+const GAME_RANK_NAMES: Record<AdminRankGame, string> = { kickoff: 'Kickoff', tic_tac_toe: 'Tic Tac Toe', auction: 'Auction' };
+
 async function notifyProgressionChange(
   userId: string,
-  change: { xpDelta: number; rpDelta: number; reason: string }
+  change: { xpDelta: number; rpDelta: number; gameRankDeltas?: Array<{ game: AdminRankGame; delta: number }>; reason: string }
 ): Promise<void> {
   const parts: string[] = [];
   const partsKa: string[] = [];
@@ -367,6 +371,12 @@ async function notifyProgressionChange(
   if (change.rpDelta !== 0) {
     parts.push(`${change.rpDelta > 0 ? '+' : ''}${change.rpDelta} RP`);
     partsKa.push(`${change.rpDelta > 0 ? '+' : ''}${change.rpDelta} RP`);
+  }
+  for (const { game, delta } of change.gameRankDeltas ?? []) {
+    // The games' own names, as the app shows them in every language.
+    const text = `${delta > 0 ? '+' : ''}${delta} RP (${GAME_RANK_NAMES[game]})`;
+    parts.push(text);
+    partsKa.push(text);
   }
   if (parts.length === 0) return;
 
@@ -389,7 +399,7 @@ async function notifyProgressionChange(
         fr: `Tu as reçu ${parts.join(' et ')}.`,
         el: `Έλαβες ${parts.join(' και ')}.`,
       },
-      data: { xpDelta: change.xpDelta, rpDelta: change.rpDelta, reason: change.reason },
+      data: { xpDelta: change.xpDelta, rpDelta: change.rpDelta, gameRankDeltas: change.gameRankDeltas ?? [], reason: change.reason },
     });
   } catch (err) {
     logger.warn({ err, userId }, 'Failed to send progression-change notification');
@@ -714,6 +724,8 @@ export const usersService = {
       orderDir: query.orderDir,
     });
 
+    const gameRanks = await adminGameRanksOf(items.map((row) => row.id));
+
     const mapped: AdminUserListItem[] = items.map((row) => {
       // total_xp is BIGINT — the pg driver returns it as a string. Coerce so the
       // API contract (number) holds and the CMS can do arithmetic on it.
@@ -729,6 +741,7 @@ export const usersService = {
         rp: row.ranked_rp,
         tier: row.ranked_tier,
         placement_status: row.ranked_placement_status,
+        game_ranks: gameRanks?.get(row.id) ?? null,
         coins: row.coins,
         tickets: 0,
         created_at: row.created_at,
@@ -777,6 +790,13 @@ export const usersService = {
       throw new NotFoundError('User not found');
     }
 
+    // Refused before anything is written. A rank row belongs to an account: a guest's is claimed at sign-up, a
+    // computer player's is run by the governor.
+    const wantsGameRank = Object.values(body.gameRanks ?? {}).some((change) => change !== undefined);
+    if (wantsGameRank && (user.is_guest || user.is_ai)) {
+      throw new BadRequestError('Game ranks can only be set for a registered player');
+    }
+
     // total_xp is BIGINT — coerce the pg string result to a number for arithmetic.
     const oldXp = Number(user.total_xp);
     let newXp = oldXp;
@@ -817,6 +837,13 @@ export const usersService = {
       newTier = profile?.tier ?? null;
     }
 
+    const gameRankChanges: Array<{ game: AdminRankGame; mode: 'set' | 'delta'; value: number; oldRp: number | null; newRp: number }> = [];
+    for (const game of Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]) {
+      const change = body.gameRanks?.[game];
+      if (!change) continue;
+      gameRankChanges.push({ game, mode: change.mode, value: change.value, ...(await adminSetGameRank(userId, game, change)) });
+    }
+
     await storeRepo.insertTransactionLog({
       eventType: 'admin_progression_adjustment',
       outcome: 'success',
@@ -827,6 +854,7 @@ export const usersService = {
       metadata: {
         xp: body.xp ? { mode: body.xp.mode, value: body.xp.value, oldXp, newXp } : null,
         rp: body.rp ? { mode: body.rp.mode, value: body.rp.value, oldRp, newRp, newTier } : null,
+        gameRanks: gameRankChanges.length > 0 ? gameRankChanges : null,
       } as unknown as Json,
     });
 
@@ -835,11 +863,15 @@ export const usersService = {
     if (body.notify) {
       const xpDelta = body.xp ? newXp - oldXp : 0;
       const rpDelta = body.rp && oldRp !== null && newRp !== null ? newRp - oldRp : 0;
-      await notifyProgressionChange(userId, { xpDelta, rpDelta, reason: body.reason });
+      // A first rank has nothing to compare with, so it is not announced as a gain.
+      const gameRankDeltas = gameRankChanges
+        .filter((c) => c.oldRp !== null && c.newRp !== c.oldRp)
+        .map((c) => ({ game: c.game, delta: c.newRp - (c.oldRp as number) }));
+      await notifyProgressionChange(userId, { xpDelta, rpDelta, gameRankDeltas, reason: body.reason });
     }
 
     logger.info(
-      { userId, actorId: options.actorId, oldXp, newXp, oldRp, newRp, reason: body.reason },
+      { userId, actorId: options.actorId, oldXp, newXp, oldRp, newRp, gameRanks: gameRankChanges, reason: body.reason },
       'Admin progression adjustment applied'
     );
 
@@ -849,6 +881,7 @@ export const usersService = {
       level: progressionService.getProgression(newXp).level,
       rp: newRp,
       tier: newTier,
+      game_ranks: (await adminGameRanksOf([userId]))?.get(userId) ?? null,
     };
   },
 

@@ -413,11 +413,35 @@ describe('Tic Tac Toe live check: one move', () => {
       await expect(runFootballGridLiveCheck({ ...ranked, evidence: { ...evidence, sourceId: null } })).resolves.toBe(true);
       config.FOOTBALL_GRID_RULED_OUT = 'shadow';
       await expect(runFootballGridLiveCheck(ranked)).resolves.toBe(true);
-      expect(db.queries.filter(q => q.query.includes('INSERT INTO football_grid_live_checks')).at(-1)!.values).toContain('club:lumen-fc');
       config.FOOTBALL_GRID_RULED_OUT = 'on';
       ruled.reply = () => { throw new Error('relation does not exist'); };
       await expect(runFootballGridLiveCheck(ranked)).resolves.toBe(true);
       expect(model.search).toHaveBeenCalledTimes(5);
+    });
+
+    it('only watching looks after the verdict is stored, records the clue, and a stuck lookup costs the check nothing', async () => {
+      config.FOOTBALL_GRID_RULED_OUT = 'shadow';
+      const ruled = { match: 'football_grid_ruled_out r', reply: (): unknown => [{ clue: 'club:lumen-fc' }] };
+      db.replies.push(ruled as (typeof db.replies)[number]);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      const at = (part: string) => db.queries.findIndex(q => q.query.includes(part));
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
+      await vi.waitFor(() => expect(at("jsonb_build_object('ruledOut'")).toBeGreaterThan(0));
+      expect(at('football_grid_ruled_out r')).toBeGreaterThan(at('UPDATE football_grid_live_checks lc'));
+      expect(db.queries[at("jsonb_build_object('ruledOut'")].values).toEqual(['club:lumen-fc', 'cmd1']);
+      ruled.reply = () => new Promise(() => {});
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
+    });
+
+    it('a ruled-out clue still refuses when the other clue only has an unproven contradiction', async () => {
+      config.FOOTBALL_GRID_CONTRADICTIONS = 'verified';
+      config.FOOTBALL_GRID_RULED_OUT = 'on';
+      db.replies.push({ match: 'football_grid_ruled_out r', reply: () => [{ clue: 'club:lumen-fc' }] });
+      const board = state().board;
+      const keeper = criterion('wildcard:position-gk', 'Goalkeeper', 'wildcard');
+      const columns = [board.columns[0], keeper, board.columns[2]] as typeof board.columns;
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: state({ board: { ...board, columns } }), typed: 'ivo lumin', evidence })).resolves.toBe(false);
+      expect(model.search).not.toHaveBeenCalled();
     });
 
     it('does not refuse on a ruled-out clue while the fresher match evidence is unavailable', async () => {
@@ -589,15 +613,18 @@ describe('Tic Tac Toe live check: one move', () => {
     expect(db.queries.some((query) => query.query.includes('INSERT INTO football_grid_live_checks'))).toBe(false);
   });
 
-  it('past the allowance on a server the player is told to name someone else, in his language', async () => {
+  it.each([[8, 8, true], [7, 59, false], [0, 60, true]])('on a server, after %i checks in the match and %i today: told to name someone else in his language = %s', async (in_match, today, limited) => {
     const env = config.NODE_ENV;
     config.NODE_ENV = 'staging';
-    db.replies[1] = { match: 'AS in_match', reply: () => [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_MATCH }] };
+    db.replies[1] = { match: 'AS in_match', reply: () => [{ in_match, today }] };
+    model.search.mockResolvedValue({ ...yes, source: page });
     try {
-      await expect(runFootballGridLiveCheck({ ...input('ranked'), locale: 'es' })).rejects.toMatchObject({
+      const move = runFootballGridLiveCheck({ ...input('ranked'), locale: 'es' });
+      if (limited) await expect(move).rejects.toMatchObject({
         message: 'Ya no te quedan comprobaciones por ahora. Prueba con otro futbolista.', details: { gridCode: 'GRID_CHECK_LIMIT' },
       });
-      expect(model.search).not.toHaveBeenCalled();
+      else await expect(move).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledTimes(limited ? 0 : 1);
     } finally { config.NODE_ENV = env; }
   });
 

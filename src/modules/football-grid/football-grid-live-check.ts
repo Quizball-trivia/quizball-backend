@@ -325,7 +325,7 @@ export async function runFootballGridLiveCheck(input: {
   let verifyCareer = false;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
-  let careerAnswered = !deployed;
+  let careerAnswered = false;
   // A model refusal is not proof against a newly imported appearance.
   const recheck = deployed && known?.outcome === 'refused' && known.review !== 'confirmed';
   if ((!known || recheck) && deployed && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&

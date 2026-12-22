@@ -185,8 +185,11 @@ describe('Tic Tac Toe live check: one move', () => {
   describe('evidence before asking Sonnet', () => {
     const original = config.FOOTBALL_GRID_CONTRADICTIONS;
     const ruledOut = config.FOOTBALL_GRID_RULED_OUT;
+    const server = config.NODE_ENV;
     beforeEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = 'enforce'; });
-    afterEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = original; config.FOOTBALL_GRID_RULED_OUT = ruledOut; });
+    afterEach(() => { config.FOOTBALL_GRID_CONTRADICTIONS = original; config.FOOTBALL_GRID_RULED_OUT = ruledOut; config.NODE_ENV = server; });
+    // Ruled-out clues only count next to a match-evidence lookup that answered, which only runs on a server.
+    const ruledOutOn = () => { config.FOOTBALL_GRID_RULED_OUT = 'on'; config.NODE_ENV = 'staging'; };
     const defender = criterion('wildcard:position-def', 'Defender', 'wildcard');
     const evidence = { sourceId: '28003', dob: '1987-06-24', position: 'FWD', sourcePosition: 'Attack',
       usable: true, listed: ['wildcard:position-fwd', 'wildcard:born-1980s'] };
@@ -391,7 +394,7 @@ describe('Tic Tac Toe live check: one move', () => {
     });
 
     it.each(['ranked', 'unranked'] as const)('%s: a clue his career rules out is refused without a check, even for a near spelling', async policy => {
-      config.FOOTBALL_GRID_RULED_OUT = 'on';
+      ruledOutOn();
       db.replies.push({ match: 'football_grid_ruled_out r', reply: () => [{ clue: 'club:lumen-fc' }] });
       await expect(runFootballGridLiveCheck({ ...input(policy), typed: 'ivo lumin', evidence })).resolves.toBe(false);
       const asked = db.queries.find(q => q.query.includes('football_grid_ruled_out r'))!;
@@ -402,7 +405,7 @@ describe('Tic Tac Toe live check: one move', () => {
     });
 
     it('asks the model when the career rules nothing out, with the switch off, without a trusted identity or when the lookup fails', async () => {
-      config.FOOTBALL_GRID_RULED_OUT = 'on';
+      ruledOutOn();
       const ruled = { match: 'football_grid_ruled_out r', reply: (): unknown[] => [] };
       db.replies.push(ruled);
       model.search.mockResolvedValue({ ...yes, source: page });
@@ -423,7 +426,7 @@ describe('Tic Tac Toe live check: one move', () => {
 
     it('a ruled-out clue still refuses when the other clue only has an unproven contradiction', async () => {
       config.FOOTBALL_GRID_CONTRADICTIONS = 'verified';
-      config.FOOTBALL_GRID_RULED_OUT = 'on';
+      ruledOutOn();
       db.replies.push({ match: 'football_grid_ruled_out r', reply: () => [{ clue: 'club:lumen-fc' }] });
       const board = state().board;
       const keeper = criterion('wildcard:position-gk', 'Goalkeeper', 'wildcard');
@@ -433,16 +436,20 @@ describe('Tic Tac Toe live check: one move', () => {
     });
 
     it('does not refuse on a ruled-out clue while the fresher match evidence is unavailable', async () => {
-      config.FOOTBALL_GRID_RULED_OUT = 'on';
-      const env = config.NODE_ENV;
-      config.NODE_ENV = 'staging';
+      ruledOutOn();
       db.replies.push({ match: 'JOIN football_career_snapshot', reply: () => { throw new Error('timeout'); } },
         { match: 'football_grid_ruled_out r', reply: () => [{ clue: 'club:lumen-fc' }] });
       model.search.mockResolvedValue({ ...yes, source: page });
-      try {
-        await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
-        expect(db.queries.some(q => q.query.includes('football_grid_ruled_out r'))).toBe(false);
-      } finally { config.NODE_ENV = env; }
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
+      expect(db.queries.some(q => q.query.includes('football_grid_ruled_out r'))).toBe(false);
+    });
+
+    it('does not use a ruled-out clue off a server, where the match evidence is never looked up', async () => {
+      config.FOOTBALL_GRID_RULED_OUT = 'on';
+      db.replies.push({ match: 'football_grid_ruled_out r', reply: () => [{ clue: 'club:lumen-fc' }] });
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), evidence })).resolves.toBe(true);
+      expect(db.queries.some(q => q.query.includes('football_grid_ruled_out r'))).toBe(false);
     });
 
     it('leaves a missing club on an incomplete list eligible for web verification', async () => {

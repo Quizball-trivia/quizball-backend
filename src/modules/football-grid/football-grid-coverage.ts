@@ -32,6 +32,8 @@ export async function ruledOutClue(db: postgres.Sql, version: string, player: st
   const parts = [row, column].flatMap(key => (aggregateRules.get(key)?.keys ?? []).map(part => ({ key, part, minimum: aggregateRules.get(key)!.minimum })));
   const [ruled] = await db<{ clue: string }[]>`
     SELECT c.clue_key AS clue FROM football_grid_ruled_out r
+    JOIN football_players p ON p.id=r.player_id AND p.transfermarkt_id::text=r.source_id AND p.date_of_birth=r.dob
+      AND p.data_quality_status='usable'
     JOIN football_grid_ruled_out_clues c ON c.clue_key IN (${row},${column})
     WHERE r.player_id=${player} AND r.source_id=${source} AND r.dob=${dob} AND r.expires_at>now()
       AND CASE WHEN c.bit<length(r.clues) THEN get_bit(r.clues,c.bit)=1 ELSE false END

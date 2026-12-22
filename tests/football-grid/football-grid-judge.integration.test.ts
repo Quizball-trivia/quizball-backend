@@ -307,6 +307,32 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     }
   });
 
+  it('refuses a clue a career rules out only for the same usable footballer, while the row is fresh and no list proves it', async context => {
+    if (!ready(context)) return;
+    const { ruledOutClue } = await import('../../src/modules/football-grid/football-grid-coverage.js');
+    const player = playerOf(3, 0);
+    const [own, other] = [ROW_KEYS[1], ROW_KEYS[0]];
+    const undo = new Error('undo');
+    await db.begin(async tx => {
+      const check = (source = 'it-ruled', dob = '1990-01-02') =>
+        ruledOutClue(tx as unknown as postgres.Sql, factVersion, player, source, dob, own, other);
+      await tx`UPDATE football_players SET transfermarkt_id='it-ruled', date_of_birth='1990-01-02' WHERE id=${player}`;
+      await tx`INSERT INTO football_grid_ruled_out_clues (clue_key, bit) VALUES (${own}, 4094), (${other}, 4095)`;
+      await tx`INSERT INTO football_grid_ruled_out (player_id, source_id, dob, release, clues, expires_at)
+        VALUES (${player}, 'it-ruled', '1990-01-02', 'it', (repeat('0',4094)||'11')::varbit, now()+interval '1 day')`;
+      // Both bits are set, but his own club is on the list: only the other one counts.
+      expect(await check()).toBe(other);
+      expect(await check('it-namesake')).toBeNull();
+      expect(await check('it-ruled', '1991-01-02')).toBeNull();
+      await tx`UPDATE football_players SET data_quality_status='needs_review' WHERE id=${player}`;
+      expect(await check()).toBeNull();
+      await tx`UPDATE football_players SET data_quality_status='usable' WHERE id=${player}`;
+      await tx`UPDATE football_grid_ruled_out SET expires_at=now()-interval '1 minute' WHERE player_id=${player}`;
+      expect(await check()).toBeNull();
+      throw undo;
+    }).catch(error => { if (error !== undo) throw error; });
+  });
+
   it('propagates a fact added once to the old, themed and new boards, without touching their releases', async (context) => {
     if (!ready(context)) return;
     for (const boardId of BOARD_IDS) {

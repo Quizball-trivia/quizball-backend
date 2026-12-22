@@ -13,6 +13,7 @@ import {
   type AuctionStartAiMatchOptions,
   type StartAuctionMatchForHumansInput,
 } from './auction-realtime.service.js';
+import { noMatchWithoutRedis } from './auction-action-errors.js';
 import { startAuction2MatchForHumans, syncAuction2Socket } from './auction2-realtime.service.js';
 
 /**
@@ -84,26 +85,27 @@ export async function auctionMatchExists(matchId: string): Promise<boolean> {
   return Boolean(legacy || v2);
 }
 
+/** A failed read throws (here and below): taken for "no match", it would cost the player the way back and allow a second table. */
 export async function activeAuctionMatchIdForUser(userId: string): Promise<string | null> {
   const [legacy, v2] = await Promise.all([
-    auctionStateStore.getActiveMatchIdForUser(userId).catch(() => null),
-    auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null),
+    auctionStateStore.getActiveMatchIdForUser(userId).catch(noMatchWithoutRedis),
+    auction2StateStore.getActiveMatchIdForUser(userId).catch(noMatchWithoutRedis),
   ]);
   return v2 ?? legacy;
 }
 
 /** Still genuinely seated in a live match (not finished, not quit), in either mode. */
 export async function isUserInLiveAuctionMatchAnyMode(matchId: string, userId: string): Promise<boolean> {
-  const legacy = await auctionStateStore.load(matchId).catch(() => null);
+  const legacy = await auctionStateStore.load(matchId);
   if (legacy) {
     if (legacy.phase === 'finished') return false;
     const seat = findAuctionSeatByUserId(legacy, userId);
     return Boolean(seat && !seat.isBot && !seat.forfeited);
   }
-  const v2 = await auction2StateStore.load(matchId).catch(() => null);
+  const v2 = await auction2StateStore.load(matchId);
   if (!v2 || v2.phase === 'finished') return false;
   const seat = findAuction2SeatByUserId(v2, userId);
-  return Boolean(seat && !seat.forfeited);
+  return Boolean(seat && !seat.forfeited && !seat.leftReplay);
 }
 
 export async function rejoinAuctionMatchAnyMode(
@@ -111,7 +113,7 @@ export async function rejoinAuctionMatchAnyMode(
   socket: QuizballSocket,
   matchId: string
 ): Promise<boolean> {
-  if (await auction2StateStore.load(matchId).catch(() => null)) {
+  if (await auction2StateStore.load(matchId)) {
     return syncAuction2Socket(io, socket, matchId);
   }
   return rejoinAuctionMatch(io, socket, matchId);

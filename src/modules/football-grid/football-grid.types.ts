@@ -187,6 +187,8 @@ export interface FootballGridClaimState {
 
 export interface FootballGridState {
   matchId: string;
+  /** Orders a player's matches: a missed result can arrive over a later board. Unset only before the match is stored. */
+  createdAt?: string;
   status: FootballGridStatus;
   phase: FootballGridPhase;
   board: FootballGridBoardView;

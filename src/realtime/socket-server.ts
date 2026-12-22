@@ -741,7 +741,7 @@ export async function stopSharedWork(): Promise<void> {
   lobbyJanitorService.stop();
   stopWlOrchestrator();
   roomRealtimeService.stopDeadlinePoll();
-  await Promise.all([drainRealtimeTimerScheduler(), auctionStarts]);
+  await Promise.all([drainRealtimeTimerScheduler(), auctionStarts, auction2LifecycleService.stopUnsavedSweep()]);
 }
 
 /** Stops every realtime loop this server still runs, once its players are gone. */
@@ -869,6 +869,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlOrchestrator(io);
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
+  auction2LifecycleService.startUnsavedSweep(io);
   void auction2LifecycleService.rearmOnBoot().catch((error) => {
     logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
   });

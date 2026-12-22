@@ -46,7 +46,7 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
   on('room:resync', resyncSchema, 'sync', (data) => roomRealtimeService.handleResync(io, socket, data));
   on('room:leave', leaveSchema, 'command', (data) => roomRealtimeService.handleLeave(io, socket, data));
   on('room:report', reportSchema, 'report', (data) => roomRealtimeService.handleReport(socket, data));
-  on('room:search_start', z.object({ game: z.string().max(32), searchId: z.string().uuid(), locale }), 'command', (data) => onlineQueueService.handleStart(io, socket, data));
+  on('room:search_start', z.object({ game: z.string().max(32), searchId: z.string().uuid(), locale, resume: z.boolean().optional() }), 'command', (data) => onlineQueueService.handleStart(io, socket, data));
   on('room:search_cancel', z.object({ searchId: z.string().uuid().nullable() }), 'command', (data) => onlineQueueService.handleCancel(io, socket, data));
   on('room:search_sync', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => onlineQueueService.handleSync(io, socket));
   on('rank:me_get', z.object({ game: z.string().max(32) }), 'sync', (data) => onlineQueueService.handleMeGet(socket, data));

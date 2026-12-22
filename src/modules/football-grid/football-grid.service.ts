@@ -32,6 +32,7 @@ import {
   passTurn,
   pauseForDisconnect,
   resumeAfterReconnect,
+  retimeDisconnectPause,
   shortenDisconnectPause,
   startTurnAfterCountdown,
   FOOTBALL_GRID_RECONNECT_MS,
@@ -405,6 +406,25 @@ function assertBarrierVersion(
   throw new ConflictError('Stale Football Grid barrier state', { gridCode: 'STALE_STATE' });
 }
 
+/**
+ * Nobody (or not everybody) came to a board in time. The first board of a series is then a match that never started.
+ * On a later one, whoever is missing walked out of a running series: they lose it, unless both did.
+ */
+async function noShow(tx: TransactionSql, state: FootballGridState, nowMs: number): Promise<FootballGridState> {
+  const missing = state.players.filter((player) => !player.isBot
+    && !(state.phase === 'handoff' ? player.handoffAcknowledged : player.ready));
+  return missing.length === 1 && await footballGridRepo.isLaterSeriesBoardInTx(tx, state.matchId)
+    ? forfeitMatch(state, missing[0].userId, 'disconnect_timeout', nowMs)
+    : cancelNoContest(state, 'loading_no_show', nowMs);
+}
+
+/** A player leaving a first board they never opened (a cancel that crossed with the pairing) has not played anything. */
+async function neverOpened(tx: TransactionSql, state: FootballGridState, userId: string): Promise<boolean> {
+  return state.phase === 'handoff'
+    && state.players.some((player) => player.userId === userId && !player.handoffAcknowledged)
+    && !await footballGridRepo.isLaterSeriesBoardInTx(tx, state.matchId);
+}
+
 async function returnDuplicate(inbox: FootballGridCommandInboxRow): Promise<FootballGridCommandResult | null> {
   const attempt = await footballGridRepo.getAttemptForInbox(inbox.id);
   if (!attempt) return null;
@@ -712,7 +732,7 @@ export const footballGridService = {
         const nowMs = await footballGridRepo.databaseNowMs(tx);
         const phaseDeadlineMs = Date.parse(previous.phaseDeadlineAt ?? '');
         if (Number.isFinite(phaseDeadlineMs) && nowMs > phaseDeadlineMs) {
-          const next = cancelNoContest(previous, 'loading_no_show', nowMs);
+          const next = await noShow(tx, previous, nowMs);
           await footballGridRepo.persistStateInTx(tx, previous, next, {
             eventType: 'loading_no_show', eventPayload: { lateUserId: input.userId, phase: 'handoff' },
           });
@@ -756,7 +776,7 @@ export const footballGridService = {
         const nowMs = await footballGridRepo.databaseNowMs(tx);
         const phaseDeadlineMs = Date.parse(previous.phaseDeadlineAt ?? '');
         if (Number.isFinite(phaseDeadlineMs) && nowMs > phaseDeadlineMs) {
-          const next = cancelNoContest(previous, 'loading_no_show', nowMs);
+          const next = await noShow(tx, previous, nowMs);
           await footballGridRepo.persistStateInTx(tx, previous, next, {
             eventType: 'loading_no_show', eventPayload: { lateUserId: input.userId, phase: 'loading' },
           });
@@ -1125,15 +1145,44 @@ export const footballGridService = {
         if (previous.phase === 'terminal') return previous;
         // A confirmed quit stands even if the state moved on meanwhile (a "Prove it" answer, say): the player
         // already closed the game and nothing would ask them again.
-        const next = forfeitMatch(previous, input.userId, 'forfeit', await footballGridRepo.databaseNowMs(tx));
+        const nowMs = await footballGridRepo.databaseNowMs(tx);
+        const unopened = await neverOpened(tx, previous, input.userId);
+        const next = unopened
+          ? cancelNoContest(previous, 'loading_no_show', nowMs)
+          : forfeitMatch(previous, input.userId, 'forfeit', nowMs);
         await footballGridRepo.persistStateInTx(tx, previous, next, {
-          eventType: 'player_forfeited', eventPayload: { userId: input.userId },
+          eventType: unopened ? 'left_before_opening' : 'player_forfeited', eventPayload: { userId: input.userId },
         });
         return next;
       });
     } catch (error) {
       throw toDomainError(error);
     }
+  },
+
+  /**
+   * The player cancelled a search that had just been paired: the match it made is called off at once, so the other
+   * player does not wait out the opening. Null when that search made no match, or the player already opened it.
+   * `sameSearch`: a restored search carries a new id, and its cancel may name the old one.
+   */
+  async callOffForCancelledSearch(input: { userId: string; searchId: string; sameSearch?: (a: string, b: string) => Promise<boolean> }): Promise<FootballGridState | null> {
+    const matchId = await footballGridRepo.getActiveMatchIdForUser(input.userId);
+    const searchId = matchId && await footballGridRepo.getSearchOfMatch(matchId, input.userId);
+    if (!matchId || !searchId || !(searchId === input.searchId || await input.sameSearch?.(searchId, input.searchId))) return null;
+    return this.callOffUnopened({ userId: input.userId, matchId });
+  },
+
+  /** Ends a match its player never opened, for nobody's loss. Null once they did (in another tab, say): then only a real quit ends it. */
+  async callOffUnopened(input: { userId: string; matchId: string }): Promise<FootballGridState | null> {
+    return footballGridRepo.runInTransaction(async (tx) => {
+      const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
+      if (!previous || !await neverOpened(tx, previous, input.userId)) return null;
+      const next = cancelNoContest(previous, 'loading_no_show', await footballGridRepo.databaseNowMs(tx));
+      await footballGridRepo.persistStateInTx(tx, previous, next, {
+        eventType: 'left_before_opening', eventPayload: { userId: input.userId },
+      });
+      return next;
+    });
   },
 
   async handlePhaseDeadline(
@@ -1172,7 +1221,7 @@ export const footballGridService = {
       let turnResolution: { actorUserId: string; outcome: 'timeout' } | null = null;
       appMetrics.footballGridPhaseTimeouts.add(1, { phase: previous.phase });
       if (previous.phase === 'handoff' || previous.phase === 'loading') {
-        next = cancelNoContest(previous, 'loading_no_show', nowMs);
+        next = await noShow(tx, previous, nowMs);
         eventType = 'loading_no_show';
       } else if (previous.phase === 'countdown') {
         next = startTurnAfterCountdown(previous, previous.stateVersion, nowMs);
@@ -1298,7 +1347,20 @@ export const footballGridService = {
       if (presence.changed) appMetrics.footballGridPresenceTransitions.add(1, { transition: 'reconnected', phase: previous.phase });
       previous = (await footballGridRepo.loadStateForUpdate(tx, matchId)) ?? previous;
       if (previous.phase === 'service_interruption') return previous;
-      if (previous.status !== 'paused' || presence.absentUserIds.length > 0) return previous;
+      if (previous.status !== 'paused') return previous;
+      if (presence.absentUserIds.length > 0) {
+        // The other one is still away: from here only their own time counts, not what was left of this player's.
+        const [away] = await footballGridRepo.listAbsentParticipantsInTx(tx, matchId);
+        if (!away || previous.phase !== 'paused') return previous;
+        const own = new Date(away.absentSince).getTime() + Math.min(FOOTBALL_GRID_RECONNECT_MS, away.pauseBudgetRemainingMs);
+        const waiting = retimeDisconnectPause(previous, own);
+        if (waiting.stateVersion !== previous.stateVersion) {
+          await footballGridRepo.persistStateInTx(tx, previous, waiting, {
+            eventType: 'pause_retimed', eventPayload: { returnedUserId: userId, awayUserId: away.userId },
+          });
+        }
+        return waiting;
+      }
       const next = resumeAfterReconnect(previous, nowMs);
       await footballGridRepo.persistStateInTx(tx, previous, next, {
         eventType: 'match_resumed', eventPayload: { userId },
@@ -1347,6 +1409,8 @@ export const footballGridService = {
         || previous.phase === 'loading'
         || previous.phase === 'countdown';
       if (!(notYetStarted && opponent?.isBot)) return 'resumable';
+      // A series under way is not abandoned by searching again: its next board is still theirs to play or give up.
+      if (await footballGridRepo.isLaterSeriesBoardInTx(tx, input.matchId)) return 'resumable';
       const next = cancelNoContest(previous, 'administrative_cancel', await footballGridRepo.databaseNowMs(tx));
       await footballGridRepo.persistStateInTx(tx, previous, next, {
         eventType: 'administrative_cancel',

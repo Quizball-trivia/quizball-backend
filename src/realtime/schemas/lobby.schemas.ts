@@ -33,6 +33,8 @@ export const lobbyCreateSchema = z
     // Whether the game is enabled is checked by the service, which answers DUEL_UNAVAILABLE / ROOM_GAME_UNAVAILABLE.
     duelGame: duelGameSchema.optional(),
     roomGame: roomGameSchema.optional(),
+    /** Asked again by the page, not by the player. */
+    automatic: z.boolean().optional(),
     correlationId: correlationIdSchema,
   })
   .superRefine(refineDuelGame);
@@ -43,6 +45,8 @@ export const lobbyJoinByCodeSchema = z.object({
     .min(3)
     .max(12)
     .regex(/^[A-Za-z0-9]+$/, 'Invite code must be alphanumeric'),
+  /** Asked again by the page, not by the player. */
+  automatic: z.boolean().optional(),
   correlationId: correlationIdSchema,
 });
 

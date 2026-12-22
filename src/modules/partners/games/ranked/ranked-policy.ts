@@ -6,6 +6,9 @@
  */
 export const PARTNER_BOT_FIXED_RP = 1000;
 
+/** Freecroco players are in Georgia: their bots are Georgian, never the international roster. */
+export const PARTNER_BOT_COUNTRIES: readonly string[] = ['GE'];
+
 /**
  * Anti-collusion (plan v4 §11 A.6, owner question 6, proposed 2): two Freecroco players meet at most this many times
  * per Tbilisi day; past that, each is given a bot instead.

@@ -34,7 +34,7 @@ type Axis = { key: string; family: string; id: string };
 
 // Each key represents a distinct country. Require distinct match sheets too.
 const leagues = ['premier-league', 'la-liga', 'serie-a', 'bundesliga', 'ligue-1'];
-const aggregateRules = new Map([
+export const aggregateRules = new Map([
   ['wildcard:major-leagues-3', { keys: leagues.map(k => 'league:' + k), minimum: 3 }],
   ['wildcard:titles-multiple-countries', { keys: leagues.map(k => 'trophy:' + k + '-title'), minimum: 2 }],
 ]);

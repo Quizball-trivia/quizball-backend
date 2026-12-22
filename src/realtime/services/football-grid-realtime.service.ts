@@ -718,10 +718,11 @@ export const footballGridRealtimeService = {
     recoveryTimer.unref?.();
     void runRecovery().catch(() => {});
   },
-  emitError(socket: QuizballSocket, error: unknown): void {
+  /** `commandId`: the answer the error is about, so a late one is not taken for the player's next answer. */
+  emitError(socket: QuizballSocket, error: unknown, commandId?: string): void {
     const payload = gridError(error);
     logger.warn({ error, userId: socket.data.user.id, code: payload.code }, 'Football Grid realtime command failed');
-    socket.emit('grid:error', payload);
+    socket.emit('grid:error', commandId ? { ...payload, meta: { ...payload.meta, commandId } } : payload);
   },
 
   /**

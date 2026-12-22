@@ -9,7 +9,8 @@ vi.mock('../../src/modules/football-grid/football-grid-live-check.js', async (or
   },
 }));
 
-import { wireFootballGridLiveChecks } from '../../src/realtime/services/football-grid-realtime.service.js';
+import { FootballGridJudgeUnavailableError } from '../../src/modules/football-grid/football-grid-judge.service.js';
+import { footballGridRealtimeService, wireFootballGridLiveChecks } from '../../src/realtime/services/football-grid-realtime.service.js';
 
 function fakeIo() {
   const sent: Array<{ to: string; except: string | null; event: string; data: Record<string, unknown> }> = [];
@@ -46,5 +47,13 @@ describe('Tic Tac Toe live check over the socket', () => {
     wireFootballGridLiveChecks(io);
     captured.end!({ matchId: 'm1', stateVersion: 7 });
     expect(sent).toEqual([{ to: 'grid:m1', except: null, event: 'grid:checking_ended', data: { matchId: 'm1', stateVersion: 7 } }]);
+  });
+
+  it('says which answer an undecided error is about', () => {
+    const emit = vi.fn();
+    const socket = { data: { user: { id: 'mover' } }, emit } as never;
+    footballGridRealtimeService.emitError(socket, new FootballGridJudgeUnavailableError('timeout'), 'answer-1');
+    expect(emit).toHaveBeenCalledWith('grid:error', expect.objectContaining({
+      meta: expect.objectContaining({ gridCode: 'GRID_JUDGE_UNAVAILABLE', commandId: 'answer-1' }) }));
   });
 });

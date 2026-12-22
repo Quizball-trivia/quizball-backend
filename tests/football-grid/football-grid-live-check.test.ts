@@ -22,7 +22,7 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
 vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
 
 import {
-  clueRule, LIVE_CHECKS_PER_MATCH, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
+  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
 import type {
@@ -143,7 +143,7 @@ describe('Tic Tac Toe live check: one move', () => {
     model.takeCheck.mockReset().mockResolvedValue(true);
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
-      { match: 'AS in_match', reply: () => [{ in_match: 0, today: 0 }] },
+      { match: 'AS today', reply: () => [{ today: 0 }] },
       { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: (values.includes('cache') || values.includes('career')) ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
       { match: 'UPDATE football_grid_live_checks lc', reply: (_query, values) => { decided = String(values[0]); return [{ outcome: decided }]; } },
     );
@@ -594,25 +594,14 @@ describe('Tic Tac Toe live check: one move', () => {
     expect(model.search).not.toHaveBeenCalled();
   });
 
-  it('past a player\'s allowance the move is judged without a check', async () => {
-    db.replies[1] = { match: 'AS in_match', reply: () => [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_MATCH }] };
-    await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(false);
-    expect(model.recall).not.toHaveBeenCalled();
-    expect(db.queries.some((query) => query.query.includes('INSERT INTO football_grid_live_checks'))).toBe(false);
-  });
-
-  it.each([[8, 8, true], [7, 59, false], [0, 60, true]])('on a server, after %i checks in the match and %i today: told to name someone else in his language = %s', async (in_match, today, limited) => {
+  it.each([[299, true], [300, false]])('on a server, after %i checks today a move is still checked = %s; past the guard it is an ordinary miss, never a message', async (today, checked) => {
     const env = config.NODE_ENV;
     config.NODE_ENV = 'staging';
-    db.replies[1] = { match: 'AS in_match', reply: () => [{ in_match, today }] };
+    db.replies[1] = { match: 'AS today', reply: () => [{ today }] };
     model.search.mockResolvedValue({ ...yes, source: page });
     try {
-      const move = runFootballGridLiveCheck({ ...input('ranked'), locale: 'es' });
-      if (limited) await expect(move).rejects.toMatchObject({
-        message: 'Ya no te quedan comprobaciones por ahora. Prueba con otro futbolista.', details: { gridCode: 'GRID_CHECK_LIMIT' },
-      });
-      else await expect(move).resolves.toBe(true);
-      expect(model.search).toHaveBeenCalledTimes(limited ? 0 : 1);
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(checked);
+      expect(model.search).toHaveBeenCalledTimes(checked ? 1 : 0);
     } finally { config.NODE_ENV = env; }
   });
 
@@ -657,7 +646,7 @@ describe('Tic Tac Toe live check: one move', () => {
   });
 
   it('a lookup that does not answer in time counts as no allowance left', async () => {
-    db.replies[1] = { match: 'AS in_match', reply: () => new Promise(() => undefined) as never };
+    db.replies[1] = { match: 'AS today', reply: () => new Promise(() => undefined) as never };
     vi.useFakeTimers();
     try {
       const run = runFootballGridLiveCheck(input('unranked'));

@@ -51,9 +51,8 @@ export function liveCheckEnded(matchId: string, stateVersion: number): void {
 
 export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLED && checksEnabled();
 
-/** Checks that may reach the model per player, so one player cannot spend the day's shared allowance. */
-export const LIVE_CHECKS_PER_MATCH = 8;
-export const LIVE_CHECKS_PER_DAY = 60;
+/** Abuse guard, far above what anyone plays (81 in the busiest half day): past it a move is judged by our lists alone. */
+export const LIVE_CHECKS_PER_DAY = 300;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -227,22 +226,6 @@ const spellingHint: Record<string, string> = {
   ar: 'تحقق من الإملاء وجرب الاسم الكامل.',
 };
 
-// Trying the same name again cannot help here, so the player is told to name someone else.
-const limitHint: Record<string, string> = {
-  en: 'No answer checks left for now. Try a different footballer.',
-  ka: 'პასუხის შემოწმებები ამოგეწურა. სცადე სხვა ფეხბურთელი.',
-  es: 'Ya no te quedan comprobaciones por ahora. Prueba con otro futbolista.',
-  tr: 'Şimdilik kontrol hakkın kalmadı. Başka bir futbolcu dene.',
-  ru: 'Проверки ответов пока закончились. Попробуйте другого футболиста.',
-  pt: 'Suas verificações acabaram por enquanto. Tente outro jogador.',
-  de: 'Du hast vorerst keine Prüfungen mehr. Versuche einen anderen Fußballer.',
-  fr: 'Tu n’as plus de vérifications pour le moment. Essaie un autre footballeur.',
-  el: 'Δεν σου έχουν μείνει άλλοι έλεγχοι προς το παρόν. Δοκίμασε άλλον ποδοσφαιριστή.',
-  it: 'Per ora hai finito le verifiche. Prova con un altro calciatore.',
-  id: 'Jatah pengecekanmu habis untuk saat ini. Coba pesepak bola lain.',
-  ar: 'نفدت محاولات التحقق لديك حاليًا. جرّب لاعبًا آخر.',
-};
-
 /** What a check needs to know about the match and the footballer that the answer path does not carry. */
 export async function liveCheckContext(matchId: string, footballPlayerId: string):
   Promise<{ policy: LiveCheckPolicy; playerName: string | null; reviews: ReviewedCheck[]; evidence?: PlayerEvidence }> {
@@ -342,7 +325,7 @@ export async function runFootballGridLiveCheck(input: {
   let verifyCareer = false;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
-  let careerAnswered = !deployed || pilot === 'off';
+  let careerAnswered = !deployed;
   // A model refusal is not proof against a newly imported appearance.
   const recheck = deployed && known?.outcome === 'refused' && known.review !== 'confirmed';
   if ((!known || recheck) && deployed && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
@@ -411,17 +394,12 @@ export async function runFootballGridLiveCheck(input: {
     }
   }
   if (!known) {
-    const spent = await within<ReadonlyArray<{ in_match: number; today: number }> | null>(sql<Array<{ in_match: number; today: number }>>`
-      SELECT count(*) FILTER (WHERE match_id = ${input.state.matchId})::int AS in_match, count(*)::int AS today
-        FROM football_grid_live_checks
+    const spent = await within<ReadonlyArray<{ today: number }> | null>(sql<Array<{ today: number }>>`
+      SELECT count(*)::int AS today FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
          AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, null);
     if (!spent && deployed) throw new FootballGridJudgeUnavailableError('insufficient check time');
-    const [used] = spent ?? [];
-    if (!spent || (used?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (used?.today ?? 0) >= LIVE_CHECKS_PER_DAY) {
-      if (deployed) throw new BadRequestError(limitHint[input.locale ?? 'en'] ?? limitHint.en, { gridCode: 'GRID_CHECK_LIMIT' });
-      return false;
-    }
+    if (!spent || (spent[0]?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
   if (!known && left() < Math.min(2_000, waitMs * 0.75)) {
     throw new FootballGridJudgeUnavailableError('insufficient check time');

@@ -69,6 +69,13 @@ const limits = vi.hoisted(() => ({ allow: true }));
 vi.mock('../../src/modules/guest/guest-rate-limit.js', () => ({ allowGuestOperation: vi.fn(async () => limits.allow) }));
 vi.mock('../../src/realtime/socket-auth.js', () => ({ socketIpBucket: () => 'ip-bucket' }));
 
+const cancelled = vi.hoisted(() => ({ ids: new Set<string>(), all: false }));
+vi.mock('../../src/realtime/services/cancelled-search.js', () => ({
+  isSearchCancelled: async (searchId: string) => cancelled.all || cancelled.ids.has(searchId),
+  resumesCancelledSearch: async ({ resume, searchId }: { resume?: boolean; searchId?: string }) => Boolean(resume && searchId && cancelled.ids.has(searchId)),
+  rememberResumedSearch: async () => undefined,
+}));
+
 import {
   AuctionContentUnavailableError,
   AuctionStartingPriceUnavailableError,
@@ -243,6 +250,19 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     auctionStateStoreMock.load.mockResolvedValueOnce({ phase: 'bidding', seats: [{ userId: 'guest-9', isBot: false, forfeited: false }] } as never);
     await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
     expect(roomEmit).not.toHaveBeenCalled();
+  });
+
+  it('a guest table whose search was cancelled is not seated: resumed after it, or cancelled through another server', async () => {
+    const { io } = createIo();
+    const socket = createSocket({ id: 'guest-15', nickname: 'Quiet Libero 3000', is_guest: true });
+    cancelled.ids.add('gone');
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en', resume: true, searchId: 'gone' }, { context: deterministicContext });
+      expect(socket.emit.mock.calls).toEqual([['auction:search_cancelled', { searchId: 'gone', reason: 'cancelled' }]]);
+      cancelled.all = true;
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+      expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    } finally { cancelled.ids.clear(); cancelled.all = false; }
   });
 
   it('a cancel that arrives while the language is still looked up is kept', async () => {

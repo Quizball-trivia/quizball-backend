@@ -376,6 +376,21 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).toHaveBeenCalledTimes(1);
   });
 
+  it('a guest search cancelled through another server seats nobody', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-14'), { locale: 'en', theme: 'european' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { searchId } = (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
+      .flatMap((r) => r.value.emit.mock.calls).filter(([event, p]) => event === 'grid:search_state' && (p as { state: string }).state === 'searching').at(-1)![1] as { searchId: string };
+    // What the other server leaves behind; this one's pending start knows nothing of it.
+    await rememberCancelledSearch(searchId);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await run;
+    expect(state.createMatch).not.toHaveBeenCalled();
+  });
+
   it('a restored guest search that is cancelled ends the one it came from too', async () => {
     vi.useFakeTimers();
     flags.delayMs = 5_000;

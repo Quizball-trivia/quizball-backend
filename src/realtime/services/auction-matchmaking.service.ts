@@ -32,7 +32,7 @@ import {
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
-import { rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { countUnnamedCancel, isSameSearch, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch, unnamedCancels } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
@@ -221,6 +221,8 @@ export const auctionMatchmakingService = {
       return;
     }
 
+    const cancelsBefore = await unnamedCancels(user.id).catch(() => Infinity);
+
     // Block only if the user is GENUINELY still in a live match/lobby. The
     // `socket.data.matchId` flag can go stale (match finished, user forfeited/
     // left, or a reconnect re-set it) — so we self-heal like ranked does:
@@ -306,8 +308,8 @@ export const auctionMatchmakingService = {
       socket,
       async () => {
         // Under the lock, as the cancel is: one that comes later finds the search.
-        if (await resumesCancelledSearch(rawInput)) {
-          socket.emit('auction:search_cancelled', { searchId: rawInput.searchId!, reason: 'cancelled' });
+        if (await resumesCancelledSearch(rawInput) || await unnamedCancels(user.id) > cancelsBefore) {
+          socket.emit('auction:search_cancelled', { searchId: rawInput.searchId ?? null, reason: 'cancelled' });
           return;
         }
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { preserveWaitingLobbies: input.resume === true });
@@ -469,6 +471,8 @@ export const auctionMatchmakingService = {
     if (!user?.id) return;
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
+    // Before anything waits: a search pressed after this cancel must not be taken for one before it.
+    if (!shownSearchId) await countUnnamedCancel(user.id).catch(() => {});
 
     await userSessionGuardService.runWithUserTransitionLock(
       io,
@@ -491,7 +495,10 @@ export const auctionMatchmakingService = {
             });
             return;
           }
-          const removed = await removeQueuedSearchForUser(redis, user.id);
+          const queuedId = shownSearchId ? await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id) : null;
+          // An old page leaving its old search: the one started since is not what it cancels.
+          const newer = shownSearchId && queuedId && !await isSameSearch(shownSearchId, queuedId);
+          const removed = newer ? null : await removeQueuedSearchForUser(redis, user.id);
           // Every tab that shows the search hears it; one that is offline now is told when it asks to resume.
           for (const searchId of new Set([removed?.searchId, shownSearchId])) if (searchId) await rememberCancelledSearch(searchId).catch(() => {});
           const cancelled = { searchId: removed?.searchId ?? shownSearchId ?? null, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload;

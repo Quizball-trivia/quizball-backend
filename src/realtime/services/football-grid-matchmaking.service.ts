@@ -53,7 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
-import { rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -982,6 +982,8 @@ export const footballGridMatchmakingService = {
     const token = beginPracticeStart(key);
     const current = () => isPracticeStartCurrent(key, token);
     const searchId = randomUUID();
+    // The cancel may have reached another server, which cannot see this wait.
+    const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
     try {
       if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
@@ -1024,7 +1026,7 @@ export const footballGridMatchmakingService = {
       });
       const proceed = await waitForPracticeStart(key, token, delayMs);
       // Cancelled or superseded: nothing to pair.
-      if (!proceed) return;
+      if (!proceed || await cancelledElsewhere()) return;
       if (!socket.connected) {
         await endOrphanedPractice(io, userId, search.searchId);
         return;
@@ -1046,8 +1048,10 @@ export const footballGridMatchmakingService = {
         return;
       }
       if (!current()) return;
+      let cancelled = false;
       const admitted = await userSessionGuardService.withUserSessionLock(userId, async () => {
-        if (!current()) return null;
+        cancelled = await cancelledElsewhere();
+        if (cancelled || !current()) return null;
         // Re-read under the lock: prepareForQueueJoin cleans up open lobbies,
         // and a room the guest joined since the wait began must survive.
         const locked = await userSessionGuardService.resolveState(userId);
@@ -1056,7 +1060,7 @@ export const footballGridMatchmakingService = {
         }
         return userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
       }, { waitMs: 1_200 });
-      if (!current()) {
+      if (cancelled || !current()) {
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
         return;
       }

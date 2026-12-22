@@ -58,6 +58,10 @@ export function attachPracticeSearchId(key: string, token: number, searchId: str
   if (entry && entry.token === token) entry.searchId = searchId;
 }
 
+export function practiceSearchId(key: string): string | null {
+  return pending.get(key)?.searchId ?? null;
+}
+
 export function isPracticeStartCurrent(key: string, token: number): boolean {
   return pending.get(key)?.token === token;
 }

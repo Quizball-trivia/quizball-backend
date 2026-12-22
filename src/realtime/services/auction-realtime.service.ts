@@ -8,7 +8,8 @@ import { config } from '../../core/config.js';
 import { socketIpBucket } from '../socket-auth.js';
 import { botPlayerSummaries, emitAuctionMatchFound } from './auction-prematch.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
-import { announcePracticeStart, practiceStartedElsewhere, withdrawPracticeStart, beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
+import { isSearchCancelled, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { announcePracticeStart, attachPracticeSearchId, practiceStartedElsewhere, withdrawPracticeStart, beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
 import { logger } from '../../core/logger.js';
@@ -77,6 +78,7 @@ export interface AuctionStartAiMatchServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
   resume?: boolean;
+  searchId?: string;
 }
 
 export interface AuctionStartAiMatchOptions {
@@ -217,12 +219,20 @@ async function handleStartPracticeMatch(
     return;
   }
   const pressedAtMs = Date.now();
+  // Before the claim below, which would stop the search started since.
+  if (rawInput.resume && await resumesCancelledSearch(rawInput).catch(() => false)) {
+    socket.emit('auction:search_cancelled', { searchId: rawInput.searchId ?? null, reason: 'cancelled' });
+    return;
+  }
   // Claim the start before any async step: a newer start (second tab,
   // reconnect retry) supersedes this one at every await below.
   const key = `auction:${user.id}`;
   const token = beginPracticeStart(key);
   const current = () => isPracticeStartCurrent(key, token);
   const searchId = randomUUID();
+  attachPracticeSearchId(key, token, searchId);
+  // The cancel may have reached another server, which cannot see this wait.
+  const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
@@ -269,6 +279,7 @@ async function handleStartPracticeMatch(
     const searchStartedAt = Date.now();
     const humans: AuctionMatchHumanPlayer[] = [{ userId: user.id, displayName: user.nickname ?? 'Player', isGuest: true }];
     const avatarCustomization = parseStoredAvatarCustomization(user.avatar_customization);
+    await rememberResumedSearch(rawInput, searchId).catch(() => {});
     await announcePracticeStart('auction', user.id, searchId, delayMs);
     if (!current()) return;
     socket.emit('auction:search_start', {
@@ -281,7 +292,7 @@ async function handleStartPracticeMatch(
       botCount: 0,
     } satisfies AuctionSearchStartedPayload);
     const proceed = await waitForPracticeStart(key, token, delayMs);
-    if (!proceed) return;
+    if (!proceed || await cancelledElsewhere()) return;
     // The tab that searched is gone; one that only shows its search would do so for ever.
     const endOrphanedSearch = async () => {
       if (await practiceStartedElsewhere('auction', user.id, searchId)) return;
@@ -301,7 +312,7 @@ async function handleStartPracticeMatch(
       return;
     }
   const completed = await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
-    if (!current()) return;
+    if (await cancelledElsewhere() || !current()) return;
     if (!socket.connected) { await endOrphanedSearch(); return; }
     // Under the lock: a table another replica/tab seated since the wait is
     // re-attached here, so two starts can never produce two tables.

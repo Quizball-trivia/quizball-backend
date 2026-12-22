@@ -33,6 +33,12 @@ class FakeRedis {
     return Promise.resolve('OK');
   }
 
+  incr(key: string): Promise<number> {
+    const next = Number(this.strings.get(key) ?? 0) + 1;
+    this.strings.set(key, String(next));
+    return Promise.resolve(next);
+  }
+
   sAdd(key: string, value: string): Promise<number> {
     const set = this.sets.get(key) ?? new Set<string>();
     const had = set.has(value);
@@ -1023,6 +1029,54 @@ describe('auctionMatchmakingService', () => {
     await auctionMatchmakingService.handleSearchStart(io, tabOne, { locale: 'en', resume: true, searchId: first });
     expect(scheduledSearchIds()).toHaveLength(3);
     expect(tabOne.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: first, reason: 'cancelled' });
+  });
+
+  it('two devices that each resumed one search: the cancel on either ends it for both', async () => {
+    const { io } = createIo();
+    const [one, two] = [socket('u1', 'One'), socket('u1', 'One')];
+    const resume = async (tab: typeof one, searchId: string) => {
+      await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+      return scheduledSearchIds().at(-1)!;
+    };
+    await auctionMatchmakingService.handleSearchStart(io, one, { locale: 'en' });
+    const first = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, one);
+    const branch = await resume(one, first);
+    await auctionMatchmakingService.handleSocketDisconnect(io, one);
+    await resume(two, first);
+    await auctionMatchmakingService.handleSearchCancel(io, two, scheduledSearchIds().at(-1));
+    const before = scheduledSearchIds().length;
+    await resume(one, branch);
+    expect(scheduledSearchIds()).toHaveLength(before);
+    expect(one.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: branch, reason: 'cancelled' });
+  });
+
+  it('a cancel pressed while the start is still being prepared stops it; a press after it searches', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    let known!: (locale: string) => void;
+    contentServiceMock.resolveContentLocale.mockReturnValueOnce(new Promise((resolve) => { known = resolve; }) as never);
+    const run = auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    for (let i = 0; i < 50 && !known; i += 1) await Promise.resolve();
+    await auctionMatchmakingService.handleSearchCancel(io, tab);
+    known('en');
+    await run;
+    expect(scheduledSearchIds()).toEqual([]);
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    expect(scheduledSearchIds()).toHaveLength(1);
+  });
+
+  it('a late cancel of an old search leaves the one started since', async () => {
+    const { io, roomEmit } = createIo();
+    const [stale, tab] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const old = '00000000-0000-4000-8000-000000000003';
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchCancel(io, stale, old);
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBe(scheduledSearchIds()[0]);
+    expect(roomEmit).not.toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.anything());
+    expect(stale.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: old, reason: 'cancelled' });
   });
 
   it('a cancel pressed before the resumed search is back in the queue still counts', async () => {

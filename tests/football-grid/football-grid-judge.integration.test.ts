@@ -547,11 +547,11 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await activateVersion(factVersion);
     await setRollout(100);
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
-    const mine = (await hq.boards(factVersion)).filter((row) => BOARD_IDS.includes(row.id));
+    const mine = (await hq.boards(factVersion, '2026-12-22')).filter((row) => BOARD_IDS.includes(row.id));
     expect(mine.length).toBeGreaterThan(0);
     expect(mine[0]).toMatchObject({ status: 'certified', inPool: true, daily: false });
     expect((await hq.criteria(factVersion)).some((row) => row.definitionId && row.members > 0)).toBe(true);
-    await hq.days();
+    await hq.days('2026-12-22');
     await hq.offBoards();
     await hq.disagreements(factVersion, 0.9, 20);
     const refusedNow = async () => (await hq.refusals(factVersion, 1)).filter((row) => row.playerId === ADDED_PLAYER).reduce((sum, row) => sum + row.times, 0);

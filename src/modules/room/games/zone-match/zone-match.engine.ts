@@ -4,7 +4,7 @@ import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
-  CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
+  CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
@@ -443,10 +443,12 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   const openNumeric = m.numeric && !m.numeric.result && m.battleStep === 'numeric' ? m.numeric : null;
   // The window is measured from the deadline, not startedAt: a Substitution keeps the first question's startedAt
   // (the scoring clock), and rebasing on it would hand the substitute an oversized window.
+  // Any other question gets back the window it was asked with, which a deploy may have changed since.
+  const swapped = m.played.player.includes('substitution') || m.played.opponent.includes('substitution');
   // The open draft bans get their whole window back (its lead-in included), like an open question.
   const openDraft = m.stage === 'draft' && m.draft?.step === 'ban' && m.advanceAt !== null ? m.advanceAt : null;
   const lost = openMcq
-    ? nowMs - (openMcq.deadline - MCQ_MS)
+    ? nowMs - (openMcq.deadline - (swapped ? MCQ_MS : questionMs(openMcq)))
     : openNumeric
       ? nowMs - (openNumeric.deadline - NUMERIC_MS)
       : openDraft !== null

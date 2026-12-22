@@ -4,6 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import {
   footballGridAddNames,
+  warmGridAliasIndex,
   footballGridNameUniverse,
   footballGridUniverseSnapshot,
   normalizeFootballGridAnswer,
@@ -140,10 +141,11 @@ async function loadVersionData(versionId: string): Promise<VersionData> {
   const namesakes: FootballGridNameUniverse = { holders: (key) => index.get(key) ?? [], pending: () => false };
   // Building it indexes every alias of the version: done here, in the (background) load, not on a first answer.
   const indexStart = performance.now();
+  const maxIndexSliceMs = await warmGridAliasIndex(aliasesByPlayer);
   const universe = footballGridNameUniverse([aliasesByPlayer], namesakes);
   const indexMs = Math.round(performance.now() - indexStart);
   const canonicalOf = await footballGridEligibilityRepo.getPlayerIdentities(versionId);
-  logger.info({ versionId, indexMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
+  logger.info({ versionId, indexMs, maxIndexSliceMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
   return { aliasesByPlayer, namesakes, universe, canonicalOf };
 }
 

@@ -16,6 +16,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_rewards_te
 
 const { rankedService } = await import('../../src/modules/ranked/ranked.service.js');
 const { setRewardsEnabledForTests } = await import('../../src/modules/rewards/rewards.service.js');
+const { config } = await import('../../src/core/config.js');
 const { earnRankedCoins } = await import('../../src/modules/rank/rank.payout.js');
 
 const DAY = '2026-12-22T10:00:00Z';
@@ -36,6 +37,19 @@ const paidOn = async (matchId: string, userId: string) => (await db.sql<Array<{ 
 
 describe.skipIf(!url)('old ranked quiz coins on real Postgres', { timeout: 30_000 }, () => {
   afterAll(async () => { setRewardsEnabledForTests(null); await db.sql.end({ timeout: 5 }); });
+
+  // First on purpose: nothing in this process has looked for the rewards tables yet, as right after a restart.
+  it('a match settled before anything checked the rewards tables is paid by the new rule too', async () => {
+    const flag = config.SEASON3_REWARDS_ENABLED;
+    (config as { SEASON3_REWARDS_ENABLED: boolean }).SEASON3_REWARDS_ENABLED = true;
+    try {
+      const [a, b] = [await newUser(), await newUser()];
+      await rankedService.settleCompletedRankedMatch(await played(a, b, 'forfeit'));
+      expect([await coinsOf(a), await coinsOf(b)]).toEqual([100, 0]);
+    } finally {
+      (config as { SEASON3_REWARDS_ENABLED: boolean }).SEASON3_REWARDS_ENABLED = flag;
+    }
+  });
 
   it('pays 100 for the day\'s first three, win or lose, then nothing; a new day pays again', async () => {
     setRewardsEnabledForTests(true);

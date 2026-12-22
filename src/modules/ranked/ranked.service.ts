@@ -16,7 +16,7 @@ import { isPersistentBot, isUserAccountFinalized } from '../users/ai-classificat
 import { isProgressionEligible } from '../users/capabilities.js';
 import { governorService } from '../bots/governor/governor.service.js';
 import { RANKED_GAME_COINS } from '../rank/rank.games.js';
-import { isRewardsEnabled } from '../rewards/rewards.service.js';
+import { isRewardsEnabled, rewardsReady } from '../rewards/rewards.service.js';
 import { storeRepo } from '../store/store.repo.js';
 import type { Json } from '../../db/types.js';
 import { rankedRepo } from './ranked.repo.js';
@@ -581,6 +581,8 @@ export const rankedService = {
     }> = [];
     // Season 3 pay: the flat ranked amount inside the day's allowance shared with Kick Off, Tic Tac Toe and Auction,
     // whatever the result; whoever walked out earns nothing (a flat amount would pay for quitting).
+    // (Right after a restart the rewards tables are not checked yet; recovery may settle before that.)
+    if (config.SEASON3_REWARDS_ENABLED) await rewardsReady();
     const flatPay = isRewardsEnabled();
 
     for (const player of missingPlayers) {

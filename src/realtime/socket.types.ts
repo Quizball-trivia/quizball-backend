@@ -1744,11 +1744,16 @@ export interface InterServerEvents {
     matchId: string,
     phase: MatchUiReadyPhase,
   ) => void;
+  'match:next_question_ack': (userId: string, matchId: string, qIndex: number) => void;
   'grid:socket_transition': (
     payload: import('./football-grid-socket-transition.js').FootballGridSocketTransitionPayload,
   ) => void;
   'lobby:sockets_left': (
     payload: import('./services/lobby-membership.helpers.js').LobbySocketsLeftPayload,
+  ) => void;
+  /** Kick Off bot seats a stopping server let go of: the others take them over at once. */
+  'zone:bots_released': (
+    seats: Array<{ matchId: string; botUserId: string }>,
   ) => void;
 }
 

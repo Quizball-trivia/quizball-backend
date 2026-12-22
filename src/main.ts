@@ -71,7 +71,16 @@ import {
   withDbWatchdogProbe,
 } from './db/index.js';
 import { DbWatchdog } from './db/watchdog.js';
-import { initSocketServer, stopPartnerRankedRealtime } from './realtime/socket-server.js';
+import {
+  handOverZoneMatchBots,
+  initSocketServer,
+  socketWorkPending,
+  stopPartnerRankedRealtime,
+  stopRealtimeLoops,
+  stopSharedWork,
+} from './realtime/socket-server.js';
+import { closeToPlayers, handOverPlayers, handoverPlan } from './realtime/server-handover.js';
+import { retireServer, startServingHeartbeat } from './realtime/serving-servers.js';
 import { closeRedisClients } from './realtime/redis.js';
 import { shutdownAnalyticsEvents, shutdownPostHog } from './core/analytics.js';
 import { startAiFriendResponder, stopAiFriendResponder } from './modules/friends/ai-friend-responder.service.js';
@@ -111,6 +120,7 @@ const server = httpServer.listen(config.PORT, () => {
     },
     `Server started on port ${config.PORT} with Socket.IO`
   );
+  startServingHeartbeat();
 });
 startAiFriendResponder();
 startGuestSweeper();
@@ -233,21 +243,61 @@ if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
 
-// Graceful shutdown
+// Graceful shutdown: hand the players over, let local work run out, then close from the outside in.
+// scripts/chaos/deploy-handover.ts plays a deploy against real servers.
+const SHUTDOWN_GRACE_MS = Math.max(10, Number(process.env.RAILWAY_DEPLOYMENT_DRAINING_SECONDS) || 0) * 1000;
+let shuttingDown = false;
+
+/** The steps below add up to 36 s when every one of them is stuck; a shorter grace period shortens them all. */
+const CLOSE_SCALE = Math.min(1, (handoverPlan(SHUTDOWN_GRACE_MS).closeMs - 2_000) / 36_000);
+
+/** Waits for the work, but not for ever: one stuck step must not cost the ones after it. */
+const bounded = async (step: string, fullMs: number, work: Promise<unknown>, atLeastMs = 0): Promise<void> => {
+  const ms = Math.round(Math.max(fullMs * CLOSE_SCALE, atLeastMs));
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), ms); });
+  const result = await Promise.race([work.catch((error) => logger.error({ error, step }, 'Shutdown cleanup step failed')), late]);
+  clearTimeout(timer);
+  if (result === 'late') logger.warn({ step, ms }, 'Shutdown step took too long; going on without it');
+};
+
+const allOf = (work: unknown[]): Promise<void> => Promise.allSettled(work).then((results) => {
+  for (const result of results) {
+    if (result.status === 'rejected') logger.error({ error: result.reason }, 'Shutdown cleanup step failed');
+  }
+});
+
+/** Socket work and the database both idle for a second. */
+const workFinished = async (stillWanted: () => boolean): Promise<void> => {
+  for (let idleTicks = 0; idleTicks < 5 && stillWanted();) {
+    const db = dbPoolStats();
+    idleTicks = socketWorkPending() || io.sockets.sockets.size + db.inflight + db.queued > 0 ? 0 : idleTicks + 1;
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+  }
+};
+
 const shutdown = async (signal: string) => {
-  logger.info({ signal }, 'Received shutdown signal');
-  dbWatchdog.stop();
+  // The platform and a person may both send one, and more than once.
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const startedAt = Date.now();
+  let phase = 'handover';
+  logger.info({ signal, graceMs: SHUTDOWN_GRACE_MS }, 'Received shutdown signal');
+  setTimeout(() => {
+    logger.error({ phase, pool: dbPoolStats() }, 'Shutdown did not finish in time; exiting');
+    void shutdownLokiLogStream().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1_000);
+  }, SHUTDOWN_GRACE_MS - 2_000);
+
   stopRoadToGoalBots();
   stopSquadSpinBots();
   stopTriviaMinesBots();
   stopFreeKicksBots();
-  // Stop responder ticks immediately (server.close waits for open connections,
-  // during which the interval could still fire) and drain the in-flight tick
-  // before the DB pool closes so a mid-tick accept never hits a closing pool.
+  // Background work moves to the other servers at once; games keep running here until their players are gone.
   stopShowPackLoop();
   stopReportsLoop();
   stopGameBuildLoop();
-  const responderStopped = Promise.all([
+  const workersStopped = allOf([
     stopAiFriendResponder(),
     stopGuestSweeper(),
     stopGuestJourneyWorker(),
@@ -275,36 +325,57 @@ const shutdown = async (signal: string) => {
     stopMobilePushWorker(),
     stopRetentionEmailWorker(),
     stopSeason3FeedbackWorker(),
-    stopRewards(),
     stopDailyAttemptSweeper(),
     stopWlRewardsWorker(),
     footballGridJudgeWarmer.stop(),
-  ]).catch((error) => {
-    logger.error({ error }, 'Shutdown cleanup step failed');
-  });
+  ]);
+
+  await bounded('retire', 2_000, retireServer());
+  const handover = config.DEPLOY_HANDOVER_ENABLED && signal === 'SIGTERM'
+    ? await handOverPlayers(io, SHUTDOWN_GRACE_MS, {
+      onSuccessor: () => bounded('shared work', 30_000, stopSharedWork()),
+      onPlayersGone: () => bounded('realtime loops', 8_000, stopRealtimeLoops()),
+    }).catch((error) => {
+      logger.error({ error }, 'Hand-over failed; closing');
+      return null;
+    })
+    : null;
+  if (handover) logger.info(handover, 'Players handed over');
+
+  phase = 'loops';
+  dbWatchdog.stop();
   // A Freecroco ranked reconciliation still running settles through the socket server: let it finish first.
-  await stopPartnerRankedRealtime().catch((error) => logger.error({ error }, 'Shutdown cleanup step failed'));
-  io.close();
-  server.close(async () => {
-    await responderStopped;
-    // Requests are done: drain the content-gap and analytics-event buffers (bounded) and let a running sweep finish, before the pool closes.
-    await Promise.allSettled([stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents()]);
-    const results = await Promise.allSettled([
-      closeRedisClients(),
-      shutdownPostHog(),
-      shutdownLokiLogStream(),
-      shutdownTelemetry(),
-      disconnectDb(),
-    ]);
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        logger.error({ error: result.reason }, 'Shutdown cleanup step failed');
-      }
-    }
-    logger.info('Server closed');
-    process.exit(0);
-  });
+  await bounded('loops', 8_000, allOf([stopPartnerRankedRealtime(), stopRealtimeLoops(), workersStopped]));
+  // It also listens to the results of ranked games that end here: not earlier than this.
+  stopRewards();
+  let botSeats = 0;
+  await bounded('bots', 2_000, handOverZoneMatchBots(io).then((seats) => { botSeats = seats; }));
+
+  phase = 'sockets';
+  // Normally nobody is left. Whoever is leaves now, while their disconnect work can still reach the database.
+  closeToPlayers(io, true);
+  let waiting = true;
+  // Disconnects of players who left in the last seconds: they get all the time the steps after this one do not need.
+  const spareMs = startedAt + SHUTDOWN_GRACE_MS - 3_000 - 18_000 * CLOSE_SCALE - Date.now();
+  await bounded('work', 6_000, workFinished(() => waiting), spareMs);
+  waiting = false;
+  // io.close() closes the HTTP server too and waits for it; idle keep-alive connections would hold that for 75 s.
+  const freeIdle = setInterval(() => server.closeIdleConnections(), 200);
+  server.closeIdleConnections();
+  await bounded('sockets', 4_000, io.close());
+  clearInterval(freeIdle);
+  server.closeAllConnections();
+
+  phase = 'dependencies';
+  // Requests are done: drain the content-gap and analytics-event buffers and let a running sweep finish, before the pool closes.
+  await bounded('buffers', 5_000, allOf([
+    stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
+  ]));
+  await bounded('connections', 7_000, allOf([closeRedisClients(), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
+  logger.info({ ...handover, botSeats, totalMs: Date.now() - startedAt }, 'Server closed');
+  await bounded('logs', 2_000, shutdownLokiLogStream());
+  process.exit(0);
 };
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

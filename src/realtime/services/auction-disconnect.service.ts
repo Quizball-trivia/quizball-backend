@@ -53,6 +53,7 @@ import {
   getAuctionDisconnectedUser,
   getAuctionPause,
   hasReplacementAuctionMatchSocket,
+  getAuctionDisconnectCount,
   incrementAuctionDisconnectCount,
   markAuctionUserDisconnected,
   MAX_AUCTION_DISCONNECTS,
@@ -108,8 +109,7 @@ export async function handleAuctionSocketDisconnect(
   const userId = socket.data.user?.id;
   if (!userId) return;
 
-  const boundMatchId = socket.data.matchId;
-  const matchId = boundMatchId ?? await auctionStateStore.getActiveMatchIdForUser(userId);
+  const matchId = socket.data.matchId ?? await auctionStateStore.getActiveMatchIdForUser(userId);
   if (!matchId) return;
 
   const state = await auctionStateStore.load(matchId);
@@ -118,14 +118,21 @@ export async function handleAuctionSocketDisconnect(
   const seat = findAuctionSeatByUserId(state, userId);
   if (!seat || seat.isBot) return;
 
-  await armAuctionDisconnectGrace(io, state, userId, socket.id);
+  const { serverMove, roomsLeft } = socket.data;
+  // Moved by this server: only the tab at the table stands for an absence, so another tab of theirs, moved in the same
+  // moment, cannot turn it into a counted one. By room, not by socket.data.matchId: a table started by another server
+  // joins the room but cannot set that here.
+  if (serverMove && !roomsLeft?.includes(`match:${matchId}`)) return;
+
+  await armAuctionDisconnectGrace(io, state, userId, socket.id, serverMove === true);
 }
 
 export async function armAuctionDisconnectGrace(
   io: QuizballServer,
   state: AuctionMatchState,
   userId: string,
-  ignoreSocketId?: string
+  ignoreSocketId?: string,
+  serverMove = false
 ): Promise<boolean> {
   const seat = findAuctionSeatByUserId(state, userId);
   if (!seat || seat.isBot || seat.forfeited || state.phase === 'finished') return false;
@@ -162,6 +169,7 @@ export async function armAuctionDisconnectGrace(
       userId,
       seatId: seat.seatId,
       disconnectedAt,
+      ...(serverMove ? { serverMove } : {}),
     },
   );
   return true;
@@ -189,7 +197,10 @@ export async function runAuctionDisconnectDebounceTimer(
   const seat = findAuctionSeatByUserId(state, payload.userId);
   if (!seat || seat.isBot || seat.forfeited) return;
 
-  const disconnectCount = await incrementAuctionDisconnectCount(payload.matchId, payload.userId);
+  // 0 marks a provisional absence, so an uncounted one still shows as at least the first.
+  const disconnectCount = payload.serverMove
+    ? Math.max(1, await getAuctionDisconnectCount(payload.matchId, payload.userId))
+    : await incrementAuctionDisconnectCount(payload.matchId, payload.userId);
   const pauseUntil = disconnected.pauseUntil;
   const graceMs = getAuctionDisconnectGraceMs();
   await markAuctionUserDisconnected({ ...disconnected, disconnectCount });
@@ -198,7 +209,9 @@ export async function runAuctionDisconnectDebounceTimer(
   await scheduleAuctionDisconnectGraceTimer(payload.matchId, payload.userId, payload.seatId, disconnectCount, pauseUntil);
 
   const reason = disconnectCount > MAX_AUCTION_DISCONNECTS ? 'reconnect_limit' : 'disconnect';
-  const remainingReconnects = toRemainingAuctionReconnects(disconnectCount);
+  const remainingReconnects = toRemainingAuctionReconnects(
+    payload.serverMove ? await getAuctionDisconnectCount(payload.matchId, payload.userId) : disconnectCount
+  );
   const opponentPayload = buildOpponentDisconnectedPayload({
     matchId: payload.matchId,
     userId: payload.userId,

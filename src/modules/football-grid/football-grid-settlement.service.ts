@@ -864,4 +864,9 @@ export const footballGridSettlementService = {
     workerTimer.unref?.();
     void processPending().catch(() => {});
   },
+
+  stop(): void {
+    if (workerTimer) clearInterval(workerTimer);
+    workerTimer = null;
+  },
 };

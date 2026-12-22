@@ -8,6 +8,7 @@ const TIMER_ZSET_KEY = 'realtime:timers';
 const TIMER_PAYLOAD_PREFIX = 'realtime:timer:payload:';
 const TIMER_LOCK_PREFIX = 'lock:realtime_timer:';
 const TIMER_PAYLOAD_TTL_SEC = 60 * 60 * 6;
+const HANDLED_PAYLOAD_TTL_SEC = 120;
 const TIMER_POLL_INTERVAL_MS = 500;
 const TIMER_HARNESS_POLL_INTERVAL_MS = 25;
 const TIMER_BATCH_SIZE = 100;
@@ -64,7 +65,7 @@ export type RealtimeTimerPayload =
   | { kind: 'auction_resume_countdown'; matchId: string; userId: string }
   | { kind: 'auction_advance_retry'; matchId: string; phaseHint: 'round' | 'bidding' | 'reveal' }
   | { kind: 'auction_clue_study'; matchId: string; roundId: string; stateVersion: number }
-  | { kind: 'auction_disconnect_debounce'; matchId: string; userId: string; seatId: string; disconnectedAt: string }
+  | { kind: 'auction_disconnect_debounce'; matchId: string; userId: string; seatId: string; disconnectedAt: string; serverMove?: boolean }
   | { kind: 'auction_solo_pick_timeout'; matchId: string; seatId: string; startedAt: string; nonce?: number }
   | { kind: 'auction_turn_timeout'; matchId: string; roundId: string; expectedTurnSeatId: string; stateVersion: number; turnEndsAt: string | null }
   | { kind: 'auction2_advance'; matchId: string }
@@ -116,7 +117,10 @@ export type RealtimeTimerHandlers = Partial<Record<RealtimeTimerKind, RealtimeTi
 let activeIo: QuizballServer | null = null;
 let activeHandlers: RealtimeTimerHandlers = {};
 let pollTimer: NodeJS.Timeout | null = null;
-let pollInFlight = false;
+let pollInFlight: Promise<void> | null = null;
+let stopping = false;
+/** Popped from Redis and not started yet: only this process knows of them. */
+let unstarted: string[] = [];
 const localFallbackTimers = new Map<string, NodeJS.Timeout>();
 /** When each local fallback timer is due, for writers that may only bring a deadline forward. */
 const localFallbackDueAt = new Map<string, number>();
@@ -288,7 +292,7 @@ async function processDueMember(member: string): Promise<void> {
       try {
         await redis.eval(CLEANUP_PAYLOAD_IF_UNSCHEDULED_SCRIPT, {
           keys: [TIMER_ZSET_KEY, timerPayloadKey(member)],
-          arguments: [member],
+          arguments: [member, String(HANDLED_PAYLOAD_TTL_SEC)],
         });
       } catch (err) {
         logger.warn({ err, member }, 'Failed to clear realtime timer payload after processing');
@@ -313,24 +317,67 @@ const POP_DUE_TIMERS_SCRIPT = `
   return items
 `;
 
-// Post-handling cleanup: delete the payload ONLY IF the member is not
-// scheduled (anymore). Atomic on purpose — see the comment at the call site.
+// Not one that was cancelled meanwhile (no payload), nor over a newer deadline.
+// One that another server is running right now (locked) may be the next deadline
+// that run has just set: it comes back a little later.
+const HAND_BACK_TIMERS_SCRIPT = `
+  local back = 0
+  for i = 2, #ARGV do
+    local payloadKey = KEYS[(i - 1) * 2]
+    if redis.call("EXISTS", payloadKey) == 1 then
+      local due = tonumber(ARGV[1]) + redis.call("EXISTS", KEYS[(i - 1) * 2 + 1]) * 1500
+      back = back + redis.call("ZADD", KEYS[1], "NX", due, ARGV[i])
+    end
+  end
+  return back
+`;
+
+// Post-handling cleanup: let the payload go ONLY IF the member is not scheduled
+// (anymore). Atomic on purpose — see the comment at the call site. It expires
+// instead of being deleted: another server may have popped a re-armed deadline
+// of the same member and still need the payload.
 const CLEANUP_PAYLOAD_IF_UNSCHEDULED_SCRIPT = `
   if redis.call("ZSCORE", KEYS[1], ARGV[1]) then
     return 0
   end
-  redis.call("DEL", KEYS[2])
+  redis.call("EXPIRE", KEYS[2], ARGV[2])
   return 1
 `;
 
+const HAND_BACK_ATTEMPTS = 5;
+
+/** Back to Redis for another server. */
+async function handBackUnstarted(): Promise<void> {
+  const members = unstarted.splice(0);
+  if (members.length === 0) return;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const redis = getRedisClient();
+      if (!redis?.isOpen) throw new Error('Redis is not connected');
+      await redis.eval(HAND_BACK_TIMERS_SCRIPT, {
+        keys: [TIMER_ZSET_KEY, ...members.flatMap((member) => [timerPayloadKey(member), timerLockKey(member)])],
+        arguments: [String(Date.now()), ...members],
+      });
+      return;
+    } catch (err) {
+      logger.warn({ err, members, attempt }, 'Failed to hand back realtime timers');
+      if (attempt === HAND_BACK_ATTEMPTS) {
+        // Kept for the next call: the shutdown stops this scheduler once more at its end.
+        unstarted.push(...members);
+        return;
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 1_000); });
+    }
+  }
+}
+
 async function processDueMembers(members: string[]): Promise<void> {
-  let nextIndex = 0;
-  const workerCount = Math.min(TIMER_HANDLER_CONCURRENCY, members.length);
+  unstarted = [...members];
+  if (stopping) return handBackUnstarted();
+  const workerCount = Math.min(TIMER_HANDLER_CONCURRENCY, unstarted.length);
   await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (nextIndex < members.length) {
-      const member = members[nextIndex];
-      nextIndex += 1;
-      if (!member) continue;
+    // Once stopping, whatever is left waits for its hand-back.
+    for (let member = unstarted.shift(); member !== undefined; member = stopping ? undefined : unstarted.shift()) {
       await processDueMember(member).catch((error) => {
         // The shared ready-ack fast path and the durable Redis ceiling are
         // intentionally allowed to race. The loser cannot take the per-match
@@ -378,12 +425,12 @@ async function pollDueTimersOnce(): Promise<void> {
 async function pollDueTimers(): Promise<void> {
   // setInterval does not wait for an async callback. Without this guard, a slow
   // batch lets later polls overlap it and defeats the handler concurrency cap.
-  if (pollInFlight) return;
-  pollInFlight = true;
+  if (pollInFlight || stopping) return;
+  pollInFlight = pollDueTimersOnce();
   try {
-    await pollDueTimersOnce();
+    await pollInFlight;
   } finally {
-    pollInFlight = false;
+    pollInFlight = null;
   }
 }
 
@@ -393,6 +440,7 @@ export function startRealtimeTimerScheduler(
 ): void {
   activeIo = io;
   activeHandlers = handlers;
+  stopping = false;
 
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
@@ -401,6 +449,16 @@ export function startRealtimeTimerScheduler(
   pollTimer.unref?.();
 
   void pollDueTimers();
+}
+
+/** Hands back what has not started, lets the timers already running finish, then stops. New deadlines still go to Redis. */
+export async function drainRealtimeTimerScheduler(): Promise<void> {
+  stopping = true;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  await handBackUnstarted();
+  await pollInFlight?.catch(() => {});
+  stopRealtimeTimerScheduler();
 }
 
 export function stopRealtimeTimerScheduler(): void {

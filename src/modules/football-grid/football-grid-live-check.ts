@@ -3,7 +3,7 @@ import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
 import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
-import { careerSheets, ownTeammate, provenVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
+import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
@@ -472,11 +472,11 @@ export async function runFootballGridLiveCheck(input: {
     if (left() < SEARCH_MS + 1_500) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
-    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5), false, 500))) return null;
+    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), false, 500))) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
     const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
     const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
-    const read = said && provenVerdicts(said, sheets, [row, column]);
+    const read = said && provableVerdicts(said, [row, column]);
     // Only a refusal needs it, and it may not eat into the time kept for the search.
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
     const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
@@ -501,8 +501,8 @@ export async function runFootballGridLiveCheck(input: {
     // Memory is asked only in the time a search does not need; without that time the search is asked at once.
     const recallMs = Math.min(left() - SEARCH_MS, 5_000);
     if (!searched && policy === 'unranked' && !disputed && recallMs >= 1_500) {
-      // Null: the lookup was too slow, so the search is asked instead.
-      const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25), null, recallMs - 1_000);
+      // Null: the lookup was too slow or failed, so the search is asked instead.
+      const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25, recallMs - 1_000).catch(() => null), null, recallMs - 1_000);
       if (allowed === false) unavailable = true;
       else if (allowed) recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left() - SEARCH_MS, 5_000), meter('recall')));
     }

@@ -1,4 +1,5 @@
 import type postgres from 'postgres';
+import { bounded } from '../../db/bounded.js';
 import { aggregateRules } from '../open-answers/career-facts.js';
 
 // Only a sealed version's reviewed, still-current list can turn a missing member
@@ -50,22 +51,13 @@ export async function ruledOutClue(db: postgres.Sql, version: string, player: st
   return ruled?.clue ?? null;
 }
 
-/**
- * A lookup nobody waits for longer than this. The database ends it too: a promise that is only abandoned keeps its
- * connection, and a dozen of them would leave none for the web search and the decision.
- */
+/** The longest a move waits for one of our own records beside a check. */
 export const READ_MS = 250;
-export const boundedRead = <T>(db: postgres.Sql, read: (tx: postgres.Sql) => Promise<T>): Promise<T> =>
-  db.begin(async (transaction) => {
-    const tx = transaction as unknown as postgres.Sql;
-    await tx`SELECT set_config('statement_timeout', ${String(READ_MS)}, true)`;
-    return read(tx);
-  }) as Promise<T>;
 
 /** The clues of a square any record of ours speaks for. A reason to doubt a refusal, never enough to accept an answer. */
 export async function supportedClues(db: postgres.Sql, version: string, player: string, row: string, column: string): Promise<string[]> {
   const parts = [row, column].flatMap(key => (aggregateRules.get(key)?.keys ?? []).map(part => ({ key, part, minimum: aggregateRules.get(key)!.minimum })));
-  const rows = await boundedRead(db, (tx) => tx<{ key: string }[]>`
+  const rows = await bounded(db, READ_MS, (tx) => tx<{ key: string }[]>`
     SELECT k.key FROM (VALUES (${row}::text), (${column}::text)) k(key)
     WHERE EXISTS (SELECT 1 FROM football_grid_criterion_definitions d JOIN football_grid_criterion_players cp ON cp.definition_id=d.id
         WHERE d.entity_ref=k.key AND cp.judge_version_id=${version} AND cp.football_player_id=${player})

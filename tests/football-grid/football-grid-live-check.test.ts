@@ -27,7 +27,7 @@ import {
   clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
-import { playedProof, provenVerdicts, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
+import { provableVerdicts, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
 import type {
   FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState,
 } from '../../src/modules/football-grid/football-grid.types.js';
@@ -542,7 +542,7 @@ describe('Tic Tac Toe live check: one move', () => {
       await expect(runFootballGridLiveCheck(input(policy))).resolves.toBe(true);
       expect(model.search).not.toHaveBeenCalled();
       expect(model.recall).not.toHaveBeenCalled();
-      expect(model.takeCheck.mock.calls).toEqual([['football_grid_sheets', 'recall', 0.5]]);
+      expect(model.takeCheck.mock.calls).toEqual([['football_grid_sheets', 'recall', 0.5, 500]]);
       const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
       expect(update.values).toEqual(expect.arrayContaining(['accepted', 'yes', true, wiki, 'career', JSON.stringify({ sheet: null, decidedBy: 'sheet' })]));
     });
@@ -599,7 +599,9 @@ describe('Tic Tac Toe live check: one move', () => {
       boss.board.rows[0] = criterion('manager:ivo-lumen', 'Ivo Lumen', 'manager');
       hold(own, { key: 'manager:ivo-lumen', url: wiki, sheet: { page: 'Ivo Lumen', managed: ['2003-2005 Lumen FC'] } });
       model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
       await expect(runFootballGridLiveCheck({ ...input('ranked'), state: boss })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
       expect(String(model.readEvidence.mock.calls[0]![1])).toContain('2003-2005 Lumen FC');
     });
 
@@ -634,6 +636,7 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(sheetIsHis('player:p1', sheet, 'I. Lumen', '1981-02-03')).toBe(true);
       expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', '1981-01-01')).toBe(true);
       expect(sheetIsHis('player:p1', sheet, 'Jude Lumen', '1981-01-01')).toBe(false);
+      expect(sheetIsHis('player:p1', { ...sheet, born: '1981-01-01' }, 'Jude Lumen', '1981-01-01')).toBe(false);
       expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', '1981-02-04')).toBe(false);
       expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', null)).toBe(true);
       expect(sheetIsHis('player:p1', sheet, 'Jude Lumen', null)).toBe(false);
@@ -642,65 +645,26 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(sheetIsHis('manager:ivo-lumen', { page: 'Jude Lumen' }, null, null)).toBe(false);
     });
 
-    describe('proof that he played', () => {
-      const clue = (family: FootballGridCriterionView['family'], key: string) => ({ family, key });
-      const boss = clue('manager', 'manager:ivo-lumen');
-      const clubs = (...list: string[]) => ({ clubs: list });
-      const managed = (...list: string[]) => ({ managed: list });
-
-      it.each([
-        ['his whole spell is inside the manager\'s time', '2011-2013 Lumen FC [1 league games]', '2010-2014 Lumen FC', true],
-        ['too many games to have missed the shared seasons', '2008-2013 Lumen FC [130 league games]', '2011-2014 Lumen FC', true],
-        ['the games fit into the seasons before the manager', '2008-2013 Lumen FC [90 league games]', '2011-2014 Lumen FC', false],
-        ['no games', '2011-2013 Lumen FC [0 league games]', '2010-2014 Lumen FC', false],
-        ['unknown games', '2011-2013 Lumen FC [? league games]', '2010-2014 Lumen FC', false],
-        ['years only touch', '2011-2013 Lumen FC [70 league games]', '2013-2015 Lumen FC', false],
-        ['another side of the club', '2011-2013 Lumen FC B [70 league games]', '2010-2014 Lumen FC', false],
-        ['a loan inside one year', '2012 Lumen (loan) [4 league games]', '2010-2014 Lumen FC', true],
-        ['one year at the edge', '2010 Lumen (loan) [4 league games]', '2010-2014 Lumen FC', false],
-        ['games of two spells together', '2008-2009, 2011-2013 Lumen FC [30 league games]', '2010-2014 Lumen FC', false],
-      ])('manager: %s', (_case, spell, job, proven) => {
-        expect(playedProof(boss, clubs(spell), managed(job))).toBe(proven);
-      });
-
-      it('manager of a national team: all his caps fall in that time', () => {
-        const caps = (line: string) => ({ clubs: [], 'national teams': [line] });
-        expect(playedProof(boss, caps('2011-2013 Lumenia [9 caps]'), managed('2010-2014 Lumenia'))).toBe(true);
-        expect(playedProof(boss, caps('2009-2013 Lumenia [90 caps]'), managed('2010-2014 Lumenia'))).toBe(false);
-      });
-
-      it('teammate: together they can have missed fewer seasons than they share', () => {
-        const mate = clue('teammate', 'teammate:p9');
-        expect(playedProof(mate, clubs('2010-2013 Lumen FC [90 league games]'), clubs('2010-2013 Lumen FC [70 league games]'))).toBe(true);
-        expect(playedProof(mate, clubs('2010-2013 Lumen FC [30 league games]'), clubs('2010-2013 Lumen FC [70 league games]'))).toBe(false);
-        expect(playedProof(mate, clubs('2010-2013 Lumen FC [90 league games]'), null)).toBe(false);
-      });
-
-      it('a league title needs games in every season of the spell; a cup is never proven', () => {
-        const title = clue('trophy_award', 'trophy:lumen-league-title');
-        const own = (games: number) => ({ ...clubs(`2010-2013 Lumen FC [${games} league games]`), honours: ['Lumen: Lumen League 2009–10, 2011–12', 'Lumen FC: Lumen Cup 2010–11'] });
-        expect(playedProof(title, own(90), null)).toBe(true);
-        expect(playedProof(title, own(70), null)).toBe(false);
-        expect(playedProof(title, { ...own(90), honours: ['Lumen FC: Lumen League 2013–14'] }, null)).toBe(false);
-        expect(playedProof(clue('trophy_award', 'trophy:lumen-cup'), own(90), null)).toBe(false);
-        expect(playedProof(clue('wildcard', 'wildcard:treble-winner'), own(90), null)).toBe(false);
-        expect(playedProof(clue('club', 'club:lumen-fc'), own(90), null)).toBeNull();
-      });
-
-      it('changes only what can be counted, and never a refusal', () => {
-        const evidence = { player: { url: wiki, sheet: clubs('2011-2013 Lumen FC [70 league games]') },
-          clues: [{ url: wiki, sheet: managed('2010-2014 Lumen FC') }, null] as [{ url: string; sheet: Record<string, unknown> }, null] };
-        const both = [boss, clue('trophy_award', 'trophy:lumen-cup')];
-        expect(provenVerdicts(['unsure', 'yes'], evidence, both)).toEqual(['yes', 'unsure']);
-        expect(provenVerdicts(['no', 'no'], evidence, both)).toEqual(['no', 'no']);
-      });
+    it('a page never proves that he played with or under someone, or in a winning campaign; it can rule that out', () => {
+      for (const [family, key] of [['manager', 'manager:x'], ['teammate', 'teammate:x'], ['trophy_award', 'trophy:x'], ['wildcard', 'wildcard:treble-winner']] as const) {
+        expect(provableVerdicts(['yes', 'yes'], [{ family, key }, { family: 'club', key: 'club:x' }])).toEqual(['unsure', 'yes']);
+        expect(provableVerdicts(['no', 'yes'], [{ family, key }, { family: 'wildcard', key: 'wildcard:major-leagues-3' }])).toEqual(['no', 'yes']);
+      }
     });
 
-    it('other games: a slow allowance lookup for memory leads to the web, not to a cancelled move', async () => {
+    it.each(['slow', 'failed'])('other games: a %s allowance lookup for memory leads to the web, not to a cancelled move', async (how) => {
       config.FOOTBALL_GRID_SHEETS = 'off';
-      model.takeCheck.mockImplementation(async (_pool: string, step: string) => { if (step === 'recall') await new Promise((done) => setTimeout(done, 600)); return true; });
-      model.recall.mockResolvedValue(yes);
-      try { await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true); } finally { config.FOOTBALL_GRID_SHEETS = 'on'; }
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = 7_400;
+      model.takeCheck.mockImplementation((_pool: string, step: string) => (step === 'search' ? Promise.resolve(true)
+        : how === 'slow' ? new Promise(() => {}) : Promise.reject(new Error('busy'))));
+      model.search.mockResolvedValue({ ...yes, source: page });
+      try { await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true); } finally {
+        config.FOOTBALL_GRID_SHEETS = 'on';
+        config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = wait;
+      }
+      expect(model.recall).not.toHaveBeenCalled();
+      expect(model.search).toHaveBeenCalledOnce();
     });
 
     it('other games: a disputed refusal goes to the web, not to the model\'s memory', async () => {
@@ -784,6 +748,7 @@ describe('Tic Tac Toe live check: one move', () => {
       hold(own, { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: null,
         sheet: { page: 'Jory Vesper (footballer)', managed: [], clubs: ['2002-2005 Lumen FC [79 league games]'], honours: ['Quill Shield'] } });
       model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
       await runFootballGridLiveCheck({ ...input('ranked'), state: teammate, typed: 'typed words' });
       const sent = String(model.readEvidence.mock.calls[0]![1]);
       expect(sent).toContain('2002-2005 Lumen FC');

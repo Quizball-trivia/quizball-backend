@@ -511,28 +511,30 @@ export const auctionMatchmakingService = {
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
 
-    const left = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
+    const otherSockets = await io.in(`user:${user.id}`).fetchSockets().catch(() => []);
+    if (otherSockets.some((entry) => entry.id !== socket.id)) return;
 
-    // Lock busy through the whole bounded wait: once more shortly after — an
-    // unremoved search would otherwise match a user who is gone.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, 3_000); });
-      // Unknown counts as gone: losing a search is a tap, a seat in a rated match while away is a loss.
-      const otherSockets = await io.in(`user:${user.id}`).fetchSockets().catch(() => []);
-      if (otherSockets.some((entry) => entry.id !== socket.id)) return;
-      const cleaned = await withAuctionMatchmakingLock(async () => {
-        // A search begun since then is a new one.
-        if (left && (await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id)) !== left) return true;
-        const removed = await removeQueuedSearchForUser(redis, user.id);
-        if (!removed) return true;
-        io.to(`user:${user.id}`).emit('auction:search_cancelled', {
-          searchId: removed.searchId,
-          reason: 'disconnect',
-        } satisfies AuctionSearchCancelledPayload);
-        emitAllQueueStatuses(io, await listQueuedSearches(redis));
-        return true;
-      });
-      if (cleaned !== null) return;
+    const cleaned = await withAuctionMatchmakingLock(async () => {
+      const removed = await removeQueuedSearchForUser(redis, user.id);
+      if (!removed) return true;
+      io.to(`user:${user.id}`).emit('auction:search_cancelled', {
+        searchId: removed.searchId,
+        reason: 'disconnect',
+      } satisfies AuctionSearchCancelledPayload);
+      emitAllQueueStatuses(io, await listQueuedSearches(redis));
+      return true;
+    });
+    // Lock busy through the whole bounded wait: retry once shortly after —
+    // an unremoved search would otherwise match a user who is gone.
+    if (cleaned === null) {
+      setTimeout(() => {
+        void withAuctionMatchmakingLock(async () => {
+          const removed = await removeQueuedSearchForUser(redis, user.id);
+          if (removed) {
+            emitAllQueueStatuses(io, await listQueuedSearches(redis));
+          }
+        }).catch(() => {});
+      }, 3_000);
     }
   },
 

@@ -421,9 +421,18 @@ export type AdminUserTotalResponse = z.infer<typeof adminUserTotalResponseSchema
  * (or subtracts) from the current value. At least one of xp/rp must be present.
  * Final values are clamped to >= 0 by the service.
  */
+/** The most XP and old-ladder RP an admin edit can leave (far above any real value, far inside the columns' range). */
+export const ADMIN_XP_MAX = 1_000_000_000;
+export const ADMIN_LADDER_RP_MAX = 1_000_000;
+
+// Bounded, so a typo is refused by the request and never reaches the database as an out-of-range number.
+const xpAdjustmentSchema = z.object({
+  mode: z.enum(['set', 'delta']),
+  value: z.number().int().min(-ADMIN_XP_MAX).max(ADMIN_XP_MAX),
+});
 const progressionAdjustmentSchema = z.object({
   mode: z.enum(['set', 'delta']),
-  value: z.number().int(),
+  value: z.number().int().min(-ADMIN_LADDER_RP_MAX).max(ADMIN_LADDER_RP_MAX),
 });
 
 // NOTE: do NOT chain `.openapi()` here. This module is imported at app boot
@@ -439,7 +448,7 @@ const gameRankAdjustmentSchema = z.object({
 
 export const adminSetProgressionBodySchema = z
   .object({
-    xp: progressionAdjustmentSchema.optional(),
+    xp: xpAdjustmentSchema.optional(),
     // The old Kickoff ladder (ranked_profiles): still what the mobile app shows.
     rp: progressionAdjustmentSchema.optional(),
     // This season's rank in a main ranked game: what the web leaderboards and matchmaking use.

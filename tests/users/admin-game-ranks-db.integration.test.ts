@@ -15,7 +15,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.PROFILE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_profile_test[a-z0-9_]*$/.test(url)) throw new Error('Isolated local profile test database required');
 
-const { adminGameRanksOf, adminSetGameRanks, ADMIN_RANK_MAX } = await import('../../src/modules/users/admin-game-ranks.js');
+const { adminGameRanksOf, adminSetGameRanks, adminSetGameRanksInTx, ADMIN_RANK_MAX } = await import('../../src/modules/users/admin-game-ranks.js');
 const { setRankLayerKnownForTests } = await import('../../src/modules/rank/rank.db.js');
 const { ELO_FLOOR, PLACEMENT_GAMES } = await import('../../src/modules/rank/rank.formula.js');
 
@@ -102,13 +102,24 @@ describe.skipIf(!url)('admin game ranks (real Postgres)', () => {
 
   it('changes nothing when one of several games is refused', async () => {
     const id = await newUser();
-    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${id}, 'zone_match', ${seasonId}, 1200, 1200, ${PLACEMENT_GAMES})`;
+    // Auction is written first (the games go in key order); the refusal of Kickoff must undo it.
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${id}, 'auction', ${seasonId}, 1200, 1200, ${PLACEMENT_GAMES})`;
     await expect(adminSetGameRanks(id, [
+      { game: 'auction', mode: 'delta', value: 100 },
       { game: 'kickoff', mode: 'delta', value: 100 },
-      { game: 'tic_tac_toe', mode: 'delta', value: 100 },
     ])).rejects.toThrow(/no rank in this game yet/);
-    expect(await row(id, 'zone_match')).toMatchObject({ mmr: 1200, rp: 1200 });
-    expect(await row(id, 'football_grid')).toBeNull();
+    expect(await row(id, 'auction')).toMatchObject({ mmr: 1200, rp: 1200 });
+    expect(await row(id, 'zone_match')).toBeNull();
+  });
+
+  it('is undone with the rest of the request when a later write of the same transaction fails', async () => {
+    const id = await newUser();
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${id}, 'auction', ${seasonId}, 1200, 1200, ${PLACEMENT_GAMES})`;
+    await expect(db.sql.begin(async (tx) => {
+      await adminSetGameRanksInTx(tx as never, id, [{ game: 'auction', mode: 'delta', value: 100 }]);
+      throw new Error('the XP write failed');
+    })).rejects.toThrow('the XP write failed');
+    expect(await row(id, 'auction')).toMatchObject({ mmr: 1200, rp: 1200 });
   });
 
   it('sets several games in one go and reports each', async () => {

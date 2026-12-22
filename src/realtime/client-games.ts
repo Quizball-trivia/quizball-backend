@@ -30,6 +30,13 @@ export function declaredGames(raw: unknown): string[] {
   return [...new Set(raw.filter((g): g is string => typeof g === 'string' && g.length > 0 && g.length <= 32))].slice(0, MAX_DECLARED);
 }
 
+/** What the released store app declares, in its order: the website of October 2026 declared the same games in another. */
+const STORE_APP_GAMES = ['shared_player', 'name_chain', 'aproximado', 'tenable', 'football_race'];
+
+/** The handshake of the store app from before Season 3: no declaration at all, or exactly the released app's. */
+export const isStoreAppHandshake = (raw: unknown): boolean =>
+  !Array.isArray(raw) || (raw.length === STORE_APP_GAMES.length && STORE_APP_GAMES.every((game, i) => raw[i] === game));
+
 /** True when the socket may be told about `game` (always, for a game that is not gated). */
 export const declares = (data: { games?: readonly string[] } | undefined, game: string | null | undefined): boolean =>
   !isGated(game) || (data?.games ?? []).includes(game);

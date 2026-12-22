@@ -1,5 +1,5 @@
 import { logger } from '../../../core/logger.js';
-import { acquireLock, releaseLock, startLockHeartbeat } from '../../../realtime/locks.js';
+import { acquireLockWithin, releaseLock, startLockHeartbeat } from '../../../realtime/locks.js';
 import { getRedisClient } from '../../../realtime/redis.js';
 import {
   AuctionMatchLockUnavailableError,
@@ -128,24 +128,19 @@ async function save(
     if (created !== 1) throw new AuctionMatchLockUnavailableError(saved.matchId);
     return saved;
   }
-  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, AUCTION2_MATCH_STATE_TTL_SECONDS, options.claimKey);
+  await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, AUCTION2_MATCH_STATE_TTL_SECONDS, options);
   if (saved.phase === 'finished') await clearIndexes(saved);
   else await index(saved);
   return saved;
 }
 
-async function withLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
+async function withLock<T>(matchId: string, fn: (lock: { key: string; token: string }) => Promise<T>): Promise<T> {
   const lockKey = auction2MatchLockKey(matchId);
-  const deadline = Date.now() + LOCK_ACQUIRE_WAIT_MS;
-  let lock = await acquireLock(lockKey, LOCK_TTL_MS);
-  while ((!lock.acquired || !lock.token) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, LOCK_ACQUIRE_STEP_MS));
-    lock = await acquireLock(lockKey, LOCK_TTL_MS);
-  }
+  const lock = await acquireLockWithin(lockKey, LOCK_TTL_MS, LOCK_ACQUIRE_WAIT_MS, LOCK_ACQUIRE_STEP_MS);
   if (!lock.acquired || !lock.token) throw new AuctionMatchLockUnavailableError(matchId);
   const heartbeat = startLockHeartbeat(lockKey, lock.token, LOCK_TTL_MS);
   try {
-    return await fn();
+    return await fn({ key: lockKey, token: lock.token });
   } finally {
     heartbeat.stop();
     await releaseLock(lockKey, lock.token);
@@ -157,7 +152,7 @@ async function mutate<T>(
   mutator: (state: Auction2MatchState) => Auction2Mutation<T> | Promise<Auction2Mutation<T>>,
   options: { now?: () => Date; onMissingState?: () => T | Promise<T> } = {}
 ): Promise<T> {
-  return withLock(matchId, async () => {
+  return withLock(matchId, async (lock) => {
     const current = await load(matchId);
     if (!current) {
       if (options.onMissingState) return options.onMissingState();
@@ -168,7 +163,7 @@ async function mutate<T>(
     const now = options.now?.() ?? new Date();
     const saved = await save(
       { ...mutation.state, matchId, version: current.version + 1 },
-      { expectedVersion: current.version, now }
+      { expectedVersion: current.version, heldLock: { ...lock, version: current.version }, now }
     );
     return mutation.map(saved);
   });

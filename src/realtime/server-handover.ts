@@ -4,6 +4,7 @@ import { auction2StateStore } from '../modules/auction/v2/auction2-state.store.j
 import { roomRepo } from '../modules/room/room.repo.js';
 import { rankedBotPreparingKey } from './ranked-matchmaking-keys.js';
 import { getRedisClient } from './redis.js';
+import { isStartingPractice } from './services/practice-start-delay.js';
 import { userSessionGuardService } from './services/user-session-guard.service.js';
 import { anotherServerIsServing } from './serving-servers.js';
 import type { QuizballServer, QuizballSocket } from './socket-server.js';
@@ -76,7 +77,7 @@ interface HandoverHooks {
 }
 
 const beingPaired = (userIds: string[]) => Promise.all(userIds.map(async (userId) => (
-  await userSessionGuardService.pairingInFlight(userId) || (await getRedisClient()?.exists(rankedBotPreparingKey(userId))) === 1
+  isStartingPractice(userId) || await userSessionGuardService.pairingInFlight(userId) || (await getRedisClient()?.exists(rankedBotPreparingKey(userId))) === 1
 )));
 
 /** The session resolver knows matches, lobbies, duels and searches; online tables and auctions are kept elsewhere. */

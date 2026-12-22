@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeToPlayers, handoverPlan, handOverPlayers, playersBusy, type PlayerBusy } from '../../src/realtime/server-handover.js';
 import { userSessionGuardService } from '../../src/realtime/services/user-session-guard.service.js';
 import { rankedBotPreparingKey } from '../../src/realtime/ranked-matchmaking-keys.js';
+import { beginPracticeStart, finishPracticeStart } from '../../src/realtime/services/practice-start-delay.js';
 import { roomRepo } from '../../src/modules/room/room.repo.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
@@ -159,6 +160,12 @@ describe('server hand-over', () => {
     redisKeys.add(rankedBotPreparingKey('u'));
     expect((await playersBusy(['u', 'v']))).toEqual(new Map([['u', 'yes'], ['v', 'no']]));
     redisKeys.clear();
+    for (const key of ['grid:u', 'auction:u']) {
+      const token = beginPracticeStart(key);
+      expect((await playersBusy(['u', 'v']))).toEqual(new Map([['u', 'yes'], ['v', 'no']]));
+      finishPracticeStart(key, token);
+    }
+    expect((await playersBusy(['u'])).get('u')).toBe('no');
   });
 
   it('does not take an unreadable list of servers at the start for nobody', async () => {

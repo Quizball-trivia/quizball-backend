@@ -760,41 +760,9 @@ export async function stopRealtimeLoops(): Promise<void> {
   await stopSharedWork();
 }
 
-const SEARCH_KEPT_AFTER_MOVE_MS = 4_000;
-let movesWaited = 0;
-
-/**
- * A player this server moved is back in about a second, and their search goes on. By the time this looks they may also
- * have a new search or a draft on that connection: any connection at all leaves everything alone.
- */
-function endSearchesUnlessBack(io: QuizballServer, userId: string, endSearches: () => void): void {
-  movesWaited += 1;
-  setTimeout(() => {
-    void io.in(`user:${userId}`).fetchSockets()
-      .then((sockets) => { if (sockets.length === 0) endSearches(); })
-      .catch((error) => logger.warn({ error, userId }, 'Search of a moved player left to its own expiry'))
-      .finally(() => { movesWaited -= 1; });
-  }, SEARCH_KEPT_AFTER_MOVE_MS);
-}
-
-/** Ends what a player was searching for when their connection closed; a player this server moved gets a moment to come back. */
-function endSearchesOf(io: QuizballServer, socket: QuizballSocket): void {
-  const userId = socket.data.user.id;
-  // At once, also for a moved player: a waiting Auction table fills with bots and starts without asking who is there.
-  runSocketDbTask('auction_matchmaking_disconnect', userId, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
-  const endSearches = () => {
-    runSocketDbTask('ranked_disconnect', userId, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
-    runSocketDbTask('football_grid_matchmaking_disconnect', userId, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
-    runSocketDbTask('zone_match_matchmaking_disconnect', userId, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
-  };
-  if (!socket.data.serverMove) return endSearches();
-  socket.data.rankedSearchLeft = rankedMatchmakingService.currentSearchId(userId);
-  endSearchesUnlessBack(io, userId, endSearches);
-}
-
-/** Whether socket work (disconnects, connects, moves, party endings) is still running or waiting. */
+/** Whether socket work (disconnects, connects, party endings) is still running or waiting. */
 export function socketWorkPending(): boolean {
-  return movesWaited > 0 || [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
+  return [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
     .some((limiter) => limiter.stats().active + limiter.stats().queued > 0);
 }
 
@@ -975,7 +943,6 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       const matchId = typeof payload?.matchId === 'string' ? payload.matchId : '';
       const stageKey = typeof payload?.stageKey === 'string' ? payload.stageKey : '';
       if (!matchId || !socket.rooms.has(`match:${matchId}`)) return;
-      socket.data.shownMatchId = matchId;
       void recordMatchStagePresenceHeartbeat({ matchId, stageKey, userId: user.id, socketId: socket.id }).catch((error) => {
         logger.warn({ error, matchId, stageKey, userId: user.id }, 'Failed to record match stage heartbeat');
       });
@@ -1039,7 +1006,10 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
           matchRealtimeService.handleMatchDisconnect(io, socket)
         );
       }
-      endSearchesOf(io, socket);
+      runSocketDbTask('ranked_disconnect', user.id, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('football_grid_matchmaking_disconnect', user.id, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
       runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));
@@ -1073,5 +1043,4 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
 
 export const __socketServerInternals = {
   selectDisconnectDbTasks,
-  endSearchesOf,
 };

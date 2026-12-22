@@ -52,10 +52,6 @@ export interface SocketAuthData {
   partnerAdmitted?: boolean;
   /** This server closed the connection to hand the player over before it stops: not a disconnect of theirs. */
   serverMove?: boolean;
-  /** Set when the server moves a player: the ranked search they had then. */
-  rankedSearchLeft?: Promise<string | null>;
-  /** The match this tab has had on screen; the shared heartbeat only remembers a player's latest tab. */
-  shownMatchId?: string;
   /** The rooms the socket was in when its connection ended; `rooms` is empty by the time that is handled. */
   roomsLeft?: string[];
 }

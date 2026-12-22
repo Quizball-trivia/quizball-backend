@@ -1466,45 +1466,6 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(trackRankedQueueLeftMock).not.toHaveBeenCalled();
   });
 
-  describe('a player moved by a deploy', () => {
-    const cancelled = () => redisMock.set.mock.calls.some(([key]) => typeof key === 'string' && key.includes('cancel') && key.includes('u1'));
-    const moved = (left: string | null) => {
-      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown> };
-      Object.assign(socket.data, { serverMove: true, rankedSearchLeft: Promise.resolve(left) });
-      return socket as never;
-    };
-    const searchNow = (id: string | null) => redisMock.hGet.mockImplementation(async (key: string) => (key === 'ranked:mm:user' ? id : null));
-
-    it('who is already back keeps the search', async () => {
-      const service = await loadService();
-      searchNow('s1');
-      userRoomSockets.set('u1', [{ id: 'new-connection', data: { user: { id: 'u1' }, lobbyId: 'draft' } }]);
-      await service.handleSocketDisconnect(createIoMock(), moved('s1'));
-      expect(cancelled()).toBe(false);
-      expect(redisMock.eval).not.toHaveBeenCalled();
-    });
-
-    it.each([['a new search', 's1', 's2'], ['a draft', 's1', null], ['nothing before', null, 's2']])(
-      'who is away again for a moment keeps %s', async (_what, left, now) => {
-        const service = await loadService();
-        searchNow(now);
-        userRoomSockets.set('u1', []);
-        await service.handleSocketDisconnect(createIoMock(), moved(left));
-        expect(cancelled()).toBe(false);
-        expect(redisMock.eval).not.toHaveBeenCalled();
-      });
-
-    it('who does not come back leaves the queue', async () => {
-      const service = await loadService();
-      searchNow('s1');
-      userRoomSockets.set('u1', []);
-      const pending = service.handleSocketDisconnect(createIoMock(), moved('s1'));
-      await vi.advanceTimersByTimeAsync(15_000);
-      await pending;
-      expect(cancelled()).toBe(true);
-    });
-  });
-
   it('disconnect still cancels when the only other socket sits in a match or lobby', async () => {
     const service = await loadService();
     const io = createIoMock();

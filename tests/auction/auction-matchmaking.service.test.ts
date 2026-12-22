@@ -996,8 +996,21 @@ describe('auctionMatchmakingService', () => {
     expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'match' } }));
   });
 
-  it('cancels a queued search and prevents its fallback from starting a match', async () => {
+  it('a page that missed the cancel of its search cannot bring it back; one whose search was only lost can', async () => {
     const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSearchCancel(io, socket('u1', 'One'));
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId: '00000000-0000-4000-8000-000000000009' });
+    expect(scheduledSearchIds()).toHaveLength(2);
+  });
+
+  it('cancels a queued search and prevents its fallback from starting a match', async () => {
+    const { io, roomEmit } = createIo();
     const firstSocket = socket('u1', 'One');
 
     await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
@@ -1008,10 +1021,8 @@ describe('auctionMatchmakingService', () => {
       searchId,
     });
 
-    expect(firstSocket.emit).toHaveBeenCalledWith(
-      'auction:search_cancelled',
-      expect.objectContaining({ searchId, reason: 'cancelled' })
-    );
+    // Every tab that shows the search hears it.
+    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', { searchId, reason: 'cancelled' });
     expect(timerMock.cancelRealtimeTimer).toHaveBeenCalledWith(
       'auction_matchmaking_fill',
       `auction:mm:fill:${searchId}`

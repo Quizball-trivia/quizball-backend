@@ -712,12 +712,16 @@ export interface AuctionStartAiMatchPayload {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
   resume?: boolean;
+  /** With `resume`: the search it shows, which another tab may have cancelled meanwhile. */
+  searchId?: string;
 }
 
 export interface FootballGridSearchStartPayload {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
   resume?: boolean;
+  /** With `resume`: the search it shows, which another tab may have cancelled meanwhile. */
+  searchId?: string;
 }
 
 export interface FootballGridVersionedCommandPayload {
@@ -919,6 +923,8 @@ export interface AuctionSearchStartPayload {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
   resume?: boolean;
+  /** With `resume`: the search it shows, which another tab may have cancelled meanwhile. */
+  searchId?: string;
 }
 
 export interface AuctionBidPayload {

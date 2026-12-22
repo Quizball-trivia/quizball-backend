@@ -15,12 +15,13 @@ export const footballGridSearchStartSchema = z
     locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']).optional(),
     theme: z.enum(FOOTBALL_GRID_THEMES).optional(),
     resume: z.boolean().optional(),
+    searchId: z.string().uuid().optional(),
   })
   .optional()
   .transform((input) => ({
     locale: input?.locale ?? 'en' as const,
     theme: input?.theme ?? 'european' as const,
-    ...(input?.resume ? { resume: true } : {}),
+    ...(input?.resume ? { resume: true, ...(input.searchId ? { searchId: input.searchId } : {}) } : {}),
   }));
 
 export const footballGridSearchCancelSchema = z.object({

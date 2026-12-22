@@ -32,6 +32,7 @@ import {
   rejoinAuctionMatchAnyMode,
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
+import { rememberCancelledSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
@@ -144,6 +145,7 @@ export interface AuctionSearchStartServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
   resume?: boolean;
+  searchId?: string;
 }
 
 export type AuctionMatchmakingFillPayload = {
@@ -261,6 +263,11 @@ export const auctionMatchmakingService = {
       if (rejoined) return;
       // Match vanished between the two reads — fall through to a fresh search.
       await clearAuctionUserMatchIndexAnyMode(user.id, activeMatchId).catch(() => {});
+    }
+
+    if (await resumesCancelledSearch(rawInput)) {
+      socket.emit('auction:search_cancelled', { searchId: rawInput.searchId!, reason: 'cancelled' });
+      return;
     }
 
     try {
@@ -483,10 +490,11 @@ export const auctionMatchmakingService = {
             return;
           }
           const removed = await removeQueuedSearchForUser(redis, user.id);
-          socket.emit('auction:search_cancelled', {
-            searchId: removed?.searchId ?? null,
-            reason: 'cancelled',
-          } satisfies AuctionSearchCancelledPayload);
+          // Every tab that shows the search hears it; one that is offline now is told when it asks to resume.
+          if (removed) await rememberCancelledSearch(removed.searchId).catch(() => {});
+          const cancelled = { searchId: removed?.searchId ?? null, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload;
+          if (removed) io.to(`user:${user.id}`).emit('auction:search_cancelled', cancelled);
+          else socket.emit('auction:search_cancelled', cancelled);
           if (removed) {
             emitAllQueueStatuses(io, await listQueuedSearches(redis));
           }

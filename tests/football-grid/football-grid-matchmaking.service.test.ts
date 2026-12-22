@@ -471,6 +471,30 @@ describe('footballGridMatchmakingService session fencing', () => {
     }
   });
 
+  it('a reloaded page never swaps the pack of a running search; a press does', async () => {
+    const start = (input: object) => footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', ...input } as never);
+    const tab = socket('user-a');
+    await start({ theme: 'england' });
+    const searchId = await state.redis!.hGet('football_grid:mm:user', 'user-a');
+    await start({ theme: 'european', resume: true });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchId);
+    await start({ theme: 'european' });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBe(searchId);
+  });
+
+  it('a page that missed the cancel of its search cannot bring it back; one whose search was only lost can', async () => {
+    const start = (userId: string, input: object) => footballGridMatchmakingService.handleSearchStart(io, userId === 'tab' ? tab : socket(userId), { locale: 'en', theme: 'european', ...input } as never);
+    const tab = socket('user-a');
+    await start('tab', {});
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), searchId);
+    await start('tab', { resume: true, searchId });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId });
+    await start('tab', { resume: true, searchId: '00000000-0000-4000-8000-000000000009' });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBeNull();
+  });
+
   it('a cancel that arrives after the pairing calls its match off; one still in the queue only leaves it', async () => {
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
     const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;

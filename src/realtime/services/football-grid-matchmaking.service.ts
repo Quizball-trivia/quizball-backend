@@ -53,6 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
+import { rememberCancelledSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -954,7 +955,7 @@ export const footballGridMatchmakingService = {
    * (settlement rule) and see the bot under an anonymous guest-style name
    * (football-grid-realtime emitMatchFound).
    */
-  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean }): Promise<void> {
+  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean; searchId?: string }): Promise<void> {
     const user = socket.data.user;
     if (!isGuestUser(user)) {
       socket.emit('grid:error', { code: 'GRID_PRACTICE_GUEST_ONLY', message: 'Members play Football Tic Tac Toe through matchmaking' });
@@ -978,6 +979,10 @@ export const footballGridMatchmakingService = {
     const searchId = randomUUID();
     try {
       if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
+      if (await resumesCancelledSearch(input)) {
+        socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
+        return;
+      }
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
         socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'New practice games are temporarily unavailable' });
         return;
@@ -1093,7 +1098,7 @@ export const footballGridMatchmakingService = {
     }
   },
 
-  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean }): Promise<void> {
+  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean; searchId?: string }): Promise<void> {
     assertCapability(socket.data.user, 'queueEntry');
     const userId = socket.data.user.id;
     appMetrics.footballGridQueueJoins.add(1);
@@ -1107,6 +1112,10 @@ export const footballGridMatchmakingService = {
       return;
     }
     if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
+    if (await resumesCancelledSearch(input)) {
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
+      return;
+    }
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of
@@ -1125,8 +1134,8 @@ export const footballGridMatchmakingService = {
           const existing = await readSearch(existingId);
           // A queued search for a DIFFERENT pack must not be resumed: the user
           // picked a new pack in the modal and would silently be served the old
-          // one. Drop it and fall through to a fresh search.
-          if (existing && existing.theme !== input.theme) {
+          // one. Drop it and fall through to a fresh search. (A page that only resumes picked nothing: it follows.)
+          if (existing && existing.theme !== input.theme && !input.resume) {
             await removeSearch(existing);
           } else if (existing && !isSearchExpired(existing)) {
             emitSearchState(io, userId, {
@@ -1188,6 +1197,7 @@ export const footballGridMatchmakingService = {
     // A guest practice search waiting for its bot is process-local, not queued.
     // Only a cancel for THAT search counts; a stale id, or a start already
     // writing its seating, is ignored (the match_found that follows wins).
+    await rememberCancelledSearch(expectedSearchId).catch(() => {});
     const practiceCancel = cancelPracticeStart(`grid:${userId}`, expectedSearchId);
     if (practiceCancel === 'cancelled') {
       emitSearchState(io, userId, { state: 'idle', searchId: expectedSearchId });

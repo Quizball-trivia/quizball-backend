@@ -445,6 +445,11 @@ async function queueSearch(io: QuizballServer, socket: QuizballSocket, data: { s
       userSessionGuardService.emitBlocked(socket, { reason: prepared.reason ?? 'ACTIVE_MATCH', message: prepared.message ?? 'You are already in an active session', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
       return { blocked: 'session' as const };
     }
+    if (existing && data.resume) {
+      // Searched in another tab since: only a press replaces it.
+      userSessionGuardService.emitBlocked(socket, { reason: 'QUEUE_UNAVAILABLE', message: 'You are already searching for another game', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
+      return { blocked: 'session' as const };
+    }
     if (existing) { await onlineQueueRepo.cancel(userId, existing.id, 'cancelled'); await hintClear(userId, existing.id); }
     // Cancelled while it waited for the lock (the screen is gone): it never queues.
     if (await wasCancelled(userId, data.searchId)) return { blocked: 'cancelled' as const };

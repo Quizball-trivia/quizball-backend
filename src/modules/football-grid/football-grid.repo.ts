@@ -240,6 +240,13 @@ const RESULT_CANDIDATES_PER_CELL = 9 * RESULT_SAMPLES_PER_CELL;
  * shown once while distinct alternatives exist, which makes the result screen
  * demonstrate the breadth of accepted answers instead of repeating one star.
  */
+/** The best known answers of each cell of a judged board, as result-sample candidates. */
+export function judgedSampleCandidates(board: Pick<FootballGridJudgedBoard, 'boardPlayers'>): FootballGridCuratedSampleCandidate[] {
+  return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => players
+    .slice(0, RESULT_CANDIDATES_PER_CELL)
+    .map((player) => ({ cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl })));
+}
+
 export function selectDiverseFootballGridSamples(
   candidates: FootballGridCuratedSampleCandidate[],
   maxPerCell = RESULT_SAMPLES_PER_CELL,
@@ -3364,10 +3371,39 @@ ${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
     };
   },
 
+  /** The active judge version when it certified this board, else null. */
+  async activeJudgeVersionFor(boardId: string): Promise<string | null> {
+    const [row] = await sql<Array<{ id: string }>>`
+      SELECT v.id FROM football_grid_judge_versions v
+        JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = ${boardId} AND c.status = 'certified'
+       WHERE v.status = 'active'`;
+    return row?.id ?? null;
+  },
+
   async getCuratedResultSamples(matchId: string): Promise<Array<{
     cellIndex: number;
     players: Array<{ playerId: string; name: string; imageUrl: string | null; imageAssetKey: string | null }>;
   }>> {
+    // A match judged by a shared version shows that version's answers: the board may have no frozen list at all.
+    const [pin] = await sql<Array<{ board_id: string; judge_version_id: string | null }>>`
+      SELECT board_id, judge_version_id FROM football_grid_matches WHERE match_id = ${matchId}`;
+    const judged = pin?.judge_version_id ? await footballGridJudge.getBoardAnswers(pin.board_id, pin.judge_version_id) : null;
+    if (judged) {
+      const samples = selectDiverseFootballGridSamples(judgedSampleCandidates({ boardPlayers: judged }));
+      // A portrait may be stored only with a board's own answer rows: the shown footballers keep it.
+      const ids = [...new Set(samples.flatMap((cell) => cell.players.filter((player) => !player.imageUrl).map((player) => player.playerId)))];
+      if (ids.length === 0) return samples;
+      const assets = new Map((await sql<Array<{ id: string; key: string }>>`
+        SELECT DISTINCT ON (a.football_player_id) a.football_player_id::text AS id, a.image_asset_key AS key
+          FROM football_grid_board_answers a
+          JOIN football_grid_boards b ON b.id = a.board_id
+          JOIN football_grid_content_releases r ON r.id = b.release_id
+         WHERE a.football_player_id = ANY(${ids}::uuid[]) AND a.image_asset_key IS NOT NULL AND a.image_asset_key <> 'players/unknown.webp'
+           AND (a.board_id = ${pin.board_id} OR r.status = 'published')
+         -- This match's board first, then any published one.
+         ORDER BY a.football_player_id, (a.board_id = ${pin.board_id}) DESC, a.image_asset_key`).map((row) => [row.id, row.key]));
+      return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));
+    }
     const rows = await sql<Array<{
       cell_index: number;
       football_player_id: string;

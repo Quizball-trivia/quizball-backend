@@ -330,7 +330,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-extend-'));
     const write = (fact: object) => writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify(fact));
     const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
-    const extend = (label: string) => m.builder.extend(db, { label, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    const extend = async (label: string) => (await m.builder.extend(db, { label, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
     write({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country' });
     writeFileSync(join(dir, 'aliases.jsonl'), JSON.stringify({ player_id: ADDED_PLAYER, alias: 'Novo', locale: 'en' }));
     const extended = await extend(`it-extend-${Date.now()}`);
@@ -396,6 +396,33 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       SELECT accepted_alias_id, accepted_judge_alias_id FROM football_grid_claims WHERE match_id = ${late.matchId}`;
     expect(claim.accepted_alias_id).toBeNull();
     expect(claim.accepted_judge_alias_id).not.toBeNull();
+
+    // The result screen and the daily review show the answers that judged the game, not the board's frozen list.
+    const judged = await m.judge.getJudgedBoard(late.boardId, factVersion);
+    const samples = await m.repo.getCuratedResultSamples(late.matchId);
+    expect(samples.length).toBeGreaterThan(0);
+    for (const cell of samples) {
+      for (const player of cell.players) expect(judged.validPlayerIdsByCell.get(cell.cellIndex)).toContain(player.playerId);
+    }
+    // The early match shows what judged it: the older answers, without the footballer added since.
+    const older = await m.judge.getJudgedBoard(early.boardId, compatVersion);
+    const earlySamples = await m.repo.getCuratedResultSamples(early.matchId);
+    expect(earlySamples.length).toBeGreaterThan(0);
+    for (const cell of earlySamples) {
+      for (const player of cell.players) expect(older.validPlayerIdsByCell.get(cell.cellIndex)).toContain(player.playerId);
+    }
+    expect(earlySamples.flatMap((cell) => cell.players.map((player) => player.playerId))).not.toContain(ADDED_PLAYER);
+    expect(await m.repo.activeJudgeVersionFor(late.boardId)).toBe(factVersion);
+    const review = await m.solo.footballGridSoloService.samples(late.boardId, 50);
+    expect(review[0].players.map((player) => player.playerId)).toEqual(expect.arrayContaining([ADDED_PLAYER]));
+    // While some daily runs are still judged by the board's own list (a partial rollout), the review shows that list.
+    await db`UPDATE football_grid_judge_rollout SET daily_percent = 50 WHERE id = 1`;
+    try {
+      const legacy = await m.solo.footballGridSoloService.samples(late.boardId, 50);
+      expect(legacy[0].players.map((player) => player.playerId)).not.toContain(ADDED_PLAYER);
+    } finally {
+      await setRollout(100);
+    }
   });
 
   it('never deals a board the active version cannot judge or marks not dealable, and still judges it', async (context) => {
@@ -430,7 +457,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     if (!ready(context)) return;
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-join-'));
     const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
-    const extend = (label: string) => m.builder.extend(db, { label, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    const extend = async (label: string) => (await m.builder.extend(db, { label, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
     const stamp = Date.now();
     // One has a record under another id, known by his number; the other has none yet.
     const [recordId, otherId, freshId] = [randomUUID(), randomUUID(), randomUUID()];
@@ -463,14 +490,135 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(joined))(typed)).toBe(true);
     expect((await footballGridSquareJudge(joined))({ ...typed, row: 'judge-it:club:nowhere' })).toBeNull();
 
+    // Files that add nothing the version lacks build nothing.
+    const [joinedLabel] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${joined}`;
+    const again = `it-join-again-${stamp}`;
+    expect(await m.builder.extend(db, { label: again, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false })).toBeNull();
+    expect((await db`SELECT 1 FROM football_grid_judge_versions WHERE label = ${again}`).length).toBe(0);
+
+    // A typo accepted in its square is not accepted once a footballer with a near name joins another square of the board.
+    const tolla = { player_id: randomUUID(), name_en: 'Fenn Tolla', name_ka: 'ფენ ტოლა', name_ru: 'Фенн Толла', name_el: 'Φεν Τόλα', name_ar: 'فين تولا' };
+    put('facts.jsonl', [{ player_id: tolla.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: tolla.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);
+    put('players.jsonl', [tolla]);
+    const near = (await m.builder.extend(db, { label: `it-join-near-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const nightly = await import('../../scripts/football-grid-nightly.js');
+    const changes = await nightly.versionChanges(db, joined, near);
+    expect(changes).toEqual({ changed: [tolla.player_id], renamed: [] });
+    const { footballGridSquareReader } = await import('../../src/modules/football-grid/football-grid-square-judge.js');
+    const before = await footballGridSquareReader(joined);
+    const guard = { ...changes, before };
+    const typo = { ...typed, text: 'Fenn Toll' };
+    expect(before(typo)).toMatchObject({ id: freshId, cellCount: 1 });
+    expect((await footballGridSquareJudge(near))(typo)).toBe(true);
+    expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
+    expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
+    // A namesake who joins another square cannot take a name read without typos: it still credits the same footballer.
+    const twin = { player_id: randomUUID(), name_en: 'Fenn Tollo', name_ka: 'ფენ ტოლო', name_ru: 'Фенн Толло', name_el: 'Φεν Τόλο', name_ar: 'فين تولو' };
+    put('facts.jsonl', [{ player_id: twin.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: twin.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);
+    put('players.jsonl', [twin]);
+    const namesake = (await m.builder.extend(db, { label: `it-join-twin-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const twinGuard = { ...(await nightly.versionChanges(db, joined, namesake)), before };
+    expect(twinGuard.changed).toEqual([twin.player_id]);
+    expect((await footballGridSquareJudge(namesake, twinGuard))(typed)).toBe(true);
+    // A namesake who joins the same square, listed after him: the name still credits him and names two of the square.
+    const sameSquare = { ...twin, player_id: `ffffffff-ffff-4fff-bfff-${randomUUID().slice(-12)}` };
+    put('facts.jsonl', [{ player_id: sameSquare.player_id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: sameSquare.player_id, criterion_key: COL_KEYS[0], family: 'country' }]);
+    put('players.jsonl', [sameSquare]);
+    const pair = (await m.builder.extend(db, { label: `it-join-pair-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const pairChanges = await nightly.versionChanges(db, joined, pair);
+    const readAs = (cell: string[] | null) => ({ ...pairChanges, before: () => ({ id: freshId, cellCount: 2, cell, whole: false }) });
+    expect((await footballGridSquareReader(pair))(typed)).toMatchObject({ id: freshId, cellCount: 2, cell: [freshId, sameSquare.player_id] });
+    expect((await footballGridSquareJudge(pair, readAs([freshId, sameSquare.player_id])))(typed)).toBe(true);
+    // The same count but another footballer beside him before: the changed one of that name may now take it.
+    expect((await footballGridSquareJudge(pair, readAs([freshId, recordId])))(typed)).toBe(false);
+    // Nor when the list was cut short and the footballers beside him are not known.
+    expect((await footballGridSquareJudge(pair, readAs(null)))(typed)).toBe(false);
+    // Namesakes enough elsewhere that the resolver's list of 20 is cut before him: alone in his square, he still keeps it.
+    const crowd = Array.from({ length: 21 }, (_, i) => ({ ...twin, player_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }));
+    put('facts.jsonl', crowd.flatMap((row) => [{ player_id: row.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: row.player_id, criterion_key: COL_KEYS[1], family: 'country' }]));
+    put('players.jsonl', crowd);
+    const crowded = (await m.builder.extend(db, { label: `it-join-crowd-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const crowdGuard = { ...(await nightly.versionChanges(db, joined, crowded)), before };
+    expect((await footballGridSquareReader(crowded))(typed)).toMatchObject({ id: freshId, cellCount: 1, cell: [freshId] });
+    expect((await footballGridSquareJudge(crowded, crowdGuard))(typed)).toBe(true);
+    // Two of the square's footballers behind the name, neither in the cut list: the square's own names tell which.
+    put('facts.jsonl', [sameSquare, ...crowd].flatMap((row, i) => [{ player_id: row.player_id, criterion_key: ROW_KEYS[i === 0 ? 0 : 1], family: 'club' }, { player_id: row.player_id, criterion_key: COL_KEYS[i === 0 ? 0 : 1], family: 'country' }]));
+    put('players.jsonl', [sameSquare, ...crowd]);
+    const crowdedPair = (await m.builder.extend(db, { label: `it-join-crowd-pair-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const crowdPairChanges = await nightly.versionChanges(db, joined, crowdedPair);
+    expect((await footballGridSquareReader(crowdedPair))(typed)).toMatchObject({ id: freshId, cellCount: 2, cell: [freshId, sameSquare.player_id] });
+    const pairBefore = (cell: string[]) => ({ ...crowdPairChanges, before: () => ({ id: freshId, cellCount: 2, cell, whole: false }) });
+    expect((await footballGridSquareJudge(crowdedPair, pairBefore([freshId, sameSquare.player_id])))(typed)).toBe(true);
+    expect((await footballGridSquareJudge(crowdedPair, pairBefore([freshId, recordId])))(typed)).toBe(false);
+    // A slip that still reads as him is lost once a changed footballer has a spelling near it.
+    const tallo = { player_id: randomUUID(), name_en: 'Fenn Tallo', name_ka: 'ფენ ტალო', name_ru: 'Фенн Талло', name_el: 'Φεν Τάλο', name_ar: 'فين تالو' };
+    put('facts.jsonl', [{ player_id: tallo.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: tallo.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);
+    put('players.jsonl', [tallo]);
+    const slip = (await m.builder.extend(db, { label: `it-join-slip-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    const slipGuard = { ...(await nightly.versionChanges(db, joined, slip)), before };
+    expect((await footballGridSquareJudge(slip))(typo)).toBe(true);
+    expect((await footballGridSquareJudge(slip, slipGuard))(typo)).toBe(false);
+    expect((await footballGridSquareJudge(slip, slipGuard))(typed)).toBe(true);
+    // Only a name the base version accepted can be lost: one it refused is read as the new version reads it.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => false }))(typed)).toBe(true);
+    // A name credited to another footballer than before counts as lost.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: otherId, cellCount: 1, cell: null, whole: false }) }))(typed)).toBe(false);
+    // A name that could name another footballer of the square before (or no longer can) counts as lost.
+    expect((await footballGridSquareJudge(near, { ...guard, before: () => ({ id: freshId, cellCount: 2, cell: null, whole: false }) }))(typed)).toBe(false);
+    // A Russian name the game reads also without its middle name is lost on a night that changed anyone, unless whole his.
+    expect((await footballGridSquareJudge(near))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(true);
+    expect((await footballGridSquareJudge(near, guard))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(false);
+    // Even when it is his spelling whole now: before, it was read without the middle name, maybe as another footballer.
+    put('facts.jsonl', []);
+    put('players.jsonl', []);
+    put('aliases.jsonl', [{ player_id: freshId, alias: 'Фенн Иванович Толло', locale: 'ru' }]);
+    const spelled = (await m.builder.extend(db, { label: `it-join-whole-${stamp}`, extend: joinedLabel.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    rmSync(join(dir, 'aliases.jsonl'));
+    const full = { ...typed, text: 'Фенн Иванович Толло' };
+    expect(before(full)).toMatchObject({ id: freshId, whole: false });
+    expect((await footballGridSquareReader(spelled))(full)).toMatchObject({ id: freshId, whole: true });
+    const spelledGuard = { ...(await nightly.versionChanges(db, joined, spelled)), before };
+    expect((await footballGridSquareJudge(spelled, spelledGuard))(full)).toBe(false);
+    expect((await footballGridSquareJudge(spelled, { ...spelledGuard, before: () => ({ id: freshId, cellCount: 1, cell: [freshId], whole: true }) }))(full)).toBe(true);
+    // A renamed footballer keeps only his exact spellings: a typo of his name counts as lost.
+    const renamed = { changed: [], renamed: [freshId], before };
+    expect((await footballGridSquareJudge(joined, renamed))(typed)).toBe(true);
+    expect((await footballGridSquareJudge(joined, renamed))({ ...typed, text: 'Fenn Tolo' })).toBe(false);
+    expect((await footballGridSquareJudge(joined))({ ...typed, text: 'Fenn Tolo' })).toBe(true);
+    // A Russian middle name the game drops reads as his name, but it is not one of his spellings: lost once he is renamed.
+    expect((await footballGridSquareJudge(joined))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(true);
+    expect((await footballGridSquareJudge(joined, renamed))({ ...typed, text: 'Фенн Иванович Толло' })).toBe(false);
+    put('players.jsonl', [orrin, fenn]);
+    put('facts.jsonl', [otherId, freshId].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));
+
     // HQ lists the update and the night.
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
     expect((await hq.updates(50)).some((row) => row.label === label)).toBe(false);
     await activateVersion(joined);
     expect((await hq.updates(50))[0]).toMatchObject({ label, active: true, nightly: false });
-    await db`INSERT INTO football_grid_answer_nights (night, status, right_typed, right_in_game, right_before, right_after) VALUES ('2001-01-01', 'updated', 10, 8, 8, 10) ON CONFLICT (night) DO NOTHING`;
-    expect((await hq.nights(1000)).some((row) => row.rightAfter === 10)).toBe(true);
-    await db`DELETE FROM football_grid_answer_nights WHERE night = '2001-01-01'`;
+    await nightly.record(db, '2001-01-01', { status: 'updated', right_typed: 10, right_in_game: 8, right_before: 8, right_after: 10, sources: nightly.nightSources({ footballDb: '2000-12-30', typedNights: 14, name: 'dropped' }) });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-01')).toMatchObject({ rightAfter: 10, sources: { footballDb: '2000-12-30', typedNights: 14 } });
+    // A morning whose answers went into use keeps its row: a failure after it, or an empty rerun, does not erase it.
+    await nightly.record(db, '2001-01-01', { status: 'failed', note: 'boom' });
+    await nightly.record(db, '2001-01-01', { status: 'nothing_new' });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-01')).toMatchObject({ status: 'updated', rightAfter: 10 });
+    await nightly.record(db, '2001-01-02', { status: 'failed', note: 'boom' });
+    await nightly.record(db, '2001-01-02', { status: 'nothing_new' });
+    expect((await hq.nights(1000)).find((row) => row.night === '2001-01-02')).toMatchObject({ status: 'nothing_new' });
+    await db`DELETE FROM football_grid_answer_nights WHERE night IN ('2001-01-01', '2001-01-02')`;
+
+    // A night that stopped half way leaves its version behind: the next one clears it, but never one that was in use.
+    const [sealedLeft, onceUsed] = [`nightly-2001-01-03-${stamp}`, `nightly-2001-01-04-${stamp}`];
+    await db`INSERT INTO football_grid_judge_versions (label, status, ready_at) VALUES (${sealedLeft}, 'ready', now())`;
+    await db`INSERT INTO football_grid_judge_versions (label, status, ready_at, activated_at) VALUES (${onceUsed}, 'ready', now(), now())`;
+    // One a run may still be working on (younger than the limit) is left alone.
+    await nightly.clearLeftovers(db);
+    expect((await db`SELECT status FROM football_grid_judge_versions WHERE label = ${sealedLeft}`)[0].status).toBe('ready');
+    await expect(m.builder.revoke(db, onceUsed)).rejects.toThrow(/never in use/);
+    await nightly.clearLeftovers(db, 0);
+    expect(await db`SELECT label, status FROM football_grid_judge_versions WHERE label IN (${sealedLeft}, ${onceUsed}) ORDER BY label`).toEqual([
+      { label: sealedLeft, status: 'revoked' }, { label: onceUsed, status: 'ready' },
+    ]);
 
     // A stopped nightly update is revoked: its new footballers leave the typeahead, and it can never be switched on.
     const ulla = { player_id: randomUUID(), name_en: 'Ulla Brin', name_ka: 'ულა ბრინი', name_ru: 'Улла Брин', name_el: 'Ούλα Μπριν', name_ar: 'أولا برين' };
@@ -482,6 +630,10 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(await listed()).toBe(true);
     await m.builder.revoke(db, stopped);
     expect(await listed()).toBe(false);
+    // A game it judged still shows its answers afterwards; it judges nothing new.
+    const [revoked] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE label = ${stopped}`;
+    expect((await m.judge.getBoardAnswers(BOARD_IDS[0], revoked.id))?.size).toBeGreaterThan(0);
+    await expect(m.judge.getJudgedBoard(BOARD_IDS[0], revoked.id)).rejects.toThrow();
     await expect(m.builder.revoke(db, stopped)).rejects.toThrow(/not a ready version/);
     await expect(m.builder.activate(db, stopped)).rejects.toThrow(/only a ready version/);
   });
@@ -511,19 +663,55 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(active.id).toBe(factVersion);
   });
 
+  it('where every board is dealt, lets a version with pointless but checked boards in, never one that judges no board of a pack', async (context) => {
+    if (!ready(context)) return;
+    await activateVersion(factVersion);
+    const make = async (label: string, dealable: boolean | null) => {
+      const [built] = await db<{ id: string }[]>`INSERT INTO football_grid_judge_versions (label, status) VALUES (${label}, 'building') RETURNING id`;
+      if (dealable !== null) {
+        await db`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status, metrics)
+                 SELECT ${built.id}, id, 'certified', ${db.json({ dealable })} FROM football_grid_boards`;
+      }
+      await db`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${built.id}`;
+      return built.id;
+    };
+    const stamp = Date.now();
+    await make(`it-unjudged-${stamp}`, null);
+    await expect(m.builder.activate(db, `it-unjudged-${stamp}`, undefined, undefined, false)).rejects.toThrow(/no board it judges/);
+    const pointless = await make(`it-pointless-${stamp}`, false);
+    await expect(m.builder.activate(db, `it-pointless-${stamp}`, undefined, undefined, true)).rejects.toThrow(/no board to deal/);
+    try {
+      await m.builder.activate(db, `it-pointless-${stamp}`, undefined, undefined, false);
+      const [active] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
+      expect(active.id).toBe(pointless);
+    } finally {
+      await activateVersion(factVersion);
+    }
+  });
+
   it('reads the HQ page from the database: boards, refusals and short names, typed answers only', async (context) => {
     if (!ready(context)) return;
     await activateVersion(factVersion);
     await setRollout(100);
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
-    const mine = (await hq.boards(factVersion)).filter((row) => BOARD_IDS.includes(row.id));
+    const all = await hq.boards(factVersion, '2099-01-01');
+    expect(all.map((row) => row.id)).toEqual((await hq.boards(factVersion, '2099-01-01')).map((row) => row.id));
+    const mine = all.filter((row) => BOARD_IDS.includes(row.id));
     expect(mine.length).toBeGreaterThan(0);
     expect(mine[0]).toMatchObject({ status: 'certified', inPool: true, daily: false });
-    expect((await hq.criteria(factVersion)).some((row) => row.definitionId && row.members > 0)).toBe(true);
-    await hq.days();
+    const criteria = await hq.criteria(factVersion);
+    expect(criteria.some((row) => row.definitionId && (row.members ?? 0) > 0)).toBe(true);
+    expect(criteria.filter((row) => !row.definitionId).every((row) => row.members === null)).toBe(true);
+    // A day the seed script holds but has not published is listed as reserved.
+    await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-02', 2099002, 1, '{"reserved": true}'::jsonb)`;
+    try {
+      expect((await hq.days('2099-01-01')).find((row) => row.day === '2099-01-02')).toEqual({ day: '2099-01-02', boardId: null, reserved: true, board: { reserved: true }, found: false });
+    } finally {
+      await db`DELETE FROM grid_daily_days WHERE day = '2099-01-02'`;
+    }
     await hq.offBoards();
     await hq.disagreements(factVersion, 0.9, 20);
-    const refusedNow = async () => (await hq.refusals(factVersion, 1)).filter((row) => row.playerId === ADDED_PLAYER).reduce((sum, row) => sum + row.times, 0);
+    const refusedNow = async () => (await hq.refusals(factVersion, 1)).filter((row) => row.playerId === ADDED_PLAYER && row.withId).reduce((sum, row) => sum + row.times, 0);
     const shortNow = async () => (await hq.shortNames(factVersion, 1)).filter((row) => row.typed === 'quillfact').reduce((sum, row) => sum + row.times, 0);
     const before = [await refusedNow(), await shortNow()];
     const match = await startMatch();

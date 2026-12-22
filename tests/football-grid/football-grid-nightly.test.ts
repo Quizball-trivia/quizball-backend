@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
-import { emptiedPacks } from '../../scripts/football-grid-judge-build.js';
+import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
 const accepts = (...names: string[]) => (name: TypedName) => names.includes(name.text);
@@ -88,5 +88,16 @@ describe('switching the answers in use', () => {
 
   it('refuses a version that judges no board of a pack where every board is dealt', () => {
     expect(emptiedPacks([pack('lumen', 1, 1, 0, 0), pack('vesper', 4, 4, 2, 2)], false)).toEqual(['lumen']);
+  });
+});
+
+describe('a large batch of answers', () => {
+  it('adds half a million names without running out of stack', () => {
+    const names = Array.from({ length: 500_000 }, (_, i) => ({ player_id: `p${i}`, alias: `Ivo Quill ${i}` }));
+    expect(() => [].push(...(names as never[]))).toThrow(RangeError);
+    const target = [{ player_id: 'p', alias: 'Lumen' }];
+    expect(append(target, names)).toBe(target);
+    expect(target).toHaveLength(500_001);
+    expect(target[500_000]).toEqual({ player_id: 'p499999', alias: 'Ivo Quill 499999' });
   });
 });

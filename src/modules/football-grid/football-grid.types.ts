@@ -175,6 +175,11 @@ export interface FootballGridClaimState {
   cellIndex: number;
   footballPlayerId: string;
   displayName?: string;
+  /** His name in the alphabets that are not Latin, so a client never needs the whole roster to write it. */
+  nameKa?: string;
+  nameRu?: string;
+  nameEl?: string;
+  nameAr?: string;
   imageUrl?: string | null;
   claimantUserId: string;
   turnNumber: number;

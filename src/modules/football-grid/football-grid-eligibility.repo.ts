@@ -186,16 +186,18 @@ export const footballGridEligibilityRepo = {
   },
 
   /**
-   * Every footballer a usable version (ready or active) can credit, with the active version's names first: added to
-   * the typeahead roster, which stays general (never cell-filtered). Older ready versions are included because a match
-   * or solo ticket may still be pinned to them.
+   * The footballers a version in use can credit, with the active version's names first: added to the typeahead roster,
+   * which stays general (never cell-filtered). Older versions that were in use are included because a match or solo
+   * ticket may still be pinned to them. Every client downloads this list, so a version waiting to go live and
+   * little-known footballers (rank_score below 0: accepted when typed, never suggested) stay out of it.
    */
   async getUsableRosterPlayers(): Promise<Array<{ id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null }>> {
     const rows = await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar?: string | null }>>`
       SELECT DISTINCT ON (jp.football_player_id) jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
         FROM football_grid_judge_players jp
         LEFT JOIN football_grid_ar_names arabic ON arabic.football_player_id = jp.football_player_id
-        JOIN football_grid_judge_versions v ON v.id = jp.judge_version_id AND v.status IN ('ready', 'active')
+        JOIN football_grid_judge_versions v ON v.id = jp.judge_version_id AND (v.status = 'active' OR (v.status = 'ready' AND v.activated_at IS NOT NULL))
+       WHERE jp.rank_score >= 0
        ORDER BY jp.football_player_id, (v.status = 'active') DESC, v.ready_at DESC
     `;
     return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));

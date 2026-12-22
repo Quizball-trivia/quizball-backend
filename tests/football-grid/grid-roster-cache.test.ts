@@ -5,7 +5,7 @@ vi.mock('../../src/modules/football-grid/football-grid-eligibility.repo.js', () 
   footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [] },
 }));
 import { sql } from '../../src/db/index.js';
-import { loadGridRoster, resetFootballGridTypeaheadCache, warmGridRoster } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
+import { footballGridTypeaheadController, loadGridRoster, resetFootballGridTypeaheadCache, warmGridRoster } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
 
 const query = sql as unknown as ReturnType<typeof vi.fn>;
 const rows = (name: string) => [{ release_id: 'a', release_key: 'v1', id: '1', name_en: name }];
@@ -89,4 +89,21 @@ it('retries a startup timeout once and reuses the result for the first search', 
   await warm;
   expect((await loadGridRoster())?.players[0].nameEn).toBe('New');
   expect(query).toHaveBeenCalledTimes(2);
+});
+
+const ask = async (q: string) => {
+  const res = { headers: {} as Record<string, string>, body: null as null | { items: Array<{ nameEn: string }> }, setHeader(k: string, v: string) { this.headers[k] = v; }, json(b: never) { this.body = b; } };
+  await footballGridTypeaheadController.suggest({ validated: { query: { q, locale: 'en' } } } as never, res as never);
+  return { names: res.body!.items.map((item) => item.nameEn), cache: res.headers['Cache-Control'] };
+};
+
+it('suggests from the renamed roster even when an older load finishes last, and lets that be cached', async () => {
+  let resolve!: (v: ReturnType<typeof rows>) => void;
+  query.mockReturnValueOnce(new Promise((done) => { resolve = done; })).mockResolvedValue(rows('Ivo Newman'));
+  const early = ask('ivo');
+  resetFootballGridTypeaheadCache();
+  expect(await ask('ivo')).toEqual({ names: ['Ivo Newman'], cache: 'public, max-age=600' });
+  resolve(rows('Ivo Oldman'));
+  expect((await early).names).toEqual(['Ivo Newman']);
+  expect((await ask('ivo')).names).toEqual(['Ivo Newman']);
 });

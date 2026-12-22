@@ -81,7 +81,7 @@ async function namesakes(judgeVersionId: string, ids: readonly string[], row: Fo
      WHERE p.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb)::uuid)
      ORDER BY support DESC, jp.rank_score DESC NULLS LAST, p.id`;
   const likeliest = rows.slice(0, CAREERS);
-  if (config.FOOTBALL_GRID_RULED_OUT !== 'on') return likeliest;
+  if (config.FOOTBALL_GRID_RULED_OUT !== 'on' || config.FOOTBALL_GRID_CONTRADICTIONS === 'off') return likeliest;
   const ruled = await Promise.all(likeliest.map(({ id, sourceId, dob }) => (sourceId && dob
     ? ruledOutClue(sql, judgeVersionId, id, sourceId, dob, row.key, column.key) : null)));
   return likeliest.filter((_, i) => !ruled[i]);

@@ -65,7 +65,7 @@ The shared short-list matcher uses exact career spellings as a fallback for its 
 
 A refused text whose footballer we cannot tell (football-grid-name-check.ts) is looked at before it costs the move: no name of ours is near it, it is near somebody else's name, or several footballers share it.
 
-- Shared name: the likeliest namesake (most clues on the list, then rank) whom no clue is ruled out for goes to the live check, identified by birth year. A namesake without a clue on the list is not asked about.
+- Shared name: the likeliest namesake (most clues on the list, then rank) whom no clue is ruled out for goes to the live check, identified by birth year. With no clue on the list for any of them, only one the model itself reads out of the text is asked about.
 - Otherwise the model reads which footballers the text names, without seeing the question. A name on the square's list is credited at once and costs no web search; an unlisted one goes to the live check. Asked about one of several namesakes, the model has to give his birth year back, or its verdict settles nothing.
 - In these cases the model's own "no" stands in ranked too (the answer used to be refused unasked). A yes in ranked still needs a searched page.
 

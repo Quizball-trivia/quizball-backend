@@ -43,7 +43,7 @@ const find = (resolution: FootballGridResolvedAnswer, used: string[] = []) => fi
   isUsed: (id) => used.includes(id), judge: async (name) => square[name] ?? answer('no_matching_alias'), onRead,
 });
 
-const before = { ruled: config.FOOTBALL_GRID_RULED_OUT };
+const before = { ruled: config.FOOTBALL_GRID_RULED_OUT, contradictions: config.FOOTBALL_GRID_CONTRADICTIONS };
 beforeEach(() => {
   forgetNameReadings();
   onRead.mockReset();
@@ -55,8 +55,9 @@ beforeEach(() => {
     { id: 'old', born: 1960, support: 0 }, { id: 'young', born: 2001, support: 1 },
   ];
   config.FOOTBALL_GRID_RULED_OUT = 'on';
+  config.FOOTBALL_GRID_CONTRADICTIONS = 'verified';
 });
-afterEach(() => { config.FOOTBALL_GRID_RULED_OUT = before.ruled; });
+afterEach(() => { config.FOOTBALL_GRID_RULED_OUT = before.ruled; config.FOOTBALL_GRID_CONTRADICTIONS = before.contradictions; });
 
 describe('Tic Tac Toe: which refused texts have an unsettled name', () => {
   it('takes unknown, near-miss and shared names only', () => {
@@ -155,5 +156,13 @@ describe('Tic Tac Toe: an unrecognised name', () => {
     for (let i = 0; i < NAME_READINGS_PER_DAY + 5; i += 1) await find(answer('no_matching_alias', [], { normalizedInput: `zz${i}` }));
     expect(model.read).toHaveBeenCalledTimes(NAME_READINGS_PER_DAY);
     expect(onRead).toHaveBeenCalledTimes(NAME_READINGS_PER_DAY);
+  });
+
+  it('rules nobody out while contradictions are switched off', async () => {
+    world.men.find((man) => man.id === 'young')!.ruled = true;
+    const shared = answer('recognized_not_in_cell', ['old', 'young']);
+    expect(await find(shared)).toBeNull();
+    config.FOOTBALL_GRID_CONTRADICTIONS = 'off';
+    expect(await find(shared)).toMatchObject({ kind: 'unlisted', playerId: 'young' });
   });
 });

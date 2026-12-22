@@ -317,6 +317,8 @@ const configSchema = z.object({
     .transform((val) => val === "true" || val === "1"),
   FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
   FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
+  /** Refuse a clue the footballer's dated career rules out; "shadow" only records it on the check, for comparison. */
+  FOOTBALL_GRID_RULED_OUT: z.enum(["off", "shadow", "on"]).default("shadow"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
   FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
   FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),

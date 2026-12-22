@@ -17,6 +17,12 @@ Set FOOTBALL_GRID_CONTRADICTIONS to shadow first. Staging and production default
 
 Before enforce, replay past accepted checks and review every contradiction against verified answers. Exercise both axes, translated names, reconnects, clock behavior, multiple roles and current transfers. Leave uncertain rules off if valid answers would be lost. Use off to stop the local refusals. No production configuration change is part of this work.
 
+## Clues a career rules out
+
+football_grid_ruled_out holds, per footballer, the clues his dated career makes impossible. The private career store computes and publishes it every night; rows expire after a few days, and no row means unknown. FOOTBALL_GRID_RULED_OUT is separate from FOOTBALL_GRID_CONTRADICTIONS: shadow (the default) still asks the model and records the clue in football_grid_live_checks.check_details->>'ruledOut'; on refuses at once; off skips the lookup. FOOTBALL_GRID_CONTRADICTIONS=off also skips it. Before switching to on, read every check that was accepted although a clue was ruled out.
+
+A player has 8 model checks per match and 60 per day. After that the move is released with GRID_CHECK_LIMIT and he is asked to name someone else.
+
 ## Extending coverage
 
 1. Group repeated checks and missing-answer reports by canonical player and individual clue. Prioritize the combinations causing the most calls. Never infer which clue failed from a rejected two-clue answer.

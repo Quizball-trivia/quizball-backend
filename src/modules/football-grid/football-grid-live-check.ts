@@ -1,7 +1,7 @@
 import { BadRequestError } from '../../core/errors.js';
 import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
-import { coveredMiss } from './football-grid-coverage.js';
+import { coveredMiss, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
@@ -52,8 +52,8 @@ export function liveCheckEnded(matchId: string, stateVersion: number): void {
 export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLED && checksEnabled();
 
 /** Checks that may reach the model per player, so one player cannot spend the day's shared allowance. */
-export const LIVE_CHECKS_PER_MATCH = 4;
-export const LIVE_CHECKS_PER_DAY = 30;
+export const LIVE_CHECKS_PER_MATCH = 8;
+export const LIVE_CHECKS_PER_DAY = 60;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -227,6 +227,22 @@ const spellingHint: Record<string, string> = {
   ar: 'تحقق من الإملاء وجرب الاسم الكامل.',
 };
 
+// Trying the same name again cannot help here, so the player is told to name someone else.
+const limitHint: Record<string, string> = {
+  en: 'No answer checks left for now. Try a different footballer.',
+  ka: 'პასუხის შემოწმებები ამოგეწურა. სცადე სხვა ფეხბურთელი.',
+  es: 'Ya no te quedan comprobaciones por ahora. Prueba con otro futbolista.',
+  tr: 'Şimdilik kontrol hakkın kalmadı. Başka bir futbolcu dene.',
+  ru: 'Проверки ответов пока закончились. Попробуйте другого футболиста.',
+  pt: 'Suas verificações acabaram por enquanto. Tente outro jogador.',
+  de: 'Du hast vorerst keine Prüfungen mehr. Versuche einen anderen Fußballer.',
+  fr: 'Tu n’as plus de vérifications pour le moment. Essaie un autre footballeur.',
+  el: 'Δεν σου έχουν μείνει άλλοι έλεγχοι προς το παρόν. Δοκίμασε άλλον ποδοσφαιριστή.',
+  it: 'Per ora hai finito le verifiche. Prova con un altro calciatore.',
+  id: 'Jatah pengecekanmu habis untuk saat ini. Coba pesepak bola lain.',
+  ar: 'نفدت محاولات التحقق لديك حاليًا. جرّب لاعبًا آخر.',
+};
+
 /** What a check needs to know about the match and the footballer that the answer path does not carry. */
 export async function liveCheckContext(matchId: string, footballPlayerId: string):
   Promise<{ policy: LiveCheckPolicy; playerName: string | null; reviews: ReviewedCheck[]; evidence?: PlayerEvidence }> {
@@ -326,6 +342,7 @@ export async function runFootballGridLiveCheck(input: {
   let verifyCareer = false;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
+  let careerAnswered = !deployed || pilot === 'off';
   // A model refusal is not proof against a newly imported appearance.
   const recheck = deployed && known?.outcome === 'refused' && known.review !== 'confirmed';
   if ((!known || recheck) && deployed && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
@@ -333,6 +350,7 @@ export async function runFootballGridLiveCheck(input: {
     const evidence = careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId,
       e.dob, input.typed, [row, column], input.resolvedExactly, true).catch(() => null);
     const result = await within(evidence, null, 400);
+    careerAnswered = result !== null;
     if (!known) route = result ? 'insufficient_evidence' : 'evidence_unavailable';
     if (result) {
       const [decision, excluded] = result;
@@ -365,29 +383,45 @@ export async function runFootballGridLiveCheck(input: {
     }
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
-  if (!known && !verifyCareer && input.evidence && mode !== 'off') {
-    const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column)
-      ?? await within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id)
-        .catch((err: unknown) => {
-          logger.warn({ err }, 'Football Grid coverage unavailable');
-          return null;
-        }), null, 250);
+  const ruledOutMode = config.FOOTBALL_GRID_RULED_OUT;
+  let ruledOut: string | null = null;
+  if (!known && !verifyCareer && e && mode !== 'off') {
+    const unavailable = (err: unknown): null => {
+      logger.warn({ err }, 'Football Grid coverage unavailable');
+      return null;
+    };
+    const clash = contradiction(e, row) ?? contradiction(e, column);
+    // Fresher match evidence outranks a published career: when it did not answer, a ruled-out clue settles nothing.
+    const dated = ruledOutMode !== 'off' && !clash && careerAnswered && e.usable && e.sourceId && e.dob;
+    // Side by side, so the second lookup takes no time from the check.
+    const [reason, clue] = clash ? [clash, null] : await Promise.all([
+      within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id).catch(unavailable), null, 250),
+      dated ? within(ruledOutClue(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId!, e.dob!, row.key, column.key)
+        .catch(unavailable), null, 250) : null,
+    ]);
     if (reason) {
       logger.info({ commandInboxId: input.commandInboxId, mode, reason }, 'Football Grid clue contradiction');
-      if (mode === 'enforce' || (mode === 'verified' && exact && input.evidence.usable &&
+      if (mode === 'enforce' || (mode === 'verified' && exact && e.usable &&
           (reason === 'career' || reason === 'list' || (reason === 'birth_decade' &&
-            input.evidence.listed.filter(k => k.startsWith('wildcard:born-')).length === 1)))) return false;
+            e.listed.filter(k => k.startsWith('wildcard:born-')).length === 1)))) return false;
+    }
+    // The same footballer the model would be asked about, so no exact spelling is needed.
+    if (clue) {
+      logger.info({ commandInboxId: input.commandInboxId, mode: ruledOutMode, policy, reason: 'ruled_out', clue }, 'Football Grid clue contradiction');
+      if (ruledOutMode === 'on') return false;
+      ruledOut = clue;
     }
   }
   if (!known) {
-    // A lookup that does not answer in time counts as no allowance left.
-    const [spent] = await within<ReadonlyArray<{ in_match: number; today: number }>>(sql<Array<{ in_match: number; today: number }>>`
+    const spent = await within<ReadonlyArray<{ in_match: number; today: number }> | null>(sql<Array<{ in_match: number; today: number }>>`
       SELECT count(*) FILTER (WHERE match_id = ${input.state.matchId})::int AS in_match, count(*)::int AS today
         FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
-         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
-    if ((spent?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (spent?.today ?? 0) >= LIVE_CHECKS_PER_DAY) {
-      if (deployed) throw new FootballGridJudgeUnavailableError('check allowance');
+         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, null);
+    if (!spent && deployed) throw new FootballGridJudgeUnavailableError('insufficient check time');
+    const [used] = spent ?? [];
+    if (!spent || (used?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (used?.today ?? 0) >= LIVE_CHECKS_PER_DAY) {
+      if (deployed) throw new BadRequestError(limitHint[input.locale ?? 'en'] ?? limitHint.en, { gridCode: 'GRID_CHECK_LIMIT' });
       return false;
     }
   }
@@ -413,7 +447,7 @@ export async function runFootballGridLiveCheck(input: {
            ${input.typed.slice(0, 120)}, ${policy}, now() + make_interval(secs => ${Math.max(left(), 1_000) / 1000}),
            ${known?.outcome ?? 'pending'}, ${known?.verdict ?? null}, ${known?.searched ?? false},
            ${known?.source_url ?? null}, ${career ? 'career' : known ? 'cache' : null},
-           CASE WHEN ${known ? 'decided' : 'pending'} = 'decided' THEN now() END, jsonb_build_object('route', ${route}::text)
+           CASE WHEN ${known ? 'decided' : 'pending'} = 'decided' THEN now() END, jsonb_strip_nulls(jsonb_build_object('route', ${route}::text, 'ruledOut', ${ruledOut}::text))
       FROM lease
     ON CONFLICT (command_inbox_id) DO NOTHING
     RETURNING outcome, started_at, cutoff_at`;

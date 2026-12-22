@@ -1793,6 +1793,12 @@ export const rankedMatchmakingService = {
     });
   },
 
+  /** The player's search at this moment, for a cleanup that runs later. */
+  async currentSearchId(userId: string): Promise<string | null> {
+    const redis = getRedisClient();
+    return redis?.isOpen ? await redis.hGet(RANKED_MM_USER_MAP_KEY, userId).catch(() => null) ?? null : null;
+  },
+
 	  async handleSocketDisconnect(io: QuizballServer, socket: QuizballSocket): Promise<void> {
 	    const userId = socket.data.user.id;
 	    await withSpan('ranked.disconnect_cleanup', {
@@ -1836,6 +1842,17 @@ export const rankedMatchmakingService = {
         logger.warn({ error, userId }, 'Failed to inspect remaining sockets on ranked disconnect');
       }
 
+      // A deploy moved this player and this runs seconds later: only the search they left behind may go. A new one, or
+      // the draft it became, is theirs to keep, also while they are briefly away from it.
+      const leftSearch = async () => {
+        if (!socket.data.serverMove) return true;
+        const left = await socket.data.rankedSearchLeft;
+        if (!left || (await redis.hGet(RANKED_MM_USER_MAP_KEY, userId)) !== left) return false;
+        const others = await io.in(`user:${userId}`).fetchSockets().catch(() => null);
+        return others !== null && !others.some((other) => other.id !== socket.id);
+      };
+      if (!(await leftSearch())) return;
+
       // Set the cancel marker BEFORE attempting the transition lock (it is
       // idempotent and re-set under the lock below). Previously the marker
       // was only written inside the lock callback — if the lock was busy at
@@ -1843,8 +1860,9 @@ export const rankedMatchmakingService = {
       // fallback could start a ranked match for an offline user. With the
       // marker down first, processPairs / startHumanRankedMatch / the AI
       // fallback all see the cancellation even if the scripted queue cleanup
-      // below has to retry.
-      await redis.set(rankedCancelKey(userId), '1', { EX: CANCEL_KEY_TTL_SEC });
+      // below has to retry. After a move it waits for the check under the lock:
+      // the player may be back in between, and it would end their next match.
+      if (!socket.data.serverMove) await redis.set(rankedCancelKey(userId), '1', { EX: CANCEL_KEY_TTL_SEC });
 
       const runCleanup = () => userSessionGuardService.runWithUserTransitionLock(
         io,
@@ -1855,6 +1873,7 @@ export const rankedMatchmakingService = {
           // search, the script finds nothing to remove — the marker is then
           // the only way startHumanRankedMatch can learn the user is gone and
           // avoid creating a lobby for a socketless player.
+          if (!(await leftSearch())) return;
           await redis.set(rankedCancelKey(userId), '1', { EX: CANCEL_KEY_TTL_SEC });
           const resultRaw = await redis.eval(RANKED_MM_CANCEL_SEARCH_SCRIPT, {
             keys: rankedCancelSearchKeys(),

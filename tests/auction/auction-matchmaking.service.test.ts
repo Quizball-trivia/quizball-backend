@@ -904,6 +904,41 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
   });
 
+  it('removes the search of a player whose connection drops while it is being written', async () => {
+    const { io, roomEmit, roomSockets } = createIo();
+    const firstSocket = socket('u1', 'One');
+    roomSockets.set('user:u1', []);
+
+    let held = false; let leaving: Promise<void> | null = null;
+    lockMock.releaseLock.mockImplementation(async () => { held = false; return true; });
+    lockMock.acquireLock.mockImplementation(async () => {
+      if (held) return { acquired: false, token: null } as never;
+      held = true;
+      leaving ??= auctionMatchmakingService.handleSocketDisconnect(io, firstSocket);
+      return { acquired: true, token: 'lock-token' };
+    });
+    const starting = auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await starting;
+    await leaving;
+
+    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.objectContaining({ reason: 'disconnect' }));
+  });
+
+  it('keeps the search of a player who comes back while the queue is locked', async () => {
+    const { io, roomEmit, roomSockets } = createIo();
+    const firstSocket = socket('u1', 'One');
+    roomSockets.set('user:u1', []);
+    await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
+
+    const fetched = vi.spyOn(roomSockets, 'get');
+    fetched.mockImplementationOnce(() => []).mockImplementation(() => [{ ...socket('u1'), id: 'new-connection' }] as never);
+    await auctionMatchmakingService.handleSocketDisconnect(io, firstSocket);
+
+    expect(roomEmit).not.toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.anything());
+    fetched.mockRestore();
+  });
+
   it('returns auction_content_unavailable before queueing when no published content exists', async () => {
     const { io } = createIo();
     const firstSocket = socket('u1', 'One');

@@ -511,30 +511,32 @@ export const auctionMatchmakingService = {
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
 
-    const otherSockets = await io.in(`user:${user.id}`).fetchSockets().catch(() => []);
-    if (otherSockets.some((entry) => entry.id !== socket.id)) return;
+    const here = async (unknown: boolean) => {
+      const sockets = await io.in(`user:${user.id}`).fetchSockets().catch(() => null);
+      return sockets === null ? unknown : sockets.some((entry) => entry.id !== socket.id);
+    };
+    if (await here(false)) return;
+    // None yet: a search this connection was still starting shows up once the lock is free.
+    const left = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
 
-    const cleaned = await withAuctionMatchmakingLock(async () => {
-      const removed = await removeQueuedSearchForUser(redis, user.id);
-      if (!removed) return true;
-      io.to(`user:${user.id}`).emit('auction:search_cancelled', {
-        searchId: removed.searchId,
-        reason: 'disconnect',
-      } satisfies AuctionSearchCancelledPayload);
-      emitAllQueueStatuses(io, await listQueuedSearches(redis));
-      return true;
-    });
-    // Lock busy through the whole bounded wait: retry once shortly after —
-    // an unremoved search would otherwise match a user who is gone.
-    if (cleaned === null) {
-      setTimeout(() => {
-        void withAuctionMatchmakingLock(async () => {
-          const removed = await removeQueuedSearchForUser(redis, user.id);
-          if (removed) {
-            emitAllQueueStatuses(io, await listQueuedSearches(redis));
-          }
-        }).catch(() => {});
-      }, 3_000);
+    // Lock busy through the whole bounded wait: once more shortly after — an
+    // unremoved search would otherwise match a user who is gone.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, 3_000); });
+      const cleaned = await withAuctionMatchmakingLock(async () => {
+        // Back meanwhile, or a new search: not ours to end.
+        const current = await redis.hGet(AUCTION_MM_USER_MAP_KEY, user.id);
+        if (!current || (left && current !== left) || await here(true)) return true;
+        const removed = await removeQueuedSearchForUser(redis, user.id);
+        if (!removed) return true;
+        io.to(`user:${user.id}`).emit('auction:search_cancelled', {
+          searchId: removed.searchId,
+          reason: 'disconnect',
+        } satisfies AuctionSearchCancelledPayload);
+        emitAllQueueStatuses(io, await listQueuedSearches(redis));
+        return true;
+      });
+      if (cleaned !== null) return;
     }
   },
 

@@ -946,6 +946,13 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
       'Match disconnect resolved active match for socket without match binding'
     );
   }
+  // Every tab of a party quiz player is in the match room; closing a spare one must not pause the party while another
+  // one shows the match.
+  if (!boundMatchId && variant === 'friendly_party_quiz') {
+    const others = (await io.in(`match:${matchId}`).fetchSockets().catch(() => []))
+      .filter((other) => other.id !== socket.id && other.data.user?.id === userId);
+    if (others.length > 0 && await hasReplacementMatchUiSocket({ match, variant, userId, socketIds: others.map((other) => other.id) })) return;
+  }
   // Bounded retry: the per-user transition lock can be busy at the exact
   // moment a socket drops (connect hydration, queue ops). Previously a single
   // failed attempt silently dropped the pause — no grace timer, no opponent

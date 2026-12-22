@@ -321,6 +321,23 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     expect(finalizeForfeitMock).toHaveBeenCalled();
   });
 
+  it('a spare tab of a party quiz player that closes does not pause the party, the one they play in does', async () => {
+    const { handleMatchDisconnect } = await import('../../src/realtime/services/match-disconnect.service.js');
+    hasAnyStagePresenceMock.mockImplementation(async (params: unknown) => hasSocketId(params, 'playing'));
+    const party = { ...createMatch(), mode: 'friendly', game_variant: 'friendly_party_quiz', state_payload: { variant: 'friendly_party_quiz' } };
+    getMatchMock.mockResolvedValue(party);
+    getActiveMatchForUserMock.mockResolvedValue(party);
+    const spare = createSocket('u1', 'm1', Date.now() - 60_000, 'spare');
+    delete spare.data.matchId;
+    spare.data.lobbyId = 'old-lobby';
+    spare.data.roomsLeft = ['match:m1'];
+    await handleMatchDisconnect(createIo([createSocket('u1', 'm1', Date.now() - 60_000, 'playing')]), spare);
+    expect(redisValues.has('match:pause:m1')).toBe(false);
+    // The one that stays shows something else: the player is gone from the match.
+    await handleMatchDisconnect(createIo([createSocket('u1', 'm1', Date.now() - 60_000, 'elsewhere')]), spare);
+    expect(redisValues.has('match:pause:m1')).toBe(true);
+  });
+
   it('lets a fresh heartbeat prevent reconnect-limit forfeit during the liveness re-check', async () => {
     const { pauseMatchForDisconnectedPlayer } = await import(
       '../../src/realtime/services/match-disconnect.service.js'

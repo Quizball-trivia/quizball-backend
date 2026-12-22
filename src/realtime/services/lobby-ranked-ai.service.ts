@@ -16,6 +16,7 @@ import {
 } from '../ai-ranked.constants.js';
 import { attachUserSocketsToLobby, emitLobbyState } from '../lobby-utils.js';
 import { markPartnerRankedOpponentShown } from '../../modules/partners/games/ranked/ranked-entries.js';
+import { PARTNER_BOT_COUNTRIES } from '../../modules/partners/games/ranked/ranked-policy.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { startDraft } from './lobby-draft-start.service.js';
 import { randomIntBetween, RANKED_AI_KEY_TTL_SEC, detachAllSocketsFromLobby } from './lobby-lifecycle.helpers.js';
@@ -258,13 +259,21 @@ export async function startRankedAiForUser(
       rankedContext: rankedService.buildAiMatchContext(playerProfile),
     });
     let selected: Awaited<ReturnType<typeof syntheticBotSelectionService.selectAndReserve>> = null;
+    const select = (onlyCountries?: readonly string[]) => syntheticBotSelectionService.selectAndReserve({
+      humanUserId: userId,
+      humanProfile: playerProfile,
+      lobbyId: lobby.id,
+      allowOutOfBandFallback: true,
+      ...(onlyCountries ? { onlyCountries } : {}),
+    });
     try {
-      selected = await syntheticBotSelectionService.selectAndReserve({
-        humanUserId: userId,
-        humanProfile: playerProfile,
-        lobbyId: lobby.id,
-        allowOutOfBandFallback: true,
-      });
+      selected = await select(options?.partner ? PARTNER_BOT_COUNTRIES : undefined);
+      // A Freecroco play is spent once the opponent is shown: a Georgian bot lost to a race or an operator cap
+      // must not leave the player without a match, so any bot is better than none.
+      if (!selected && options?.partner) {
+        logger.warn({ userId, lobbyId: lobby.id }, 'partner ranked: no Georgian bot could be reserved; trying any bot');
+        selected = await select();
+      }
     } catch (err) {
       logger.warn({ err, userId, lobbyId: lobby.id }, 'persistent-bot selection threw');
     }

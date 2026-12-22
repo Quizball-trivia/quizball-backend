@@ -53,7 +53,7 @@ import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { guestKitFor, guestNameCandidates } from '../guest/guest-identity.js';
 import { profileItemsService } from '../profile-items/profile-items.service.js';
-import { adminGameRanksOf, adminSetGameRank } from './admin-game-ranks.js';
+import { adminGameRanksOf, adminSetGameRanks } from './admin-game-ranks.js';
 import { ADMIN_RANK_GAMES, type AdminRankGame } from './users.schemas.js';
 
 interface UpdateProfileOptions {
@@ -741,7 +741,7 @@ export const usersService = {
         rp: row.ranked_rp,
         tier: row.ranked_tier,
         placement_status: row.ranked_placement_status,
-        game_ranks: gameRanks?.get(row.id) ?? null,
+        game_ranks: gameRanks?.get(row.id.toLowerCase()) ?? null,
         coins: row.coins,
         tickets: 0,
         created_at: row.created_at,
@@ -790,12 +790,20 @@ export const usersService = {
       throw new NotFoundError('User not found');
     }
 
-    // Refused before anything is written. A rank row belongs to an account: a guest's is claimed at sign-up, a
-    // computer player's is run by the governor.
-    const wantsGameRank = Object.values(body.gameRanks ?? {}).some((change) => change !== undefined);
-    if (wantsGameRank && (user.is_guest || user.is_ai)) {
-      throw new BadRequestError('Game ranks can only be set for a registered player');
+    // Everything that can be refused is refused before anything is written, so a rejected request changes nothing.
+    if (body.rp && !(await rankedRepo.getProfile(userId))) {
+      throw new BadRequestError(
+        'User has no ranked profile yet; RP cannot be set until they play a ranked match'
+      );
     }
+    // The game ranks first, all of them or none: they are the part with rules of their own (season, account, placement).
+    const gameRankChanges = await adminSetGameRanks(
+      userId,
+      (Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]).flatMap((game) => {
+        const change = body.gameRanks?.[game];
+        return change ? [{ game, mode: change.mode, value: change.value }] : [];
+      }),
+    );
 
     // total_xp is BIGINT — coerce the pg string result to a number for arithmetic.
     const oldXp = Number(user.total_xp);
@@ -837,13 +845,6 @@ export const usersService = {
       newTier = profile?.tier ?? null;
     }
 
-    const gameRankChanges: Array<{ game: AdminRankGame; mode: 'set' | 'delta'; value: number; oldRp: number | null; newRp: number }> = [];
-    for (const game of Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]) {
-      const change = body.gameRanks?.[game];
-      if (!change) continue;
-      gameRankChanges.push({ game, mode: change.mode, value: change.value, ...(await adminSetGameRank(userId, game, change)) });
-    }
-
     await storeRepo.insertTransactionLog({
       eventType: 'admin_progression_adjustment',
       outcome: 'success',
@@ -881,7 +882,7 @@ export const usersService = {
       level: progressionService.getProgression(newXp).level,
       rp: newRp,
       tier: newTier,
-      game_ranks: (await adminGameRanksOf([userId]))?.get(userId) ?? null,
+      game_ranks: (await adminGameRanksOf([userId]))?.get(userId.toLowerCase()) ?? null,
     };
   },
 

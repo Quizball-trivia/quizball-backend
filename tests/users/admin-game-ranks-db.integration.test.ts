@@ -15,9 +15,15 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.PROFILE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_profile_test[a-z0-9_]*$/.test(url)) throw new Error('Isolated local profile test database required');
 
-const { adminGameRanksOf, adminSetGameRank, ADMIN_RANK_MAX } = await import('../../src/modules/users/admin-game-ranks.js');
+const { adminGameRanksOf, adminSetGameRanks, ADMIN_RANK_MAX } = await import('../../src/modules/users/admin-game-ranks.js');
 const { setRankLayerKnownForTests } = await import('../../src/modules/rank/rank.db.js');
 const { ELO_FLOOR, PLACEMENT_GAMES } = await import('../../src/modules/rank/rank.formula.js');
+
+type Game = 'kickoff' | 'tic_tac_toe' | 'auction';
+const adminSetGameRank = async (userId: string, game: Game, change: { mode: 'set' | 'delta'; value: number }) => {
+  const [result] = await adminSetGameRanks(userId, [{ game, ...change }]);
+  return { oldRp: result.oldRp, newRp: result.newRp };
+};
 
 describe.skipIf(!url)('admin game ranks (real Postgres)', () => {
   let seasonId: number;
@@ -92,5 +98,43 @@ describe.skipIf(!url)('admin game ranks (real Postgres)', () => {
     expect(await row(id, 'zone_match')).toMatchObject({ subject_kind: 'user', mmr: 1500, rp: 1500, peak_rp: 0, placement_played: 0, games: 0 });
     await expect(adminSetGameRank(id, 'auction', { mode: 'delta', value: 50 })).rejects.toThrow(/no rank in this game yet/);
     expect(await row(id, 'auction')).toBeNull();
+  });
+
+  it('changes nothing when one of several games is refused', async () => {
+    const id = await newUser();
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played) VALUES ('user', ${id}, 'zone_match', ${seasonId}, 1200, 1200, ${PLACEMENT_GAMES})`;
+    await expect(adminSetGameRanks(id, [
+      { game: 'kickoff', mode: 'delta', value: 100 },
+      { game: 'tic_tac_toe', mode: 'delta', value: 100 },
+    ])).rejects.toThrow(/no rank in this game yet/);
+    expect(await row(id, 'zone_match')).toMatchObject({ mmr: 1200, rp: 1200 });
+    expect(await row(id, 'football_grid')).toBeNull();
+  });
+
+  it('sets several games in one go and reports each', async () => {
+    const id = await newUser();
+    const results = await adminSetGameRanks(id, [
+      { game: 'kickoff', mode: 'set', value: 1300 },
+      { game: 'auction', mode: 'set', value: 1250 },
+    ]);
+    expect(results.map((r) => [r.game, r.oldRp, r.newRp]).sort()).toEqual([['auction', null, 1250], ['kickoff', null, 1300]]);
+    expect(await row(id, 'football_grid')).toBeNull();
+  });
+
+  it('refuses a deleted account, a guest and a computer player, and opens no rank for them', async () => {
+    const [gone, guest, bot] = [await newUser(), await newUser(), await newUser()];
+    await db.sql`UPDATE users SET is_deleted = true WHERE id = ${gone}`;
+    await db.sql`UPDATE users SET is_guest = true WHERE id = ${guest}`;
+    await db.sql`UPDATE users SET is_ai = true WHERE id = ${bot}`;
+    await expect(adminSetGameRank(gone, 'auction', { mode: 'set', value: 1400 })).rejects.toThrow(/deleted/);
+    await expect(adminSetGameRank(guest, 'auction', { mode: 'set', value: 1400 })).rejects.toThrow(/registered player/);
+    await expect(adminSetGameRank(bot, 'auction', { mode: 'set', value: 1400 })).rejects.toThrow(/registered player/);
+    for (const id of [gone, guest, bot]) expect(await row(id, 'auction')).toBeNull();
+  });
+
+  it('reads a player whose id was given in upper case', async () => {
+    const id = await newUser();
+    await adminSetGameRank(id.toUpperCase(), 'auction', { mode: 'set', value: 1111 });
+    expect((await adminGameRanksOf([id.toUpperCase()]))?.get(id)?.auction.rp).toBe(1111);
   });
 });

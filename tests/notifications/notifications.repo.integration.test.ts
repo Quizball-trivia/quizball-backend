@@ -86,8 +86,9 @@ describe('letters stay until their player closes them', () => {
     // One row older than the letter, so the letter's date falls inside a later page.
     const oldestId = await addRow(sql, userId, { ageDays: 40 });
 
+    // The letter is extra to the 20 newest ordinary rows.
     const first = await notificationsRepo.listForUser(userId, { limit: 20 });
-    expect(first).toHaveLength(20);
+    expect(first).toHaveLength(21);
     expect(first[0].id).toBe(letterId);
 
     // 27 rows in all, each served once, the oldest ordinary row last.
@@ -97,7 +98,7 @@ describe('letters stay until their player closes them', () => {
     expect(all[all.length - 1]).toBe(oldestId);
   });
 
-  it('pages cleanly when letters fill a page, down to one row a page', async ({ skip }) => {
+  it('serves every letter on the first page and pages the rest, down to one row a page', async ({ skip }) => {
     if (!dbAvailable) skip();
     const userId = await newUser();
     const olderLetter = await addRow(sql, userId, { letter: true, ageDays: 30 });
@@ -108,6 +109,25 @@ describe('letters stay until their player closes them', () => {
     expect(await walk(userId, 1)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
     expect(await walk(userId, 2)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
     expect(await walk(userId, 3)).toEqual([newerLetter, olderLetter, newerRow, olderRow]);
+
+    const first = await notificationsRepo.listForUser(userId, { limit: 1 });
+    expect(first.map((row) => row.id)).toEqual([newerLetter, olderLetter, newerRow]);
+  });
+
+  it('keeps paging when the cursor row has been deleted', async ({ skip }) => {
+    if (!dbAvailable) skip();
+    const userId = await newUser();
+    const letterId = await addRow(sql, userId, { letter: true, ageDays: 30 });
+    const newerRow = await addRow(sql, userId, { ageDays: 1 });
+    const olderRow = await addRow(sql, userId, { ageDays: 2 });
+
+    const first = await notificationsRepo.listForUser(userId, { limit: 1 });
+    expect(first.map((row) => row.id)).toEqual([letterId, newerRow]);
+    const cursor = { before: new Date(first[1].created_at).toISOString(), beforeId: newerRow };
+    await sql`DELETE FROM notifications WHERE id = ${newerRow}`;
+
+    const second = await notificationsRepo.listForUser(userId, { limit: 1, ...cursor });
+    expect(second.map((row) => row.id)).toEqual([olderRow]);
   });
 
   it('does not serve a letter twice when it is closed between two pages', async ({ skip }) => {
@@ -136,7 +156,7 @@ describe('letters stay until their player closes them', () => {
     expect(rows[0].read_at).not.toBeNull();
   });
 
-  it('reads a timestamp-only cursor as an ordinary row', async ({ skip }) => {
+  it('pages ordinary rows from a timestamp-only cursor', async ({ skip }) => {
     if (!dbAvailable) skip();
     const userId = await newUser();
     await addRow(sql, userId, { letter: true, ageDays: 30 });

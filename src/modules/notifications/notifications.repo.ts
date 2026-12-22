@@ -32,6 +32,7 @@ export interface InsertNotificationParams {
 // `@>` and not `data->>'display' = 'letter'`: that comparison is NULL for a row
 // without the key, and `NOT NULL` would drop every ordinary announcement.
 const isLetter = () => sql`(type = 'announcement' AND data @> '{"display":"letter"}'::jsonb)`;
+const MAX_LETTERS_SERVED = 50;
 
 export const notificationsRepo = {
   async insert(params: InsertNotificationParams): Promise<NotificationRow> {
@@ -53,36 +54,48 @@ export const notificationsRepo = {
     userId: string,
     options: { limit: number; before?: string; beforeId?: string }
   ): Promise<NotificationRow[]> {
-    // The feed is ordered letters first, then newest first. A letter leads for
-    // as long as it exists (unread, and the 3 days after it was read), so newer
-    // rows cannot push it out of the first page, which is all the clients load.
-    // "Is a letter" never changes for a row, so pages stay consistent when a
-    // letter is closed between two of them.
+    // The first page is every letter the player has, then the newest `limit`
+    // ordinary rows. Letters are extra to `limit` and never appear on a later
+    // page, so newer rows cannot push one out of the first page (all the
+    // clients load), and a cursor is always an ordinary row: paging does not
+    // depend on a letter still being unread, or still existing, between pages.
     //
     // Cursor: (created_at, id) of the last row of the previous page. Without
     // the id tiebreaker, two rows sharing a created_at could straddle a page
-    // boundary and be skipped. With `beforeId` the cursor row is looked up to
-    // learn whether it was a letter; a cursor row that is gone, or `before` on
-    // its own (the older timestamp-only contract), is read as an ordinary row.
-    const after = options.before
-      ? options.beforeId
-        ? sql`AND (${isLetter()}::int, created_at, id) < (
-            COALESCE((
-              SELECT ${isLetter()}::int FROM notifications
-              WHERE id = ${options.beforeId}::uuid AND user_id = ${userId}
-            ), 0),
-            ${options.before}::timestamptz,
-            ${options.beforeId}::uuid
-          )`
-        : sql`AND NOT ${isLetter()} AND created_at < ${options.before}`
-      : sql``;
-    return sql<NotificationRow[]>`
+    // boundary and be skipped. `before` on its own keeps the older
+    // timestamp-only contract.
+    const ordinary = sql`
       SELECT *
       FROM notifications
       WHERE user_id = ${userId}
-        ${after}
-      ORDER BY ${isLetter()} DESC, created_at DESC, id DESC
+        AND NOT ${isLetter()}
+        ${
+          options.before
+            ? options.beforeId
+              ? sql`AND (created_at, id) < (${options.before}::timestamptz, ${options.beforeId}::uuid)`
+              : sql`AND created_at < ${options.before}`
+            : sql``
+        }
+      ORDER BY created_at DESC, id DESC
       LIMIT ${options.limit}
+    `;
+    if (options.before) return sql<NotificationRow[]>`${ordinary}`;
+    // Letters are written one at a time by the team; the cap only bounds the
+    // response, and takes unread ones first.
+    return sql<NotificationRow[]>`
+      SELECT id, user_id, type, title, body, data, read_at, created_at
+      FROM (
+        (
+          SELECT *, 0 AS feed_group
+          FROM notifications
+          WHERE user_id = ${userId} AND ${isLetter()}
+          ORDER BY (read_at IS NULL) DESC, created_at DESC, id DESC
+          LIMIT ${MAX_LETTERS_SERVED}
+        )
+        UNION ALL
+        (SELECT *, 1 AS feed_group FROM (${ordinary}) newest)
+      ) feed
+      ORDER BY feed_group, created_at DESC, id DESC
     `;
   },
 

@@ -20,13 +20,14 @@ const WRONG_PREFIXES = ['ma', 'jo', 'da', 'al', 'ro', 'lu', 'an', 'mi', 'ca', 'p
 
 /**
  * The chance of naming a hidden slot: from the strength, the list's tier and how many slots are still hidden.
- * Set against people's solo daily results (production aggregates, 60 days to 2026-11-30, about 12,700 runs with three
- * lives: 5.6 of 10 found on average, 6.2–7.1 among runs that found any, all ten in 16%): a seat of strength 0.5 playing
- * alone finds about 6.4 / 5.6 / 5.3 on an easy / medium / hard list.
+ * Set against people in ranked matches (production, to 2026-12-22): they find a slot in 46–47% of their turns, about
+ * seven a match. (It was set against solo daily runs before, where nobody takes the easy names first: those bots found
+ * one in 65% of their turns and lost one match in ten.)
  */
 export function tenableHitChance(skill: number, tier: 'easy' | 'medium' | 'hard', hidden: number): number {
   const s = Math.min(1, Math.max(0, skill));
-  const base = 0.56 + 0.42 * s;
+  // (Steeper at the top, where 0.1 of strength is worth more Elo: skillAtElo.)
+  const base = 0.525 + 0.58 * (s - 0.5) + 0.9 * Math.max(0, s - 0.8);
   const tierFactor = tier === 'easy' ? 1.04 : tier === 'medium' ? 0.98 : 0.95;
   // With every slot hidden the easy names are still there; the last ones are hard for anyone.
   const depth = 0.62 + 0.38 * (hidden / SLOTS);

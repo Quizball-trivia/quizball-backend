@@ -14,23 +14,24 @@ const gameOfKey = new Map<string, AdminRankGame>(GAMES.map((game) => [ADMIN_RANK
 const noRank = (): AdminGameRank => ({ rp: null, placement_played: 0, placed: false });
 const emptyRanks = (): AdminGameRanks => ({ kickoff: noRank(), tic_tac_toe: noRank(), auction: noRank() });
 
-async function openSeasonId(): Promise<number | null> {
-  if (!(await rankLayerReady())) return null;
-  const [season] = await sql<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open'`;
+async function openSeasonId(tx?: TransactionSql): Promise<number | null> {
+  if (!(await (tx ? rankLayerReadyIn(tx) : rankLayerReady()))) return null;
+  const [season] = await db(tx)<Array<{ id: number }>>`SELECT id FROM seasons WHERE status = 'open'`;
   return season?.id ?? null;
 }
 
 /**
  * These players' ranks in the three main ranked games for the open season (what their leaderboards show once the
- * player is placed). Null when no season is open, so the CMS can say the ranks cannot be edited.
+ * player is placed). Null when no season is open, so the CMS can say the ranks cannot be edited. With `tx`, read inside
+ * that transaction (an edit answers with what it wrote, before it commits).
  */
-export async function adminGameRanksOf(userIds: readonly string[]): Promise<Map<string, AdminGameRanks> | null> {
-  const seasonId = await openSeasonId();
+export async function adminGameRanksOf(userIds: readonly string[], tx?: TransactionSql): Promise<Map<string, AdminGameRanks> | null> {
+  const seasonId = await openSeasonId(tx);
   if (seasonId === null) return null;
   // Keyed as the database spells an id (lower case), whatever case the caller's was in.
   const out = new Map<string, AdminGameRanks>(userIds.map((id) => [id.toLowerCase(), emptyRanks()]));
   if (userIds.length === 0) return out;
-  const rows = await sql<Array<{ subject_id: string; game_key: string; rp: number; placement_played: number }>>`
+  const rows = await db(tx)<Array<{ subject_id: string; game_key: string; rp: number; placement_played: number }>>`
     SELECT subject_id, game_key, rp, placement_played FROM game_ratings
     WHERE subject_id = ANY(${[...userIds]}::uuid[]) AND season_id = ${seasonId}
       AND game_key = ANY(${Object.values(ADMIN_RANK_GAMES)}::text[])`;

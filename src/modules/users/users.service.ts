@@ -849,9 +849,12 @@ export const usersService = {
           gameRanks: gameRankChanges.length > 0 ? gameRankChanges : null,
         } as unknown as Json,
       }, tx);
-      return { gameRankChanges, oldXp, newXp, oldRp, newRp, newTier };
+      // The answer's ranks are read before the commit: once the edit is saved, nothing that can fail is left to do
+      // but the cache and the notification, which never fail the request.
+      const gameRanks = (await adminGameRanksOf([userId], tx))?.get(userId.toLowerCase()) ?? null;
+      return { gameRankChanges, gameRanks, oldXp, newXp, oldRp, newRp, newTier };
     });
-    const { gameRankChanges, oldXp, newXp, oldRp, newRp, newTier } = applied;
+    const { gameRankChanges, gameRanks, oldXp, newXp, oldRp, newRp, newTier } = applied;
 
     await invalidateByUserId(userId);
 
@@ -876,7 +879,7 @@ export const usersService = {
       level: progressionService.getProgression(newXp).level,
       rp: newRp,
       tier: newTier,
-      game_ranks: (await adminGameRanksOf([userId]))?.get(userId.toLowerCase()) ?? null,
+      game_ranks: gameRanks,
     };
   },
 

@@ -342,7 +342,7 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
       const waiting = practiceSearchId(practiceKey);
       const newer = shown && waiting && !await isSameSearch(shown, waiting).catch(() => true);
       // A guest practice table still waiting for its seats is not a queued search.
-      if (!newer && cancelPracticeStart(practiceKey) === 'cancelled') {
+      if (waiting && !newer && cancelPracticeStart(practiceKey, waiting) === 'cancelled') {
         if (shown) await rememberCancelledSearch(shown).catch(() => {});
         io.to(`user:${socket.data.user!.id}`).emit('auction:search_cancelled', { searchId: shown ?? null, reason: 'cancelled' });
         return;

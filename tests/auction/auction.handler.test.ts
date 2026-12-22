@@ -220,6 +220,24 @@ describe('registerAuctionHandlers', () => {
     expect(roomEmit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: running, reason: 'cancelled' });
   });
 
+  it('nor one started while the ids are compared', async () => {
+    const { beginPracticeStart, attachPracticeSearchId, isPracticeStartCurrent } = await import('../../src/realtime/services/practice-start-delay.js');
+    const cancelled = await import('../../src/realtime/services/cancelled-search.js');
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({ to: () => ({ emit: vi.fn() }) } as unknown as QuizballServer, socket);
+    const key = 'auction:user-1';
+    attachPracticeSearchId(key, beginPracticeStart(key), '22222222-2222-4222-8222-222222222222');
+    let fresh = 0;
+    const same = vi.spyOn(cancelled, 'isSameSearch').mockImplementationOnce(async () => {
+      fresh = beginPracticeStart(key);
+      attachPracticeSearchId(key, fresh, '33333333-3333-4333-8333-333333333333');
+      return true;
+    });
+    await handlers.get('auction:search_cancel')?.({ searchId: '11111111-1111-4111-8111-111111111111' });
+    same.mockRestore();
+    expect(isPracticeStartCurrent(key, fresh)).toBe(true);
+  });
+
   it('a table that could not be read is a failed try, not a match that is gone', async () => {
     const { socket, handlers } = createSocket();
     registerAuctionHandlers({} as QuizballServer, socket);

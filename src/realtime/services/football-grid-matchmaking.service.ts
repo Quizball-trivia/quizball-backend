@@ -53,7 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
-import { isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -434,7 +434,7 @@ async function reserveGridBot(search: QueuedGridSearch, experience: { finished: 
   return selected && { userId: selected.bot.user_id, rp: selected.bot.rp, tier: tierFromRp(targetRp), fence: selected.reservation.fence };
 }
 
-async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Promise<boolean> {
+async function searchesStillExclusivelyQueued(io: QuizballServer, searches: QueuedGridSearch[]): Promise<boolean> {
   if (searches.some((search) => isSearchExpired(search))) return false;
   const redis = getRedisClient();
   if (!redis?.isOpen) return false;
@@ -442,6 +442,15 @@ async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Pro
   if (searches.some((search, index) => currentIds[index] !== search.searchId)) return false;
   const currentSearches = await Promise.all(searches.map((search) => readSearch(search.searchId)));
   if (currentSearches.some((search, index) => search?.userId !== searches[index].userId)) return false;
+  // Cancelled, though the cancel could not get the queue: it leaves now.
+  const cancelled = await Promise.all(searches.map((search) => isSearchCancelled(search.searchId).catch(() => false)));
+  if (cancelled.includes(true)) {
+    for (const search of searches.filter((_, index) => cancelled[index])) {
+      await removeSearch(search);
+      emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
+    }
+    return false;
+  }
   const snapshots = await userSessionGuardService.resolveStates(searches.map((search) => search.userId));
   return searches.every((search) => {
     const snapshot = snapshots.get(search.userId);
@@ -456,7 +465,7 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
   const paired = await userSessionGuardService.withUserSessionLocks(
     [a.userId, b.userId],
     async () => {
-      if (!await searchesStillExclusivelyQueued([a, b])) return null;
+      if (!await searchesStillExclusivelyQueued(io, [a, b])) return null;
       const pairingToken = randomUUID();
       if (!await claimPairingUsers([a.userId, b.userId], pairingToken)) return null;
       try {
@@ -665,7 +674,7 @@ async function startBotPair(
 
   const paired = await userSessionGuardService.withUserSessionLocks([search.userId], async () => {
     if (requireQueued) {
-      if (!await searchesStillExclusivelyQueued([search])) return null;
+      if (!await searchesStillExclusivelyQueued(io, [search])) return null;
     } else {
       // Not queued, so the queue check cannot vouch for exclusivity: re-read the
       // session under the lock so a duplicate start (second tab, repeated event)
@@ -1133,13 +1142,16 @@ export const footballGridMatchmakingService = {
     let cancelled = false;
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         // Under the lock, as the cancel is: one that comes later finds the search.
-        cancelled = await resumesCancelledSearch(input);
-        if (cancelled) {
-          // Its cancel had found the queue busy and left it there.
-          const queued = await redis.hGet(USER_MAP_KEY, userId) === input.searchId ? await readSearch(input.searchId!) : null;
+        // One whose cancel found the queue busy is still in it: it leaves here, whoever asks.
+        const queuedId = await redis.hGet(USER_MAP_KEY, userId);
+        const calledOff = queuedId && await isSearchCancelled(queuedId) ? queuedId : null;
+        if (calledOff) {
+          const queued = await readSearch(calledOff);
           if (queued) await removeSearch(queued);
-          return false;
+          emitSearchState(io, userId, { state: 'idle', searchId: calledOff });
         }
+        cancelled = Boolean(calledOff && input.resume) || await resumesCancelledSearch(input);
+        if (cancelled) return false;
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
           // No match to lead into: the page hears that its search ended, as every tab did when the room was joined.
@@ -1202,7 +1214,7 @@ export const footballGridMatchmakingService = {
       return;
     }
     if (cancelled) {
-      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId ?? null });
       return;
     }
     if (refused) {
@@ -1236,7 +1248,7 @@ export const footballGridMatchmakingService = {
       const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         const searchId = await redis.hGet(USER_MAP_KEY, userId);
         noLongerQueued = !searchId;
-        if (searchId && searchId !== expectedSearchId) {
+        if (searchId && searchId !== expectedSearchId && !await isSameSearch(searchId, expectedSearchId).catch(() => false)) {
           const current = await readSearch(searchId);
           if (current) {
             emitSearchState(io, userId, {
@@ -1258,6 +1270,7 @@ export const footballGridMatchmakingService = {
             queuedAt: new Date(search.queuedAt),
           });
         }
+        if (searchId && searchId !== expectedSearchId) emitSearchState(io, userId, { state: 'idle', searchId });
         emitSearchState(io, userId, { state: 'idle', searchId: expectedSearchId });
         await userSessionGuardService.emitState(io, userId);
         return true;

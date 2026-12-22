@@ -513,6 +513,56 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([]);
   });
 
+  const busyCancel = async (userId: string, searchId: string) => {
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    vi.mocked(acquireLock).mockResolvedValueOnce({ acquired: false } as never);
+    await footballGridMatchmakingService.handleSearchCancel(io, socket(userId), searchId);
+  };
+
+  it('a cancelled search the queue still holds is never paired, and its opponent keeps waiting', async () => {
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await busyCancel('user-a', searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([await state.redis!.hGet('football_grid:mm:user', 'user-b')]);
+  });
+
+  it('a new press after such a cancel is a search of its own', async () => {
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    await busyCancel('user-a', searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const fresh = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(fresh).not.toBe(searchId);
+    // The tab that missed the cancel ends its own search, not this one.
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(fresh);
+  });
+
+  it('a reloaded page, which knows no id, does not bring such a search back', async () => {
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european' });
+    await busyCancel('user-a', (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!);
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId: null });
+  });
+
+  it('a cancel that names the id a restored search came from ends it, and both ids are told', async () => {
+    const lost = '00000000-0000-4000-8000-000000000001';
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);
+    const restored = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    const emit = vi.fn();
+    vi.mocked((io as unknown as { to: ReturnType<typeof vi.fn> }).to).mockReturnValue({ emit });
+    await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), lost);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(emit.mock.calls.filter(([event]) => event === 'grid:search_state')).toEqual([
+      ['grid:search_state', { state: 'idle', searchId: restored }], ['grid:search_state', { state: 'idle', searchId: lost }],
+    ]);
+  });
+
   it('a resumed search that is cancelled ends the one it came from too', async () => {
     const lost = '00000000-0000-4000-8000-000000000001';
     const start = () => footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);

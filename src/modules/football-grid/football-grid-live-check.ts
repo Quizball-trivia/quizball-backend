@@ -1,7 +1,7 @@
 import { BadRequestError } from '../../core/errors.js';
 import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
-import { coveredMiss } from './football-grid-coverage.js';
+import { coveredMiss, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
@@ -51,9 +51,8 @@ export function liveCheckEnded(matchId: string, stateVersion: number): void {
 
 export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLED && checksEnabled();
 
-/** Checks that may reach the model per player, so one player cannot spend the day's shared allowance. */
-export const LIVE_CHECKS_PER_MATCH = 4;
-export const LIVE_CHECKS_PER_DAY = 30;
+/** Abuse guard, far above what anyone plays (81 in the busiest half day): past it a move is judged by our lists alone. */
+export const LIVE_CHECKS_PER_DAY = 300;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -326,6 +325,7 @@ export async function runFootballGridLiveCheck(input: {
   let verifyCareer = false;
   const e = input.evidence;
   const pilot = config.FOOTBALL_CAREER_PILOT;
+  let careerAnswered = false;
   // A model refusal is not proof against a newly imported appearance.
   const recheck = deployed && known?.outcome === 'refused' && known.review !== 'confirmed';
   if ((!known || recheck) && deployed && pilot !== 'off' && e?.usable && e.sourceId && e.dob &&
@@ -333,6 +333,7 @@ export async function runFootballGridLiveCheck(input: {
     const evidence = careerDecision(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId,
       e.dob, input.typed, [row, column], input.resolvedExactly, true).catch(() => null);
     const result = await within(evidence, null, 400);
+    careerAnswered = result !== null;
     if (!known) route = result ? 'insufficient_evidence' : 'evidence_unavailable';
     if (result) {
       const [decision, excluded] = result;
@@ -365,31 +366,40 @@ export async function runFootballGridLiveCheck(input: {
     }
   }
   const mode = config.FOOTBALL_GRID_CONTRADICTIONS;
-  if (!known && !verifyCareer && input.evidence && mode !== 'off') {
-    const reason = contradiction(input.evidence, row) ?? contradiction(input.evidence, column)
-      ?? await within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id)
-        .catch((err: unknown) => {
-          logger.warn({ err }, 'Football Grid coverage unavailable');
-          return null;
-        }), null, 250);
+  if (!known && !verifyCareer && e && mode !== 'off') {
+    const unavailable = (err: unknown): null => {
+      logger.warn({ err }, 'Football Grid coverage unavailable');
+      return null;
+    };
+    const enforced = (reason: string): boolean => mode === 'enforce' || (mode === 'verified' && exact && e.usable &&
+      (reason === 'career' || reason === 'list' || (reason === 'birth_decade' &&
+        e.listed.filter(k => k.startsWith('wildcard:born-')).length === 1)));
+    // Fresher match evidence outranks a published career: when it did not answer, a ruled-out clue settles nothing.
+    const dated = config.FOOTBALL_GRID_RULED_OUT === 'on' && careerAnswered && e.usable && e.sourceId && e.dob;
+    const clash = contradiction(e, row) ?? contradiction(e, column);
+    // Side by side, so the second lookup takes no time from the check.
+    const [reason, clue] = clash && enforced(clash) ? [clash, null] : await Promise.all([
+      clash ?? within(coveredMiss(sql, input.judgeVersionId, input.footballPlayerId, row.id, column.id).catch(unavailable), null, 250),
+      dated ? within(ruledOutClue(sql, input.judgeVersionId, input.footballPlayerId, e.sourceId!, e.dob!, row.key, column.key)
+        .catch(unavailable), null, 250) : null,
+    ]);
     if (reason) {
       logger.info({ commandInboxId: input.commandInboxId, mode, reason }, 'Football Grid clue contradiction');
-      if (mode === 'enforce' || (mode === 'verified' && exact && input.evidence.usable &&
-          (reason === 'career' || reason === 'list' || (reason === 'birth_decade' &&
-            input.evidence.listed.filter(k => k.startsWith('wildcard:born-')).length === 1)))) return false;
+      if (enforced(reason)) return false;
+    }
+    // The same footballer the model would be asked about, so no exact spelling is needed.
+    if (clue) {
+      logger.info({ commandInboxId: input.commandInboxId, policy, reason: 'ruled_out', clue }, 'Football Grid clue contradiction');
+      return false;
     }
   }
   if (!known) {
-    // A lookup that does not answer in time counts as no allowance left.
-    const [spent] = await within<ReadonlyArray<{ in_match: number; today: number }>>(sql<Array<{ in_match: number; today: number }>>`
-      SELECT count(*) FILTER (WHERE match_id = ${input.state.matchId})::int AS in_match, count(*)::int AS today
-        FROM football_grid_live_checks
+    const spent = await within<ReadonlyArray<{ today: number }> | null>(sql<Array<{ today: number }>>`
+      SELECT count(*)::int AS today FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
-         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, [{ in_match: LIVE_CHECKS_PER_MATCH, today: LIVE_CHECKS_PER_DAY }]);
-    if ((spent?.in_match ?? 0) >= LIVE_CHECKS_PER_MATCH || (spent?.today ?? 0) >= LIVE_CHECKS_PER_DAY) {
-      if (deployed) throw new FootballGridJudgeUnavailableError('check allowance');
-      return false;
-    }
+         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, null);
+    if (!spent && deployed) throw new FootballGridJudgeUnavailableError('insufficient check time');
+    if (!spent || (spent[0]?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
   if (!known && left() < Math.min(2_000, waitMs * 0.75)) {
     throw new FootballGridJudgeUnavailableError('insufficient check time');

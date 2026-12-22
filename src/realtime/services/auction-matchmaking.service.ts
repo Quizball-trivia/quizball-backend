@@ -265,11 +265,6 @@ export const auctionMatchmakingService = {
       await clearAuctionUserMatchIndexAnyMode(user.id, activeMatchId).catch(() => {});
     }
 
-    if (await resumesCancelledSearch(rawInput)) {
-      socket.emit('auction:search_cancelled', { searchId: rawInput.searchId!, reason: 'cancelled' });
-      return;
-    }
-
     try {
       // Resolved only once the guards pass: a refused request reads nothing, and a failure answers as a content error.
       input.locale = await auctionContentService.resolveContentLocale(rawInput.locale);
@@ -310,6 +305,11 @@ export const auctionMatchmakingService = {
       io,
       socket,
       async () => {
+        // Under the lock, as the cancel is: one that comes later finds the search.
+        if (await resumesCancelledSearch(rawInput)) {
+          socket.emit('auction:search_cancelled', { searchId: rawInput.searchId!, reason: 'cancelled' });
+          return;
+        }
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { preserveWaitingLobbies: input.resume === true });
         const snapshot = prepared.snapshot;
         if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {

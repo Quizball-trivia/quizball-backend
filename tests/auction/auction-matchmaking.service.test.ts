@@ -1009,6 +1009,21 @@ describe('auctionMatchmakingService', () => {
     expect(scheduledSearchIds()).toHaveLength(2);
   });
 
+  it('cancelled while the resume waited for the player\'s lock: nothing is queued', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    sessionGuardMock.userSessionGuardService.runWithUserTransitionLock.mockImplementationOnce(async (_io, _socket, work) => {
+      await auctionMatchmakingService.handleSearchCancel(io, socket('u1', 'One'));
+      await work();
+      return true;
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+  });
+
   it('cancels a queued search and prevents its fallback from starting a match', async () => {
     const { io, roomEmit } = createIo();
     const firstSocket = socket('u1', 'One');

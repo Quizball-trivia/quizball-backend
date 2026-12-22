@@ -158,7 +158,7 @@ vi.mock('../../src/modules/football-grid/index.js', () => ({
   },
 }));
 vi.mock('../../src/realtime/services/football-grid-realtime.service.js', () => ({
-  footballGridRealtimeService: {
+  footballGridRealtimeService: { callOffCancelledSearch: vi.fn(async () => {}),
     emitMatchFound: (...args: unknown[]) => state.emitMatchFound(...args),
   },
 }));
@@ -360,6 +360,20 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     await Promise.all([older, newer]);
     expect(state.createMatch).toHaveBeenCalledTimes(1);
     expect(state.emitMatchFound).toHaveBeenCalledTimes(1);
+  });
+
+  it('a page that missed the cancel of its search does not stop the one started since', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const [stale, guest] = [socket('guest-12'), socket('guest-12')];
+    await footballGridMatchmakingService.handleSearchCancel(io, guest, 'old-search');
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await footballGridMatchmakingService.handlePracticeBotStart(io, stale, { locale: 'en', theme: 'european', resume: true, searchId: 'old-search' });
+    expect(emitted(stale, 'grid:search_state')).toEqual([{ state: 'idle', searchId: 'old-search' }]);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await run;
+    expect(state.createMatch).toHaveBeenCalledTimes(1);
   });
 
   it('keeps newcomer bot difficulty without offering four choices', async () => {

@@ -971,6 +971,11 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe is temporarily unavailable' });
       return;
     }
+    // Before the claim below, which would stop the search started since.
+    if (await resumesCancelledSearch(input)) {
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
+      return;
+    }
     // Claim the start before any async step: a newer start (second tab,
     // reconnect retry) supersedes this one at every await below.
     const key = `grid:${userId}`;
@@ -979,10 +984,6 @@ export const footballGridMatchmakingService = {
     const searchId = randomUUID();
     try {
       if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
-      if (await resumesCancelledSearch(input)) {
-        socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
-        return;
-      }
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
         socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'New practice games are temporarily unavailable' });
         return;
@@ -1112,16 +1113,16 @@ export const footballGridMatchmakingService = {
       return;
     }
     if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
-    if (await resumesCancelledSearch(input)) {
-      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
-      return;
-    }
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of
     // being durably queued.
     let refused: QueueAdmission | null = null;
+    let cancelled = false;
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
+        // Under the lock, as the cancel is: one that comes later finds the search.
+        cancelled = await resumesCancelledSearch(input);
+        if (cancelled) return false;
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
           // No match to lead into: the page hears that its search ended, as every tab did when the room was joined.
@@ -1179,6 +1180,10 @@ export const footballGridMatchmakingService = {
     }, { waitMs: 1_200 });
     if (transitioned === null) {
       socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Tic Tac Toe search is already changing. Please retry.' });
+      return;
+    }
+    if (cancelled) {
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
       return;
     }
     if (refused) {

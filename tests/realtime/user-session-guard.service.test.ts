@@ -749,8 +749,9 @@ describe('user-session-guard.service', () => {
     ['room game', 'room_queue:mm:user', [['room:search_state', undefined]]],
   ])('joining a room ends the %s search in every tab, so none of them starts it again', async (_game, map, told) => {
     const search = new Map([['searcher', 'search-1']]);
+    const set = vi.fn(async (_key: string) => 'OK');
     getRedisClientMock.mockReturnValue({
-      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0), set: vi.fn(async () => 'OK'),
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0), set,
       hGet: vi.fn(async (key: string, field: string) => (key === map ? search.get(field) ?? null : null)),
       hGetAll: vi.fn(async () => ({ status: 'queued', userId: 'searcher' })),
       eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === map) search.clear(); return 1; }),
@@ -769,6 +770,8 @@ describe('user-session-guard.service', () => {
     expect(to).toHaveBeenCalledWith('user:searcher');
     expect(emit.mock.calls.map(([event, payload]) => [event, payload.meta?.reason])).toEqual(told);
     expect(emit.mock.calls[0][1].searchId).toBe('search-1');
+    // Remembered for a tab that is offline now: these two pages ask to resume their search by its id.
+    expect(set.mock.calls.some(([key]) => key === 'search:cancelled:search-1')).toBe(/mm:user/.test(map) && /auction|football_grid/.test(map));
   });
 
   it('cancels every stale queue before admitting a new queue search', async () => {

@@ -40,6 +40,7 @@ import type { DuelGameId } from '../../modules/duel/duel.types.js';
 import { isStartingPracticeAnywhere } from './practice-start-delay.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
+import { rememberCancelledSearch } from './cancelled-search.js';
 
 const SESSION_LOCK_TTL_MS = 4000;
 const LOBBY_LOCK_TTL_MS = 4000;
@@ -1011,6 +1012,7 @@ async function cancelAllQueueSearches(userId: string): Promise<Record<'auction' 
     cancelRankedQueueSearch(userId),
     cancelSimpleQueueSearch(userId, 'zone'),
   ]);
+  for (const searchId of [auction, grid]) if (searchId) await rememberCancelledSearch(searchId).catch(() => {});
   return { auction, grid, room, zone };
 }
 

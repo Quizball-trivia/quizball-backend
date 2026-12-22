@@ -1147,6 +1147,7 @@ export const footballGridMatchmakingService = {
           // picked a new pack in the modal and would silently be served the old
           // one. Drop it and fall through to a fresh search. (A page that only resumes picked nothing: it follows.)
           if (existing && existing.theme !== input.theme && !input.resume) {
+            await rememberCancelledSearch(existing.searchId).catch(() => {});
             await removeSearch(existing);
           } else if (existing && !isSearchExpired(existing)) {
             emitSearchState(io, userId, {

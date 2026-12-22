@@ -479,7 +479,12 @@ describe('footballGridMatchmakingService session fencing', () => {
     await start({ theme: 'european', resume: true });
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchId);
     await start({ theme: 'european' });
-    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBe(searchId);
+    const swapped = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    expect(swapped).not.toBe(searchId);
+    // The search it replaced is over too: a tab that missed the swap cannot bring it back.
+    await footballGridMatchmakingService.handleSearchCancel(io, tab, swapped);
+    await start({ theme: 'england', resume: true, searchId });
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
   });
 
   it('a page that missed the cancel of its search cannot bring it back; one whose search was only lost can', async () => {

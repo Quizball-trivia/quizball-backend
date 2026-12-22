@@ -1,7 +1,7 @@
 import { BadRequestError } from '../../core/errors.js';
 import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
-import { coveredMiss, supportedClues, ruledOutClue } from './football-grid-coverage.js';
+import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
 import { careerSheets, ownTeammate, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
@@ -258,8 +258,7 @@ export async function liveCheckContext(matchId: string, footballPlayerId: string
 /**
  * Checks one move and returns whether the footballer is accepted. The same footballer for the same two clues reuses a
  * decision the model itself took in the last 30 days (never a reused one, never one HQ refused, never one read from a
- * career sheet, which may have changed since and costs little to read again); past a player's
- * allowance a move is judged without a check.
+ * career record of ours, which may have changed since); past a player's allowance a move is judged without a check.
  */
 export async function runFootballGridLiveCheck(input: {
   commandInboxId: string;
@@ -317,7 +316,6 @@ export async function runFootballGridLiveCheck(input: {
          OR (row_key = ${column.key} AND column_key = ${row.key}))
        AND football_player_id = ${input.footballPlayerId} AND review <> 'refused'
        AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career' AND decided_at > now() - interval '30 days'
-       AND check_details->>'decidedBy' IS DISTINCT FROM 'sheet'
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked'
          OR (review = 'confirmed' AND searched AND source_url LIKE 'https://%'))))
      ORDER BY (review = 'confirmed') DESC, decided_at DESC LIMIT 1`, []);
@@ -404,7 +402,7 @@ export async function runFootballGridLiveCheck(input: {
     const spent = await within<ReadonlyArray<{ today: number }> | null>(sql<Array<{ today: number }>>`
       SELECT count(*)::int AS today FROM football_grid_live_checks
        WHERE actor_user_id = ${input.actorUserId} AND started_at > now() - interval '1 day'
-         AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career'`, null);
+         AND model IS DISTINCT FROM 'cache' AND (model IS DISTINCT FROM 'career' OR check_details->>'decidedBy' = 'sheet')`, null);
     if (!spent && deployed) throw new FootballGridJudgeUnavailableError('insufficient check time');
     if (!spent || (spent[0]?.today ?? 0) >= LIVE_CHECKS_PER_DAY) return false;
   }
@@ -448,7 +446,7 @@ export async function runFootballGridLiveCheck(input: {
   let recalled: Reading | null = null;
   let searched: Reading | null = null;
   const usage: Record<string, unknown> = {};
-  const price = new Map([['claude-opus-5-6', 4], ['claude-sonnet-5-6', 2]]).get(config.ANSWER_CHECK_MODEL);
+  const price = new Map([['claude-opus-5-6', 4], ['claude-sonnet-5-6', 2], ['claude-sonnet-5-5', 2]]).get(config.ANSWER_CHECK_MODEL);
   const meter = (step: 'search' | 'recall' | 'sheet') => {
     usage[step] = null; // A timeout with no provider usage has unknown cost.
     return (u: CheckUsage) => {
@@ -461,23 +459,27 @@ export async function runFootballGridLiveCheck(input: {
           ? price * (u.input_tokens + 5 * u.output_tokens) + searches * 10_000 : null };
     };
   };
+  // Our own records speak for a clue the sheet rules out: only the web can settle that, not the model's memory.
+  let disputed = false;
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
   const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
     if (left() < SEARCH_MS + 1_500) return null;
-    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, 250);
+    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, READ_MS);
     if (!sheets) return null;
     const source = sheets.player.url;
     if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
+    // Enough for the allowance lookup and a second for the model, or the allowance is not touched.
+    if (left() < SEARCH_MS + 1_500) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
     if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5), false, 500))) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
-    if (timeout < 1_000) return null;
-    const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)! }));
+    const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
     const read = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
     // Only a refusal needs it, and it may not eat into the time kept for the search.
-    const held = read?.includes('no') ? (await within(supported, null, Math.min(250, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
+    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
     const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
+    disputed = verdict === 'unsure' && Boolean(read?.includes('no'));
     return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;
@@ -491,16 +493,18 @@ export async function runFootballGridLiveCheck(input: {
       });
       if (verdict) {
         searched = { ...verdict, name: input.playerName, rarity: 0 };
+        // Stored like a match sheet's decision, which no version of this code ever reuses.
         usage.decidedBy = 'sheet';
       }
     }
-    if (!searched && policy === 'unranked') {
-      if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
-      else if (left() > 1_000) {
-        recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000), meter('recall')));
-      }
+    // Memory is asked only in the time a search does not need; without that time the search is asked at once.
+    const recallMs = Math.min(left() - SEARCH_MS, 5_000);
+    const asksMemory = !searched && policy === 'unranked' && !disputed && recallMs >= 1_500;
+    if (asksMemory) {
+      if (!(await within(takeCheck(pool, 'recall', 0.25), false, 500))) unavailable = true;
+      else recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left() - SEARCH_MS, 5_000), meter('recall')));
     }
-    const needsSearch = !searched && (policy === 'ranked' || recalled?.verdict === 'unsure');
+    const needsSearch = !searched && !(asksMemory && (unavailable || recalled?.verdict === 'yes' || recalled?.verdict === 'no'));
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
@@ -518,7 +522,7 @@ export async function runFootballGridLiveCheck(input: {
     UPDATE football_grid_live_checks lc
        SET outcome = CASE WHEN now() <= lc.cutoff_at THEN ${outcome} ELSE 'timeout' END,
            verdict = ${reading?.verdict ?? null}, searched = ${searched !== null},
-           source_url = ${searched?.source?.slice(0, 500) ?? null}, model = ${config.ANSWER_CHECK_MODEL}, decided_at = now(),
+           source_url = ${searched?.source?.slice(0, 500) ?? null}, model = ${usage.decidedBy ? 'career' : config.ANSWER_CHECK_MODEL}, decided_at = now(),
            check_details = check_details || ${JSON.stringify(usage)}::text::jsonb
      WHERE lc.command_inbox_id = ${input.commandInboxId} AND lc.outcome = 'pending'
        AND EXISTS (

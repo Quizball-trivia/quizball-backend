@@ -94,7 +94,7 @@ export interface AuctionStartAiMatchOptions {
   /** Never rated: a start outside the queue (no active-match checks), whatever its origin says for coins. */
   unrated?: boolean;
   /** Practice: checked right before bots are reserved (a cancel may have landed during the wait/admission). */
-  stillWanted?: () => boolean;
+  stillWanted?: () => boolean | Promise<boolean>;
   /** Practice: claims the non-cancellable seating step right before the table is saved; false = abandon. */
   claimSeating?: () => boolean;
   /**
@@ -340,7 +340,7 @@ async function handleStartPracticeMatch(
         beforeStartEvents: (prepared) => {
           return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice', prepared.roomIntro);
         },
-        stillWanted: () => current() && socket.connected,
+        stillWanted: async () => !await cancelledElsewhere() && current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
       }, socket.data.legacyClient);
       logger.info(
@@ -385,7 +385,7 @@ export async function startAuctionMatchForHumans(
   const context = resolveRealtimeAuctionContext(options);
   const matchId = context.createId('match');
 
-  if (options.stillWanted && !options.stillWanted()) {
+  if (options.stillWanted && !await options.stillWanted()) {
     throw new AuctionPracticeStartAbandonedError();
   }
   // Persistent roster bots first; any seat we cannot reserve falls back to an

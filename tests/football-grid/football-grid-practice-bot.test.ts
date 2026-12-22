@@ -391,6 +391,21 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).not.toHaveBeenCalled();
   });
 
+  it('nor one cancelled there while its opponent is being chosen', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    const { footballGridRepo } = await import('../../src/modules/football-grid/index.js');
+    const guest = socket('guest-16');
+    vi.mocked(footballGridRepo.getPlayerExperience).mockImplementationOnce(async () => {
+      const { searchId } = (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
+        .flatMap((r) => r.value.emit.mock.calls).filter(([event, p]) => event === 'grid:search_state' && (p as { state: string }).state === 'searching').at(-1)![1] as { searchId: string };
+      await rememberCancelledSearch(searchId);
+      return state.experience as never;
+    });
+    await footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
+    expect(emitted(guest, 'grid:error')).toEqual([]);
+  });
+
   it('a restored guest search that is cancelled ends the one it came from too', async () => {
     vi.useFakeTimers();
     flags.delayMs = 5_000;

@@ -534,7 +534,7 @@ export async function startAuction2MatchForHumans(
   const matchId = context.createId('match');
   const botCount = seatCount - input.humanPlayers.length;
 
-  if (options.stillWanted && !options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
+  if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
   const rated = (input.origin ?? 'queue') === 'queue' && !options.unrated && auctionRankedOn();
   const persistentBots = botCount === 0 ? [] : await reserveAuctionPersistentBots({
     matchId,

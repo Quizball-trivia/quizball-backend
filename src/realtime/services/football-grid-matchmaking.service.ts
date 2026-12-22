@@ -642,7 +642,7 @@ interface BotPairOptions {
    */
   requireQueued?: boolean;
   /** Practice: re-checked under the lock before reserving a bot (a cancel may have landed meanwhile). */
-  stillWanted?: () => boolean;
+  stillWanted?: () => boolean | Promise<boolean>;
   /** Practice: claims the non-cancellable seating step right before the match is created; false = abandon. */
   claimSeating?: () => boolean;
 }
@@ -674,7 +674,7 @@ async function startBotPair(
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) return null;
       // An Auction the guest sat down at meanwhile is not in that snapshot.
       if (!(await userSessionGuardService.prepareForQueueJoin(io, search.userId, 'grid')).ok) return null;
-      if (options.stillWanted && !options.stillWanted()) return null;
+      if (options.stillWanted && !await options.stillWanted()) return null;
     }
     const bot = await reserveGridBot(search, experience);
     if (!bot) return null;
@@ -1079,12 +1079,12 @@ export const footballGridMatchmakingService = {
       // Outside the per-user lock: startBotPair takes it itself.
       const paired = await startBotPair(io, search, {
         requireQueued: false,
-        stillWanted: () => current() && socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED,
+        stillWanted: async () => !await cancelledElsewhere() && current() && socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED,
         claimSeating: () => socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED && claimPracticeSeating(key, token),
       });
       if (!paired) {
         // Cancelled while seating: the guest already got its idle state.
-        if (!current()) return;
+        if (!current() || await cancelledElsewhere()) return;
         // A concurrent start (second tab, repeated event) may have won the lock
         // and created the match: re-deliver it instead of reporting a failure.
         if (await deliverMatchMadeMeanwhile(io, userId)) return;

@@ -53,7 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
-import { isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { countCancel, isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch, watchCancels } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -993,7 +993,8 @@ export const footballGridMatchmakingService = {
     const current = () => isPracticeStartCurrent(key, token);
     const searchId = randomUUID();
     // The cancel may have reached another server, which cannot see this wait.
-    const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
+    const stoppedByCancel = await watchCancels('grid', userId, input);
+    const cancelledElsewhere = async () => await isSearchCancelled(searchId).catch(() => false) || await stoppedByCancel().catch(() => false);
     /** That cancel may have named the id this search was resumed from, which its page no longer shows. */
     const endedElsewhere = async () => {
       if (!await cancelledElsewhere()) return false;
@@ -1133,6 +1134,7 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
       return;
     }
+    const stoppedByCancel = await watchCancels('grid', userId, input);
     if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
@@ -1150,7 +1152,7 @@ export const footballGridMatchmakingService = {
           if (queued) await removeSearch(queued);
           emitSearchState(io, userId, { state: 'idle', searchId: calledOff });
         }
-        cancelled = Boolean(calledOff && input.resume) || await resumesCancelledSearch(input);
+        cancelled = Boolean(calledOff && input.resume) || await stoppedByCancel();
         if (cancelled) return false;
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
@@ -1195,6 +1197,12 @@ export const footballGridMatchmakingService = {
         };
         await rememberResumedSearch(input, search.searchId).catch(() => {});
         await writeSearch(search);
+        // One that came since the look above (its cancel waits for no lock of ours).
+        cancelled = await stoppedByCancel();
+        if (cancelled) {
+          await removeSearch(search);
+          return false;
+        }
         await scheduleFallback(search);
         trackFootballGridQueueJoined({
           userId,
@@ -1233,6 +1241,7 @@ export const footballGridMatchmakingService = {
     // A guest practice search waiting for its bot is process-local, not queued.
     // Only a cancel for THAT search counts; a stale id, or a start already
     // writing its seating, is ignored (the match_found that follows wins).
+    await countCancel('grid', userId, true).catch(() => {});
     await rememberCancelledSearch(expectedSearchId).catch(() => {});
     const practiceCancel = cancelPracticeStart(`grid:${userId}`, expectedSearchId);
     if (practiceCancel === 'cancelled') {

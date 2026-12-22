@@ -1155,6 +1155,75 @@ describe('auctionMatchmakingService', () => {
     });
   });
 
+  it.each([true, false])('cancelled in another tab while a reloaded page asks for its search: nothing is queued (named: %s)', async (named) => {
+    const { io } = createIo();
+    const [tab, reloaded] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const lock = vi.mocked(userSessionGuardService.runWithUserTransitionLock);
+    const real = lock.getMockImplementation()!;
+    lock.mockImplementationOnce(async (...args) => {
+      await auctionMatchmakingService.handleSearchCancel(io, tab, named ? queued : undefined);
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, reloaded, { locale: 'en', resume: true });
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(reloaded.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+  });
+
+  it('a cancel without an id that waited for the lock leaves the search pressed meanwhile', async () => {
+    const { io } = createIo();
+    const [tab, other] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const lock = vi.mocked(userSessionGuardService.runWithUserTransitionLock);
+    const real = lock.getMockImplementation()!;
+    let fresh: string | null = null;
+    lock.mockImplementationOnce(async (...args) => {
+      await auctionMatchmakingService.handleSearchStart(io, other, { locale: 'en' });
+      fresh = await redisMock.client!.hGet('auction:mm:user', 'u1') as string | null;
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchCancel(io, tab);
+    expect(fresh).toBeTruthy();
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBe(fresh);
+  });
+
+  it('a search cancelled while it is being queued leaves the queue at once', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    const zAdd = vi.spyOn(redisMock.client!, 'zAdd' as never);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const cancelled = await import('../../src/realtime/services/cancelled-search.js');
+    const remember = vi.spyOn(cancelled, 'rememberResumedSearch').mockImplementationOnce(async () => {
+      // Too late for the look before the search is written, too early for the cancel to find it.
+      vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+      await auctionMatchmakingService.handleSearchCancel(io, tab);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    remember.mockRestore(); zAdd.mockRestore();
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+  });
+
+  it('the people still waiting are never shown at a table with someone who cancelled', async () => {
+    const { io, roomEmit } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+    await auctionMatchmakingService.handleSearchCancel(io, tab, queued);
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+    const shown = roomEmit.mock.calls.filter(([room, event]) => room !== 'user:u1' && (event === 'auction:search_start' || event === 'auction:search_status'))
+      .map(([, , payload]) => (payload as { queuedUserCount: number }).queuedUserCount);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(Math.max(...shown)).toBe(2);
+  });
+
   it('a new press after such a cancel gets a search of its own', async () => {
     const { io } = createIo();
     const tab = socket('u1', 'One');

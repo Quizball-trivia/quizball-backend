@@ -8,6 +8,7 @@ class FakeRedis {
   zsets = new Map<string, Map<string, number>>();
 
   async get(key: string) { return this.strings.get(key) ?? null; }
+  async incr(key: string) { const next = Number(this.strings.get(key) ?? 0) + 1; this.strings.set(key, String(next)); return next; }
   async set(key: string, value: string) { this.strings.set(key, value); return 'OK'; }
   async mGet(keys: string[]) { return keys.map((key) => this.strings.get(key) ?? null); }
   async del(key: string) { return this.strings.delete(key) ? 1 : 0; }
@@ -419,6 +420,17 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).not.toHaveBeenCalled();
     const mine = states().slice(before);
     expect(mine.at(-1)).toMatchObject({ state: 'idle', searchId: mine[0].searchId });
+  });
+
+  it('a guest search cancelled in another tab while a reloaded page asks for it is not started again', async () => {
+    const { footballGridRepo } = await import('../../src/modules/football-grid/index.js');
+    const tab = socket('guest-19');
+    vi.mocked(footballGridRepo.getPlayerExperience).mockImplementationOnce(async () => {
+      await footballGridMatchmakingService.handleSearchCancel(io, socket('guest-19'), '00000000-0000-4000-8000-0000000000a2');
+      return state.experience as never;
+    });
+    await footballGridMatchmakingService.handlePracticeBotStart(io, tab, { locale: 'en', theme: 'european', resume: true });
+    expect(state.createMatch).not.toHaveBeenCalled();
   });
 
   it('a restored guest search cancelled under its old id lets its page go', async () => {

@@ -1,12 +1,14 @@
 import { getRedisClient } from '../redis.js';
 
+type SearchGame = 'auction' | 'grid';
+
 /** A phone can sleep for hours on a search page and ask for that search when it wakes. */
 const REMEMBER_SEC = 24 * 60 * 60;
 /** Longer than any start takes to be prepared. */
 const CANCEL_COUNT_SEC = 60 * 60;
 const cancelledKey = (firstId: string) => `search:cancelled:${firstId}`;
 const firstIdKey = (searchId: string) => `search:first:${searchId}`;
-const cancelCountKey = (userId: string) => `search:cancels:${userId}`;
+const cancelCountKey = (game: SearchGame, userId: string, kind: 'any' | 'unnamed') => `search:cancels:${game}:${kind}:${userId}`;
 
 /** A resumed search gets a new id each time, on each device: all of them are the search the player first pressed. */
 async function firstIdOf(searchId: string): Promise<string> {
@@ -40,15 +42,31 @@ export async function isSameSearch(a: string, b: string): Promise<boolean> {
   return a === b || await firstIdOf(a) === await firstIdOf(b);
 }
 
-/** A cancel pressed before its page knew any id: counted, so a start still being prepared sees that one came since. */
-export async function countUnnamedCancel(userId: string): Promise<void> {
+/** A cancel, counted before it waits for anything, so a start still being prepared sees that one came since. */
+export async function countCancel(game: SearchGame, userId: string, named: boolean): Promise<void> {
   const redis = getRedisClient();
   if (!redis?.isOpen) return;
-  await redis.incr(cancelCountKey(userId));
-  await redis.expire(cancelCountKey(userId), CANCEL_COUNT_SEC);
+  for (const key of named ? [cancelCountKey(game, userId, 'any')] : [cancelCountKey(game, userId, 'any'), cancelCountKey(game, userId, 'unnamed')]) {
+    await redis.incr(key);
+    await redis.expire(key, CANCEL_COUNT_SEC);
+  }
 }
 
-export async function unnamedCancels(userId: string): Promise<number> {
-  const redis = getRedisClient();
-  return Number(redis?.isOpen ? await redis.get(cancelCountKey(userId)) : 0);
+/**
+ * Called when a start comes in; the answer tells, at any later moment, whether it has been cancelled. A press is stopped
+ * by a cancel that knew no id (it may mean this very search); a page resuming a search it knows no id of (a reload), by
+ * any cancel.
+ */
+export async function watchCancels(
+  game: SearchGame,
+  userId: string,
+  input: { resume?: boolean; searchId?: string },
+): Promise<() => Promise<boolean>> {
+  const key = cancelCountKey(game, userId, input.resume && !input.searchId ? 'any' : 'unnamed');
+  const count = async () => {
+    const redis = getRedisClient();
+    return Number(redis?.isOpen ? await redis.get(key) : 0);
+  };
+  const before = await count().catch(() => Infinity);
+  return async () => await resumesCancelledSearch(input) || await count() > before;
 }

@@ -72,6 +72,7 @@ vi.mock('../../src/realtime/socket-auth.js', () => ({ socketIpBucket: () => 'ip-
 const cancelled = vi.hoisted(() => ({ ids: new Set<string>(), all: false }));
 vi.mock('../../src/realtime/services/cancelled-search.js', () => ({
   isSearchCancelled: async (searchId: string) => cancelled.all || cancelled.ids.has(searchId),
+  watchCancels: async () => async () => false,
   resumesCancelledSearch: async ({ resume, searchId }: { resume?: boolean; searchId?: string }) => Boolean(resume && searchId && cancelled.ids.has(searchId)),
   rememberResumedSearch: async () => undefined,
 }));

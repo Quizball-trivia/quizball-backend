@@ -8,7 +8,7 @@ import { config } from '../../core/config.js';
 import { socketIpBucket } from '../socket-auth.js';
 import { botPlayerSummaries, emitAuctionMatchFound } from './auction-prematch.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
-import { isSearchCancelled, rememberResumedSearch, resumesCancelledSearch } from './cancelled-search.js';
+import { isSearchCancelled, rememberResumedSearch, resumesCancelledSearch, watchCancels } from './cancelled-search.js';
 import { announcePracticeStart, attachPracticeSearchId, practiceStartedElsewhere, withdrawPracticeStart, beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
@@ -232,7 +232,8 @@ async function handleStartPracticeMatch(
   const searchId = randomUUID();
   attachPracticeSearchId(key, token, searchId);
   // The cancel may have reached another server, which cannot see this wait.
-  const cancelledElsewhere = () => isSearchCancelled(searchId).catch(() => false);
+  const stoppedByCancel = await watchCancels('auction', user.id, rawInput);
+  const cancelledElsewhere = async () => await isSearchCancelled(searchId).catch(() => false) || await stoppedByCancel().catch(() => false);
   const endedElsewhere = async () => {
     if (!await cancelledElsewhere()) return false;
     if (current()) socket.emit('auction:search_cancelled', { searchId, reason: 'cancelled' });

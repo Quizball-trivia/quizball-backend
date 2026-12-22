@@ -34,7 +34,7 @@ import {
 import { handleAuctionForfeit, handleAuctionRejoin } from '../services/auction-disconnect.service.js';
 import { auctionMatchmakingService } from '../services/auction-matchmaking.service.js';
 import { auctionRealtimeService } from '../services/auction-realtime.service.js';
-import { isSameSearch, rememberCancelledSearch } from '../services/cancelled-search.js';
+import { countCancel, isSameSearch, rememberCancelledSearch } from '../services/cancelled-search.js';
 import { cancelPracticeStart, practiceSearchId } from '../services/practice-start-delay.js';
 import {
   handleAuctionBid,
@@ -343,6 +343,7 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
       const newer = shown && waiting && !await isSameSearch(shown, waiting).catch(() => true);
       // A guest practice table still waiting for its seats is not a queued search.
       if (waiting && !newer && cancelPracticeStart(practiceKey, waiting) === 'cancelled') {
+        await countCancel('auction', socket.data.user!.id, Boolean(shown)).catch(() => {});
         if (shown) await rememberCancelledSearch(shown).catch(() => {});
         io.to(`user:${socket.data.user!.id}`).emit('auction:search_cancelled', { searchId: shown ?? null, reason: 'cancelled' });
         return;

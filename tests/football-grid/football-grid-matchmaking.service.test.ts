@@ -8,6 +8,7 @@ class FakeRedis {
   zsets = new Map<string, Map<string, number>>();
 
   async get(key: string) { return this.strings.get(key) ?? null; }
+  async incr(key: string) { const next = Number(this.strings.get(key) ?? 0) + 1; this.strings.set(key, String(next)); return next; }
   async set(key: string, value: string) { this.strings.set(key, value); return 'OK'; }
   async mGet(keys: string[]) { return keys.map((key) => this.strings.get(key) ?? null); }
   async del(key: string) { return this.strings.delete(key) ? 1 : 0; }
@@ -545,6 +546,20 @@ describe('footballGridMatchmakingService session fencing', () => {
     const tab = socket('user-a');
     await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european' });
     await busyCancel('user-a', (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!);
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId: null });
+  });
+
+  it('cancelled in another tab while a reloaded page asks for its search: nothing is queued', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    vi.mocked(userSessionGuardService.withUserSessionLock).mockImplementationOnce(async (_user, work) => {
+      await footballGridMatchmakingService.handleSearchCancel(io, socket('user-a'), searchId);
+      return work();
+    });
     await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true } as never);
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
     expect((tab as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenLastCalledWith('grid:search_state', { state: 'idle', searchId: null });

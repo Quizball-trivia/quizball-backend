@@ -239,13 +239,10 @@ type DisconnectDbTask = 'lobby_disconnect' | 'match_disconnect';
 function selectDisconnectDbTasks(binding: {
   lobbyId?: string;
   matchId?: string;
-  roomsLeft?: string[];
 }): DisconnectDbTask[] {
   const hasLobby = Boolean(binding.lobbyId);
   const hasMatch = Boolean(binding.matchId);
-  // Another server started the match: it moved the socket into the room, but the lobby is still bound here.
-  const inMatch = binding.roomsLeft?.some((room) => room.startsWith('match:')) ?? false;
-  if (hasLobby && !hasMatch && !inMatch) return ['lobby_disconnect'];
+  if (hasLobby && !hasMatch) return ['lobby_disconnect'];
   if (hasMatch && !hasLobby) return ['match_disconnect'];
   return ['lobby_disconnect', 'match_disconnect'];
 }
@@ -718,6 +715,9 @@ export function stopPartnerRankedRealtime(): Promise<void> {
   return stopPartnerRankedReconciler();
 }
 
+/** Sent by an open page on its own; everything else is the player doing something. */
+const BACKGROUND_EVENTS: ReadonlySet<string> = new Set(['connection:ping', 'connection:rtt', 'match:presence_heartbeat', 'grid:presence_heartbeat']);
+
 /** Another server plays this one's Kick Off bot seats from here on. */
 export async function handOverZoneMatchBots(io: QuizballServer): Promise<number> {
   return releaseZoneMatchBots((seat) => io.serverSideEmit('zone:bots_released', [seat]));
@@ -922,6 +922,11 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     registerRoomHandlers(io, socket);
     registerDevHandlers(io, socket);
     registerWlHandlers(io, socket);
+
+    socket.use(([event], next) => {
+      if (!BACKGROUND_EVENTS.has(event)) socket.data.lastActionAt = Date.now();
+      next();
+    });
 
     socket.on('connection:ping', (payload, ack) => {
       ack?.({

@@ -951,6 +951,7 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
   if (!boundMatchId && variant === 'friendly_party_quiz') {
     const others = (await io.in(`match:${matchId}`).fetchSockets().catch(() => []))
       .filter((other) => other.id !== socket.id && other.data.user?.id === userId);
+    if (others.some((other) => other.data.shownMatchId === matchId)) return;
     if (others.length > 0 && await hasReplacementMatchUiSocket({ match, variant, userId, socketIds: others.map((other) => other.id) })) return;
   }
   // Bounded retry: the per-user transition lock can be busy at the exact

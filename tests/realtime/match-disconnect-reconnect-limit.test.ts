@@ -333,6 +333,11 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     spare.data.roomsLeft = ['match:m1'];
     await handleMatchDisconnect(createIo([createSocket('u1', 'm1', Date.now() - 60_000, 'playing')]), spare);
     expect(redisValues.has('match:pause:m1')).toBe(false);
+    // The shared heartbeat remembers the tab that closed; the one that stays had the match on screen itself.
+    const staying = createSocket('u1', 'm1', Date.now() - 60_000, 'staying');
+    staying.data.shownMatchId = 'm1';
+    await handleMatchDisconnect(createIo([staying]), spare);
+    expect(redisValues.has('match:pause:m1')).toBe(false);
     // The one that stays shows something else: the player is gone from the match.
     await handleMatchDisconnect(createIo([createSocket('u1', 'm1', Date.now() - 60_000, 'elsewhere')]), spare);
     expect(redisValues.has('match:pause:m1')).toBe(true);

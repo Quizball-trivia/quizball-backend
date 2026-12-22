@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '../setup.js';
 import {
@@ -95,5 +95,45 @@ describe('socket disconnect DB task routing', () => {
       .toEqual(['lobby_disconnect', 'match_disconnect']);
     expect(__socketServerInternals.selectDisconnectDbTasks({ lobbyId: 'lobby-1', roomsLeft: ['user:u', 'lobby:lobby-1'] }))
       .toEqual(['lobby_disconnect']);
+  });
+});
+
+describe('searches of a player whose connection closed', () => {
+  const setup = async (serverMove: boolean) => {
+    vi.useFakeTimers();
+    const { auctionMatchmakingService } = await import('../../src/realtime/services/auction-matchmaking.service.js');
+    const { rankedMatchmakingService } = await import('../../src/realtime/services/ranked-matchmaking.service.js');
+    const { footballGridMatchmakingService } = await import('../../src/realtime/services/football-grid-matchmaking.service.js');
+    const { zoneMatchMatchmakingService } = await import('../../src/realtime/services/zone-match-matchmaking.service.js');
+    const auction = vi.spyOn(auctionMatchmakingService, 'handleSocketDisconnect').mockResolvedValue(undefined);
+    const others = [rankedMatchmakingService, footballGridMatchmakingService, zoneMatchMatchmakingService]
+      .map((service) => vi.spyOn(service, 'handleSocketDisconnect').mockResolvedValue(undefined as never));
+    vi.spyOn(rankedMatchmakingService, 'currentSearchId').mockResolvedValue('search-1');
+    const back: unknown[] = [];
+    const io = { in: () => ({ fetchSockets: async () => back }) } as unknown as QuizballServer;
+    __socketServerInternals.endSearchesOf(io, { id: 's', data: { user: { id: 'u' }, serverMove } } as never);
+    await vi.advanceTimersByTimeAsync(0);
+    return { auction, others, back };
+  };
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('all end at once after a drop', async () => {
+    const { auction, others } = await setup(false);
+    for (const end of [auction, ...others]) expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('of a moved player: Auction ends at once, before its table can start without them; the rest wait for them', async () => {
+    const { auction, others, back } = await setup(true);
+    expect(auction).toHaveBeenCalledTimes(1);
+    for (const end of others) expect(end).not.toHaveBeenCalled();
+    back.push({ id: 'new' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (const end of others) expect(end).not.toHaveBeenCalled();
+  });
+
+  it('of a moved player who stays away end after a moment', async () => {
+    const { others } = await setup(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (const end of others) expect(end).toHaveBeenCalledTimes(1);
   });
 });

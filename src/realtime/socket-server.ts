@@ -777,6 +777,21 @@ function endSearchesUnlessBack(io: QuizballServer, userId: string, endSearches: 
   }, SEARCH_KEPT_AFTER_MOVE_MS);
 }
 
+/** Ends what a player was searching for when their connection closed; a player this server moved gets a moment to come back. */
+function endSearchesOf(io: QuizballServer, socket: QuizballSocket): void {
+  const userId = socket.data.user.id;
+  // At once, also for a moved player: a waiting Auction table fills with bots and starts without asking who is there.
+  runSocketDbTask('auction_matchmaking_disconnect', userId, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
+  const endSearches = () => {
+    runSocketDbTask('ranked_disconnect', userId, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
+    runSocketDbTask('football_grid_matchmaking_disconnect', userId, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
+    runSocketDbTask('zone_match_matchmaking_disconnect', userId, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
+  };
+  if (!socket.data.serverMove) return endSearches();
+  socket.data.rankedSearchLeft = rankedMatchmakingService.currentSearchId(userId);
+  endSearchesUnlessBack(io, userId, endSearches);
+}
+
 /** Whether socket work (disconnects, connects, moves, party endings) is still running or waiting. */
 export function socketWorkPending(): boolean {
   return movesWaited > 0 || [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
@@ -960,6 +975,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       const matchId = typeof payload?.matchId === 'string' ? payload.matchId : '';
       const stageKey = typeof payload?.stageKey === 'string' ? payload.stageKey : '';
       if (!matchId || !socket.rooms.has(`match:${matchId}`)) return;
+      socket.data.shownMatchId = matchId;
       void recordMatchStagePresenceHeartbeat({ matchId, stageKey, userId: user.id, socketId: socket.id }).catch((error) => {
         logger.warn({ error, matchId, stageKey, userId: user.id }, 'Failed to record match stage heartbeat');
       });
@@ -1023,16 +1039,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
           matchRealtimeService.handleMatchDisconnect(io, socket)
         );
       }
-      const endSearches = () => {
-        runSocketDbTask('ranked_disconnect', user.id, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('football_grid_matchmaking_disconnect', user.id, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
-      };
-      if (socket.data.serverMove) {
-        socket.data.rankedSearchLeft = rankedMatchmakingService.currentSearchId(user.id);
-        endSearchesUnlessBack(io, user.id, endSearches);
-      } else endSearches();
+      endSearchesOf(io, socket);
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
       runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));
@@ -1066,4 +1073,5 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
 
 export const __socketServerInternals = {
   selectDisconnectDbTasks,
+  endSearchesOf,
 };

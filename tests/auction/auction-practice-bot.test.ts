@@ -234,6 +234,20 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     expect(roomEmit).not.toHaveBeenCalled();
   });
 
+  it('a cancel that arrives while the language is still looked up is kept', async () => {
+    const { io } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    let known!: (locale: string) => void;
+    auctionContentServiceMock.resolveContentLocale.mockReturnValueOnce(new Promise((resolve) => { known = resolve; }));
+    const run = auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    const { cancelPracticeStart } = await import('../../src/realtime/services/practice-start-delay.js');
+    expect(cancelPracticeStart('auction:guest-9')).toBe('cancelled');
+    known('en');
+    await run;
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    expect(socket.emit).not.toHaveBeenCalledWith('auction:search_start', expect.anything());
+  });
+
   it('refuses members, the rate limit and a blocked session without creating a table', async () => {
     const { io } = createIo();
     const member = createSocket({ id: 'member-1', nickname: 'Human' });

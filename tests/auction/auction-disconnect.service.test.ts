@@ -692,6 +692,12 @@ describe('auction disconnect service', () => {
     expect(JSON.parse(pauseRaw!).userId).toBe('user-2');
   });
 
+  it('a table that could not be read is an error to try again, never a match that is gone', async () => {
+    const { handleAuctionRejoin } = await import('../../src/realtime/services/auction-disconnect.service.js');
+    stateStoreMock.load.mockRejectedValueOnce(new Error('redis blip'));
+    await expect(handleAuctionRejoin(createIo().io, createSocket(), 'match-1')).rejects.toThrow('redis blip');
+  });
+
   it('replays the finished match to a rejoining socket that missed the finish broadcast', async () => {
     const { handleAuctionRejoin } = await import('../../src/realtime/services/auction-disconnect.service.js');
     const { io } = createIo();

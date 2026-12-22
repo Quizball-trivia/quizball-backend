@@ -629,6 +629,7 @@ export const auctionMatchmakingService = {
     if (outcome === null) {
       const stillQueued = await readSearch(redis, payload.searchId).catch(() => null);
       if (!stillQueued) return;
+      await redis.expire(searchKey(payload.searchId), AUCTION_MM_SEARCH_TTL_SEC).catch(() => false);
       logger.warn(
         { searchId: payload.searchId },
         'Auction fill timer could not decide now; rescheduling'
@@ -694,11 +695,7 @@ async function dropPlayingElsewhereLocked(
     if (!session?.activeMatchId) continue;
     await removeQueuedSearchForUser(redis, userId);
     dropped = true;
-    const message = 'You are already in an active match';
-    io?.to(`user:${userId}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload);
-    io?.to(`user:${userId}`).emit('session:blocked', { reason: 'ACTIVE_MATCH', message, operation: 'auction:search_start', stateSnapshot: session });
-    // As in refuseAuctionSearch: older pages act on this one only.
-    io?.to(`user:${userId}`).emit('auction:error', { code: 'auction_search_blocked', message, meta: { reason: 'match' } });
+    if (io) userSessionGuardService.emitAuctionSearchEnded(io, userId, searchId, session);
   }
   return dropped;
 }

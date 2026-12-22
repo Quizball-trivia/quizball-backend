@@ -957,18 +957,19 @@ async function cancelRankedQueueSearch(userId: string): Promise<void> {
 async function cancelSimpleQueueSearch(
   userId: string,
   kind: 'auction' | 'grid' | 'zone',
-): Promise<void> {
+): Promise<string | null> {
   const redis = getRedisClient();
-  if (!redis?.isOpen) return;
+  if (!redis?.isOpen) return null;
   const queueKey = kind === 'auction' ? AUCTION_QUEUE_KEY : kind === 'zone' ? ZONE_QUEUE_KEY : GRID_QUEUE_KEY;
   const userMapKey = kind === 'auction' ? AUCTION_USER_MAP_KEY : kind === 'zone' ? ZONE_USER_MAP_KEY : GRID_USER_MAP_KEY;
   const searchPrefix = kind === 'auction' ? AUCTION_SEARCH_KEY_PREFIX : kind === 'zone' ? ZONE_SEARCH_KEY_PREFIX : GRID_SEARCH_KEY_PREFIX;
   const searchId = await redis.hGet(userMapKey, userId);
-  if (!searchId) return;
+  if (!searchId) return null;
   await redis.eval(SIMPLE_MM_CANCEL_SEARCH_SCRIPT, {
     keys: [queueKey, userMapKey, `${searchPrefix}${searchId}`],
     arguments: [userId, searchId],
   });
+  return searchId;
 }
 
 /**
@@ -999,14 +1000,16 @@ async function cancelRoomQueueSearch(userId: string): Promise<void> {
   await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
 }
 
-async function cancelAllQueueSearches(userId: string): Promise<void> {
-  await Promise.all([
+/** The Auction search it ended, if there was one. */
+async function cancelAllQueueSearches(userId: string): Promise<string | null> {
+  const [auctionSearchId] = await Promise.all([
+    cancelSimpleQueueSearch(userId, 'auction'),
     cancelRoomQueueSearch(userId),
     cancelRankedQueueSearch(userId),
-    cancelSimpleQueueSearch(userId, 'auction'),
     cancelSimpleQueueSearch(userId, 'grid'),
     cancelSimpleQueueSearch(userId, 'zone'),
   ]);
+  return auctionSearchId;
 }
 
 async function cleanupOpenLobbies(
@@ -1327,6 +1330,15 @@ export const userSessionGuardService = {
     socket.emit('session:blocked', payload);
   },
 
+  /** An Auction search ended because a match of the player's went on. As in refuseAuctionSearch, older pages act on the error only. */
+  emitAuctionSearchEnded(io: QuizballServer, userId: string, searchId: string, stateSnapshot: SessionStatePayload): void {
+    const message = 'You are already in an active match';
+    const room = `user:${userId}`;
+    io.to(room).emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    io.to(room).emit('session:blocked', { reason: 'ACTIVE_MATCH', message, operation: 'auction:search_start', stateSnapshot });
+    io.to(room).emit('auction:error', { code: 'auction_search_blocked', message, meta: { reason: 'match' } });
+  },
+
   async runWithUserTransitionLock(
     _io: QuizballServer,
     socket: QuizballSocket,
@@ -1385,7 +1397,9 @@ export const userSessionGuardService = {
     }
 
     if (context.activeMatch?.id) {
-      await cancelAllQueueSearches(userId);
+      const auctionSearchId = await cancelAllQueueSearches(userId);
+      // Another tab may be the one that shows this search.
+      if (auctionSearchId) this.emitAuctionSearchEnded(io, userId, auctionSearchId, toSnapshot(context));
       if (context.openLobbies.length > 0) {
         await cleanupOpenLobbies(io, userId, {
           preserveActiveMatchId: context.activeMatch.id,

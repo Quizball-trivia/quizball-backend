@@ -202,7 +202,6 @@ async function handleStartPracticeMatch(
   rawInput: AuctionStartAiMatchServiceInput,
   options: AuctionStartAiMatchOptions = {}
 ): Promise<void> {
-  const input = { ...rawInput, locale: await auctionContentService.resolveContentLocale(rawInput.locale) };
   const user = socket.data.user;
   if (!user?.id) {
     emitAuctionError(socket, { code: ErrorCode.AUTHENTICATION_ERROR, message: 'Authentication required' });
@@ -244,6 +243,8 @@ async function handleStartPracticeMatch(
     return false;
   };
   try {
+    const input = { ...rawInput, locale: await auctionContentService.resolveContentLocale(rawInput.locale) };
+    if (!current()) return;
     if (await rejoinLiveTable()) return;
     if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
       emitAuctionError(socket, { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'New practice auctions are temporarily unavailable' });

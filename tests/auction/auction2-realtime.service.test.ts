@@ -583,7 +583,8 @@ describe('auction 2.0 realtime', () => {
     expect(late.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ meta: { matchId: started.matchId, reason: 'left' } }) }]);
   });
 
-  it.each([['queue', 'auction2_busy_elsewhere'], ['lobby', 'auction2_action_failed']] as const)('someone already in another match changes no tactic of a rated league (%s)', async (origin, code) => {
+  it.each([['queue', 'board'], ['queue', 'room'], ['queue', 'unknown'], ['lobby', 'board']] as const)('someone already in another match changes nothing in a rated league (%s, %s)', async (origin, elsewhere) => {
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const connected = new Map<string, any[]>();
     const { io } = makeIo(connected);
@@ -592,15 +593,18 @@ describe('auction 2.0 realtime', () => {
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin, ...(origin === 'lobby' ? { sourceLobbyId: 'l1' } : {}) } as never);
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
     await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
-    const session = vi.spyOn(userSessionGuardService, 'resolveState').mockResolvedValue({ activeMatchId: 'board-2' } as never);
+    const session = vi.spyOn(userSessionGuardService, 'resolveState').mockImplementation(() => (elsewhere === 'unknown' ? new Promise(() => undefined) : Promise.resolve({ activeMatchId: elsewhere === 'board' ? 'board-2' : null } as never)));
+    // Kick Off is a room game: its seats are kept apart.
+    const room = vi.spyOn(roomRepo, 'liveMatchForUser').mockResolvedValue(elsewhere === 'room' ? { id: 'kick-off', game: 'zone_match', lobby_id: null } as never : null);
     const version = (await store.load(started.matchId))!.version;
     try {
       await service.handleAuction2Tactic(io, a.socket, { matchId: started.matchId, tactic: 'attack', ready: true } as never);
       await service.handleAuction2Transfer(io, a.socket, { matchId: started.matchId, choice: null } as never);
-    } finally { session.mockRestore(); }
+    } finally { session.mockRestore(); room.mockRestore(); }
     expect((await store.load(started.matchId))!.version).toBe(version);
     const codes = a.sent.filter(({ event }) => event === 'auction2:error').map(({ payload }) => payload.code);
-    if (origin === 'queue') expect(codes).toEqual([code, code]);
+    // A check without an answer holds up nobody's few seconds to choose.
+    if (origin === 'queue' && elsewhere !== 'unknown') expect(codes).toEqual(['auction2_busy_elsewhere', 'auction2_transfer_refused']);
     else expect(codes).not.toContain('auction2_busy_elsewhere');
   });
 

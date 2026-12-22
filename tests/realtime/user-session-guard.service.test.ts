@@ -342,6 +342,30 @@ describe('user-session-guard.service', () => {
     expect(snapshot.activeMatchId).toBe('m1');
   });
 
+  it('a reconnect that ends an Auction search over a running match says so to the tab that shows it', async () => {
+    getActiveMatchForUserMock.mockResolvedValue({ id: 'board-2', status: 'active', started_at: new Date().toISOString(), updated_at: new Date().toISOString(), lobby_id: null });
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    const map = new Map([['u1', 'search-9']]);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0),
+      hGet: vi.fn(async (key: string, field: string) => (key === 'auction:mm:user' ? map.get(field) ?? null : null)),
+      eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === 'auction:mm:user') map.clear(); return 1; }),
+    } as never);
+    const said: unknown[][] = [];
+    const io = {
+      in: vi.fn(() => ({ fetchSockets: vi.fn(async () => [{ data: { user: { id: 'u1' } } }]) })),
+      to: vi.fn((room: string) => ({ emit: (event: string, payload: { code?: string; reason?: string }) => { said.push([room, event, payload.code ?? payload.reason]); } })),
+    } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    await userSessionGuardService.prepareForConnect(io, 'u1');
+    expect(map.size).toBe(0);
+    // The last one is all that pages from before the shared refusal act on; a cancelled search alone draws nothing there.
+    expect(said).toEqual([['user:u1', 'auction:search_cancelled', 'cancelled'], ['user:u1', 'session:blocked', 'ACTIVE_MATCH'], ['user:u1', 'auction:error', 'auction_search_blocked']]);
+    said.length = 0;
+    await userSessionGuardService.prepareForConnect(io, 'u1');
+    expect(said).toEqual([]);
+  });
+
   it('preserves active draft lobbies on reconnect before a match row exists', async () => {
     getActiveMatchForUserMock.mockResolvedValue(null);
     listOpenLobbiesForUserMock.mockResolvedValue([

@@ -251,6 +251,7 @@ const sessionGuardMock = vi.hoisted(() => ({
         resolvedAt: '2026-06-20T10:00:00.000Z',
       },
     })),
+    emitAuctionSearchEnded: vi.fn(),
     renewActivityFences: vi.fn(async () => true),
     releaseActivityFences: vi.fn(async (userIds: string[], fenceToken: string) => {
       for (const userId of userIds) {
@@ -655,7 +656,7 @@ describe('auctionMatchmakingService', () => {
   });
 
   it('a table is never made with someone whose Tic Tac Toe series went on to its next board meanwhile', async () => {
-    const { io, roomEmit } = createIo();
+    const { io } = createIo();
     await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
     await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
     const searchId = scheduledSearchIds()[0];
@@ -671,10 +672,7 @@ describe('auctionMatchmakingService', () => {
       const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
       expect(seated).toEqual(['u1']);
       expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
-      expect(roomEmit).toHaveBeenCalledWith('user:u2', 'session:blocked', expect.objectContaining({ reason: 'ACTIVE_MATCH', operation: 'auction:search_start' }));
-      // A page from before the shared refusal was read here only acts on this one, and it must come last: a cancelled search draws nothing.
-      const told = roomEmit.mock.calls.filter(([to]) => to === 'user:u2').map(([, event, payload]) => [event, (payload as { code?: string }).code]);
-      expect(told.slice(-3)).toEqual([['auction:search_cancelled', undefined], ['session:blocked', undefined], ['auction:error', 'auction_search_blocked']]);
+      expect(sessionGuardMock.userSessionGuardService.emitAuctionSearchEnded).toHaveBeenCalledWith(io, 'u2', expect.any(String), expect.objectContaining({ activeMatchId: 'board-2' }));
     } finally {
       sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(free);
     }
@@ -687,10 +685,14 @@ describe('auctionMatchmakingService', () => {
     vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
     const before = scheduledSearchIds().length;
     sessionGuardMock.userSessionGuardService.resolveStates.mockRejectedValueOnce(new Error('db blip'));
+    const renewed = vi.spyOn(redisMock.client!, 'expire');
     await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
     expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
     expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBe(searchId);
     expect(scheduledSearchIds().length).toBe(before + 1);
+    // However long that lasts, the search does not expire under the player.
+    expect(renewed).toHaveBeenCalledWith(`auction:mm:search:${searchId}`, 120);
+    renewed.mockRestore();
     vi.setSystemTime(new Date('2026-06-20T10:00:23.000Z'));
     await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
     expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(1);

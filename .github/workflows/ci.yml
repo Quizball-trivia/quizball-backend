@@ -152,3 +152,24 @@ jobs:
       - run: npm run test:ci -- --shard=${{ matrix.shard }}/4
         env:
           ANALYTICS_BOARD_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
+
+  grid-guest-search:
+    # Railway publishes a commit status for each environment. PRs only run
+    # the offline route and readiness tests in the regular test matrix.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check guest suggestions after Railway deploys this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/grid-guest-search.mjs

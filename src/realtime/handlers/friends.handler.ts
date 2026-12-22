@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { sql } from '../../db/index.js';
+import { trackFriendMessageSent } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
 import { isPartnerOrStaff } from '../../modules/users/account-kind.js';
 import { friendPresets, type FriendActivity, type FriendsResult } from '../friend-chat.types.js';
@@ -122,7 +123,10 @@ async function run(io: QuizballServer, socket: QuizballSocket, cmd: z.infer<type
   });
   if (changed) {
     io.to('user:' + viewer).emit('friends:changed', { friendId: cmd.friendId, read: cmd.op === 'read' });
-    if (cmd.op === 'send') io.to('user:' + cmd.friendId).emit('friends:changed', { friendId: viewer });
+    if (cmd.op === 'send') {
+      io.to('user:' + cmd.friendId).emit('friends:changed', { friendId: viewer });
+      trackFriendMessageSent(viewer, cmd.preset);
+    }
   }
   return { ok: true, updated: true };
 }

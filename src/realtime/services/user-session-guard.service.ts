@@ -993,23 +993,25 @@ async function liveRoomSearchId(userId: string, hinted: string | null): Promise<
 }
 
 /** The online room queue: its Postgres row first (the truth), then the hint. */
-async function cancelRoomQueueSearch(userId: string): Promise<void> {
+async function cancelRoomQueueSearch(userId: string): Promise<string | null> {
   const redis = getRedisClient();
-  if (!redis?.isOpen || !(await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId))) return;
+  const searchId = redis?.isOpen ? await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId) : null;
+  if (!redis || !searchId) return null;
   await onlineQueueRepo.cancel(userId, null, 'other_queue');
   await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
+  return searchId;
 }
 
-/** The Auction and Tic Tac Toe searches it ended: their pages start one again on a reconnect unless they are told. */
-async function cancelAllQueueSearches(userId: string): Promise<{ auction: string | null; grid: string | null }> {
-  const [auction, grid] = await Promise.all([
+/** The searches it ended: a page that is not told shows its search for ever, or starts it again on a reconnect. */
+async function cancelAllQueueSearches(userId: string): Promise<Record<'auction' | 'grid' | 'room' | 'zone', string | null>> {
+  const [auction, grid, room, , zone] = await Promise.all([
     cancelSimpleQueueSearch(userId, 'auction'),
     cancelSimpleQueueSearch(userId, 'grid'),
     cancelRoomQueueSearch(userId),
     cancelRankedQueueSearch(userId),
     cancelSimpleQueueSearch(userId, 'zone'),
   ]);
-  return { auction, grid };
+  return { auction, grid, room, zone };
 }
 
 /** The player went into a friend's room, maybe in another tab: whatever searched is over in all of them. */
@@ -1025,6 +1027,8 @@ async function endSearchesForRoom(io: QuizballServer, userId: string): Promise<v
     tabs.emit('grid:search_state', { state: 'idle', searchId: ended.grid });
     tabs.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Your search ended: you are in a room' });
   }
+  if (ended.zone) tabs.emit('zone:search_state', { state: 'idle', searchId: ended.zone });
+  if (ended.room) tabs.emit('room:search_state', { state: 'idle', searchId: ended.room, reason: 'cancelled', serverNow: new Date().toISOString() });
 }
 
 async function cleanupOpenLobbies(

@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeToPlayers, handoverPlan, handOverPlayers, playersBusy, type PlayerBusy } from '../../src/realtime/server-handover.js';
 import { userSessionGuardService } from '../../src/realtime/services/user-session-guard.service.js';
+import { rankedBotPreparingKey } from '../../src/realtime/ranked-matchmaking-keys.js';
 import { roomRepo } from '../../src/modules/room/room.repo.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
 vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({ userSessionGuardService: { resolveStates: vi.fn(), pairingInFlight: vi.fn(async () => false) } }));
+const redisKeys = vi.hoisted(() => new Set<string>());
+vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => ({ isReady: true, exists: async (key: string) => (redisKeys.has(key) ? 1 : 0) }) }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ roomRepo: { usersInLiveMatches: vi.fn() } }));
 vi.mock('../../src/modules/auction/auction-state.store.js', () => ({ auctionStateStore: { getActiveMatchIdForUser: vi.fn(async () => null) } }));
 vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore: { getActiveMatchIdForUser: vi.fn(async () => null) } }));
@@ -153,6 +156,9 @@ describe('server hand-over', () => {
     expect((await playersBusy(['u'])).get('u')).toBe('yes');
     paired.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     expect((await playersBusy(['u'])).get('u')).toBe('yes');
+    redisKeys.add(rankedBotPreparingKey('u'));
+    expect((await playersBusy(['u', 'v']))).toEqual(new Map([['u', 'yes'], ['v', 'no']]));
+    redisKeys.clear();
   });
 
   it('does not take an unreadable list of servers at the start for nobody', async () => {

@@ -900,6 +900,11 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     socket.join(`user:${user.id}`);
     // Before any lobby or match is bound: a tab that cannot draw a gated game never hears of one.
     joinLegacyRooms(socket);
+    // First of all: the partner check after it can take a while, and an action counts from when it arrived.
+    socket.use(([event], next) => {
+      if (!BACKGROUND_EVENTS.has(event)) socket.data.lastActionAt = Date.now();
+      next();
+    });
     // Before any handler: a partner socket may send only the ranked events, and nothing until it is admitted.
     const partnerAdmission = socket.data.partner ? connectPartnerSocket(io, socket) : null;
 
@@ -922,11 +927,6 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     registerRoomHandlers(io, socket);
     registerDevHandlers(io, socket);
     registerWlHandlers(io, socket);
-
-    socket.use(([event], next) => {
-      if (!BACKGROUND_EVENTS.has(event)) socket.data.lastActionAt = Date.now();
-      next();
-    });
 
     socket.on('connection:ping', (payload, ack) => {
       ack?.({

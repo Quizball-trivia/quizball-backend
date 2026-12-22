@@ -42,6 +42,7 @@ import {
   rankedCancelKey,
   rankedJoinDebounceKey,
   rankedLeaveGuardKey,
+  rankedBotPreparingKey,
   rankedPairingInFlightKey,
   rankedSearchKey,
 } from '../ranked-matchmaking-keys.js';
@@ -871,7 +872,18 @@ export async function runRankedDraftStart(
   }
 }
 
-async function startAiFallback(
+async function startAiFallback(...args: Parameters<typeof prepareAiFallback>): Promise<void> {
+  const redis = getRedisClient();
+  const key = rankedBotPreparingKey(args[1]);
+  await redis?.set(key, '1', { EX: PAIRING_IN_FLIGHT_TTL_SEC }).catch(() => null);
+  try {
+    await prepareAiFallback(...args);
+  } finally {
+    await redis?.del(key).catch(() => 0);
+  }
+}
+
+async function prepareAiFallback(
   io: QuizballServer,
   userId: string,
   claimedSearchId?: string,

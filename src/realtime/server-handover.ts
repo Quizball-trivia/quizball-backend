@@ -2,6 +2,7 @@ import { logger } from '../core/logger.js';
 import { auctionStateStore } from '../modules/auction/auction-state.store.js';
 import { auction2StateStore } from '../modules/auction/v2/auction2-state.store.js';
 import { roomRepo } from '../modules/room/room.repo.js';
+import { rankedBotPreparingKey } from './ranked-matchmaking-keys.js';
 import { getRedisClient } from './redis.js';
 import { userSessionGuardService } from './services/user-session-guard.service.js';
 import { anotherServerIsServing } from './serving-servers.js';
@@ -74,7 +75,9 @@ interface HandoverHooks {
   onPlayersGone: () => Promise<void>;
 }
 
-const beingPaired = (userIds: string[]) => Promise.all(userIds.map((userId) => userSessionGuardService.pairingInFlight(userId)));
+const beingPaired = (userIds: string[]) => Promise.all(userIds.map(async (userId) => (
+  await userSessionGuardService.pairingInFlight(userId) || (await getRedisClient()?.exists(rankedBotPreparingKey(userId))) === 1
+)));
 
 /** The session resolver knows matches, lobbies, duels and searches; online tables and auctions are kept elsewhere. */
 export async function playersBusy(userIds: string[]): Promise<Map<string, PlayerBusy>> {

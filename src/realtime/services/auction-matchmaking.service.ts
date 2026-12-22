@@ -328,7 +328,7 @@ export const auctionMatchmakingService = {
           }
           const activeNow = await activeAuctionMatchIdForUser(user.id);
           if (activeNow && (await isUserInLiveAuctionMatch(activeNow, user.id))) {
-            const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeNow).catch(() => false);
+            const rejoined = await rejoinAuctionMatchAnyMode(io, socket, activeNow);
             if (rejoined) {
               return {
                 claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false,
@@ -565,6 +565,7 @@ export const auctionMatchmakingService = {
       | { kind: 'none' }
       | { kind: 'extended'; searches: QueuedAuctionSearch[] }
       | { kind: 'claimed'; claim: ClaimedAuctionGroup }
+      | null
     > => {
       const anchor = await readSearch(redis, payload.searchId);
       if (!anchor) return { kind: 'none' };
@@ -577,7 +578,10 @@ export const auctionMatchmakingService = {
       let own = queued.find((entry) => entry.searchId === anchor.searchId);
       if (!own) return { kind: 'none' };
       let fillGroup = await tableOf(queued, own);
-      while (await dropPlayingElsewhereLocked(redis, io, fillGroup)) {
+      for (;;) {
+        const changed = await dropPlayingElsewhereLocked(redis, io, fillGroup);
+        if (changed === null) return null;
+        if (!changed) break;
         queued = await listQueuedSearches(redis);
         own = queued.find((entry) => entry.searchId === anchor.searchId);
         if (!own) return { kind: 'none' };
@@ -627,7 +631,7 @@ export const auctionMatchmakingService = {
       if (!stillQueued) return;
       logger.warn(
         { searchId: payload.searchId },
-        'Auction fill timer could not take the matchmaking lock; rescheduling'
+        'Auction fill timer could not decide now; rescheduling'
       );
       await scheduleRealtimeTimer(
         'auction_matchmaking_fill',
@@ -672,27 +676,29 @@ async function tableOf(waiting: readonly QueuedAuctionSearch[], anchor: QueuedAu
 
 /**
  * Someone whose match went on while they waited (the next board of a Tic Tac Toe series) leaves the queue: that match
- * is theirs to play. True: the queue changed, look again.
+ * is theirs to play. True: the queue changed, look again. Null: nobody can say, so no table is made of them now.
  */
 async function dropPlayingElsewhereLocked(
   redis: NonNullable<ReturnType<typeof getRedisClient>>,
   io: QuizballServer | null,
   searches: readonly QueuedAuctionSearch[],
-): Promise<boolean> {
+): Promise<boolean | null> {
   const sessions = await userSessionGuardService.resolveStates(searches.map((search) => search.userId)).catch((error) => {
-    logger.warn({ error }, 'Auction table formed without the running match check');
+    logger.warn({ error }, 'Auction table waits: the running match check failed');
     return null;
   });
+  if (!sessions) return null;
   let dropped = false;
   for (const { userId, searchId } of searches) {
-    const session = sessions?.get(userId);
+    const session = sessions.get(userId);
     if (!session?.activeMatchId) continue;
     await removeQueuedSearchForUser(redis, userId);
     dropped = true;
-    io?.to(`user:${userId}`).emit('session:blocked', {
-      reason: 'ACTIVE_MATCH', message: 'You are already in an active match', operation: 'auction:search_start', stateSnapshot: session,
-    });
+    const message = 'You are already in an active match';
     io?.to(`user:${userId}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload);
+    io?.to(`user:${userId}`).emit('session:blocked', { reason: 'ACTIVE_MATCH', message, operation: 'auction:search_start', stateSnapshot: session });
+    // As in refuseAuctionSearch: older pages act on this one only.
+    io?.to(`user:${userId}`).emit('auction:error', { code: 'auction_search_blocked', message, meta: { reason: 'match' } });
   }
   return dropped;
 }
@@ -708,7 +714,10 @@ async function claimFullHumanMatchesLocked(
     const queued = byAuction(await listQueuedSearches(redis)).find((group) => group.length >= seatsFor(group[0]));
     if (!queued) break;
     const table = await tableOf(queued, queued[0]);
-    if (await dropPlayingElsewhereLocked(redis, matchmakingIo, table)) continue;
+    const changed = await dropPlayingElsewhereLocked(redis, matchmakingIo, table);
+    // Each of these searches has its own timer, which looks again.
+    if (changed === null) break;
+    if (changed) continue;
     const claim = await claimSearchGroupLocked(redis, table);
     if (!claim) break;
     claims.push(claim);

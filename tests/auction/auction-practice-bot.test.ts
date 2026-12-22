@@ -59,6 +59,11 @@ vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
     emitBlocked: guard.emitBlocked,
   },
 }));
+const practice = vi.hoisted(() => ({ newer: false }));
+vi.mock('../../src/realtime/services/practice-start-delay.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/realtime/services/practice-start-delay.js')>(),
+  practiceStartedElsewhere: async () => practice.newer,
+}));
 const limits = vi.hoisted(() => ({ allow: true }));
 vi.mock('../../src/modules/guest/guest-rate-limit.js', () => ({ allowGuestOperation: vi.fn(async () => limits.allow) }));
 vi.mock('../../src/realtime/socket-auth.js', () => ({ socketIpBucket: () => 'ip-bucket' }));
@@ -216,6 +221,17 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
     expect(to).toHaveBeenCalledWith('user:guest-9');
     expect(roomEmit.mock.calls.map(([event, payload]) => [event, payload.code])).toEqual([['auction:error', 'auction_queue_unavailable']]);
+  });
+
+  it('but not when the guest already searches again from a page on another server', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    practice.newer = true;
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    } finally { practice.newer = false; }
+    expect(roomEmit).not.toHaveBeenCalled();
   });
 
   it('refuses members, the rate limit and a blocked session without creating a table', async () => {

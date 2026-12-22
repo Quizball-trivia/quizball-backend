@@ -37,7 +37,7 @@ import { auctionStateStore } from '../../modules/auction/auction-state.store.js'
 import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
-import { isStartingPractice } from './practice-start-delay.js';
+import { isStartingPracticeAnywhere } from './practice-start-delay.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
 
@@ -375,7 +375,8 @@ async function liveAuctionOf(userId: string): Promise<{ sourceLobbyId: string | 
     for (const store of [auction2StateStore, auctionStateStore]) {
       const matchId = await store.getActiveMatchIdForUser(userId);
       const state = matchId ? await store.load(matchId) : null;
-      // The replay is only watched: its result is settled whether or not the player stays.
+      // Leaving the final league costs nothing and its Exit tells the server nothing, so it holds nobody back from
+      // another game; while they play one, its tactics are closed to them (refuseChoiceFromElsewhere).
       if (!state || state.phase === 'finished' || state.phase === 'tournament') continue;
       const seat = state.seats.find((candidate) => !candidate.isBot && candidate.userId === userId);
       if (seat && !seat.forfeited && !('leftReplay' in seat && seat.leftReplay)) return { sourceLobbyId: state.sourceLobbyId ?? null };
@@ -1242,10 +1243,10 @@ export const userSessionGuardService = {
     }
   },
 
-  /** Another mode is pairing this user right now (its Redis fence). */
   /** Seated at a running Auction table, or that could not be checked. */
   mayBeInAuction: async (userId: string): Promise<boolean> => (await liveAuctionOf(userId)) !== null,
 
+  /** Another mode is pairing this user right now (its Redis fence). */
   pairingInFlight: (userId: string): Promise<boolean> => hasAnyPairingInFlight(userId),
 
   async resolveState(userId: string): Promise<SessionStatePayload> {
@@ -1436,7 +1437,7 @@ export const userSessionGuardService = {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
       context = await resolveContext(userId);
     }
-    if (options?.automatic && (context.queueCount > 0 || isStartingPractice(userId) || context.openLobbies.some((lobby) => lobby.id !== options.keepWaitingLobbyId))) {
+    if (options?.automatic && (context.queueCount > 0 || context.openLobbies.some((lobby) => lobby.id !== options.keepWaitingLobbyId) || await isStartingPracticeAnywhere(userId))) {
       return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'You have started something else' };
     }
     if (context.queueCount > 1) {

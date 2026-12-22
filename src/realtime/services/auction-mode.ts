@@ -105,7 +105,7 @@ export async function isUserInLiveAuctionMatchAnyMode(matchId: string, userId: s
   const v2 = await auction2StateStore.load(matchId);
   if (!v2 || v2.phase === 'finished') return false;
   const seat = findAuction2SeatByUserId(v2, userId);
-  return Boolean(seat && !seat.forfeited);
+  return Boolean(seat && !seat.forfeited && !seat.leftReplay);
 }
 
 export async function rejoinAuctionMatchAnyMode(

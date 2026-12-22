@@ -1,5 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { config } from '../../core/config.js';
+import { logger } from '../../core/logger.js';
+import { releaseLock } from '../locks.js';
+import { getRedisClient } from '../redis.js';
 
 /**
  * Guest "Play now" tables are not seated instantly: a short random wait makes
@@ -62,6 +65,38 @@ export function isPracticeStartCurrent(key: string, token: number): boolean {
 /** The guest is waiting for a practice opponent, or being seated, on this server. */
 export function isStartingPractice(userId: string): boolean {
   return pending.has(`grid:${userId}`) || pending.has(`auction:${userId}`);
+}
+
+type PracticeGame = 'grid' | 'auction';
+const startingKey = (game: PracticeGame, userId: string): string => `practice:starting:${game}:${userId}`;
+/** Longer than any seating takes; a server that dies meanwhile holds nobody for long. */
+const SEATING_ALLOWANCE_MS = 30_000;
+
+/** Tells the other servers, which cannot see `pending`, that this guest's search is running. */
+export async function announcePracticeStart(game: PracticeGame, userId: string, searchId: string, delayMs: number): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return;
+  await redis.set(startingKey(game, userId), searchId, { PX: delayMs + SEATING_ALLOWANCE_MS })
+    .catch((error) => { logger.warn({ error, userId, game }, 'Practice start was not announced'); });
+}
+
+export async function withdrawPracticeStart(game: PracticeGame, userId: string, searchId: string): Promise<void> {
+  if (getRedisClient()?.isOpen) await releaseLock(startingKey(game, userId), searchId).catch(() => false);
+}
+
+/** A newer search of this guest runs on another server (a reloaded page): this one's end is not news to them. */
+export async function practiceStartedElsewhere(game: PracticeGame, userId: string, searchId: string): Promise<boolean> {
+  const redis = getRedisClient();
+  const running = redis?.isOpen ? await redis.get(startingKey(game, userId)).catch(() => null) : null;
+  return running !== null && running !== searchId;
+}
+
+/** `isStartingPractice` over all servers. A check that fails says yes: only requests that can wait ask. */
+export async function isStartingPracticeAnywhere(userId: string): Promise<boolean> {
+  if (isStartingPractice(userId)) return true;
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return false;
+  return redis.exists([startingKey('grid', userId), startingKey('auction', userId)]).then((count) => count > 0, () => true);
 }
 
 /** Resolves true after the wait; false when cancelled, superseded or already stale. */

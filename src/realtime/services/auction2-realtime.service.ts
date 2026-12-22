@@ -85,6 +85,7 @@ import {
 } from './auction-realtime.service.js';
 import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { loadAuction2Payout, persistFinishedAuction2Match, type Auction2MatchRewards } from './auction2-persistence.service.js';
+import { userSessionGuardService } from './user-session-guard.service.js';
 import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
 /**
@@ -698,6 +699,13 @@ function requireSeat(state: Auction2MatchState, userId: string) {
   return seat;
 }
 
+/** One rated match at a time: the league still running here takes no more choices from someone playing another match. */
+async function refuseChoiceFromElsewhere(state: Auction2MatchState, userId: string): Promise<void> {
+  if (state.phase !== 'tournament' || state.origin !== 'queue') return;
+  const session = await userSessionGuardService.resolveState(userId).catch(() => null);
+  if (session?.activeMatchId) throw new Auction2ActionError('auction2_busy_elsewhere', 'You are playing another match');
+}
+
 /**
  * Everyone has locked a formation in: the first lot comes forward. Never to
  * before the formation screen itself has opened, so the pre-match sequence
@@ -761,8 +769,9 @@ export async function handleAuction2Tactic(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
+      await refuseChoiceFromElsewhere(current, userId);
       return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
@@ -783,8 +792,9 @@ export async function handleAuction2Transfer(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
+      await refuseChoiceFromElsewhere(current, userId);
       let next: Auction2MatchState;
       try {
         next = chooseTransfer(current, seat.seatId, input.choice, context.now().getTime());

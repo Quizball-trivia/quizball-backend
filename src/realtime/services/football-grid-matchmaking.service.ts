@@ -2,6 +2,7 @@ import { assertCapability, isGuestUser } from '../../modules/users/capabilities.
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { socketIpBucket } from '../socket-auth.js';
 import {
+  announcePracticeStart,
   attachPracticeSearchId,
   beginPracticeStart,
   cancelPracticeStart,
@@ -9,7 +10,9 @@ import {
   finishPracticeStart,
   isPracticeStartCurrent,
   practiceStartDelayMs,
+  practiceStartedElsewhere,
   waitForPracticeStart,
+  withdrawPracticeStart,
 } from './practice-start-delay.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { config } from '../../core/config.js';
@@ -837,7 +840,8 @@ async function deliverMatchMadeMeanwhile(io: QuizballServer, userId: string): Pr
 }
 
 /** The tab that searched is gone; one that only shows its search would do so for ever. */
-function endOrphanedPractice(io: QuizballServer, userId: string, searchId: string): void {
+async function endOrphanedPractice(io: QuizballServer, userId: string, searchId: string): Promise<void> {
+  if (await practiceStartedElsewhere('grid', userId, searchId)) return;
   emitSearchState(io, userId, { state: 'idle', searchId });
   io.to(`user:${userId}`).emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
 }
@@ -967,6 +971,7 @@ export const footballGridMatchmakingService = {
     const key = `grid:${userId}`;
     const token = beginPracticeStart(key);
     const current = () => isPracticeStartCurrent(key, token);
+    const searchId = randomUUID();
     try {
       if (await resumeActiveMatchOnStart(io, userId)) return;
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
@@ -985,8 +990,10 @@ export const footballGridMatchmakingService = {
       // client shows the ordinary search screen with this fallback time.
       const queuedAt = Date.now();
       const delayMs = practiceStartDelayMs();
+      await announcePracticeStart('grid', userId, searchId, delayMs);
+      if (!current()) return;
       const search: QueuedGridSearch = {
-        searchId: randomUUID(),
+        searchId,
         userId,
         displayName: user.nickname ?? 'Player',
         locale: input.locale,
@@ -1008,7 +1015,7 @@ export const footballGridMatchmakingService = {
       // Cancelled or superseded: nothing to pair.
       if (!proceed) return;
       if (!socket.connected) {
-        endOrphanedPractice(io, userId, search.searchId);
+        await endOrphanedPractice(io, userId, search.searchId);
         return;
       }
       // Anything the guest started meanwhile (a friend room in another tab, a
@@ -1043,7 +1050,7 @@ export const footballGridMatchmakingService = {
         return;
       }
       if (!socket.connected) {
-        endOrphanedPractice(io, userId, search.searchId);
+        await endOrphanedPractice(io, userId, search.searchId);
         return;
       }
       if (!admitted?.ok) {
@@ -1067,7 +1074,7 @@ export const footballGridMatchmakingService = {
         // and created the match: re-deliver it instead of reporting a failure.
         if (await deliverMatchMadeMeanwhile(io, userId)) return;
         if (!socket.connected) {
-          endOrphanedPractice(io, userId, search.searchId);
+          await endOrphanedPractice(io, userId, search.searchId);
           return;
         }
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
@@ -1078,6 +1085,7 @@ export const footballGridMatchmakingService = {
       await deliverBotPair(io, paired);
     } finally {
       finishPracticeStart(key, token);
+      await withdrawPracticeStart('grid', userId, searchId);
     }
   },
 

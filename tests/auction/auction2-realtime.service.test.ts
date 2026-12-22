@@ -583,6 +583,27 @@ describe('auction 2.0 realtime', () => {
     expect(late.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ meta: { matchId: started.matchId, reason: 'left' } }) }]);
   });
 
+  it.each([['queue', 'auction2_busy_elsewhere'], ['lobby', 'auction2_action_failed']] as const)('someone already in another match changes no tactic of a rated league (%s)', async (origin, code) => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin, ...(origin === 'lobby' ? { sourceLobbyId: 'l1' } : {}) } as never);
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    const session = vi.spyOn(userSessionGuardService, 'resolveState').mockResolvedValue({ activeMatchId: 'board-2' } as never);
+    const version = (await store.load(started.matchId))!.version;
+    try {
+      await service.handleAuction2Tactic(io, a.socket, { matchId: started.matchId, tactic: 'attack', ready: true } as never);
+      await service.handleAuction2Transfer(io, a.socket, { matchId: started.matchId, choice: null } as never);
+    } finally { session.mockRestore(); }
+    expect((await store.load(started.matchId))!.version).toBe(version);
+    const codes = a.sent.filter(({ event }) => event === 'auction2:error').map(({ payload }) => payload.code);
+    if (origin === 'queue') expect(codes).toEqual([code, code]);
+    else expect(codes).not.toContain('auction2_busy_elsewhere');
+  });
+
   it.each([1, 2])('a table that could not be read (%i times) is never reported gone', async (failures) => {
     const { io } = makeIo(new Map([['u1', [makeSocket('u1').raw]]]) as never);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });

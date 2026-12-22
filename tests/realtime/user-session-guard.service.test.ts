@@ -1047,6 +1047,19 @@ describe('user-session-guard.service — friend duel rooms', () => {
     expect(removeMemberMock).toHaveBeenCalled();
   });
 
+  it('nor a practice game the guest is starting on another server', async () => {
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, hGet: vi.fn(async () => null), get: vi.fn(async () => null), eval: vi.fn(async () => 1), set: vi.fn(async () => 'OK'),
+      exists: vi.fn(async (keys: string | string[]) => [keys].flat().filter((key) => key === 'practice:starting:grid:u1').length),
+    } as never);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const ask = (automatic: boolean) => userSessionGuardService.prepareForLobbyEntry(ioWithRoomSocket(), 'u1', { automatic });
+    expect(await ask(true)).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH' });
+    expect(await ask(false)).toMatchObject({ ok: true });
+  });
+
   it('blocks entering another room while the duel is live', async () => {
     listOpenLobbiesForUserMock.mockResolvedValue([duelRoom('duel-room')]);
     listLiveDuelsForLobbiesMock.mockResolvedValue([{ lobby_id: 'duel-room', match_id: 'duel-1', game: 'pistas' }]);

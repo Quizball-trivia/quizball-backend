@@ -672,9 +672,28 @@ describe('auctionMatchmakingService', () => {
       expect(seated).toEqual(['u1']);
       expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
       expect(roomEmit).toHaveBeenCalledWith('user:u2', 'session:blocked', expect.objectContaining({ reason: 'ACTIVE_MATCH', operation: 'auction:search_start' }));
+      // A page from before the shared refusal was read here only acts on this one, and it must come last: a cancelled search draws nothing.
+      const told = roomEmit.mock.calls.filter(([to]) => to === 'user:u2').map(([, event, payload]) => [event, (payload as { code?: string }).code]);
+      expect(told.slice(-3)).toEqual([['auction:search_cancelled', undefined], ['session:blocked', undefined], ['auction:error', 'auction_search_blocked']]);
     } finally {
       sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(free);
     }
+  });
+
+  it('no table is made while nobody can say who is already playing; the search waits and is tried again', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const before = scheduledSearchIds().length;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockRejectedValueOnce(new Error('db blip'));
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBe(searchId);
+    expect(scheduledSearchIds().length).toBe(before + 1);
+    vi.setSystemTime(new Date('2026-06-20T10:00:23.000Z'));
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(1);
   });
 
   it.each(['auction:user:u1:match', 'auction2:user:u1:match', 'auction:match:live-1'])('a failed read of %s costs nobody the way back to their table', async (key) => {

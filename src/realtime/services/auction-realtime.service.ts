@@ -8,7 +8,7 @@ import { config } from '../../core/config.js';
 import { socketIpBucket } from '../socket-auth.js';
 import { botPlayerSummaries, emitAuctionMatchFound } from './auction-prematch.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
-import { beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
+import { announcePracticeStart, practiceStartedElsewhere, withdrawPracticeStart, beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
 import { logger } from '../../core/logger.js';
@@ -221,6 +221,7 @@ async function handleStartPracticeMatch(
   const key = `auction:${user.id}`;
   const token = beginPracticeStart(key);
   const current = () => isPracticeStartCurrent(key, token);
+  const searchId = randomUUID();
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
@@ -265,8 +266,10 @@ async function handleStartPracticeMatch(
     const searchStartedAt = Date.now();
     const humans: AuctionMatchHumanPlayer[] = [{ userId: user.id, displayName: user.nickname ?? 'Player', isGuest: true }];
     const avatarCustomization = parseStoredAvatarCustomization(user.avatar_customization);
+    await announcePracticeStart('auction', user.id, searchId, delayMs);
+    if (!current()) return;
     socket.emit('auction:search_start', {
-      searchId: randomUUID(),
+      searchId,
       locale: input.locale,
       queuedUserCount: 1,
       seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount(socket.data.legacyClient) - 1,
@@ -277,8 +280,11 @@ async function handleStartPracticeMatch(
     const proceed = await waitForPracticeStart(key, token, delayMs);
     if (!proceed) return;
     // The tab that searched is gone; one that only shows its search would do so for ever.
-    const endOrphanedSearch = () => io.to(`user:${user.id}`).emit('auction:error', { code: 'auction_queue_unavailable', message: 'Matchmaking is temporarily unavailable' });
-    if (!socket.connected) { endOrphanedSearch(); return; }
+    const endOrphanedSearch = async () => {
+      if (await practiceStartedElsewhere('auction', user.id, searchId)) return;
+      io.to(`user:${user.id}`).emit('auction:error', { code: 'auction_queue_unavailable', message: 'Matchmaking is temporarily unavailable' });
+    };
+    if (!socket.connected) { await endOrphanedSearch(); return; }
     // Live auctions live in Redis (the session guard only sees Postgres): a
     // table seated meanwhile by another replica/tab is re-attached, never doubled.
     if (await rejoinLiveTable()) return;
@@ -289,7 +295,7 @@ async function handleStartPracticeMatch(
     }
   const completed = await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
     if (!current()) return;
-    if (!socket.connected) { endOrphanedSearch(); return; }
+    if (!socket.connected) { await endOrphanedSearch(); return; }
     // Under the lock: a table another replica/tab seated since the wait is
     // re-attached here, so two starts can never produce two tables.
     if (await rejoinLiveTable()) return;
@@ -325,7 +331,7 @@ async function handleStartPracticeMatch(
       );
     } catch (error) {
       if (error instanceof AuctionPracticeStartAbandonedError) {
-        if (current() && !socket.connected) endOrphanedSearch();
+        if (current() && !socket.connected) await endOrphanedSearch();
         return;
       }
       const payload = toAuctionErrorPayload(error, {
@@ -339,6 +345,7 @@ async function handleStartPracticeMatch(
   if (!completed) emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Another change is still going on. Please retry.' });
   } finally {
     finishPracticeStart(key, token);
+    await withdrawPracticeStart('auction', user.id, searchId);
   }
 }
 
@@ -626,7 +633,8 @@ export async function rejoinAuctionMatch(
   socket: QuizballSocket,
   matchId: string,
 ): Promise<boolean> {
-  const state = await auctionStateStore.load(matchId).catch(() => null);
+  // A failed read throws: "gone" would cost the player the way back to the table.
+  const state = await auctionStateStore.load(matchId);
   if (!state || state.phase === 'finished') return false;
 
   const userId = socket.data.user?.id;

@@ -33826,7 +33826,9 @@
                         ]
                       },
                       "value": {
-                        "type": "integer"
+                        "type": "integer",
+                        "minimum": -1000000000,
+                        "maximum": 1000000000
                       }
                     },
                     "required": [
@@ -33845,7 +33847,9 @@
                         ]
                       },
                       "value": {
-                        "type": "integer"
+                        "type": "integer",
+                        "minimum": -1000000,
+                        "maximum": 1000000
                       }
                     },
                     "required": [

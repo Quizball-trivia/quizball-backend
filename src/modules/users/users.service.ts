@@ -53,8 +53,8 @@ import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { guestKitFor, guestNameCandidates } from '../guest/guest-identity.js';
 import { profileItemsService } from '../profile-items/profile-items.service.js';
-import { adminGameRanksOf, adminSetGameRanks } from './admin-game-ranks.js';
-import { ADMIN_RANK_GAMES, type AdminRankGame } from './users.schemas.js';
+import { adminGameRanksOf, adminSetGameRanksInTx } from './admin-game-ranks.js';
+import { ADMIN_LADDER_RP_MAX, ADMIN_RANK_GAMES, ADMIN_XP_MAX, type AdminRankGame } from './users.schemas.js';
 
 interface UpdateProfileOptions {
   requesterRole?: string | null;
@@ -790,74 +790,68 @@ export const usersService = {
       throw new NotFoundError('User not found');
     }
 
-    // Everything that can be refused is refused before anything is written, so a rejected request changes nothing.
-    if (body.rp && !(await rankedRepo.getProfile(userId))) {
-      throw new BadRequestError(
-        'User has no ranked profile yet; RP cannot be set until they play a ranked match'
+    // One transaction: the game ranks, the XP, the old ladder and the audit record are all saved or none is, so a
+    // request that fails part-way changes nothing and can be sent again safely.
+    const applied = await sql.begin(async (tx) => {
+      const q = tx as unknown as typeof sql;
+      const gameRankChanges = await adminSetGameRanksInTx(
+        tx,
+        userId,
+        (Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]).flatMap((game) => {
+          const change = body.gameRanks?.[game];
+          return change ? [{ game, mode: change.mode, value: change.value }] : [];
+        }),
       );
-    }
-    // The game ranks first, all of them or none: they are the part with rules of their own (season, account, placement).
-    const gameRankChanges = await adminSetGameRanks(
-      userId,
-      (Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]).flatMap((game) => {
-        const change = body.gameRanks?.[game];
-        return change ? [{ game, mode: change.mode, value: change.value }] : [];
-      }),
-    );
 
-    // total_xp is BIGINT — coerce the pg string result to a number for arithmetic.
-    const oldXp = Number(user.total_xp);
-    let newXp = oldXp;
-    if (body.xp) {
-      const target = body.xp.mode === 'set' ? body.xp.value : oldXp + body.xp.value;
-      newXp = Math.max(0, target);
-      const written = await usersRepo.setTotalXp(userId, newXp);
-      if (written === null) {
-        throw new NotFoundError('User not found');
+      // Read under a lock, so a grant adds to the value it saw. total_xp is BIGINT (a string from the driver).
+      const [account] = await q<Array<{ total_xp: string | number }>>`SELECT total_xp FROM users WHERE id = ${userId} FOR NO KEY UPDATE`;
+      if (!account) throw new NotFoundError('User not found');
+      const oldXp = Number(account.total_xp);
+      let newXp = oldXp;
+      if (body.xp) {
+        const target = body.xp.mode === 'set' ? body.xp.value : oldXp + body.xp.value;
+        newXp = Math.min(ADMIN_XP_MAX, Math.max(0, target));
+        await q`UPDATE users SET total_xp = ${newXp}, updated_at = NOW() WHERE id = ${userId}`;
       }
-      newXp = Number(written);
-    }
 
-    let oldRp: number | null = null;
-    let newRp: number | null = null;
-    let newTier: string | null = null;
-    if (body.rp) {
-      const profile = await rankedRepo.getProfile(userId);
-      if (!profile) {
-        throw new BadRequestError(
-          'User has no ranked profile yet; RP cannot be set until they play a ranked match'
-        );
+      const [profile] = await q<Array<{ rp: number; tier: string }>>`SELECT rp, tier FROM ranked_profiles WHERE user_id = ${userId} FOR UPDATE`;
+      let oldRp: number | null = profile?.rp ?? null;
+      let newRp: number | null = oldRp;
+      let newTier: string | null = profile?.tier ?? null;
+      if (body.rp) {
+        if (!profile) {
+          throw new BadRequestError(
+            'User has no ranked profile yet; RP cannot be set until they play a ranked match'
+          );
+        }
+        oldRp = profile.rp;
+        const target = body.rp.mode === 'set' ? body.rp.value : profile.rp + body.rp.value;
+        const clampedRp = Math.min(ADMIN_LADDER_RP_MAX, Math.max(0, target));
+        const tier = tierFromRp(clampedRp);
+        const written = await rankedRepo.setRankPoints(userId, clampedRp, tier, tx);
+        if (written === null) {
+          throw new BadRequestError('User has no ranked profile yet; RP cannot be set');
+        }
+        newRp = written;
+        newTier = tier;
       }
-      oldRp = profile.rp;
-      const target = body.rp.mode === 'set' ? body.rp.value : profile.rp + body.rp.value;
-      const clampedRp = Math.max(0, target);
-      const tier = tierFromRp(clampedRp);
-      const written = await rankedRepo.setRankPoints(userId, clampedRp, tier);
-      if (written === null) {
-        throw new BadRequestError('User has no ranked profile yet; RP cannot be set');
-      }
-      newRp = written;
-      newTier = tier;
-    } else {
-      const profile = await rankedRepo.getProfile(userId);
-      oldRp = profile?.rp ?? null;
-      newRp = profile?.rp ?? null;
-      newTier = profile?.tier ?? null;
-    }
 
-    await storeRepo.insertTransactionLog({
-      eventType: 'admin_progression_adjustment',
-      outcome: 'success',
-      userId,
-      actorUserId: options.actorId,
-      reason: body.reason,
-      requestId: getRequestId(),
-      metadata: {
-        xp: body.xp ? { mode: body.xp.mode, value: body.xp.value, oldXp, newXp } : null,
-        rp: body.rp ? { mode: body.rp.mode, value: body.rp.value, oldRp, newRp, newTier } : null,
-        gameRanks: gameRankChanges.length > 0 ? gameRankChanges : null,
-      } as unknown as Json,
+      await storeRepo.insertTransactionLog({
+        eventType: 'admin_progression_adjustment',
+        outcome: 'success',
+        userId,
+        actorUserId: options.actorId,
+        reason: body.reason,
+        requestId: getRequestId(),
+        metadata: {
+          xp: body.xp ? { mode: body.xp.mode, value: body.xp.value, oldXp, newXp } : null,
+          rp: body.rp ? { mode: body.rp.mode, value: body.rp.value, oldRp, newRp, newTier } : null,
+          gameRanks: gameRankChanges.length > 0 ? gameRankChanges : null,
+        } as unknown as Json,
+      }, tx);
+      return { gameRankChanges, oldXp, newXp, oldRp, newRp, newTier };
     });
+    const { gameRankChanges, oldXp, newXp, oldRp, newRp, newTier } = applied;
 
     await invalidateByUserId(userId);
 

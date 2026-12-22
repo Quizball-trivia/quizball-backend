@@ -170,6 +170,11 @@ export async function handOverPlayers(
 
   /** When a socket may be looked at again, and what it was free for the last time. */
   const seen = new Map<string, { nextAt: number; free: PlayerBusy | null }>();
+  /** Whoever was free last time first, then the longest overdue: many running games must not hold up the others. */
+  const turn = (socket: QuizballSocket) => {
+    const last = seen.get(socket.id);
+    return !last || last.free ? 0 : last.nextAt;
+  };
   const idleBy = elapsed() + plan.idleMs;
   let successorSeenAt = Date.now();
   let successorCheckAt = Date.now() + SUCCESSOR_CHECK_MS;
@@ -198,7 +203,7 @@ export async function handOverPlayers(
       && (seen.get(socket.id)?.nextAt ?? 0) <= now
       // A live show has its own seats; nobody is taken out of one early.
       && !inRoom(socket, 'wl:')
-    )) : [];
+    )).sort((a, b) => turn(a) - turn(b)) : [];
     // Even pace: what is left, over the time left for it. Players freed by a finished game later on follow at once.
     const ticksLeft = Math.max(1, Math.ceil((idleBy - elapsed()) / TICK_MS));
     const batch = due.slice(0, Math.min(MAX_CHECKS_PER_TICK, Math.ceil((due.length * 2) / ticksLeft)));

@@ -345,6 +345,7 @@ const CLEANUP_PAYLOAD_IF_UNSCHEDULED_SCRIPT = `
 `;
 
 const HAND_BACK_ATTEMPTS = 5;
+const HAND_BACK_AGAIN_MS = 3_000;
 
 /** Back to Redis for another server. */
 async function handBackUnstarted(): Promise<void> {
@@ -362,8 +363,9 @@ async function handBackUnstarted(): Promise<void> {
     } catch (err) {
       logger.warn({ err, members, attempt }, 'Failed to hand back realtime timers');
       if (attempt === HAND_BACK_ATTEMPTS) {
-        // Kept for the next call: the shutdown stops this scheduler once more at its end.
+        // Kept, and tried again until it works or the process ends: a hand-over can last half an hour.
         unstarted.push(...members);
+        setTimeout(() => { if (stopping) void handBackUnstarted(); }, HAND_BACK_AGAIN_MS).unref();
         return;
       }
       await new Promise((resolve) => { setTimeout(resolve, 1_000); });

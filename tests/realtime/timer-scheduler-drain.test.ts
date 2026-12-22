@@ -45,4 +45,27 @@ describe('stopping the timer scheduler', () => {
     await done;
     expect(handled.sort()).toEqual(['m0', 'm1', 'm2', 'm3']);
   });
+
+  it('keeps trying to hand back while Redis is away for longer', async () => {
+    vi.useFakeTimers();
+    try {
+      let tries = 0; let popped = false; const back: string[][] = [];
+      redis.eval.mockImplementation(async (script: string, options: { arguments: string[] }) => {
+        if (script.includes('"NX"')) { tries += 1; if (tries <= 12) throw new Error('redis away'); back.push(options.arguments.slice(1)); return 1; }
+        if (!script.includes('ZRANGEBYSCORE') || popped) return [];
+        popped = true;
+        return Array.from({ length: 6 }, (_, i) => `room_phase:m${i}`);
+      });
+      redis.get.mockImplementation(async (key: string) => JSON.stringify({ kind: 'room_phase', matchId: key.split(':').at(-1), phaseToken: 1 }));
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      startRealtimeTimerScheduler({} as never, { room_phase: async () => { await gate; } });
+      await vi.advanceTimersByTimeAsync(0);
+      const done = drainRealtimeTimerScheduler();
+      open();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await done;
+      expect(back).toEqual([['room_phase:m4', 'room_phase:m5']]);
+    } finally { vi.useRealTimers(); }
+  });
 });

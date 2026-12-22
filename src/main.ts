@@ -346,8 +346,6 @@ const shutdown = async (signal: string) => {
   dbWatchdog.stop();
   // A Freecroco ranked reconciliation still running settles through the socket server: let it finish first.
   await bounded('loops', 8_000, allOf([stopPartnerRankedRealtime(), stopRealtimeLoops(), workersStopped]));
-  // It also listens to the results of ranked games that end here: not earlier than this.
-  stopRewards();
   let botSeats = 0;
   await bounded('bots', 2_000, handOverZoneMatchBots(io).then((seats) => { botSeats = seats; }));
 
@@ -359,6 +357,8 @@ const shutdown = async (signal: string) => {
   const spareMs = startedAt + SHUTDOWN_GRACE_MS - 3_000 - 18_000 * CLOSE_SCALE - Date.now();
   await bounded('work', 6_000, workFinished(() => waiting), spareMs);
   waiting = false;
+  // It listens to the results of games that end here: not before the last of that work is done.
+  stopRewards();
   // io.close() closes the HTTP server too and waits for it; idle keep-alive connections would hold that for 75 s.
   const freeIdle = setInterval(() => server.closeIdleConnections(), 200);
   server.closeIdleConnections();

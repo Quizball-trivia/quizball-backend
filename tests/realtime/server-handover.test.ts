@@ -63,6 +63,20 @@ describe('server hand-over', () => {
     expect(w.closed.at(-1)!.at).toBeLessThan(90_000);
   });
 
+  it('gets to a player who becomes free behind many running games', async () => {
+    const w = world();
+    for (let i = 0; i < 400; i += 1) w.add(`g${i}`, 'yes');
+    w.add('late', 'yes');
+    const done = w.run();
+    await vi.advanceTimersByTimeAsync(PLAN.idleMs + 60_000);
+    w.busy.set('late', 'no');
+    const freeAt = PLAN.idleMs + 60_000;
+    await vi.advanceTimersByTimeAsync(GRACE);
+    await done;
+    expect(w.closed[0]!.id).toBe('late');
+    expect(w.closed[0]!.at).toBeLessThan(freeAt + 40_000);
+  });
+
   it('leaves the shared work at once, and starts nothing more before the last wait', async () => {
     const w = world();
     w.add('u', 'yes');

@@ -1029,8 +1029,10 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
         runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
         runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       };
-      if (socket.data.serverMove) endSearchesUnlessBack(io, user.id, endSearches);
-      else endSearches();
+      if (socket.data.serverMove) {
+        socket.data.rankedSearchLeft = rankedMatchmakingService.currentSearchId(user.id);
+        endSearchesUnlessBack(io, user.id, endSearches);
+      } else endSearches();
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
       runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));

@@ -22,6 +22,18 @@ export interface InsertNotificationParams {
   data?: Record<string, unknown>;
 }
 
+/**
+ * A letter is an announcement its one player gets as a pop-up on the web
+ * (`data.display = 'letter'`). Until that player closes it, it must survive
+ * everything that clears ordinary rows: the bell's "mark all read", the
+ * unread badge, the first page of the feed and the retention job (see the
+ * `notifications_keep_unread_letters` migration).
+ */
+// `@>` and not `data->>'display' = 'letter'`: that comparison is NULL for a row
+// without the key, and `NOT NULL` would drop every ordinary announcement.
+const isLetter = () => sql`(type = 'announcement' AND data @> '{"display":"letter"}'::jsonb)`;
+const isUnreadLetter = () => sql`(read_at IS NULL AND ${isLetter()})`;
+
 export const notificationsRepo = {
   async insert(params: InsertNotificationParams): Promise<NotificationRow> {
     const [row] = await sql<NotificationRow[]>`
@@ -46,6 +58,10 @@ export const notificationsRepo = {
     // rows sharing a created_at could straddle a page boundary and be skipped.
     // `before` keeps the existing timestamp contract; `beforeId` (optional)
     // disambiguates ties when paginating from a known row.
+    //
+    // An unread letter leads the first page however old it is, so newer rows
+    // cannot push it out of what the client loads. Later pages leave it out:
+    // it was already served, and its own date may fall inside any of them.
     return sql<NotificationRow[]>`
       SELECT *
       FROM notifications
@@ -53,20 +69,21 @@ export const notificationsRepo = {
         ${
           options.before
             ? options.beforeId
-              ? sql`AND (created_at, id) < (${options.before}::timestamptz, ${options.beforeId}::uuid)`
-              : sql`AND created_at < ${options.before}`
+              ? sql`AND (created_at, id) < (${options.before}::timestamptz, ${options.beforeId}::uuid) AND NOT ${isUnreadLetter()}`
+              : sql`AND created_at < ${options.before} AND NOT ${isUnreadLetter()}`
             : sql``
         }
-      ORDER BY created_at DESC, id DESC
+      ORDER BY ${options.before ? sql`` : sql`${isUnreadLetter()} DESC,`} created_at DESC, id DESC
       LIMIT ${options.limit}
     `;
   },
 
+  /** The bell badge. A letter is not counted: "mark all read" cannot clear it, so it would never reach zero. */
   async unreadCount(userId: string): Promise<number> {
     const [row] = await sql<{ count: number }[]>`
       SELECT COUNT(*)::int AS count
       FROM notifications
-      WHERE user_id = ${userId} AND read_at IS NULL
+      WHERE user_id = ${userId} AND read_at IS NULL AND NOT ${isLetter()}
     `;
     return row?.count ?? 0;
   },
@@ -81,12 +98,16 @@ export const notificationsRepo = {
     return result.count > 0;
   },
 
-  /** Mark all of a user's unread notifications read. Returns how many were updated. */
+  /**
+   * Mark all of a user's unread notifications read, except letters: opening the
+   * bell (web and the app do this on open) must not use up a letter the player
+   * has not seen. Only `markRead` on the letter itself does. Returns how many were updated.
+   */
   async markAllRead(userId: string): Promise<number> {
     const result = await sql`
       UPDATE notifications
       SET read_at = NOW()
-      WHERE user_id = ${userId} AND read_at IS NULL
+      WHERE user_id = ${userId} AND read_at IS NULL AND NOT ${isLetter()}
     `;
     return result.count;
   },

@@ -233,12 +233,16 @@ async function handleStartPracticeMatch(
   attachPracticeSearchId(key, token, searchId);
   // The cancel may have reached another server, which cannot see this wait.
   const stoppedByCancel = await watchCancels('auction', user.id, rawInput);
+  const tabs = io.to(`user:${user.id}`);
+  let shown = false;
   const cancelledElsewhere = async () => await isSearchCancelled(searchId).catch(() => false) || await stoppedByCancel().catch(() => false);
   const endedElsewhere = async () => {
     if (!await cancelledElsewhere()) return false;
-    if (current()) socket.emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    if (current()) tabs.emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
     return true;
   };
+  // Refused after every tab was shown the search: it is over for all of them, and this page gets the reason next.
+  const endShownSearch = () => { if (shown) tabs.emit('auction:search_cancelled', { searchId, reason: 'cancelled' }); };
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
@@ -288,7 +292,9 @@ async function handleStartPracticeMatch(
     await rememberResumedSearch(rawInput, searchId).catch(() => {});
     await announcePracticeStart('auction', user.id, searchId, delayMs);
     if (!current()) return;
-    socket.emit('auction:search_start', {
+    // Every tab of theirs: this start replaces one another tab may be showing.
+    shown = true;
+    tabs.emit('auction:search_start', {
       searchId,
       locale: input.locale,
       queuedUserCount: 1,
@@ -314,6 +320,7 @@ async function handleStartPracticeMatch(
     if (await rejoinLiveTable()) return;
     if (!current()) return;
     if (!await allowGuestOperation(`user:${user.id}`, 'bot_match')) {
+      endShownSearch();
       emitAuctionError(socket, { code: ErrorCode.RATE_LIMIT_EXCEEDED, message: 'Too many matches started. Please try again later.' });
       return;
     }
@@ -329,6 +336,7 @@ async function handleStartPracticeMatch(
     const snapshot = prepared.snapshot;
     if (!current()) return;
     if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
+      endShownSearch();
       refuseAuctionSearch(socket, prepared, 'auction:practice_bot_start');
       return;
     }
@@ -362,10 +370,12 @@ async function handleStartPracticeMatch(
         fallbackCode: ErrorCode.AUCTION_CONTENT_UNAVAILABLE,
         fallbackMessage: 'Auction content unavailable',
       });
+      endShownSearch();
       emitAuctionError(socket, payload);
       logger.warn({ error, userId: user.id, code: payload.code }, 'auction:practice_bot_start failed');
     }
   }, { operation: 'auction:practice_bot_start' });
+  if (!completed) endShownSearch();
   if (!completed) emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Another change is still going on. Please retry.' });
   } finally {
     finishPracticeStart(key, token);

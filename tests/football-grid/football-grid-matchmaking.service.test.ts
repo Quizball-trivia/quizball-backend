@@ -338,6 +338,24 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('grid:error', expect.objectContaining({ code: 'GRID_QUEUE_UNAVAILABLE' }));
   });
 
+  it('a page that only resumes goes to the match being opened, and never calls it off', async () => {
+    const { footballGridRepo, footballGridService } = await import('../../src/modules/football-grid/index.js');
+    vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockResolvedValue('grid-1' as never);
+    const resolve = vi.mocked(footballGridService.resolveStaleMatchOnSearchStart);
+    resolve.mockClear();
+    state.emitMatchFound.mockResolvedValue(true as never);
+    try {
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(state.emitMatchFound).toHaveBeenCalledOnce();
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockReset().mockResolvedValue(null as never);
+      state.emitMatchFound.mockReset();
+    }
+  });
+
   it('a search that could not be checked is unavailable, not refused over a match', async () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'QUEUE_UNAVAILABLE', message: 'Try again', snapshot: {} } as never);

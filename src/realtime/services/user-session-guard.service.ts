@@ -1043,7 +1043,8 @@ async function cleanupOpenLobbies(
 ): Promise<void> {
   const openLobbies = await lobbiesRepo.listOpenLobbiesForUser(userId);
   for (const lobby of openLobbies) {
-    const joinedAtMs = Date.parse(lobby.joined_at);
+    // The driver hands over a Date: Date.parse would drop its milliseconds.
+    const joinedAtMs = new Date(lobby.joined_at).getTime();
     if (
       typeof options.cleanupStartedAtMs === 'number' &&
       Number.isFinite(joinedAtMs) &&

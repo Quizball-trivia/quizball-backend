@@ -799,7 +799,9 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
  * search. Returns true when the match was resumed; otherwise stale bindings
  * are cleared and the caller starts fresh.
  */
-async function resumeActiveMatchOnStart(io: QuizballServer, userId: string): Promise<boolean> {
+async function resumeActiveMatchOnStart(io: QuizballServer, userId: string, resume = false): Promise<boolean> {
+  // Not asked for by the player: a first board still opening (maybe in another tab) is theirs, never called off.
+  if (resume && await deliverMatchMadeMeanwhile(io, userId)) return true;
   const activeMatchId = await footballGridRepo.getActiveMatchIdForUser(userId);
   if (!activeMatchId) return false;
   const outcome = await footballGridService.resolveStaleMatchOnSearchStart({
@@ -952,7 +954,7 @@ export const footballGridMatchmakingService = {
    * (settlement rule) and see the bot under an anonymous guest-style name
    * (football-grid-realtime emitMatchFound).
    */
-  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
+  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean }): Promise<void> {
     const user = socket.data.user;
     if (!isGuestUser(user)) {
       socket.emit('grid:error', { code: 'GRID_PRACTICE_GUEST_ONLY', message: 'Members play Football Tic Tac Toe through matchmaking' });
@@ -975,7 +977,7 @@ export const footballGridMatchmakingService = {
     const current = () => isPracticeStartCurrent(key, token);
     const searchId = randomUUID();
     try {
-      if (await resumeActiveMatchOnStart(io, userId)) return;
+      if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
         socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'New practice games are temporarily unavailable' });
         return;
@@ -1104,7 +1106,7 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
       return;
     }
-    if (await resumeActiveMatchOnStart(io, userId)) return;
+    if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of

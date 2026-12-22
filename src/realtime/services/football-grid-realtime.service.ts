@@ -1239,8 +1239,12 @@ export const footballGridRealtimeService = {
   async handleForfeit(
     io: QuizballServer,
     socket: QuizballSocket,
-    input: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean },
+    input: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean; searchId?: string },
   ): Promise<void> {
+    if (input.onlyIfUnopened && input.searchId) {
+      await this.callOffCancelledSearch(io, socket.data.user.id, input.searchId);
+      return;
+    }
     if (input.onlyIfUnopened) {
       const state = await footballGridService.callOffUnopened({ matchId: input.matchId, userId: socket.data.user.id });
       if (state) await applyAndBroadcast(io, async () => state);

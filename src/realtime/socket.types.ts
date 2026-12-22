@@ -1704,7 +1704,7 @@ export interface ClientToServerEvents {
   'grid:challenge_waive': (data: FootballGridVersionedCommandPayload) => void;
   'grid:resync': (data: { matchId: string }) => void;
   'grid:completed_ack': (data: { matchId: string; terminalStateVersion: number; ackToken: string }) => void;
-  'grid:forfeit': (data: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean }) => void;
+  'grid:forfeit': (data: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean; searchId?: string }) => void;
   'grid:options_request': (data: { matchId: string; cellIndex: number }) => void;
   'grid:answers_request': (data: { matchId: string; cellIndex: number }) => void;
   'grid:review_request': (data: { matchId: string }) => void;

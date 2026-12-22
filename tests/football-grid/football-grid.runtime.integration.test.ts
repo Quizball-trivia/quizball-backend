@@ -2619,6 +2619,12 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
       await footballGridService.acknowledgeHandoff({ matchId: opened.board.matchId, userId: opened.playerA, expectedStateVersion: opened.board.stateVersion });
       await leftover(opened.board.matchId, opened.playerA, opened.board.stateVersion);
       expect(await footballGridRepo.loadState(opened.board.matchId)).toMatchObject({ phase: 'handoff', winnerUserId: null });
+      // It names its search: another tab's match, though unopened, is not it.
+      const others = await justPaired();
+      await footballGridRealtimeService.handleForfeit(io, { data: { user: { id: others.playerA } }, emit: () => undefined } as never, {
+        matchId: others.board.matchId, commandId: randomUUID(), expectedStateVersion: others.board.stateVersion, onlyIfUnopened: true, searchId: randomUUID(),
+      });
+      expect(await footballGridRepo.loadState(others.board.matchId)).toMatchObject({ phase: 'handoff' });
       const unopened = await justPaired();
       await leftover(unopened.board.matchId, unopened.playerA, unopened.board.stateVersion);
       expect(await footballGridRepo.loadState(unopened.board.matchId)).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });

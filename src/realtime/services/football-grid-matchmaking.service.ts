@@ -517,6 +517,17 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
   return paired ?? null;
 }
 
+/** Cancelled after the last look at the queue, while its match was being made: nobody else may be waiting to end it. */
+async function callOffIfCancelled(io: QuizballServer, searches: readonly { userId: string; searchId: string }[]): Promise<void> {
+  for (const { userId, searchId } of searches) {
+    try {
+      if (await isSearchCancelled(searchId)) await footballGridRealtimeService.callOffCancelledSearch(io, userId, searchId);
+    } catch (error) {
+      logger.warn({ error, userId, searchId }, 'Football Grid match of a cancelled search not called off');
+    }
+  }
+}
+
 async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Promise<void> {
   const { pairingToken, state, searches } = result;
   const [a, b] = searches;
@@ -541,6 +552,7 @@ async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Pro
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid human handoff deferred to recovery');
   }
+  await callOffIfCancelled(io, searches);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());
@@ -775,6 +787,7 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid bot handoff deferred to recovery');
   }
+  await callOffIfCancelled(io, [search]);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());
@@ -1252,11 +1265,11 @@ export const footballGridMatchmakingService = {
     if (practiceCancel !== 'none') return;
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
-    let noLongerQueued = false;
+    let maybePaired = false;
     const locked = await withMatchmakingLock(async () => {
       const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         const searchId = await redis.hGet(USER_MAP_KEY, userId);
-        noLongerQueued = !searchId;
+        maybePaired = !searchId;
         if (searchId && searchId !== expectedSearchId && !await isSameSearch(searchId, expectedSearchId).catch(() => false)) {
           const current = await readSearch(searchId);
           if (current) {
@@ -1285,12 +1298,16 @@ export const footballGridMatchmakingService = {
         return true;
       }, { waitMs: 1_200 });
       if (transitioned === null) {
+        maybePaired = true;
         socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Tic Tac Toe search is already changing. Please retry.' });
       }
     });
-    if (locked === null) socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Matchmaking is busy. Please retry.' });
-    // The search had just been paired: its match is called off now, not left to time out on the other player.
-    if (noLongerQueued) await footballGridRealtimeService.callOffCancelledSearch(io, userId, expectedSearchId);
+    if (locked === null) {
+      maybePaired = true;
+      socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Matchmaking is busy. Please retry.' });
+    }
+    // The search may just have been paired: its match is called off now, not left to time out on the other player.
+    if (maybePaired) await footballGridRealtimeService.callOffCancelledSearch(io, userId, expectedSearchId);
   },
 
   async handleFallbackTimer(io: QuizballServer, searchId: string, userId?: string): Promise<void> {

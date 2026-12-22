@@ -530,6 +530,25 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([await state.redis!.hGet('football_grid:mm:user', 'user-b')]);
   });
 
+  it('one cancelled while its match is being made: the match is called off as soon as it exists', async () => {
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    const make = state.createMatch.getMockImplementation()!;
+    state.createMatch.mockImplementationOnce(async (...args: never[]) => {
+      await rememberCancelledSearch(searchId);
+      return make(...args);
+    });
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).toHaveBeenCalledOnce();
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', searchId]]);
+  });
+
+  it('a cancel that cannot get the queue still calls off a match its search has just made', async () => {
+    await busyCancel('user-a', '00000000-0000-4000-8000-000000000003');
+    expect(state.callOffCancelledSearch.mock.calls).toEqual([[io, 'user-a', '00000000-0000-4000-8000-000000000003']]);
+  });
+
   it('a new press after such a cancel is a search of its own', async () => {
     await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
     const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;

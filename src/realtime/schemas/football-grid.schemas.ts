@@ -37,6 +37,8 @@ export const footballGridVersionedCommandSchema = z.object({
 export const footballGridForfeitSchema = footballGridVersionedCommandSchema.extend({
   /** The leftover of a cancelled search: call the match off if this player has not opened it, and nothing else. */
   onlyIfUnopened: z.boolean().optional(),
+  /** With it: the cancelled search. A match made by any other search is left alone. */
+  searchId: z.string().uuid().optional(),
 });
 
 export const footballGridSubmitAnswerSchema = footballGridVersionedCommandSchema.extend({

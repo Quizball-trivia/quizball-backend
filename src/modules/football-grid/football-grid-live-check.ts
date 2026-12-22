@@ -484,6 +484,20 @@ export async function runFootballGridLiveCheck(input: {
     return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;
+  // Other games ask the model's memory beside the sheet, so an open sheet takes no time from it and a search keeps its
+  // own. Null: too slow or failed, so the search is asked instead.
+  const askMemory = async (): Promise<Reading | 'spent' | null> => {
+    const limit = Math.max(Math.min(left() - SEARCH_MS, 5_000), 1_500);
+    const end = Date.now() + limit;
+    const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25, limit), null, limit);
+    if (!allowed) return allowed === false ? 'spent' : null;
+    if (end - Date.now() < 1_000) return null;
+    return forFootballer(isSame, await recall(question, input.playerName, end - Date.now(), meter('recall')));
+  };
+  const memory = policy === 'unranked' ? askMemory().catch((err: unknown) => {
+    logger.warn({ err }, 'Football Grid memory check failed');
+    return null;
+  }) : null;
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
     // A positive match sheet that needs verifying goes to the web: a career page may lag behind it.
@@ -498,13 +512,10 @@ export async function runFootballGridLiveCheck(input: {
         usage.decidedBy = 'sheet';
       }
     }
-    // Memory is asked only in the time a search does not need; without that time the search is asked at once.
-    const recallMs = Math.min(left() - SEARCH_MS, 5_000);
-    if (!searched && policy === 'unranked' && !disputed && recallMs >= 1_500) {
-      // Null: the lookup was too slow or failed, so the search is asked instead.
-      const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25, recallMs - 1_000).catch(() => null), null, recallMs - 1_000);
-      if (allowed === false) unavailable = true;
-      else if (allowed) recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left() - SEARCH_MS, 5_000), meter('recall')));
+    if (!searched && memory && !disputed) {
+      const answer = await memory;
+      if (answer === 'spent') unavailable = true;
+      else recalled = answer;
     }
     const needsSearch = !searched && !unavailable && recalled?.verdict !== 'yes' && recalled?.verdict !== 'no';
     if (needsSearch && left() > 1_500) {

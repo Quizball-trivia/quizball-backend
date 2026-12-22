@@ -541,10 +541,11 @@ describe('Tic Tac Toe live check: one move', () => {
       model.readEvidence.mockResolvedValue(['yes', 'yes']);
       await expect(runFootballGridLiveCheck(input(policy))).resolves.toBe(true);
       expect(model.search).not.toHaveBeenCalled();
-      expect(model.recall).not.toHaveBeenCalled();
-      expect(model.takeCheck.mock.calls).toEqual([['football_grid_sheets', 'recall', 0.5, 500]]);
+      // Memory is asked beside the sheet in other games, never in ranked.
+      expect(model.recall).toHaveBeenCalledTimes(policy === 'ranked' ? 0 : 1);
+      expect(model.takeCheck.mock.calls.map(([pool]) => pool)).toEqual(policy === 'ranked' ? ['football_grid_sheets'] : ['football_grid_unranked', 'football_grid_sheets']);
       const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
-      expect(update.values).toEqual(expect.arrayContaining(['accepted', 'yes', true, wiki, 'career', JSON.stringify({ sheet: null, decidedBy: 'sheet' })]));
+      expect(update.values).toEqual(expect.arrayContaining(['accepted', 'yes', true, wiki, 'career', expect.stringContaining('"decidedBy":"sheet"')]));
     });
 
     it.each([['no', 'yes'], ['unsure', 'no'], ['no', 'no']])('one clue ruled out refuses (%s, %s)', async (...clues) => {
@@ -674,25 +675,28 @@ describe('Tic Tac Toe live check: one move', () => {
       model.recall.mockResolvedValue(no);
       model.search.mockResolvedValue({ ...yes, source: page });
       await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
-      expect(model.recall).not.toHaveBeenCalled();
+      expect(model.search).toHaveBeenCalledOnce();
     });
 
-    it('other games: memory never takes the time a search needs', async () => {
-      const clock = vi.spyOn(Date, 'now');
-      let now = 1_000_000;
-      clock.mockImplementation(() => now);
-      try {
-        hold(own);
-        model.readEvidence.mockImplementation(async () => { now += 2_000; return null; });
-        model.recall.mockImplementation(async (_q: unknown, _t: unknown, limit: number) => { now += limit; return null; });
-        model.search.mockResolvedValue({ ...yes, source: page });
-        await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
-        expect(model.search.mock.calls[0]![2]).toBeGreaterThanOrEqual(5_750);
-        model.readEvidence.mockImplementation(async () => { now += 3_900; return null; });
-        await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
-        expect(model.recall).toHaveBeenCalledOnce();
-        expect(model.search.mock.calls[1]![2]).toBeGreaterThanOrEqual(5_500);
-      } finally { clock.mockRestore(); }
+    it('other games: memory runs beside the sheet, so an open sheet takes no time from it or from the search', async () => {
+      hold(own);
+      const start = Date.now();
+      model.readEvidence.mockImplementation(() => new Promise((done) => setTimeout(() => done(null), 300)));
+      model.recall.mockImplementation(() => new Promise((done) => setTimeout(() => done(unsure), 300)));
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
+      expect(Date.now() - start).toBeLessThan(550);
+      expect(model.recall.mock.calls[0]![2]).toBeLessThanOrEqual(config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS - 5_750);
+      expect(model.search.mock.calls[0]![2]).toBeGreaterThanOrEqual(5_750);
+    });
+
+    it('other games: with the search allowance used up, memory still decides after an open sheet', async () => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(['yes', 'unsure']);
+      model.recall.mockResolvedValue(yes);
+      model.takeCheck.mockImplementation(async (_pool: string, step: string) => step === 'recall');
+      await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
     });
 
     it('takes no allowance when the time left is too short to read, and the database ends a slow lookup itself', async () => {

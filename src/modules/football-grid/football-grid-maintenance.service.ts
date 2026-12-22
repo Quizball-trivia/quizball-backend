@@ -115,5 +115,11 @@ export const footballGridMaintenanceService = {
     intervalTimer = setInterval(tick, INTERVAL_MS);
     intervalTimer.unref?.();
   },
+  stop(): void {
+    if (startupTimer) clearTimeout(startupTimer);
+    if (intervalTimer) clearInterval(intervalTimer);
+    startupTimer = null;
+    intervalTimer = null;
+  },
   run,
 };

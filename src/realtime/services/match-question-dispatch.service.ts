@@ -245,7 +245,7 @@ export async function handleReadyForNextQuestion(
     return;
   }
 
-  handlePossessionReadyForNextQuestion(userId, payload.matchId, payload.qIndex);
+  handlePossessionReadyForNextQuestion(io, userId, payload.matchId, payload.qIndex);
 }
 
 export async function handleQuestionRevealed(

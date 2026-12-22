@@ -6,6 +6,7 @@ import { rankRepo } from '../../../rank/rank.repo.js';
 import { roomRepo } from '../../room.repo.js';
 import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks.js';
 import { getRedisClient } from '../../../../realtime/redis.js';
+import { isRetired } from '../../../../realtime/serving-servers.js';
 import type { ZoneMatchCommand, ZoneMatchContent, ZoneMatchView } from './zone-match.engine.js';
 import { DRAFT_BANS, draftBans, draftRanked } from './engine/zoneMatch.machine.js';
 import { itemCrowds } from '../../room.item-crowd.js';
@@ -101,6 +102,9 @@ export async function deleteZoneBotUser(id: string): Promise<void> {
 }
 
 interface Driver {
+  botUserId: string;
+  /** The step in progress, for a stopping server to wait for. */
+  running: Promise<void> | null;
   timer: ReturnType<typeof setTimeout> | null;
   /** This driver's lease on the bot seat (null until taken). */
   lease: string | null;
@@ -113,6 +117,8 @@ interface Driver {
   mind: BotMind | null;
 }
 const drivers = new Map<string, Driver>();
+/** This server is stopping: it lets its seats go and takes no new ones. */
+let released = false;
 
 const delay = (minMs: number, maxMs: number) => minMs + Math.random() * (maxMs - minMs);
 /** Mostly the first, now and then the second or third: a person's choice, not a formula the rival can read. */
@@ -238,10 +244,17 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
 
 /** Holds (or renews) this driver's lease on the match's bot seat; false when another driver has it. */
 async function holdLease(matchId: string, d: Driver): Promise<boolean> {
+  if (released) return false;
   const key = `${LEASE_PREFIX}${matchId}`;
   if (d.lease) return extendLock(key, d.lease, LEASE_MS);
   const lock = await acquireLock(key, LEASE_MS);
-  d.lease = lock.acquired && lock.token ? lock.token : null;
+  const token = lock.acquired && lock.token ? lock.token : null;
+  // Let go while the lease was on its way: the seat already belongs to whoever takes it next.
+  if (token && released) {
+    await releaseLock(key, token);
+    return false;
+  }
+  d.lease = token;
   return d.lease !== null;
 }
 
@@ -269,8 +282,12 @@ async function mindOf(content: ZoneMatchContent, botUserId: string): Promise<Bot
 
 /** Drives the bot's seat until the match ends, while this process holds the seat's lease. */
 export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId: string): void {
+  if (released) {
+    io.serverSideEmit('zone:bots_released', [{ matchId, botUserId }]);
+    return;
+  }
   if (drivers.has(matchId)) return;
-  const d: Driver = { timer: null, lease: null, planned: new Map(), startedAt: Date.now(), play: null, mind: null };
+  const d: Driver = { botUserId, running: null, timer: null, lease: null, planned: new Map(), startedAt: Date.now(), play: null, mind: null };
   drivers.set(matchId, d);
   const stop = () => {
     if (d.timer) clearTimeout(d.timer);
@@ -315,10 +332,37 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
     } catch (error) {
       logger.warn({ matchId, error }, 'Zone bot step failed');
     }
-    if (drivers.get(matchId) === d) d.timer = setTimeout(step, TICK_MS + Math.random() * 400);
+    if (drivers.get(matchId) === d) d.timer = setTimeout(run, TICK_MS + Math.random() * 400);
   };
-  d.timer = setTimeout(step, TICK_MS);
+  const run = () => { d.running = step().finally(() => { d.running = null; }); };
+  d.timer = setTimeout(run, TICK_MS);
   logger.info({ matchId, botUserId }, 'Zone bot driver started');
+}
+
+/** Another server let go of these seats: whoever gets the lease plays on. */
+export function takeOverZoneMatchBots(io: QuizballServer, seats: Array<{ matchId: string; botUserId: string }>): void {
+  for (const seat of seats) startZoneMatchBot(io, seat.matchId, seat.botUserId);
+}
+
+/**
+ * A stopping server lets its bot seats go, so another one can play on at once instead of after the lease and a sweep.
+ * Each is announced as soon as it is free: one stuck step does not hold up the others.
+ */
+export async function releaseZoneMatchBots(announce: (seat: { matchId: string; botUserId: string }) => void): Promise<number> {
+  released = true;
+  const held = [...drivers].map(([matchId, d]) => ({ matchId, botUserId: d.botUserId, d }));
+  drivers.clear();
+  await Promise.allSettled(held.map(async ({ matchId, botUserId, d }) => {
+    if (d.timer) clearTimeout(d.timer);
+    // A step that ends now forgets its lease without giving it back.
+    const held = d.lease;
+    await d.running;
+    const lease = d.lease ?? held;
+    d.lease = null;
+    if (lease) await releaseLock(`${LEASE_PREFIX}${matchId}`, lease);
+    announce({ matchId, botUserId });
+  }));
+  return held.length;
 }
 
 /**
@@ -330,7 +374,7 @@ const RECOVERY_PAGE = 200;
 export async function recoverZoneMatchBots(io: QuizballServer): Promise<number> {
   // Only with Redis: without it each replica would grant itself a local lease and several would drive one seat.
   const redis = getRedisClient();
-  if (!redis?.isOpen) return 0;
+  if (!redis?.isOpen || isRetired()) return 0;
   // One page per sweep in match order, continuing where the last stopped: every live bot seat is looked at in turn.
   const rows = await sql<Array<{ match_id: string; user_id: string }>>`
     SELECT m.id AS match_id, s.user_id
@@ -357,4 +401,4 @@ export async function recoverZoneMatchBots(io: QuizballServer): Promise<number> 
 export const zoneBotDrivers = drivers;
 
 /** Tests only. */
-export const zoneBotInternals = { decide };
+export const zoneBotInternals = { decide, takeSeatsAgain: () => { released = false; } };

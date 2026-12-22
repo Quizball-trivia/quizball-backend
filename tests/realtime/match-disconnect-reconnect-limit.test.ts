@@ -303,6 +303,24 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     expect(scheduleRealtimeTimerMock).not.toHaveBeenCalled();
   });
 
+  it('a player the server moved off itself pauses the match but keeps every reconnect, a real drop still counts', async () => {
+    const { handleMatchDisconnect } = await import('../../src/realtime/services/match-disconnect.service.js');
+    hasAnyStagePresenceMock.mockResolvedValue(false);
+    redisValues.set('match:reconnect_count:m1:u1', '3');
+    const moved = createSocket('u1');
+    moved.data.serverMove = true;
+    await handleMatchDisconnect(createIo(), moved);
+    expect(redisValues.get('match:reconnect_count:m1:u1')).toBe('3');
+    expect(finalizeForfeitMock).not.toHaveBeenCalled();
+    expect(redisValues.has('match:pause:m1')).toBe(true);
+
+    redisValues.delete('match:disconnect:m1:u1');
+    redisValues.delete('match:grace:m1');
+    await handleMatchDisconnect(createIo(), createSocket('u1'));
+    expect(redisValues.get('match:reconnect_count:m1:u1')).toBe('4');
+    expect(finalizeForfeitMock).toHaveBeenCalled();
+  });
+
   it('lets a fresh heartbeat prevent reconnect-limit forfeit during the liveness re-check', async () => {
     const { pauseMatchForDisconnectedPlayer } = await import(
       '../../src/realtime/services/match-disconnect.service.js'

@@ -110,3 +110,8 @@ export function startWaitingLobbyDisconnectRecovery(io: QuizballServer): void {
   }, RECOVERY_INTERVAL_MS);
   recoveryTimer.unref?.();
 }
+
+export function stopWaitingLobbyDisconnectRecovery(): void {
+  if (recoveryTimer) clearInterval(recoveryTimer);
+  recoveryTimer = null;
+}

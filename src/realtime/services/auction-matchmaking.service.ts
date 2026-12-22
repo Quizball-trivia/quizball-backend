@@ -36,6 +36,7 @@ import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
+import { isRetired } from '../serving-servers.js';
 import { resolveHumanAvatars } from './auction-realtime.service.js';
 import type {
   AuctionQueuedPlayerSummary,
@@ -170,6 +171,17 @@ export const auctionMatchmakingService = {
       logger.error({ error }, 'Auction matchmaking boot claim recovery failed');
     });
     logger.info({ concurrency: AUCTION_MM_MAX_CONCURRENT_STARTS }, 'Auction matchmaking drain started');
+  },
+
+  /** Takes no more groups from the shared queue, and waits for the ones already taken to start. */
+  async stopTaking(): Promise<void> {
+    if (drainTimer) clearInterval(drainTimer);
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    drainTimer = null;
+    recoveryTimer = null;
+    while (drainRunning || activeClaimStarts + pendingClaimStarts.length > 0) {
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
   },
 
   stop(): void {
@@ -657,6 +669,8 @@ async function claimFullHumanMatchesLocked(
   maxGroups = Math.min(AUCTION_MM_MAX_GROUPS_PER_DRAIN, availableClaimStartSlots()),
 ): Promise<ClaimedAuctionGroup[]> {
   const claims: ClaimedAuctionGroup[] = [];
+  // A new table's first round waits in this process: a server that is stopping leaves the queue to the others.
+  if (isRetired()) return claims;
   while (claims.length < maxGroups) {
     const queued = byAuction(await listQueuedSearches(redis)).find((group) => group.length >= seatsFor(group[0]));
     if (!queued) break;

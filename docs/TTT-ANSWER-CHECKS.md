@@ -63,7 +63,9 @@ The shared short-list matcher uses exact career spellings as a fallback for its 
 
 ## Ranked exception handling
 
-After local checks, ranked exceptions go directly to web search. A memory-only rejection from another game cannot decide a ranked move unless HQ confirmed it. A fresh yes or no needs a source and the same player. Unranked checks still start with recall.
+After local checks, the footballer's stored career sheet (football_grid_sheets, a copy of his Wikipedia page's career, published by the private career store) is read first, in every game. It accepts only when both clues are proven, refuses when one is ruled out, and cites his page. A sheet never refuses a clue that our own list or a match sheet speaks for: that goes to the web. A missing or expired sheet, or one that leaves the square open, falls through to the steps below. Sheet decisions carry check_details.decidedBy = sheet and are never reused from the 30-day cache. FOOTBALL_GRID_SHEETS=off switches the step off. Its daily count is in open_answer_checks under football_grid_sheets.
+
+What remains of the ranked exceptions goes directly to web search. A memory-only rejection from another game cannot decide a ranked move unless HQ confirmed it. A fresh yes or no needs a source and the same player. Unranked checks still start with recall.
 
 A timeout or an uncertain result cancels the answer through the existing retryable judge error. Replaying the command returns the same error. A new submission uses a new command and remains subject to the clock and check limits. No automated retry runs during play. Staging also cancels a lookup that runs out of allowance.
 
@@ -77,4 +79,4 @@ The staging publisher can include staging-prefixed proof keys for two separate s
 
 HQ-confirmed, sourced positive checks take priority in the 30-day cache for the same version, player and unordered clue pair. Reused decisions never extend the original expiry. Corrections to the permanent lists still go through the content pipeline.
 
-Use check_details.route to group fallbacks. The recall and search objects record provider usage when returned. A null step means the request was attempted with no usage response. Sum estimatedMicroUsd across both steps and report missing usage separately. The estimate assumes standard Sonnet 5.5 pricing without caching. No new player text is collected.
+Use check_details.route to group fallbacks. The sheet, recall and search objects record provider usage when returned. A null step means the request was attempted with no usage response. Sum estimatedMicroUsd across all three steps and report missing usage separately. The estimate uses the standard price of the model in use, without caching. No new player text is collected.

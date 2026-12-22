@@ -1,18 +1,20 @@
 import { BadRequestError } from '../../core/errors.js';
 import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
-import { coveredMiss, ruledOutClue } from './football-grid-coverage.js';
+import { coveredMiss, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
+import { careerSheets, ownTeammate, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck } from '../open-answers/open-answers.budget.js';
-import { checksEnabled, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
+import { checksEnabled, readEvidence, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState } from './football-grid.types.js';
 
 /**
  * Tic Tac Toe live check. A typed name we recognise as exactly one footballer, refused only because the square's list
  * (the pinned judge version) does not hold him, is put to the shared answer check before the move is judged:
+ * - both: his stored career sheet (a copy of his Wikipedia page) is read first, and what it settles needs no web search;
  * - ranked: a cited page or a bound match sheet is required;
  * - other games: the model's own "yes" counts, and a search settles an "unsure".
  * The decision is stored once per move (football_grid_live_checks); the claim trigger accepts the footballer only with
@@ -53,6 +55,9 @@ export const liveCheckOn = (): boolean => config.FOOTBALL_GRID_LIVE_CHECK_ENABLE
 
 /** Abuse guard, far above what anyone plays (81 in the busiest half day): past it a move is judged by our lists alone. */
 export const LIVE_CHECKS_PER_DAY = 300;
+
+/** Kept free for a web search when a career sheet is read first. */
+const SEARCH_MS = 5_500;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -252,7 +257,8 @@ export async function liveCheckContext(matchId: string, footballPlayerId: string
 
 /**
  * Checks one move and returns whether the footballer is accepted. The same footballer for the same two clues reuses a
- * decision the model itself took in the last 30 days (never a reused one, never one HQ refused); past a player's
+ * decision the model itself took in the last 30 days (never a reused one, never one HQ refused, never one read from a
+ * career sheet, which may have changed since and costs little to read again); past a player's
  * allowance a move is judged without a check.
  */
 export async function runFootballGridLiveCheck(input: {
@@ -311,6 +317,7 @@ export async function runFootballGridLiveCheck(input: {
          OR (row_key = ${column.key} AND column_key = ${row.key}))
        AND football_player_id = ${input.footballPlayerId} AND review <> 'refused'
        AND model IS DISTINCT FROM 'cache' AND model IS DISTINCT FROM 'career' AND decided_at > now() - interval '30 days'
+       AND check_details->>'decidedBy' IS DISTINCT FROM 'sheet'
        AND (outcome = 'refused' OR (outcome = 'accepted' AND (policy = 'ranked' OR ${policy} = 'unranked'
          OR (review = 'confirmed' AND searched AND source_url LIKE 'https://%'))))
      ORDER BY (review = 'confirmed') DESC, decided_at DESC LIMIT 1`, []);
@@ -441,28 +448,59 @@ export async function runFootballGridLiveCheck(input: {
   let recalled: Reading | null = null;
   let searched: Reading | null = null;
   const usage: Record<string, unknown> = {};
-  const meter = (step: 'search' | 'recall') => {
+  const price = new Map([['claude-opus-5-6', 4], ['claude-sonnet-5-6', 2]]).get(config.ANSWER_CHECK_MODEL);
+  const meter = (step: 'search' | 'recall' | 'sheet') => {
     usage[step] = null; // A timeout with no provider usage has unknown cost.
     return (u: CheckUsage) => {
       const searches = u.server_tool_use?.web_search_requests ?? 0;
       const writes = u.cache_creation_input_tokens ?? 0;
       const reads = u.cache_read_input_tokens ?? 0;
       usage[step] = { input: u.input_tokens, output: u.output_tokens, searches, writes, reads,
-        // USD per million tokens = microdollars per token. No prompt caching requested.
-        estimatedMicroUsd: /^claude-sonnet-5-[56]$/.test(config.ANSWER_CHECK_MODEL) && !writes && !reads
-          ? 2 * u.input_tokens + 10 * u.output_tokens + searches * 10_000 : null };
+        // USD per million input tokens = microdollars per token; output costs five times as much. No prompt caching requested.
+        estimatedMicroUsd: price && !writes && !reads
+          ? price * (u.input_tokens + 5 * u.output_tokens) + searches * 10_000 : null };
     };
+  };
+  // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
+  const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
+    if (left() < SEARCH_MS + 1_500) return null;
+    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, 250);
+    if (!sheets) return null;
+    const source = sheets.player.url;
+    if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
+    // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
+    const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
+    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5), false, 500))) return null;
+    const timeout = Math.min(left() - SEARCH_MS, 4_000);
+    if (timeout < 1_000) return null;
+    const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)! }));
+    const read = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    // Only a refusal needs it, and it may not eat into the time kept for the search.
+    const held = read?.includes('no') ? (await within(supported, null, Math.min(250, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
+    const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
+    return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
-    if (policy === 'unranked') {
+    // A positive match sheet that needs verifying goes to the web: a career page may lag behind it.
+    if (config.FOOTBALL_GRID_SHEETS === 'on' && !verifyCareer) {
+      const verdict = await readSheets().catch((err: unknown) => {
+        logger.warn({ err }, 'Football Grid career sheets unavailable');
+        return null;
+      });
+      if (verdict) {
+        searched = { ...verdict, name: input.playerName, rarity: 0 };
+        usage.decidedBy = 'sheet';
+      }
+    }
+    if (!searched && policy === 'unranked') {
       if (!(await within(takeCheck(pool, 'recall', 0.25), false))) unavailable = true;
       else if (left() > 1_000) {
         recalled = await forFootballer(isSame, await recall(question, input.playerName, Math.min(left(), 5_000), meter('recall')));
       }
     }
-    const needsSearch = policy === 'ranked' || recalled?.verdict === 'unsure';
+    const needsSearch = !searched && (policy === 'ranked' || recalled?.verdict === 'unsure');
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));

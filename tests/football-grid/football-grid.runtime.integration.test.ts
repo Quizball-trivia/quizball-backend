@@ -1102,6 +1102,10 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     `;
     expect(ackLease[0].minimum_seconds).toBeGreaterThan(25);
     expect(emitted.filter((entry) => entry.event === 'grid:completed')).toHaveLength(2);
+    // Their other tabs learn that they are free again.
+    for (const player of match.state.players) {
+      expect(emitted.filter((entry) => entry.room === `user:${player.userId}` && entry.event === 'session:state').at(-1)?.payload).toMatchObject({ activeMatchId: null });
+    }
 
     // Model a transport disconnect after the server emit but before either
     // client ACK. Resync makes the durable deliveries due and must rebuild the
@@ -2477,6 +2481,215 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(rewards2.get(game1.playerA)?.xp).toBeGreaterThan(0);
     expect(rewards2.get(game1.playerB)).toMatchObject({ coins: 0, tp: 0 });
     expect(await footballGridRepo.advanceSeriesAfterGame(game2.matchId)).toMatchObject({ kind: 'closed', alreadyRecorded: true });
+  });
+
+  /** A series one board in (the first player leads 1-0), its second board dealt and nobody on it yet. */
+  async function secondBoard() {
+    const first = await playWinningLine('random', undefined, undefined, undefined, 'bo3');
+    const advance = await footballGridRepo.advanceSeriesAfterGame(first.matchId);
+    if (advance.kind !== 'continued') throw new Error('the series did not go on');
+    await footballGridRepo.createPairing({
+      pairingToken: advance.pairingToken!, searchAId: advance.seriesId, searchBId: advance.seriesId,
+      userAId: first.playerA, userBId: first.playerB, opponentType: 'human',
+    });
+    const board = (await footballGridService.createMatch({
+      pairingToken: advance.pairingToken!, lobbyId: null, origin: 'random', theme: advance.theme,
+      players: advance.players.map((player) => ({ userId: player.userId, seat: player.seat })),
+      openerUserId: first.playerB, seriesId: advance.seriesId, rematchOfMatchId: first.matchId, rematchIndex: advance.rematchIndex,
+    })).state;
+    runtimeMatchIds.push(board.matchId);
+    return { ...first, board };
+  }
+  const pastDeadline = (matchId: string) => db`UPDATE football_grid_matches SET phase_deadline_at = now() - interval '1 second' WHERE match_id = ${matchId}`;
+
+  describe('a player who walks out between the boards of a series', () => {
+    it('loses it to the one who came to the next board, whoever led', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA, playerB } = await secondBoard();
+      const here = await footballGridService.acknowledgeHandoff({ matchId: board.matchId, userId: playerB, expectedStateVersion: board.stateVersion });
+      await pastDeadline(board.matchId);
+      const { state } = await footballGridService.handlePhaseDeadline(board.matchId, here.stateVersion);
+      expect(state).toMatchObject({ phase: 'terminal', winnerUserId: playerB, completionReason: 'disconnect_timeout' });
+      expect(await footballGridRepo.advanceSeriesAfterGame(board.matchId)).toMatchObject({ kind: 'closed', winnerUserId: playerB });
+      expect(playerA).not.toBe(playerB);
+    });
+
+    it('also when they never got ready, and when their late "ready" is what closes it', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA, playerB } = await secondBoard();
+      let state = board;
+      for (const userId of [playerA, playerB]) state = await footballGridService.acknowledgeHandoff({ matchId: board.matchId, userId, expectedStateVersion: state.stateVersion });
+      state = await footballGridService.markReady({ matchId: board.matchId, userId: playerA, commandId: randomUUID(), expectedStateVersion: state.stateVersion });
+      await pastDeadline(board.matchId);
+      state = await footballGridService.markReady({ matchId: board.matchId, userId: playerB, commandId: randomUUID(), expectedStateVersion: state.stateVersion });
+      expect(state).toMatchObject({ phase: 'terminal', winnerUserId: playerA, completionReason: 'disconnect_timeout' });
+    });
+
+    it('nobody wins when neither came', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board } = await secondBoard();
+      await pastDeadline(board.matchId);
+      const { state } = await footballGridService.handlePhaseDeadline(board.matchId, board.stateVersion);
+      expect(state).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
+    });
+  });
+
+  describe("a best of 3 on the players' record pages", () => {
+    const record = async (userId: string) => {
+      const { playHistoryRepo } = await import('../../src/modules/play/play.history.repo.js');
+      const { HISTORY_GAMES } = await import('../../src/modules/play/play.history.rules.js');
+      return (await playHistoryRepo.versus(userId, HISTORY_GAMES['mini-football-grid'])).rows
+        .map(({ mode, outcome, walkedOut, place, opponentId }) => ({ mode, outcome, walkedOut, place, opponentId }));
+    };
+
+    it('is one match, counted once it is over, for whoever won the series', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA, playerB } = await secondBoard();
+      // The leader is one board up: nothing is won yet.
+      expect(await record(playerA)).toEqual([]);
+      const over = await footballGridService.forfeit({ matchId: board.matchId, userId: playerA, expectedStateVersion: board.stateVersion });
+      expect(over.phase).toBe('terminal');
+      await footballGridRepo.advanceSeriesAfterGame(board.matchId);
+      expect(await record(playerA)).toEqual([{ mode: 'online', outcome: 'loss', walkedOut: true, place: 2, opponentId: playerB }]);
+      expect(await record(playerB)).toEqual([{ mode: 'online', outcome: 'win', walkedOut: false, place: 1, opponentId: playerA }]);
+      // A rematch being offered does not make it any less over.
+      await db`UPDATE football_grid_series SET status = 'rematch_pending', rematch_expires_at = now() + interval '30 seconds' WHERE current_match_id = ${board.matchId}`;
+      expect(await record(playerB)).toMatchObject([{ outcome: 'win' }]);
+    });
+
+    it('is no match when it was called off, and a single game still counts by itself', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA } = await secondBoard();
+      await pastDeadline(board.matchId);
+      await footballGridService.handlePhaseDeadline(board.matchId, board.stateVersion);
+      await footballGridRepo.advanceSeriesAfterGame(board.matchId);
+      expect(await record(playerA)).toEqual([]);
+      const single = await playWinningLine('random');
+      await footballGridRepo.advanceSeriesAfterGame(single.matchId);
+      expect(await record(single.playerA)).toMatchObject([{ outcome: 'win' }]);
+    });
+  });
+
+  /** A first board just dealt from two searches, nobody on it yet. */
+  async function justPaired(seriesFormat: 'single' | 'bo3' = 'bo3') {
+    const [playerA, playerB] = await createUsers();
+    const pairingToken = randomUUID();
+    const searchAId = randomUUID();
+    const searchBId = randomUUID();
+    await footballGridRepo.createPairing({ pairingToken, searchAId, searchBId, userAId: playerA, userBId: playerB, opponentType: 'human' });
+    const board = (await footballGridService.createMatch({
+      seriesFormat, pairingToken, origin: 'random', players: [{ userId: playerA, seat: 1 }, { userId: playerB, seat: 2 }], openerUserId: playerA,
+    })).state;
+    runtimeMatchIds.push(board.matchId);
+    return { board, playerA, playerB, searchAId, searchBId };
+  }
+
+  describe('a search cancelled just as it found a match', () => {
+    it('is a match that never started, not a forfeit', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA, playerB } = await justPaired();
+      await footballGridService.acknowledgeHandoff({ matchId: board.matchId, userId: playerB, expectedStateVersion: board.stateVersion });
+      const state = await footballGridService.forfeit({ matchId: board.matchId, userId: playerA, expectedStateVersion: board.stateVersion });
+      expect(state).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
+      expect(await footballGridRepo.advanceSeriesAfterGame(board.matchId)).toMatchObject({ kind: 'closed', winnerUserId: null });
+    });
+
+    it('a player who had already opened it, or is in a running series, still forfeits', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const opened = await justPaired();
+      await footballGridService.acknowledgeHandoff({ matchId: opened.board.matchId, userId: opened.playerA, expectedStateVersion: opened.board.stateVersion });
+      expect(await footballGridService.forfeit({ matchId: opened.board.matchId, userId: opened.playerA, expectedStateVersion: opened.board.stateVersion }))
+        .toMatchObject({ winnerUserId: opened.playerB, completionReason: 'forfeit' });
+      const running = await secondBoard();
+      expect(await footballGridService.forfeit({ matchId: running.board.matchId, userId: running.playerA, expectedStateVersion: running.board.stateVersion }))
+        .toMatchObject({ winnerUserId: running.playerB, completionReason: 'forfeit' });
+    });
+
+    it('what a cancelled search left behind ends only a match its player never opened', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const io = { to: () => ({ emit: () => undefined }), in: () => ({ fetchSockets: async () => [] }) } as unknown as Parameters<typeof footballGridRealtimeService.handleForfeit>[0];
+      const leftover = (matchId: string, userId: string, stateVersion: number) => footballGridRealtimeService.handleForfeit(
+        io, { data: { user: { id: userId } }, emit: () => undefined } as never,
+        { matchId, commandId: randomUUID(), expectedStateVersion: stateVersion, onlyIfUnopened: true },
+      );
+      // Opened in one tab, then the other tab's late cancel: the match goes on.
+      const opened = await justPaired();
+      await footballGridService.acknowledgeHandoff({ matchId: opened.board.matchId, userId: opened.playerA, expectedStateVersion: opened.board.stateVersion });
+      await leftover(opened.board.matchId, opened.playerA, opened.board.stateVersion);
+      expect(await footballGridRepo.loadState(opened.board.matchId)).toMatchObject({ phase: 'handoff', winnerUserId: null });
+      const unopened = await justPaired();
+      await leftover(unopened.board.matchId, unopened.playerA, unopened.board.stateVersion);
+      expect(await footballGridRepo.loadState(unopened.board.matchId)).toMatchObject({ phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
+    });
+
+    it('searching again calls off a first board against a bot, never the next board of a running series', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const asBot = (matchId: string, userId: string) => db`UPDATE football_grid_participants SET is_bot = true WHERE match_id = ${matchId} AND user_id = ${userId}`;
+      const running = await secondBoard();
+      await asBot(running.board.matchId, running.playerA);
+      expect(await footballGridService.resolveStaleMatchOnSearchStart({ matchId: running.board.matchId, userId: running.playerB })).toBe('resumable');
+      expect(await footballGridRepo.loadState(running.board.matchId)).toMatchObject({ phase: 'handoff' });
+      const first = await justPaired();
+      await asBot(first.board.matchId, first.playerB);
+      expect(await footballGridService.resolveStaleMatchOnSearchStart({ matchId: first.board.matchId, userId: first.playerA })).toBe('cancelled');
+    });
+
+    it('the cancel itself calls the match off, only for the search it belongs to', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { board, playerA, playerB, searchAId, searchBId } = await justPaired();
+      expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: randomUUID() })).toBeNull();
+      expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: searchBId })).toBeNull();
+      await footballGridService.acknowledgeHandoff({ matchId: board.matchId, userId: playerB, expectedStateVersion: board.stateVersion });
+      expect(await footballGridService.callOffForCancelledSearch({ userId: playerB, searchId: searchBId })).toBeNull();
+      expect(await footballGridService.callOffForCancelledSearch({ userId: playerA, searchId: searchAId }))
+        .toMatchObject({ matchId: board.matchId, phase: 'terminal', winnerUserId: null, completionReason: 'loading_no_show' });
+    });
+  });
+
+  describe('two players drop one after the other', () => {
+    const msLeft = (state: { reconnectDeadlineAt?: string | null }) => Date.parse(String(state.reconnectDeadlineAt)) - Date.now();
+    const goneFor = (matchId: string, userId: string, seconds: number) => db`
+      UPDATE football_grid_participants SET absent_since = now() - make_interval(secs => ${seconds}) WHERE match_id = ${matchId} AND user_id = ${userId}`;
+
+    it('when the first is back, the second gets their own 30 seconds, not what was left of the first', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { matchId, playerA, playerB } = await createReadyTurn('random');
+      await footballGridService.markDisconnected(matchId, playerA, 0);
+      await goneFor(matchId, playerA, 20);
+      await db`UPDATE football_grid_matches SET phase_deadline_at = now() + interval '10 seconds', reconnect_deadline_at = now() + interval '10 seconds' WHERE match_id = ${matchId}`;
+      await footballGridService.markDisconnected(matchId, playerB, 0);
+      const back = await footballGridService.markReconnected(matchId, playerA);
+      expect(back.phase).toBe('paused');
+      expect(msLeft(back)).toBeGreaterThan(25_000);
+      expect(msLeft(back)).toBeLessThanOrEqual(30_500);
+      expect(back.phaseDeadlineAt).toBe(back.reconnectDeadlineAt);
+      const resumed = await footballGridService.markReconnected(matchId, playerB);
+      expect(resumed.phase).toBe('turn');
+    });
+
+    it('when the second is back, the first is still judged on their own window', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { matchId, playerA, playerB } = await createReadyTurn('random');
+      await footballGridService.markDisconnected(matchId, playerA, 0);
+      await goneFor(matchId, playerA, 20);
+      await db`UPDATE football_grid_matches SET phase_deadline_at = now() + interval '10 seconds', reconnect_deadline_at = now() + interval '10 seconds' WHERE match_id = ${matchId}`;
+      await footballGridService.markDisconnected(matchId, playerB, 0);
+      const back = await footballGridService.markReconnected(matchId, playerB);
+      expect(back.phase).toBe('paused');
+      expect(msLeft(back)).toBeGreaterThan(7_000);
+      expect(msLeft(back)).toBeLessThanOrEqual(10_500);
+    });
+
+    it('never gives more than what is left of their allowance', async (context) => {
+      if (!hasRuntimeDb(context)) return;
+      const { matchId, playerA, playerB } = await createReadyTurn('random');
+      await db`UPDATE football_grid_participants SET pause_budget_remaining_ms = 12000 WHERE match_id = ${matchId} AND user_id = ${playerB}`;
+      await footballGridService.markDisconnected(matchId, playerA, 0);
+      await footballGridService.markDisconnected(matchId, playerB, 0);
+      const back = await footballGridService.markReconnected(matchId, playerA);
+      expect(msLeft(back)).toBeLessThanOrEqual(12_500);
+      expect(msLeft(back)).toBeGreaterThan(8_000);
+    });
   });
 
   it('best of 3: the next game is not redelivered while the finished board is still being shown', async (context) => {

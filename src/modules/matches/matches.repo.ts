@@ -120,8 +120,10 @@ export const matchesRepo = {
   async createAuctionMatch(data: {
     id: string;
     statePayload?: unknown;
-  }): Promise<MatchRow> {
-    const [row] = await sql<MatchRow[]>`
+    /** For a match written after it was played (default: now). */
+    startedAt?: Date;
+  }, tx?: TransactionSql): Promise<MatchRow> {
+    const [row] = await ((tx ?? sql) as typeof sql)<MatchRow[]>`
       INSERT INTO matches (
         id, lobby_id, mode, game_variant, status, category_a_id, category_b_id, current_q_index, total_questions, state_payload, ranked_context, is_dev, started_at
       )
@@ -129,7 +131,7 @@ export const matchesRepo = {
         ${data.id}, null, 'auction', 'auction', 'active',
         null, null, 0, 0,
         ${sql.json((data.statePayload ?? null) as Json)},
-        null, false, NOW()
+        null, false, COALESCE(${data.startedAt ?? null}::timestamptz, NOW())
       )
       ON CONFLICT (id) DO NOTHING
       RETURNING *
@@ -141,10 +143,11 @@ export const matchesRepo = {
   async insertAuctionMatchPlayers(
     matchId: string,
     players: Array<{ userId: string; seat: number; totalPoints: number; placement: number }>,
+    tx?: TransactionSql,
   ): Promise<void> {
     if (players.length === 0) return;
     const rows = players.map((p) => [matchId, p.userId, p.seat, p.totalPoints, p.placement]);
-    await sql`
+    await ((tx ?? sql) as typeof sql)`
       INSERT INTO match_players (match_id, user_id, seat, total_points, placement)
       VALUES ${sql(rows)}
       ON CONFLICT (match_id, user_id) DO UPDATE SET
@@ -180,6 +183,31 @@ export const matchesRepo = {
       SET auction_points = auction_points + ${points}, updated_at = NOW()
       WHERE id = ${userId}
     `;
+  },
+
+  /**
+   * Pays an Auction 2.0 table exactly once: `rewardsPaid` flips from false in the transaction that pays, and what was
+   * paid stays on the row for whoever asks later. Null when it was already paid.
+   */
+  async payAuctionRewardsOnce<T>(matchId: string, pay: (tx: TransactionSql) => Promise<T>): Promise<T | null> {
+    return sql.begin(async (raw) => {
+      const tx = raw as unknown as typeof sql;
+      const claimed = await tx`
+        UPDATE matches SET state_payload = jsonb_set(state_payload, '{rewardsPaid}', 'true'::jsonb), updated_at = NOW()
+        WHERE id = ${matchId} AND state_payload->>'rewardsPaid' = 'false'
+        RETURNING id`;
+      if (claimed.length === 0) return null;
+      const payout = await pay(raw);
+      await tx`UPDATE matches SET state_payload = state_payload || ${sql.json({ payout } as Json)} WHERE id = ${matchId}`;
+      return payout;
+    }) as Promise<T | null>;
+  },
+
+  async addAuctionPayout(tx: TransactionSql, userId: string, coins: number, points: number): Promise<void> {
+    if (coins <= 0 && points <= 0) return;
+    await (tx as unknown as typeof sql)`
+      UPDATE users SET coins = coins + ${coins}, auction_points = auction_points + ${points}, updated_at = NOW()
+      WHERE id = ${userId}`;
   },
 
   async setMatchCurrentIndex(matchId: string, qIndex: number): Promise<void> {
@@ -317,7 +345,8 @@ export const matchesRepo = {
     if (rows.length === 0) return;
     const params: (string | number | null)[] = [];
     const placeholders: string[] = [];
-    rows.forEach((r, i) => {
+    // One order for every match, so two that share players and end together cannot lock each other out.
+    [...rows].sort((a, b) => (a.userId < b.userId ? -1 : 1)).forEach((r, i) => {
       const off = i * 6;
       placeholders.push(
         `($${off + 1}, $${off + 2}, 1, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, NOW())`,

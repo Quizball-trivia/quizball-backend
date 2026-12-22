@@ -111,9 +111,11 @@ export async function finishAuctionRank(state: Auction2MatchState): Promise<bool
   try {
     // Without the schema nothing was admitted. A check that failed may hide an admitted table: its state stays for the retry.
     if (!(await rankLayerReady())) return !rankLayerCheckFailed() || state.seats.every((seat) => seat.isBot);
+    // The table's own end, however late this is written: it decides which of a day's meetings it is.
+    const ended = Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date();
     const written = await sql`
       INSERT INTO rated_outcomes (source, match_id, game_key, seat_user_ids, outcome, finished_at)
-      SELECT a.source, a.match_id, a.game_key, a.seat_user_ids, ${sql.json({ kind: 'result', cause: 'score', sides: auctionSides(state) } as never)}, clock_timestamp()
+      SELECT a.source, a.match_id, a.game_key, a.seat_user_ids, ${sql.json({ kind: 'result', cause: 'score', sides: auctionSides(state) } as never)}, LEAST(clock_timestamp(), ${ended}::timestamptz)
       FROM rated_admissions a WHERE a.source = 'auction' AND a.match_id = ${state.matchId}
       ON CONFLICT (source, match_id) DO NOTHING`;
     if (written.count > 0) await rankSettleService.settle('auction', state.matchId);
@@ -124,13 +126,21 @@ export async function finishAuctionRank(state: Auction2MatchState): Promise<bool
   }
 }
 
-/** Tables that ended but whose outcome was never written (the database was away, the replica died): from their kept state. */
+/**
+ * Tables that ended but whose outcome was never written (the database was away, the replica died): from their kept
+ * state, however late. Only one whose state is really gone is closed without a result (a failed read closes nothing).
+ */
 export async function recoverAuctionRanks(load: (matchId: string) => Promise<Auction2MatchState | null> = auction2StateStore.load): Promise<void> {
+  const lost: string[] = [];
   for (const matchId of await rankRepo.openAuctions()) {
     const state = await load(matchId);
-    if (!state) continue;
+    if (!state) {
+      lost.push(matchId);
+      continue;
+    }
     const abandoned = state.seats.every((seat) => seat.isBot || seat.forfeited) && !auctionPlaysOn(state);
     if (state.phase === 'finished' || abandoned) await finishAuctionRank(state);
   }
+  if (lost.length > 0) await rankRepo.closeLostAuctions(lost);
 }
 rankSettleService.onRecover(() => recoverAuctionRanks());

@@ -37,6 +37,7 @@ import { auctionStateStore } from '../../modules/auction/auction-state.store.js'
 import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
+import { isStartingPractice } from './practice-start-delay.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
 
@@ -363,6 +364,30 @@ async function hasAnyPairingInFlight(userId: string): Promise<boolean> {
   ]);
   return count > 0;
 }
+
+/**
+ * The running Auction this player still has a seat in. Auctions live only in Redis (their match row is written at the
+ * end), so the database checks cannot see one. 'unknown': the read failed, and a second game must not start on a guess.
+ */
+async function liveAuctionOf(userId: string): Promise<{ sourceLobbyId: string | null } | 'unknown' | null> {
+  if (!getRedisClient()?.isOpen) return null;
+  try {
+    for (const store of [auction2StateStore, auctionStateStore]) {
+      const matchId = await store.getActiveMatchIdForUser(userId);
+      const state = matchId ? await store.load(matchId) : null;
+      // The replay is only watched: its result is settled whether or not the player stays.
+      if (!state || state.phase === 'finished' || state.phase === 'tournament') continue;
+      const seat = state.seats.find((candidate) => !candidate.isBot && candidate.userId === userId);
+      if (seat && !seat.forfeited && !('leftReplay' in seat && seat.leftReplay)) return { sourceLobbyId: state.sourceLobbyId ?? null };
+    }
+  } catch (error) {
+    logger.warn({ error, userId }, 'Live auction check failed');
+    return 'unknown';
+  }
+  return null;
+}
+
+const AUCTION_CHECK_FAILED = { ok: false, reason: 'QUEUE_UNAVAILABLE', message: 'This could not be started right now. Please try again.' } as const;
 
 async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
@@ -1218,6 +1243,9 @@ export const userSessionGuardService = {
   },
 
   /** Another mode is pairing this user right now (its Redis fence). */
+  /** Seated at a running Auction table, or that could not be checked. */
+  mayBeInAuction: async (userId: string): Promise<boolean> => (await liveAuctionOf(userId)) !== null,
+
   pairingInFlight: (userId: string): Promise<boolean> => hasAnyPairingInFlight(userId),
 
   async resolveState(userId: string): Promise<SessionStatePayload> {
@@ -1391,6 +1419,8 @@ export const userSessionGuardService = {
     options?: {
       keepWaitingLobbyId?: string;
       requireIdle?: boolean;
+      /** Asked again by the page, not by the player: whatever they started since stays. */
+      automatic?: boolean;
     }
   ): Promise<{ ok: boolean; snapshot: SessionStatePayload; reason?: SessionBlockedPayload['reason']; message?: string }> {
     const cleanupStartedAtMs = Date.now();
@@ -1405,6 +1435,9 @@ export const userSessionGuardService = {
     if (context.activeMatch) {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
       context = await resolveContext(userId);
+    }
+    if (options?.automatic && (context.queueCount > 0 || isStartingPractice(userId) || context.openLobbies.some((lobby) => lobby.id !== options.keepWaitingLobbyId))) {
+      return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'You have started something else' };
     }
     if (context.queueCount > 1) {
       await cancelAllQueueSearches(userId);
@@ -1439,6 +1472,11 @@ export const userSessionGuardService = {
     }
 
     const keepWaitingLobbyId = options?.keepWaitingLobbyId;
+    const auction = await liveAuctionOf(userId);
+    if (auction === 'unknown') return { ...AUCTION_CHECK_FAILED, snapshot };
+    if (auction && (!keepWaitingLobbyId || auction.sourceLobbyId !== keepWaitingLobbyId)) {
+      return { ok: false, snapshot, reason: 'ACTIVE_MATCH', message: 'You are already in an auction' };
+    }
     const hasLobbyToClean = context.openLobbies.some(
       (lobby) => lobby.id !== keepWaitingLobbyId
     );
@@ -1508,6 +1546,8 @@ export const userSessionGuardService = {
      * changed state, so a caller spending a one-use click must not refund it.
      */
     membershipUntouched?: true;
+    /** The refusal is this player's own match being set up, not another game. */
+    matchStarting?: true;
   }> {
     // Queue join is a flash-traffic path. A clean user only needs one context
     // read; the generic connect preparation used to resolve the same match and
@@ -1539,6 +1579,7 @@ export const userSessionGuardService = {
         snapshot,
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
+        matchStarting: true,
       };
     }
 
@@ -1549,6 +1590,12 @@ export const userSessionGuardService = {
         reason: 'ACTIVE_MATCH',
         message: 'You are already in an active match',
       };
+    }
+    // The Auction search is let through: it puts the player back at that table.
+    const auction = requestedQueue === 'auction' ? null : await liveAuctionOf(userId);
+    if (auction === 'unknown') return { ...AUCTION_CHECK_FAILED, snapshot };
+    if (auction) {
+      return { ok: false, snapshot, reason: 'ACTIVE_MATCH', message: 'You are already in an auction' };
     }
 
     // A reload while sitting in a live lobby can make the client re-emit a
@@ -1620,6 +1667,7 @@ export const userSessionGuardService = {
         snapshot,
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
+        matchStarting: true,
       };
     }
     if (context.openLobbies.length > 0) {

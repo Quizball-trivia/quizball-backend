@@ -320,6 +320,9 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   rejoinAuctionMatch: startMatchMock.rejoinAuctionMatch,
 }));
 
+const roomSeatMock = vi.hoisted(() => ({ liveMatchForUser: vi.fn(async (): Promise<unknown> => null) }));
+vi.mock('../../src/modules/room/room.repo.js', () => ({ roomRepo: roomSeatMock }));
+
 const start2Mock = vi.hoisted(() => vi.fn(async (_io: unknown, input: { humanPlayers: Array<{ userId: string; displayName: string }> }) => ({
   matchId: 'match-v2', formation: '2-2-2', seats: input.humanPlayers.map((player, index) => ({ seatId: `seat-${index}`, displayName: player.displayName, isBot: false })),
 })));
@@ -516,8 +519,39 @@ describe('auctionMatchmakingService', () => {
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
         operation: 'auction:search_start',
+        matchStarting: true,
       }),
     );
+  });
+
+  it('a search that another change held up says so on auction:error too', async () => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.runWithUserTransitionLock.mockResolvedValueOnce(false);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_queue_unavailable' }));
+  });
+
+  it('a search refused while its own match is being set up does not send the screen away', async () => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.prepareForQueueJoin.mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', matchStarting: true, message: 'no', snapshot: { waitingLobbyId: null, activeMatchId: null } } as never);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', { code: 'auction_search_blocked', message: 'no' });
+    expect(sessionGuardMock.userSessionGuardService.emitBlocked).toHaveBeenCalledWith(player, expect.objectContaining({ matchStarting: true }));
+  });
+
+  it.each([
+    ['a waiting room', { reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'r', primaryLobbyStatus: 'waiting', activeMatchId: null } }, { code: 'auction_search_blocked', meta: { reason: 'lobby' } }],
+    ['a room whose game is running', { reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'r', primaryLobbyStatus: 'active', activeMatchId: null } }, { code: 'auction_search_blocked', meta: { reason: 'match' } }],
+    ['a check that failed', { reason: 'QUEUE_UNAVAILABLE', snapshot: { waitingLobbyId: null, activeMatchId: null } }, { code: 'auction_queue_unavailable' }],
+  ])('a search refused over %s says so on auction:error too, which is all older clients read', async (_name, refusal, said) => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.prepareForQueueJoin.mockResolvedValueOnce({ ok: false, message: 'no', ...refusal } as never);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining(said));
+    expect(sessionGuardMock.userSessionGuardService.emitBlocked).toHaveBeenCalledWith(player, expect.objectContaining({ operation: 'auction:search_start', reason: refusal.reason }));
   });
 
   it('clears a stale active index when the locked rejoin race loses the match', async () => {
@@ -618,6 +652,41 @@ describe('auctionMatchmakingService', () => {
         locale: 'en',
       })
     );
+  });
+
+  it('a table is never made with someone whose Tic Tac Toe series went on to its next board meanwhile', async () => {
+    const { io, roomEmit } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(async (ids: string[]) => {
+      const states = await free(ids) as Map<string, { state: string; activeMatchId: string | null }>;
+      if (states.has('u2')) Object.assign(states.get('u2')!, { state: 'IN_ACTIVE_MATCH', activeMatchId: 'board-2' });
+      return states as never;
+    });
+    try {
+      vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+      await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+      const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+      expect(seated).toEqual(['u1']);
+      expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
+      expect(roomEmit).toHaveBeenCalledWith('user:u2', 'session:blocked', expect.objectContaining({ reason: 'ACTIVE_MATCH', operation: 'auction:search_start' }));
+    } finally {
+      sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(free);
+    }
+  });
+
+  it.each(['auction:user:u1:match', 'auction2:user:u1:match', 'auction:match:live-1'])('a failed read of %s costs nobody the way back to their table', async (key) => {
+    const { io } = createIo();
+    redisMock.client!.strings.set('auction:user:u1:match', 'live-1');
+    redisMock.client!.strings.set('auction:match:live-1', JSON.stringify({ matchId: 'live-1', version: 1, phase: 'bidding', seats: [{ seatId: 's1', userId: 'u1', displayName: 'One', isBot: false }] }));
+    const get = redisMock.client!.get.bind(redisMock.client);
+    const failing = vi.spyOn(redisMock.client!, 'get').mockImplementation(async (asked: string) => { if (asked === key) throw new Error('redis blip'); return get(asked); });
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' }).catch(() => undefined);
+    failing.mockRestore();
+    expect(redisMock.client!.strings.get('auction:user:u1:match')).toBe('live-1');
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBeUndefined();
   });
 
   it('extends a near-deadline two-human group once before bot backfill', async () => {
@@ -830,6 +899,15 @@ describe('auctionMatchmakingService', () => {
     player.data.lobbyId = 'room-1';
     await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
     expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'lobby' } }));
+  });
+
+  it('says it is a live match, not the room, when that room is already playing', async () => {
+    const { io } = createIo();
+    const player = socket('u1', 'One');
+    player.data.lobbyId = 'room-1';
+    roomSeatMock.liveMatchForUser.mockResolvedValueOnce({ id: 'room-match', game: 'zone_match', lobby_id: 'room-1' });
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'match' } }));
   });
 
   it('cancels a queued search and prevents its fallback from starting a match', async () => {

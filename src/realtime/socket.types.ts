@@ -1248,6 +1248,8 @@ export interface Auction2FinishedPayload {
   coins: number;
   /** Auction Points earned; null when the match awards none (friendly table). */
   auctionPoints: number | null;
+  /** What it paid is not known yet (the result could not be saved so far): sent again once it is. */
+  payoutPending?: boolean;
 }
 
 export interface Auction2BidPayload {
@@ -1329,6 +1331,8 @@ export interface SessionBlockedPayload {
     | 'QUEUE_UNAVAILABLE';
   message: string;
   operation?: string;
+  /** Not refused over another game: this player's match is being set up right now. Ask again in a moment. */
+  matchStarting?: boolean;
   stateSnapshot: SessionStatePayload;
 }
 
@@ -1581,6 +1585,8 @@ export interface ClientToServerEvents {
       duelGame?: DuelGameId;
       /** Required with gameMode 'room_game'. */
       roomGame?: RoomGameId;
+      /** Asked again by the page, not by the player: never ends a search or room started since. */
+      automatic?: boolean;
       correlationId?: string;
     },
     ack?: (result: LobbyCreateResult) => void
@@ -1590,7 +1596,7 @@ export interface ClientToServerEvents {
   'lobby:challenge_accept': (data: { invitationId: string }) => void;
   'lobby:challenge_decline': (data: { invitationId: string }) => void;
   'lobby:join_by_code': (
-    data: { inviteCode: string; correlationId?: string },
+    data: { inviteCode: string; automatic?: boolean; correlationId?: string },
     ack?: (result: LobbyJoinByCodeResult) => void
   ) => void;
   'lobby:leave': (data?: { correlationId?: string }, ack?: (result: LobbyLeaveResult) => void) => void;
@@ -1686,7 +1692,7 @@ export interface ClientToServerEvents {
   'grid:challenge_waive': (data: FootballGridVersionedCommandPayload) => void;
   'grid:resync': (data: { matchId: string }) => void;
   'grid:completed_ack': (data: { matchId: string; terminalStateVersion: number; ackToken: string }) => void;
-  'grid:forfeit': (data: FootballGridVersionedCommandPayload) => void;
+  'grid:forfeit': (data: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean }) => void;
   'grid:options_request': (data: { matchId: string; cellIndex: number }) => void;
   'grid:answers_request': (data: { matchId: string; cellIndex: number }) => void;
   'grid:review_request': (data: { matchId: string }) => void;

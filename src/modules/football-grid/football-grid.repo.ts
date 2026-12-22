@@ -1832,6 +1832,32 @@ export const footballGridRepo = {
     }));
   },
 
+  /** The match is board 2 or later of a series still being played (a rematch starts again at board 1). */
+  async isLaterSeriesBoardInTx(tx: TransactionSql, matchId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ later: boolean }>>(
+      `SELECT s.game_index > 1 AS later
+         FROM football_grid_matches gm
+         JOIN football_grid_series s ON s.id = gm.series_id AND s.current_match_id = gm.match_id
+        WHERE gm.match_id = $1`,
+      [matchId],
+    );
+    return rows[0]?.later === true;
+  },
+
+  /** The match was made for this player from this very queue search. */
+  async isMatchOfSearch(matchId: string, userId: string, searchId: string): Promise<boolean> {
+    const rows = await sql<Array<{ found: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM football_grid_matches gm
+          JOIN football_grid_pairings p ON p.pairing_token = gm.pairing_token
+         WHERE gm.match_id = ${matchId}
+           AND ((p.user_a_id = ${userId} AND p.search_a_id = ${searchId})
+             OR (p.user_b_id = ${userId} AND p.search_b_id = ${searchId}))
+      ) AS found
+    `;
+    return rows[0]?.found === true;
+  },
+
   async getMatchTheme(matchId: string): Promise<string> {
     const rows = await sql<Array<{ theme: string }>>`
       SELECT theme FROM football_grid_matches WHERE match_id = ${matchId}

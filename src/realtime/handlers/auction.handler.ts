@@ -24,7 +24,7 @@ import {
   handleAuction2Forfeit,
   handleAuction2Out,
   handleAuction2Sync,
-  syncAuction2Socket,
+  returnToAuction2,
   handleAuction2Formation,
   handleAuction2Lineup,
   handleAuction2Tactic,
@@ -311,9 +311,11 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     try {
       // The "still in an auction" banner does not know which mode the match is: an Auction 2.0
       // table answers on its own events.
-      if (await syncAuction2Socket(io, socket, parsed.data.matchId).catch(() => false)) return;
+      if (await returnToAuction2(io, socket, parsed.data.matchId, { quietIfUnknown: true })) return;
       const rejoined = await handleAuctionRejoin(io, socket, parsed.data.matchId);
       if (!rejoined) {
+        // Neither mode knows it: the Auction 2.0 screen hears so on its own events.
+        await returnToAuction2(io, socket, parsed.data.matchId).catch(() => false);
         // Match gone / finished / seat already forfeited (grace expired before
         // the tap). Tell the client so it can drop the rejoin prompt instead
         // of hanging on it.

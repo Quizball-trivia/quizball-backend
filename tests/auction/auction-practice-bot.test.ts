@@ -208,6 +208,16 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     expect(startedIndex).toBeGreaterThan(foundIndex);
   });
 
+  it('the tab that was searching closed: a tab still showing that search is told it is over', async () => {
+    const { io, to, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    expect(to).toHaveBeenCalledWith('user:guest-9');
+    expect(roomEmit.mock.calls.map(([event, payload]) => [event, payload.code])).toEqual([['auction:error', 'auction_queue_unavailable']]);
+  });
+
   it('refuses members, the rate limit and a blocked session without creating a table', async () => {
     const { io } = createIo();
     const member = createSocket({ id: 'member-1', nickname: 'Human' });

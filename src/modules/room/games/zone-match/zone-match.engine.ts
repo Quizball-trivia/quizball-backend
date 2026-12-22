@@ -398,7 +398,7 @@ function finishIfOver(s: ZoneMatchState): ZoneMatchState {
 
 /** Seats connected but silent past the idle limit: one forfeits, both void the match ('away' seats are the room's absence timers' business). */
 function idleForfeit(s: ZoneMatchState, nowMs: number): ZoneMatchState | null {
-  if (s.phase !== 'match' || preMatch(s.match)) return null;
+  if (s.phase !== 'match' || preMatch(s.match) || decided(s.match)) return null;
   const last = s.lastMoveAt ?? s.status.map(() => nowMs);
   const idle = s.status.flatMap((st, seat) => (st === 'in' && nowMs - (last[seat] ?? nowMs) > IDLE_FORFEIT_MS ? [seat] : []));
   if (idle.length === 0) return null;
@@ -425,6 +425,9 @@ export function tick(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number
   const idled = idleForfeit(s, nowMs);
   if (idled) return idled;
   if (s.phase === 'loadout') return kickOff(s, content, nowMs, rules);
+  // Nobody here to play it: time stands still until someone is back, or the absences run out. It must not reach an end
+  // that hands the match to a player who had left.
+  if (!s.status.includes('in') && !decided(s.match)) return afterOutage(s, nowMs);
   if (s.match.advanceAt === null) return { ...finishIfOver(s), deadline: nowMs + IDLE_MS };
   const next = afterDraft(s, step(s, content, { type: 'ADVANCE', content: engineContent(content), now: nowMs }), nowMs);
   return finishIfOver({ ...next, deadline: deadlineOf(next, nowMs) });
@@ -481,7 +484,17 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
 
 const live = (s: ZoneMatchState) => s.status.flatMap((st, seat) => (st === 'withdrawn' ? [] : [seat]));
 
-/** A seat that leaves loses (while the other is here); nobody left cancels. Away seats just don't answer. */
+/** The last goal (or the last penalty) is in and only its celebration is left: nothing can change the result any more. */
+function decided(m: MatchState): boolean {
+  if (m.stage === 'shootout') return !!m.shootout?.winner;
+  return m.stage === 'play' && m.battleStep === 'outcome' && m.outcome?.roundOver === true
+    && m.round + 1 >= MATCH_ROUNDS && m.score.player !== m.score.opponent;
+}
+
+/**
+ * A seat that leaves loses, if the other is here. If the other is away too, it has its own window to come back and
+ * win; when that also runs out nobody is left and the match is cancelled. A decided match plays out to its score.
+ */
 export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange[]): ZoneMatchState {
   if (ended(s)) return s;
   const status = [...s.status];
@@ -491,8 +504,13 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
   }
   const next = { ...s, status };
   const seats = live(next);
+  if (s.phase === 'match' && decided(s.match)) {
+    if (seats.length > 0) return next;
+    return { ...next, phase: 'over', end: { reason: 'score', loser: null },
+      match: { ...s.match, stage: 'fulltime', mcq: null, numeric: null, round: MATCH_ROUNDS, advanceAt: null } };
+  }
   if (seats.length === 0) return { ...next, phase: 'cancelled' };
-  if (seats.length === 1) return settleOpenQuestion({ ...next, phase: 'over', end: { reason: 'left', loser: other(seats[0]) } });
+  if (seats.length === 1 && status[seats[0]] === 'in') return settleOpenQuestion({ ...next, phase: 'over', end: { reason: 'left', loser: other(seats[0]) } });
   return next;
 }
 
@@ -674,7 +692,7 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     categories: categoriesOf(content, locale),
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',
-    idleForfeitAt: s.phase === 'match' && !preMatch(s.match) && s.status[seat] === 'in' && s.lastMoveAt?.[seat] !== undefined ? s.lastMoveAt[seat] + IDLE_FORFEIT_MS : null,
+    idleForfeitAt: s.phase === 'match' && !preMatch(s.match) && !decided(s.match) && s.status[seat] === 'in' && s.lastMoveAt?.[seat] !== undefined ? s.lastMoveAt[seat] + IDLE_FORFEIT_MS : null,
     ...(content.loadouts ? { loadouts: { you: shown(content.loadouts[seat]), them: shown(content.loadouts[other(seat)]) } } : {}),
   };
 }

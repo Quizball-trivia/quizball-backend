@@ -48,6 +48,8 @@ import type {
 } from '../socket.types.js';
 import {
   emitAuctionError,
+  noMatchWithoutRedis,
+  refuseAuctionSearch,
   toAuctionErrorPayload,
 } from './auction-action-errors.js';
 import {
@@ -223,15 +225,16 @@ async function handleStartPracticeMatch(
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
     const { auction2StateStore } = await import('../../modules/auction/v2/auction2-state.store.js');
-    const activeV2MatchId = await auction2StateStore.getActiveMatchIdForUser(user.id).catch(() => null);
+    // A read that fails ends this start (it can be tried again) instead of passing for "no table".
+    const activeV2MatchId = await auction2StateStore.getActiveMatchIdForUser(user.id).catch(noMatchWithoutRedis);
     if (activeV2MatchId) {
       const { syncAuction2Socket } = await import('./auction2-realtime.service.js');
-      if (await syncAuction2Socket(io, socket, activeV2MatchId).catch(() => false)) return true;
+      if (await syncAuction2Socket(io, socket, activeV2MatchId)) return true;
       await auction2StateStore.clearUserMatchIndex(user.id, activeV2MatchId).catch(() => {});
     }
-    const activeMatchId = await auctionStateStore.getActiveMatchIdForUser(user.id).catch(() => null);
+    const activeMatchId = await auctionStateStore.getActiveMatchIdForUser(user.id).catch(noMatchWithoutRedis);
     if (!activeMatchId) return false;
-    const state = await auctionStateStore.load(activeMatchId).catch(() => null);
+    const state = await auctionStateStore.load(activeMatchId);
     const seat = state ? findAuctionSeatByUserId(state, user.id) : null;
     if (state && state.phase !== 'finished' && seat && !seat.isBot && !seat.forfeited) {
       if (await rejoinAuctionMatch(io, socket, activeMatchId)) return true;
@@ -272,7 +275,10 @@ async function handleStartPracticeMatch(
       botCount: 0,
     } satisfies AuctionSearchStartedPayload);
     const proceed = await waitForPracticeStart(key, token, delayMs);
-    if (!proceed || !socket.connected) return;
+    if (!proceed) return;
+    // The tab that searched is gone; one that only shows its search would do so for ever.
+    const endOrphanedSearch = () => io.to(`user:${user.id}`).emit('auction:error', { code: 'auction_queue_unavailable', message: 'Matchmaking is temporarily unavailable' });
+    if (!socket.connected) { endOrphanedSearch(); return; }
     // Live auctions live in Redis (the session guard only sees Postgres): a
     // table seated meanwhile by another replica/tab is re-attached, never doubled.
     if (await rejoinLiveTable()) return;
@@ -281,8 +287,9 @@ async function handleStartPracticeMatch(
       emitAuctionError(socket, { code: ErrorCode.RATE_LIMIT_EXCEEDED, message: 'Too many matches started. Please try again later.' });
       return;
     }
-  await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
-    if (!current() || !socket.connected) return;
+  const completed = await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
+    if (!current()) return;
+    if (!socket.connected) { endOrphanedSearch(); return; }
     // Under the lock: a table another replica/tab seated since the wait is
     // re-attached here, so two starts can never produce two tables.
     if (await rejoinLiveTable()) return;
@@ -292,12 +299,7 @@ async function handleStartPracticeMatch(
     const snapshot = prepared.snapshot;
     if (!current()) return;
     if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
-      userSessionGuardService.emitBlocked(socket, {
-        reason: prepared.reason ?? 'ACTIVE_MATCH',
-        message: prepared.message ?? 'You are already in an active session',
-        operation: 'auction:practice_bot_start',
-        stateSnapshot: snapshot,
-      });
+      refuseAuctionSearch(socket, prepared, 'auction:practice_bot_start');
       return;
     }
     try {
@@ -322,7 +324,10 @@ async function handleStartPracticeMatch(
         'Auction guest practice match started'
       );
     } catch (error) {
-      if (error instanceof AuctionPracticeStartAbandonedError) return;
+      if (error instanceof AuctionPracticeStartAbandonedError) {
+        if (current() && !socket.connected) endOrphanedSearch();
+        return;
+      }
       const payload = toAuctionErrorPayload(error, {
         fallbackCode: ErrorCode.AUCTION_CONTENT_UNAVAILABLE,
         fallbackMessage: 'Auction content unavailable',
@@ -331,6 +336,7 @@ async function handleStartPracticeMatch(
       logger.warn({ error, userId: user.id, code: payload.code }, 'auction:practice_bot_start failed');
     }
   }, { operation: 'auction:practice_bot_start' });
+  if (!completed) emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Another change is still going on. Please retry.' });
   } finally {
     finishPracticeStart(key, token);
   }

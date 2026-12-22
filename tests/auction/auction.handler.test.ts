@@ -11,6 +11,16 @@ const auctionRealtimeServiceMock = vi.hoisted(() => ({
   handleStartAiMatch: vi.fn(),
 }));
 
+const rejoinMock = vi.hoisted(() => ({ auction2: vi.fn(), classic: vi.fn() }));
+vi.mock('../../src/realtime/services/auction2-realtime.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/realtime/services/auction2-realtime.service.js')>()),
+  returnToAuction2: rejoinMock.auction2,
+}));
+vi.mock('../../src/realtime/services/auction-disconnect.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/realtime/services/auction-disconnect.service.js')>()),
+  handleAuctionRejoin: rejoinMock.classic,
+}));
+
 const auctionTurnServiceMock = vi.hoisted(() => ({
   handleAuctionBid: vi.fn(),
   handleAuctionFold: vi.fn(),
@@ -171,5 +181,31 @@ describe('registerAuctionHandlers', () => {
     expect(auctionTurnServiceMock.handleAuctionBid).not.toHaveBeenCalled();
     expect(auctionTurnServiceMock.handleAuctionFold).not.toHaveBeenCalled();
     expect(auctionTurnServiceMock.handleAuctionSoloPickSelect).not.toHaveBeenCalled();
+  });
+
+  it('coming back to a classic auction never says the Auction 2.0 seat is lost; an id nobody knows does', async () => {
+    const matchId = '11111111-1111-4111-8111-111111111111';
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({} as QuizballServer, socket);
+    rejoinMock.auction2.mockResolvedValue(false);
+    rejoinMock.classic.mockResolvedValueOnce(true);
+    await handlers.get('auction:rejoin')?.({ matchId });
+    expect(rejoinMock.auction2.mock.calls.map((call) => call[3])).toEqual([{ quietIfUnknown: true }]);
+    expect(socket.emit).not.toHaveBeenCalled();
+
+    rejoinMock.auction2.mockClear();
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId });
+    expect(rejoinMock.auction2.mock.calls.map((call) => call[3])).toEqual([{ quietIfUnknown: true }, undefined]);
+    expect(socket.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_rejoin_unavailable' }));
+  });
+
+  it('a table that could not be read is a failed try, not a match that is gone', async () => {
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({} as QuizballServer, socket);
+    rejoinMock.auction2.mockResolvedValue(false).mockRejectedValueOnce(new Error('redis blip'));
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId: '11111111-1111-4111-8111-111111111111' });
+    expect(vi.mocked(socket.emit).mock.calls.map(([event, payload]) => [event, (payload as { code: string }).code])).toEqual([['auction:error', 'auction_action_failed']]);
   });
 });

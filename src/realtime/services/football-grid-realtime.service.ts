@@ -46,6 +46,7 @@ import type {
 import { footballGridPresenceService } from './football-grid-presence.service.js';
 import { transitionFootballGridSocket } from '../football-grid-socket-transition.js';
 import { getRedisClient } from '../redis.js';
+import { userSessionGuardService } from './user-session-guard.service.js';
 
 const GRID_TIMER_KIND = 'football_grid_phase' as const;
 const GRID_BOT_TIMER_KIND = 'football_grid_bot_action' as const;
@@ -369,7 +370,14 @@ async function processTerminalDeliveries(
       }
     }
   }
-  if (series.nextState) announceNextSeriesGame(io, series.nextState);
+  if (series.nextState) {
+    announceNextSeriesGame(io, series.nextState);
+    return;
+  }
+  // Every tab learns the player is free again: a room invite waiting in another one goes through now.
+  await Promise.all(reachable.map(({ user_id: userId }) => userSessionGuardService.emitState(io, userId).catch((error) => {
+    logger.warn({ error, userId, matchId: state.matchId }, 'Session state after a Football Grid result was not sent');
+  })));
 }
 
 async function recoverTerminalResultDeliveries(
@@ -1230,8 +1238,13 @@ export const footballGridRealtimeService = {
   async handleForfeit(
     io: QuizballServer,
     socket: QuizballSocket,
-    input: FootballGridVersionedCommandPayload,
+    input: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean },
   ): Promise<void> {
+    if (input.onlyIfUnopened) {
+      const state = await footballGridService.callOffUnopened({ matchId: input.matchId, userId: socket.data.user.id });
+      if (state) await applyAndBroadcast(io, async () => state);
+      return;
+    }
     const state = await applyAndBroadcast(io, () => footballGridService.forfeit({
       matchId: input.matchId,
       userId: socket.data.user.id,
@@ -1241,6 +1254,12 @@ export const footballGridRealtimeService = {
       socket.data.gridMatchId = undefined;
       socket.data.matchId = undefined;
     }
+  },
+
+  /** A cancelled search that had already been paired: its unopened match ends for both, unrated. */
+  async callOffCancelledSearch(io: QuizballServer, userId: string, searchId: string): Promise<void> {
+    const state = await footballGridService.callOffForCancelledSearch({ userId, searchId });
+    if (state) await applyAndBroadcast(io, async () => state);
   },
 
   async handleOptionsRequest(socket: QuizballSocket, input: { matchId: string; cellIndex: number }): Promise<void> {

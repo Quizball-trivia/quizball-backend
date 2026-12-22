@@ -34,6 +34,7 @@ import {
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
+import { roomRepo } from '../../modules/room/room.repo.js';
 import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
 import { isRetired } from '../serving-servers.js';
@@ -46,6 +47,7 @@ import type {
 } from '../socket.types.js';
 import {
   emitAuctionError,
+  refuseAuctionSearch,
   toAuctionErrorPayload,
 } from './auction-action-errors.js';
 
@@ -222,10 +224,11 @@ export const auctionMatchmakingService = {
     // verify the match in Redis and clear the flag if it's dead, instead of
     // dead-ending the user on "already in a match".
     if (socket.data.lobbyId) {
+      const playing = await roomRepo.liveMatchForUser(user.id).catch(() => null);
       emitAuctionError(socket, {
         code: 'auction_search_blocked',
         message: 'You are already in a match or lobby',
-        meta: { reason: 'lobby' },
+        meta: { reason: playing ? 'match' : 'lobby' },
       });
       return;
     }
@@ -302,12 +305,7 @@ export const auctionMatchmakingService = {
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction');
         const snapshot = prepared.snapshot;
         if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'auction:search_start',
-            stateSnapshot: snapshot,
-          });
+          refuseAuctionSearch(socket, prepared, 'auction:search_start');
           return;
         }
 
@@ -400,6 +398,7 @@ export const auctionMatchmakingService = {
             reason: 'ACTIVE_MATCH',
             message: 'Your match is starting',
             operation: 'auction:search_start',
+            matchStarting: true,
             stateSnapshot: snapshot,
           });
           return;
@@ -451,6 +450,7 @@ export const auctionMatchmakingService = {
 
     if (!completed) {
       logger.warn({ userId: user.id }, 'Auction search start skipped: user transition lock busy');
+      emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Auction search is already changing. Please retry.' });
     }
   },
 
@@ -573,10 +573,16 @@ export const auctionMatchmakingService = {
       // the same group again in the same wave.
       if (anchor.fallbackAt > Date.now() + 500) return { kind: 'none' };
 
-      const queued = await listQueuedSearches(redis);
-      const own = queued.find((entry) => entry.searchId === anchor.searchId);
+      let queued = await listQueuedSearches(redis);
+      let own = queued.find((entry) => entry.searchId === anchor.searchId);
       if (!own) return { kind: 'none' };
-      const fillGroup = await tableOf(queued, own);
+      let fillGroup = await tableOf(queued, own);
+      while (await dropPlayingElsewhereLocked(redis, io, fillGroup)) {
+        queued = await listQueuedSearches(redis);
+        own = queued.find((entry) => entry.searchId === anchor.searchId);
+        if (!own) return { kind: 'none' };
+        fillGroup = await tableOf(queued, own);
+      }
       if (fillGroup.length === 0) return { kind: 'none' };
 
       // Enough real humans to run a pure-human match — start it now.
@@ -664,6 +670,33 @@ async function tableOf(waiting: readonly QueuedAuctionSearch[], anchor: QueuedAu
   return [anchor, ...queued.filter((search) => search !== anchor)].slice(0, seats);
 }
 
+/**
+ * Someone whose match went on while they waited (the next board of a Tic Tac Toe series) leaves the queue: that match
+ * is theirs to play. True: the queue changed, look again.
+ */
+async function dropPlayingElsewhereLocked(
+  redis: NonNullable<ReturnType<typeof getRedisClient>>,
+  io: QuizballServer | null,
+  searches: readonly QueuedAuctionSearch[],
+): Promise<boolean> {
+  const sessions = await userSessionGuardService.resolveStates(searches.map((search) => search.userId)).catch((error) => {
+    logger.warn({ error }, 'Auction table formed without the running match check');
+    return null;
+  });
+  let dropped = false;
+  for (const { userId, searchId } of searches) {
+    const session = sessions?.get(userId);
+    if (!session?.activeMatchId) continue;
+    await removeQueuedSearchForUser(redis, userId);
+    dropped = true;
+    io?.to(`user:${userId}`).emit('session:blocked', {
+      reason: 'ACTIVE_MATCH', message: 'You are already in an active match', operation: 'auction:search_start', stateSnapshot: session,
+    });
+    io?.to(`user:${userId}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' } satisfies AuctionSearchCancelledPayload);
+  }
+  return dropped;
+}
+
 async function claimFullHumanMatchesLocked(
   redis: NonNullable<ReturnType<typeof getRedisClient>>,
   maxGroups = Math.min(AUCTION_MM_MAX_GROUPS_PER_DRAIN, availableClaimStartSlots()),
@@ -674,7 +707,9 @@ async function claimFullHumanMatchesLocked(
   while (claims.length < maxGroups) {
     const queued = byAuction(await listQueuedSearches(redis)).find((group) => group.length >= seatsFor(group[0]));
     if (!queued) break;
-    const claim = await claimSearchGroupLocked(redis, await tableOf(queued, queued[0]));
+    const table = await tableOf(queued, queued[0]);
+    if (await dropPlayingElsewhereLocked(redis, matchmakingIo, table)) continue;
+    const claim = await claimSearchGroupLocked(redis, table);
     if (!claim) break;
     claims.push(claim);
   }

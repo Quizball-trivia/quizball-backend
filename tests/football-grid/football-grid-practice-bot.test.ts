@@ -184,6 +184,7 @@ vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
   userSessionGuardService: {
     withUserSessionLock: vi.fn(async (_userId: string, work: () => Promise<unknown>) => work()),
     withUserSessionLocks: (...args: unknown[]) => state.withUserSessionLocks(...args),
+    mayBeInAuction: vi.fn(async () => false),
     prepareForQueueJoin: vi.fn(async () => ({
       ok: true,
       snapshot: { state: 'IDLE', activeMatchId: null, queueSearchId: null, openLobbyIds: [] },
@@ -297,15 +298,35 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).not.toHaveBeenCalled();
   });
 
-  it('stands down (idle, no error) when the guest already has a live session elsewhere', async () => {
+  it('stands down when the guest already has a live session elsewhere, and says so', async () => {
     state.activeSessionUserId = 'guest-4';
     const guest = socket('guest-4');
     await footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
     expect(state.createMatch).not.toHaveBeenCalled();
-    expect(emitted(guest, 'grid:error')).toEqual([]);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    expect(userSessionGuardService.emitBlocked).toHaveBeenCalledWith(guest, expect.objectContaining({ reason: 'ACTIVE_MATCH', operation: 'grid:practice_bot_start' }));
+    expect(emitted(guest, 'grid:error')).toEqual([expect.objectContaining({ code: 'GRID_SEARCH_REFUSED' })]);
     const states = (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock.results
       .flatMap((r) => r.value.emit.mock.calls).filter(([event]) => event === 'grid:search_state').map(([, p]) => (p as { state: string }).state);
     expect(states).toEqual(['searching', 'idle']);
+  });
+
+  it('says so when another change holds the guest, instead of leaving the search on', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.withUserSessionLock).mockResolvedValueOnce(null);
+    const guest = socket('guest-5');
+    await footballGridMatchmakingService.handlePracticeBotStart(io, guest, { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
+    expect(emitted(guest, 'grid:error')).toEqual([expect.objectContaining({ code: 'GRID_QUEUE_UNAVAILABLE' })]);
+  });
+
+  it('starts no match for a guest who sat down at an Auction while the bot was being picked', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const free = { ok: true, snapshot: { activeMatchId: null, openLobbyIds: [], queueSearchId: null } };
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce(free as never)
+      .mockResolvedValueOnce({ ...free, ok: false, reason: 'ACTIVE_MATCH', message: 'You are already in an auction' } as never);
+    await footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-6'), { locale: 'en', theme: 'european' });
+    expect(state.createMatch).not.toHaveBeenCalled();
   });
 
   it('waits a random while before pairing; a matching cancel during the wait leaves the guest idle', async () => {
@@ -390,6 +411,38 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.createMatch).not.toHaveBeenCalled();
     expect(state.emitMatchFound).toHaveBeenCalledWith(io, expect.objectContaining({ matchId: 'winner-match' }));
     expect(emitted(guest, 'grid:error')).toEqual([]);
+  });
+
+  it('re-delivers that match as it is: one still on its opening screens is not called off', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const { footballGridService } = await import('../../src/modules/football-grid/index.js');
+    vi.mocked(footballGridService.resolveStaleMatchOnSearchStart).mockClear();
+    vi.mocked(footballGridService.getState).mockResolvedValueOnce({ matchId: 'winner-match', phase: 'handoff', players: [] } as never);
+    state.emitMatchFound.mockResolvedValueOnce(true);
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, socket('guest-21'), { locale: 'en', theme: 'european' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    state.activeSessionUserId = 'guest-21';
+    state.activeMatchByUser.set('guest-21', 'winner-match');
+    await vi.advanceTimersByTimeAsync(6_000);
+    await run;
+    expect(state.emitMatchFound).toHaveBeenCalledWith(io, expect.objectContaining({ matchId: 'winner-match' }));
+    expect(footballGridService.resolveStaleMatchOnSearchStart).not.toHaveBeenCalled();
+  });
+
+  it('the tab that was searching closed: a tab still showing that search is told it is over', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const guest = socket('guest-22') as never as { connected: boolean };
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, guest as never, { locale: 'en', theme: 'european' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    guest.connected = false;
+    await vi.advanceTimersByTimeAsync(6_000);
+    await run;
+    expect(state.createMatch).not.toHaveBeenCalled();
+    const calls = (io as { to: { mock: { calls: unknown[][]; results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock;
+    const said = calls.results.flatMap((r, i) => r.value.emit.mock.calls.map(([event, p]) => [calls.calls[i][0], event, (p as { state?: string; code?: string }).state ?? (p as { code?: string }).code]));
+    expect(said.slice(-2)).toEqual([['user:guest-22', 'grid:search_state', 'idle'], ['user:guest-22', 'grid:error', 'GRID_QUEUE_UNAVAILABLE']]);
   });
 
   it('leaves the guest idle (never queued) when the bot match cannot be created', async () => {

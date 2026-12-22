@@ -242,9 +242,13 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     const me = await user();
     const t = table([me], bots.slice(5, 8)) as Table;
     await admitAuctionTable(t as never, roster(bots.slice(5, 8).map((id) => [id, 1000])));
-    await rankRepo.closeLostAuctions();
+    await recoverAuctionRanks(async () => null);
     expect(await rankRepo.outcomeState('auction', t.matchId)).toBeNull(); // it may still be running
     await db.sql`UPDATE rated_admissions SET created_at = now() - interval '4 hours' WHERE match_id = ${t.matchId}`;
+    // The read failed: nothing is known about it, so nothing is closed.
+    await recoverAuctionRanks(async () => { throw new Error('redis away'); }).catch(() => undefined);
+    expect(await rankRepo.outcomeState('auction', t.matchId)).toBeNull();
+    await recoverAuctionRanks(async () => null);
     await rankSettleService.reconcile();
     expect(await rankService.resultFor(me, 'auction', t.matchId)).toMatchObject({ state: 'no_contest' });
     expect(await eloOf(me, 'auction')).toBeNull();
@@ -260,6 +264,29 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     await recoverAuctionRanks(async (id) => (states.get(id) ?? null) as never);
     expect(await rankService.resultFor(done, 'auction', over.matchId)).toMatchObject({ state: 'settled', place: 1 });
     expect(await rankRepo.outcomeState('auction', live.matchId)).toBeNull();
+  });
+
+  it('Auction: a table whose end waited out a five hour outage is still rated', async () => {
+    const me = await user();
+    const over = table([me], bots.slice(8, 11)) as Table;
+    await admitAuctionTable(over as never, roster(over.seats.slice(1).map((s) => [s.userId, 1000])));
+    await db.sql`UPDATE rated_admissions SET created_at = now() - interval '5 hours' WHERE match_id = ${over.matchId}`;
+    const kept = { ...over, phase: 'finished', rankings: over.seats.map((s, i) => ({ seatId: s.seatId, rank: i + 1, userId: s.userId, isBot: s.isBot, points: 9 - i, forfeited: false })) };
+    await rankSettleService.reconcile();
+    await recoverAuctionRanks(async (id) => (id === over.matchId ? kept : null) as never);
+    expect(await rankService.resultFor(me, 'auction', over.matchId)).toMatchObject({ state: 'settled', place: 1 });
+  });
+
+  it('Auction: a rating written hours late counts from when the table ended', async () => {
+    const [a, b] = [await user(), await user()];
+    const over = table([a, b], bots.slice(8, 10)) as Table;
+    await admitAuctionTable(over as never, roster(over.seats.slice(2).map((s) => [s.userId, 1000])));
+    const ended = new Date(Date.now() - 25 * 60 * 60_000);
+    await db.sql`UPDATE rated_admissions SET created_at = ${ended}::timestamptz - interval '10 minutes' WHERE match_id = ${over.matchId}`;
+    await finishAuctionRank({ ...over, phase: 'finished', updatedAt: ended.toISOString(), rankings: over.seats.map((s, i) => ({ seatId: s.seatId, rank: i + 1, userId: s.userId, isBot: s.isBot, points: 9 - i, forfeited: false })) } as never);
+    expect(await rankService.resultFor(a, 'auction', over.matchId)).toMatchObject({ state: 'settled', place: 1 });
+    // More than a day ago: no longer one of today's meetings.
+    expect((await db.sql.begin((tx) => rankRepo.meetings(tx as never, [a, b], new Date())))(a, b)).toBe(0);
   });
 
   it('meeting the same people again counts at tables of four too, and the third time is worth half', async () => {

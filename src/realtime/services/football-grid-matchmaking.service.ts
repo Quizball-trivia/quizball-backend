@@ -245,6 +245,7 @@ async function restoreSearch(io: QuizballServer, search: QueuedGridSearch): Prom
     session.activeMatchId
     || session.openLobbyIds.length > 0
     || (session.queueSearchId !== null && session.queueSearchId !== search.searchId)
+    || await userSessionGuardService.mayBeInAuction(search.userId)
   ) return false;
   const redis = getRedisClient();
   if (!redis?.isOpen) return false;
@@ -283,6 +284,26 @@ function emitSearchState(
   payload: FootballGridSearchStatePayload,
 ): void {
   io.to(`user:${userId}`).emit('grid:search_state', payload);
+}
+
+/** Clients from before `session:blocked` was read here only leave "searching" on the grid's own events. */
+type QueueAdmission = Awaited<ReturnType<typeof userSessionGuardService.prepareForQueueJoin>>;
+
+function refuseSearch(
+  socket: QuizballSocket,
+  prepared: QueueAdmission,
+  operation: 'grid:search_start' | 'grid:practice_bot_start',
+): void {
+  const reason = prepared.reason ?? 'ACTIVE_MATCH';
+  const message = prepared.message ?? 'You are already in an active session';
+  if (prepared.matchStarting) {
+    // Still searching, as far as the screen goes: the match being set up arrives by itself, or the next try finds out why not.
+    userSessionGuardService.emitBlocked(socket, { reason, message, operation, matchStarting: true, stateSnapshot: prepared.snapshot });
+    return;
+  }
+  userSessionGuardService.emitBlocked(socket, { reason, message, operation, stateSnapshot: prepared.snapshot });
+  socket.emit('grid:search_state', { state: 'idle', searchId: null });
+  socket.emit('grid:error', { code: reason === 'ACTIVE_MATCH' ? 'GRID_SEARCH_REFUSED' : 'GRID_QUEUE_UNAVAILABLE', message });
 }
 
 async function expireSearch(io: QuizballServer, search: QueuedGridSearch): Promise<void> {
@@ -647,6 +668,8 @@ async function startBotPair(
       // cannot create a second match or reserve a second bot.
       const session = await userSessionGuardService.resolveState(search.userId);
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) return null;
+      // An Auction the guest sat down at meanwhile is not in that snapshot.
+      if (!(await userSessionGuardService.prepareForQueueJoin(io, search.userId, 'grid')).ok) return null;
       if (options.stillWanted && !options.stillWanted()) return null;
     }
     const bot = await reserveGridBot(search, experience);
@@ -802,6 +825,23 @@ async function resumeActiveMatchOnStart(io: QuizballServer, userId: string): Pro
   return false;
 }
 
+/**
+ * The match another start of this player made while this one waited: delivered as it is. Unlike the check above, one
+ * still on its opening screens is not called off (its bot may only just have been found).
+ */
+async function deliverMatchMadeMeanwhile(io: QuizballServer, userId: string): Promise<boolean> {
+  const matchId = await footballGridRepo.getActiveMatchIdForUser(userId);
+  if (!matchId) return false;
+  const state = await footballGridService.getState(matchId, userId);
+  return state.phase !== 'terminal' && await footballGridRealtimeService.emitMatchFound(io, state);
+}
+
+/** The tab that searched is gone; one that only shows its search would do so for ever. */
+function endOrphanedPractice(io: QuizballServer, userId: string, searchId: string): void {
+  emitSearchState(io, userId, { state: 'idle', searchId });
+  io.to(`user:${userId}`).emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
+}
+
 export const footballGridMatchmakingService = {
   async reconcileStalePairings(io: QuizballServer): Promise<void> {
     await withMatchmakingLock(async () => {
@@ -955,6 +995,9 @@ export const footballGridMatchmakingService = {
         fallbackAt: queuedAt + delayMs,
         practice: true,
       };
+      const busyWith = (snapshot: Awaited<ReturnType<typeof userSessionGuardService.resolveState>>) => {
+        refuseSearch(socket, { ok: false, snapshot, reason: 'ACTIVE_MATCH' }, 'grid:practice_bot_start');
+      };
       attachPracticeSearchId(key, token, search.searchId);
       emitSearchState(io, userId, {
         state: 'searching', searchId: search.searchId,
@@ -962,15 +1005,20 @@ export const footballGridMatchmakingService = {
         fallbackAt: new Date(search.fallbackAt).toISOString(),
       });
       const proceed = await waitForPracticeStart(key, token, delayMs);
-      // Cancelled, superseded, or the guest left: nothing to pair.
-      if (!proceed || !socket.connected) return;
+      // Cancelled or superseded: nothing to pair.
+      if (!proceed) return;
+      if (!socket.connected) {
+        endOrphanedPractice(io, userId, search.searchId);
+        return;
+      }
       // Anything the guest started meanwhile (a friend room in another tab, a
       // match) wins over this delayed start — never clean it up to make room.
       const session = await userSessionGuardService.resolveState(userId);
       if (!current()) return;
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) {
-        if (!(session.activeMatchId && await resumeActiveMatchOnStart(io, userId))) {
+        if (!(session.activeMatchId && await deliverMatchMadeMeanwhile(io, userId))) {
           emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+          busyWith(session);
         }
         return;
       }
@@ -981,25 +1029,29 @@ export const footballGridMatchmakingService = {
       }
       if (!current()) return;
       const admitted = await userSessionGuardService.withUserSessionLock(userId, async () => {
-        if (!current()) return false;
+        if (!current()) return null;
         // Re-read under the lock: prepareForQueueJoin cleans up open lobbies,
         // and a room the guest joined since the wait began must survive.
         const locked = await userSessionGuardService.resolveState(userId);
-        if (locked.activeMatchId || locked.openLobbyIds.length > 0 || locked.queueSearchId !== null) return false;
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
-        if (!prepared.ok) {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'grid:practice_bot_start',
-            stateSnapshot: prepared.snapshot,
-          });
-          return false;
+        if (locked.activeMatchId || locked.openLobbyIds.length > 0 || locked.queueSearchId !== null) {
+          return { ok: false, snapshot: locked, reason: 'ACTIVE_MATCH' } satisfies QueueAdmission;
         }
-        return true;
-      });
-      if (!admitted || !current() || !socket.connected) {
+        return userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
+      }, { waitMs: 1_200 });
+      if (!current()) {
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+        return;
+      }
+      if (!socket.connected) {
+        endOrphanedPractice(io, userId, search.searchId);
+        return;
+      }
+      if (!admitted?.ok) {
+        // Its own match, made by a start that got there first (another tab), is no refusal.
+        if (admitted?.snapshot.activeMatchId && await deliverMatchMadeMeanwhile(io, userId)) return;
+        emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+        if (admitted) refuseSearch(socket, admitted, 'grid:practice_bot_start');
+        else socket.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
         return;
       }
       // Outside the per-user lock: startBotPair takes it itself.
@@ -1013,7 +1065,11 @@ export const footballGridMatchmakingService = {
         if (!current()) return;
         // A concurrent start (second tab, repeated event) may have won the lock
         // and created the match: re-deliver it instead of reporting a failure.
-        if (await resumeActiveMatchOnStart(io, userId)) return;
+        if (await deliverMatchMadeMeanwhile(io, userId)) return;
+        if (!socket.connected) {
+          endOrphanedPractice(io, userId, search.searchId);
+          return;
+        }
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
         await userSessionGuardService.emitState(io, userId).catch(() => {});
         socket.emit('grid:error', { code: 'GRID_BOT_UNAVAILABLE', message: 'No opponent is available right now. Please try again.' });
@@ -1043,15 +1099,11 @@ export const footballGridMatchmakingService = {
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of
     // being durably queued.
+    let refused: QueueAdmission | null = null;
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
         if (!prepared.ok) {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'grid:search_start',
-            stateSnapshot: prepared.snapshot,
-          });
+          refused = prepared;
           return false;
         }
         const existingId = await redis.hGet(USER_MAP_KEY, userId);
@@ -1106,7 +1158,12 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Tic Tac Toe search is already changing. Please retry.' });
       return;
     }
-    if (!transitioned) return;
+    if (refused) {
+      // Paired while this start waited for the lock: that match is what the player is looking for.
+      if ((refused as QueueAdmission).snapshot.activeMatchId && await deliverMatchMadeMeanwhile(io, userId)) return;
+      refuseSearch(socket, refused, 'grid:search_start');
+      return;
+    }
     // A busy drainer is not an admission failure: this search is already in
     // Redis and its durable fallback timer will retry pairing.
     await runHumanPairSweep(io);
@@ -1126,9 +1183,11 @@ export const footballGridMatchmakingService = {
     if (practiceCancel !== 'none') return;
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
+    let noLongerQueued = false;
     const locked = await withMatchmakingLock(async () => {
       const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         const searchId = await redis.hGet(USER_MAP_KEY, userId);
+        noLongerQueued = !searchId;
         if (searchId && searchId !== expectedSearchId) {
           const current = await readSearch(searchId);
           if (current) {
@@ -1160,6 +1219,8 @@ export const footballGridMatchmakingService = {
       }
     });
     if (locked === null) socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Matchmaking is busy. Please retry.' });
+    // The search had just been paired: its match is called off now, not left to time out on the other player.
+    if (noLongerQueued) await footballGridRealtimeService.callOffCancelledSearch(io, userId, expectedSearchId);
   },
 
   async handleFallbackTimer(io: QuizballServer, searchId: string, userId?: string): Promise<void> {

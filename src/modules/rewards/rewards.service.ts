@@ -346,9 +346,10 @@ export async function recordFinish(input: FinishInput): Promise<FinishRewards | 
 /**
  * Records a finish from inside a game's own transaction without ever failing it: on a rewards error the finish is
  * queued in `reward_pending` in the same transaction (a savepoint keeps it usable), so a committed finish is always
- * counted later by the worker.
+ * counted later by the worker. `mustQueue`: a finish that could not even be queued throws, for a caller that will come
+ * back to it (the default lets the game commit without it).
  */
-export async function recordFinishSafely(tx: TransactionSql, input: FinishInput): Promise<FinishRewards | null> {
+export async function recordFinishSafely(tx: TransactionSql, input: FinishInput, options: { mustQueue?: boolean } = {}): Promise<FinishRewards | null> {
   if (!isRewardsEnabled()) return null;
   const sp = tx as unknown as { savepoint<T>(fn: (sp: TransactionSql) => Promise<T>): Promise<T> };
   try {
@@ -364,6 +365,7 @@ export async function recordFinishSafely(tx: TransactionSql, input: FinishInput)
       });
     } catch (queueError) {
       logger.error({ err: queueError, source: input.source, ref: input.ref }, 'Reward for a finish could not be queued');
+      if (options.mustQueue) throw queueError;
     }
     return null;
   }
@@ -410,6 +412,14 @@ export async function drainPendingFinishes(limit = 20): Promise<number> {
     }
   }
   return done;
+}
+
+/** Those of `userIds` whose reward for one finish is still in the queue. */
+export async function usersStillQueued(source: string, ref: string, userIds: readonly string[]): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const rows = await sql<Array<{ user_id: string }>>`
+    SELECT user_id FROM reward_pending WHERE source = ${source} AND ref = ${ref} AND user_id = ANY(${userIds as string[]}::uuid[])`;
+  return rows.map((row) => row.user_id);
 }
 
 /** The coins the rewards paid each of `userIds` for one finish (a replayed result screen shows what was granted). */

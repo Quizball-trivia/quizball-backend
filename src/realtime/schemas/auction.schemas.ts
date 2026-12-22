@@ -10,11 +10,13 @@ export const auctionStartAiMatchSchema = z
   .object({
     formation: z.enum(formationNames).optional(),
     locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']).optional(),
+    resume: z.boolean().optional(),
   })
   .optional()
   .transform((payload) => ({
     formation: payload?.formation,
     locale: payload?.locale ?? 'en',
+    ...(payload?.resume ? { resume: true } : {}),
   }));
 
 export type AuctionStartAiMatchInput = z.infer<typeof auctionStartAiMatchSchema>;

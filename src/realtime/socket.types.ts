@@ -710,10 +710,14 @@ export interface WarmupScoresPayload {
 export interface AuctionStartAiMatchPayload {
   formation?: FormationName;
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
+  /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
+  resume?: boolean;
 }
 
 export interface FootballGridSearchStartPayload {
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
+  /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
+  resume?: boolean;
 }
 
 export interface FootballGridVersionedCommandPayload {
@@ -882,8 +886,6 @@ export interface FootballGridTurnResolvedPayload extends FootballGridStatePayloa
 export interface FootballGridCompletedPayload extends FootballGridStatePayload {
   terminalStateVersion: number;
   ackToken: string;
-  /** A result can arrive long after its match, even over the next one. */
-  endedAt: string;
   samples: Array<{
     cellIndex: number;
     players: Array<{
@@ -915,6 +917,8 @@ export interface FootballGridRematchStatePayload {
 export interface AuctionSearchStartPayload {
   formation?: FormationName;
   locale?: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
+  /** Sent again by the page on a reconnect, not pressed: it never takes the player out of a room joined meanwhile. */
+  resume?: boolean;
 }
 
 export interface AuctionBidPayload {

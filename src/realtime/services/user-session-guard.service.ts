@@ -1564,6 +1564,8 @@ export const userSessionGuardService = {
        * a waiting lobby they abandoned may be healed instead of blocking.
        */
       explicitJoin?: boolean;
+      /** When a start that waited first was pressed: a room joined since then is kept. */
+      pressedAtMs?: number;
     },
   ): Promise<{
     ok: boolean;
@@ -1582,7 +1584,7 @@ export const userSessionGuardService = {
     // Queue join is a flash-traffic path. A clean user only needs one context
     // read; the generic connect preparation used to resolve the same match and
     // lobby state repeatedly before resolving it yet again below.
-    const cleanupStartedAtMs = Date.now();
+    const cleanupStartedAtMs = options?.pressedAtMs ?? Date.now();
     let context = await resolveContext(userId);
     if (context.activeMatch) {
       await cleanupStaleOrphanActiveMatch(io, userId, context);

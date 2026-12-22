@@ -259,6 +259,22 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     expect(socket.emit).not.toHaveBeenCalledWith('auction:search_start', expect.anything());
   });
 
+  it('a room joined while the practice search runs is kept; so is any room when a page only resumes its search', async () => {
+    const { io } = createIo();
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const prepare = vi.mocked(userSessionGuardService.prepareForQueueJoin);
+    prepare.mockClear();
+    const guest = createSocket({ id: 'guest-room', nickname: 'Brave Keeper 3000', is_guest: true });
+    const before = Date.now();
+    await auctionRealtimeService.handleStartPracticeMatch(io, guest, { locale: 'en' }, { context: deterministicContext });
+    const options = prepare.mock.calls.at(-1)?.[3] as { pressedAtMs: number; preserveWaitingLobbies?: boolean };
+    expect(options.pressedAtMs).toBeGreaterThanOrEqual(before);
+    expect(options.pressedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(options.preserveWaitingLobbies).toBe(false);
+    await auctionRealtimeService.handleStartPracticeMatch(io, guest, { locale: 'en', resume: true }, { context: deterministicContext });
+    expect(prepare.mock.calls.at(-1)?.[3]).toMatchObject({ preserveWaitingLobbies: true });
+  });
+
   it('refuses members, the rate limit and a blocked session without creating a table', async () => {
     const { io } = createIo();
     const member = createSocket({ id: 'member-1', nickname: 'Human' });

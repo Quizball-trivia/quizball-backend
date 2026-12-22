@@ -533,6 +533,12 @@ describe('auctionMatchmakingService', () => {
     expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_queue_unavailable' }));
   });
 
+  it.each([[undefined, false], [true, true]])('a start with resume=%s keeps a waiting room: %s', async (resume, kept) => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en', ...(resume ? { resume } : {}) });
+    expect(sessionGuardMock.userSessionGuardService.prepareForQueueJoin).toHaveBeenLastCalledWith(io, 'u1', 'auction', { preserveWaitingLobbies: kept });
+  });
+
   it('a search refused while its own match is being set up does not send the screen away', async () => {
     const { io } = createIo();
     sessionGuardMock.userSessionGuardService.prepareForQueueJoin.mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', matchStarting: true, message: 'no', snapshot: { waitingLobbyId: null, activeMatchId: null } } as never);

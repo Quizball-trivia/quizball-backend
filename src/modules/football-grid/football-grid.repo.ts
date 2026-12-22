@@ -85,6 +85,7 @@ interface GridMatchRow {
   reconnect_deadline_at: string | null;
   completion_reason: FootballGridState['completionReason'];
   draw_offer: FootballGridState['drawOffer'];
+  created_at: Date | string;
   /** Present only once the challenge migration is applied; read only while the trial is on. */
   challenge?: FootballGridState['challenge'];
   settings: unknown;
@@ -184,8 +185,6 @@ export interface FootballGridResultDeliveryRow {
   terminal_state_version: number;
   attempt_count: number;
   ack_token: string;
-  /** Written in the transaction that ended the match. */
-  created_at: Date | string;
 }
 
 export interface FootballGridCompletionAnalyticsFacts {
@@ -447,6 +446,7 @@ async function loadStateRecordWithExecutor(
   if (participants.length !== 2) throw new Error(`Football Grid match ${matchId} has invalid roster`);
   const state: FootballGridState = {
     matchId,
+    createdAt: new Date(match.created_at).toISOString(),
     status: match.status,
     phase: match.phase,
     board,
@@ -789,7 +789,7 @@ export const footballGridRepo = {
               last_error = null, updated_at = now()
          FROM candidates c
         WHERE d.match_id = c.match_id AND d.user_id = c.user_id
-       RETURNING d.match_id, d.user_id, d.terminal_state_version, d.attempt_count, d.ack_token, d.created_at`,
+       RETURNING d.match_id, d.user_id, d.terminal_state_version, d.attempt_count, d.ack_token`,
       [input.matchId ?? null, limit, input.userId ?? null],
     ));
   },

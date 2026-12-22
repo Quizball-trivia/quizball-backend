@@ -325,6 +325,19 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect(userSessionGuardService.emitBlocked).not.toHaveBeenCalled();
   });
 
+  it('a page that only resumes its search never takes the player out of a room joined meanwhile', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const prepare = vi.mocked(userSessionGuardService.prepareForQueueJoin);
+    await footballGridMatchmakingService.handleSearchStart(io, socket('user-b'), { locale: 'en', theme: 'european' });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'user-b', 'grid', { preserveWaitingLobbies: false });
+    prepare.mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', message: 'You are already in a lobby', snapshot: { waitingLobbyId: 'room', activeMatchId: null } } as never);
+    const userSocket = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, userSocket, { locale: 'en', theme: 'european', resume: true });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'user-a', 'grid', { preserveWaitingLobbies: true });
+    // Told as an ended search, as the other tabs were: there is no match to lead into.
+    expect((userSocket as unknown as { emit: ReturnType<typeof vi.fn> }).emit).toHaveBeenCalledWith('grid:error', expect.objectContaining({ code: 'GRID_QUEUE_UNAVAILABLE' }));
+  });
+
   it('a search that could not be checked is unavailable, not refused over a match', async () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: false, reason: 'QUEUE_UNAVAILABLE', message: 'Try again', snapshot: {} } as never);

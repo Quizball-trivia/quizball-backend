@@ -1091,7 +1091,7 @@ export const footballGridMatchmakingService = {
     }
   },
 
-  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
+  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean }): Promise<void> {
     assertCapability(socket.data.user, 'queueEntry');
     const userId = socket.data.user.id;
     appMetrics.footballGridQueueJoins.add(1);
@@ -1111,9 +1111,11 @@ export const footballGridMatchmakingService = {
     // being durably queued.
     let refused: QueueAdmission | null = null;
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
+        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
-          refused = prepared;
+          // No match to lead into: the page hears that its search ended, as every tab did when the room was joined.
+          const inRoom = input.resume && prepared.snapshot.waitingLobbyId && !prepared.snapshot.activeMatchId && !prepared.matchStarting;
+          refused = inRoom ? { ...prepared, reason: 'QUEUE_UNAVAILABLE' } : prepared;
           return false;
         }
         const existingId = await redis.hGet(USER_MAP_KEY, userId);

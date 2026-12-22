@@ -143,6 +143,7 @@ const pendingClaimStarts: ClaimStartJob[] = [];
 export interface AuctionSearchStartServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
+  resume?: boolean;
 }
 
 export type AuctionMatchmakingFillPayload = {
@@ -302,7 +303,7 @@ export const auctionMatchmakingService = {
       io,
       socket,
       async () => {
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction');
+        const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { preserveWaitingLobbies: input.resume === true });
         const snapshot = prepared.snapshot;
         if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
           refuseAuctionSearch(socket, prepared, 'auction:search_start');

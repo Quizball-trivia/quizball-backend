@@ -521,6 +521,24 @@ describe('user-session-guard.service', () => {
     nowSpy.mockRestore();
   });
 
+  it('a start that waited keeps the room its player joined during the wait', async () => {
+    const joinedAt = Date.now() - 1_000;
+    listOpenLobbiesForUserMock.mockResolvedValue([{
+      id: 'friends-room', mode: 'friendly', game_mode: 'football_grid', status: 'waiting', host_user_id: 'friend',
+      updated_at: new Date(joinedAt).toISOString(), joined_at: new Date(joinedAt).toISOString(),
+    }]);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    const io = { in: vi.fn(() => ({ fetchSockets: vi.fn(async () => []) })), to: vi.fn(() => ({ emit: vi.fn() })) } as unknown as QuizballServer;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+
+    const kept = await userSessionGuardService.prepareForQueueJoin(io, 'u1', 'auction', { pressedAtMs: joinedAt - 3_000 });
+    expect(kept).toMatchObject({ ok: false, reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'friends-room' } });
+    expect(removeMemberMock).not.toHaveBeenCalled();
+    // One he was in when he pressed is given up, as before.
+    await userSessionGuardService.prepareForQueueJoin(io, 'u1', 'auction', { pressedAtMs: joinedAt + 500 });
+    expect(removeMemberMock).toHaveBeenCalledWith('friends-room', 'u1', expect.stringMatching(/^session_guard:/));
+  });
+
   it('heals a stranded lobby whose member is auctioning from a different lobby', async () => {
     getActiveMatchForUserMock.mockResolvedValue(null);
     const openLobbies = [{

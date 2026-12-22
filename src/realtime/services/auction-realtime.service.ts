@@ -76,6 +76,7 @@ import { releaseAuctionReservations } from './auction-bot-reservation.service.js
 export interface AuctionStartAiMatchServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
+  resume?: boolean;
 }
 
 export interface AuctionStartAiMatchOptions {
@@ -215,6 +216,7 @@ async function handleStartPracticeMatch(
     emitAuctionError(socket, { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'Practice auctions are temporarily unavailable' });
     return;
   }
+  const pressedAtMs = Date.now();
   // Claim the start before any async step: a newer start (second tab,
   // reconnect retry) supersedes this one at every await below.
   const key = `auction:${user.id}`;
@@ -306,7 +308,7 @@ async function handleStartPracticeMatch(
     if (await rejoinLiveTable()) return;
     if (!current()) return;
     if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) return;
-    const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction');
+    const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { pressedAtMs, preserveWaitingLobbies: rawInput.resume === true });
     const snapshot = prepared.snapshot;
     if (!current()) return;
     if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {

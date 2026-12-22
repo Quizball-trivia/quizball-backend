@@ -946,9 +946,9 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
       'Match disconnect resolved active match for socket without match binding'
     );
   }
-  // Every tab of a party quiz player is in the match room, and which one shows the match is not known for sure: as long
-  // as one is left (or nobody can say), a tab without a binding never pauses the party.
-  if (!boundMatchId && variant === 'friendly_party_quiz') {
+  // Another server puts all of a player's tabs into the match room without binding them, and which one shows the match
+  // is not known for sure: only the last one that goes (nobody left, and that is certain) counts as leaving.
+  if (!boundMatchId && (socket.data.lobbyId || variant === 'friendly_party_quiz')) {
     const left = await io.in(`match:${matchId}`).fetchSockets().catch(() => null);
     if (!left || left.some((other) => other.id !== socket.id && other.data.user?.id === userId)) return;
   }

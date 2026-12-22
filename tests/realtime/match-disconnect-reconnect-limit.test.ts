@@ -321,19 +321,22 @@ describe('pauseMatchForDisconnectedPlayer reconnect-limit hardening', () => {
     expect(finalizeForfeitMock).toHaveBeenCalled();
   });
 
-  it('a party quiz tab without a match binding pauses the party only when it was the last one', async () => {
+  it.each(['party quiz', '1v1'])('a %s tab another server put into the match pauses it only when it was the last one', async (kind) => {
     const { handleMatchDisconnect } = await import('../../src/realtime/services/match-disconnect.service.js');
     // The tab that stays was in the background: it has not reported the match on screen.
     hasAnyStagePresenceMock.mockResolvedValue(false);
-    const party = { ...createMatch(), mode: 'friendly', game_variant: 'friendly_party_quiz', state_payload: { variant: 'friendly_party_quiz' } };
-    getMatchMock.mockResolvedValue(party);
-    getActiveMatchForUserMock.mockResolvedValue(party);
+    const match = kind === '1v1'
+      ? createMatch()
+      : { ...createMatch(), mode: 'friendly', game_variant: 'friendly_party_quiz', state_payload: { variant: 'friendly_party_quiz' } };
+    getMatchMock.mockResolvedValue(match);
+    getActiveMatchForUserMock.mockResolvedValue(match);
     const closing = createSocket('u1', 'm1', Date.now() - 60_000, 'closing');
     delete closing.data.matchId;
     closing.data.lobbyId = 'old-lobby';
     closing.data.roomsLeft = ['match:m1'];
     await handleMatchDisconnect(createIo([createSocket('u1', 'm1', Date.now() - 60_000, 'staying')]), closing);
     expect(redisValues.has('match:pause:m1')).toBe(false);
+    expect(redisValues.has('match:reconnect_count:m1:u1')).toBe(false);
     await handleMatchDisconnect(createIo([createSocket('u2', 'm1', Date.now() - 60_000, 'opponent')]), closing);
     expect(redisValues.has('match:pause:m1')).toBe(true);
   });

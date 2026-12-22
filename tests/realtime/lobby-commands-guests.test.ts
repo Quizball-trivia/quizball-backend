@@ -72,6 +72,19 @@ describe('guest rooms — create', () => {
     expect(lobbiesRepo.createLobby.mock.calls[2][0].gameMode).toBeUndefined();
   });
 
+  it('the website cannot open the old ranked quiz as a room, the store app can', async () => {
+    const { startRankedAiForUser } = await import('../../src/realtime/services/lobby-ranked-ai.service.js');
+    const before = config.ZONE_MATCH_QUEUE_ENABLED;
+    config.ZONE_MATCH_QUEUE_ENABLED = true;
+    const [web, app] = [socketFor('m'), socketFor('m')];
+    (web.data as { legacyClient?: boolean }).legacyClient = false;
+    (app.data as { legacyClient?: boolean }).legacyClient = true;
+    expect(await createLobby(io as never, web as never, { mode: 'ranked', correlationId: 'c' })).toMatchObject({ ok: false });
+    expect(startRankedAiForUser).not.toHaveBeenCalled();
+    expect(await createLobby(io as never, app as never, { mode: 'ranked', correlationId: 'c' })).toMatchObject({ ok: true });
+    config.ZONE_MATCH_QUEUE_ENABLED = before;
+  });
+
   it('with Auction off: a guest host opens the room in Tic Tac Toe, a member host keeps the default', async () => {
     config.AUCTION_ENABLED = false;
     await createLobby(io as never, socketFor('g', true) as never, { mode: 'friendly', correlationId: 'c' });

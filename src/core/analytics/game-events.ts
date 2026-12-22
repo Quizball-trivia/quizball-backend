@@ -120,6 +120,11 @@ export function trackLobbyLeft(
   });
 }
 
+/** A preset sent in friend chat. The recipient stays out of it: the count and the preset are all the reports need. */
+export function trackFriendMessageSent(userId: string, preset: string): void {
+  trackEvent('friend_message_sent', userId, { preset });
+}
+
 export function trackStaleLobbyHealed(params: {
   userId: string;
   lobbyId: string;

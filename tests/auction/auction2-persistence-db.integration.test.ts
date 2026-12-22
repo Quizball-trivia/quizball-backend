@@ -5,6 +5,7 @@ import '../setup.js';
 /** Opt-in, real PostgreSQL with the full schema: RELEASE_TEST_DATABASE_URL (see tests/setup.ts). Invented players only. */
 const url = process.env.RELEASE_TEST_DATABASE_URL;
 const fault = vi.hoisted(() => ({ at: null as null | 'bot' | 'complete' | 'pay' }));
+const madeBots = vi.hoisted(() => [] as string[]);
 
 vi.mock('../../src/modules/auction/v2/auction2.public.js', () => ({
   toPublicAuction2MatchState: () => ({ category: null, seats: [], tournament: { matches: [] }, rankings: [] }),
@@ -14,9 +15,11 @@ vi.mock('../../src/core/analytics/game-events.js', async (importOriginal) => ({
 }));
 vi.mock('../../src/modules/users/users.repo.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/modules/users/users.repo.js')>();
-  return { ...real, usersRepo: { ...real.usersRepo, create: (...args: Parameters<typeof real.usersRepo.create>) => {
+  return { ...real, usersRepo: { ...real.usersRepo, create: async (...args: Parameters<typeof real.usersRepo.create>) => {
     if (fault.at === 'bot') throw new Error('database away');
-    return real.usersRepo.create(...args);
+    const made = await real.usersRepo.create(...args);
+    madeBots.push(made.id);
+    return made;
   } } };
 });
 vi.mock('../../src/modules/matches/matches.service.js', async (importOriginal) => {
@@ -51,6 +54,8 @@ describe.skipIf(!url)('saving a finished Auction 2.0 table', () => {
       await sql`DELETE FROM matches WHERE id = ANY(${matches}::uuid[])`;
       users.push(...seated.map((row) => row.user_id));
     }
+    // One made by a save that was then cut short never got a player row.
+    users.push(...madeBots.splice(0));
     if (users.length > 0) await sql`DELETE FROM users WHERE id = ANY(${users}::uuid[])`;
     users.length = 0;
     matches.length = 0;

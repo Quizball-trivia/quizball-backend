@@ -106,7 +106,7 @@ describe('registerAuctionHandlers', () => {
       socket,
       { formation: '2-2-2', locale: 'en' }
     );
-    expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenCalledWith(io, socket);
+    expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenCalledWith(io, socket, undefined);
     expect(auctionTurnServiceMock.handleAuctionBid).toHaveBeenCalledWith(
       io,
       socket,
@@ -207,5 +207,11 @@ describe('registerAuctionHandlers', () => {
     rejoinMock.classic.mockResolvedValueOnce(false);
     await handlers.get('auction:rejoin')?.({ matchId: '11111111-1111-4111-8111-111111111111' });
     expect(vi.mocked(socket.emit).mock.calls.map(([event, payload]) => [event, (payload as { code: string }).code])).toEqual([['auction:error', 'auction_action_failed']]);
+    // The same when only the last look at it fails.
+    vi.mocked(socket.emit).mockClear();
+    rejoinMock.auction2.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('redis blip'));
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId: '11111111-1111-4111-8111-111111111111' });
+    expect(vi.mocked(socket.emit).mock.calls.map(([, payload]) => (payload as { code: string }).code)).toEqual(['auction_action_failed']);
   });
 });

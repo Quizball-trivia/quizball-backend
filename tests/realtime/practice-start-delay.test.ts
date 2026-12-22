@@ -4,12 +4,12 @@ vi.mock('../../src/core/config.js', () => ({
   config: { GUEST_BOT_MATCH_DELAY_MIN_MS: 5_000, GUEST_BOT_MATCH_DELAY_MAX_MS: 25_000 },
 }));
 
-const shared = vi.hoisted(() => ({ keys: new Map<string, string>(), down: false }));
+const shared = vi.hoisted(() => ({ keys: new Map<string, string>(), down: false, closed: false }));
 vi.mock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('../../src/realtime/redis.js', () => {
   const answer = async <T>(value: () => T): Promise<T> => { if (shared.down) throw new Error('redis blip'); return value(); };
   return { getRedisClient: () => ({
-    isOpen: true,
+    get isOpen() { return !shared.closed; },
     set: (key: string, value: string) => answer(() => shared.keys.set(key, value)),
     get: (key: string) => answer(() => shared.keys.get(key) ?? null),
     exists: (keys: string[]) => answer(() => keys.filter((key) => shared.keys.has(key)).length),
@@ -93,6 +93,9 @@ describe('practice start delay', () => {
       await announcePracticeStart('auction', 'u8', 'mine', 5_000);
       expect(await isStartingPracticeAnywhere('u8')).toBe(true);
       expect(await practiceStartedElsewhere('auction', 'u8', 'mine')).toBe(false);
-    } finally { shared.down = false; }
+      // A server cut off from Redis cannot know either.
+      shared.closed = true;
+      expect(await isStartingPracticeAnywhere('u8')).toBe(true);
+    } finally { shared.down = false; shared.closed = false; }
   });
 });

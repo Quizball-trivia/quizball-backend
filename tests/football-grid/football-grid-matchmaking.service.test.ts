@@ -495,6 +495,19 @@ describe('footballGridMatchmakingService session fencing', () => {
     expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).not.toBeNull();
   });
 
+  it('a cancel that found the queue busy is carried out when its page comes back', async () => {
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    const tab = socket('user-a');
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european' });
+    const searchId = (await state.redis!.hGet('football_grid:mm:user', 'user-a'))!;
+    vi.mocked(acquireLock).mockResolvedValueOnce({ acquired: false } as never);
+    await footballGridMatchmakingService.handleSearchCancel(io, tab, searchId);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBe(searchId);
+    await footballGridMatchmakingService.handleSearchStart(io, tab, { locale: 'en', theme: 'european', resume: true, searchId } as never);
+    expect(await state.redis!.hGet('football_grid:mm:user', 'user-a')).toBeNull();
+    expect(await state.redis!.zRange('football_grid:mm:queue', 0, 10)).toEqual([]);
+  });
+
   it('a resumed search that is cancelled ends the one it came from too', async () => {
     const lost = '00000000-0000-4000-8000-000000000001';
     const start = () => footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true, searchId: lost } as never);

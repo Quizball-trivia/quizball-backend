@@ -1123,7 +1123,12 @@ export const footballGridMatchmakingService = {
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         // Under the lock, as the cancel is: one that comes later finds the search.
         cancelled = await resumesCancelledSearch(input);
-        if (cancelled) return false;
+        if (cancelled) {
+          // Its cancel had found the queue busy and left it there.
+          const queued = await redis.hGet(USER_MAP_KEY, userId) === input.searchId ? await readSearch(input.searchId!) : null;
+          if (queued) await removeSearch(queued);
+          return false;
+        }
         const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
           // No match to lead into: the page hears that its search ended, as every tab did when the room was joined.

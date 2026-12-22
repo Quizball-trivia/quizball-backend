@@ -81,6 +81,24 @@ describe('both players of a Kick Off match gone', () => {
     expect(oneHere.match.stage).not.toBe(before.stage);
   });
 
+  it('whoever comes back after a long absence of both has the whole window, not what is left of the last one', () => {
+    let s = tick(startMatch(2, content, 0), content, 60_000);
+    while (s.match.battleStep !== 'mcq' || !s.match.mcq) s = tick(s, content, s.deadline);
+    const asked = s.deadline;
+    const back = (from: ZoneMatchState, at: number) => seatsChanged(from, [{ seat: 0, change: 'back' }], at);
+    s = change(change(s, 0, 'away'), 1, 'away');
+    // Back before the question had run out: it simply goes on.
+    expect(back(s, asked - 100).deadline).toBe(asked);
+    s = tick(s, content, asked);
+    const window = s.deadline - asked;
+    const at = s.deadline - 100;
+    const resumed = back(s, at);
+    expect([resumed.match.mcq!.deadline - at, resumed.deadline - at]).toEqual([window, window]);
+    // From here on the clock runs: a second drop and return gains nothing.
+    expect(back(change(resumed, 0, 'away'), at + 1_000).deadline).toBe(resumed.deadline);
+    expect(seatsChanged(resumed, [{ seat: 1, change: 'back' }], at + 1_000).deadline).toBe(resumed.deadline);
+  });
+
   it('a rival who is here wins at once, as before', () => {
     const s = change(change(startMatch(2, content, 0), 0, 'away'), 0, 'leave');
     expect(winnerOf(s)).toBe(1);

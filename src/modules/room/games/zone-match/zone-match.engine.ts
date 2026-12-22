@@ -164,6 +164,8 @@ export interface ZoneMatchState {
   /** When each seat last sent an accepted command (the idle-forfeit clock). */
   lastMoveAt: number[];
   end: ZoneMatchEnd | null;
+  /** The open step ran out with nobody here: whoever comes back first gets its whole window again. */
+  stopped?: true;
   /**
    * Per category of the questions settled so far (duels and penalties, never the number questions): seat 0 answered,
    * seat 0 right, seat 1 answered, seat 1 right. Absent on states from before it existed.
@@ -427,7 +429,7 @@ export function tick(s: ZoneMatchState, content: ZoneMatchContent, nowMs: number
   if (s.phase === 'loadout') return kickOff(s, content, nowMs, rules);
   // Nobody here to play it: time stands still until someone is back, or the absences run out. It must not reach an end
   // that hands the match to a player who had left.
-  if (!s.status.includes('in') && !decided(s.match)) return afterOutage(s, nowMs);
+  if (!s.status.includes('in') && !decided(s.match)) return { ...afterOutage(s, nowMs), stopped: true };
   if (s.match.advanceAt === null) return { ...finishIfOver(s), deadline: nowMs + IDLE_MS };
   const next = afterDraft(s, step(s, content, { type: 'ADVANCE', content: engineContent(content), now: nowMs }), nowMs);
   return finishIfOver({ ...next, deadline: deadlineOf(next, nowMs) });
@@ -495,7 +497,7 @@ function decided(m: MatchState): boolean {
  * A seat that leaves loses, if the other is here. If the other is away too, it has its own window to come back and
  * win; when that also runs out nobody is left and the match is cancelled. A decided match plays out to its score.
  */
-export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange[]): ZoneMatchState {
+export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange[], nowMs?: number): ZoneMatchState {
   if (ended(s)) return s;
   const status = [...s.status];
   for (const { seat, change } of changes) {
@@ -513,7 +515,9 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
   }
   if (seats.length === 0) return { ...next, phase: 'cancelled' };
   if (seats.length === 1 && status[seats[0]] === 'in') return settleOpenQuestion({ ...next, phase: 'over', end: { reason: 'left', loser: other(seats[0]) } });
-  return next;
+  if (!s.stopped || !status.includes('in')) return next;
+  const { stopped: _, ...resumed } = next;
+  return nowMs === undefined ? resumed : afterOutage(resumed, nowMs);
 }
 
 export type ZoneMatchCommandError = 'not_open' | 'withdrawn' | 'stale' | 'rejected';

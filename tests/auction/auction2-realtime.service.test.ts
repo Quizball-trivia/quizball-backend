@@ -663,7 +663,10 @@ describe('auction 2.0 realtime', () => {
     connected.set('u1', [a.raw]);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin: 'queue' } as never);
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
-    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    const { AUCTION2_TOURNAMENT_TIMELINE: timeline } = await import('../../src/modules/auction/v2/auction2.constants.js');
+    const live = await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    vi.setSystemTime(Date.parse(live!.tournamentStartedAt!) + timeline.introMs + timeline.changeAfterMatchday * (timeline.matchdayMs + timeline.tableMs) + 500);
+    a.sent.length = 0;
     const room = vi.spyOn(roomRepo, 'liveMatchForUser').mockResolvedValue(null);
     let answer!: (value: unknown) => void;
     const session = vi.spyOn(userSessionGuardService, 'resolveState')
@@ -678,6 +681,9 @@ describe('auction 2.0 realtime', () => {
       answer({ activeMatchId: null });
       await Promise.all(both);
       expect(handled).toEqual(['aggressive', 'counter']);
+      expect(a.sent.filter(({ event }) => event === 'auction2:error')).toEqual([]);
+      const seat = (await store.load(started.matchId))!.seats.find((entry: { userId: string | null }) => entry.userId === 'u1')!;
+      expect(seat.nextTactic ?? seat.tactic).toBe('counter');
     } finally { session.mockRestore(); room.mockRestore(); }
   });
 

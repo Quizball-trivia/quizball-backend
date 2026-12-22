@@ -316,7 +316,7 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
       const rejoined = await handleAuctionRejoin(io, socket, parsed.data.matchId);
       if (!rejoined) {
         // Neither mode knows it: the Auction 2.0 screen hears so on its own events.
-        await returnToAuction2(io, socket, parsed.data.matchId).catch(() => false);
+        await returnToAuction2(io, socket, parsed.data.matchId);
         // Match gone / finished / seat already forfeited (grace expired before
         // the tap). Tell the client so it can drop the rejoin prompt instead
         // of hanging on it.

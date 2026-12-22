@@ -95,7 +95,8 @@ export async function practiceStartedElsewhere(game: PracticeGame, userId: strin
 export async function isStartingPracticeAnywhere(userId: string): Promise<boolean> {
   if (isStartingPractice(userId)) return true;
   const redis = getRedisClient();
-  if (!redis?.isOpen) return false;
+  if (!redis) return false;
+  if (!redis.isOpen) return true;
   return redis.exists([startingKey('grid', userId), startingKey('auction', userId)]).then((count) => count > 0, () => true);
 }
 

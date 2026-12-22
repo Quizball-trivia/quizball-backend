@@ -32,7 +32,6 @@ export interface InsertNotificationParams {
 // `@>` and not `data->>'display' = 'letter'`: that comparison is NULL for a row
 // without the key, and `NOT NULL` would drop every ordinary announcement.
 const isLetter = () => sql`(type = 'announcement' AND data @> '{"display":"letter"}'::jsonb)`;
-const isUnreadLetter = () => sql`(read_at IS NULL AND ${isLetter()})`;
 
 export const notificationsRepo = {
   async insert(params: InsertNotificationParams): Promise<NotificationRow> {
@@ -54,26 +53,35 @@ export const notificationsRepo = {
     userId: string,
     options: { limit: number; before?: string; beforeId?: string }
   ): Promise<NotificationRow[]> {
-    // Stable composite cursor (created_at, id): without the id tiebreaker, two
-    // rows sharing a created_at could straddle a page boundary and be skipped.
-    // `before` keeps the existing timestamp contract; `beforeId` (optional)
-    // disambiguates ties when paginating from a known row.
+    // The feed is ordered letters first, then newest first. A letter leads for
+    // as long as it exists (unread, and the 3 days after it was read), so newer
+    // rows cannot push it out of the first page, which is all the clients load.
+    // "Is a letter" never changes for a row, so pages stay consistent when a
+    // letter is closed between two of them.
     //
-    // An unread letter leads the first page however old it is, so newer rows
-    // cannot push it out of what the client loads. Later pages leave it out:
-    // it was already served, and its own date may fall inside any of them.
+    // Cursor: (created_at, id) of the last row of the previous page. Without
+    // the id tiebreaker, two rows sharing a created_at could straddle a page
+    // boundary and be skipped. With `beforeId` the cursor row is looked up to
+    // learn whether it was a letter; a cursor row that is gone, or `before` on
+    // its own (the older timestamp-only contract), is read as an ordinary row.
+    const after = options.before
+      ? options.beforeId
+        ? sql`AND (${isLetter()}::int, created_at, id) < (
+            COALESCE((
+              SELECT ${isLetter()}::int FROM notifications
+              WHERE id = ${options.beforeId}::uuid AND user_id = ${userId}
+            ), 0),
+            ${options.before}::timestamptz,
+            ${options.beforeId}::uuid
+          )`
+        : sql`AND NOT ${isLetter()} AND created_at < ${options.before}`
+      : sql``;
     return sql<NotificationRow[]>`
       SELECT *
       FROM notifications
       WHERE user_id = ${userId}
-        ${
-          options.before
-            ? options.beforeId
-              ? sql`AND (created_at, id) < (${options.before}::timestamptz, ${options.beforeId}::uuid) AND NOT ${isUnreadLetter()}`
-              : sql`AND created_at < ${options.before} AND NOT ${isUnreadLetter()}`
-            : sql``
-        }
-      ORDER BY ${options.before ? sql`` : sql`${isUnreadLetter()} DESC,`} created_at DESC, id DESC
+        ${after}
+      ORDER BY ${isLetter()} DESC, created_at DESC, id DESC
       LIMIT ${options.limit}
     `;
   },

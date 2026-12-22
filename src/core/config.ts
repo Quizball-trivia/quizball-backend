@@ -106,6 +106,12 @@ const configSchema = z.object({
   DB_WATCHDOG_INTERVAL_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   DB_WATCHDOG_TIMEOUT_MS: z.coerce.number().int().min(500).max(15_000).default(4_000),
   DB_WATCHDOG_FAILURES: z.coerce.number().int().min(1).max(10).default(3),
+  // On a deploy the old server moves its players over gradually and lets their games finish. Off: it closes at once,
+  // in the same safe order. How long it may take is RAILWAY_DEPLOYMENT_DRAINING_SECONDS.
+  DEPLOY_HANDOVER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val !== "false" && val !== "0"),
 
   // Redis
   REDIS_URL: z.string().url().optional(),

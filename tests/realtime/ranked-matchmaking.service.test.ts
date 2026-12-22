@@ -1167,6 +1167,25 @@ describe('ranked-matchmaking.service queue behavior', () => {
     expect(storeCallsMock).not.toHaveBeenCalled();
   });
 
+  it('marks a player while their bot match is prepared, also when that fails', async () => {
+    const service = await loadService();
+    const key = 'ranked:mm:bot-preparing:u-fallback';
+    redisMock.zRangeByScore.mockResolvedValue(['search-1']);
+    redisMock.eval.mockImplementation(async (script: string) => (script === RANKED_MM_CLAIM_FALLBACK_SCRIPT ? ['u-fallback'] : []));
+    const clearedAtPreparation: boolean[] = [];
+    startRankedAiForUserMock.mockImplementation(async () => {
+      clearedAtPreparation.push(redisMock.del.mock.calls.some(([deleted]) => deleted === key));
+      throw new Error('no bot');
+    });
+
+    service.start(createIoMock());
+    await vi.advanceTimersByTimeAsync(120);
+
+    expect(redisMock.set).toHaveBeenCalledWith(key, '1', { EX: 30 });
+    expect(clearedAtPreparation).toEqual([false]);
+    expect(redisMock.del).toHaveBeenCalledWith(key);
+  });
+
   it('skips AI fallback without touching queue state when the claimed user has no live socket', async () => {
     const service = await loadService();
     const io = createIoMock();

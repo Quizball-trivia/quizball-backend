@@ -108,6 +108,8 @@ class LokiLogStream extends Writable {
       this.flushTimer = null;
     }
 
+    // A push already on its way may put its lines back: wait for it before the last one.
+    for (let i = 0; this.flushInFlight && i < 40; i += 1) await new Promise((resolve) => { setTimeout(resolve, 50); });
     while (this.buffer.length > 0 && !this.flushInFlight) {
       await this.flush();
       if (this.buffer.length > 0) {

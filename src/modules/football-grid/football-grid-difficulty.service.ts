@@ -351,6 +351,13 @@ export const footballGridDifficultyService = {
     nightlyIntervalTimer.unref?.();
   },
 
+  stopNightly(): void {
+    if (nightlyStartupTimer) clearTimeout(nightlyStartupTimer);
+    if (nightlyIntervalTimer) clearInterval(nightlyIntervalTimer);
+    nightlyStartupTimer = null;
+    nightlyIntervalTimer = null;
+  },
+
   /**
    * The reviewed step: makes the suggested label the one board selection uses. With no board list it applies
    * every board whose suggestion differs from its label, of the given basis.

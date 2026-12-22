@@ -354,11 +354,16 @@ export const roomRealtimeService = {
     presenceTimer.unref?.();
   },
 
-  stopRecovery(): void {
+  /** Overdue deadlines are left to the other servers; this one still watches over the players it has. */
+  stopDeadlinePoll(): void {
     if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  },
+
+  stopRecovery(): void {
+    this.stopDeadlinePoll();
     if (maintenanceTimer) clearInterval(maintenanceTimer);
     if (presenceTimer) clearInterval(presenceTimer);
-    recoveryTimer = null;
     maintenanceTimer = null;
     presenceTimer = null;
   },

@@ -718,6 +718,12 @@ export const footballGridRealtimeService = {
     recoveryTimer.unref?.();
     void runRecovery().catch(() => {});
   },
+
+  stopCommandRecovery(): void {
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  },
+
   /** `commandId`: the answer the error is about, so a late one is not taken for the player's next answer. */
   emitError(socket: QuizballSocket, error: unknown, commandId?: string): void {
     const payload = gridError(error);

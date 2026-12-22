@@ -164,12 +164,19 @@ async function getPauseStartedAt(matchId: string): Promise<string | null> {
   return redis.get(matchPauseKey(matchId));
 }
 
+export function acknowledgeLocalPossessionReady(userId: string, matchId: string, qIndex: number): boolean {
+  return pendingReadyGates.acknowledge(userId, matchId, qIndex);
+}
+
 export function handlePossessionReadyForNextQuestion(
+  io: QuizballServer,
   userId: string,
   matchId: string,
   qIndex: number
 ): void {
-  pendingReadyGates.acknowledge(userId, matchId, qIndex);
+  if (acknowledgeLocalPossessionReady(userId, matchId, qIndex)) return;
+  // The round may have been resolved, and its gate opened, on another server (as with match:ui_ready_ack).
+  io.serverSideEmit('match:next_question_ack', userId, matchId, qIndex);
 }
 
 export function resetPossessionReadyGates(): void {

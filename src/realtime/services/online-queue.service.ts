@@ -642,6 +642,12 @@ export const onlineQueueService = {
     });
   },
 
+  /** Seats no more players from the shared queue; rank results of games that end here still go out. */
+  stopTaking(): void {
+    if (passTimer) clearInterval(passTimer);
+    passTimer = null;
+  },
+
   stop(): void {
     if (passTimer) clearInterval(passTimer);
     passTimer = null;

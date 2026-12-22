@@ -889,6 +889,11 @@ export const footballGridMatchmakingService = {
     void run().catch((error) => logger.warn({ error }, 'Football Grid initial matchmaking sweep failed'));
   },
 
+  stopRecovery(): void {
+    if (pairingRecoveryTimer) clearInterval(pairingRecoveryTimer);
+    pairingRecoveryTimer = null;
+  },
+
   stopSweep(): void {
     if (matchmakingSweepTimer) clearInterval(matchmakingSweepTimer);
     matchmakingSweepTimer = null;

@@ -18,7 +18,7 @@ vi.mock('../../src/realtime/locks.js', () => ({
   releaseLock: async (key: string, token: string) => (leases.get(key) === token ? leases.delete(key) : false),
 }));
 
-const { createZoneBotUser, recoverZoneMatchBots, startZoneMatchBot, zoneBotDrivers, zoneBotNickname } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
+const { createZoneBotUser, recoverZoneMatchBots, startZoneMatchBot, releaseZoneMatchBots, zoneBotDrivers, zoneBotInternals, zoneBotNickname } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
 
 beforeEach(() => { db.taken = []; db.live = []; db.inserted = []; leases.clear(); vi.useFakeTimers(); });
 afterEach(() => { for (const [id, d] of zoneBotDrivers) { if (d.timer) clearTimeout(d.timer); zoneBotDrivers.delete(id); } vi.useRealTimers(); });
@@ -58,5 +58,25 @@ describe('zone match bot seats survive a restart', () => {
     expect(zoneBotDrivers.has('m1')).toBe(true);
     await vi.advanceTimersByTimeAsync(1_200);
     expect(zoneBotDrivers.has('m1')).toBe(false);
+  });
+
+  it('a stopping server lets its seats go at once, names them for the others, and takes no more', async () => {
+    const io = { serverSideEmit: vi.fn() };
+    startZoneMatchBot(io as never, 'm1', 'b1');
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(leases.has('zone_match:bot:lease:m1')).toBe(true);
+    try {
+      const announce = vi.fn();
+      expect(await releaseZoneMatchBots(announce)).toBe(1);
+      expect(announce).toHaveBeenCalledWith({ matchId: 'm1', botUserId: 'b1' });
+      expect(leases.size).toBe(0);
+      startZoneMatchBot(io as never, 'm2', 'b2');
+      expect(io.serverSideEmit).toHaveBeenCalledWith('zone:bots_released', [{ matchId: 'm2', botUserId: 'b2' }]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(zoneBotDrivers.size).toBe(0);
+      expect(leases.size).toBe(0);
+    } finally {
+      zoneBotInternals.takeSeatsAgain();
+    }
   });
 });

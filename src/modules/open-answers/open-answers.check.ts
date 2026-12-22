@@ -128,5 +128,6 @@ export const search: Check = (question, typed, timeoutMs, onUsage) => guarded('s
     messages: [{ role: 'user', content: asked(question, typed) }],
   }, { timeout: timeoutMs });
   onUsage?.(response.usage);
-  return searchedReading(response.content);
+  // Any other stop (cut off, refused, not matching the schema) can leave half a verdict.
+  return response.stop_reason === 'tool_use' ? searchedReading(response.content) : null;
 });

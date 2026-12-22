@@ -8,6 +8,7 @@ import {
 } from '../leaderboards/board-filter.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { earnRankedCoins } from '../rank/rank.payout.js';
 import { tierFromRp } from './ranked.service.js';
 import type {
   PlacementStatus,
@@ -55,6 +56,11 @@ interface RankedSettlementEntry {
   change: RankedRpChangeInsertInput;
   /** Coin reward granted with the settlement (win/loss participation reward). */
   coinsAwarded: number;
+  /**
+   * Season 3 rewards on: what the result is worth under the ranked modes' shared daily allowance (rank.payout), decided
+   * and credited in the settlement's transaction in place of `coinsAwarded`.
+   */
+  allowanceCoins?: number;
   /**
    * Weekend League QP earned by this result, or 0 for non-humans. Lands only
    * when qpWeekKey is set (the match ended inside the Mon–Fri GE accrual
@@ -243,13 +249,19 @@ export const rankedRepo = {
    *   NOW() so the LIVE settlement path is byte-identical. ONLY the one-time
    *   persistent-bot burn-in writer passes an explicit historical value.
    *
+   * @param onCoins  Told what each `allowanceCoins` result really paid (0 results are not reported).
+   *
    * @returns the user_ids whose ledger row THIS call actually inserted. A caller
    *   racing another settlement of the same match loses the ON CONFLICT and gets
    *   those users back OMITTED, so post-write side effects (analytics, governor)
    *   fire exactly once per settled participant instead of once per replica.
    *   Participants skipped as finalized accounts are omitted too.
    */
-  async applySettlement(entries: RankedSettlementEntry[], occurredAt?: Date): Promise<Set<string>> {
+  async applySettlement(
+    entries: RankedSettlementEntry[],
+    occurredAt?: Date,
+    onCoins?: (userId: string, coins: number) => void,
+  ): Promise<Set<string>> {
     const appliedUserIds = new Set<string>();
     if (entries.length === 0) return appliedUserIds;
 
@@ -438,6 +450,15 @@ export const rankedRepo = {
           );
           if (appliedRows[0]?.applied === true) {
             appliedUserIds.add(entry.change.userId);
+            if (entry.allowanceCoins) {
+              // (The account's row is locked above, before its day's: the order every writer of the allowance keeps.)
+              const at = entry.qpEndedAt ?? occurredAt ?? new Date();
+              const earned = await earnRankedCoins(tx, { userId: entry.change.userId, amount: entry.allowanceCoins, at: new Date(at), credit: true });
+              if (earned.coins > 0) {
+                await txSql`UPDATE ranked_rp_changes SET coins_awarded = ${earned.coins} WHERE match_id = ${entry.change.matchId} AND user_id = ${entry.change.userId}`;
+                onCoins?.(entry.change.userId, earned.coins);
+              }
+            }
           }
         }
       });

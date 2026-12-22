@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { AppError } from '../../core/errors.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
+import { setFootballGridRosterNames } from './football-grid-roster-names.js';
+import { GridSuggestIndex } from './football-grid-suggest.js';
 
 export interface FootballGridTypeaheadPlayer {
   id: string;
@@ -19,6 +22,10 @@ interface TypeaheadPayload {
   players: FootballGridTypeaheadPlayer[];
 }
 
+/** The search index of the roster in use. The one before it answers until the new one is built. */
+let search: { releaseKey: string; index: GridSuggestIndex } | null = null;
+let building: { releaseKey: string; index: Promise<GridSuggestIndex> } | null = null;
+
 // One payload per release, refreshed before expiry: the roster only changes when a
 // new content release is published, so a short in-process TTL just bounds how
 // long a freshly published release takes to reach clients.
@@ -34,6 +41,8 @@ export function resetFootballGridTypeaheadCache(): void {
   refreshTimer = undefined;
   cached = null;
   pending = null;
+  search = null;
+  building = null;
 }
 
 // Pinned matches can use older published releases, so keep their players in
@@ -135,6 +144,7 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
     clearTimeout(refreshTimer);
     cached = payload ? { payload, expiresAt: Date.now() + CACHE_TTL_MS } : null;
     if (payload) {
+      setFootballGridRosterNames(payload.players);
       // Leave at least 30s for the query. Jitter spreads replicas after a deploy.
       // On failure the original expiry stands and the next cold read retries.
       refreshTimer = setTimeout(() => {
@@ -150,10 +160,32 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
   return loading;
 }
 
+/** Built for the roster in use only: a request that began before a rename must not bring the old names back. */
+function buildSearch(payload: TypeaheadPayload): Promise<GridSuggestIndex> {
+  if (search?.releaseKey === payload.releaseKey) return Promise.resolve(search.index);
+  if (building?.releaseKey === payload.releaseKey) return building.index;
+  const own = { releaseKey: payload.releaseKey, index: GridSuggestIndex.build(payload.players) };
+  building = own;
+  void own.index.then((index) => { if (building === own) search = { releaseKey: own.releaseKey, index }; }, () => undefined)
+    .finally(() => { if (building === own) building = null; });
+  return own.index;
+}
+
+/** `current` is false while the index before the newest roster still answers. */
+async function gridSearch(): Promise<{ index: GridSuggestIndex; current: boolean } | null> {
+  const loaded = await loadGridRoster();
+  const payload = cached?.payload ?? loaded;
+  if (!payload) return null;
+  const fresh = buildSearch(payload);
+  if (search) return { index: search.index, current: search.releaseKey === payload.releaseKey };
+  return { index: await fresh, current: true };
+}
+
 export async function warmGridRoster(): Promise<void> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const roster = await loadGridRoster();
+      if (roster) void buildSearch(roster).catch((err: unknown) => logger.warn({ err }, 'Grid name search could not be built'));
       logger.info({ players: roster?.players.length ?? 0, attempt }, 'Football Grid search roster warmed');
       return;
     } catch (err) {
@@ -185,5 +217,14 @@ export const footballGridTypeaheadController = {
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.json(payload);
+  },
+
+  /** Six names for the typed letters. Depends on the letters and the language alone, so any cache may keep it. */
+  async suggest(req: Request, res: Response): Promise<void> {
+    const { q, locale } = req.validated.query as { q: string; locale: string };
+    const names = await gridSearch();
+    if (!names) throw new AppError('Suggestions are unavailable right now', 503);
+    res.setHeader('Cache-Control', names.current ? 'public, max-age=600' : 'no-store');
+    res.json({ items: names.index.search(q, locale) });
   },
 };

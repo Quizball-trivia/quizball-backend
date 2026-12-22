@@ -464,14 +464,15 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const orrin = { player_id: otherId, name_en: 'Orrin Vask', name_ka: 'ორინ ვასკი', name_ru: 'Оррин Васк', name_el: 'Όριν Βασκ', name_ar: 'أورين فاسك', transfermarkt_id: `it-${stamp}` };
     const fenn = { player_id: freshId, name_en: 'Fenn Tollo', name_ka: 'ფენ ტოლო', name_ru: 'Фенн Толло', name_el: 'Φεν Τόλο', name_ar: 'فين تولو' };
     const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
-    put('facts.jsonl', [otherId, freshId].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));
+    const hidden = { player_id: randomUUID(), name_en: 'Sorrel Dunmoor', name_ka: 'სორელ დანმური', name_ru: 'Соррел Данмур', name_el: 'Σόρελ Ντάνμουρ', name_ar: 'سوريل دانمور', little_known: true };
+    put('facts.jsonl', [otherId, freshId, hidden.player_id].flatMap((id) => [{ player_id: id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: id, criterion_key: COL_KEYS[0], family: 'country' }]));
     put('players.jsonl', [orrin, { ...fenn, name_ka: 'Fenn Tollo' }]);
     const refused = `it-join-refused-${stamp}`;
     await expect(extend(refused)).rejects.toThrow(/name in every language \(missing: ka\)/);
     put('players.jsonl', [orrin, fenn, { ...fenn, player_id: randomUUID(), name_en: 'Nobody Placed' }]);
     await expect(extend(refused)).rejects.toThrow(/without a fact/);
     expect((await db`SELECT 1 FROM football_grid_judge_versions WHERE label = ${refused}`).length).toBe(0);
-    put('players.jsonl', [orrin, fenn]);
+    put('players.jsonl', [orrin, fenn, hidden]);
     const label = `it-join-${stamp}`;
     const joined = await extend(label);
     const board = await m.judge.getJudgedBoard(BOARD_IDS[0], joined);
@@ -480,6 +481,10 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     }
     expect(m.judge.resolveTyped(board, 0, 'Fenn Tollo', [])).toMatchObject({ outcome: 'correct', playerId: freshId });
     expect(m.judge.resolveTyped(board, 1, 'Fenn Tollo', []).outcome).toBe('wrong');
+    expect(m.judge.resolveTyped(board, 0, 'Sorrel Dunmoor', [])).toMatchObject({ outcome: 'correct', playerId: hidden.player_id });
+    const suggested = async (id: string) => (await m.eligibility.getUsableRosterPlayers()).some((player) => player.id === id);
+    // Nobody downloads a version that waits to go live.
+    expect(await suggested(freshId)).toBe(false);
     expect((await db`SELECT 1 FROM football_players WHERE id = ${otherId}`).length).toBe(0);
 
     // The check behind the nightly numbers agrees with the game.
@@ -493,21 +498,21 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const { footballGridHqRepo: hq } = await import('../../src/modules/football-grid/football-grid-hq.repo.js');
     expect((await hq.updates(50)).some((row) => row.label === label)).toBe(false);
     await activateVersion(joined);
+    expect(await suggested(freshId)).toBe(true);
+    expect(await suggested(hidden.player_id)).toBe(false);
     expect((await hq.updates(50))[0]).toMatchObject({ label, active: true, nightly: false });
     await db`INSERT INTO football_grid_answer_nights (night, status, right_typed, right_in_game, right_before, right_after) VALUES ('2001-01-01', 'updated', 10, 8, 8, 10) ON CONFLICT (night) DO NOTHING`;
     expect((await hq.nights(1000)).some((row) => row.rightAfter === 10)).toBe(true);
     await db`DELETE FROM football_grid_answer_nights WHERE night = '2001-01-01'`;
 
-    // A stopped nightly update is revoked: its new footballers leave the typeahead, and it can never be switched on.
+    // A stopped nightly update is revoked: its new footballers never reach the typeahead, and it can never be switched on.
     const ulla = { player_id: randomUUID(), name_en: 'Ulla Brin', name_ka: 'ულა ბრინი', name_ru: 'Улла Брин', name_el: 'Ούλα Μπριν', name_ar: 'أولا برين' };
     put('facts.jsonl', [{ player_id: ulla.player_id, criterion_key: ROW_KEYS[0], family: 'club' }]);
     put('players.jsonl', [ulla]);
     const stopped = `it-join-stopped-${stamp}`;
     await extend(stopped);
-    const listed = async () => (await m.eligibility.getUsableRosterPlayers()).some((player) => player.id === ulla.player_id);
-    expect(await listed()).toBe(true);
+    expect(await suggested(ulla.player_id)).toBe(false);
     await m.builder.revoke(db, stopped);
-    expect(await listed()).toBe(false);
     await expect(m.builder.revoke(db, stopped)).rejects.toThrow(/not a ready version/);
     await expect(m.builder.activate(db, stopped)).rejects.toThrow(/only a ready version/);
   });

@@ -54,6 +54,7 @@ import {
   releaseDraftStartGuard,
 } from './lobby-draft-start.service.js';
 import { startRankedAiForUser } from './lobby-ranked-ai.service.js';
+import { oldQuizRetiredFor } from '../../modules/room/room.config.js';
 import {
   acquireLobbyLockWithRetry,
   closeLobbyIfEmpty,
@@ -101,6 +102,9 @@ export async function createLobby(
   }
   if (unavailable) {
     return { ok: false, code: unavailable.code, message: unavailable.message, retryable: false, correlationId };
+  }
+  if (payload.mode === 'ranked' && oldQuizRetiredFor(socket.data)) {
+    return { ok: false, code: NEEDS_RELOAD_CODE, message: NEEDS_RELOAD_MESSAGE, retryable: false, correlationId };
   }
   // The game, and any newer version every match of it needs (a zone match: zone_match@2).
   if (payload.gameMode === 'room_game'

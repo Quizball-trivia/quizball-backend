@@ -449,7 +449,7 @@ export async function runFootballGridLiveCheck(input: {
       const reads = u.cache_read_input_tokens ?? 0;
       usage[step] = { input: u.input_tokens, output: u.output_tokens, searches, writes, reads,
         // USD per million tokens = microdollars per token. No prompt caching requested.
-        estimatedMicroUsd: config.ANSWER_CHECK_MODEL === 'claude-sonnet-5-5' && !writes && !reads
+        estimatedMicroUsd: /^claude-sonnet-5-[56]$/.test(config.ANSWER_CHECK_MODEL) && !writes && !reads
           ? 2 * u.input_tokens + 10 * u.output_tokens + searches * 10_000 : null };
     };
   };

@@ -608,6 +608,33 @@ describe('auction 2.0 realtime', () => {
     else expect(codes).not.toContain('auction2_busy_elsewhere');
   });
 
+  it('two quick changes of tactic end on the last one, however long the first is checked', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en', origin: 'queue' } as never);
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    const room = vi.spyOn(roomRepo, 'liveMatchForUser').mockResolvedValue(null);
+    let answer!: (value: unknown) => void;
+    const session = vi.spyOn(userSessionGuardService, 'resolveState')
+      .mockResolvedValue({ activeMatchId: null } as never)
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+    const handled: string[] = [];
+    const choose = (tactic: string) => service.handleAuction2Tactic(io, a.socket, { matchId: started.matchId, tactic, ready: true } as never).then(() => handled.push(tactic));
+    try {
+      const both = [choose('aggressive'), choose('counter')];
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(handled).toEqual([]);
+      answer({ activeMatchId: null });
+      await Promise.all(both);
+      expect(handled).toEqual(['aggressive', 'counter']);
+    } finally { session.mockRestore(); room.mockRestore(); }
+  });
+
   it.each([1, 2])('a table that could not be read (%i times) is never reported gone', async (failures) => {
     const { io } = makeIo(new Map([['u1', [makeSocket('u1').raw]]]) as never);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });

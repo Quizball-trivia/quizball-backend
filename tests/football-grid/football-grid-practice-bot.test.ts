@@ -462,6 +462,21 @@ describe('footballGridMatchmakingService.handlePracticeBotStart (guest "Play now
     expect(state.redis!.strings.get('practice:starting:grid:guest-23')).toBe('its-search');
   });
 
+  it('nor when that page is on its board already', async () => {
+    vi.useFakeTimers();
+    flags.delayMs = 5_000;
+    const guest = socket('guest-24') as never as { connected: boolean };
+    (io as { to: { mockClear: () => void } }).to.mockClear();
+    const run = footballGridMatchmakingService.handlePracticeBotStart(io, guest as never, { locale: 'en', theme: 'european' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    guest.connected = false;
+    state.activeMatchByUser.set('guest-24', 'its-board');
+    await vi.advanceTimersByTimeAsync(6_000);
+    await run;
+    const calls = (io as { to: { mock: { results: Array<{ value: { emit: { mock: { calls: unknown[][] } } } }> } } }).to.mock;
+    expect(calls.results.flatMap((r) => r.value.emit.mock.calls.map(([event]) => event))).not.toContain('grid:error');
+  });
+
   it('leaves the guest idle (never queued) when the bot match cannot be created', async () => {
     state.createMatch.mockRejectedValueOnce(new Error('boom'));
     const guest = socket('guest-5');

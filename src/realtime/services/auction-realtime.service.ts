@@ -283,6 +283,10 @@ async function handleStartPracticeMatch(
     // The tab that searched is gone; one that only shows its search would do so for ever.
     const endOrphanedSearch = async () => {
       if (await practiceStartedElsewhere('auction', user.id, searchId)) return;
+      // The reloaded page may be at its table already.
+      const { activeAuctionMatchIdForUser, isUserInLiveAuctionMatchAnyMode } = await import('./auction-mode.js');
+      const seatedAt = await activeAuctionMatchIdForUser(user.id).catch(() => null);
+      if (seatedAt && await isUserInLiveAuctionMatchAnyMode(seatedAt, user.id).catch(() => true)) return;
       io.to(`user:${user.id}`).emit('auction:error', { code: 'auction_queue_unavailable', message: 'Matchmaking is temporarily unavailable' });
     };
     if (!socket.connected) { await endOrphanedSearch(); return; }

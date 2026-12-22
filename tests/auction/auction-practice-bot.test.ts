@@ -19,6 +19,7 @@ const auctionContentServiceMock = vi.hoisted(() => ({
 const auctionStateStoreMock = vi.hoisted(() => ({
   save: vi.fn(async (state: unknown) => state),
   getActiveMatchIdForUser: vi.fn(async () => null),
+  load: vi.fn(async () => null),
   clearUserMatchIndex: vi.fn(async () => {}),
 }));
 
@@ -231,6 +232,16 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     try {
       await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
     } finally { practice.newer = false; }
+    expect(roomEmit).not.toHaveBeenCalled();
+  });
+
+  it('nor when that page is at its table already', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    auctionStateStoreMock.getActiveMatchIdForUser.mockResolvedValue('its-table' as never);
+    auctionStateStoreMock.load.mockResolvedValueOnce({ phase: 'bidding', seats: [{ userId: 'guest-9', isBot: false, forfeited: false }] } as never);
+    await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
     expect(roomEmit).not.toHaveBeenCalled();
   });
 

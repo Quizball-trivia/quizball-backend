@@ -698,6 +698,42 @@ describe('auctionMatchmakingService', () => {
     expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['long ago', 0], ['a moment ago', 17]])('someone who leaves the queue (joined %s) while the table is checked neither comes back nor strands the other', async (_when, joinedAt) => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date(Date.parse('2026-06-20T10:00:00.000Z') + joinedAt * 1000));
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const other = redisMock.client!.hashes.get('auction:mm:user')!.u2;
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    // As the session guard cancels it: without the Auction lock.
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementationOnce(async (ids: string[]) => {
+      await redisMock.client!.zRem('auction:mm:queue', other);
+      await redisMock.client!.hDel('auction:mm:user', 'u2');
+      await redisMock.client!.del(`auction:mm:search:${other}`);
+      return free(ids);
+    });
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
+    const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+    expect(seated).toEqual(['u1']);
+  });
+
+  it('a claim that fails is tried again: nobody waits without a timer', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const before = scheduledSearchIds().length;
+    const set = redisMock.client!.set.bind(redisMock.client);
+    const fenced = vi.spyOn(redisMock.client!, 'set').mockImplementation(async (...args: Parameters<typeof set>) => (String(args[0]).includes('u1') ? null as never : set(...args)));
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    fenced.mockRestore();
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+    expect(scheduledSearchIds().length).toBe(before + 1);
+  });
+
   it.each(['auction:user:u1:match', 'auction2:user:u1:match', 'auction:match:live-1'])('a failed read of %s costs nobody the way back to their table', async (key) => {
     const { io } = createIo();
     redisMock.client!.strings.set('auction:user:u1:match', 'live-1');

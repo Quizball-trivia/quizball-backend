@@ -581,10 +581,11 @@ export const auctionMatchmakingService = {
       for (;;) {
         const changed = await dropPlayingElsewhereLocked(redis, io, fillGroup);
         if (changed === null) return null;
-        if (!changed) break;
+        // Read again either way: a friend room or another game takes a player out of the queue without this lock.
         queued = await listQueuedSearches(redis);
         own = queued.find((entry) => entry.searchId === anchor.searchId);
         if (!own) return { kind: 'none' };
+        if (!changed && fillGroup.every((search) => queued.some((entry) => entry.searchId === search.searchId))) break;
         fillGroup = await tableOf(queued, own);
       }
       if (fillGroup.length === 0) return { kind: 'none' };
@@ -592,7 +593,7 @@ export const auctionMatchmakingService = {
       // Enough real humans to run a pure-human match — start it now.
       if (fillGroup.length >= seatsFor(own)) {
         const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, seatsFor(own)));
-        return claim ? { kind: 'claimed', claim } : { kind: 'none' };
+        return claim ? { kind: 'claimed', claim } : null;
       }
 
       // If another human arrived in the last five seconds, give this group one
@@ -613,19 +614,24 @@ export const auctionMatchmakingService = {
           humanWaitExtended: true,
           fallbackAt: now + AUCTION_MM_HUMAN_WAIT_EXTENSION_MS,
         }));
-        for (const search of extended) await writeSearch(redis, search);
-        return { kind: 'extended', searches: extended };
+        // Only these two fields: a search cancelled meanwhile must not be written back into the queue.
+        for (const search of extended) {
+          await redis.hSet(searchKey(search.searchId), { humanWaitExtended: '1', fallbackAt: String(search.fallbackAt) });
+          await redis.expire(searchKey(search.searchId), AUCTION_MM_SEARCH_TTL_SEC);
+        }
+        const stillQueued = new Set((await listQueuedSearches(redis)).map((search) => search.searchId));
+        return { kind: 'extended', searches: extended.filter((search) => stillQueued.has(search.searchId)) };
       }
 
       // Ranked-style bot fallback: once the human wait expires, select and
       // reserve the real smart-bot profiles, then start. We never expose a
       // synthetic "bot joined" count without the corresponding username.
       const claim = await claimSearchGroupLocked(redis, fillGroup);
-      return claim ? { kind: 'claimed', claim } : { kind: 'none' };
+      return claim ? { kind: 'claimed', claim } : null;
     });
 
     // The lock now contains queue mutation only, but a consumed durable timer
-    // must still re-arm if another replica briefly owns it.
+    // must still re-arm if another replica briefly owns it or the claim failed.
     if (outcome === null) {
       const stillQueued = await readSearch(redis, payload.searchId).catch(() => null);
       if (!stillQueued) return;

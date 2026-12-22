@@ -842,6 +842,8 @@ async function deliverMatchMadeMeanwhile(io: QuizballServer, userId: string): Pr
 /** The tab that searched is gone; one that only shows its search would do so for ever. */
 async function endOrphanedPractice(io: QuizballServer, userId: string, searchId: string): Promise<void> {
   if (await practiceStartedElsewhere('grid', userId, searchId)) return;
+  // The reloaded page may be on its board already.
+  if (await footballGridRepo.getActiveMatchIdForUser(userId).catch(() => null)) return;
   emitSearchState(io, userId, { state: 'idle', searchId });
   io.to(`user:${userId}`).emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
 }

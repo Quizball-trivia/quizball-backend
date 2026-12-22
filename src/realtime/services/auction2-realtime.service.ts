@@ -782,18 +782,32 @@ export async function handleAuction2Tactic(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    await refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
       return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
     emitError(socket, error);
   }
+}
+
+const choicesUnderWay = new Map<string, Promise<void>>();
+
+/** A manager's choices are saved in the order he made them: the check before each takes its own time, and the last choice has to win. */
+function saveChoiceInOrder<T>(matchId: string, userId: string, check: Promise<void>, save: () => Promise<T>): Promise<T> {
+  const key = `${matchId}:${userId}`;
+  // Its refusal is handled in turn, by `run`.
+  check.catch(() => undefined);
+  const run = (choicesUnderWay.get(key) ?? Promise.resolve()).then(() => check).then(save);
+  const settled = run.then(() => undefined, () => undefined);
+  choicesUnderWay.set(key, settled);
+  void settled.then(() => { if (choicesUnderWay.get(key) === settled) choicesUnderWay.delete(key); });
+  return run;
 }
 
 /** January transfer window: a manager's signing (or none). He may change it until the window closes. */
@@ -805,8 +819,8 @@ export async function handleAuction2Transfer(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    await refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_transfer_refused');
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_transfer_refused');
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
       let next: Auction2MatchState;
       try {
@@ -819,7 +833,7 @@ export async function handleAuction2Transfer(
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
     // The pick as the server now holds it, to him alone (the table learns nothing until the window closes).
     const seat = result.saved.seats.find((entry) => entry.seatId === result.seatId);
